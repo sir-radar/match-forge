@@ -664,7 +664,7 @@ components:
         responses:
           '202': { description: Sync queued, content: { application/json: { schema: { $ref: '#/components/schemas/SyncRun' } } } }
           '400': { $ref: '#/components/responses/BadRequest' }
-          '409': { description: Another write-heavy sync is active, content: { application/json: { schema: { $ref: '#/components/schemas/SyncConflict' } } } }
+          '409': { description: An active sync holds a lane this sync needs; active_run names it, content: { application/json: { schema: { $ref: '#/components/schemas/SyncConflict' } } } }
           '503': { $ref: '#/components/responses/Unavailable' }
   parameters:
     AdminPage: { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
@@ -824,7 +824,7 @@ components:
         has_more: { type: boolean }
         items: { type: array, maxItems: 100, items: { type: object }, description: Selected metadata from the named existing domain owner. Model records wrap the unchanged registration under registration; experiment records are shared execution work. }
     Error: { type: object, required: [error], properties: { error: { type: string } } }
-    SyncType: { type: string, description: FotMob and PitchAPI each have an independent live lane; public/context reports share a separate report lane; other types share the bulk lane., enum: [MVP_SYNC, OPENFOOTBALL, FOOTBALL_DATA_UK, HISTORY_BACKFILL, FORECAST_REFRESH, CONTEXT_REPORTS, PUBLIC_REPORTS, EXTERNAL_PREDICTIONS, EXTERNAL_PREDICTION_SETTLEMENT, ALL_DATA, FOTMOB_SYNC, PITCHAPI_SYNC, MANUAL_BACKUP, STORAGE_LIFECYCLE, RESULT_RECOVERY] }
+    SyncType: { type: string, description: "Each active run claims lanes from football.sync_run_lanes; runs conflict only when their lanes overlap. FotMob, PitchAPI, public/context reports, result recovery, forecast refresh and external predictions/settlement each have a lane; bulk imports also claim the forecast lane, ALL_DATA also claims the external prediction lane, and backup/storage claim every non-live lane.", enum: [MVP_SYNC, OPENFOOTBALL, FOOTBALL_DATA_UK, HISTORY_BACKFILL, FORECAST_REFRESH, CONTEXT_REPORTS, PUBLIC_REPORTS, EXTERNAL_PREDICTIONS, EXTERNAL_PREDICTION_SETTLEMENT, ALL_DATA, FOTMOB_SYNC, PITCHAPI_SYNC, MANUAL_BACKUP, STORAGE_LIFECYCLE, RESULT_RECOVERY] }
     SyncStatus: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED] }
     SyncRequest:
       type: object
