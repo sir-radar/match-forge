@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 from football.product.domain import sha256_json
 from football.product.identity_admission import RetainedIdentityVerifier
 from football.product.resolution_data import data_detail
+from football.product.resolution_errors import case_not_found, invalid_request
 from football.product.resolution_external import EXTERNAL_CASES, external_detail
 from football.product.resolution_identity import mapping_detail
 
@@ -201,7 +202,7 @@ def fixture_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
         (provider, identifier),
     ).fetchone()
     if row is None:
-        raise ValueError("fixture identity case not found")
+        raise case_not_found("fixture identity case not found")
     observation = connection.execute(
         """SELECT to_jsonb(o) FROM football.product_provider_fixture_observations o
            WHERE provider_code=%s AND provider_match_id=%s AND observed_at<=transaction_timestamp()
@@ -227,7 +228,7 @@ def fixture_record_detail(connection: Connection[Any], key: str) -> dict[str, An
         (identifier,),
     ).fetchone()
     if fixture is None:
-        raise ValueError("fixture record not found")
+        raise case_not_found("fixture record not found")
     sources = connection.execute(
         """SELECT to_jsonb(m)||jsonb_build_object('provider',p.code)
            FROM football.match_provider_mappings m JOIN football.providers p ON p.id=m.provider_id
@@ -262,6 +263,11 @@ def case_detail(
     verifier: RetainedIdentityVerifier | None = None,
 ) -> dict[str, Any]:
     kind = key.split(":", 1)[0]
+    if kind in {"team", "competition", "fixture_record", "resource", "dataset"}:
+        try:
+            UUID(key.split(":", 1)[1])
+        except (IndexError, ValueError) as error:
+            raise invalid_request("case key does not name a recorded identifier") from error
     if kind in {"team", "competition"}:
         result = mapping_detail(
             connection,
@@ -283,7 +289,7 @@ def case_detail(
 
         result = migration_detail(connection, Path.cwd(), key)
     else:
-        raise ValueError("unsupported resolution case")
+        raise invalid_request("unsupported resolution case")
     result["recovery_work"] = recovery_work(connection, key)
     result["parity_work"] = parity_work(connection, key)
     if kind in {"resource", "dataset"}:

@@ -1,8 +1,10 @@
 package app
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"football-forecasting/go/api/internal/testdb"
 	"io"
 	"log/slog"
@@ -59,10 +61,13 @@ func TestResolutionStrictReadInputs(t *testing.T) {
 }
 
 func TestResolutionOutputIsBounded(t *testing.T) {
-	var output boundedCommandOutput
-	_, err := io.Copy(&output, strings.NewReader(strings.Repeat("x", 2*1024*1024+1)))
-	if err == nil || output.buffer.Len() > 2*1024*1024 {
+	reader := bufio.NewReaderSize(strings.NewReader(strings.Repeat("x", resolutionResponseLimit+1)+"\n"), 64*1024)
+	if _, err := readBoundedLine(reader, resolutionResponseLimit); !errors.Is(err, errResolutionResponseTooLarge) {
 		t.Fatal("response cap bypassed")
+	}
+	line, err := readBoundedLine(bufio.NewReader(strings.NewReader("{}\nnext")), resolutionResponseLimit)
+	if err != nil || string(line) != "{}\n" {
+		t.Fatalf("line framing broken: %q %v", line, err)
 	}
 }
 func TestResolutionDatabaseBridge(t *testing.T) {

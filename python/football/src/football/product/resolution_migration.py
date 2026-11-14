@@ -11,6 +11,7 @@ from typing import Any, cast
 from psycopg import Connection
 
 from football.product.domain import sha256_json
+from football.product.resolution_errors import case_not_found, unsupported_scope
 
 STAGES = (
     "Acquisition",
@@ -226,7 +227,7 @@ def migration_page(
         report["stages"] = stage_controls(connection, report["stages"])
     items = report["stages"] if view == "cutover" else report["items"]
     if query.get("provider") or query.get("kind"):
-        raise ValueError("provider and entity filters do not apply to migration evidence")
+        raise unsupported_scope("provider and entity filters do not apply to migration evidence")
     items = [
         item
         for item in items
@@ -252,7 +253,7 @@ def migration_detail(connection: Connection[Any], repo: Path, key: str) -> dict[
         stages = stage_controls(connection, migration_report(repo)["stages"])
         result = next((stage for stage in stages if stage["case_key"] == key), {})
         if not result:
-            raise ValueError("unknown migration stage")
+            raise case_not_found("unknown migration stage")
         if result["order"] == 8:
             result["current_projection"] = projection_digest(connection, "product_serving_fixtures")
         if result["order"] == 13:
@@ -263,6 +264,6 @@ def migration_detail(connection: Connection[Any], repo: Path, key: str) -> dict[
     report = parity_report(connection, repo)
     result = next((item.copy() for item in report["items"] if item["case_key"] == key), {})
     if not result:
-        raise ValueError("unknown required parity check")
+        raise case_not_found("unknown required parity check")
     result.update(overall_status=report["status"], exceptions=report["exceptions"])
     return result

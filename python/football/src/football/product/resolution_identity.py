@@ -15,6 +15,7 @@ from football.product.identity_admission import (
     mapping_rows,
 )
 from football.product.identity_trust import explicit_target
+from football.product.resolution_errors import case_not_found
 
 
 def review_status(disposition: str, admitted: bool, has_candidates: bool, reason: str = "") -> str:
@@ -38,7 +39,7 @@ def mapping_detail(
 ) -> dict[str, Any]:
     rows = mapping_rows(connection, kind, mapping_id=key, include_closed=kind == "team")
     if len(rows) != 1:
-        raise ValueError("current mapping not found")
+        raise case_not_found("current mapping not found")
     row = rows[0]
     decision = classify_mapping(connection, kind, row, root, verifier)
     latest = connection.execute(

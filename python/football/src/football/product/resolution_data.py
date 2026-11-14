@@ -13,6 +13,7 @@ from football.integrity import PostgresIntegrityVerifier, verify_raw_resource_fi
 from football.product.domain import sha256_json
 from football.product.historical_manifest import verify_manifest
 from football.product.identity_admission import _retained_payload
+from football.product.resolution_errors import case_not_found, invalid_request
 from football.storage.raw import ImmutableFileStore
 
 RESOURCE_SELECT = """SELECT p.code,s.manifest_path,s.manifest_sha256,s.source_identity,
@@ -66,7 +67,7 @@ def data_detail(connection: Connection[Any], root: Path, case_key: str) -> dict[
     if kind == "resource":
         row = connection.execute(RESOURCE_SELECT + " WHERE r.id=%s", (key,)).fetchone()
         if row is None:
-            raise ValueError("source resource not found")
+            raise case_not_found("source resource not found")
         check = resource_check(root, row)
         registered = {
             "provider": row[0],
@@ -102,7 +103,7 @@ def data_detail(connection: Connection[Any], root: Path, case_key: str) -> dict[
     elif kind == "dataset":
         result = dataset_detail(connection, root, key)
     else:
-        raise ValueError("unsupported missing-data case")
+        raise invalid_request("unsupported missing-data case")
     result["status"] = result["verification"]["status"]
     result["recovery_methods"] = [
         "VERIFY_ORIGINAL_EVIDENCE",
@@ -141,7 +142,7 @@ def dataset_detail(connection: Connection[Any], root: Path, key: UUID) -> dict[s
         "SELECT to_jsonb(d) FROM football.dataset_versions d WHERE id=%s", (key,)
     ).fetchone()
     if row is None:
-        raise ValueError("dataset version not found")
+        raise case_not_found("dataset version not found")
     inputs = connection.execute(
         "SELECT to_jsonb(i) FROM football.dataset_inputs i WHERE dataset_version_id=%s "
         "ORDER BY source_resource_id",

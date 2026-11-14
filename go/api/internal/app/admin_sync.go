@@ -204,6 +204,9 @@ type CommandSyncRunner struct {
 	mu             sync.Mutex
 	active         map[string]*syncRunControl
 	resolutionWake chan struct{}
+	// Long-lived Python workers answer Resolution Center requests.
+	resolutionOnce    sync.Once
+	resolutionWorkers *resolutionWorkers
 }
 
 type syncRunControl struct {

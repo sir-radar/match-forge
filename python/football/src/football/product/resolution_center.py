@@ -18,6 +18,7 @@ from football.product.resolution_actions import apply_one, preview
 from football.product.resolution_batches import apply_batch, preview_batch, validate_batch
 from football.product.resolution_cases import case_detail, case_page
 from football.product.resolution_data import missing_page
+from football.product.resolution_errors import invalid_request, report
 from football.product.resolution_migration import migration_page
 from football.product.resolution_recovery import run_pending_recovery
 
@@ -46,19 +47,19 @@ FIELDS = {"case_key", "action", "reason", "candidate", "evidence_version", "requ
 
 def validate_case(request: dict[str, Any], *, applying: bool = False) -> None:
     if not isinstance(request, dict) or set(request) - FIELDS:
-        raise ValueError("unsupported decision fields")
+        raise invalid_request("unsupported decision fields")
     key, action, reason = request.get("case_key"), request.get("action"), request.get("reason")
     if not isinstance(key, str) or not re.fullmatch(r"[a-z_]+:[A-Za-z0-9_.:-]{1,220}", key):
-        raise ValueError("invalid case key")
+        raise invalid_request("invalid case key")
     if not isinstance(action, str) or action not in ACTIONS:
-        raise ValueError("unsupported decision action")
+        raise invalid_request("unsupported decision action")
     if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 2000:
-        raise ValueError("a review reason is required (maximum 2000 characters)")
+        raise invalid_request("a review reason is required (maximum 2000 characters)")
     candidate = request.get("candidate", {})
     if not isinstance(candidate, dict) or any(
         not isinstance(v, str) or len(v) > 256 for v in candidate.values()
     ):
-        raise ValueError("candidate fields must be strings")
+        raise invalid_request("candidate fields must be strings")
     if set(candidate) - {
         "target_mapping_id",
         "original_decision_id",
@@ -70,17 +71,20 @@ def validate_case(request: dict[str, Any], *, applying: bool = False) -> None:
         "recovery_path",
         "exclusion_scope",
     }:
-        raise ValueError("unsupported candidate fields")
+        raise invalid_request("unsupported candidate fields")
     if applying:
         validate_approval(request)
 
 
 def validate_approval(request: dict[str, Any]) -> None:
     if request.get("approved") is not True:
-        raise ValueError("explicit operator approval is required")
-    UUID(request["request_id"])
+        raise invalid_request("explicit operator approval is required")
+    try:
+        UUID(request["request_id"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise invalid_request("a request ID is required") from error
     if not re.fullmatch(r"[a-f0-9]{64}", request.get("evidence_version", "")):
-        raise ValueError("preview evidence version is required")
+        raise invalid_request("preview evidence version is required")
 
 
 def validate_query(query: dict[str, Any]) -> None:
@@ -93,7 +97,7 @@ def validate_query(query: dict[str, Any]) -> None:
         "page_size",
         "case_key",
     }:
-        raise ValueError("unsupported query fields")
+        raise invalid_request("unsupported query fields")
     page, size = query.get("page", 1), query.get("page_size", 20)
     if (
         type(page) is not int
@@ -102,21 +106,21 @@ def validate_query(query: dict[str, Any]) -> None:
         or size not in {20, 50, 100}
         or page > (2**63 - 1) // size
     ):
-        raise ValueError("invalid pagination; page_size must be 20, 50, or 100")
+        raise invalid_request("invalid pagination; page_size must be 20, 50, or 100")
     for key in ("provider", "status", "kind", "q", "case_key"):
         if not isinstance(query.get(key, ""), str) or len(query.get(key, "")) > 256:
-            raise ValueError("invalid filter")
+            raise invalid_request("invalid filter")
 
 
 def read_view(
     connection: Connection[Any], repo: Path, root: Path, request: dict[str, Any]
 ) -> dict[str, Any]:
     if not isinstance(request, dict) or set(request) - {"operation", "view", "query"}:
-        raise ValueError("unsupported resolution request")
+        raise invalid_request("unsupported resolution request")
     view, query = request.get("view"), request.get("query", {})
     validate_query(query)
     if view not in VIEWS:
-        raise ValueError("unsupported resolution view")
+        raise invalid_request("unsupported resolution view")
     if view in {"identity", "fixtures", "external", "history"}:
         return case_page(connection, view, query)
     if view == "missing":
@@ -142,10 +146,10 @@ def execute(
     if operation in {"batch_preview", "batch_apply"}:
         return execute_batch(connection, root, request)
     if operation != "apply":
-        raise ValueError("unsupported operation")
+        raise invalid_request("unsupported operation")
     actor = request.get("actor")
     if not isinstance(actor, str) or not re.fullmatch(r"owner:[a-f0-9]{16}", actor):
-        raise ValueError("authenticated owner identity is required")
+        raise invalid_request("authenticated owner identity is required")
     validate_case(request["request"], applying=True)
     return apply_one(connection, root, request["request"], actor)
 
@@ -163,30 +167,54 @@ def execute_batch(
         return preview_batch(connection, root, requests)
     actor = request.get("actor")
     if not isinstance(actor, str) or not re.fullmatch(r"owner:[a-f0-9]{16}", actor):
-        raise ValueError("authenticated owner identity is required")
+        raise invalid_request("authenticated owner identity is required")
     return apply_batch(connection, root, requests, actor)
+
+
+def data_root(repo: Path) -> Path:
+    root = Path(os.environ.get("FOOTBALL_DATA_ROOT", str(repo / ".local/football-data")))
+    return root if root.is_absolute() else repo / root
+
+
+def handle(repo: Path, root: Path, request: Any) -> dict[str, Any]:
+    """Run one request on its own connection and return the bridge response."""
+    try:
+        if not isinstance(request, dict):
+            raise invalid_request("one JSON object is required")
+        with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=5) as connection:
+            connection.execute("SET statement_timeout='20s'")
+            connection.commit()
+            result = execute(connection, repo, root, request)
+        return {"status_code": 200, "data": result}
+    except Exception as error:  # noqa: BLE001 - every failure is classified for the API.
+        return report(error)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo-root", type=Path, required=True)
+    parser.add_argument(
+        "--serve",
+        action="store_true",
+        help="answer one JSON request per stdin line until stdin closes",
+    )
     args = parser.parse_args()
-    try:
-        request = json.load(sys.stdin)
-        root = Path(
-            os.environ.get("FOOTBALL_DATA_ROOT", str(args.repo_root / ".local/football-data"))
-        )
-        if not root.is_absolute():
-            root = args.repo_root / root
-        with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=5) as connection:
-            connection.execute("SET statement_timeout='20s'")
-            connection.commit()
-            result = execute(connection, args.repo_root, root, request)
-        print(json.dumps({"status_code": 200, "data": result}, default=str))
-    except (ValueError, KeyError, TypeError) as error:
-        print(json.dumps({"status_code": 409, "error": str(error)}))
-    except (OSError, psycopg.Error):
-        print(json.dumps({"status_code": 503, "error": "Resolution evidence unavailable or busy"}))
+    root = data_root(args.repo_root)
+    if not args.serve:
+        try:
+            request = json.load(sys.stdin)
+        except ValueError:
+            request = None
+        print(json.dumps(handle(args.repo_root, root, request), default=str))
+        return 0
+    # A long-lived worker avoids paying interpreter and import start-up per request.
+    for line in sys.stdin:
+        try:
+            request = json.loads(line)
+        except ValueError:
+            request = None
+        sys.stdout.write(json.dumps(handle(args.repo_root, root, request), default=str) + "\n")
+        sys.stdout.flush()
     return 0
 
 

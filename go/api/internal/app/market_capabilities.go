@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -112,4 +113,13 @@ func (runner *CommandSyncRunner) MarketCapabilities(ctx context.Context, scope m
 		return nil, errProductUnavailable
 	}
 	return report, nil
+}
+
+type boundedCommandOutput struct{ buffer bytes.Buffer }
+
+func (output *boundedCommandOutput) Write(payload []byte) (int, error) {
+	if output.buffer.Len()+len(payload) > resolutionResponseLimit {
+		return 0, errResolutionResponseTooLarge
+	}
+	return output.buffer.Write(payload)
 }

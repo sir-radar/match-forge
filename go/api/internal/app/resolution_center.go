@@ -1,15 +1,13 @@
 package app
 
 import (
-	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"syscall"
+	"time"
 	"unicode/utf8"
 )
 
@@ -26,6 +24,9 @@ type resolutionResult struct {
 	StatusCode int             `json:"status_code"`
 	Data       json.RawMessage `json:"data"`
 	Error      string          `json:"error,omitempty"`
+	Code       string          `json:"code,omitempty"`
+	Retryable  bool            `json:"retryable,omitempty"`
+	Reference  string          `json:"reference,omitempty"`
 }
 
 type resolutionRunner interface {
@@ -37,18 +38,18 @@ func (application *App) resolutionRead(response http.ResponseWriter, request *ht
 	switch view {
 	case "identity", "fixtures", "external", "missing", "parity", "cutover", "history", "detail":
 	default:
-		application.publicError(response, http.StatusBadRequest, "unsupported resolution view")
+		application.resolutionError(response, http.StatusBadRequest, "invalid_request", "unsupported resolution view", false, "")
 		return
 	}
 	page, err := operationPagination(request)
 	if err != nil {
-		application.publicError(response, http.StatusBadRequest, "invalid pagination")
+		application.resolutionError(response, http.StatusBadRequest, "invalid_request", "invalid pagination", false, "")
 		return
 	}
 	query := map[string]any{"page": page.Page, "page_size": page.PageSize}
 	for _, key := range []string{"provider", "status", "kind", "q", "case_key"} {
 		if utf8.RuneCountInString(request.URL.Query().Get(key)) > 256 {
-			application.publicError(response, http.StatusBadRequest, "filter is too long")
+			application.resolutionError(response, http.StatusBadRequest, "invalid_request", "filter is too long", false, "")
 			return
 		}
 		query[key] = request.URL.Query().Get(key)
@@ -56,16 +57,31 @@ func (application *App) resolutionRead(response http.ResponseWriter, request *ht
 	application.runResolution(response, request, resolutionRequest{Operation: "read", View: view, Query: query})
 }
 
+// resolutionDeadline stays below the HTTP handler timeout so a slow read
+// answers with a classified timeout instead of the generic handler response.
+const resolutionDeadline = 25 * time.Second
+
 func (application *App) runResolution(response http.ResponseWriter, request *http.Request, input resolutionRequest) {
 	response.Header().Set("Cache-Control", "no-store")
 	runner, ok := application.syncRunner.(resolutionRunner)
 	if !ok {
-		application.respondOperation(response, nil, errProductUnavailable)
+		application.resolutionError(response, http.StatusServiceUnavailable, "service_unavailable", "Resolution Center is not available in this API release", true, "")
 		return
 	}
-	result, err := runner.Resolution(request.Context(), input)
+	ctx, cancel := context.WithTimeout(request.Context(), resolutionDeadline)
+	defer cancel()
+	result, err := runner.Resolution(ctx, input)
 	if err != nil {
-		application.respondOperation(response, nil, errProductUnavailable)
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			application.resolutionError(response, http.StatusGatewayTimeout, "timeout", "The request took too long. Narrow the filters or retry.", true, "")
+		case errors.Is(err, context.Canceled):
+			application.resolutionError(response, http.StatusServiceUnavailable, "cancelled", "The request was cancelled", true, "")
+		default:
+			reference := resolutionReference()
+			application.logger.Error("resolution bridge failed", "reference", reference, "operation", input.Operation, "error", err)
+			application.resolutionError(response, http.StatusInternalServerError, "server_error", "The Resolution Center failed unexpectedly. Reference "+reference+".", true, reference)
+		}
 		return
 	}
 	if result.StatusCode == http.StatusOK && json.Valid(result.Data) {
@@ -77,11 +93,36 @@ func (application *App) runResolution(response http.ResponseWriter, request *htt
 		application.writeJSON(response, http.StatusOK, result.Data)
 		return
 	}
-	if result.StatusCode == http.StatusBadRequest || result.StatusCode == http.StatusConflict {
-		application.publicError(response, result.StatusCode, result.Error)
-		return
+	switch result.StatusCode {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity,
+		http.StatusInternalServerError, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		code := result.Code
+		if code == "" {
+			code = map[int]string{400: "invalid_request", 404: "case_not_found", 409: "decision_blocked", 422: "unsupported_scope", 500: "server_error", 503: "service_busy", 504: "timeout"}[result.StatusCode]
+		}
+		if result.StatusCode == http.StatusInternalServerError && result.Reference != "" {
+			application.logger.Error("resolution request failed", "reference", result.Reference, "operation", input.Operation)
+		}
+		application.resolutionError(response, result.StatusCode, code, result.Error, result.Retryable, result.Reference)
+	default:
+		reference := resolutionReference()
+		application.logger.Error("resolution bridge returned an unknown status", "reference", reference, "status", result.StatusCode)
+		application.resolutionError(response, http.StatusInternalServerError, "server_error", "The Resolution Center failed unexpectedly. Reference "+reference+".", true, reference)
 	}
-	application.respondOperation(response, nil, errProductUnavailable)
+}
+
+func (application *App) resolutionError(response http.ResponseWriter, status int, code, message string, retryable bool, reference string) {
+	body := map[string]any{"error": message, "code": code, "retryable": retryable}
+	if reference != "" {
+		body["reference"] = reference
+	}
+	application.writeJSON(response, status, body)
+}
+
+func resolutionReference() string {
+	var value [6]byte
+	_, _ = rand.Read(value[:])
+	return hex.EncodeToString(value[:])
 }
 
 func (runner *CommandSyncRunner) Resolution(ctx context.Context, input resolutionRequest) (resolutionResult, error) {
@@ -89,35 +130,14 @@ func (runner *CommandSyncRunner) Resolution(ctx context.Context, input resolutio
 	if err != nil {
 		return resolutionResult{}, err
 	}
-	command := exec.CommandContext(ctx, filepath.Join(runner.repoRoot, ".tools/bin/uv"),
-		"run", "--locked", "python", "-m", "football.product.resolution_center", "--repo-root", runner.repoRoot)
-	command.Dir = runner.repoRoot
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error {
-		if command.Process == nil {
-			return os.ErrProcessDone
-		}
-		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-	}
-	command.Stdin = bytes.NewReader(payload)
-	command.Env = append(os.Environ(), "DATABASE_URL="+runner.pool.Config().ConnConfig.ConnString())
-	var output boundedCommandOutput
-	command.Stdout = &output
-	if command.Run() != nil {
-		return resolutionResult{}, errProductUnavailable
-	}
-	var result resolutionResult
-	if json.Unmarshal(output.buffer.Bytes(), &result) != nil {
-		return result, errProductUnavailable
-	}
-	return result, nil
+	return runner.resolutionPool().run(ctx, payload)
 }
 
-type boundedCommandOutput struct{ buffer bytes.Buffer }
-
-func (output *boundedCommandOutput) Write(payload []byte) (int, error) {
-	if output.buffer.Len()+len(payload) > 2*1024*1024 {
-		return 0, errors.New("command response too large")
-	}
-	return output.buffer.Write(payload)
+func (runner *CommandSyncRunner) resolutionPool() *resolutionWorkers {
+	runner.resolutionOnce.Do(func() {
+		runner.resolutionWorkers = newResolutionWorkers(resolutionWorkerCount, func() (*resolutionWorker, error) {
+			return startResolutionWorker(runner.repoRoot, runner.pool.Config().ConnConfig.ConnString())
+		})
+	})
+	return runner.resolutionWorkers
 }

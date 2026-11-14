@@ -28,7 +28,7 @@ func (application *App) resolutionPreview(response http.ResponseWriter, request 
 
 func (application *App) resolutionApply(response http.ResponseWriter, request *http.Request) {
 	if !validAdminToken(application.config.AdminCLIToken, request.Header.Get("Authorization")) {
-		application.publicError(response, http.StatusForbidden, "authenticated owner approval required")
+		application.resolutionError(response, http.StatusForbidden, "owner_approval_required", "authenticated owner approval required", false, "")
 		return
 	}
 	var decision resolutionDecision
@@ -36,7 +36,7 @@ func (application *App) resolutionApply(response http.ResponseWriter, request *h
 		return
 	}
 	if !validResolutionApproval(decision) {
-		application.publicError(response, http.StatusBadRequest, "explicit approval and preview version required")
+		application.resolutionError(response, http.StatusBadRequest, "invalid_request", "explicit approval and preview version required", false, "")
 		return
 	}
 	identity := sha256.Sum256([]byte(application.config.AdminCLIToken))
@@ -52,11 +52,11 @@ func (application *App) decodeResolution(response http.ResponseWriter, request *
 	decoder := json.NewDecoder(http.MaxBytesReader(response, request.Body, 128*1024))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(body) != nil {
-		application.publicError(response, http.StatusBadRequest, "invalid resolution request")
+		application.resolutionError(response, http.StatusBadRequest, "invalid_request", "invalid resolution request", false, "")
 		return false
 	}
 	if decoder.Decode(&struct{}{}) != io.EOF {
-		application.publicError(response, http.StatusBadRequest, "one JSON request required")
+		application.resolutionError(response, http.StatusBadRequest, "invalid_request", "one JSON request required", false, "")
 		return false
 	}
 	return true
@@ -65,12 +65,12 @@ func (application *App) decodeResolution(response http.ResponseWriter, request *
 func (application *App) resolutionBatch(response http.ResponseWriter, request *http.Request) {
 	operationName := map[string]string{"batch-preview": "batch_preview", "batch-apply": "batch_apply"}[request.PathValue("operation")]
 	if operationName == "" {
-		application.publicError(response, http.StatusBadRequest, "unsupported batch operation")
+		application.resolutionError(response, http.StatusBadRequest, "invalid_request", "unsupported batch operation", false, "")
 		return
 	}
 	applying := operationName == "batch_apply"
 	if applying && !validAdminToken(application.config.AdminCLIToken, request.Header.Get("Authorization")) {
-		application.publicError(response, http.StatusForbidden, "authenticated owner approval required")
+		application.resolutionError(response, http.StatusForbidden, "owner_approval_required", "authenticated owner approval required", false, "")
 		return
 	}
 	var body struct {
@@ -80,7 +80,7 @@ func (application *App) resolutionBatch(response http.ResponseWriter, request *h
 		return
 	}
 	if len(body.Requests) < 1 || len(body.Requests) > 20 {
-		application.publicError(response, http.StatusBadRequest, "review between 1 and 20 cases")
+		application.resolutionError(response, http.StatusBadRequest, "invalid_request", "review between 1 and 20 cases", false, "")
 		return
 	}
 	operation, actor := "batch_preview", ""
@@ -88,7 +88,7 @@ func (application *App) resolutionBatch(response http.ResponseWriter, request *h
 		operation = "batch_apply"
 		for _, decision := range body.Requests {
 			if !validResolutionApproval(decision) {
-				application.publicError(response, http.StatusBadRequest, "explicit per-case approval and preview version required")
+				application.resolutionError(response, http.StatusBadRequest, "invalid_request", "explicit per-case approval and preview version required", false, "")
 				return
 			}
 		}
