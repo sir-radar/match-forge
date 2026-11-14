@@ -258,6 +258,53 @@ def test_recovery_leaves_the_live_sync_reserve_untouched(
     assert world.calls == [OLD.date()]
 
 
+def test_a_later_run_during_the_reserve_hold_defers_without_failing(
+    recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    later = OLD + timedelta(days=1)
+    world = ApiFootballWorld(
+        recovery_connection, tmp_path, monkeypatch, {841: (OLD, "NS"), 842: (later, "NS")}
+    )
+    recovery_connection.execute(
+        """INSERT INTO football.provider_request_budgets
+           (provider_code,window_date,requests_used,remaining_requests)
+           VALUES('api_football',(statement_timestamp() AT TIME ZONE 'UTC')::date,50,50)
+           ON CONFLICT (provider_code,window_date) DO UPDATE SET remaining_requests=50"""
+    )
+    recovery_connection.commit()
+    first = world.run(reserve=50)
+    assert first["failed"] == 0 and first["failure_reasons"] == {"API_FOOTBALL_LIVE_RESERVE": 1}
+    # The next scheduled run finds the recorded hold and still owes the other date.
+    second = world.run(reserve=50)
+    assert world.calls == [] and second["attempted_requests"] == 0
+    assert second["failed"] == 0 and second["status"] == "COMPLETED"
+    assert second["failure_reasons"] == {"API_FOOTBALL_LIVE_RESERVE": 1}
+    assert second["deferred_until"] is not None
+
+
+def test_a_provider_cooldown_still_fails_the_run(
+    recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    later = OLD + timedelta(days=1)
+    world = ApiFootballWorld(
+        recovery_connection, tmp_path, monkeypatch, {851: (OLD, "NS"), 852: (later, "NS")}
+    )
+    # The provider deferred an earlier request for 851; 852 is still due.
+    recovery_connection.execute(
+        """INSERT INTO football.product_result_recovery_state
+           (fixture_id,provider_code,purpose,outcome,attempts,first_checked_at,
+            last_checked_at,next_check_at,detail)
+           VALUES(%s,'api_football','RECOVERY','PROVIDER_RATE_LIMITED',1,
+                  clock_timestamp(),clock_timestamp(),clock_timestamp()+interval '1 hour',
+                  'PROVIDER_COOLDOWN')""",
+        (world.fixture(851),),
+    )
+    recovery_connection.commit()
+    report = world.run()
+    assert world.calls == [] and report["failed"] == 1
+    assert report["failure_reasons"] == {"PROVIDER_COOLDOWN": 1}
+
+
 def _unmapped_retained_final(
     connection: psycopg.Connection[Any], tmp_path: Path
 ) -> tuple[OperationalProviderSync, UUID, Any]:
