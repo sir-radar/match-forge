@@ -37,6 +37,7 @@ from football.product.history_coverage import history_coverage
 from football.product.history_requests import HistoryDeferred, HistoryRequestBudget
 from football.product.history_worker import HistorySyncWorker
 from football.product.identity_admission import RetainedEvidenceChanged
+from football.product.identity_backlog import add_backlog_arguments, run_backlog
 from football.product.openfootball import run_backfill as run_openfootball_backfill
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.provider_history_scopes import discover_fotmob, discover_pitchapi, run_scopes
@@ -243,6 +244,11 @@ def build_parser() -> argparse.ArgumentParser:
     review.add_argument("--limit", type=int, default=100)
     review.add_argument("--provider-match-id")
     review.add_argument("--fixture-id", type=UUID)
+    backlog = commands.add_parser(
+        "identity-backlog",
+        help="Read-only evidence scores, duplicate worklist and Resolution Center plan",
+    )
+    add_backlog_arguments(backlog)
     preview = commands.add_parser("development-provider-preview")
     preview.add_argument("--fixture-id", type=UUID, required=True)
     preview.add_argument("--knowledge-cutoff", type=datetime.fromisoformat, required=True)
@@ -277,8 +283,10 @@ def main(argv: list[str] | None = None) -> int:
         "provider-mapping-review",
         "external-binding-review",
         "recover-external-bindings",
+        "identity-backlog",
     }:
         return {
+            "identity-backlog": run_backlog,
             "provider-mapping-review": _run_provider_mapping_review,
             "external-binding-review": _run_external_binding_review,
             "recover-external-bindings": _run_external_binding_recovery,
