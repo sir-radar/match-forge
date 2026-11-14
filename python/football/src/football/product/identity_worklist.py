@@ -1,0 +1,319 @@
+"""Read-only duplicate worklist for verified fixtures that still lack a qualified result.
+
+A *twin* is another canonical fixture within two hours of a verified recovery candidate
+whose teams are the same canonical teams or carry the same normalized names. Names only
+discover twins; they never decide a tier. The tier is decided by identity:
+
+* tier 1: same teams, same competition and exact kickoff, either as canonical fixture
+  rows or through the twin's provider IDs whose current mappings are trusted;
+* tier 2: same teams and exact kickoff, different competition;
+* tier 3: anything else.
+
+Every case names the provider match that the Resolution Center would bind with
+``RESOLVE_DUPLICATE``; this module never applies it.
+"""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from psycopg import Connection
+
+from football.product.domain import normalize_team_name
+
+TWIN_WINDOW_HOURS = 2
+
+
+@dataclass(frozen=True, slots=True)
+class FixtureRow:
+    fixture_id: UUID
+    competition_id: UUID
+    home: UUID
+    away: UUID
+    home_name: str
+    away_name: str
+    kickoff_at: datetime
+    status: str | None
+    home_score: int | None
+    away_score: int | None
+    identity_status: str
+    providers: tuple[str, ...]
+    history: bool
+
+    def score(self) -> str | None:
+        if self.home_score is None or self.away_score is None:
+            return None
+        return f"{self.home_score}-{self.away_score}"
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderMatch:
+    provider_code: str
+    provider_match_id: str
+    canonical_fixture_id: UUID
+    provider_competition_id: str
+    home: str
+    away: str
+    kickoff_at: datetime
+    source_snapshot_id: UUID
+    status: str | None
+    home_score: int | None
+    away_score: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class TrustedIdentities:
+    """Current trusted provider mappings: (provider, provider ID) -> canonical UUID."""
+
+    teams: Mapping[tuple[str, str], UUID]
+    competitions: Mapping[tuple[str, str], UUID]
+
+
+def names_match(candidate: FixtureRow, twin: FixtureRow) -> bool:
+    return all(
+        left_id == right_id or normalize_team_name(left) == normalize_team_name(right)
+        for left_id, right_id, left, right in (
+            (candidate.home, twin.home, candidate.home_name, twin.home_name),
+            (candidate.away, twin.away, candidate.away_name, twin.away_name),
+        )
+    )
+
+
+def mapped_identity(
+    candidate: FixtureRow, match: ProviderMatch, trusted: TrustedIdentities
+) -> tuple[bool, bool]:
+    """Whether the twin's provider IDs resolve, through trusted mappings, to the candidate."""
+    code = match.provider_code
+    teams = (
+        trusted.teams.get((code, match.home)) == candidate.home
+        and trusted.teams.get((code, match.away)) == candidate.away
+    )
+    competition = (
+        trusted.competitions.get((code, match.provider_competition_id)) == candidate.competition_id
+    )
+    return teams, competition
+
+
+def tier_of(same_teams: bool, same_competition: bool, same_kickoff: bool) -> int:
+    if same_teams and same_kickoff:
+        return 1 if same_competition else 2
+    return 3
+
+
+def build_case(
+    candidate: FixtureRow,
+    reason: str,
+    twin: FixtureRow,
+    matches: Iterable[ProviderMatch],
+    trusted: TrustedIdentities,
+) -> dict[str, Any]:
+    fixture_teams = (candidate.home, candidate.away) == (twin.home, twin.away)
+    fixture_competition = candidate.competition_id == twin.competition_id
+    same_kickoff = candidate.kickoff_at == twin.kickoff_at
+    fixture_tier = tier_of(fixture_teams, fixture_competition, same_kickoff)
+    best: tuple[int, ProviderMatch | None, bool, bool] = (4, None, False, False)
+    for item in matches:
+        teams, competition = mapped_identity(candidate, item, trusted)
+        tier = tier_of(
+            fixture_teams or teams,
+            fixture_competition or competition,
+            same_kickoff and item.kickoff_at == candidate.kickoff_at,
+        )
+        if tier < best[0]:
+            best = (tier, item, teams, competition)
+    _, match, mapped_teams, mapped_competition = best
+    tier = min(fixture_tier, best[0])
+    twin_score = twin.score()
+    if match is not None and match.home_score is not None and match.away_score is not None:
+        twin_score = f"{match.home_score}-{match.away_score}"
+    return {
+        "candidate": str(candidate.fixture_id),
+        "reason": reason,
+        "case_key": f"fixture_record:{twin.fixture_id}",
+        "twin": str(twin.fixture_id),
+        "twin_identity": twin.identity_status,
+        "twin_providers": ",".join(twin.providers),
+        "same_teams": fixture_teams,
+        "same_teams_mapped": mapped_teams,
+        "same_competition": fixture_competition,
+        "same_competition_mapped": mapped_competition,
+        "same_kickoff": same_kickoff,
+        "kickoff_delta_minutes": int(
+            (twin.kickoff_at - candidate.kickoff_at).total_seconds() // 60
+        ),
+        "score": candidate.score(),
+        "twin_score": twin_score,
+        "score_agrees": None
+        if candidate.score() is None or twin_score is None
+        else candidate.score() == twin_score,
+        "twin_history": twin.history,
+        "tier": tier,
+        "tier_fixture_rows": tier_of(fixture_teams, fixture_competition, same_kickoff),
+        "provider_case": _provider_case(match),
+    }
+
+
+def _provider_case(match: ProviderMatch | None) -> dict[str, str] | None:
+    if match is None:
+        return None
+    return {
+        "case_key": f"fixture:{match.provider_code}:{match.provider_match_id}",
+        "provider_code": match.provider_code,
+        "provider_match_id": match.provider_match_id,
+        "provider_competition_id": match.provider_competition_id,
+        "provider_home_team_id": match.home,
+        "provider_away_team_id": match.away,
+        "source_snapshot_id": str(match.source_snapshot_id),
+    }
+
+
+def build_worklist(
+    candidates: Mapping[UUID, str],
+    fixtures: Mapping[UUID, FixtureRow],
+    matches: Mapping[UUID, list[ProviderMatch]],
+    trusted: TrustedIdentities,
+) -> list[dict[str, Any]]:
+    by_hour: dict[datetime, list[FixtureRow]] = defaultdict(list)
+    for row in fixtures.values():
+        by_hour[row.kickoff_at.replace(minute=0, second=0, microsecond=0)].append(row)
+    cases = []
+    for key, reason in candidates.items():
+        candidate = fixtures[key]
+        for twin in _near(candidate, by_hour):
+            if twin.fixture_id != key and names_match(candidate, twin):
+                cases.append(
+                    build_case(candidate, reason, twin, matches.get(twin.fixture_id, []), trusted)
+                )
+    return sorted(cases, key=lambda item: (item["tier"], item["candidate"], item["twin"]))
+
+
+def _near(candidate: FixtureRow, by_hour: Mapping[datetime, list[FixtureRow]]) -> list[FixtureRow]:
+    hour = candidate.kickoff_at.replace(minute=0, second=0, microsecond=0)
+    window = TWIN_WINDOW_HOURS * 3600
+    rows = []
+    for offset in range(-TWIN_WINDOW_HOURS - 1, TWIN_WINDOW_HOURS + 2):
+        for row in by_hour.get(hour + timedelta(hours=offset), []):
+            if abs((row.kickoff_at - candidate.kickoff_at).total_seconds()) <= window:
+                rows.append(row)
+    return rows
+
+
+def summarize(cases: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    cases = list(cases)
+    return {
+        "cases": len(cases),
+        "candidates": len({item["candidate"] for item in cases}),
+        "tiers": dict(sorted(Counter(item["tier"] for item in cases).items())),
+        "tiers_fixture_rows": dict(
+            sorted(Counter(item["tier_fixture_rows"] for item in cases).items())
+        ),
+        "tier1_score_agrees": sum(
+            item["tier"] == 1 and item["score_agrees"] is True for item in cases
+        ),
+        "score_mismatches": sum(item["score_agrees"] is False for item in cases),
+        "kickoff_moved": sum(not item["same_kickoff"] for item in cases),
+    }
+
+
+# -- Database loading (read-only) -------------------------------------------------------
+
+_FIXTURES = """
+WITH candidate AS (
+    SELECT fixture_id, recovery_reason, kickoff_at
+    FROM football.product_result_recovery_candidates WHERE identity_status = 'VERIFIED'
+), nearby AS (
+    SELECT DISTINCT f.fixture_id FROM football.product_fixtures f
+    JOIN candidate c ON f.kickoff_at BETWEEN c.kickoff_at - make_interval(hours => %(hours)s)
+                                         AND c.kickoff_at + make_interval(hours => %(hours)s)
+    WHERE NOT EXISTS (
+        SELECT 1 FROM football.fixture_identity_resolutions r
+        WHERE r.member_fixture_id = f.fixture_id AND r.active
+          AND r.representative_fixture_id <> f.fixture_id)
+       OR f.fixture_id IN (SELECT fixture_id FROM candidate)
+)
+SELECT f.fixture_id, f.competition_id, e.home, e.away, home.name, away.name, f.kickoff_at,
+       f.status, f.home_score, f.away_score, f.identity_status,
+       ARRAY(SELECT DISTINCT p.code FROM football.match_provider_mappings m
+             JOIN football.providers p ON p.id = m.provider_id
+             WHERE m.match_id = f.fixture_id AND m.valid_to IS NULL ORDER BY p.code),
+       EXISTS (SELECT 1 FROM football.product_team_match_history h
+               WHERE h.fixture_id = f.fixture_id),
+       (SELECT recovery_reason FROM candidate c WHERE c.fixture_id = f.fixture_id)
+FROM nearby n JOIN football.product_fixtures f ON f.fixture_id = n.fixture_id
+CROSS JOIN LATERAL (SELECT
+    football.product_fixture_team_at(f.fixture_id, f.home_team_id, statement_timestamp()) home,
+    football.product_fixture_team_at(f.fixture_id, f.away_team_id, statement_timestamp()) away
+) e
+JOIN football.product_teams home ON home.team_id = e.home
+JOIN football.product_teams away ON away.team_id = e.away
+"""
+
+_PROVIDER_MATCHES = """
+SELECT DISTINCT ON (o.provider_code, o.provider_match_id)
+       o.provider_code, o.provider_match_id, o.canonical_fixture_id, o.provider_competition_id,
+       o.provider_home_team_id, o.provider_away_team_id, o.kickoff_at, o.source_snapshot_id,
+       o.canonical_status, o.home_score, o.away_score
+FROM football.product_provider_fixture_observations o
+WHERE o.canonical_fixture_id = ANY(%s) AND o.provider_home_team_id IS NOT NULL
+  AND o.provider_away_team_id IS NOT NULL AND o.provider_competition_id IS NOT NULL
+ORDER BY o.provider_code, o.provider_match_id, o.observed_at DESC, o.observation_id DESC
+"""
+
+_TRUSTED = """
+SELECT 'team', p.code, m.provider_team_id, m.effective_team_id
+FROM football.product_effective_team_mappings m JOIN football.providers p ON p.id = m.provider_id
+WHERE m.valid_to IS NULL AND football.product_mapping_trusted('team', m.id, m.effective_team_id)
+UNION ALL
+SELECT 'competition', p.code, m.provider_competition_id, m.competition_id
+FROM football.competition_provider_mappings m JOIN football.providers p ON p.id = m.provider_id
+WHERE m.valid_to IS NULL
+  AND football.product_mapping_trusted('competition', m.id, m.competition_id)
+"""
+
+
+def load_worklist_inputs(
+    connection: Connection[Any],
+) -> tuple[dict[UUID, str], dict[UUID, FixtureRow], dict[UUID, list[ProviderMatch]]]:
+    candidates: dict[UUID, str] = {}
+    fixtures: dict[UUID, FixtureRow] = {}
+    for row in connection.execute(_FIXTURES, {"hours": TWIN_WINDOW_HOURS}):
+        fixtures[row[0]] = FixtureRow(
+            row[0],
+            row[1],
+            row[2],
+            row[3],
+            row[4],
+            row[5],
+            row[6],
+            row[7],
+            row[8],
+            row[9],
+            row[10],
+            tuple(row[11]),
+            row[12],
+        )
+        if row[13] is not None and row[10] == "VERIFIED":
+            candidates[row[0]] = row[13]
+    matches: dict[UUID, list[ProviderMatch]] = defaultdict(list)
+    for match_row in connection.execute(_PROVIDER_MATCHES, (list(fixtures),)):
+        match = ProviderMatch(*match_row)
+        matches[match.canonical_fixture_id].append(match)
+    return candidates, fixtures, matches
+
+
+def load_trusted(connection: Connection[Any]) -> TrustedIdentities:
+    teams: dict[tuple[str, str], UUID] = {}
+    competitions: dict[tuple[str, str], UUID] = {}
+    for kind, provider, identifier, canonical in connection.execute(_TRUSTED):
+        (teams if kind == "team" else competitions)[(provider, identifier)] = canonical
+    return TrustedIdentities(teams, competitions)
+
+
+def duplicate_worklist(connection: Connection[Any]) -> list[dict[str, Any]]:
+    candidates, fixtures, matches = load_worklist_inputs(connection)
+    return build_worklist(candidates, fixtures, matches, load_trusted(connection))
