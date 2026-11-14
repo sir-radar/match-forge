@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from stat import S_ISREG
 from typing import Any
 from uuid import UUID
 
 from jsonschema import ValidationError
 from psycopg import Connection
 
-from football.integrity import PostgresIntegrityVerifier, verify_raw_resource_file
+from football.integrity import (
+    PostgresIntegrityVerifier,
+    _raw_relative_path,
+    verify_raw_resource_file,
+)
 from football.product.domain import sha256_json
 from football.product.historical_manifest import verify_manifest
 from football.product.identity_admission import _retained_payload
@@ -44,13 +50,20 @@ def resource_check(root: Path, row: tuple[Any, ...]) -> dict[str, Any]:
     }
 
 
-def resource_path(root: Path, row: tuple[Any, ...]) -> str:
+def resource_path(
+    root: Path, row: tuple[Any, ...], manifests: dict[tuple[Any, ...], Any] | None = None
+) -> str:
     provider, manifest, _, identity, revision, git_sha, _, path = row[:8]
     if revision.startswith("manifest-v1:"):
         version = revision.removeprefix("manifest-v1:").rsplit(":", 1)[0]
-        value, digest = verify_manifest(
-            root, manifest, provider, identity, version, verify_resources=False
-        )
+        key = (manifest, provider, identity, version)
+        if manifests is None or key not in manifests:
+            verified = verify_manifest(
+                root, manifest, provider, identity, version, verify_resources=False
+            )
+            if manifests is not None:
+                manifests[key] = verified
+        value, digest = verified if manifests is None else manifests[key]
         if digest != row[2]:
             raise ValueError("manifest checksum mismatch")
         entries = [entry for entry in value["resources"] if entry["provider_path"] == path]
@@ -58,6 +71,48 @@ def resource_path(root: Path, row: tuple[Any, ...]) -> str:
             raise ValueError("source path is not unique in manifest")
         return str(entries[0]["raw_path"])
     return f"openfootball/{git_sha}/{path}" if provider == "openfootball" else str(manifest)
+
+
+def quick_resource_check(
+    root: str, row: tuple[Any, ...], manifests: dict[tuple[Any, ...], Any]
+) -> dict[str, Any] | None:
+    """Check presence and registered size only; opening the case verifies the checksum.
+
+    ``root`` is the resolved data directory. Paths are only stat-ed, never read,
+    so a lexical containment check replaces a per-file ``realpath``.
+    """
+    relative: str | None = _raw_relative_path(row[0], row[4], row[7], row[8])
+    try:
+        try:
+            if relative is None:
+                raise FileNotFoundError
+            status = os.lstat(contained(root, relative))
+        except FileNotFoundError:
+            # Like the full check, fall back to the registered manifest's layout.
+            relative = resource_path(Path(root), row, manifests)
+            status = os.lstat(contained(root, relative))
+    except FileNotFoundError:
+        return {"path": relative, "reason": "REGISTERED_FILE_MISSING"}
+    except (OSError, ValueError, KeyError, TypeError, ValidationError):
+        return {"path": relative, "reason": "REGISTERED_LAYOUT_UNVERIFIABLE"}
+    if not S_ISREG(status.st_mode):
+        return {"path": relative, "reason": "REGISTERED_PATH_NOT_A_REGULAR_FILE"}
+    if status.st_size != row[9]:
+        return {"path": relative, "reason": "REGISTERED_SIZE_MISMATCH"}
+    return None
+
+
+def contained(root: str, relative: str) -> str:
+    if (
+        not relative
+        or relative.startswith("/")
+        or "\\" in relative
+        or "//" in relative
+        or "/../" in f"/{relative}/"
+        or "/./" in f"/{relative}/"
+    ):
+        raise ValueError("registered path must be a normalized relative path")
+    return f"{root}/{relative}"
 
 
 def data_detail(connection: Connection[Any], root: Path, case_key: str) -> dict[str, Any]:
@@ -185,19 +240,24 @@ def dataset_detail(connection: Connection[Any], root: Path, key: UUID) -> dict[s
 
 
 def missing_page(connection: Connection[Any], root: Path, query: dict[str, Any]) -> dict[str, Any]:
-    # Full registered inventory is checked; results are never inferred from an older report.
+    # The full registered inventory is checked; results are never inferred from an older report.
+    # Listing checks presence and size so it stays interactive; hashing every
+    # registered file (gigabytes) on each read timed out. Case detail hashes.
     items = []
+    manifests: dict[tuple[Any, ...], Any] = {}
+    resolved = str(root.resolve())
     for row in connection.execute(RESOURCE_SELECT + " ORDER BY r.id").fetchall():
-        check = resource_check(root, row)
-        if check["status"] != "PASS":
+        problem = quick_resource_check(resolved, row, manifests)
+        if problem is not None:
             items.append(
                 {
                     "case_key": f"resource:{row[6]}",
                     "kind": "resource",
                     "provider": row[0],
                     "status": "BLOCKED",
-                    "reason": check["reason"],
+                    "reason": problem["reason"],
                     "name": row[7],
+                    "verification_path": problem["path"],
                     "sha256": row[8],
                     "source_snapshot_id": str(row[11]),
                 }
@@ -237,7 +297,8 @@ def missing_page(connection: Connection[Any], root: Path, query: dict[str, Any])
         "total": len(filtered),
         "counts": {"BLOCKED": len(filtered)},
         "groups": [],
-        "scope": "REGISTERED_FILE_BYTES; full logical dataset integrity is checked in case details",
+        "scope": "REGISTERED_FILE_PRESENCE_AND_SIZE; checksums and full dataset integrity "
+        "are verified when a case is opened",
     }
 
 
