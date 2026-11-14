@@ -1390,6 +1390,31 @@ replacement mapping recorded after kickoff can settle a capture when an active
 duplicate resolution and retained provider decision corroborate the same native
 fixture. These reviewed bindings receive no retroactive prospective credit.
 
+#### Collector and registry
+
+The current Python collector selects from four deployed parsers. The source
+registry stores access and adapter status independently. The collector
+selects parsers before opening its database connection, so changing a
+registry row alone cannot activate or pause collection. Manual imports use
+the same prediction store without making a web request. Forebet records a
+disabled observation without fetching the site.
+
+R2Bet uses a date query and can supply a native fixture reference. 1960Tips
+and MatchOutlook expose yesterday, today and tomorrow pages. SlyBet checks
+two URLs for dated sections. Historical recovery can look up a missing
+R2Bet or 1960Tips binding where retained evidence warrants it. Other sources
+can use contextual association with verified date and fixture evidence.
+These provider-specific capabilities do not need to become prerequisites
+for every source.
+
+Source management needs to resolve collection eligibility from PostgreSQL
+before making requests and again before publishing a run. A deployed parser
+or supported declarative engine must execute the approved configuration.
+Each attempt should record the revision used and preserve the distinction
+between a skipped run, a failed run and a valid empty page. Collection should
+continue through the existing Go sync runner and Python importer, with
+association and settlement consuming the same stored prediction evidence.
+
 #### Contextual association
 
 `EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2` links a pick without a verified
