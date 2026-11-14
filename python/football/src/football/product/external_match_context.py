@@ -22,10 +22,37 @@ CompetitionRelation = Literal["MATCH", "COMPATIBLE", "UNKNOWN", "CONFLICT"]
 _AFFIXES = frozenset(
     {"fc", "cf", "afc", "sc", "club", "fk", "sk", "ac", "as", "cd", "ud", "sv", "if", "bk"}
     | {"nk", "ks", "sd", "ca", "cfc", "kv", "kfc", "calcio"}
+    | {"ik", "ff", "il", "aif", "tc", "sl", "us", "ss", "jk", "hnk", "hsk", "ofk", "pfc"}
+    | {"fbc", "vfb", "vfl", "ssv", "bsc"}
 )
-_WOMEN = frozenset({"w", "women", "womens", "woman", "ladies", "fem", "femenino", "feminine"})
+_WOMEN = frozenset(
+    {"w", "women", "womens", "woman", "ladies", "fem", "femenino", "feminine", "wfc", "lfc"}
+)
 _RESERVE = frozenset({"ii", "reserve", "reserves", "res", "jong"})
-_TOKEN_VARIANTS = {"utd": "united", "turkiye": "turkey", "czechia": "czech"}
+_TOKEN_VARIANTS = {
+    "utd": "united",
+    "turkiye": "turkey",
+    "czechia": "czech",
+    # English exonyms of club cities, mapped to the local spelling after folding.
+    "munich": "munchen",
+    "vienna": "wien",
+    "prague": "praha",
+    "cologne": "koln",
+    "lisbon": "lisboa",
+    "belgrade": "beograd",
+    "bucharest": "bucuresti",
+    "kiev": "kyiv",
+}
+# Letters NFKD does not decompose into a base letter and a combining mark.
+_TRANSLITERATION = str.maketrans(
+    {"æ": "ae", "ø": "o", "œ": "oe", "ß": "ss", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "ı": "i"}
+)
+# German and Scandinavian vowels are printed as "ae", "oe", "ue" and "aa" by some
+# sources and as single letters by others; names compare on the single-letter form.
+_DIGRAPHS = re.compile(r"(?<=[a-z])([aou])e|(a)a")
+# A short club number ("Schalke 04", "SV 07 Elversberg") is part of a club's full name
+# that sources freely omit. Founding years stay: they separate retained records.
+_CLUB_NUMBER = re.compile(r"0[0-9]")
 # Different spellings of the same national side or club seen on supported sources.
 _PHRASE_VARIANTS = {
     "czech republic": "czech",
@@ -52,7 +79,7 @@ class NameForm:
 
 
 def fold(text: str) -> str:
-    decomposed = unicodedata.normalize("NFKD", text.casefold())
+    decomposed = unicodedata.normalize("NFKD", text.casefold().translate(_TRANSLITERATION))
     return "".join(character for character in decomposed if not unicodedata.combining(character))
 
 
@@ -60,9 +87,11 @@ def fold(text: str) -> str:
 def name_form(text: str) -> NameForm:
     tokens = [
         # A dotted number such as "1." is an ordinal, not an abbreviation.
-        (match[1], bool(match[2]) and not match[1].isdigit())
+        (_single_vowels(match[1]), bool(match[2]) and not match[1].isdigit())
         for match in re.finditer(r"([a-z0-9]+)(\.*)", fold(text).replace("&", " and "))
     ]
+    if any(not word.isdigit() for word, _ in tokens):
+        tokens = [token for token in tokens if not _CLUB_NUMBER.fullmatch(token[0])]
     markers: set[str] = set()
     core: list[tuple[str, bool]] = []
     index = 0
@@ -80,6 +109,10 @@ def name_form(text: str) -> NameForm:
             core.append((_TOKEN_VARIANTS.get(word, word), abbreviated))
         index += 1
     return NameForm(_phrase_variant(tuple(core)), frozenset(markers), normalize_team_name(text))
+
+
+def _single_vowels(word: str) -> str:
+    return _DIGRAPHS.sub(lambda vowel: vowel[1] or vowel[2], word)
 
 
 def _marker(word: str, index: int, length: int) -> str:

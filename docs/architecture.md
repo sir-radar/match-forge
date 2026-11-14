@@ -1392,7 +1392,7 @@ fixture. These reviewed bindings receive no retroactive prospective credit.
 
 #### Contextual association
 
-`EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V1` links a pick without a verified
+`EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2` links a pick without a verified
 native ID to one existing fixture for external settlement only. It never
 creates provider mappings, identity admissions, duplicate resolutions or
 history rows, and verified bindings always take precedence. The policy reads
@@ -1400,16 +1400,25 @@ teams, competition, kickoff and identity resolutions, never status or scores:
 
 - Team names match exactly, through retained aliases, or by abbreviation or
   omitted trailing words. Women's, youth and reserve markers must agree.
+  Names compare after transliteration (æ, ø, ß; "ae", "oe", "ue" and "aa"
+  read as one vowel), without club-form words such as VfB, IK or TC, without
+  short club numbers such as "04", and with English city exonyms (Munich,
+  Vienna, Prague) read as the local spelling. "WFC" and "LFC" mark women's
+  sides.
 - Country, tier and cup-or-league facts in the source label can conflict;
   free-text competition names only support a match.
 - The kickoff must fall on the source's publication day in its timezone
   (R2Bet UTC+01:00; others UTC or the collector's day), or within three hours
-  of that day's midnight.
+  of that day's midnight. A kickoff on the neighbouring day also qualifies
+  when the source names the fixture's competition (`UNIQUE_ADJACENT_DAY`),
+  because some pages list a pick under the day after kickoff.
 - Exactly one fixture must survive after confirmed duplicate resolutions. A
   single VERIFIED record whose rivals are PROVISIONAL copies at the identical
   kickoff qualifies; any other twin, a reversal, a date offset, a reschedule,
   conflicting source evidence or a missing competition with abbreviated names
   goes to review.
+- V2 replaced V1 on 2026-11-14 with the name and neighbouring-day rules above.
+  Decisions keep the version they were made under; owner reviews are unchanged.
 
 Decisions are appended to `football.external_prediction_context_matches`
 with the candidate set and reasons (`NEEDS_REVIEW` and `UNMATCHED` included)

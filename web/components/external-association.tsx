@@ -19,6 +19,7 @@ const EXPLANATIONS: Record<string, string> = {
   VERIFIED_PROVIDER_ID: "The source's fixture ID matches a verified provider mapping.",
   UNIQUE_SAME_DAY: "Teams, home/away order, competition and the source's day point to exactly one fixture.",
   UNIQUE_MIDNIGHT_ADJACENT: "One fixture fits; it kicks off within three hours of the source day's midnight.",
+  UNIQUE_ADJACENT_DAY: "One fixture in the source's named competition fits; it kicks off on the neighbouring day.",
   UNIQUE_EXACT_KICKOFF: "The source's kickoff time and teams point to exactly one fixture.",
   UNIQUE_VERIFIED_TWIN: "One verified fixture fits; the other records are provisional copies at the same kickoff.",
   REVIEWED_ASSOCIATION: "An owner chose this fixture from the retained candidates.",

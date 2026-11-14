@@ -73,7 +73,7 @@ def test_unique_fixture_matches_without_native_id() -> None:
     assert (decision.classification, decision.reason) == ("CONTEXTUAL_MATCH", "UNIQUE_SAME_DAY")
     assert decision.fixture_id == target.fixture_id
     evidence = decision.evidence(source())
-    assert evidence["policy_version"] == "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V1"
+    assert evidence["policy_version"] == "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2"
     assert evidence["candidates"][0]["home_rule"] == "EXACT"
 
 
@@ -92,6 +92,24 @@ def test_unique_fixture_matches_without_native_id() -> None:
         ("Madrid", "Atletico Madrid", None),
         ("Real Madrid", "Atletico Madrid", None),
         ("Dinamo B.", "Dinamo Zagreb", None),
+        # Transliterations and digraph spellings of the same letter.
+        ("Stabaek", "Stabæk", "EXACT"),
+        ("Bodoe/Glimt", "Bodø/Glimt", "EXACT"),
+        ("Borussia Moenchengladbach", "Borussia Mönchengladbach", "EXACT"),
+        ("Asane", "Åsane", "EXACT"),
+        # Club-form words, founding years and short club numbers.
+        ("IK Sirius FK", "Sirius", "EXACT"),
+        ("Stuttgart", "VfB Stuttgart", "EXACT"),
+        ("VfL Wolfsburg", "Wolfsburg", "EXACT"),
+        ("Aasane Fotball", "Åsane", "VARIANT"),
+        ("SV 07 Elversberg", "SV Elversberg", "EXACT"),
+        ("Ferencvaros", "Ferencvarosi TC", None),
+        # English exonyms of the club's city.
+        ("Bayern Munich", "Bayern München", "EXACT"),
+        ("Rapid Vienna", "Rapid Wien", "EXACT"),
+        ("Bayern Munich", "TSV 1860 München", None),
+        ("Schalke 04", "Schalke", "EXACT"),
+        ("Brighton & Hove Albion WFC", "Brighton W", "VARIANT"),
     ],
 )
 def test_team_name_variants(printed: str, catalogue: str, rule: str | None) -> None:
@@ -108,6 +126,7 @@ def test_team_name_variants(printed: str, catalogue: str, rule: str | None) -> N
         ("Barcelona B", "Barcelona"),
         ("Jong Ajax", "Ajax"),
         ("Sunderland U21", "Sunderland"),
+        ("Brighton WFC", "Brighton"),
     ],
 )
 def test_women_youth_and_reserve_sides_never_match_another_side(
@@ -152,8 +171,20 @@ def test_publication_date_and_midnight_kickoffs() -> None:
     late = fixture(kickoff=datetime(2026, 10, 18, 1, 30, tzinfo=UTC))
     assert date_relation(source(), late) == "MIDNIGHT_ADJACENT"
     next_day = fixture(kickoff=datetime(2026, 10, 18, 15, tzinfo=UTC))
-    decision = decide(source(), [next_day], COUNTRIES)
+    decision = decide(source(competition="England"), [next_day], COUNTRIES)
     assert (decision.classification, decision.reason) == ("NEEDS_REVIEW", "DATE_OFFSET")
+
+
+def test_neighbouring_day_matches_only_in_the_named_competition() -> None:
+    previous_day = fixture(kickoff=datetime(2026, 10, 16, 15, tzinfo=UTC))
+    named = decide(source(competition="ENG Premier League"), [previous_day], COUNTRIES)
+    assert (named.classification, named.reason) == ("CONTEXTUAL_MATCH", "UNIQUE_ADJACENT_DAY")
+    assert named.evidence(source())["date_relation"] == "ADJACENT_DAY"
+    country_only = decide(source(competition="England"), [previous_day], COUNTRIES)
+    assert (country_only.classification, country_only.reason) == ("NEEDS_REVIEW", "DATE_OFFSET")
+    same_day = fixture(key="today")
+    both = decide(source(competition="ENG Premier League"), [previous_day, same_day], COUNTRIES)
+    assert (both.classification, both.reason) == ("NEEDS_REVIEW", "MULTIPLE_CANDIDATES")
 
 
 def test_r2bet_day_uses_its_published_utc_plus_one_day() -> None:
