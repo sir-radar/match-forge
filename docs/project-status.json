@@ -1,6 +1,6 @@
 {
   "contract": "ProjectStatusV2",
-  "updated_at": "2026-11-14T08:45:00Z",
+  "updated_at": "2026-11-14T23:45:00Z",
   "unified_architecture_investigation": {
     "status": "PASS_WITH_WARNINGS",
     "scope": "CURRENT_TASK.md revision 3; architecture investigation/planning only",
@@ -4021,27 +4021,31 @@
     "operating_activation_evidence_ref": "docs/evidence/admin-backup-activation-2026-11-11.json"
   },
   "unified_architecture_pre_p03_result_recovery": {
-    "status": "PRE_P03_BLOCKED",
+    "status": "PRE_P03_READY",
     "branch": "main",
     "implementation_status": "MERGED_CODE_READY",
     "audit_ref": "docs/evidence/pre-p03-acquisition-audit-2026-11-13.md",
     "handoff_ref": "docs/architecture/unified-redesign-2026-11-10/PRE_P03_PROVIDER_AND_RESULT_RECOVERY_HANDOFF.md",
-    "operating_rollout_status": "PARTIALLY_APPLIED_STOPPED",
+    "operating_rollout_status": "APPLIED",
     "operating_rollout": {
       "decision_id": "AUTHORIZE_PRE_P03_OPERATING_ROLLOUT_V1",
       "decision_ref": "docs/evidence/owner-decision-authorize-pre-p03-operating-rollout-2026-11-14.json",
       "evidence_ref": "docs/evidence/pre-p03-operating-rollout-2026-11-14.json",
-      "release_git_sha": "532c70154867d4cba2779b9f776f58a136e9eb61",
+      "release_git_sha": "378f809",
       "migration": "202611140100_result_recovery",
       "migration_status": "APPLIED",
-      "result_recovery_interval": "0",
+      "result_recovery_interval": "30m",
       "preservation": "UNCHANGED_EXCEPT_ATTRIBUTED_RECOVERY",
       "recovered_results": 32,
       "external_settlement": "FUNCTIONAL_IDEMPOTENT",
       "blocking_fixes": [
-        "https://github.com/sir-radar/match-forge/pull/237"
+        "https://github.com/sir-radar/match-forge/pull/237",
+        "https://github.com/sir-radar/match-forge/pull/243",
+        "https://github.com/sir-radar/match-forge/pull/245",
+        "https://github.com/sir-radar/match-forge/pull/247",
+        "https://github.com/sir-radar/match-forge/pull/248"
       ],
-      "scheduled_recovery": "NOT_ENABLED_PENDING_LIVE_RESERVE_AND_AUTHORIZATION",
+      "scheduled_recovery": "ENABLED_VERIFIED",
       "additional_batches": {
         "decision_id": "AUTHORIZE_PRE_P03_ADDITIONAL_RECOVERY_BATCHES_V1",
         "decision_ref": "docs/evidence/owner-decision-authorize-pre-p03-additional-recovery-batches-2026-11-14.json",
@@ -4055,6 +4059,19 @@
         "tier1_applied": 17,
         "candidates_resolved": 16,
         "history_qualified": 15
+      },
+      "scheduled_recovery_evidence": {
+        "evidence_ref": "docs/evidence/pre-p03-scheduled-recovery-2026-11-14.json",
+        "migrations": [
+          "202611150100_external_contextual_associations",
+          "202611150200_external_context_noop_trigger"
+        ],
+        "final_cycles": 4,
+        "final_cycles_failed": 0,
+        "same_day_recovered": 4,
+        "recovered_today": 144,
+        "preservation": "UNCHANGED_EXCEPT_ATTRIBUTED_RECOVERY_AND_IDENTITY_APPLY",
+        "settlement": "FUNCTIONAL_IDEMPOTENT"
       }
     }
   },
