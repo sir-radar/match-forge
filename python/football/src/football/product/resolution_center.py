@@ -19,10 +19,24 @@ from football.product.resolution_batches import apply_batch, preview_batch, vali
 from football.product.resolution_cases import case_detail, case_page
 from football.product.resolution_data import missing_page
 from football.product.resolution_errors import invalid_request, report
+from football.product.resolution_guidance import item_summary
 from football.product.resolution_migration import migration_page
+from football.product.resolution_overview import overview
 from football.product.resolution_recovery import run_pending_recovery
+from football.product.resolution_results import results_page
 
-VIEWS = {"identity", "fixtures", "external", "missing", "parity", "cutover", "history", "detail"}
+VIEWS = {
+    "identity",
+    "fixtures",
+    "external",
+    "missing",
+    "results",
+    "parity",
+    "cutover",
+    "history",
+    "detail",
+    "overview",
+}
 
 ACTIONS = {
     "APPROVE",
@@ -121,13 +135,22 @@ def read_view(
     validate_query(query)
     if view not in VIEWS:
         raise invalid_request("unsupported resolution view")
+    if view == "detail":
+        return case_detail(connection, root, query.get("case_key", ""))
+    if view == "overview":
+        url = os.environ["DATABASE_URL"]
+        return overview(lambda: psycopg.connect(url, connect_timeout=5), repo, root)
     if view in {"identity", "fixtures", "external", "history"}:
-        return case_page(connection, view, query)
-    if view == "missing":
-        return missing_page(connection, root, query)
-    if view in {"parity", "cutover"}:
-        return migration_page(repo, view, query, connection)
-    return case_detail(connection, root, query.get("case_key", ""))
+        page = case_page(connection, view, query)
+    elif view == "missing":
+        page = missing_page(connection, root, query)
+    elif view == "results":
+        page = results_page(connection, query)
+    else:
+        page = migration_page(repo, view, query, connection)
+    for item in page["items"]:
+        item.update(item_summary(view, item))
+    return page
 
 
 def execute(
