@@ -24,7 +24,8 @@ from football.product.resolution_results import RESULT_CASES
 from football.product.result_recovery import RECOVERY_PROVIDERS
 
 EMPTY = {"provider": "", "status": "", "kind": "", "q": "", "case_key": ""}
-SECTION_TIMEOUT = "8s"
+# Below the 25s API deadline so a slow section is reported, not the whole overview.
+SECTION_TIMEOUT = "15s"
 
 
 def status_counts(connection: Connection[Any], cte: str) -> dict[str, int]:

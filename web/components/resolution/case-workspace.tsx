@@ -26,7 +26,12 @@ const VIEW_NOTES: Partial<Record<ResolutionView, string>> = {
 export function CaseWorkspace({ view, query, cases, detail }: { view: ResolutionView; query: ResolutionQuery; cases: AdminResult<ResolutionPage>; detail: AdminResult<CaseDetail> | null }) {
   const router = useRouter();
   const [pending, start] = useTransition();
-  const go = (next: Partial<ResolutionQuery>) => start(() => router.replace(hrefFor({ ...query, ...next }), { scroll: false }));
+  // Each navigation is a history entry so Back and Forward restore the view;
+  // typing in search replaces its entry instead of adding one per pause.
+  const go = (next: Partial<ResolutionQuery>, replace = false) => start(() => {
+    const href = hrefFor({ ...query, ...next });
+    if (replace) router.replace(href, { scroll: false }); else router.push(href, { scroll: false });
+  });
   // Keep the last good page visible when a refresh fails, marked as stale.
   // The server section keys this island by view, so state never crosses tabs.
   const [lastGood, setLastGood] = useState<ResolutionPage | null>(cases.ok ? cases.data : null);
@@ -48,7 +53,7 @@ export function CaseWorkspace({ view, query, cases, detail }: { view: Resolution
   </section>;
 }
 
-function Filters({ view, query, go, pending }: { view: ResolutionView; query: ResolutionQuery; go: (next: Partial<ResolutionQuery>) => void; pending: boolean }) {
+function Filters({ view, query, go, pending }: { view: ResolutionView; query: ResolutionQuery; go: (next: Partial<ResolutionQuery>, replace?: boolean) => void; pending: boolean }) {
   const [search, setSearch] = useState(query.q);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -56,7 +61,7 @@ function Filters({ view, query, go, pending }: { view: ResolutionView; query: Re
     setSearch(value);
     clearTimeout(timer.current);
     // Debounced: one server render per pause in typing, not per keystroke.
-    timer.current = setTimeout(() => go({ q: value.trim(), page: 1, open: "" }), SEARCH_DELAY);
+    timer.current = setTimeout(() => go({ q: value.trim(), page: 1, open: "" }, true), SEARCH_DELAY);
   };
   const kinds = KIND_OPTIONS[view];
   return <form role="search" aria-label="Filter cases" className="sync-controls flex-wrap" onSubmit={(event) => { event.preventDefault(); clearTimeout(timer.current); go({ q: search.trim(), page: 1, open: "" }); }}>
@@ -89,13 +94,17 @@ function Results({ view, query, data, detail, go, pending, stale, selected, setS
     {!!data.blockers?.length && <details className="mf-notice"><summary>Migration blockers ({data.blockers.length})</summary><ul className="list-disc pl-5">{data.blockers.map((blocker) => <li key={blocker}>{blocker}</li>)}</ul></details>}
     {!!data.groups.length && <RootCauses groups={data.groups} go={go} />}
     {stale && <p className="mf-notice mf-notice-warning">These results may be out of date. <RetryButton label="Check again" /></p>}
+    {query.open && detail && !data.items.some((item) => item.case_key === query.open) && <section aria-label="Linked case" className="mf-notice">
+      <div className="flex justify-end"><button type="button" className="mf-button" onClick={() => go({ open: "" })}>Close</button></div>
+      <CaseReview key={detail.ok ? detail.data.evidence_version : query.open} caseKey={query.open} detail={detail} go={go} />
+    </section>}
     <ul aria-label="Resolution cases" className="grid gap-px bg-[var(--high)]">
       {data.items.map((item) => {
         const key = item.case_key, open = query.open === key, region = `case-${cssId(key)}`;
         return <li key={`${key}:${String(item.event_id ?? "")}`} className="bg-[var(--container)]">
           <div className="grid items-start gap-2 p-3 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)_auto_auto] md:items-center">
             <div className="flex min-w-0 items-start gap-2">
-              {selectable && <input type="checkbox" className="mt-1" aria-label={`Select ${title(item)}`} checked={selected.includes(key)} disabled={!selected.includes(key) && selected.length >= 20} onChange={() => setSelected(selected.includes(key) ? selected.filter((value) => value !== key) : [...selected, key])} />}
+              {selectable && <input type="checkbox" className="mt-1" value={key} aria-label={`Select ${title(item)}`} checked={selected.includes(key)} disabled={!selected.includes(key) && selected.length >= 20} onChange={() => setSelected(selected.includes(key) ? selected.filter((value) => value !== key) : [...selected, key])} />}
               <div className="min-w-0"><p className="font-semibold [overflow-wrap:anywhere]">{title(item)}</p>{subtitle(item) && <p className="mf-muted text-xs [overflow-wrap:anywhere]">{subtitle(item)}</p>}</div>
             </div>
             <p className="text-sm">{item.problem}</p>

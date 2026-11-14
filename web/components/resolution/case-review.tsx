@@ -50,6 +50,9 @@ function Facts({ detail }: { detail: CaseDetail }) {
     {!!candidates.length && <><dt className="mf-muted">Candidates</dt><dd><ul>{candidates.slice(0, 10).map((item, index) => <li key={index}>{String(item.name ?? item.home_team ?? "Candidate")}{item.provider ? ` (${String(item.provider)})` : ""}{item.reason ? ` — ${plainLabel(String(item.reason))}` : ""}</li>)}</ul></dd></>}
     {!!work.length && <><dt className="mf-muted">Recovery work</dt><dd>{work.slice(0, 5).map((item) => plainLabel(String(item.state))).join(", ")}</dd></>}
     {downstream.status !== undefined && <><dt className="mf-muted">Downstream</dt><dd>{plainLabel(String(downstream.status))}</dd></>}
+    {typeof detail.current_route === "string" && <><dt className="mf-muted">Production route</dt><dd>{plainLabel(detail.current_route)}</dd></>}
+    {typeof detail.rehearsal_status === "string" && <><dt className="mf-muted">Latest rehearsal</dt><dd>{plainLabel(detail.rehearsal_status)}</dd></>}
+    {Array.isArray(detail.verification_history) && !!detail.verification_history.length && <><dt className="mf-muted">Rechecks</dt><dd><ul>{(detail.verification_history as Record<string, unknown>[]).slice(0, 5).map((item, index) => <li key={index}>{plainLabel(String(item.state))}{item.verified_at ? ` · ${new Date(String(item.verified_at)).toLocaleString("en-GB")}` : ""}</li>)}</ul></dd></>}
   </dl>;
 }
 
@@ -107,10 +110,9 @@ function ActionPanel({ caseKey, actions, recommended, downstream, onApplied }: {
         {actions.map((item) => <option key={item.action} value={item.action}>{item.label}{item.action === recommended?.action ? " (recommended)" : ""}</option>)}
       </select></label>
       <p className="mf-muted text-sm">{action.effect}</p>
-      {options.length > 1 && <fieldset className="grid gap-1"><legend>Choose the retained option</legend>
-        {options.map((option, index) => <label key={index} className="flex-row items-start gap-2"><input type="radio" name={`option-${caseKey}`} checked={choice === index} onChange={() => { reset(); setChoice(index); }} /><span>{option.label}<small className="mf-muted block">{option.basis}</small></span></label>)}
+      {options.length > 0 && <fieldset className="grid gap-1"><legend>{options.length > 1 ? "Choose the retained option" : "Retained option"}</legend>
+        {options.map((option, index) => <label key={index} className="flex-row items-start gap-2"><input type="radio" name={`option-${caseKey}`} value={JSON.stringify(option.value)} checked={choice === index} onChange={() => { reset(); setChoice(index); }} /><span>{option.label}<small className="mf-muted block">{option.basis}</small></span></label>)}
       </fieldset>}
-      {options.length === 1 && <p className="text-sm">Using: {options[0].label} <span className="mf-muted">({options[0].basis})</span></p>}
       {(action.fields ?? []).includes("recovery_path") && <label>Where the retained copy is (relative to the data directory)<input required maxLength={256} value={fields.recovery_path ?? ""} onChange={(event) => { reset(); setFields({ ...fields, recovery_path: event.target.value }); }} /><span className="mf-muted text-xs">Bytes must match the original checksum; different existing bytes are never overwritten.</span></label>}
       <label>Why<textarea required maxLength={2000} value={reason} placeholder="What you checked and why this action is right" onChange={(event) => { reset(); setReason(event.target.value); }} /></label>
       <button type="submit" className="mf-button mf-button-primary" disabled={busy || !reason.trim() || missing}>{busy && !prepared ? "Checking evidence…" : "Preview the change"}</button>

@@ -72,8 +72,8 @@
 /* Shared Admin primitives (Tailwind @apply over the existing color tokens). */
 @layer components {
   .mf-button { @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-sm border border-[var(--highest)] bg-[var(--high)] px-3 text-sm font-semibold text-[var(--ink)] hover:border-[var(--secondary)] focus-visible:outline-2 focus-visible:outline-[var(--secondary)] disabled:cursor-not-allowed disabled:opacity-50; }
-  .mf-button-primary { @apply border-[var(--primary)] bg-[var(--primary)] text-[#003824] hover:bg-[var(--secondary)]; }
-  .mf-chip { @apply inline-flex min-h-9 items-center gap-2 rounded-sm bg-[var(--high)] px-3 text-xs text-[var(--muted)] aria-pressed:bg-[var(--primary)] aria-pressed:text-[#003824] aria-[current=page]:bg-[var(--primary)] aria-[current=page]:text-[#003824]; }
+  .mf-button-primary { @apply border-[var(--primary)] bg-[var(--primary)] !text-[#003824] hover:bg-[var(--secondary)]; }
+  .mf-chip { @apply inline-flex min-h-9 items-center gap-2 rounded-sm bg-[var(--high)] px-3 text-xs text-[var(--muted)] aria-pressed:bg-[var(--primary)] aria-pressed:!text-[#003824] aria-[current=page]:bg-[var(--primary)] aria-[current=page]:!text-[#003824]; }
   .mf-badge { @apply inline-flex rounded-sm bg-[var(--high)] px-2 py-0.5 text-xs font-semibold whitespace-nowrap; }
   .mf-badge[data-priority="1"] { @apply bg-[rgb(255_180_171/.16)] text-[var(--error)]; }
   .mf-badge[data-priority="2"] { @apply bg-[rgb(78_222_163/.14)] text-[var(--primary)]; }

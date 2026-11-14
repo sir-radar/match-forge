@@ -245,7 +245,8 @@ def mapping_guidance(kind: str, detail: dict[str, Any]) -> dict[str, Any]:
                             "basis": humanize(c.get("reason")),
                         }
                         for o in corrections
-                        for c in (explicit or candidates)
+                        # Explicit crosswalks first; the correction owner qualifies each choice.
+                        for c in explicit + [c for c in candidates if c not in explicit]
                         if c.get("mapping_id")
                     ][:20],
                 )
