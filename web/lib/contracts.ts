@@ -715,6 +715,7 @@ export function parseSources(value: unknown): ExternalSource[] {
   const envelope = object(value, "sources response");
   return array(envelope.sources, "sources").map((entry) => {
     const item = object(entry, "external source");
+    if (typeof item.known_issues !== "string") throw new Error("known_issues must be a string");
     return {
       prospectively_captured_selections: item.prospectively_captured_selections === undefined ? undefined : integer(item.prospectively_captured_selections, "prospectively_captured_selections", 0),
       retrospectively_captured_selections: item.retrospectively_captured_selections === undefined ? undefined : integer(item.retrospectively_captured_selections, "retrospectively_captured_selections", 0),
@@ -730,7 +731,7 @@ export function parseSources(value: unknown): ExternalSource[] {
       paid_content: boolean(item.paid_content, "paid_content"),
       automated_access_status: text(item.automated_access_status, "automated_access_status"),
       adapter_status: text(item.adapter_status, "adapter_status"),
-      known_issues: text(item.known_issues, "known_issues"),
+      known_issues: item.known_issues,
       checked_at: text(item.checked_at, "checked_at"),
       tracked_selections: numeric(item.tracked_selections, "tracked_selections"),
       settled_selections: numeric(item.settled_selections, "settled_selections"),

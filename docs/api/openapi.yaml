@@ -149,6 +149,18 @@ paths:
       responses:
         '200': { description: Access audit, adapter state, and settled tracking metrics, content: { application/json: { schema: { $ref: '#/components/schemas/ExternalPredictionSourcePage' } } } }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/admin/external-sources:
+    get:
+      operationId: auditExternalPredictionSources
+      summary: Source access, collection status and prediction performance by prediction day
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: date, in: query, schema: { type: string, format: date } }
+      responses:
+        '200': { description: Private source audit, content: { application/json: { schema: { $ref: '#/components/schemas/ExternalPredictionSourcePage' } } } }
+        '400': { description: Invalid prediction date }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /v1/admin/storage:
     get:
       operationId: storageStatus

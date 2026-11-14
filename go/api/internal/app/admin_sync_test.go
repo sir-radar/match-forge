@@ -592,6 +592,23 @@ func TestAdministrativeReadsRequireApprovedLocalAccess(t *testing.T) {
 	}
 }
 
+func TestExternalSourceAuditRequiresLocalAdminAccess(t *testing.T) {
+	application := newAdminTestApp(&syncRunnerStub{})
+	path := "/v1/admin/external-sources?date=invalid"
+	for origin, want := range map[string]int{
+		"https://untrusted.example": http.StatusForbidden,
+		"http://127.0.0.1:3000":     http.StatusBadRequest,
+	} {
+		request := localAdminTestRequest(http.MethodGet, path, nil)
+		request.Header.Set("Origin", origin)
+		response := httptest.NewRecorder()
+		application.Handler().ServeHTTP(response, request)
+		if response.Code != want {
+			t.Fatalf("origin %q: status %d, want %d", origin, response.Code, want)
+		}
+	}
+}
+
 func TestExternalSettlementUsesUnscopedAdminJob(t *testing.T) {
 	runner := &syncRunnerStub{}
 	handler := newAdminTestApp(runner).Handler()

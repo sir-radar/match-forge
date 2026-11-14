@@ -799,7 +799,7 @@ func (application *App) externalPredictionSources(response http.ResponseWriter, 
 		return
 	}
 	items, err := application.product.ExternalPredictionSources(request.Context(), filters)
-	response.Header().Set("Cache-Control", "no-store")
+	response.Header().Set("Cache-Control", "private, no-store")
 	application.respondProduct(response, map[string]any{"sources": items}, err)
 }
 

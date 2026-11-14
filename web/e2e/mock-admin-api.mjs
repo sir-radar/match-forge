@@ -90,6 +90,17 @@ createServer(async (request, response) => {
   if (url.pathname === "/healthz") return send(response, 200, { status: "ok" });
   log.push(`${request.method} ${url.pathname}${url.search}`);
   if (request.headers.origin !== origin) return send(response, 403, { error: "administrative access denied" });
+  if (request.method === "GET" && url.pathname === "/v1/admin/external-sources") {
+    return send(response, 200, { sources: [{
+      code: "example", name: "Example Predictions", url: "https://example.com/predictions",
+      public_predictions: true, prediction_date_available: true, login_required: false,
+      paid_content: false, automated_access_status: "ALLOWED", adapter_status: "ENABLED",
+      known_issues: "", checked_at: "2026-11-14T08:00:00Z", tracked_selections: 4,
+      prospectively_captured_selections: 3, retrospectively_captured_selections: 1,
+      settled_selections: 2, correct_selections: 1, settled_hit_rate: 0.5,
+      matchforge_agreement_rate: null,
+    }] });
+  }
   const match = url.pathname.match(/^\/v1\/admin\/resolution\/([a-z-]+)$/);
   if (request.method === "GET" && match) {
     const view = match[1], q = url.searchParams.get("q") ?? "";
