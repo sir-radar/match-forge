@@ -457,16 +457,23 @@ def next_check(
 # ------------------------------------------------------------------------- execution
 
 
-def provider_cooldown(connection: Connection[Any], provider: str) -> datetime | None:
-    """The provider's own retry deadline, as recorded when it last deferred."""
+def provider_cooldown(
+    connection: Connection[Any], provider: str
+) -> tuple[datetime, str | None] | None:
+    """The latest active retry deadline and the detail recorded with it.
+
+    The detail tells a provider's own deferral apart from MatchForge's
+    live-sync reserve hold (``API_FOOTBALL_LIVE_RESERVE``).
+    """
     row = connection.execute(
-        """SELECT max(next_check_at) FROM football.product_result_recovery_state
+        """SELECT next_check_at,detail FROM football.product_result_recovery_state
            WHERE provider_code=%s AND outcome='PROVIDER_RATE_LIMITED'
-             AND next_check_at>statement_timestamp() AND next_check_at<'infinity'""",
+             AND next_check_at>statement_timestamp() AND next_check_at<'infinity'
+           ORDER BY next_check_at DESC LIMIT 1""",
         (provider,),
     ).fetchone()
     connection.commit()
-    return row[0] if row is not None else None
+    return (row[0], row[1]) if row is not None else None
 
 
 def _canonical(connection: Connection[Any], ids: Sequence[UUID]) -> dict[UUID, CanonicalResult]:
@@ -721,9 +728,15 @@ def run_recovery(route: RecoveryRoute, request: RecoveryRequest) -> dict[str, ob
     cooldown = provider_cooldown(route.connection, route.provider)
     if cooldown is not None and selected:
         # A provider deadline applies to every request, including an operator's.
-        report.deferred_until = cooldown
-        report.counts.failed += 1
-        report.counts.failure_reasons["PROVIDER_COOLDOWN"] = 1
+        # The live-sync reserve is MatchForge's own budget hold, not a provider
+        # failure, so it defers the run without failing it.
+        until, reason = cooldown
+        report.deferred_until = until
+        if reason == API_FOOTBALL_LIVE_RESERVE:
+            report.counts.failure_reasons[API_FOOTBALL_LIVE_RESERVE] = 1
+        else:
+            report.counts.failed += 1
+            report.counts.failure_reasons["PROVIDER_COOLDOWN"] = 1
         for _day, fixtures in selected:
             for fixture in fixtures:
                 report.record(fixture, "PROVIDER_RATE_LIMITED")
