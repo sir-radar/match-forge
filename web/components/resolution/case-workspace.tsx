@@ -7,6 +7,7 @@ import type { AdminResult } from "@/lib/admin-errors";
 import type { CaseDetail, CaseItem, ResolutionPage, ResolutionView } from "@/lib/resolution";
 import { KIND_OPTIONS, PROVIDER_FILTER, STATUS_OPTIONS, hasFilters, hrefFor, plainLabel, type ResolutionQuery } from "@/lib/resolution-url";
 import { CaseReview } from "@/components/resolution/case-review";
+import { associationExplanation } from "@/components/external-association";
 import { BatchReview } from "@/components/resolution/batch-review";
 import { ResultRecovery } from "@/components/resolution/result-recovery";
 import { EmptyMessage, SectionFailure } from "@/components/resolution/section-state";
@@ -107,7 +108,7 @@ function Results({ view, query, data, detail, go, pending, stale, selected, setS
               {selectable && <input type="checkbox" className="mt-1" value={key} aria-label={`Select ${title(item)}`} checked={selected.includes(key)} disabled={!selected.includes(key) && selected.length >= 20} onChange={() => setSelected(selected.includes(key) ? selected.filter((value) => value !== key) : [...selected, key])} />}
               <div className="min-w-0"><p className="font-semibold [overflow-wrap:anywhere]">{title(item)}</p>{subtitle(item) && <p className="mf-muted text-xs [overflow-wrap:anywhere]">{subtitle(item)}</p>}</div>
             </div>
-            <p className="text-sm">{item.problem}</p>
+            <p className="text-sm">{view === "external" ? associationExplanation(item.reason) ?? item.problem : item.problem}</p>
             <span className="mf-badge justify-self-start">{plainLabel(item.status)}</span>
             <button type="button" className="mf-button justify-self-start" aria-expanded={open} aria-controls={region} onClick={() => go({ open: open ? "" : key })}>{open ? "Close" : item.next_step}</button>
           </div>

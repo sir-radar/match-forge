@@ -202,8 +202,18 @@ def test_intact_files_and_parity_rechecks():
         ("missing", {"kind": "resource"}, "Review unavailable file"),
         (
             "external",
-            {"kind": "external_prediction", "candidates": 2},
-            "Confirm prediction fixture",
+            {"kind": "external_prediction", "status": "NEEDS_REVIEW"},
+            "Review prediction fixture",
+        ),
+        (
+            "external",
+            {"kind": "external_prediction", "status": "UNMATCHED"},
+            "Re-run fixture matching",
+        ),
+        (
+            "external",
+            {"kind": "external_prediction", "status": "CONTEXTUAL_MATCH"},
+            "Check association",
         ),
         ("fixtures", {"kind": "fixture", "status": "BLOCKED"}, "Inspect history qualification"),
         ("fixtures", {"kind": "fixture", "status": "CONTRADICTORY"}, "Review duplicate fixtures"),
@@ -278,3 +288,28 @@ def test_work_counts_without_resolution_tables():
             return self
 
     assert set(overview_module.work_counts(Empty()).values()) == {0}
+
+
+def test_policy_match_needs_no_action_and_a_blocked_settlement_names_its_path():
+    candidate = {"effective_fixture_id": "f1", "home_team": "A", "away_team": "B"}
+    matched = case_guidance(
+        "external_prediction",
+        {
+            "status": "CONTEXTUAL_MATCH",
+            "decision": {"reason": "UNIQUE_SAME_DAY"},
+            "candidates": [candidate],
+            "settlement": {"settlement_state": "LOST", "association": "CONTEXTUAL_MATCH"},
+        },
+    )
+    assert matched["recommended"] is None and matched["blockers"] == []
+    waiting = case_guidance(
+        "external_prediction",
+        {
+            "status": "NEEDS_REVIEW",
+            "decision": {"reason": "MULTIPLE_CANDIDATES"},
+            "candidates": [candidate],
+            "settlement": {"settlement_state": "PENDING", "association": "FIXTURE_IDENTITY"},
+        },
+    )
+    assert waiting["recommended"]["action"] == "APPROVE"
+    assert waiting["blockers"][0].startswith("Settlement waits for: Fixture identity.")

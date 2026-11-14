@@ -120,7 +120,10 @@ def item_summary(view: str, item: dict[str, Any]) -> dict[str, str]:
     if kind in {"resource", "dataset"}:
         return {"problem": humanize(reason), "next_step": "Review unavailable file"}
     if kind == "external_prediction":
-        step = "Confirm prediction fixture" if item.get("candidates") else "Re-run fixture matching"
+        step = {
+            "NEEDS_REVIEW": "Review prediction fixture",
+            "UNMATCHED": "Re-run fixture matching",
+        }.get(str(status), "Check association")
         return {"problem": humanize(reason), "next_step": step}
     if kind == "fixture":
         step = (
@@ -366,6 +369,7 @@ def external_guidance(kind: str, detail: dict[str, Any]) -> dict[str, Any]:
             not verified and decided and bool(candidates),
             "Already associated" if verified else "No retained candidate fixture",
             label="Confirm prediction fixture",
+            effect="Associates this pick with the chosen fixture for settlement. External-only.",
             options=[
                 {
                     "value": {"fixture_id": fixture},
@@ -376,25 +380,54 @@ def external_guidance(kind: str, detail: dict[str, Any]) -> dict[str, Any]:
                 for fixture, item in candidates.items()
             ],
         ),
-        action("REJECT", not verified and decided, "Already associated"),
-        action("REVALIDATE", not verified, "Already associated", label="Re-run fixture matching"),
+        action(
+            "REJECT",
+            not verified and decided,
+            "Already associated",
+            label="Reject proposed fixture",
+            effect="Records that no retained candidate is this pick's fixture. External-only.",
+        ),
+        action(
+            "REVALIDATE",
+            not verified,
+            "Already associated",
+            label="Re-run fixture matching",
+            effect="Re-runs the matching policy for this pick against current fixtures.",
+        ),
     ]
     settlement = detail.get("settlement") or {}
+    matched = detail.get("status") == "CONTEXTUAL_MATCH"
+    waiting = settlement.get("settlement_state") == "PENDING" and settlement.get(
+        "association"
+    ) not in {
+        None,
+        "VERIFIED",
+        "CONTEXTUAL_MATCH",
+    }
     return {
         "problem": "The external prediction is associated with a fixture."
         if verified
         else humanize((detail.get("decision") or {}).get("reason") or "NOT_EVALUATED"),
         "owner": "External prediction association and settlement",
-        "missing_evidence": [] if candidates or verified else ["A retained candidate fixture"],
+        "missing_evidence": []
+        if candidates or verified or matched
+        else ["A retained candidate fixture"],
         "auto_recoverable": not verified and not decided,
         "expected_impact": "External-only: canonical fixtures, teams and mappings are unchanged. "
         "Internal forecasts are not required.",
         "downstream": "Settlement is refreshed after association. Current settlement: "
         + humanize(settlement.get("settlement_state") or "NOT_SETTLED"),
-        "blockers": [],
+        # The exact settlement block and the path that clears it.
+        "blockers": [
+            f"Settlement waits for: {humanize(settlement['association'])} Resolve the "
+            "association here; settlement then refreshes automatically."
+        ]
+        if waiting
+        else [],
         "actions": actions,
+        # A policy match is already associated and settleable; confirming it is optional.
         "recommend": None
-        if verified
+        if verified or matched
         else "APPROVE"
         if len(candidates) == 1 and decided
         else "REVALIDATE",

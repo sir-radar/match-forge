@@ -162,7 +162,12 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
     params = {key: query.get(key, "") for key in ("provider", "status", "kind", "q", "case_key")}
     page, size = query.get("page", 1), query.get("page_size", 20)
     params.update(limit=size, offset=(page - 1) * size)
-    order = "recorded_at DESC,event_id DESC" if view == "history" else "provider,case_key"
+    order = {
+        "history": "recorded_at DESC,event_id DESC",
+        # Picks that need a decision come before ones already matched by policy.
+        "external": "CASE status WHEN 'NEEDS_REVIEW' THEN 0 WHEN 'UNMATCHED' THEN 1 ELSE 2 END,"
+        "recorded_at DESC,case_key",
+    }.get(view, "provider,case_key")
     # One statement evaluates the case query once for the page, counts and groups;
     # three separate statements repeated the expensive scan three times.
     row = connection.execute(

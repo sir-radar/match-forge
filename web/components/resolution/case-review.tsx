@@ -6,6 +6,7 @@ import { failureFromException, type AdminFailure, type AdminResult } from "@/lib
 import { resolutionApi, type CaseDetail, type Decision, type GuidedAction, type Preview } from "@/lib/resolution";
 import { plainLabel, type ResolutionQuery } from "@/lib/resolution-url";
 import { SectionFailure } from "@/components/resolution/section-state";
+import { associationExplanation } from "@/components/external-association";
 
 // In-page case review: the problem first, the recommended fix prepopulated,
 // a preview of the exact change, and owner approval only when applying.
@@ -20,11 +21,13 @@ export function CaseReview({ caseKey, detail, go }: { caseKey: string; detail: A
   useEffect(() => heading.current?.focus(), []);
   if (!detail.ok) return <SectionFailure failure={detail.error} what="This case" />;
   const { guidance } = detail.data;
+  const decision = detail.data.decision as Record<string, unknown> | null | undefined;
+  const problem = (caseKey.startsWith("external_prediction:") && associationExplanation(decision?.reason)) || guidance.problem;
   const eligible = guidance.actions.filter((action) => action.eligible);
   const unavailable = guidance.actions.filter((action) => !action.eligible);
   return <article aria-labelledby={`review-${caseKey}`} className="grid gap-4 py-3">
     <header className="grid gap-1">
-      <h3 id={`review-${caseKey}`} ref={heading} tabIndex={-1} className="text-base font-semibold">{guidance.problem}</h3>
+      <h3 id={`review-${caseKey}`} ref={heading} tabIndex={-1} className="text-base font-semibold">{problem}</h3>
       <p className="mf-muted text-sm">Handled by {guidance.owner}. {guidance.expected_impact}</p>
     </header>
     {!!guidance.blockers.length && <div className="mf-notice mf-notice-warning"><strong>What blocks progress</strong><ul className="list-disc pl-5">{guidance.blockers.map((item) => <li key={item}>{item}</li>)}</ul></div>}
@@ -51,17 +54,36 @@ function Facts({ detail }: { detail: CaseDetail }) {
   const work = [...((detail.recovery_work as unknown[]) ?? []), ...((detail.file_recovery_work as unknown[]) ?? []), ...((detail.parity_work as unknown[]) ?? [])] as Record<string, unknown>[];
   const downstream = (detail.downstream_work ?? {}) as Record<string, unknown>;
   const review = detail.latest_review as Record<string, unknown> | null;
-  const candidates = Array.isArray(detail.candidates) ? detail.candidates as Record<string, unknown>[] : [];
+  const candidates = distinctCandidates(Array.isArray(detail.candidates) ? detail.candidates as Record<string, unknown>[] : []);
   return <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[max-content_1fr]">
     <dt className="mf-muted">Status</dt><dd>{plainLabel(detail.status)}</dd>
     {review && <><dt className="mf-muted">Last decision</dt><dd>{plainLabel(String(review.action))} — {String(review.reason)} ({new Date(String(review.recorded_at)).toLocaleString("en-GB")})</dd></>}
-    {!!candidates.length && <><dt className="mf-muted">Candidates</dt><dd><ul>{candidates.slice(0, 10).map((item, index) => <li key={index}>{String(item.name ?? item.home_team ?? "Candidate")}{item.provider ? ` (${String(item.provider)})` : ""}{item.reason ? ` — ${plainLabel(String(item.reason))}` : ""}</li>)}</ul></dd></>}
+    {!!candidates.length && <><dt className="mf-muted">Candidates</dt><dd><ul>{candidates.slice(0, 10).map((item, index) => <li key={index}>{candidateLabel(item)}</li>)}</ul></dd></>}
     {!!work.length && <><dt className="mf-muted">Recovery work</dt><dd>{work.slice(0, 5).map((item) => plainLabel(String(item.state))).join(", ")}</dd></>}
     {downstream.status !== undefined && <><dt className="mf-muted">Downstream</dt><dd>{plainLabel(String(downstream.status))}</dd></>}
     {typeof detail.current_route === "string" && <><dt className="mf-muted">Production route</dt><dd>{plainLabel(detail.current_route)}</dd></>}
     {typeof detail.rehearsal_status === "string" && <><dt className="mf-muted">Latest rehearsal</dt><dd>{plainLabel(detail.rehearsal_status)}</dd></>}
     {Array.isArray(detail.verification_history) && !!detail.verification_history.length && <><dt className="mf-muted">Rechecks</dt><dd><ul>{(detail.verification_history as Record<string, unknown>[]).slice(0, 5).map((item, index) => <li key={index}>{plainLabel(String(item.state))}{item.verified_at ? ` · ${new Date(String(item.verified_at)).toLocaleString("en-GB")}` : ""}</li>)}</ul></dd></>}
   </dl>;
+}
+
+// Identity candidates are mappings; external candidates are fixtures, often
+// listed once per retained record, so they are shown once each.
+function distinctCandidates(items: Record<string, unknown>[]) {
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    const key = String(item.effective_fixture_id ?? item.mapping_id ?? JSON.stringify(item));
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+function candidateLabel(item: Record<string, unknown>) {
+  if (item.home_team !== undefined) {
+    const when = typeof item.kickoff_at === "string" ? new Date(item.kickoff_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }) : "";
+    return [`${String(item.home_team)} vs ${String(item.away_team)}`, item.competition, when, item.identity_status ? plainLabel(String(item.identity_status)) : ""].filter(Boolean).join(" · ");
+  }
+  return `${String(item.name ?? "Candidate")}${item.provider ? ` (${String(item.provider)})` : ""}${item.reason ? ` — ${plainLabel(String(item.reason))}` : ""}`;
 }
 
 type Prepared = Preview & { request_id: string };
