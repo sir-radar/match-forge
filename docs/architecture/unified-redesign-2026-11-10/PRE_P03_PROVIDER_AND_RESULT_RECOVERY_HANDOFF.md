@@ -194,7 +194,8 @@ See the [scheduled recovery evidence](../../evidence/pre-p03-scheduled-recovery-
 - API-Football stopped at the 50-request reserve (52 of 100 used, including
   live syncs).
 - The owner applied 71 identity requests from the #244 plan through the
-  Resolution Center.
+  Resolution Center under `AUTHORIZE_PRE_P03_IDENTITY_MAPPING_ADMISSION_V1`
+  ([record](../../evidence/owner-decision-authorize-pre-p03-identity-mapping-admission-2026-11-14.json)).
 - P02 is unchanged, and no protected row was removed.
 
 Original preflight list:
@@ -241,9 +242,8 @@ Activation, after authorization:
 Items 2 and 3 below were decided on 14 November, and the rollout is complete.
 Open follow-ups:
 
-- add the owner decision record `AUTHORIZE_PRE_P03_IDENTITY_MAPPING_ADMISSION_V1`
-  that the identity apply cites;
-- restore `MATCHFORGE_RESULT_RECOVERY_INTERVAL=30m` after the 15m test;
+- restore `MATCHFORGE_RESULT_RECOVERY_INTERVAL=30m` after the 15m test (done
+  in the local `.env`; takes effect at the next `make dev` restart);
 - external settlement fails the whole run on a transient lock timeout
   (`55P03`); retry it, or count it per prediction.
 

@@ -112,7 +112,7 @@
     "applied": "2026-11-14T19:27-19:38Z, owner-run through the Resolution Center using the #244 plan",
     "requests": {"TEAM_ADMISSION": 40, "COMPETITION_ADMISSION": 8, "TIER1_DUPLICATE": 23},
     "status": "all 71 APPLIED",
-    "decision_record": "not yet in docs/evidence; the owner should add it"
+    "decision_ref": "docs/evidence/owner-decision-authorize-pre-p03-identity-mapping-admission-2026-11-14.json"
   },
   "preservation": {
     "baseline": "rows-before (rollout start, 14 November 04:01Z)",
@@ -125,7 +125,6 @@
   "recovered_today": 144,
   "follow_ups": [
     "External settlement fails the whole run on a transient lock timeout (55P03); retry or count it per prediction.",
-    "Record the owner decision AUTHORIZE_PRE_P03_IDENTITY_MAPPING_ADMISSION_V1 in docs/evidence.",
     "Restore MATCHFORGE_RESULT_RECOVERY_INTERVAL=30m after testing.",
     "The remaining identity backlog (tier 2/3 REVIEW cases, PitchAPI provisional fixtures) stays with P09."
   ]

@@ -98,7 +98,8 @@
     "APPROVE_DATED_REPORT_RETIREMENT_V1",
     "AUTHORIZE_PRE_P03_OPERATING_ROLLOUT_V1",
     "AUTHORIZE_PRE_P03_ADDITIONAL_RECOVERY_BATCHES_V1",
-    "AUTHORIZE_PRE_P03_TIER1_DUPLICATE_RESOLUTION_V1"
+    "AUTHORIZE_PRE_P03_TIER1_DUPLICATE_RESOLUTION_V1",
+    "AUTHORIZE_PRE_P03_IDENTITY_MAPPING_ADMISSION_V1"
   ],
   "closed_routes": [
     {
@@ -4072,6 +4073,14 @@
         "recovered_today": 144,
         "preservation": "UNCHANGED_EXCEPT_ATTRIBUTED_RECOVERY_AND_IDENTITY_APPLY",
         "settlement": "FUNCTIONAL_IDEMPOTENT"
+      },
+      "identity_mapping_admission": {
+        "decision_id": "AUTHORIZE_PRE_P03_IDENTITY_MAPPING_ADMISSION_V1",
+        "decision_ref": "docs/evidence/owner-decision-authorize-pre-p03-identity-mapping-admission-2026-11-14.json",
+        "applied": 71,
+        "team_admissions": 40,
+        "competition_admissions": 8,
+        "tier1_duplicates": 23
       }
     }
   },
