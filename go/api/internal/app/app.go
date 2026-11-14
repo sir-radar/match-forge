@@ -227,18 +227,33 @@ func (application *App) runHistorySyncSchedule(ctx context.Context) {
 	}
 }
 
+// resultRecoveryRetryDelay spaces retries of a scheduled recovery whose start
+// found the bulk lane busy.
+var resultRecoveryRetryDelay = time.Minute
+
+// runResultRecoverySchedule starts recovery at startup and on every interval tick.
+// RESULT_RECOVERY shares the bulk lane with jobs such as the per-minute pending
+// forecast refresh, whose schedule starts at the same instant. A start that finds
+// the lane busy is retried every resultRecoveryRetryDelay until it runs, instead
+// of being skipped for a whole interval. A tick that arrives while a retry is
+// pending does not queue a second run.
 func (application *App) runResultRecoverySchedule(ctx context.Context) {
 	ticker := time.NewTicker(application.config.ResultRecoveryInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
+		var retry <-chan time.Time
 		_, err := application.syncRunner.Start(ctx, SyncRequest{Type: SyncResultRecovery})
-		if err != nil && !errors.Is(err, errSyncAlreadyRunning) && ctx.Err() == nil {
+		switch {
+		case errors.Is(err, errSyncAlreadyRunning):
+			retry = time.After(resultRecoveryRetryDelay)
+		case err != nil && ctx.Err() == nil:
 			application.logger.Warn("scheduled result recovery failed to start", "error", err)
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-retry:
 		}
 	}
 }
