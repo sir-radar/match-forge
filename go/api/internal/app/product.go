@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -68,6 +69,7 @@ type ProductStore interface {
 	FixtureContext(context.Context, string) (MatchContext, error)
 	ForecastHistory(context.Context, string) ([]ForecastRevision, error)
 	Forecast(context.Context, string, string) (Forecast, error)
+	ForecastInterpretation(context.Context, string, string) (ForecastInterpretation, error)
 	Standings(context.Context, string) ([]StandingRow, error)
 	Performance(context.Context, string, string) (Performance, error)
 	Performances(context.Context, PerformanceFilters) (PerformancePage, error)
@@ -94,6 +96,9 @@ func (unavailableProductStore) ForecastHistory(context.Context, string) ([]Forec
 }
 func (unavailableProductStore) Forecast(context.Context, string, string) (Forecast, error) {
 	return Forecast{}, errProductUnavailable
+}
+func (unavailableProductStore) ForecastInterpretation(context.Context, string, string) (ForecastInterpretation, error) {
+	return ForecastInterpretation{}, errProductUnavailable
 }
 func (unavailableProductStore) Standings(context.Context, string) ([]StandingRow, error) {
 	return nil, errProductUnavailable
@@ -264,6 +269,15 @@ type Forecast struct {
 	PublicationMode    string                   `json:"publication_mode"`
 	ScoreMatrix        []map[string]interface{} `json:"score_matrix"`
 	ScoreMatrixVersion string                   `json:"score_matrix_version"`
+}
+
+// ForecastInterpretation carries the Python-built interpretation report as
+// stored. The API checks its checksum and identity but never recomputes it.
+type ForecastInterpretation struct {
+	FixtureID      string          `json:"fixture_id"`
+	ForecastID     string          `json:"forecast_id"`
+	Status         string          `json:"status"`
+	Interpretation json.RawMessage `json:"interpretation"`
 }
 
 type FormMatch struct {
@@ -664,6 +678,20 @@ func (application *App) forecast(response http.ResponseWriter, request *http.Req
 	item, err := application.product.Forecast(
 		request.Context(), request.PathValue("fixture_id"), request.PathValue("forecast_id"),
 	)
+	application.respondProduct(response, item, err)
+}
+
+func (application *App) forecastInterpretation(response http.ResponseWriter, request *http.Request) {
+	fixtureID, forecastID := request.PathValue("fixture_id"), request.PathValue("forecast_id")
+	if !canonicalIDPattern.MatchString(fixtureID) || !canonicalIDPattern.MatchString(forecastID) {
+		application.publicError(response, http.StatusBadRequest, "invalid fixture_id or forecast_id")
+		return
+	}
+	item, err := application.product.ForecastInterpretation(request.Context(), fixtureID, forecastID)
+	if errors.Is(err, errProductUnavailable) {
+		application.publicError(response, http.StatusNotFound, "forecast not found")
+		return
+	}
 	application.respondProduct(response, item, err)
 }
 

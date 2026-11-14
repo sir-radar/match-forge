@@ -92,7 +92,7 @@ def score_products(
     }
 
 
-_SETTLEMENTS = ("FULL_LOSS", "HALF_LOSS", "PUSH", "HALF_WIN", "FULL_WIN")
+SETTLEMENTS = ("FULL_LOSS", "HALF_LOSS", "PUSH", "HALF_WIN", "FULL_WIN")
 _RESULTS = ("HOME", "DRAW", "AWAY")
 _COUNTS: dict[str, Callable[[int, int], int]] = {
     "total": lambda home, away: home + away,
@@ -101,7 +101,7 @@ _COUNTS: dict[str, Callable[[int, int], int]] = {
 }
 
 
-def _quarter_units(line: float) -> int:
+def quarter_units(line: float) -> int:
     if isinstance(line, bool) or not isinstance(line, (int, float)):
         raise ValueError("goal lines must be finite numbers in quarter-goal increments")
     if isinstance(line, float) and not math.isfinite(line):
@@ -119,12 +119,12 @@ def _validated_parameters(
     ranges: tuple[tuple[int, int], ...],
 ) -> None:
     for line in goal_lines:
-        if _quarter_units(line) < 0:
+        if quarter_units(line) < 0:
             raise ValueError("goal-total lines must be non-negative")
     for line in asian:
-        _quarter_units(line)
+        quarter_units(line)
     for line in european:
-        if _quarter_units(line) % 4:
+        if quarter_units(line) % 4:
             raise ValueError("European handicaps require whole goals")
     for low, high in ranges:
         _validate_range(low, high)
@@ -162,17 +162,17 @@ def _sign(value: int) -> int:
     return (value > 0) - (value < 0)
 
 
-def _settlement(difference: int, quarter: int) -> str:
+def settlement(difference: int, quarter: int) -> str:
     parts = (quarter - 1, quarter + 1) if quarter % 2 else (quarter, quarter)
-    return _SETTLEMENTS[2 + sum(_sign(4 * difference + part) for part in parts)]
+    return SETTLEMENTS[2 + sum(_sign(4 * difference + part) for part in parts)]
 
 
 def _handicap(forecast: ModelForecast, line: float) -> dict[str, Any]:
-    quarter = _quarter_units(line)
+    quarter = quarter_units(line)
     return {
         "home_handicap": line,
-        "home": _partition(forecast, _SETTLEMENTS, lambda h, a: _settlement(h - a, quarter)),
-        "away": _partition(forecast, _SETTLEMENTS, lambda h, a: _settlement(a - h, -quarter)),
+        "home": _partition(forecast, SETTLEMENTS, lambda h, a: settlement(h - a, quarter)),
+        "away": _partition(forecast, SETTLEMENTS, lambda h, a: settlement(a - h, -quarter)),
     }
 
 
@@ -190,7 +190,7 @@ def _european(forecast: ModelForecast, line: int) -> dict[str, Any]:
 def _count_outcome(
     home: int, away: int, *, count: Callable[[int, int], int], quarter: int, direction: int
 ) -> str:
-    return _settlement(direction * count(home, away), -direction * quarter)
+    return settlement(direction * count(home, away), -direction * quarter)
 
 
 def _range_outcome(
@@ -200,19 +200,19 @@ def _range_outcome(
 
 
 def _totals(forecast: ModelForecast, line: float) -> dict[str, Any]:
-    quarter = _quarter_units(line)
+    quarter = quarter_units(line)
     return {
         "line": line,
         **{
             axis: {
                 "over": _partition(
                     forecast,
-                    _SETTLEMENTS,
+                    SETTLEMENTS,
                     partial(_count_outcome, count=count, quarter=quarter, direction=1),
                 ),
                 "under": _partition(
                     forecast,
-                    _SETTLEMENTS,
+                    SETTLEMENTS,
                     partial(_count_outcome, count=count, quarter=quarter, direction=-1),
                 ),
             }
@@ -222,7 +222,7 @@ def _totals(forecast: ModelForecast, line: float) -> dict[str, Any]:
 
 
 def _result_totals(forecast: ModelForecast, line: float) -> dict[str, Any]:
-    quarter = _quarter_units(line)
+    quarter = quarter_units(line)
     conditions = {-1: "UNDER", 0: "EQUAL", 1: "OVER"}
     return {
         "line": line,

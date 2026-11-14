@@ -309,6 +309,55 @@ def _goal_markets() -> tuple[MarketDefinition, ...]:
         "RESULT_BTTS": ("result", "btts_selection"),
         "RESULT_GOALS": ("result", "goal_line", "goal_selection"),
     }
+    projected = {
+        "HOME_NO_BET": (
+            "Draw or away regulation result; void when the home side wins.",
+            ("selection",),
+        ),
+        "AWAY_NO_BET": (
+            "Home or draw regulation result; void when the away side wins.",
+            ("selection",),
+        ),
+        "EXACT_TOTAL_GOALS": ("Exact sum of regulation team goals.", ("goals",)),
+        "TEAM_EXACT_GOALS": ("Named team's exact regulation goals.", ("team", "goals")),
+        "TEAM_GOAL_RANGE": (
+            "Named team's regulation goals within explicit inclusive bounds.",
+            ("team", "minimum", "maximum"),
+        ),
+        "ODD_EVEN_GOALS": ("Parity of the regulation goal sum; zero is even.", ("selection",)),
+        "TEAM_TO_SCORE": ("Named team's regulation goals are positive.", ("team", "selection")),
+        "SCORING_TEAMS": (
+            "Which of the two regulation goal counts are positive.",
+            ("selection",),
+        ),
+        "WIN_TO_NIL": (
+            "Named team wins in regulation and its opponent has zero goals.",
+            ("team", "selection"),
+        ),
+        "DOUBLE_CHANCE_GOALS": (
+            "Joint double-chance result and goal-total condition from one score distribution.",
+            ("double_chance", "goal_line", "goal_selection"),
+        ),
+        "DOUBLE_CHANCE_BTTS": (
+            "Joint double-chance result and both-teams-to-score condition.",
+            ("double_chance", "btts_selection"),
+        ),
+        "GOALS_BTTS": (
+            "Joint goal-total and both-teams-to-score condition from one score distribution.",
+            ("goal_line", "goal_selection", "btts_selection"),
+        ),
+        "RESULT_OR_GOALS": (
+            "Union of a regulation result and a goal-total condition from one score distribution.",
+            ("result", "goal_line", "goal_selection"),
+        ),
+        "RESULT_OR_BTTS": (
+            "Union of a regulation result and a both-teams-to-score condition.",
+            ("result", "btts_selection"),
+        ),
+    }
+    for key, (meaning, names) in projected.items():
+        goals[key] = meaning
+        parameters[key] = names
     for key, meaning in goals.items():
         rows.append(
             MarketDefinition(
@@ -319,7 +368,9 @@ def _goal_markets() -> tuple[MarketDefinition, ...]:
                 meaning,
                 ("regulation_score",),
                 parameters[key],
-                "football.forecasting.products.score_products" if key in implemented else None,
+                "football.forecasting.products.score_products"
+                if key in implemented
+                else "football.forecasting.market_projection.project_score_markets",
                 "SCORE_DISTRIBUTION",
             )
         )
