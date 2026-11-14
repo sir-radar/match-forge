@@ -196,7 +196,7 @@ def test_resolution_center_real_browser_is_read_only(tmp_path: Path, monkeypatch
                     "exec",
                     "playwright",
                     "test",
-                    "resolution.spec.ts",
+                    "resolution-retained.spec.ts",
                     "--grep",
                     "retained backend",
                     "--project=desktop",
@@ -216,3 +216,50 @@ def test_resolution_center_real_browser_is_read_only(tmp_path: Path, monkeypatch
             assert connection.execute(
                 "SELECT count(*) FROM football.product_forecasts"
             ).fetchone() == (1,)
+
+
+def test_overview_and_missing_results_read_current_owners(tmp_path: Path, monkeypatch) -> None:
+    with isolated_database() as url, psycopg.connect(url) as connection:
+        seed(connection, tmp_path)
+        connection.execute(
+            "UPDATE football.product_fixtures SET status='SCHEDULED',home_score=NULL,"
+            "away_score=NULL,kickoff_at=now()-interval '1 day'"
+        )
+        connection.commit()
+        before = retained(connection)
+        connection.commit()
+        monkeypatch.setenv("DATABASE_URL", url)
+        overview = execute(
+            connection, Path.cwd(), tmp_path, {"operation": "read", "view": "overview", "query": {}}
+        )
+        assert overview["errors"] == {}
+        counts = {row["key"]: row["count"] for row in overview["categories"]}
+        assert all(isinstance(value, int) for value in counts.values())
+        results = execute(
+            connection,
+            Path.cwd(),
+            tmp_path,
+            {"operation": "read", "view": "results", "query": {"page_size": 20}},
+        )
+        assert results["total"] >= 1 and sum(results["counts"].values()) == results["total"]
+        item = results["items"][0]
+        assert item["case_key"].startswith("result:") and item["reason"] == "OVERDUE_UNFINISHED"
+        assert item["problem"] and item["next_step"]
+        assert retained(connection) == before
+
+
+def test_case_details_carry_guidance_without_changing_evidence_versions(tmp_path: Path) -> None:
+    with isolated_database("202610310300") as url, psycopg.connect(url) as connection:
+        seed(connection, tmp_path)
+        connection.commit()
+        key = case_page(connection, "identity", {"page_size": 20})["items"][0]["case_key"]
+        detail = case_detail(connection, tmp_path, key)
+        guidance = detail.pop("guidance")
+        assert guidance["owner"] and guidance["actions"]
+        assert all(
+            "eligible" in action and "approval_required" in action for action in guidance["actions"]
+        )
+        from football.product.domain import sha256_json
+
+        unhashed = {k: v for k, v in detail.items() if k != "evidence_version"}
+        assert sha256_json(unhashed) == detail["evidence_version"]

@@ -87,16 +87,34 @@ func (workers *resolutionWorkers) run(ctx context.Context, payload []byte) (reso
 		return resolutionResult{}, ctx.Err()
 	}
 	defer func() { <-workers.slots }()
-	var worker *resolutionWorker
-	select {
-	case worker = <-workers.idle:
-	default:
-		started, err := workers.start()
-		if err != nil {
-			return resolutionResult{}, err
-		}
-		worker = started
+	worker, err := workers.take()
+	if err != nil {
+		return resolutionResult{}, err
 	}
+	result, err := worker.exchange(ctx, payload)
+	if err != nil {
+		worker.stop()
+		return resolutionResult{}, err
+	}
+	worker.served++
+	if worker.expired() {
+		worker.stop()
+	} else {
+		workers.idle <- worker
+	}
+	return result, nil
+}
+
+func (workers *resolutionWorkers) take() (*resolutionWorker, error) {
+	select {
+	case worker := <-workers.idle:
+		return worker, nil
+	default:
+		return workers.start()
+	}
+}
+
+func (worker *resolutionWorker) exchange(ctx context.Context, payload []byte) (resolutionResult, error) {
 	type answer struct {
 		line []byte
 		err  error
@@ -112,26 +130,16 @@ func (workers *resolutionWorkers) run(ctx context.Context, payload []byte) (reso
 	}()
 	select {
 	case <-ctx.Done():
-		worker.stop()
+		worker.stop() // Unblocks the reader before waiting for it.
 		<-done
 		return resolutionResult{}, ctx.Err()
 	case reply := <-done:
 		if reply.err != nil {
-			worker.stop()
 			return resolutionResult{}, reply.err
 		}
 		var result resolutionResult
-		if err := json.Unmarshal(reply.line, &result); err != nil {
-			worker.stop()
-			return resolutionResult{}, err
-		}
-		worker.served++
-		if worker.expired() {
-			worker.stop()
-		} else {
-			workers.idle <- worker
-		}
-		return result, nil
+		err := json.Unmarshal(reply.line, &result)
+		return result, err
 	}
 }
 

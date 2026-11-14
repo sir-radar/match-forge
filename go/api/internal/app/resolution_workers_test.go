@@ -105,31 +105,36 @@ func TestResolutionErrorsKeepDomainStatusAndCode(t *testing.T) {
 		{"deadline", resolutionResult{}, context.DeadlineExceeded, 504, "timeout"},
 		{"worker crash", resolutionResult{}, errors.New("broken pipe"), 500, "server_error"},
 	} {
-		application := newAdminTestApp(&classifiedStub{result: item.result, err: item.err})
-		response := httptest.NewRecorder()
-		application.Handler().ServeHTTP(response, localAdminTestRequest("GET", "/v1/admin/resolution/identity", nil))
-		var body struct {
-			Error     string `json:"error"`
-			Code      string `json:"code"`
-			Reference string `json:"reference"`
-		}
-		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-			t.Fatalf("%s: body %s", item.name, response.Body)
-		}
-		if response.Code != item.status || body.Code != item.code || body.Error == "" {
-			t.Fatalf("%s: got %d %+v", item.name, response.Code, body)
-		}
-		if item.code == "server_error" && (body.Reference == "" || !strings.Contains(body.Error, body.Reference)) {
-			t.Fatalf("%s: server error lacks a reference", item.name)
-		}
-		if response.Header().Get("Cache-Control") != "no-store" {
-			t.Fatalf("%s: cacheable error", item.name)
-		}
+		assertResolutionFailure(t, item.name, &classifiedStub{result: item.result, err: item.err}, item.status, item.code)
 	}
 	application := newAdminTestApp(&classifiedStub{})
 	response := httptest.NewRecorder()
 	application.Handler().ServeHTTP(response, localAdminTestRequest("GET", "/v1/admin/resolution/unknown", nil))
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"invalid_request"`) {
 		t.Fatalf("invalid view: %d %s", response.Code, response.Body)
+	}
+}
+
+func assertResolutionFailure(t *testing.T, name string, runner *classifiedStub, status int, code string) {
+	t.Helper()
+	application := newAdminTestApp(runner)
+	response := httptest.NewRecorder()
+	application.Handler().ServeHTTP(response, localAdminTestRequest("GET", "/v1/admin/resolution/identity", nil))
+	var body struct {
+		Error     string `json:"error"`
+		Code      string `json:"code"`
+		Reference string `json:"reference"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("%s: body %s", name, response.Body)
+	}
+	if response.Code != status || body.Code != code || body.Error == "" {
+		t.Fatalf("%s: got %d %+v", name, response.Code, body)
+	}
+	if code == "server_error" && (body.Reference == "" || !strings.Contains(body.Error, body.Reference)) {
+		t.Fatalf("%s: server error lacks a reference", name)
+	}
+	if response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("%s: cacheable error", name)
 	}
 }

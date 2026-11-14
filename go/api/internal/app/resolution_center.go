@@ -72,16 +72,7 @@ func (application *App) runResolution(response http.ResponseWriter, request *htt
 	defer cancel()
 	result, err := runner.Resolution(ctx, input)
 	if err != nil {
-		switch {
-		case errors.Is(err, context.DeadlineExceeded):
-			application.resolutionError(response, http.StatusGatewayTimeout, "timeout", "The request took too long. Narrow the filters or retry.", true, "")
-		case errors.Is(err, context.Canceled):
-			application.resolutionError(response, http.StatusServiceUnavailable, "cancelled", "The request was cancelled", true, "")
-		default:
-			reference := resolutionReference()
-			application.logger.Error("resolution bridge failed", "reference", reference, "operation", input.Operation, "error", err)
-			application.resolutionError(response, http.StatusInternalServerError, "server_error", "The Resolution Center failed unexpectedly. Reference "+reference+".", true, reference)
-		}
+		application.resolutionBridgeFailure(response, input, err)
 		return
 	}
 	if result.StatusCode == http.StatusOK && json.Valid(result.Data) {
@@ -93,20 +84,43 @@ func (application *App) runResolution(response http.ResponseWriter, request *htt
 		application.writeJSON(response, http.StatusOK, result.Data)
 		return
 	}
-	switch result.StatusCode {
-	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity,
-		http.StatusInternalServerError, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		code := result.Code
-		if code == "" {
-			code = map[int]string{400: "invalid_request", 404: "case_not_found", 409: "decision_blocked", 422: "unsupported_scope", 500: "server_error", 503: "service_busy", 504: "timeout"}[result.StatusCode]
-		}
-		if result.StatusCode == http.StatusInternalServerError && result.Reference != "" {
-			application.logger.Error("resolution request failed", "reference", result.Reference, "operation", input.Operation)
-		}
-		application.resolutionError(response, result.StatusCode, code, result.Error, result.Retryable, result.Reference)
+	application.resolutionDomainFailure(response, input, result)
+}
+
+var resolutionStatusCodes = map[int]string{
+	http.StatusBadRequest: "invalid_request", http.StatusNotFound: "case_not_found",
+	http.StatusConflict: "decision_blocked", http.StatusUnprocessableEntity: "unsupported_scope",
+	http.StatusInternalServerError: "server_error", http.StatusServiceUnavailable: "service_busy",
+	http.StatusGatewayTimeout: "timeout",
+}
+
+// resolutionDomainFailure passes a classified Python outcome through unchanged.
+func (application *App) resolutionDomainFailure(response http.ResponseWriter, input resolutionRequest, result resolutionResult) {
+	fallback, known := resolutionStatusCodes[result.StatusCode]
+	if !known {
+		application.resolutionBridgeFailure(response, input, errors.New("unknown bridge status"))
+		return
+	}
+	code := result.Code
+	if code == "" {
+		code = fallback
+	}
+	if result.StatusCode == http.StatusInternalServerError && result.Reference != "" {
+		application.logger.Error("resolution request failed", "reference", result.Reference, "operation", input.Operation)
+	}
+	application.resolutionError(response, result.StatusCode, code, result.Error, result.Retryable, result.Reference)
+}
+
+// resolutionBridgeFailure classifies a failure to reach or read a worker.
+func (application *App) resolutionBridgeFailure(response http.ResponseWriter, input resolutionRequest, err error) {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		application.resolutionError(response, http.StatusGatewayTimeout, "timeout", "The request took too long. Narrow the filters or retry.", true, "")
+	case errors.Is(err, context.Canceled):
+		application.resolutionError(response, http.StatusServiceUnavailable, "cancelled", "The request was cancelled", true, "")
 	default:
 		reference := resolutionReference()
-		application.logger.Error("resolution bridge returned an unknown status", "reference", reference, "status", result.StatusCode)
+		application.logger.Error("resolution bridge failed", "reference", reference, "operation", input.Operation, "error", err)
 		application.resolutionError(response, http.StatusInternalServerError, "server_error", "The Resolution Center failed unexpectedly. Reference "+reference+".", true, reference)
 	}
 }
