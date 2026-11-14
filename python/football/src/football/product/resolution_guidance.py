@@ -18,7 +18,7 @@ LABELS = {
     "REQUEST_EVIDENCE": "Request more evidence",
     "BLOCK": "Mark as blocked",
     "REVALIDATE": "Recheck after changes",
-    "RESOLVE_DUPLICATE": "Resolve duplicate fixture",
+    "RESOLVE_DUPLICATE": "Link to the retained fixture",
     "DEFER": "Defer review",
     "VERIFY": "Verify file integrity",
     "RECOVER": "Recover file bytes",
@@ -57,6 +57,8 @@ PROBLEMS = {
     "mapping yet.",
     "ADMISSION_OR_REVIEW_EVIDENCE_REQUIRED": "No admission or review has verified this mapping.",
     "PROVISIONAL_FIXTURE_IDENTITY": "The fixture's canonical identity is still provisional.",
+    "ORIGIN_UUID_MISMATCH": "The provider's retained origin points to a different canonical "
+    "entity than this mapping.",
     "AMBIGUOUS_QUARANTINED": "Several records may describe this fixture, so it is quarantined "
     "until one is chosen with evidence.",
     "IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED": "A team would play twice at once, so the fixture "
@@ -114,7 +116,17 @@ def item_summary(view: str, item: dict[str, Any]) -> dict[str, str]:
     if view == "cutover":
         return {"problem": humanize(reason), "next_step": "Inspect migration blocker"}
     if view == "history":
-        return {"problem": humanize(reason), "next_step": "Show decision details"}
+        source = {
+            "product_identity_admissions": "Identity admission",
+            "product_provider_mapping_decisions": "Provider fixture decision",
+            "resolution_review_events": "Owner decision",
+        }.get(str(item.get("source")), "Fixture resolution")
+        provider = f" · {item['provider']}" if item.get("provider") else ""
+        return {
+            "problem": humanize(reason),
+            "next_step": "Show decision details",
+            "name": f"{source}{provider}",
+        }
     if view == "results":
         return {"problem": humanize(reason), "next_step": result_step(item)}
     if kind in {"resource", "dataset"}:
@@ -126,11 +138,16 @@ def item_summary(view: str, item: dict[str, Any]) -> dict[str, str]:
         }.get(str(status), "Check association")
         return {"problem": humanize(reason), "next_step": step}
     if kind == "fixture":
+        native = str(item.get("case_key", "")).startswith("fixture:")
         step = (
             "Inspect history qualification"
             if status == "BLOCKED"
-            else "Review duplicate fixtures"
-            if status in {"CONTRADICTORY", "REVIEW_REQUIRED", "NEEDS_REVIEW"}
+            else "Review conflicting provider fixture"
+            if native and status == "CONTRADICTORY"
+            else "Review provider fixture match"
+            if native and status == "REVIEW_REQUIRED"
+            else "Check provider fixture match"
+            if native
             else "Review fixture identity"
         )
         return {"problem": humanize(reason), "next_step": step}
@@ -499,7 +516,8 @@ def parity_guidance(kind: str, detail: dict[str, Any]) -> dict[str, Any]:
         "auto_recoverable": False,
         "expected_impact": "Rechecks retained evidence only. Cutover readiness does not change.",
         "downstream": "None. A recheck never establishes full parity.",
-        "blockers": [humanize(item) for item in detail.get("dependencies") or []],
+        "blockers": ([] if status == "PASS" else [humanize(detail.get("reason"))])
+        + [f"Depends on: {humanize(item)}" for item in detail.get("dependencies") or []],
         "actions": [action("RECHECK_PARITY", True)],
         "recommend": "RECHECK_PARITY",
     }
@@ -524,7 +542,11 @@ def stage_guidance(kind: str, detail: dict[str, Any]) -> dict[str, Any]:
         "auto_recoverable": False,
         "expected_impact": "Production stays on the legacy route.",
         "downstream": "A rehearsal is evidence only; it is never acceptance.",
-        "blockers": [humanize(detail.get("production_switch") or "PRODUCTION_SWITCH_BLOCKED")],
+        "blockers": [
+            "Production switching is blocked until complete production parity, upstream "
+            "stages are cut over, a qualified runtime binding exists and the owner "
+            "separately accepts the stage."
+        ],
         "actions": [
             action("REHEARSE_STAGE", bool(detail.get("rehearsal_available")), why_not),
             action("ROLLBACK_STAGE", isolated and order == 8, why_not),

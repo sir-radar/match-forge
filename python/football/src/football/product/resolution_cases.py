@@ -167,6 +167,11 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
         # Picks that need a decision come before ones already matched by policy.
         "external": "CASE status WHEN 'NEEDS_REVIEW' THEN 0 WHEN 'UNMATCHED' THEN 1 ELSE 2 END,"
         "recorded_at DESC,case_key",
+        # Open cases first; verified or accepted records follow.
+        "identity": "CASE status WHEN 'CONTRADICTORY' THEN 0 WHEN 'NEEDS_REVIEW' THEN 1 "
+        "WHEN 'UNRESOLVED' THEN 2 WHEN 'BLOCKED' THEN 3 ELSE 4 END,provider,case_key",
+        "fixtures": "CASE status WHEN 'CONTRADICTORY' THEN 0 WHEN 'BLOCKED' THEN 1 "
+        "WHEN 'REVIEW_REQUIRED' THEN 2 WHEN 'NEEDS_REVIEW' THEN 3 ELSE 4 END,provider,case_key",
     }.get(view, "provider,case_key")
     # One statement evaluates the case query once for the page, counts and groups;
     # three separate statements repeated the expensive scan three times.
@@ -192,6 +197,8 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
     ).fetchone()
     assert row is not None
     items, counts, groups = row
+    if view == "fixtures":
+        name_native_fixtures(connection, items)
     return {
         "items": items,
         "page": page,
@@ -206,6 +213,31 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
             else "RECORDED_DOMAIN_DECISIONS; inspect to recheck retained evidence"
         ),
     }
+
+
+def name_native_fixtures(connection: Connection[Any], items: list[dict[str, Any]]) -> None:
+    """Show provider fixtures by their observed teams instead of a native match ID."""
+    native = [item for item in items if item["case_key"].startswith("fixture:")]
+    if not native:
+        return
+    rows = connection.execute(
+        """SELECT k.provider,k.match_id,o.provider_home_team_name,o.provider_away_team_name,
+                  o.provider_competition_name,o.kickoff_at
+           FROM unnest(%s::text[],%s::text[]) k(provider,match_id)
+           CROSS JOIN LATERAL (
+               SELECT * FROM football.product_provider_fixture_observations o
+               WHERE o.provider_code=k.provider AND o.provider_match_id=k.match_id
+                 AND o.observed_at<=transaction_timestamp()
+               ORDER BY o.observed_at DESC,o.observation_id DESC LIMIT 1) o""",
+        ([item["provider"] for item in native], [item["name"] for item in native]),
+    ).fetchall()
+    observed = {(provider, match): rest for provider, match, *rest in rows}
+    for item in native:
+        found = observed.get((item["provider"], item["name"]))
+        if found and found[0] and found[1]:
+            item["name"] = f"{found[0]} vs {found[1]}"
+            item["competition"] = found[2]
+            item["kickoff_at"] = found[3].isoformat() if found[3] else None
 
 
 def history_detail(connection: Connection[Any]) -> str:

@@ -315,8 +315,26 @@ def priorities(s: dict[str, Any]) -> list[dict[str, Any]]:
             {"status": "REVIEW_REQUIRED"},
             total(fixtures, "REVIEW_REQUIRED"),
             "Provider fixtures awaiting identity review",
-            "Review duplicate fixtures",
+            "Review provider fixture match",
             "Grouped by provider and reason in Fixture Review.",
+        ),
+        (
+            1,
+            "fixtures",
+            {"status": "CONTRADICTORY"},
+            total(fixtures, "CONTRADICTORY"),
+            "Conflicting provider fixtures",
+            "Review conflicting provider fixture",
+            "A provider fixture contradicts the canonical fixture it was matched to.",
+        ),
+        (
+            3,
+            "fixtures",
+            {"status": "NEEDS_REVIEW"},
+            total(fixtures, "NEEDS_REVIEW"),
+            "Fixtures with provisional identity",
+            "Review fixture identity",
+            "Provisional fixtures wait for a verified provider mapping.",
         ),
         (
             3,
@@ -374,6 +392,7 @@ def priorities(s: dict[str, Any]) -> list[dict[str, Any]]:
             "action": label,
             "why": why,
         }
-        for rank, tab, filters, count, title, label, why in candidates
+        # Stable sort: priority first, then the order listed above.
+        for rank, tab, filters, count, title, label, why in sorted(candidates, key=lambda c: c[0])
         if count
     ]

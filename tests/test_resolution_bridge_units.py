@@ -182,10 +182,16 @@ def test_intact_files_and_parity_rechecks():
         intact["recommended"]["action"] == "VERIFY" and not actions(intact)["RECOVER"]["eligible"]
     )
     parity = case_guidance(
-        "parity", {"status": "BLOCKED", "dependencies": ["coverage_and_quality"]}
+        "parity",
+        {
+            "status": "BLOCKED",
+            "reason": "COMPLETE_SCOPE_REQUIRED",
+            "dependencies": ["coverage_and_quality"],
+        },
     )
     assert parity["recommended"]["action"] == "RECHECK_PARITY" and parity["blockers"] == [
-        "Coverage and quality."
+        "Complete scope required.",
+        "Depends on: Coverage and quality.",
     ]
     isolated = case_guidance(
         "stage", {"order": 8, "environment": "ISOLATED", "rehearsal_available": True}
@@ -216,8 +222,27 @@ def test_intact_files_and_parity_rechecks():
             "Check association",
         ),
         ("fixtures", {"kind": "fixture", "status": "BLOCKED"}, "Inspect history qualification"),
-        ("fixtures", {"kind": "fixture", "status": "CONTRADICTORY"}, "Review duplicate fixtures"),
-        ("fixtures", {"kind": "fixture", "status": "AUTO_ACCEPTED"}, "Review fixture identity"),
+        (
+            "fixtures",
+            {"kind": "fixture", "status": "CONTRADICTORY", "case_key": "fixture:p:1"},
+            "Review conflicting provider fixture",
+        ),
+        (
+            "fixtures",
+            {"kind": "fixture", "status": "REVIEW_REQUIRED", "case_key": "fixture:p:1"},
+            "Review provider fixture match",
+        ),
+        (
+            "fixtures",
+            {"kind": "fixture", "status": "NEEDS_REVIEW", "case_key": "fixture_record:x"},
+            "Review fixture identity",
+        ),
+        (
+            "fixtures",
+            {"kind": "fixture", "status": "AUTO_ACCEPTED", "case_key": "fixture:p:1"},
+            "Check provider fixture match",
+        ),
+        ("history", {"source": "resolution_review_events"}, "Show decision details"),
         ("identity", {"kind": "competition", "status": "UNRESOLVED"}, "Verify competition mapping"),
         ("results", {"identity_status": "PROVISIONAL"}, "Verify fixture identity first"),
         ("results", {"identity_status": "VERIFIED", "in_progress": True}, "Recovery in progress"),
@@ -313,3 +338,11 @@ def test_policy_match_needs_no_action_and_a_blocked_settlement_names_its_path():
     )
     assert waiting["recommended"]["action"] == "APPROVE"
     assert waiting["blockers"][0].startswith("Settlement waits for: Fixture identity.")
+
+
+def test_overview_priorities_are_ranked_and_history_rows_are_named():
+    ranked = overview_module.priorities({"fixtures": {"REVIEW_REQUIRED": 3, "CONTRADICTORY": 1}})
+    assert [item["priority"] for item in ranked] == sorted(item["priority"] for item in ranked)
+    assert ranked[0]["action"] == "Review conflicting provider fixture"
+    row = item_summary("history", {"source": "resolution_review_events", "provider": "fotmob"})
+    assert row["name"] == "Owner decision · fotmob"
