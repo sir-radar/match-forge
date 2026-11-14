@@ -121,20 +121,6 @@ func TestOperationalScheduleStartsEveryEnabledProviderWithoutBrowserTraffic(t *t
 	}
 }
 
-func TestSyncLanesSeparateLiveProvidersFromBulkWork(t *testing.T) {
-	tests := map[SyncType]string{
-		SyncFotMob:          "LIVE_FOTMOB",
-		SyncPitchAPI:        "LIVE_PITCHAPI",
-		SyncHistoryBackfill: "BULK",
-		SyncAllData:         "BULK",
-	}
-	for syncType, expected := range tests {
-		if actual := syncLane(syncType); actual != expected {
-			t.Errorf("syncLane(%q) = %q, want %q", syncType, actual, expected)
-		}
-	}
-}
-
 func TestHistoryScheduleRequiresEnablementAndSubmitsBoundedDurableWork(t *testing.T) {
 	requests := make(chan SyncRequest, 2)
 	application := NewWithSyncRunner(

@@ -185,7 +185,7 @@ func TestAdminHistoryProviderSelection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if retry.Type != SyncHistoryBackfill || syncLane(retry.Type) != "BULK" {
+			if retry.Type != SyncHistoryBackfill {
 				t.Fatalf("retry = %+v", retry)
 			}
 			for _, want := range []string{"backfill-history", "--provider-only " + test.provider, "--competition 47", "--season 2025/2026"} {

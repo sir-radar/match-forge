@@ -2,7 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "@/lib/api";
 import { parseSyncRun, parseSyncRuns } from "@/lib/contracts";
-import { mergeSyncRuns, useSyncAdminState } from "@/hooks/use-sync-admin";
+import { mergeSyncRuns, syncLanes, useSyncAdminState } from "@/hooks/use-sync-admin";
 
 const active = parseSyncRun({ run_id: "active", sync_type: "MVP_SYNC", status: "RUNNING", requested_at: "2026-10-13T10:00:00Z", started_at: "2026-10-13T10:00:01Z", finished_at: null, requested_date: "2026-10-13", parameters: {}, summary: {}, error_message: null, log_path: null });
 const completed = { ...active, status: "CANCELLED" as const, finished_at: "2026-10-13T10:01:00Z" };
@@ -110,5 +110,39 @@ describe("admin polling", () => {
     state.unmount();
     await act(async () => { posted.resolve({ ...active, sync_type: "FOTMOB_SYNC" }); await mutation; });
     expect(status).toHaveBeenCalledTimes(before);
+  });
+  it("blocks only syncs that share data with an active run", async () => {
+    const history = { ...active, run_id: "history", sync_type: "HISTORY_BACKFILL" as const };
+    const status = vi.spyOn(api, "syncRuns").mockResolvedValue({ ...response, runs: [history] });
+    const state = renderHook(() => useSyncAdminState("2026-10-13"));
+    await act(async () => { await Promise.resolve(); });
+    expect(state.result.current.laneBusy("MVP_SYNC")).toBe(true);
+    expect(state.result.current.laneBusy("ALL_DATA")).toBe(true);
+    for (const type of ["RESULT_RECOVERY", "FORECAST_REFRESH", "EXTERNAL_PREDICTION_SETTLEMENT", "FOTMOB_SYNC"] as const) {
+      expect(state.result.current.laneBusy(type)).toBe(false);
+    }
+    status.mockResolvedValue({ ...response, runs: [{ ...active, run_id: "forecast", sync_type: "FORECAST_REFRESH" }] });
+    vi.spyOn(api, "syncRun").mockResolvedValue({ ...history, status: "SUCCEEDED", finished_at: "2026-10-13T10:05:00Z" });
+    await act(async () => { await state.result.current.reload(); });
+    expect(state.result.current.laneBusy("MVP_SYNC")).toBe(true);
+    expect(state.result.current.laneBusy("HISTORY_BACKFILL")).toBe(false);
+    expect(syncLanes("MANUAL_BACKUP")).toEqual(["BULK", "EXTERNAL_PREDICTIONS", "FORECASTS", "RESULT_RECOVERY"]);
+    state.unmount();
+  });
+  it("keeps the last status through one failed background poll", async () => {
+    vi.useFakeTimers();
+    const status = vi.spyOn(api, "syncRuns").mockResolvedValue(response);
+    const state = renderHook(() => useSyncAdminState("2026-10-13"));
+    await act(async () => { await Promise.resolve(); });
+    status.mockRejectedValue(new TypeError("Failed to fetch"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(state.result.current.error).toBeNull();
+    expect(state.result.current.active).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(state.result.current.error).toBe("Could not reach the MatchForge API. It may be restarting; retry in a moment.");
+    status.mockResolvedValue(response);
+    await act(async () => { await state.result.current.reload(); });
+    expect(state.result.current.error).toBeNull();
+    state.unmount();
   });
 });

@@ -7,7 +7,7 @@ import { MarketReadinessAdmin } from "@/components/market-readiness-admin";
 import { AdminNavigation } from "@/components/admin-navigation";
 import { TableScroll } from "@/components/table-scroll";
 import type { HistoricalCoverage, ProviderConfiguration, SyncRun, SyncRunsResponse, SyncType } from "@/lib/contracts";
-import { syncLane, useSyncAdminState, type HistoryProvider, type SyncFilters as Filters } from "@/hooks/use-sync-admin";
+import { laneLabel, syncLane, useSyncAdminState, type HistoryProvider, type SyncFilters as Filters } from "@/hooks/use-sync-admin";
 
 type Action = {
   type: SyncType; title: string; kind: string; description: string; button: string;
@@ -43,7 +43,7 @@ export function DataSyncAdmin({ initialDate, initial }: { initialDate: string; i
   // only a denied admin request hides it. A disabled button says why.
   const settlementBlocked = loading ? "Checking sync status…"
     : error !== null ? "Sync status is unavailable. Use Retry status before settling."
-    : laneBusy("EXTERNAL_PREDICTION_SETTLEMENT") ? "Another bulk job (result recovery, history backfill or settlement) is running."
+    : laneBusy("EXTERNAL_PREDICTION_SETTLEMENT") ? "An external prediction job (collection, settlement or All Data) is running."
     : undefined;
   const renderActions = (actions: Action[]) => actions
     .filter((action) => action.type !== "EXTERNAL_PREDICTION_SETTLEMENT" || !accessDenied)
@@ -62,7 +62,7 @@ export function DataSyncAdmin({ initialDate, initial }: { initialDate: string; i
     <header className="page-heading"><div><small>Local operations</small><h1>Data Sync</h1><p>Manual control of MatchForge provider ingestion and forecast refresh.</p></div></header>
     <SyncControls filters={filters} setFilters={setFilters} />
     {active.length ? active.map((run) => <SyncStatus key={run.run_id} active={run} clock={clock} disabled={submitting[syncLane(run.sync_type)] !== undefined} stopping={submitting[syncLane(run.sync_type)] === `STOP:${run.run_id}`} stopLabel={active.length > 1 ? `Stop ${runLabel(run)}` : "Stop sync"} onStop={() => void stop(run)} />) : <SyncStatus active={null} clock={clock} disabled={false} stopping={false} stopLabel="Stop sync" onStop={() => {}} />}
-    {Object.entries(laneErrors).filter(([, message]) => message).map(([lane, message]) => <div key={lane} className="sync-error" role="alert"><strong>{lane === "LIVE_FOTMOB" ? "FotMob" : lane === "LIVE_PITCHAPI" ? "PitchAPI" : "Bulk"} sync failed</strong><span>{message}</span></div>)}
+    {Object.entries(laneErrors).filter(([, message]) => message).map(([lane, message]) => <div key={lane} className="sync-error" role="alert"><strong>{laneLabel(lane)} sync failed</strong><span>{message}</span></div>)}
     {error && <div className="sync-error" role="alert"><strong>Sync request failed</strong><span>{error}</span><button onClick={() => void reload()}>Retry status</button></div>}
     <section className="sync-actions" aria-label="Data synchronization actions">{renderActions(ACTIONS)}</section>
     {settlement && <SettlementSummary run={settlement} />}
