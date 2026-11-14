@@ -188,6 +188,51 @@ paths:
         '400': { description: Invalid date, search or pagination }
         '403': { $ref: '#/components/responses/AdminDenied' }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/admin/external-sources/activity:
+    get:
+      operationId: listAdminExternalCollectionActivity
+      summary: Paginated retained attempts and a seven-day reliability summary by record time
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: source, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, enum: [20, 50, 100], default: 20 } }
+      responses:
+        '200':
+          description: Audit snapshot and retained attempts
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [attempts, pagination, read_at, since, successful, partial, failed, skipped, last_success]
+                properties:
+                  pagination: { $ref: '#/components/schemas/Pagination' }
+                  read_at: { type: string, format: date-time }
+                  since: { type: string, format: date-time }
+                  successful: { type: integer, minimum: 0 }
+                  partial: { type: integer, minimum: 0 }
+                  failed: { type: integer, minimum: 0 }
+                  skipped: { type: integer, minimum: 0 }
+                  last_success: { type: [string, 'null'], format: date-time }
+                  attempts:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, source, prediction_date, recorded_at, status, attempted, parsed, error]
+                      properties:
+                        id: { type: string, format: uuid }
+                        source: { type: string }
+                        prediction_date: { type: string, format: date }
+                        recorded_at: { type: string, format: date-time }
+                        status: { type: string }
+                        attempted: { type: boolean }
+                        parsed: { type: integer, minimum: 0 }
+                        error: { type: [string, 'null'] }
+        '400': { description: Invalid pagination }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /v1/admin/storage:
     get:
       operationId: storageStatus

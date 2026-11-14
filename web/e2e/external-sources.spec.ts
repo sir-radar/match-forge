@@ -37,3 +37,13 @@ test("searches the registry and opens source details without leaving the table",
   await expect(source).toBeVisible();
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
+
+test("shows collection failures and excludes skipped records from success rate", async ({ page }) => {
+  await page.goto("/admin/external-sources?view=activity");
+  await expect(page.getByText("50% (2/4)", { exact: true })).toBeVisible();
+  const issue = page.getByText("The prediction table disappeared.");
+  await expect(issue).toBeHidden();
+  await page.locator("summary").filter({ hasText: "View issue" }).click();
+  await expect(issue).toBeVisible();
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+});

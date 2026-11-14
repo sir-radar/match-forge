@@ -1415,6 +1415,19 @@ between a skipped run, a failed run and a valid empty page. Collection should
 continue through the existing Go sync runner and Python importer, with
 association and settlement consuming the same stored prediction evidence.
 
+#### Admin collection history
+
+The External Prediction Sources Admin page separates prediction-day
+performance from collection reliability. Its collection summary uses the
+last 168 hours of attempt record time. A successful attempt recorded a
+collection or a confirmed empty page. The denominator includes successful,
+partial and failed attempts. Rows marked unattempted, including disabled
+sources and out-of-window requests, are reported as skipped. An absent
+denominator leaves the rate unavailable. The history lists all retained
+attempts in record-time order and shows the source's prediction day
+separately. Older attempt records contain the parsed row count but cannot
+establish accepted row counts or elapsed collection time.
+
 #### Contextual association
 
 `EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2` links a pick without a verified

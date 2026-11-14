@@ -521,20 +521,21 @@ describe("FixtureExplorer", () => {
     ))));
     vi.useFakeTimers();
     try {
-      const view = render(<FixtureExplorer initialDate={date} />);
-      await vi.waitFor(() => expect(screen.getAllByRole("button", { name: /Arsenal.*Chelsea/s })).toHaveLength(2));
+      let view!: ReturnType<typeof render>;
+      await act(async () => { view = render(<FixtureExplorer initialDate={date} />); });
+      expect(screen.getAllByRole("button", { name: /Arsenal.*Chelsea/s })).toHaveLength(2);
       current = { ...current, id: "admitted-representative", status: "LIVE", home_score: 1, away_score: 0 };
-      await vi.advanceTimersByTimeAsync(45_000);
-      await vi.waitFor(() => expect(screen.getByText("1–0")).toBeInTheDocument());
+      await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
+      expect(screen.getByText("1–0")).toBeInTheDocument();
       view.rerender(<FixtureExplorer initialDate={date} />);
       expect(screen.getAllByRole("button", { name: /Arsenal.*Chelsea/s })).toHaveLength(2);
       expect(screen.getAllByRole("heading", { name: `England — ${name}` })).toHaveLength(1);
       expect(screen.getByRole("button", { name: "All 2" })).toBeInTheDocument();
       expect(document.querySelector('[aria-controls="fixture-panel-provisional"]')).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Next day" }));
-      await vi.waitFor(() => expect(screen.getAllByRole("button", { name: /Arsenal.*Chelsea/s })).toHaveLength(2));
-      fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
-      await vi.waitFor(() => expect(screen.getAllByRole("button", { name: /Arsenal.*Chelsea/s })).toHaveLength(2));
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Next day" })); });
+      expect(screen.getAllByRole("button", { name: /Arsenal.*Chelsea/s })).toHaveLength(2);
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Previous day" })); });
+      expect(screen.getAllByRole("button", { name: /Arsenal.*Chelsea/s })).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }

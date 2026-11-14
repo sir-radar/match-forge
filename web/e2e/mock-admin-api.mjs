@@ -110,6 +110,18 @@ createServer(async (request, response) => {
     }
     return send(response, 200, { sources: [source] });
   }
+  if (request.method === "GET" && url.pathname === "/v1/admin/external-sources/activity") {
+    return send(response, 200, {
+      attempts: [{
+        id: "00000000-0000-4000-8000-000000000001", source: "Example Predictions", prediction_date: "2026-11-14",
+        recorded_at: "2026-11-14T08:00:00Z", status: "PARSER_BROKEN", attempted: true, parsed: 0,
+        error: "The prediction table disappeared.",
+      }],
+      pagination: { page: 1, page_size: 20, total_items: 1, total_pages: 1 },
+      read_at: "2026-11-14T10:00:00Z", since: "2026-11-07T10:00:00Z",
+      successful: 2, partial: 1, failed: 1, skipped: 3, last_success: "2026-11-13T08:00:00Z",
+    });
+  }
   const match = url.pathname.match(/^\/v1\/admin\/resolution\/([a-z-]+)$/);
   if (request.method === "GET" && match) {
     const view = match[1], q = url.searchParams.get("q") ?? "";

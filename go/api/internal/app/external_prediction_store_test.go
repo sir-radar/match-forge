@@ -17,6 +17,7 @@ func TestExternalPredictionReadersDatabase(t *testing.T) {
 	verifyExternalConsensus(t, first)
 	verifyExternalSourceMetrics(t, store, counter)
 	verifyExternalRegistry(t, store)
+	verifyExternalCollectionActivity(t, store)
 	verifyExternalPendingCorrection(t, store)
 }
 
@@ -95,6 +96,34 @@ func verifyExternalRegistry(t *testing.T, store *PostgresProductStore) {
 	if err != nil || empty.Registered != registry.Registered || empty.Pagination.TotalItems != 0 ||
 		len(empty.Sources) != 0 {
 		t.Fatalf("unexpected empty registry: %+v %v", empty, err)
+	}
+}
+
+func verifyExternalCollectionActivity(t *testing.T, store *PostgresProductStore) {
+	t.Helper()
+	ctx := context.Background()
+	_, err := store.pool.Exec(ctx, `INSERT INTO football.external_prediction_collection_attempts
+		(source_code,prediction_date,source_page,status,attempted,parsed,collected_at)
+		SELECT 'r2bet',DATE '2026-09-30','https://r2bet.com',status,attempted,parsed,
+			statement_timestamp()-age
+		FROM (VALUES ('ENABLED',true,2,interval '8 days'),
+		    ('NO_PREDICTIONS',true,0,interval '1 hour'),('PARTIAL',true,1,interval '2 hours'),
+		    ('PARSER_BROKEN',true,0,interval '3 hours'),('NO_DATE_PAGE',false,0,interval '4 hours'))
+		AS test(status,attempted,parsed,age)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	activity, err := store.ExternalCollectionActivity(ctx, "r2bet", 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := []int{activity.Successful, activity.Partial, activity.Failed, activity.Skipped, activity.Pagination.TotalItems}
+	if want := []int{1, 1, 1, 1, 5}; !slices.Equal(got, want) {
+		t.Fatalf("activity counts %v, want %v", got, want)
+	}
+	if len(activity.Attempts) != 5 || activity.LastSuccess == nil ||
+		!activity.Attempts[0].RecordedAt.Equal(*activity.LastSuccess) {
+		t.Fatalf("unexpected activity ordering: %+v", activity)
 	}
 }
 

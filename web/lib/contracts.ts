@@ -754,6 +754,30 @@ export function parseExternalSourceRegistry(value: unknown) {
   };
 }
 
+export function parseExternalCollectionActivity(value: unknown) {
+  const data = object(value, "collection activity");
+  const pagination = parsePagination(data.pagination);
+  const attempts = array(data.attempts, "attempts").map((entry) => {
+    const attempt = object(entry, "collection attempt");
+    return {
+      id: text(attempt.id, "id"), source: text(attempt.source, "source"),
+      prediction_date: text(attempt.prediction_date, "prediction_date"),
+      recorded_at: timestamp(attempt.recorded_at, "recorded_at"),
+      status: text(attempt.status, "status"), attempted: boolean(attempt.attempted, "attempted"),
+      parsed: integer(attempt.parsed, "parsed", 0),
+      error: nullableText(attempt.error, "error"),
+    };
+  });
+  if (attempts.length > pagination.page_size) throw new Error("collection page exceeds row bound");
+  return {
+    attempts, pagination,
+    read_at: timestamp(data.read_at, "read_at"), since: timestamp(data.since, "since"),
+    successful: integer(data.successful, "successful", 0), partial: integer(data.partial, "partial", 0),
+    failed: integer(data.failed, "failed", 0), skipped: integer(data.skipped, "skipped", 0),
+    last_success: nullableTimestamp(data.last_success, "last_success"),
+  };
+}
+
 export function parseSyncRun(value: unknown): SyncRun {
   const item = object(value, "sync run");
   const syncType = text(item.sync_type, "sync_type") as SyncType;
