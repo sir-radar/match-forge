@@ -72,7 +72,11 @@ Settlement has one owner, used by the sync, operational and recovery paths. It
 needs no internal forecast, honours PR #230's fixture association and source
 date rules, re-evaluates a corrected result once, and is idempotent on retry and
 under concurrent manual and scheduled runs. Recovery, settlement and history
-backfill share the bulk lane and never run together.
+backfill each claim a different lane (`RESULT_RECOVERY`, `EXTERNAL_PREDICTIONS`
+and `BULK`), so they can run together. Settlement still never overlaps
+external prediction collection or `ALL_DATA`. Until per-run lane claims
+replaced the single bulk lane, these three shared that lane and never ran
+together; see [sync run lanes](../../architecture.md#sync-run-lanes).
 
 ## 10. Request and resource cost
 
