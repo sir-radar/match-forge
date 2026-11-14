@@ -42,8 +42,8 @@ export function CaseWorkspace({ view, query, cases, detail }: { view: Resolution
   return <section aria-labelledby="cases-heading" className="grid gap-3" aria-busy={pending}>
     <h2 id="cases-heading" className="sr-only">Cases</h2>
     {query.tab === "missing" && <nav aria-label="Missing data sections" className="flex flex-wrap gap-2">
-      <Link className="mf-chip" aria-current={query.section === "results" ? "page" : undefined} href={hrefFor({ tab: "missing", section: "results" })}>Missing results</Link>
-      <Link className="mf-chip" aria-current={query.section === "files" ? "page" : undefined} href={hrefFor({ tab: "missing", section: "files" })}>Unavailable files and datasets</Link>
+      <Link prefetch={false} className="mf-chip" aria-current={query.section === "results" ? "page" : undefined} href={hrefFor({ tab: "missing", section: "results" })}>Missing results</Link>
+      <Link prefetch={false} className="mf-chip" aria-current={query.section === "files" ? "page" : undefined} href={hrefFor({ tab: "missing", section: "files" })}>Unavailable files and datasets</Link>
     </nav>}
     {VIEW_NOTES[view] && <p className="mf-muted text-sm">{VIEW_NOTES[view]}</p>}
     <Filters key={`${view}:${query.q}`} view={view} query={query} go={go} pending={pending} />

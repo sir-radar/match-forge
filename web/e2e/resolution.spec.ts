@@ -50,13 +50,15 @@ test("filters, pagination and the open case live in the URL with back and forwar
   await expect(page.getByRole("link", { name: "Fixture Review" })).toHaveAttribute("aria-current", "page");
 });
 
-test("search is debounced and an empty match explains itself with Clear filters", async ({ page }) => {
-  await page.goto("/admin/resolution");
-  await mockLog(true);
+test("search is debounced and an empty match explains itself with Clear filters", async ({ page }, info) => {
+  // The mock ignores kind, so it marks this project's requests in the shared log.
+  const marker = `${info.project.name}-${Date.now()}`;
+  await page.goto(`/admin/resolution?kind=${marker}`);
+  await expect(row(page, "Club 2")).toBeVisible();
   await page.getByRole("searchbox", { name: "Search", exact: true }).pressSequentially("Club 25", { delay: 20 });
   await expect(page).toHaveURL(/q=Club\+25/);
   await expect(row(page, "Club 25")).toBeVisible();
-  const searches = (await mockLog()).filter((entry) => entry.includes("/identity?") && entry.includes("q="));
+  const searches = (await mockLog()).filter((entry) => entry.includes(marker) && entry.includes("q="));
   expect(searches.length).toBeLessThanOrEqual(2);
   await page.getByRole("searchbox", { name: "Search", exact: true }).fill("no such club");
   await expect(page.getByText("No results match the selected filters.")).toBeVisible();

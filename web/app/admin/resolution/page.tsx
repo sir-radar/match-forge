@@ -22,7 +22,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     </header>
     <Suspense fallback={<SectionLoading label="Counting open cases…" />}><OverviewPanel /></Suspense>
     <nav aria-label="Resolution sections" className="resolution-nav">
-      {TABS.map((tab) => <Link key={tab.key} href={hrefFor({ tab: tab.key })} aria-current={tab.key === query.tab ? "page" : undefined}>{tab.label}</Link>)}
+      {TABS.map((tab) => <Link prefetch={false} key={tab.key} href={hrefFor({ tab: tab.key })} aria-current={tab.key === query.tab ? "page" : undefined}>{tab.label}</Link>)}
     </nav>
     <Suspense fallback={<SectionLoading label="Loading cases…" />}><CasesSection query={query} /></Suspense>
   </div>;

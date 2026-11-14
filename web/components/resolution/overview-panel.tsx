@@ -40,7 +40,7 @@ export async function OverviewPanel() {
           <p className="font-semibold">{item.title} <span className="tabular-nums">({item.count.toLocaleString("en-GB")})</span></p>
           <p className="mf-muted text-sm">{item.why}</p>
         </div>
-        <Link className="mf-button mf-button-primary" href={hrefFor({ ...tabForView(item.tab), ...item.filters })}>{item.action}</Link>
+        <Link prefetch={false} className="mf-button mf-button-primary" href={hrefFor({ ...tabForView(item.tab), ...item.filters })}>{item.action}</Link>
       </li>)}
     </ol> : <p role="status" className="mf-notice">There are currently no issues requiring attention.</p>}
   </section>;
