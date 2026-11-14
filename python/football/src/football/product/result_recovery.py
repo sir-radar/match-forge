@@ -835,6 +835,38 @@ def _explain_declined_replay(sync: OperationalProviderSync, source: tuple[Any, .
     return "IDENTITY_UNRESOLVED: retained evidence did not resolve to one verified fixture"
 
 
+IDENTITY_CONFLICT = "unresolved canonical fixture identity conflict at team/timestamp"
+IDENTITY_CONFLICT_BLOCKED = "IDENTITY_CONFLICT_BLOCKED"
+
+
+def _ingest_for_recovery(
+    sync: OperationalProviderSync,
+    rows: Sequence[FixtureObservation],
+    snapshot: UUID,
+    counts: SyncCounts,
+) -> None:
+    """Ingest a recovery response; an identity-guard refusal is a disposition.
+
+    The history identity guard refuses a result while a same-team, same-kickoff
+    twin is unresolved. The observation stays recorded as failed for identity
+    review, and the fixture keeps its own outcome and schedule. That is the
+    identity backlog working as designed, so it does not fail the recovery run.
+    Any other ingestion error still does.
+    """
+    before = counts.failure_reasons.get(IDENTITY_CONFLICT, 0)
+    sync._ingest_observations(rows, snapshot, counts, create_missing=False)
+    blocked = counts.failure_reasons.get(IDENTITY_CONFLICT, 0) - before
+    if blocked:
+        counts.failed -= blocked
+        if before:
+            counts.failure_reasons[IDENTITY_CONFLICT] = before
+        else:
+            del counts.failure_reasons[IDENTITY_CONFLICT]
+        counts.failure_reasons[IDENTITY_CONFLICT_BLOCKED] = (
+            counts.failure_reasons.get(IDENTITY_CONFLICT_BLOCKED, 0) + blocked
+        )
+
+
 def operational_route(
     sync: OperationalProviderSync,
     fetch: Callable[[date], Calendar],
@@ -855,7 +887,7 @@ def operational_route(
         sync.connection.commit()
         rows = tuple(row for row in normalize(response) if row.provider_match_id in requested)
         counts.fetched += len(rows)
-        sync._ingest_observations(rows, snapshot, counts, create_missing=False)
+        _ingest_for_recovery(sync, rows, snapshot, counts)
         sync.connection.commit()
         return {
             row.provider_match_id: ReturnedResult(
