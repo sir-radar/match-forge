@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"log/slog"
 	"net"
@@ -153,5 +154,29 @@ func TestAdminBodyCapRejectsOversizeAndTrailingJSON(t *testing.T) {
 			t.Fatal("invalid body submitted work")
 		default:
 		}
+	}
+}
+
+type blockingCoverageRunner struct{ syncRunnerStub }
+
+func (blockingCoverageRunner) Coverage(ctx context.Context) (Coverage, error) {
+	<-ctx.Done()
+	return Coverage{}, ctx.Err()
+}
+
+func TestTimedOutAdminResponseKeepsCORSHeaders(t *testing.T) {
+	application := NewWithSyncRunner(
+		Config{AllowedOrigin: "http://127.0.0.1:3000", HandlerTimeout: 20 * time.Millisecond},
+		slog.New(slog.NewTextHandler(io.Discard, nil)), readinessStub{}, unavailableProductStore{},
+		&blockingCoverageRunner{},
+	)
+	request := localAdminTestRequest(http.MethodGet, "/v1/admin/sync-runs", nil)
+	response := httptest.NewRecorder()
+	application.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusGatewayTimeout {
+		t.Fatalf("status = %d %s", response.Code, response.Body)
+	}
+	if response.Header().Get("Access-Control-Allow-Origin") != "http://127.0.0.1:3000" {
+		t.Fatalf("timeout response lost CORS headers: %v", response.Header())
 	}
 }

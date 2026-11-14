@@ -104,7 +104,9 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/sync/fotmob", application.startSync(SyncFotMob))
 	mux.HandleFunc("POST /v1/admin/sync/pitchapi", application.startSync(SyncPitchAPI))
 	mux.HandleFunc("POST /v1/admin/sync/all", application.startSync(SyncAllData))
-	application.handler = application.requestDeadline(application.cors(application.adminAccess(mux)))
+	// CORS wraps the deadline so a timed-out response stays readable by the browser;
+	// otherwise the timeout body lacks CORS headers and fetch reports "Failed to fetch".
+	application.handler = application.cors(application.requestDeadline(application.adminAccess(mux)))
 	return application
 }
 
