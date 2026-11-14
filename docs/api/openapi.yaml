@@ -546,13 +546,18 @@ paths:
       operationId: getResolutionView
       description: >-
         Read-only current cases and recorded decisions from existing identity,
-        fixture, source and migration owners. File listings check registered byte
-        availability; case details retain full dataset integrity checks. Migration
-        results report checksum-verified tracked evidence, not a new parity run.
-        Resolution decisions and cutover actions are not enabled by this route.
+        fixture, source, result-recovery and migration owners. Each row carries
+        a plain-language problem and next step. File listings check registered
+        file presence and size; case details verify checksums and full dataset
+        integrity and add the action-discovery guidance. results lists missing
+        final results from the result-recovery owner. overview returns
+        authoritative counts by category and prioritized next actions; a failed
+        section is listed in errors and its counts are null, never zero.
+        Migration results report checksum-verified tracked evidence, not a new
+        parity run. Errors carry a stable code and a retryable flag.
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       parameters:
-        - { name: view, in: path, required: true, schema: { type: string, enum: [identity, fixtures, external, missing, parity, cutover, history, detail] } }
+        - { name: view, in: path, required: true, schema: { type: string, enum: [identity, fixtures, external, missing, results, parity, cutover, history, detail, overview] } }
         - { $ref: '#/components/parameters/AdminPage' }
         - { $ref: '#/components/parameters/AdminPageSize' }
         - { name: q, in: query, schema: { type: string, maxLength: 256 } }
@@ -562,17 +567,22 @@ paths:
         - { name: case_key, in: query, description: Required for detail; optional history filter., schema: { type: string, maxLength: 256 } }
       responses:
         '200':
-          description: A filtered case page, or one case detail when view is detail. Private responses use Cache-Control no-store.
+          description: A filtered case page, one case detail, or the overview. Private responses use Cache-Control no-store.
           content:
             application/json:
               schema:
                 oneOf:
                   - { $ref: '#/components/schemas/ResolutionPage' }
                   - { $ref: '#/components/schemas/ResolutionDetail' }
-        '400': { $ref: '#/components/responses/BadRequest' }
+                  - { $ref: '#/components/schemas/ResolutionOverview' }
+        '400': { $ref: '#/components/responses/ResolutionError' }
         '403': { $ref: '#/components/responses/AdminDenied' }
-        '503': { $ref: '#/components/responses/Unavailable' }
-        '504': { $ref: '#/components/responses/AdminTimeout' }
+        '404': { $ref: '#/components/responses/ResolutionError' }
+        '409': { $ref: '#/components/responses/ResolutionError' }
+        '422': { $ref: '#/components/responses/ResolutionError' }
+        '500': { $ref: '#/components/responses/ResolutionError' }
+        '503': { $ref: '#/components/responses/ResolutionError' }
+        '504': { $ref: '#/components/responses/ResolutionError' }
   /v1/admin/work:
     get:
       operationId: listWork
@@ -673,6 +683,7 @@ components:
     WorkNotFound: { description: Unknown work ID, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     BadRequest: { description: Invalid request, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     Unavailable: { description: Product data unavailable, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    ResolutionError: { description: Classified Resolution Center failure; the status matches the code, content: { application/json: { schema: { $ref: '#/components/schemas/ResolutionError' } } } }
   schemas:
     WorkState: { type: string, enum: [PENDING, RUNNING, RETRY_WAIT, SUCCEEDED, FAILED, CANCELLED, BLOCKED] }
     WorkItem:
@@ -734,7 +745,7 @@ components:
       type: object
       required: [items, page, page_size, total, counts, groups]
       properties:
-        items: { type: array, maxItems: 100, items: { type: object, required: [case_key, status], properties: { case_key: { type: string }, status: { type: string } } } }
+        items: { type: array, maxItems: 100, items: { type: object, required: [case_key, status], properties: { case_key: { type: string }, status: { type: string }, problem: { type: string, description: The reason in plain language. }, next_step: { type: string, description: The recommended next step label. } } } }
         page: { type: integer, minimum: 1 }
         page_size: { type: integer, enum: [20, 50, 100] }
         total: { type: integer, minimum: 0, description: Full filtered count, including on an empty page past the end. }
@@ -745,11 +756,60 @@ components:
         blockers: { type: array, items: { type: string } }
     ResolutionDetail:
       type: object
-      required: [case_key, status, evidence_version]
+      required: [case_key, status, evidence_version, guidance]
       properties:
         case_key: { type: string }
         status: { type: string }
-        evidence_version: { type: string, pattern: '^[0-9a-f]{64}$' }
+        evidence_version: { type: string, pattern: '^[0-9a-f]{64}$', description: Hash of the evidence; guidance is excluded. }
+        guidance: { $ref: '#/components/schemas/ResolutionGuidance' }
+    ResolutionGuidance:
+      type: object
+      description: >-
+        Action discovery. Eligibility is a precondition check; preview still runs
+        the owning domain's qualification and apply still requires owner approval,
+        a fresh evidence version and locks.
+      required: [problem, owner, recommended, actions, missing_evidence, auto_recoverable, approval_required, expected_impact, downstream, blockers]
+      properties:
+        problem: { type: string }
+        owner: { type: string }
+        recommended: { oneOf: [ { $ref: '#/components/schemas/ResolutionAction' }, { type: 'null' } ] }
+        actions: { type: array, items: { $ref: '#/components/schemas/ResolutionAction' } }
+        missing_evidence: { type: array, items: { type: string } }
+        auto_recoverable: { type: boolean }
+        approval_required: { type: boolean }
+        expected_impact: { type: string }
+        downstream: { type: string }
+        blockers: { type: array, items: { type: string } }
+    ResolutionAction:
+      type: object
+      required: [action, label, effect, eligible, blocked_reason, approval_required]
+      properties:
+        action: { type: string }
+        label: { type: string }
+        effect: { type: string }
+        eligible: { type: boolean }
+        blocked_reason: { type: [string, 'null'] }
+        approval_required: { type: boolean }
+        fields: { type: array, items: { type: string }, description: Inputs the owner must supply, such as recovery_path. }
+        options: { type: array, items: { type: object, required: [value, label, basis], properties: { value: { type: object, additionalProperties: { type: string } }, label: { type: string }, basis: { type: string } } } }
+    ResolutionOverview:
+      type: object
+      required: [generated_at, scope, sections, errors, categories, priorities]
+      properties:
+        generated_at: { type: string, format: date-time }
+        scope: { type: string }
+        sections: { type: object }
+        errors: { type: object, additionalProperties: { type: object, required: [code, error, retryable] } }
+        categories: { type: array, items: { type: object, required: [key, label, count, description], properties: { count: { type: [integer, 'null'] } } } }
+        priorities: { type: array, items: { type: object, required: [priority, tab, filters, count, title, action, why], properties: { priority: { type: integer, minimum: 1, maximum: 5 } } } }
+    ResolutionError:
+      type: object
+      required: [error, code, retryable]
+      properties:
+        error: { type: string }
+        code: { type: string, enum: [invalid_request, case_not_found, decision_blocked, stale_decision, integrity_conflict, unsupported_scope, owner_approval_required, service_busy, database_unavailable, evidence_unavailable, service_unavailable, timeout, cancelled, server_error] }
+        retryable: { type: boolean }
+        reference: { type: string, description: Present on server_error; matches the API log entry. }
     OperationView:
       type: object
       additionalProperties: false
