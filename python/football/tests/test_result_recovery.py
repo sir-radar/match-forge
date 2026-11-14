@@ -1,14 +1,20 @@
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
+from football.product.operational_support import SyncCounts
 from football.product.result_recovery import (
+    IDENTITY_CONFLICT,
+    IDENTITY_CONFLICT_BLOCKED,
     CanonicalResult,
     DueFixture,
     RecoveryReport,
     ReturnedResult,
     classify,
     next_check,
+    operational_route,
     select_dates,
 )
 
@@ -163,3 +169,47 @@ def test_report_counts_domain_outcomes_not_fetched_resources() -> None:
     assert summary["recovered"] == 0 and summary["unresolved"] == 1
     assert summary["status"] == "COMPLETED"
     assert summary["fixtures"] == {str(fixture.fixture_id): "NOT_RETURNED"}
+
+
+def _route_whose_ingestion_fails(reasons: list[str]) -> Any:
+    """An operational route whose observation owner records the given failures."""
+
+    def ingest(rows: Any, _snapshot: Any, counts: SyncCounts, *, create_missing: bool) -> None:
+        assert not create_missing and rows
+        for reason in reasons:
+            counts.failed += 1
+            counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1
+
+    connection = SimpleNamespace(commit=lambda: None)
+    sync = SimpleNamespace(
+        provider_code="fotmob",
+        connection=connection,
+        kickoff_tolerance=timedelta(minutes=30),
+        pacer=SimpleNamespace(wait=lambda: None),
+        _record_response=lambda *_args: uuid4(),
+        _ingest_observations=ingest,
+    )
+    row = SimpleNamespace(
+        provider_match_id="1", status="FINISHED", home_score=2, away_score=0,
+        result_score_basis="REGULATION_90",
+    )  # fmt: skip
+    fetch: Any = lambda _day: object()  # noqa: E731
+    normalize: Any = lambda _response: [row]  # noqa: E731
+    return operational_route(cast(Any, sync), fetch, normalize)
+
+
+def test_identity_guard_refusal_is_a_disposition_not_a_run_failure() -> None:
+    counts = SyncCounts()
+    route = _route_whose_ingestion_fails([IDENTITY_CONFLICT, IDENTITY_CONFLICT])
+    returned, _snapshot = route.acquire(date(2026, 11, 4), frozenset({"1"}), counts)
+    assert returned["1"].status == "FINISHED"
+    assert counts.failed == 0
+    assert counts.failure_reasons == {IDENTITY_CONFLICT_BLOCKED: 2}
+
+
+def test_other_ingestion_errors_still_fail_the_run() -> None:
+    counts = SyncCounts()
+    route = _route_whose_ingestion_fails(["deadlock detected", IDENTITY_CONFLICT])
+    route.acquire(date(2026, 11, 4), frozenset({"1"}), counts)
+    assert counts.failed == 1
+    assert counts.failure_reasons == {"deadlock detected": 1, IDENTITY_CONFLICT_BLOCKED: 1}
