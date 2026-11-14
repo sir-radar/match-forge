@@ -398,3 +398,49 @@ def test_resolution_center_reviews_external_association(database, tmp_path):
         REVIEWER,
     )
     assert protected(database) == before
+
+
+def refresh_generation(url: str, prediction: UUID) -> int:
+    with psycopg.connect(url) as c:
+        row = c.execute(
+            "SELECT generation FROM football.external_prediction_refresh_work "
+            "WHERE prediction_id=%s",
+            (prediction,),
+        ).fetchone()
+        return row[0] if row else 0
+
+
+def test_catalogue_statements_that_change_nothing_do_not_requeue(database):
+    prediction = imported(
+        database, pick(home_team="Nobody", away_team="Nowhere"), KICKOFF - timedelta(hours=5)
+    )
+    before = refresh_generation(database, prediction)
+    with psycopg.connect(database) as c:
+        # The operational upsert of an existing alias inserts no row.
+        c.execute(
+            "INSERT INTO football.product_team_aliases (provider_code,provider_team_id,"
+            "normalized_name,team_id) VALUES ('api_football','1','home',%s) "
+            "ON CONFLICT (provider_code,provider_team_id) DO UPDATE "
+            "SET normalized_name=EXCLUDED.normalized_name",
+            (HOME,),
+        )
+        c.execute(
+            "INSERT INTO football.product_team_aliases (provider_code,provider_team_id,"
+            "normalized_name,team_id) VALUES ('api_football','2','away',%s) "
+            "ON CONFLICT DO NOTHING",
+            (AWAY,),
+        )
+        c.execute(
+            "UPDATE football.product_competitions SET updated_at=clock_timestamp() "
+            "WHERE competition_id=%s",
+            (COMPETITION,),
+        )
+    assert refresh_generation(database, prediction) == before
+    with psycopg.connect(database) as c:
+        # A genuinely new trusted spelling still reopens the dates the team plays.
+        c.execute(
+            "INSERT INTO football.product_team_aliases (provider_code,provider_team_id,"
+            "normalized_name,team_id) VALUES ('fotmob','9','home side',%s)",
+            (HOME,),
+        )
+    assert refresh_generation(database, prediction) > before
