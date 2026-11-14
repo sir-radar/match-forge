@@ -31,7 +31,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <Link href="/" aria-current={current("/")}>Matches</Link>
           <Link href="/performance" aria-current={current("/performance")}>Performance</Link>
           <Link href="/predictions" aria-current={current("/predictions")}>External predictions</Link>
-          <Link href="/admin/data-sync" aria-current={current("/admin/data-sync")}>Admin</Link>
+          <Link prefetch={false} href="/admin/data-sync" aria-current={current("/admin/data-sync")}>Admin</Link>
         </nav>
         <div className="shell-tools">
           <label className="global-search" title="Global search is not exposed by the MVP API"><Icon name="search" /><span className="sr-only">Global search unavailable</span><input type="search" placeholder="Search unavailable" disabled /><kbd>Soon</kbd></label>
@@ -57,7 +57,7 @@ function MobileNavigation({ pathname }: { pathname: string }) {
         <Link href="/" aria-current={current("/")}><Icon name="analytics" />Fixtures</Link>
         <Link href="/performance" aria-current={current("/performance")}><Icon name="monitoring" />Performance</Link>
         <Link href="/predictions" aria-current={current("/predictions")}><Icon name="table" />Predictions</Link>
-        <Link href="/admin/data-sync" aria-current={current("/admin/data-sync")}><Icon name="science" />Admin</Link>
+        <Link prefetch={false} href="/admin/data-sync" aria-current={current("/admin/data-sync")}><Icon name="science" />Admin</Link>
       </nav>
   );
 }

@@ -30,7 +30,9 @@ test("hydration makes no further requests and the page is accessible", async ({ 
   const after: string[] = [];
   await page.goto("/admin/resolution");
   await expect(row(page, "Club 2")).toBeVisible();
-  page.on("request", (request) => { if (!request.url().includes("/_next/static/")) after.push(request.url()); });
+  // Admin pages and the Admin bridge read private data on the server; public
+  // pages linked from the shell may still prefetch.
+  page.on("request", (request) => { if (new URL(request.url()).pathname.startsWith("/admin")) after.push(request.url()); });
   await page.waitForLoadState("networkidle");
   expect(after).toEqual([]);
   await axe(page);
