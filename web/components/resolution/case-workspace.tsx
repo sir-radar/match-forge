@@ -96,7 +96,7 @@ function Results({ view, query, data, detail, go, pending, stale, selected, setS
     {stale && <p className="mf-notice mf-notice-warning">These results may be out of date. <RetryButton label="Check again" /></p>}
     {query.open && detail && !data.items.some((item) => item.case_key === query.open) && <section aria-label="Linked case" className="mf-notice">
       <div className="flex justify-end"><button type="button" className="mf-button" onClick={() => go({ open: "" })}>Close</button></div>
-      <CaseReview key={detail.ok ? detail.data.evidence_version : query.open} caseKey={query.open} detail={detail} go={go} />
+      <CaseReview key={query.open} caseKey={query.open} detail={detail} go={go} />
     </section>}
     <ul aria-label="Resolution cases" className="grid gap-px bg-[var(--high)]">
       {data.items.map((item) => {
@@ -115,7 +115,7 @@ function Results({ view, query, data, detail, go, pending, stale, selected, setS
             {view === "results" ? <ResultRecovery item={item} />
               : view === "history" ? <HistoryEntry item={item} />
               : pending && !detail ? <p role="status" className="py-3">Loading case…</p>
-              : detail ? <CaseReview key={detail.ok ? detail.data.evidence_version : key} caseKey={key} detail={detail} go={go} /> : null}
+              : detail ? <CaseReview key={key} caseKey={key} detail={detail} go={go} /> : null}
           </div>}
         </li>;
       })}

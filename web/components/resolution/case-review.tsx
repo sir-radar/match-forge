@@ -14,6 +14,9 @@ export function CaseReview({ caseKey, detail, go }: { caseKey: string; detail: A
   const router = useRouter();
   const [pending, start] = useTransition();
   const heading = useRef<HTMLHeadingElement>(null);
+  // The recorded outcome lives here, not in the action form: applying refreshes
+  // the case, whose new evidence version resets the form.
+  const [recorded, setRecorded] = useState<Recorded>();
   useEffect(() => heading.current?.focus(), []);
   if (!detail.ok) return <SectionFailure failure={detail.error} what="This case" />;
   const { guidance } = detail.data;
@@ -27,7 +30,12 @@ export function CaseReview({ caseKey, detail, go }: { caseKey: string; detail: A
     {!!guidance.blockers.length && <div className="mf-notice mf-notice-warning"><strong>What blocks progress</strong><ul className="list-disc pl-5">{guidance.blockers.map((item) => <li key={item}>{item}</li>)}</ul></div>}
     {!!guidance.missing_evidence.length && <div className="mf-notice"><strong>Evidence still needed</strong><ul className="list-disc pl-5">{guidance.missing_evidence.map((item) => <li key={item}>{item}</li>)}</ul></div>}
     <Facts detail={detail.data} />
-    {eligible.length ? <ActionPanel key={detail.data.evidence_version} caseKey={caseKey} actions={eligible} recommended={guidance.recommended} downstream={guidance.downstream} onApplied={() => start(() => router.refresh())} />
+    {recorded && <div role="status" className="mf-notice mf-notice-success">
+      <strong>Decision recorded: {recorded.label}</strong>
+      <p>Outcome: {plainLabel(recorded.status)}. Downstream: {plainLabel(recorded.downstream.split(";")[0])}.</p>
+      <p className="mf-muted text-sm">{guidance.downstream} This page shows each step as its worker verifies it; recheck to see progress.</p>
+    </div>}
+    {eligible.length ? <ActionPanel key={detail.data.evidence_version} caseKey={caseKey} actions={eligible} recommended={guidance.recommended} onApplied={(outcome) => { setRecorded(outcome); start(() => router.refresh()); }} />
       : <p className="mf-notice">No action is available for this case right now.</p>}
     {!!unavailable.length && <details><summary>Actions not available ({unavailable.length})</summary>
       <ul className="grid gap-1 pl-5">{unavailable.map((action) => <li key={action.action}><strong>{action.label}</strong>: {action.blocked_reason}</li>)}</ul></details>}
@@ -57,8 +65,9 @@ function Facts({ detail }: { detail: CaseDetail }) {
 }
 
 type Prepared = Preview & { request_id: string };
+type Recorded = { label: string; status: string; downstream: string };
 
-function ActionPanel({ caseKey, actions, recommended, downstream, onApplied }: { caseKey: string; actions: GuidedAction[]; recommended: GuidedAction | null; downstream: string; onApplied: () => void }) {
+function ActionPanel({ caseKey, actions, recommended, onApplied }: { caseKey: string; actions: GuidedAction[]; recommended: GuidedAction | null; onApplied: (outcome: Recorded) => void }) {
   const [name, setName] = useState((recommended ?? actions[0]).action);
   const action = actions.find((item) => item.action === name) ?? actions[0];
   const [choice, setChoice] = useState(0);
@@ -67,10 +76,9 @@ function ActionPanel({ caseKey, actions, recommended, downstream, onApplied }: {
   const [prepared, setPrepared] = useState<Prepared>();
   const [failure, setFailure] = useState<AdminFailure>();
   const [token, setToken] = useState(""), [approved, setApproved] = useState(false), [busy, setBusy] = useState(false);
-  const [outcome, setOutcome] = useState<Record<string, unknown>>();
   const preview = useRef<AbortController | null>(null);
   useEffect(() => () => preview.current?.abort(), []);
-  const reset = () => { preview.current?.abort(); setPrepared(undefined); setApproved(false); setFailure(undefined); setOutcome(undefined); };
+  const reset = () => { preview.current?.abort(); setPrepared(undefined); setApproved(false); setFailure(undefined); };
   const options = action.options ?? [];
   const candidate = { ...(options[choice]?.value ?? {}), ...fields };
   const missing = (action.fields ?? []).some((field) => !fields[field]?.trim()) || (options.length > 0 && !options[choice]);
@@ -89,20 +97,14 @@ function ActionPanel({ caseKey, actions, recommended, downstream, onApplied }: {
     setBusy(true); setFailure(undefined);
     const decision: Decision = { case_key: prepared.case_key, action: prepared.action, reason: prepared.reason, candidate: prepared.candidate, evidence_version: prepared.evidence_version, request_id: prepared.request_id, approved: true };
     try {
-      setOutcome(await resolutionApi.apply(decision, token));
-      setToken(""); setApproved(false); onApplied();
+      const event = await resolutionApi.apply(decision, token);
+      const result = ((event.detail as Record<string, unknown>).result ?? {}) as Record<string, unknown>;
+      setToken(""); setApproved(false); setPrepared(undefined); setReason("");
+      onApplied({ label: action.label, status: String(result.status ?? "RECORDED"), downstream: String(result.downstream_status ?? "NOT_REQUESTED") });
     } catch (error) { setFailure(failureFromException(error)); setApproved(false); }
     finally { setBusy(false); }
   };
 
-  if (outcome) {
-    const result = ((outcome.detail as Record<string, unknown>)?.result ?? {}) as Record<string, unknown>;
-    return <div role="status" className="mf-notice mf-notice-success">
-      <strong>Decision recorded: {action.label}</strong>
-      <p>Outcome: {plainLabel(String(result.status ?? "RECORDED"))}. Downstream: {plainLabel(String(result.downstream_status ?? "NOT_REQUESTED").split(";")[0])}.</p>
-      <p className="mf-muted text-sm">{downstream} This page shows each step as its worker verifies it; recheck to see progress.</p>
-    </div>;
-  }
   return <form className="resolution-form" aria-label="Resolve this case" onSubmit={(event) => { event.preventDefault(); void runPreview(); }}>
     <fieldset className="grid gap-2" disabled={busy}>
       <legend className="font-semibold">{recommended ? "Recommended action" : "Choose an action"}</legend>
