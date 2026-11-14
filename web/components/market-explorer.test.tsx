@@ -36,7 +36,7 @@ describe("interpretation contract", () => {
 describe("ForecastReading", () => {
   it("renders backend statements with team names and their evidence basis", () => {
     render(<ForecastReading interpretation={interpretation} teams={teams} />);
-    expect(screen.getByText("The most likely single result is Arsenal win at 62.0%. That is more than half of the forecast's probability.")).toBeInTheDocument();
+    expect(screen.getByText("The most likely single result is a win for Arsenal at 62.0%. That is more than half of the forecast's probability.")).toBeInTheDocument();
     expect(screen.getAllByText("Model input").length).toBeGreaterThan(0);
     expect(screen.getByText(/does not use head-to-head results/)).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/\{home\}|\{away\}/);

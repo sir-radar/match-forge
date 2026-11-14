@@ -121,7 +121,7 @@
    "basis": "PUBLISHED_PROBABILITY",
    "id": "leading_result",
    "level": "SUMMARY",
-   "text": "The most likely single result is {home} win at 62.0%. That is more than half of the forecast's probability.",
+   "text": "The most likely single result is a win for {home} at 62.0%. That is more than half of the forecast's probability.",
    "values": {
     "majority": true,
     "others": 0.37953845647140516,
@@ -231,7 +231,7 @@
    "basis": "PUBLISHED_PROBABILITY",
    "id": "alternative_result",
    "level": "COUNTER",
-   "text": "{away} win is the least likely result but still has 17.4%, roughly one match in 6.",
+   "text": "A win for {away} is the least likely result but still has 17.4%, roughly one match in 6.",
    "values": {
     "probability": 0.17389802242534108,
     "result": "AWAY"
@@ -280,7 +280,7 @@
    "basis": "MODEL_STRUCTURE",
    "id": "home_decomposition",
    "level": "EVIDENCE",
-   "text": "{home}: baseline 1.78, \u00d71.13 for its scoring rate, \u00d71.03 for {away}'s conceding rate, giving 2.06 expected goals.",
+   "text": "{home}: baseline 1.78, \u00d71.13 for its scoring rate, \u00d71.03 for the conceding rate of {away}, giving 2.06 expected goals.",
    "values": {
     "baseline": 1.7781405650220816,
     "expected_goals": 2.064164799788805,
@@ -292,7 +292,7 @@
    "basis": "MODEL_STRUCTURE",
    "id": "away_decomposition",
    "level": "EVIDENCE",
-   "text": "{away}: baseline 1.44, \u00d70.80 for its scoring rate, \u00d70.86 for {home}'s conceding rate, giving 0.99 expected goals.",
+   "text": "{away}: baseline 1.44, \u00d70.80 for its scoring rate, \u00d70.86 for the conceding rate of {home}, giving 0.99 expected goals.",
    "values": {
     "baseline": 1.4434202448140168,
     "expected_goals": 0.9942411104945824,

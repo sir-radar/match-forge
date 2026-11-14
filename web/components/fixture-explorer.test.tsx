@@ -173,7 +173,7 @@ describe("FixtureExplorer", () => {
     await waitFor(() => expect(screen.getByText("Forecast record")).toBeInTheDocument());
     expect(await screen.findByRole("heading", { name: "What MatchForge expects" })).toBeInTheDocument();
     // Statements come from the backend record with team names substituted, never computed here.
-    expect(screen.getByText("The most likely single result is Arsenal win at 62.0%. That is more than half of the forecast's probability.")).toBeInTheDocument();
+    expect(screen.getByText("The most likely single result is a win for Arsenal at 62.0%. That is more than half of the forecast's probability.")).toBeInTheDocument();
     expect(screen.queryByText(/\{home\}|\{away\}/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Score matrix" }));
     expect(screen.getByText("0–3 goals · fixed intensity scale: 0–20%")).toBeInTheDocument();

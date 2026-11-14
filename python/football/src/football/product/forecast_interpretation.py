@@ -47,7 +47,7 @@ from football.product.public_analytics import score_cells
 
 INTERPRETATION_VERSION = "forecast-interpretation-v1"
 _RESULTS = ("home", "draw", "away")
-_RESULT_TEXT = {"home": "{home} win", "draw": "a draw", "away": "{away} win"}
+_RESULT_TEXT = {"home": "a win for {home}", "draw": "a draw", "away": "a win for {away}"}
 # The champion reads goal rates only; these inputs exist elsewhere in MatchForge
 # but are not part of this model. H2H weight is fixed at 0 by the MVP decision.
 _NOT_USED = (
@@ -428,7 +428,7 @@ def model_evidence(
                 "MODEL_STRUCTURE",
                 f"{{{side}}}: baseline {_goals(part['baseline'])}, "
                 f"×{part['own_attack']:.2f} for its scoring rate, "
-                f"×{part['opponent_defence']:.2f} for {{{other}}}'s conceding rate, "
+                f"×{part['opponent_defence']:.2f} for the conceding rate of {{{other}}}, "
                 f"giving {_goals(part['expected_goals'])} expected goals.",
                 part,
             )

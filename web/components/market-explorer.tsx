@@ -20,7 +20,7 @@ const BASIS_LABEL: Record<Claim["basis"], string> = {
   PUBLISHED_PROBABILITY: "Published probability",
   SCORE_DISTRIBUTION: "Score distribution",
   MODEL_INPUT: "Model input",
-  MODEL_STRUCTURE: "Model arithmetic",
+  MODEL_STRUCTURE: "Model structure",
   DATA_COVERAGE: "Data coverage",
 };
 
