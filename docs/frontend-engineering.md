@@ -58,6 +58,10 @@ page drifts from it.
   approvals and progress. They call the same-origin bridge `app/admin/api/[...path]`,
   which admits same-origin requests to an allowlist and forwards the owner credential
   only to approval endpoints.
+- **Navigation.** The shared Admin layout renders its primary navigation once.
+  The primary links use automatic Next.js prefetch up to each page's loading
+  boundary. Private data requests run when the operator opens a route. Filter
+  links that would execute different operational queries remain on demand.
 - **URL state.** Tab, filters, page and the open case live in the URL. Navigation is a
   history entry; debounced search replaces its entry. Lists are paginated, filtered and
   sorted by the backend.

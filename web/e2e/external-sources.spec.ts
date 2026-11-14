@@ -29,12 +29,17 @@ test("searches the registry and opens source details without leaving the table",
   await page.keyboard.press("Enter");
   await expect(source.getByRole("link", { name: "example.com" })).toBeVisible();
   await expect(source.getByRole("link", { name: "View audit for Example Predictions" })).toHaveAttribute("href", /source=example/);
+  const documentNavigations: string[] = [];
+  page.on("request", (request) => {
+    if (request.resourceType() === "document") documentNavigations.push(request.url());
+  });
   await page.getByRole("searchbox", { name: "Search sources" }).fill("missing");
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page).toHaveURL(/q=missing/);
   await expect(page.getByRole("status")).toContainText("No sources match the search");
   await page.getByRole("link", { name: "Clear search" }).click();
   await expect(source).toBeVisible();
+  expect(documentNavigations).toEqual([]);
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
 

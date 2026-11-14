@@ -54,12 +54,12 @@ describe("FixtureExplorer", () => {
     const original = fetch;
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, options?: RequestInit) => /\/(context|live)$/.test(String(input))
       ? Promise.resolve(new Response(JSON.stringify({ error: "Resource unavailable" }), { status: 503 })) : original(input, options)));
-    render(<FixtureExplorer initialDate="2026-09-29" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Arsenal.*Chelsea/s }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Resource unavailable");
-    expect(await screen.findByText("Forecast record")).toBeInTheDocument();
+    await act(async () => { render(<FixtureExplorer initialDate="2026-09-29" />); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Arsenal.*Chelsea/s })); });
+    expect(screen.getByRole("alert")).toHaveTextContent("Resource unavailable");
+    expect(screen.getByText("Forecast record")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Score matrix" }));
-    await waitFor(() => expect(screen.getAllByText("14.0%")).toHaveLength(2));
+    expect(screen.getAllByText("14.0%")).toHaveLength(2);
     fireEvent.click(screen.getByRole("tab", { name: "Live Match" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Resource unavailable");
     expect(screen.queryByText("Loading live match")).not.toBeInTheDocument();

@@ -4,7 +4,6 @@ import { useState, type Dispatch, type SetStateAction } from "react";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 import { MarketReadinessAdmin } from "@/components/market-readiness-admin";
-import { AdminNavigation } from "@/components/admin-navigation";
 import { TableScroll } from "@/components/table-scroll";
 import type { HistoricalCoverage, ProviderConfiguration, SyncRun, SyncRunsResponse, SyncType } from "@/lib/contracts";
 import { syncLane, useSyncAdminState, type HistoryProvider, type SyncFilters as Filters } from "@/hooks/use-sync-admin";
@@ -58,7 +57,6 @@ export function DataSyncAdmin({ initialDate, initial }: { initialDate: string; i
   });
 
   return <div className="page sync-admin">
-    <AdminNavigation />
     <header className="page-heading"><div><small>Local operations</small><h1>Data Sync</h1><p>Manual control of MatchForge provider ingestion and forecast refresh.</p></div></header>
     <SyncControls filters={filters} setFilters={setFilters} />
     {active.length ? active.map((run) => <SyncStatus key={run.run_id} active={run} clock={clock} disabled={submitting[syncLane(run.sync_type)] !== undefined} stopping={submitting[syncLane(run.sync_type)] === `STOP:${run.run_id}`} stopLabel={active.length > 1 ? `Stop ${runLabel(run)}` : "Stop sync"} onStop={() => void stop(run)} />) : <SyncStatus active={null} clock={clock} disabled={false} stopping={false} stopLabel="Stop sync" onStop={() => {}} />}

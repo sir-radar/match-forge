@@ -1,3 +1,4 @@
+import Form from "next/form";
 import Link from "next/link";
 import { EmptyMessage, SectionFailure } from "@/components/resolution/section-state";
 import { ContractError } from "@/lib/admin-errors";
@@ -54,11 +55,11 @@ export async function SourceRegistry({ day, search, page }: { day: string; searc
       <div><dt>Registered sources</dt><dd className="text-xl font-semibold tabular-nums">{registered}</dd></div>
       <div><dt>Enabled adapters</dt><dd className="text-xl font-semibold tabular-nums">{enabled}</dd></div>
     </dl>
-    <form className="flex flex-wrap items-end gap-2" action={basePath}>
+    <Form action={basePath} prefetch={false} className="flex flex-wrap items-end gap-2">
       <input type="hidden" name="date" value={day} />
       <label className="grid gap-1">Search sources<input type="search" name="q" maxLength={120} defaultValue={search} /></label>
       <button type="submit" className="mf-button">Search</button>
-    </form>
+    </Form>
     {!sources.length ? <EmptyMessage title={search ? "No sources match the search" : "No registered sources"}>
       {search && <Link prefetch={false} href={`${basePath}?date=${day}`}>Clear search</Link>}
     </EmptyMessage> : <>

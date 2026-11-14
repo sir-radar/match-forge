@@ -26,13 +26,17 @@ test("renders the overview and cases in the server response", async ({ request }
   expect(reads).toEqual([`GET /v1/admin/resolution/identity?page=1&page_size=20&provider=api_football&kind=${marker}`]);
 });
 
-test("hydration makes no further requests and the page is accessible", async ({ page }) => {
+test("hydration makes no further Admin data requests and the page is accessible", async ({ page }) => {
   const after: string[] = [];
   await page.goto("/admin/resolution");
   await expect(row(page, "Club 2")).toBeVisible();
-  // Admin pages and the Admin bridge read private data on the server; public
-  // pages linked from the shell may still prefetch.
-  page.on("request", (request) => { if (new URL(request.url()).pathname.startsWith("/admin")) after.push(request.url()); });
+  // Automatic prefetch may request route shells. Hydration does not call the
+  // Admin bridge to refill server-rendered sections.
+  page.on("request", (request) => {
+    const headers = request.headers();
+    if (new URL(request.url()).pathname.startsWith("/admin") &&
+        !headers["next-router-prefetch"] && !headers["next-router-segment-prefetch"]) after.push(request.url());
+  });
   await page.waitForLoadState("networkidle");
   expect(after).toEqual([]);
   await axe(page);

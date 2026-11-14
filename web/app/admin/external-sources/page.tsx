@@ -1,6 +1,6 @@
+import Form from "next/form";
 import Link from "next/link";
 import { Suspense } from "react";
-import { AdminNavigation } from "@/components/admin-navigation";
 import { CollectionActivity } from "@/components/external-sources/collection-activity";
 import { SourceAudit } from "@/components/external-sources/source-audit";
 import { SourceRegistry } from "@/components/external-sources/source-registry";
@@ -19,7 +19,6 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const audit = query.view === "audit";
   const activity = query.view === "activity";
   return <div className="page sync-admin resolution-center">
-    <AdminNavigation />
     <header className="page-heading"><div><h1>External Prediction Sources</h1></div></header>
     <nav className="resolution-nav" aria-label="External source sections">
       <Link prefetch={false} href={`?date=${day}`} aria-current={audit || activity ? undefined : "page"}>Source management</Link>
@@ -27,12 +26,12 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
       <Link prefetch={false} href={`?view=activity&date=${day}`} aria-current={activity ? "page" : undefined}>Collection activity</Link>
     </nav>
     {audit ? <>
-      <form className="mb-4 flex flex-wrap items-end gap-2">
+      <Form action="/admin/external-sources" prefetch={false} className="mb-4 flex flex-wrap items-end gap-2">
         <input type="hidden" name="view" value="audit" />
         {source && <input type="hidden" name="source" value={source} />}
         <label className="grid gap-1">Prediction day<input type="date" name="date" defaultValue={day} required /></label>
         <button className="mf-button" type="submit">Apply date</button>
-      </form>
+      </Form>
       <Suspense fallback={<SectionLoading label="Loading source audit…" />}><SourceAudit day={day} source={source} /></Suspense>
     </> : activity ? <Suspense fallback={<SectionLoading label="Loading collection activity…" />}>
       <CollectionActivity day={day} source={source} page={page} />
