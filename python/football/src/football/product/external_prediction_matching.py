@@ -1,4 +1,4 @@
-"""EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V1: external-only fixture association.
+"""EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2: external-only fixture association.
 
 The policy links an external pick to one existing MatchForge fixture when the
 source's teams, competition and date leave exactly one credible fixture. It is
@@ -29,7 +29,7 @@ from football.product.external_match_context import (
     name_form,
 )
 
-POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V1"
+POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2"
 
 Classification = Literal["VERIFIED", "CONTEXTUAL_MATCH", "NEEDS_REVIEW", "UNMATCHED"]
 DateRelation = Literal[
@@ -106,8 +106,13 @@ class Assessment:
         return (
             self.paired
             and not self.reversed
-            and self.date in ACCEPTED_DATES
             and self.competition != "CONFLICT"
+            and (
+                self.date in ACCEPTED_DATES
+                # Some source pages print a pick under the day after kickoff. A named
+                # competition that matches keeps a neighbouring-day game unambiguous.
+                or (self.date == "ADJACENT_DAY" and self.competition == "MATCH")
+            )
         )
 
     @property

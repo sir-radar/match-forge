@@ -1,4 +1,4 @@
-"""Read the fixture catalogue for EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V1.
+"""Read the fixture catalogue for the external contextual matching policy.
 
 Only team, competition, kickoff and identity-resolution facts are read. Status and
 scores are never selected, so the association cannot depend on the outcome.

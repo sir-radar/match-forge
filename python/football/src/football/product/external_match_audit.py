@@ -1,7 +1,7 @@
 """Read-only census of external prediction associations under the contextual policy.
 
 The census writes nothing. It reports the current association of every retained
-prediction, what EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V1 would decide, and how
+prediction, what the current contextual matching policy would decide, and how
 the policy agrees with independently verified native-ID bindings.
 """
 

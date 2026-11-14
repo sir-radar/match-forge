@@ -7,11 +7,11 @@
   "additionalProperties": false,
   "required": ["policy_version", "classification", "reason", "fixture_id", "date_relation", "source", "candidates"],
   "properties": {
-    "policy_version": {"const": "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V1"},
+    "policy_version": {"enum": ["EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V1", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2"]},
     "classification": {"enum": ["CONTEXTUAL_MATCH", "NEEDS_REVIEW", "UNMATCHED"]},
     "reason": {
       "enum": [
-        "UNIQUE_SAME_DAY", "UNIQUE_MIDNIGHT_ADJACENT", "UNIQUE_EXACT_KICKOFF", "UNIQUE_VERIFIED_TWIN",
+        "UNIQUE_SAME_DAY", "UNIQUE_MIDNIGHT_ADJACENT", "UNIQUE_ADJACENT_DAY", "UNIQUE_EXACT_KICKOFF", "UNIQUE_VERIFIED_TWIN",
         "MULTIPLE_CANDIDATES", "SOURCE_EVIDENCE_CONFLICT", "CANONICAL_IDENTITY_UNRESOLVED",
         "WEAK_CORROBORATION", "HOME_AWAY_REVERSED", "COMPETITION_MISMATCH", "DATE_OFFSET",
         "RESCHEDULED_KICKOFF", "KICKOFF_MISMATCH", "OPPONENT_UNCONFIRMED",
