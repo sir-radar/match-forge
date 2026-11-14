@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// Admin convention (docs/frontend-engineering.md, "Admin pages"): every page is
+// Admin convention (docs/frontend-engineering.md, section 7 "Admin pages"): every page is
 // a Server Component that fetches its initial data on the server. Client
 // islands may refresh, but a page never renders an empty shell and loads its
 // first data in the browser.
