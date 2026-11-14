@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -43,6 +44,50 @@ func (scheduleRunner) Retry(context.Context, string) (SyncRun, error) { return S
 func (scheduleRunner) List(context.Context) ([]SyncRun, error)        { return nil, nil }
 func (scheduleRunner) Get(context.Context, string) (SyncRun, error)   { return SyncRun{}, nil }
 func (scheduleRunner) Coverage(context.Context) (Coverage, error)     { return Coverage{}, nil }
+
+// busyLaneRunner refuses the first starts as if another bulk-lane job held the lane.
+type busyLaneRunner struct {
+	scheduleRunner
+	busy *atomic.Int32
+}
+
+func (runner busyLaneRunner) Start(ctx context.Context, request SyncRequest) (SyncRun, error) {
+	if runner.busy.Add(-1) >= 0 {
+		return SyncRun{}, syncConflictError{ActiveRun: SyncRun{Type: SyncForecastRefresh}}
+	}
+	return runner.scheduleRunner.Start(ctx, request)
+}
+
+func TestResultRecoveryRetriesWhenTheBulkLaneIsBusy(t *testing.T) {
+	previous := resultRecoveryRetryDelay
+	resultRecoveryRetryDelay = 10 * time.Millisecond
+	t.Cleanup(func() { resultRecoveryRetryDelay = previous })
+	requests := make(chan SyncRequest, 1)
+	busy := &atomic.Int32{}
+	busy.Store(2)
+	application := NewWithSyncRunner(
+		Config{ResultRecoveryInterval: time.Hour},
+		slog.New(slog.NewTextHandler(io.Discard, nil)), readinessStub{}, unavailableProductStore{},
+		busyLaneRunner{scheduleRunner: scheduleRunner{requests: requests}, busy: busy},
+	)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go application.runResultRecoverySchedule(ctx)
+
+	select {
+	case request := <-requests:
+		if request.Type != SyncResultRecovery {
+			t.Fatalf("started %s, want RESULT_RECOVERY", request.Type)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("recovery was not retried after the bulk lane was busy; it waited for the interval")
+	}
+	select {
+	case request := <-requests:
+		t.Fatalf("unexpected second start %s before the next interval", request.Type)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
 
 func TestOperationalScheduleStartsEveryEnabledProviderWithoutBrowserTraffic(t *testing.T) {
 	requests := make(chan SyncRequest, 2)
