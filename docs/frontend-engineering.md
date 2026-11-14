@@ -44,7 +44,40 @@
 - Run applicable formatting, lint, type checks, component tests, and browser/integration tests according to the root `AGENTS.md` validation policy.
 - Check that changes add no unnecessary custom CSS, duplicate UI/logic, avoidable client-side rendering, unused dependencies, or flaky tests. Report any unavoidable design or rendering deviations.
 
-## 6. Design Reference Notes
+## 7. Admin pages
+
+Admin pages follow one convention; `web/lib/admin-rendering.test.ts` fails when a
+page drifts from it.
+
+- **Server first.** Each `app/admin/**/page.tsx` is a dynamic Server Component that
+  awaits its data through `lib/admin-server.ts`. The Next server is the trusted Admin
+  origin for the private-local API, so authorization happens before rendering and no
+  credential, API address or `NEXT_PUBLIC_` secret reaches the browser. Requests are
+  `no-store`; responses are private.
+- **Islands.** Client Components handle only filters, selection, case review,
+  approvals and progress. They call the same-origin bridge `app/admin/api/[...path]`,
+  which admits same-origin requests to an allowlist and forwards the owner credential
+  only to approval endpoints.
+- **URL state.** Tab, filters, page and the open case live in the URL. Navigation is a
+  history entry; debounced search replaces its entry. Lists are paginated, filtered and
+  sorted by the backend.
+- **Streaming.** Independent sections sit in their own `Suspense` boundaries so one slow
+  source never blocks the page. A failed section renders its classified failure from
+  `lib/admin-errors.ts`; other sections still render.
+- **States.** Distinguish data, zero records, no filter matches (with Clear filters),
+  loading, stale last-good results, and each classified failure. An invalid response
+  shape is a release mismatch, never an empty result.
+- **Mutations.** Preview first; apply needs owner approval where governance requires it,
+  then refresh the server-rendered view. Never infer eligibility in the browser; render
+  the backend's action guidance.
+- **Updates.** There is no committed-event stream yet (unified roadmap phase 4), so
+  pages refresh on navigation, retry or after a mutation. Existing timers in Data Sync
+  and Storage Management run only while work is active and stay until SSE replaces them.
+
+Current exceptions: Storage Management loads its resource inventory in the browser
+after the server-rendered status, and Market Readiness loads inside Data Sync on demand.
+
+## 8. Design Reference Notes
 
 The October 2026 design port (fixtures, expanded tabs, performance, external predictions, admin) is implemented; its per-task review, visual and verification reports were retired in favour of the code, tests and Git history.
 

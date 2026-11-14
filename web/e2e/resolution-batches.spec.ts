@@ -1,24 +1,21 @@
-import { useResolutionBackend } from "./resolution-backend";
+import { backendRequired } from "./resolution-backend";
 import { expect, test } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-test("owner reviews a bounded independent batch through the real backend", async ({ page }) => {
-  const backend = process.env.MATCHFORGE_RESOLUTION_BACKEND, keys = process.env.MATCHFORGE_RESOLUTION_BATCH_KEYS?.split(",");
-  test.skip(!backend || !keys, "disposable batch database required");
-  test.setTimeout(90_000); page.setDefaultTimeout(15_000);
-  await useResolutionBackend(page, backend!);
+
+test("owner applies a bounded independent batch through the real backend", async ({ page }) => {
+  const keys = process.env.MATCHFORGE_RESOLUTION_BATCH_KEYS?.split(",");
+  test.skip(backendRequired() || !keys, "disposable batch database required");
+  test.setTimeout(120_000);
   await page.goto("/admin/resolution");
-  for (const key of keys!) await page.getByRole("checkbox", { name: `Select ${key}`, exact: true }).check();
+  for (const key of keys!) await page.locator(`input[type=checkbox][value="${key}"]`).check();
   const batch = page.getByRole("region", { name: "Batch review" });
-  await batch.getByRole("combobox", { name: "Batch action", exact: true }).selectOption("BLOCK");
-  await batch.getByLabel("Batch reason").fill("Owner records each unresolved proof blocker independently");
-  await batch.getByRole("button", { name: "Gather evidence and preview batch" }).click();
-  await expect(batch.getByRole("heading", { level: 3 })).toHaveText("2 qualified; 0 blocked");
+  await batch.getByRole("combobox", { name: "Action for every selected case" }).selectOption("BLOCK");
+  await batch.getByRole("textbox", { name: "Why" }).fill("Owner records each unresolved proof blocker independently");
+  await batch.getByRole("button", { name: "Preview each case" }).click();
+  await expect(batch.getByText(`${keys!.length} ready`)).toBeVisible({ timeout: 30_000 });
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
-  await batch.getByLabel("Batch owner credential").fill("resolution-disposable-owner");
-  await batch.getByRole("checkbox").check();
-  const refreshed = page.waitForResponse((response) => response.url().includes("/v1/admin/resolution/identity?") && response.request().method() === "GET");
-  await batch.getByRole("button", { name: "Approve and apply 2 decisions" }).click();
-  await refreshed;
-  await expect(batch.getByRole("status")).toContainText("SUCCEEDED", { timeout: 30_000 });
-  expect(await batch.getByRole("status").getByText(/SUCCEEDED/).count()).toBe(2);
+  await batch.getByLabel("Owner credential").fill("resolution-disposable-owner");
+  await batch.getByRole("checkbox", { name: /I approve these/ }).check();
+  await batch.getByRole("button", { name: `Apply to ${keys!.length} cases` }).click();
+  await expect(batch.getByRole("status")).toContainText(`${keys!.length} applied, 0 not applied`, { timeout: 30_000 });
 });

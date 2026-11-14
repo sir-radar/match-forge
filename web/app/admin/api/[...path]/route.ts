@@ -1,0 +1,67 @@
+import { NextResponse, type NextRequest } from "next/server";
+import { ADMIN_ORIGIN, adminRequest } from "@/lib/admin-server";
+
+// Same-origin bridge for browser islands. The browser never calls the private
+// API directly; this route admits only same-origin requests to an allowlist and
+// forwards them with the trusted Admin origin. The owner credential is passed
+// through only for approval endpoints and is never stored or logged.
+
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const GETS = [new RegExp("^resolution/(identity|fixtures|external|missing|results|parity|cutover|history|detail|overview)$"), new RegExp(`^sync-runs/${UUID}$`)];
+const POSTS = new Map<string, string>([
+  ["resolution/preview", "/v1/admin/resolution/preview"],
+  ["resolution/batch-preview", "/v1/admin/resolution/batch-preview"],
+  ["resolution/apply", "/v1/admin/resolution/apply"],
+  ["resolution/batch-apply", "/v1/admin/resolution/batch-apply"],
+  ["sync/result-recovery", "/v1/admin/sync/result-recovery"],
+]);
+const APPROVALS = new Set(["resolution/apply", "resolution/batch-apply"]);
+const MAX_BODY = 128 * 1024;
+
+function sameOrigin(request: NextRequest, write: boolean) {
+  const origin = request.headers.get("origin");
+  const allowed = origin !== null && (origin === ADMIN_ORIGIN || origin === request.nextUrl.origin);
+  if (write) return allowed;
+  return allowed || request.headers.get("sec-fetch-site") === "same-origin";
+}
+
+function denied(status: number, code: string, error: string) {
+  return NextResponse.json({ error, code, retryable: false }, { status, headers: { "Cache-Control": "private, no-store" } });
+}
+
+async function forward(response: Response) {
+  const body = await response.text();
+  return new NextResponse(body, { status: response.status, headers: { "Content-Type": response.headers.get("Content-Type") ?? "application/json", "Cache-Control": "private, no-store" } });
+}
+
+function unreachable(error: unknown) {
+  const timeout = error instanceof DOMException && error.name === "TimeoutError";
+  return timeout ? denied(504, "timeout", "The API did not answer in time. Retry or narrow the filters.")
+    : denied(502, "network", "The local API could not be reached. Check that it is running.");
+}
+
+export async function GET(request: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
+  const path = (await params).path.join("/");
+  if (!sameOrigin(request, false)) return denied(403, "forbidden", "Same-origin Admin requests only");
+  if (!GETS.some((pattern) => pattern.test(path))) return denied(404, "not_found", "Unsupported Admin request");
+  try {
+    return await forward(await adminRequest(`/v1/admin/${path}${request.nextUrl.search}`, { signal: request.signal }));
+  } catch (error) {
+    return unreachable(error);
+  }
+}
+
+export async function POST(request: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
+  const path = (await params).path.join("/"), target = POSTS.get(path);
+  if (!sameOrigin(request, true)) return denied(403, "forbidden", "Same-origin Admin requests only");
+  if (!target) return denied(404, "not_found", "Unsupported Admin request");
+  if (!(request.headers.get("content-type") ?? "").startsWith("application/json")) return denied(415, "invalid_request", "Content-Type must be application/json");
+  const body = await request.text();
+  if (body.length > MAX_BODY) return denied(413, "invalid_request", "Request is too large");
+  const authorization = APPROVALS.has(path) ? request.headers.get("authorization") ?? undefined : undefined;
+  try {
+    return await forward(await adminRequest(target, { method: "POST", body, authorization, signal: request.signal }));
+  } catch (error) {
+    return unreachable(error);
+  }
+}

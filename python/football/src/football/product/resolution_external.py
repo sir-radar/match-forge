@@ -17,6 +17,7 @@ from football.product.external_prediction_association import (
     refresh_contextual_association,
     review_contextual_association,
 )
+from football.product.resolution_errors import case_not_found
 
 KIND = "external_prediction"
 ACTIONS = frozenset({"APPROVE", "REJECT", "REVALIDATE"})
@@ -53,7 +54,7 @@ def external_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
             (prediction,),
         ).fetchone()
         if source is None:
-            raise ValueError("external prediction case not found")
+            raise case_not_found("external prediction case not found")
         history = cursor.execute(
             """SELECT context_match_id,basis,classification,reason,fixture_id,policy_version,
                 review_reason,decided_at FROM football.external_prediction_context_matches

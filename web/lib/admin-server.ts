@@ -1,0 +1,45 @@
+import "server-only";
+
+import { AdminRequestError, failureFromException, failureFromResponse, type AdminResult } from "@/lib/admin-errors";
+
+export type { AdminResult };
+
+// Server-side Admin reads. The Next server is the trusted browser origin for
+// the private-local API, so pages fetch authorized data before rendering and
+// no credential or API address reaches the browser.
+
+// Read at request time; NEXT_PUBLIC_ values are inlined at build time.
+export const API_BASE = process.env.MATCHFORGE_API_URL ?? process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8080";
+export const ADMIN_ORIGIN = process.env.WEB_ORIGIN ?? "http://127.0.0.1:3000";
+
+export async function adminRequest(path: string, init: { method?: "GET" | "POST"; body?: string; authorization?: string; signal?: AbortSignal; timeoutMs?: number } = {}) {
+  const deadline = AbortSignal.timeout(init.timeoutMs ?? 28_000);
+  return fetch(`${API_BASE}${path}`, {
+    method: init.method ?? "GET",
+    cache: "no-store",
+    signal: init.signal ? AbortSignal.any([init.signal, deadline]) : deadline,
+    headers: {
+      Accept: "application/json",
+      Origin: ADMIN_ORIGIN,
+      ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(init.authorization ? { Authorization: init.authorization } : {}),
+    },
+    body: init.body,
+  });
+}
+
+export async function adminGet<T>(path: string, parse: (value: unknown) => T): Promise<AdminResult<T>> {
+  try {
+    const response = await adminRequest(path);
+    const body: unknown = await response.json().catch(() => null);
+    if (!response.ok) return { ok: false, error: failureFromResponse(response.status, body) };
+    return { ok: true, data: parse(body), fetchedAt: new Date().toISOString() };
+  } catch (error) {
+    return { ok: false, error: failureFromException(error) };
+  }
+}
+
+export function unwrap<T>(result: AdminResult<T>): T {
+  if (!result.ok) throw new AdminRequestError(result.error);
+  return result.data;
+}

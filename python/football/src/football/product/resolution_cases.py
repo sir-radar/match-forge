@@ -12,7 +12,9 @@ from psycopg.types.json import Jsonb
 from football.product.domain import sha256_json
 from football.product.identity_admission import RetainedIdentityVerifier
 from football.product.resolution_data import data_detail
+from football.product.resolution_errors import case_not_found, invalid_request
 from football.product.resolution_external import EXTERNAL_CASES, external_detail
+from football.product.resolution_guidance import case_guidance
 from football.product.resolution_identity import mapping_detail
 
 MAPPING_CASES = """
@@ -53,11 +55,25 @@ WITH mappings AS (
 )
 """
 
+# The latest decision per native fixture uses a skip scan over the match index:
+# one probe per distinct fixture (~100k) instead of sorting every decision (3.4M),
+# which took 27s. Results are identical to DISTINCT ON over the same ordering.
 FIXTURE_CASES = """
-WITH latest AS (
-    SELECT DISTINCT ON(provider_code,provider_match_id) *
-    FROM football.product_provider_mapping_decisions WHERE created_at<=transaction_timestamp()
-    ORDER BY provider_code,provider_match_id,observed_at DESC,decision_id DESC
+WITH RECURSIVE native AS (
+    (SELECT provider_code,provider_match_id FROM football.product_provider_mapping_decisions
+     ORDER BY provider_code,provider_match_id LIMIT 1)
+    UNION ALL
+    SELECT next.* FROM native CROSS JOIN LATERAL (
+        SELECT d.provider_code,d.provider_match_id
+        FROM football.product_provider_mapping_decisions d
+        WHERE (d.provider_code,d.provider_match_id)>(native.provider_code,native.provider_match_id)
+        ORDER BY d.provider_code,d.provider_match_id LIMIT 1) next
+), latest AS (
+    SELECT d.* FROM native CROSS JOIN LATERAL (
+        SELECT * FROM football.product_provider_mapping_decisions d
+        WHERE d.provider_code=native.provider_code AND d.provider_match_id=native.provider_match_id
+          AND d.created_at<=transaction_timestamp()
+        ORDER BY d.observed_at DESC,d.decision_id DESC LIMIT 1) d
 ), cases AS (
     SELECT 'fixture:'||provider_code||':'||provider_match_id AS case_key,'fixture' AS kind,
            provider_code AS provider,provider_match_id AS name,
@@ -90,31 +106,44 @@ WITH latest AS (
 )
 """
 
+# History rows carry light columns only; the full source record is attached to
+# the returned page rows. Building JSON for every row (3.7M) timed out.
 HISTORY_CASES = """
 WITH cases AS (
     SELECT entity_type||':'||mapping_id AS case_key,decision_id::text AS event_id,
            provider_code AS provider,entity_type AS kind,disposition AS status,
            disposition AS action,reason,decided_at AS recorded_at,
-           'product_identity_admissions' AS source,to_jsonb(a) AS detail
+           'product_identity_admissions' AS source
     FROM football.product_identity_admissions a WHERE decided_at<=transaction_timestamp()
     UNION ALL
     SELECT 'fixture:'||provider_code||':'||provider_match_id,decision_id::text,
            provider_code,'fixture',disposition,disposition,reason,created_at,
-           'product_provider_mapping_decisions',to_jsonb(d)
+           'product_provider_mapping_decisions'
     FROM football.product_provider_mapping_decisions d WHERE created_at<=transaction_timestamp()
     UNION ALL
     SELECT 'fixture_record:'||member_fixture_id,
            canonical_real_fixture_id||':'||member_fixture_id||':'||resolution_version,
            '', 'fixture',resolution_status,resolution_status,resolution_reason,created_at,
-           'fixture_identity_resolutions (current records)',to_jsonb(r)
+           'fixture_identity_resolutions (current records)'
     FROM football.fixture_identity_resolutions r WHERE created_at<=transaction_timestamp()
-), filtered AS (
+), filtered AS NOT MATERIALIZED (
     SELECT * FROM cases WHERE (%(provider)s='' OR provider=%(provider)s)
       AND (%(status)s='' OR status=%(status)s) AND (%(kind)s='' OR kind=%(kind)s)
       AND (%(case_key)s='' OR case_key=%(case_key)s)
       AND (%(q)s='' OR position(lower(%(q)s) IN lower(case_key||' '||action||' '||reason))>0)
 )
 """
+
+HISTORY_DETAIL = """CASE p.source
+    WHEN 'product_identity_admissions' THEN (SELECT to_jsonb(a)
+        FROM football.product_identity_admissions a WHERE a.decision_id=p.event_id::uuid)
+    WHEN 'product_provider_mapping_decisions' THEN (SELECT to_jsonb(d)
+        FROM football.product_provider_mapping_decisions d WHERE d.decision_id=p.event_id::uuid)
+    {review_detail}
+    ELSE (SELECT to_jsonb(r) FROM football.fixture_identity_resolutions r
+        WHERE r.canonical_real_fixture_id=split_part(p.event_id,':',1)::uuid
+          AND r.member_fixture_id=split_part(p.event_id,':',2)::uuid
+          AND r.resolution_version=substring(p.event_id FROM '^[^:]+:[^:]+:(.*)$')) END"""
 
 
 def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> dict[str, Any]:
@@ -126,34 +155,57 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
     }[view]
     if view == "history" and review_ready(connection):
         review_sql = """ UNION ALL SELECT case_key,event_id::text,'',split_part(case_key,':',1),
-            action,action,reason,recorded_at,'resolution_review_events',to_jsonb(e)
+            action,action,reason,recorded_at,'resolution_review_events'
             FROM football.resolution_review_events e WHERE recorded_at<=transaction_timestamp()
         """
-        cte = cte.replace("), filtered AS (", review_sql + "), filtered AS (")
+        cte = cte.replace("), filtered AS", review_sql + "), filtered AS", 1)
     params = {key: query.get(key, "") for key in ("provider", "status", "kind", "q", "case_key")}
     page, size = query.get("page", 1), query.get("page_size", 20)
     params.update(limit=size, offset=(page - 1) * size)
-    order = "recorded_at DESC,event_id DESC" if view == "history" else "provider,case_key"
-    items = connection.execute(
+    order = {
+        "history": "recorded_at DESC,event_id DESC",
+        # Picks that need a decision come before ones already matched by policy.
+        "external": "CASE status WHEN 'NEEDS_REVIEW' THEN 0 WHEN 'UNMATCHED' THEN 1 ELSE 2 END,"
+        "recorded_at DESC,case_key",
+        # Open cases first; verified or accepted records follow.
+        "identity": "CASE status WHEN 'CONTRADICTORY' THEN 0 WHEN 'NEEDS_REVIEW' THEN 1 "
+        "WHEN 'UNRESOLVED' THEN 2 WHEN 'BLOCKED' THEN 3 ELSE 4 END,provider,case_key",
+        "fixtures": "CASE status WHEN 'CONTRADICTORY' THEN 0 WHEN 'BLOCKED' THEN 1 "
+        "WHEN 'REVIEW_REQUIRED' THEN 2 WHEN 'NEEDS_REVIEW' THEN 3 ELSE 4 END,provider,case_key",
+    }.get(view, "provider,case_key")
+    # One statement evaluates the case query once for the page, counts and groups;
+    # three separate statements repeated the expensive scan three times.
+    row = connection.execute(
         cte
-        + "SELECT to_jsonb(f) FROM filtered f ORDER BY "
+        + case_groups_cte(view)
+        + """, page AS MATERIALIZED (SELECT * FROM filtered ORDER BY """
         + order
-        + " LIMIT %(limit)s OFFSET %(offset)s",
+        + """ LIMIT %(limit)s OFFSET %(offset)s)
+        SELECT (SELECT coalesce(jsonb_agg("""
+        + (
+            "to_jsonb(p)||jsonb_build_object('detail'," + history_detail(connection) + ")"
+            if view == "history"
+            else "to_jsonb(p)"
+        )
+        + " ORDER BY "
+        + order
+        + """),'[]') FROM page p),
+               (SELECT coalesce(jsonb_object_agg(status,n),'{}') FROM (
+                    SELECT status,count(*) AS n FROM filtered GROUP BY status) c),
+               (SELECT coalesce(jsonb_agg(g ORDER BY ord),'[]') FROM groups g)""",
         params,
-    ).fetchall()
-    counts = dict(
-        connection.execute(
-            cte + "SELECT status,count(*) FROM filtered GROUP BY status ORDER BY status", params
-        ).fetchall()
-    )
-    groups = case_groups(connection, cte, params, view)
+    ).fetchone()
+    assert row is not None
+    items, counts, groups = row
+    if view == "fixtures":
+        name_native_fixtures(connection, items)
     return {
-        "items": [row[0] for row in items],
+        "items": items,
         "page": page,
         "page_size": size,
         "total": sum(counts.values()),
         "counts": counts,
-        "groups": groups[:100],
+        "groups": [{k: v for k, v in g.items() if k != "ord"} for g in groups[:100]],
         "groups_has_more": len(groups) > 100,
         "scope": (
             "DOMAIN_DECISION_HISTORY; fixture resolutions show current records"
@@ -163,33 +215,66 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
     }
 
 
-def case_groups(
-    connection: Connection[Any], cte: str, params: dict[str, Any], view: str
-) -> list[Any]:
+def name_native_fixtures(connection: Connection[Any], items: list[dict[str, Any]]) -> None:
+    """Show provider fixtures by their observed teams instead of a native match ID."""
+    native = [item for item in items if item["case_key"].startswith("fixture:")]
+    if not native:
+        return
+    rows = connection.execute(
+        """SELECT k.provider,k.match_id,o.provider_home_team_name,o.provider_away_team_name,
+                  o.provider_competition_name,o.kickoff_at
+           FROM unnest(%s::text[],%s::text[]) k(provider,match_id)
+           CROSS JOIN LATERAL (
+               SELECT * FROM football.product_provider_fixture_observations o
+               WHERE o.provider_code=k.provider AND o.provider_match_id=k.match_id
+                 AND o.observed_at<=transaction_timestamp()
+               ORDER BY o.observed_at DESC,o.observation_id DESC LIMIT 1) o""",
+        ([item["provider"] for item in native], [item["name"] for item in native]),
+    ).fetchall()
+    observed = {(provider, match): rest for provider, match, *rest in rows}
+    for item in native:
+        found = observed.get((item["provider"], item["name"]))
+        if found and found[0] and found[1]:
+            item["name"] = f"{found[0]} vs {found[1]}"
+            item["competition"] = found[2]
+            item["kickoff_at"] = found[3].isoformat() if found[3] else None
+
+
+def history_detail(connection: Connection[Any]) -> str:
+    review = (
+        """WHEN 'resolution_review_events' THEN (SELECT to_jsonb(e)
+        FROM football.resolution_review_events e WHERE e.event_id=p.event_id::uuid)"""
+        if review_ready(connection)
+        else ""
+    )
+    return HISTORY_DETAIL.replace("{review_detail}", review)
+
+
+def case_groups_cte(view: str) -> str:
+    """Root-cause groups over the same filtered cases, at most 101 rows."""
+    if view == "history":
+        # History is a timeline; grouping 3.7M audit rows cost a full extra scan.
+        return """, groups AS (SELECT NULL::text AS provider, 0::bigint AS ord WHERE false)"""
     if view != "identity":
-        query = """SELECT jsonb_build_object('provider',provider,'kind',kind,'status',status,
-            'reason',reason,'country',NULL,'count',count(*)) FROM filtered
-            GROUP BY provider,kind,status,reason
-            ORDER BY count(*) DESC,provider,kind,status,reason LIMIT 101"""
-    else:
-        cte += """, scopes AS (
-            SELECT DISTINCT 'team' AS kind,f.home_team_id AS canonical_id,
-                            f.competition_id,m.season_id
+        return """, groups AS (
+            SELECT provider,kind,status,reason,NULL::text AS country,count(*) AS count,
+                   row_number() OVER (ORDER BY count(*) DESC,provider,kind,status,reason) AS ord
+            FROM filtered GROUP BY provider,kind,status,reason
+            ORDER BY ord LIMIT 101)"""
+    # One fixture scan yields every team and competition scope (three scans before).
+    return """, scopes AS (
+            SELECT DISTINCT s.kind,s.canonical_id,f.competition_id,m.season_id
             FROM football.product_fixtures f JOIN football.matches m ON m.id=f.fixture_id
-            UNION SELECT DISTINCT 'team',f.away_team_id,f.competition_id,m.season_id
-            FROM football.product_fixtures f JOIN football.matches m ON m.id=f.fixture_id
-            UNION SELECT DISTINCT 'competition',f.competition_id,f.competition_id,m.season_id
-            FROM football.product_fixtures f JOIN football.matches m ON m.id=f.fixture_id
-        ) """
-        query = """SELECT jsonb_build_object('provider',f.provider,'kind',f.kind,'status',f.status,
-            'reason',f.reason,'country',f.country,'competition_id',s.competition_id,
-            'season_id',s.season_id,'count',count(*)) FROM filtered f LEFT JOIN scopes s
-            ON s.kind=f.kind AND s.canonical_id=f.canonical_id
+            CROSS JOIN LATERAL (VALUES ('team',f.home_team_id),('team',f.away_team_id),
+                                       ('competition',f.competition_id)) s(kind,canonical_id)
+        ), groups AS (
+            SELECT f.provider,f.kind,f.status,f.reason,f.country,s.competition_id,s.season_id,
+                   count(*) AS count,
+                   row_number() OVER (ORDER BY count(*) DESC,f.provider,f.kind,f.status,f.reason,
+                       f.country,s.competition_id,s.season_id) AS ord
+            FROM filtered f LEFT JOIN scopes s ON s.kind=f.kind AND s.canonical_id=f.canonical_id
             GROUP BY f.provider,f.kind,f.status,f.reason,f.country,s.competition_id,s.season_id
-            ORDER BY count(*) DESC,f.provider,f.kind,f.status,f.reason,f.country,
-                     s.competition_id,s.season_id
-            LIMIT 101"""
-    return [row[0] for row in connection.execute(cte + query, params)]
+            ORDER BY ord LIMIT 101)"""
 
 
 def fixture_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
@@ -201,7 +286,7 @@ def fixture_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
         (provider, identifier),
     ).fetchone()
     if row is None:
-        raise ValueError("fixture identity case not found")
+        raise case_not_found("fixture identity case not found")
     observation = connection.execute(
         """SELECT to_jsonb(o) FROM football.product_provider_fixture_observations o
            WHERE provider_code=%s AND provider_match_id=%s AND observed_at<=transaction_timestamp()
@@ -227,7 +312,7 @@ def fixture_record_detail(connection: Connection[Any], key: str) -> dict[str, An
         (identifier,),
     ).fetchone()
     if fixture is None:
-        raise ValueError("fixture record not found")
+        raise case_not_found("fixture record not found")
     sources = connection.execute(
         """SELECT to_jsonb(m)||jsonb_build_object('provider',p.code)
            FROM football.match_provider_mappings m JOIN football.providers p ON p.id=m.provider_id
@@ -262,6 +347,11 @@ def case_detail(
     verifier: RetainedIdentityVerifier | None = None,
 ) -> dict[str, Any]:
     kind = key.split(":", 1)[0]
+    if kind in {"team", "competition", "fixture_record", "resource", "dataset"}:
+        try:
+            UUID(key.split(":", 1)[1])
+        except (IndexError, ValueError) as error:
+            raise invalid_request("case key does not name a recorded identifier") from error
     if kind in {"team", "competition"}:
         result = mapping_detail(
             connection,
@@ -283,7 +373,7 @@ def case_detail(
 
         result = migration_detail(connection, Path.cwd(), key)
     else:
-        raise ValueError("unsupported resolution case")
+        raise invalid_request("unsupported resolution case")
     result["recovery_work"] = recovery_work(connection, key)
     result["parity_work"] = parity_work(connection, key)
     if kind in {"resource", "dataset"}:
@@ -293,6 +383,8 @@ def case_detail(
     review = latest_review(connection, key)
     result["latest_review"] = {k: v for k, v in review.items() if k != "detail"} if review else None
     result["evidence_version"] = sha256_json(result)
+    # Derived from the evidence above; it is guidance, not evidence, so it is not hashed.
+    result["guidance"] = case_guidance(kind, result)
     return result
 
 

@@ -1,0 +1,47 @@
+import Link from "next/link";
+import { loadOverview } from "@/lib/resolution-server";
+import { hrefFor, tabForView } from "@/lib/resolution-url";
+import { SectionFailure } from "@/components/resolution/section-state";
+
+const PRIORITY_LABELS: Record<number, string> = {
+  1: "Blocking integrity",
+  2: "Safe action available",
+  3: "Root cause affecting many",
+  4: "Needs review or evidence",
+  5: "For information",
+};
+
+function checkedAt(value: string) {
+  return new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: process.env.NEXT_PUBLIC_TIME_ZONE ?? "Africa/Lagos" }).format(new Date(value));
+}
+
+// Server Component: counts and priorities arrive in the first HTML response.
+export async function OverviewPanel() {
+  const result = await loadOverview();
+  if (!result.ok) return <SectionFailure failure={result.error} what="Overview" />;
+  const overview = result.data, unavailable = Object.keys(overview.errors);
+  return <section aria-labelledby="overview-heading" className="grid gap-3">
+    <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <h2 id="overview-heading" className="text-lg font-semibold">What needs attention</h2>
+      <p className="mf-muted text-xs">All current cases · checked {checkedAt(overview.generated_at)}</p>
+    </div>
+    {!!unavailable.length && <p role="status" className="mf-notice mf-notice-warning">Some counts are unavailable ({unavailable.join(", ")}). Other figures are current.</p>}
+    <dl className="grid grid-cols-2 gap-px bg-[var(--high)] md:grid-cols-4">
+      {overview.categories.map((category) => <div key={category.key} className="grid gap-1 bg-[var(--container)] p-3">
+        <dt className="mf-muted text-xs">{category.label}</dt>
+        <dd className="text-xl font-semibold tabular-nums">{category.count === null ? <span className="text-sm font-normal">Unavailable</span> : category.count.toLocaleString("en-GB")}</dd>
+        <dd className="mf-muted text-xs">{category.description}</dd>
+      </div>)}
+    </dl>
+    {overview.priorities.length ? <ol aria-label="Recommended next actions" className="grid gap-px bg-[var(--high)]">
+      {overview.priorities.map((item) => <li key={`${item.tab}-${item.title}`} className="flex flex-wrap items-center gap-3 bg-[var(--container)] p-3">
+        <span className="mf-badge" data-priority={item.priority}>{PRIORITY_LABELS[item.priority]}</span>
+        <div className="min-w-0 flex-1">
+          <p className="font-semibold">{item.title} <span className="tabular-nums">({item.count.toLocaleString("en-GB")})</span></p>
+          <p className="mf-muted text-sm">{item.why}</p>
+        </div>
+        <Link prefetch={false} className="mf-button mf-button-primary" href={hrefFor({ ...tabForView(item.tab), ...item.filters })}>{item.action}</Link>
+      </li>)}
+    </ol> : <p role="status" className="mf-notice">There are currently no issues requiring attention.</p>}
+  </section>;
+}

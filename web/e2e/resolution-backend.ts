@@ -1,27 +1,27 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
-export async function useResolutionBackend(page: Page, backend: string) {
-  await page.route("http://127.0.0.1:8080/v1/admin/resolution/**", async (route) => {
-    const response = await route.fetch({ url: route.request().url().replace("http://127.0.0.1:8080", backend), headers: { ...route.request().headers(), host: new URL(backend).host } });
-    await route.fulfill({ response });
-  });
-}
+// Real-backend journeys: the Next server reads the disposable API given by
+// MATCHFORGE_REMEDIATION_BACKEND (see playwright.config.ts).
+export const backendRequired = () => !process.env.MATCHFORGE_RESOLUTION_BACKEND;
 
-export async function approveResolutionDecision(page: Page, review: Locator, token: string) {
-  await review.getByRole("button", { name: "Preview impact and evidence" }).click();
-  await expect(review.getByRole("heading", { name: /^QUALIFIED:/ })).toBeVisible();
-  await expect(review.getByRole("button", { name: "Approve and apply decision" })).toBeDisabled();
+export async function approveResolutionDecision(page: Page, review: Locator, token: string, reason: string) {
+  await review.getByRole("textbox", { name: "Why" }).fill(reason);
+  await review.getByRole("button", { name: "Preview the change" }).click();
+  await expect(review.getByRole("heading", { name: /^Ready to apply/ })).toBeVisible({ timeout: 30_000 });
+  const apply = review.getByRole("button", { name: /^Apply: / });
+  await expect(apply).toBeDisabled();
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
   await review.getByLabel("Owner credential").fill(token);
-  await review.getByRole("checkbox").check();
-  await review.getByRole("button", { name: "Approve and apply decision" }).click();
-  await expect(review.getByRole("status")).toContainText("Decision recorded", { timeout: 30_000 });
-  await expect(review.getByLabel("Owner credential")).toHaveValue("");
+  await review.getByRole("checkbox", { name: "I approve this exact change." }).check();
+  await apply.click();
+  await expect(review.getByRole("status").filter({ hasText: "Decision recorded" })).toBeVisible({ timeout: 30_000 });
 }
 
-export async function recheckResolution(page: Page, button: Locator, view: "detail" | "missing") {
-  const refreshed = page.waitForResponse((response) => response.url().includes(`/resolution/${view}?`) && response.status() === 200);
-  await button.click();
-  await refreshed;
+// Reload until the server-rendered case shows the expected worker outcome.
+export async function untilCase(page: Page, check: (review: Locator) => Promise<void>) {
+  await expect(async () => {
+    await page.reload();
+    await check(page.getByRole("article"));
+  }).toPass({ timeout: 45_000 });
 }

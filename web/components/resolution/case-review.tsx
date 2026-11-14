@@ -1,0 +1,156 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState, useTransition } from "react";
+import { failureFromException, type AdminFailure, type AdminResult } from "@/lib/admin-errors";
+import { resolutionApi, type CaseDetail, type Decision, type GuidedAction, type Preview } from "@/lib/resolution";
+import { plainLabel, type ResolutionQuery } from "@/lib/resolution-url";
+import { SectionFailure } from "@/components/resolution/section-state";
+import { associationExplanation } from "@/components/external-association";
+
+// In-page case review: the problem first, the recommended fix prepopulated,
+// a preview of the exact change, and owner approval only when applying.
+
+export function CaseReview({ caseKey, detail, go }: { caseKey: string; detail: AdminResult<CaseDetail>; go: (next: Partial<ResolutionQuery>) => void }) {
+  const router = useRouter();
+  const [pending, start] = useTransition();
+  const heading = useRef<HTMLHeadingElement>(null);
+  // The recorded outcome lives here, not in the action form: applying refreshes
+  // the case, whose new evidence version resets the form.
+  const [recorded, setRecorded] = useState<Recorded>();
+  useEffect(() => heading.current?.focus(), []);
+  if (!detail.ok) return <SectionFailure failure={detail.error} what="This case" />;
+  const { guidance } = detail.data;
+  const decision = detail.data.decision as Record<string, unknown> | null | undefined;
+  const problem = (caseKey.startsWith("external_prediction:") && associationExplanation(decision?.reason)) || guidance.problem;
+  const eligible = guidance.actions.filter((action) => action.eligible);
+  const unavailable = guidance.actions.filter((action) => !action.eligible);
+  return <article aria-labelledby={`review-${caseKey}`} className="grid gap-4 py-3">
+    <header className="grid gap-1">
+      <h3 id={`review-${caseKey}`} ref={heading} tabIndex={-1} className="text-base font-semibold">{problem}</h3>
+      <p className="mf-muted text-sm">Handled by {guidance.owner}. {guidance.expected_impact}</p>
+    </header>
+    {!!guidance.blockers.length && <div className="mf-notice mf-notice-warning"><strong>What blocks progress</strong><ul className="list-disc pl-5">{guidance.blockers.map((item) => <li key={item}>{item}</li>)}</ul></div>}
+    {!!guidance.missing_evidence.length && <div className="mf-notice"><strong>Evidence still needed</strong><ul className="list-disc pl-5">{guidance.missing_evidence.map((item) => <li key={item}>{item}</li>)}</ul></div>}
+    <Facts detail={detail.data} />
+    {recorded && <div role="status" className="mf-notice mf-notice-success">
+      <strong>Decision recorded: {recorded.label}</strong>
+      <p>Outcome: {plainLabel(recorded.status)}. Downstream: {plainLabel(recorded.downstream.split(";")[0])}.</p>
+      <p className="mf-muted text-sm">{guidance.downstream} This page shows each step as its worker verifies it; recheck to see progress.</p>
+    </div>}
+    {eligible.length ? <ActionPanel key={detail.data.evidence_version} caseKey={caseKey} actions={eligible} recommended={guidance.recommended} onApplied={(outcome) => { setRecorded(outcome); start(() => router.refresh()); }} />
+      : <p className="mf-notice">No action is available for this case right now.</p>}
+    {!!unavailable.length && <details><summary>Actions not available ({unavailable.length})</summary>
+      <ul className="grid gap-1 pl-5">{unavailable.map((action) => <li key={action.action}><strong>{action.label}</strong>: {action.blocked_reason}</li>)}</ul></details>}
+    <div className="flex flex-wrap gap-2">
+      <button type="button" className="mf-button" disabled={pending} onClick={() => start(() => router.refresh())}>{pending ? "Rechecking…" : "Recheck evidence"}</button>
+      <button type="button" className="mf-button" onClick={() => go({ tab: "history", key: caseKey, q: "", status: "", provider: "", kind: "", page: 1, open: "" })}>Show history for this case</button>
+    </div>
+    <details><summary>Technical details</summary><pre className="resolution-json">{JSON.stringify(detail.data, null, 2)}</pre></details>
+  </article>;
+}
+
+function Facts({ detail }: { detail: CaseDetail }) {
+  const work = [...((detail.recovery_work as unknown[]) ?? []), ...((detail.file_recovery_work as unknown[]) ?? []), ...((detail.parity_work as unknown[]) ?? [])] as Record<string, unknown>[];
+  const downstream = (detail.downstream_work ?? {}) as Record<string, unknown>;
+  const review = detail.latest_review as Record<string, unknown> | null;
+  const candidates = distinctCandidates(Array.isArray(detail.candidates) ? detail.candidates as Record<string, unknown>[] : []);
+  return <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[max-content_1fr]">
+    <dt className="mf-muted">Status</dt><dd>{plainLabel(detail.status)}</dd>
+    {review && <><dt className="mf-muted">Last decision</dt><dd>{plainLabel(String(review.action))} — {String(review.reason)} ({new Date(String(review.recorded_at)).toLocaleString("en-GB")})</dd></>}
+    {!!candidates.length && <><dt className="mf-muted">Candidates</dt><dd><ul>{candidates.slice(0, 10).map((item, index) => <li key={index}>{candidateLabel(item)}</li>)}</ul></dd></>}
+    {!!work.length && <><dt className="mf-muted">Recovery work</dt><dd>{work.slice(0, 5).map((item) => plainLabel(String(item.state))).join(", ")}</dd></>}
+    {downstream.status !== undefined && <><dt className="mf-muted">Downstream</dt><dd>{plainLabel(String(downstream.status))}</dd></>}
+    {typeof detail.current_route === "string" && <><dt className="mf-muted">Production route</dt><dd>{plainLabel(detail.current_route)}</dd></>}
+    {typeof detail.rehearsal_status === "string" && <><dt className="mf-muted">Latest rehearsal</dt><dd>{plainLabel(detail.rehearsal_status)}</dd></>}
+    {Array.isArray(detail.verification_history) && !!detail.verification_history.length && <><dt className="mf-muted">Rechecks</dt><dd><ul>{(detail.verification_history as Record<string, unknown>[]).slice(0, 5).map((item, index) => <li key={index}>{plainLabel(String(item.state))}{item.verified_at ? ` · ${new Date(String(item.verified_at)).toLocaleString("en-GB")}` : ""}</li>)}</ul></dd></>}
+  </dl>;
+}
+
+// Identity candidates are mappings; external candidates are fixtures, often
+// listed once per retained record, so they are shown once each.
+function distinctCandidates(items: Record<string, unknown>[]) {
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    const key = String(item.effective_fixture_id ?? item.mapping_id ?? JSON.stringify(item));
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+function candidateLabel(item: Record<string, unknown>) {
+  if (item.home_team !== undefined) {
+    const when = typeof item.kickoff_at === "string" ? new Date(item.kickoff_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }) : "";
+    return [`${String(item.home_team)} vs ${String(item.away_team)}`, item.competition, when, item.identity_status ? plainLabel(String(item.identity_status)) : ""].filter(Boolean).join(" · ");
+  }
+  return `${String(item.name ?? "Candidate")}${item.provider ? ` (${String(item.provider)})` : ""}${item.reason ? ` — ${plainLabel(String(item.reason))}` : ""}`;
+}
+
+type Prepared = Preview & { request_id: string };
+type Recorded = { label: string; status: string; downstream: string };
+
+function ActionPanel({ caseKey, actions, recommended, onApplied }: { caseKey: string; actions: GuidedAction[]; recommended: GuidedAction | null; onApplied: (outcome: Recorded) => void }) {
+  const [name, setName] = useState((recommended ?? actions[0]).action);
+  const action = actions.find((item) => item.action === name) ?? actions[0];
+  const [choice, setChoice] = useState(0);
+  const [fields, setFields] = useState<Record<string, string>>({});
+  const [reason, setReason] = useState("");
+  const [prepared, setPrepared] = useState<Prepared>();
+  const [failure, setFailure] = useState<AdminFailure>();
+  const [token, setToken] = useState(""), [approved, setApproved] = useState(false), [busy, setBusy] = useState(false);
+  const preview = useRef<AbortController | null>(null);
+  useEffect(() => () => preview.current?.abort(), []);
+  const reset = () => { preview.current?.abort(); setPrepared(undefined); setApproved(false); setFailure(undefined); };
+  const options = action.options ?? [];
+  const candidate = { ...(options[choice]?.value ?? {}), ...fields };
+  const missing = (action.fields ?? []).some((field) => !fields[field]?.trim()) || (options.length > 0 && !options[choice]);
+
+  const runPreview = async () => {
+    reset(); setBusy(true);
+    const controller = new AbortController(); preview.current = controller;
+    try {
+      const value = await resolutionApi.preview({ case_key: caseKey, action: action.action, reason: reason.trim(), candidate }, controller.signal);
+      if (!controller.signal.aborted) setPrepared({ ...value, request_id: crypto.randomUUID() });
+    } catch (error) { if (!controller.signal.aborted) setFailure(failureFromException(error)); }
+    finally { if (!controller.signal.aborted) setBusy(false); }
+  };
+  const apply = async () => {
+    if (!prepared?.allowed || !approved || !token) return;
+    setBusy(true); setFailure(undefined);
+    const decision: Decision = { case_key: prepared.case_key, action: prepared.action, reason: prepared.reason, candidate: prepared.candidate, evidence_version: prepared.evidence_version, request_id: prepared.request_id, approved: true };
+    try {
+      const event = await resolutionApi.apply(decision, token);
+      const result = ((event.detail as Record<string, unknown>).result ?? {}) as Record<string, unknown>;
+      setToken(""); setApproved(false); setPrepared(undefined); setReason("");
+      onApplied({ label: action.label, status: String(result.status ?? "RECORDED"), downstream: String(result.downstream_status ?? "NOT_REQUESTED") });
+    } catch (error) { setFailure(failureFromException(error)); setApproved(false); }
+    finally { setBusy(false); }
+  };
+
+  return <form className="resolution-form" aria-label="Resolve this case" onSubmit={(event) => { event.preventDefault(); void runPreview(); }}>
+    <fieldset className="grid gap-2" disabled={busy}>
+      <legend className="font-semibold">{recommended ? "Recommended action" : "Choose an action"}</legend>
+      <label>Action<select value={action.action} onChange={(event) => { reset(); setChoice(0); setFields({}); setName(event.target.value); }}>
+        {actions.map((item) => <option key={item.action} value={item.action}>{item.label}{item.action === recommended?.action ? " (recommended)" : ""}</option>)}
+      </select></label>
+      <p className="mf-muted text-sm">{action.effect}</p>
+      {options.length > 0 && <fieldset className="grid gap-1"><legend>{options.length > 1 ? "Choose the retained option" : "Retained option"}</legend>
+        {options.map((option, index) => <label key={index} className="flex-row items-start gap-2"><input type="radio" name={`option-${caseKey}`} value={JSON.stringify(option.value)} checked={choice === index} onChange={() => { reset(); setChoice(index); }} /><span>{option.label}<small className="mf-muted block">{option.basis}</small></span></label>)}
+      </fieldset>}
+      {(action.fields ?? []).includes("recovery_path") && <label>Where the retained copy is (relative to the data directory)<input required maxLength={256} value={fields.recovery_path ?? ""} onChange={(event) => { reset(); setFields({ ...fields, recovery_path: event.target.value }); }} /><span className="mf-muted text-xs">Bytes must match the original checksum; different existing bytes are never overwritten.</span></label>}
+      <label>Why<textarea required maxLength={2000} value={reason} placeholder="What you checked and why this action is right" onChange={(event) => { reset(); setReason(event.target.value); }} /></label>
+      <button type="submit" className="mf-button mf-button-primary" disabled={busy || !reason.trim() || missing}>{busy && !prepared ? "Checking evidence…" : "Preview the change"}</button>
+    </fieldset>
+    {failure && <SectionFailure failure={failure} what={action.label} />}
+    {prepared && <section aria-label="Approval preview" className="grid gap-2 border-t border-[var(--high)] pt-3">
+      <h4 className="font-semibold">{prepared.allowed ? "Ready to apply" : "Blocked"}: {plainLabel(String(prepared.qualification.reason ?? "")).split(";")[0]}</h4>
+      <p className="text-sm">{action.effect} Earlier forecasts, evidence and knowledge cutoffs stay unchanged.</p>
+      <details><summary>Exact evidence and impact</summary><pre className="resolution-json">{JSON.stringify(prepared.qualification, null, 2)}</pre></details>
+      {prepared.allowed && action.approval_required && <>
+        <label>Owner credential<input type="password" autoComplete="off" value={token} disabled={busy} onChange={(event) => setToken(event.target.value)} /></label>
+        <label className="flex-row items-center gap-2"><input type="checkbox" checked={approved} disabled={busy} onChange={(event) => setApproved(event.target.checked)} />I approve this exact change.</label>
+        <button type="button" className="mf-button mf-button-primary" disabled={busy || !approved || !token} onClick={() => void apply()}>{busy ? "Applying…" : `Apply: ${action.label}`}</button>
+      </>}
+    </section>}
+  </form>;
+}

@@ -1,0 +1,132 @@
+// Deterministic stand-in for the private Admin API, used by synthetic browser
+// tests. The Next server (not the browser) calls it, exactly as it calls the Go
+// API. Special search terms trigger classified failures. Real-backend journeys
+// set MATCHFORGE_REMEDIATION_BACKEND and never use this server.
+import { createServer } from "node:http";
+
+const port = Number(process.env.MOCK_ADMIN_PORT ?? 58097);
+const origin = process.env.MOCK_ADMIN_ORIGIN ?? "http://127.0.0.1:3009";
+const digest = "a".repeat(64);
+const log = [];
+
+const teamKey = (n) => `team:00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const identity = Array.from({ length: 25 }, (_, index) => ({
+  case_key: teamKey(index + 1), kind: "team", name: `Club ${index + 1}`, provider: index % 2 ? "fotmob" : "api_football", country: "England",
+  status: index === 0 ? "NEEDS_REVIEW" : index % 3 ? "BLOCKED" : "UNRESOLVED", reason: index === 0 ? "EXISTING_EXPLICIT_CROSSWALK" : "RETAINED_SOURCE_EVIDENCE_REQUIRED",
+  problem: index === 0 ? "Existing explicit crosswalk." : "The provider's retained source does not prove this mapping yet.",
+  next_step: index === 0 ? "Review proposed match" : index % 3 ? "Find missing provider evidence" : "Verify team mapping",
+}));
+const views = {
+  identity,
+  fixtures: [{ case_key: "fixture_record:00000000-0000-4000-8000-0000000000f1", kind: "fixture", name: "Northside vs Southside", provider: "", status: "BLOCKED", reason: "AMBIGUOUS_QUARANTINED", problem: "Several records may describe this fixture, so it is quarantined until one is chosen with evidence.", next_step: "Inspect history qualification" }],
+  external: [{ case_key: "external_prediction:00000000-0000-4000-8000-0000000000e1", kind: "external_prediction", name: "Everton vs Chelsea · 2026-10-17", provider: "matchoutlook", status: "NEEDS_REVIEW", reason: "MULTIPLE_CANDIDATES", candidates: 2, problem: "Multiple candidates.", next_step: "Confirm prediction fixture" }],
+  missing: [{ case_key: "resource:00000000-0000-4000-8000-0000000000d1", kind: "resource", name: "season-2019.csv", provider: "football_data_uk", status: "BLOCKED", reason: "REGISTERED_FILE_MISSING", problem: "A registered source file is missing from retained storage.", next_step: "Review unavailable file" }],
+  results: [
+    { case_key: "result:00000000-0000-4000-8000-0000000000c1", kind: "result", fixture_id: "00000000-0000-4000-8000-0000000000c1", name: "Leeds vs Hull", competition: "Championship", kickoff_at: "2026-11-01T15:00:00Z", fixture_status: "FINISHED", identity_status: "VERIFIED", routed: true, providers: ["fotmob"], status: "NOT_YET_CHECKED", reason: "MISSING_SCORE", due: true, in_progress: false, detail: null, problem: "The fixture finished but has no final score.", next_step: "Recover missing result" },
+    { case_key: "result:00000000-0000-4000-8000-0000000000c2", kind: "result", fixture_id: "00000000-0000-4000-8000-0000000000c2", name: "Bath vs Bristol", competition: "National League", kickoff_at: "2026-11-02T15:00:00Z", fixture_status: "SCHEDULED", identity_status: "PROVISIONAL", routed: false, providers: [], status: "IDENTITY_NOT_VERIFIED", reason: "OVERDUE_UNFINISHED", due: false, in_progress: false, detail: null, problem: "Kick-off was over four hours ago but the fixture is not finished.", next_step: "Verify fixture identity first" },
+  ],
+  parity: [{ case_key: "parity:identity_and_canonical_state", name: "identity and canonical state", status: "BLOCKED", reason: "COMPLETE_SCOPE_REQUIRED", problem: "Complete scope required.", next_step: "Inspect parity check" }],
+  cutover: [{ case_key: "stage:8", name: "Read models", status: "BLOCKED", reason: "MANDATORY_PARITY_UNMET", problem: "Mandatory parity unmet.", next_step: "Inspect migration blocker" }],
+  history: [{ case_key: teamKey(1), event_id: "e1", kind: "team", provider: "api_football", status: "REQUEST_EVIDENCE", action: "REQUEST_EVIDENCE", reason: "Waiting for provider proof", recorded_at: "2026-11-10T10:00:00Z", source: "resolution_review_events", detail: { actor: "owner:0123456789abcdef" }, problem: "Waiting for provider proof.", next_step: "Show decision details" }],
+};
+
+const action = (name, label, effect, eligible = true, extra = {}) => ({ action: name, label, effect, eligible, blocked_reason: eligible ? null : extra.blocked_reason, approval_required: true, ...extra });
+const guidance = (overrides) => ({ problem: "Problem.", owner: "Owner", recommended: null, actions: [], missing_evidence: [], blockers: [], auto_recoverable: false, approval_required: true, expected_impact: "Impact.", downstream: "Downstream stays pending until verified.", ...overrides });
+function detail(key) {
+  if (key === teamKey(1)) {
+    const approve = action("APPROVE", "Verify mapping", "Admits this mapping for future decisions. Earlier forecasts stay unchanged.");
+    return { case_key: key, status: "NEEDS_REVIEW", evidence_version: digest, candidates: [{ mapping_id: "m1", name: "Club One", provider: "fotmob", reason: "EXISTING_EXPLICIT_CROSSWALK" }],
+      guidance: guidance({ problem: "Existing explicit crosswalk.", owner: "Identity admissions and corrections", recommended: approve, expected_impact: "2 fixtures use this team.",
+        actions: [approve, action("REJECT", "Reject candidate", "Records that the chosen candidate is not this entity.", true, { options: [{ value: { target_mapping_id: "m1" }, label: "Club One (fotmob)", basis: "Existing explicit crosswalk." }] }), action("QUARANTINE", "Quarantine mapping", "Withdraws trust.", false, { blocked_reason: "Only a verified mapping can be quarantined" }), action("REQUEST_EVIDENCE", "Request more evidence", "Records that more source evidence is needed.")] }) };
+  }
+  if (key.startsWith("team:")) {
+    const request = action("REQUEST_EVIDENCE", "Request more evidence", "Records that more source evidence is needed. Nothing else changes.");
+    return { case_key: key, status: "BLOCKED", evidence_version: digest, guidance: guidance({ problem: "The provider's retained source does not prove this mapping yet.", recommended: request, missing_evidence: ["Retained provider evidence linking this provider entity to the canonical one"], actions: [request, action("APPROVE", "Verify mapping", "Admits.", false, { blocked_reason: "No retained admission evidence proposes this mapping" })] }) };
+  }
+  if (key === "stage:8") {
+    const rehearse = action("REHEARSE_STAGE", "Run isolated rehearsal", "Runs the stage on an isolated database and restores the prior route.");
+    return { case_key: key, status: "BLOCKED", evidence_version: digest, order: 8, current_route: "LEGACY", rehearsal_status: "NOT_RUN", environment: "ISOLATED",
+      guidance: guidance({ problem: "Mandatory parity unmet.", owner: "Migration stage controls", recommended: rehearse, blockers: ["Blocked; complete parity and separate acceptance required."],
+        actions: [rehearse, action("SWITCH_STAGE", "Switch production stage", "Would move production traffic.", false, { blocked_reason: "Production switching is prohibited until complete parity, upstream cutover and separate owner acceptance" })] }) };
+  }
+  if (key.startsWith("parity:")) {
+    const recheck = action("RECHECK_PARITY", "Recheck parity evidence", "Rechecks retained comparison evidence and current diagnostics. This is never a full production-scope parity run.");
+    return { case_key: key, status: "BLOCKED", evidence_version: digest, guidance: guidance({ problem: "Complete scope required.", owner: "Migration parity", recommended: recheck, actions: [recheck] }) };
+  }
+  return null;
+}
+
+function page(view, url) {
+  let items = views[view] ?? [];
+  const q = (url.searchParams.get("q") ?? "").toLowerCase(), status = url.searchParams.get("status"), provider = url.searchParams.get("provider");
+  items = items.filter((item) => (!q || JSON.stringify(item).toLowerCase().includes(q)) && (!status || item.status === status) && (!provider || item.provider === provider));
+  const number = Number(url.searchParams.get("page") ?? 1), size = 20;
+  const counts = {};
+  for (const item of items) counts[item.status] = (counts[item.status] ?? 0) + 1;
+  return { items: items.slice((number - 1) * size, number * size), page: number, page_size: size, total: items.length, counts, groups: [], scope: "SYNTHETIC; deterministic browser fixture" };
+}
+
+const overview = {
+  generated_at: "2026-11-14T10:00:00Z", scope: "SYNTHETIC", sections: {}, errors: {},
+  categories: [{ key: "needs_attention", label: "Needs attention", count: 25, description: "Open cases." }, { key: "recoverable", label: "Recoverable missing data", count: 2, description: "Missing results." }, { key: "in_progress", label: "Recovery running or queued", count: null, description: "Unavailable section." }],
+  priorities: [{ priority: 1, tab: "fixtures", filters: { status: "BLOCKED" }, count: 1, title: "Quarantined fixtures", action: "Inspect history qualification", why: "Quarantined fixtures are kept out of team history." }, { priority: 2, tab: "results", filters: { status: "NOT_YET_CHECKED" }, count: 1, title: "Missing results never checked", action: "Recover missing result", why: "A verified fixture was never checked." }],
+};
+
+function send(response, status, body) {
+  response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  response.end(typeof body === "string" ? body : JSON.stringify(body));
+}
+const fail = (response, status, code, error, extra = {}) => send(response, status, { error, code, retryable: [503, 504, 500].includes(status), ...extra });
+
+async function body(request) {
+  let text = "";
+  for await (const chunk of request) text += chunk;
+  return text ? JSON.parse(text) : {};
+}
+
+createServer(async (request, response) => {
+  const url = new URL(request.url, `http://127.0.0.1:${port}`);
+  if (url.pathname === "/__log") { const entries = [...log]; if (url.searchParams.has("reset")) log.length = 0; return send(response, 200, entries); }
+  if (url.pathname === "/healthz") return send(response, 200, { status: "ok" });
+  log.push(`${request.method} ${url.pathname}${url.search}`);
+  if (request.headers.origin !== origin) return send(response, 403, { error: "administrative access denied" });
+  const match = url.pathname.match(/^\/v1\/admin\/resolution\/([a-z-]+)$/);
+  if (request.method === "GET" && match) {
+    const view = match[1], q = url.searchParams.get("q") ?? "";
+    if (q === "__busy") return fail(response, 503, "service_busy", "Another operation is using this data. Retry in a moment.");
+    if (q === "__timeout") return fail(response, 504, "timeout", "The database did not answer in time. Narrow the filters or retry.");
+    if (q === "__crash") return fail(response, 500, "server_error", "The Resolution Center failed unexpectedly. Reference abc123def456.", { reference: "abc123def456" });
+    if (q === "__shape") return send(response, 200, { items: "not a list" });
+    if (view === "overview") return send(response, 200, overview);
+    if (view === "detail") { const value = detail(url.searchParams.get("case_key") ?? ""); return value ? send(response, 200, value) : fail(response, 404, "case_not_found", "current mapping not found"); }
+    if (view in views) return send(response, 200, page(view, url));
+    return fail(response, 400, "invalid_request", "unsupported resolution view");
+  }
+  if (request.method === "POST" && url.pathname === "/v1/admin/resolution/preview") {
+    const decision = await body(request);
+    return send(response, 200, { case_key: decision.case_key, action: decision.action, reason: decision.reason, candidate: decision.candidate ?? {}, detail: { case_key: decision.case_key }, allowed: true, qualification: { status: "QUALIFIED", reason: "EXISTING_EXPLICIT_CROSSWALK" }, evidence_version: digest, approval_required: true });
+  }
+  if (request.method === "POST" && url.pathname === "/v1/admin/resolution/apply") {
+    if (request.headers.authorization !== "Bearer mock-owner") return fail(response, 403, "owner_approval_required", "authenticated owner approval required");
+    const decision = await body(request);
+    return send(response, 200, { request_id: decision.request_id, case_key: decision.case_key, action: decision.action, detail: { result: { status: "APPLIED", downstream_status: "QUEUED; EXISTING_REFRESH_QUEUES_OWN_PUBLICATION" } } });
+  }
+  if (request.method === "POST" && url.pathname === "/v1/admin/resolution/batch-preview") {
+    const { requests } = await body(request);
+    return send(response, 200, { items: requests.map((decision, index) => index === requests.length - 1 && requests.length > 1
+      ? { case_key: decision.case_key, status: "BLOCKED", error: "overlapping identity or fixture effects require separate review" }
+      : { case_key: decision.case_key, status: "PREVIEWED", preview: { ...decision, candidate: decision.candidate ?? {}, detail: { case_key: decision.case_key }, allowed: true, qualification: { status: "QUALIFIED", reason: "REVIEW_WORKFLOW_ONLY" }, evidence_version: digest } }) });
+  }
+  if (request.method === "POST" && url.pathname === "/v1/admin/resolution/batch-apply") {
+    if (request.headers.authorization !== "Bearer mock-owner") return fail(response, 403, "owner_approval_required", "authenticated owner approval required");
+    const { requests } = await body(request);
+    const items = requests.map((decision, index) => index === 0
+      ? { case_key: decision.case_key, status: "SUCCEEDED", event: { request_id: decision.request_id, case_key: decision.case_key, action: decision.action, detail: {} } }
+      : { case_key: decision.case_key, status: "BLOCKED", error: "evidence or review changed; preview again before approval" });
+    return send(response, 200, { items, succeeded: 1, blocked: items.length - 1 });
+  }
+  const run = (status, summary) => ({ run_id: "00000000-0000-4000-8000-0000000000aa", sync_type: "RESULT_RECOVERY", status, requested_at: "2026-11-14T10:00:00Z", started_at: null, finished_at: null, requested_date: null, parameters: { fixture_id: "00000000-0000-4000-8000-0000000000c1" }, summary, error_message: null, log_path: null });
+  if (request.method === "POST" && url.pathname === "/v1/admin/sync/result-recovery") return send(response, 202, run("QUEUED", {}));
+  if (request.method === "GET" && url.pathname === "/v1/admin/sync-runs/00000000-0000-4000-8000-0000000000aa") return send(response, 200, run("SUCCEEDED", { status: "COMPLETED_UNRESOLVED", request_outcome: "NOT_RETURNED" }));
+  return fail(response, 404, "not_found", "unknown mock route");
+}).listen(port, "127.0.0.1");

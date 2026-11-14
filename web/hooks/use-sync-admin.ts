@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { EXTERNAL_SETTLEMENT_CHANGED } from "@/lib/external-settlement";
-import type { HistoricalCoverage, ProviderConfiguration, SyncRun, SyncType } from "@/lib/contracts";
+import type { HistoricalCoverage, ProviderConfiguration, SyncRun, SyncRunsResponse, SyncType } from "@/lib/contracts";
 
 export type HistoryProvider = "fotmob" | "pitchapi";
 export type SyncFilters = { date: string; from_date: string; season: string; competition: string; country: string };
@@ -20,16 +20,17 @@ export function mergeSyncRuns(current: SyncRun[], incoming: SyncRun[]): SyncRun[
   return [...current.filter((run) => !received.has(run.run_id) && runActive(run)), ...merged];
 }
 
-function useSyncStatus() {
-  const [runs, setRuns] = useState<SyncRun[]>([]);
-  const [coverage, setCoverage] = useState<HistoricalCoverage | null>(null);
-  const [providerConfiguration, setProviderConfiguration] = useState<ProviderConfiguration>({ fotmob_enabled: false, pitchapi_enabled: false, operational_sync_interval: "0s" });
-  const [loading, setLoading] = useState(true);
+// initial is the server-rendered status; without it the island loads on mount.
+function useSyncStatus(initial?: SyncRunsResponse) {
+  const [runs, setRuns] = useState<SyncRun[]>(initial?.runs ?? []);
+  const [coverage, setCoverage] = useState<HistoricalCoverage | null>(initial?.coverage ?? null);
+  const [providerConfiguration, setProviderConfiguration] = useState<ProviderConfiguration>(initial?.provider_configuration ?? { fotmob_enabled: false, pitchapi_enabled: false, operational_sync_interval: "0s" });
+  const [loading, setLoading] = useState(!initial);
   const [error, setError] = useState<string | null>(null);
   const [accessDenied, setAccessDenied] = useState(false);
   const [clock, setClock] = useState(0);
   const mounted = useRef(false);
-  const latestRuns = useRef<SyncRun[]>([]);
+  const latestRuns = useRef<SyncRun[]>(initial?.runs ?? []);
   const request = useRef<{ generation: number; controller: AbortController | null }>({ generation: 0, controller: null });
   const invalidate = useCallback(() => { request.current.generation++; request.current.controller?.abort(); }, []);
   const currentRequest = useCallback((generation: number, signal: AbortSignal) => mounted.current && !signal.aborted && generation === request.current.generation, []);
@@ -70,8 +71,12 @@ function useSyncStatus() {
       if (currentRequest(generation, controller.signal)) setLoading(false);
     }
   }, [currentRequest, invalidate, publish]);
+  const serverRendered = useRef(Boolean(initial));
   useEffect(() => {
-    mounted.current = true; queueMicrotask(() => { if (mounted.current) void reload(); });
+    mounted.current = true;
+    // Server-rendered status needs no duplicate request on hydration.
+    if (!serverRendered.current) queueMicrotask(() => { if (mounted.current) void reload(); });
+    serverRendered.current = false;
     return () => { mounted.current = false; invalidate(); };
   }, [invalidate, reload]);
   const active = runs.filter(runActive);
@@ -98,8 +103,8 @@ function useSyncStatus() {
   return { accessDenied, active, clock, coverage, error, loading, providerConfiguration, runs, latestRuns, mounted, publish, reload, invalidate, setClock };
 }
 
-export function useSyncAdminState(initialDate: string) {
-  const { accessDenied, active, clock, coverage, error, loading, providerConfiguration, runs, latestRuns, mounted, publish, reload, invalidate, setClock } = useSyncStatus();
+export function useSyncAdminState(initialDate: string, initial?: SyncRunsResponse) {
+  const { accessDenied, active, clock, coverage, error, loading, providerConfiguration, runs, latestRuns, mounted, publish, reload, invalidate, setClock } = useSyncStatus(initial);
   const [filters, setFilters] = useState<SyncFilters>({ date: initialDate, from_date: "", season: "", competition: "", country: "" });
   const [submitting, setSubmitting] = useState<Record<string, string | undefined>>({});
   const [laneErrors, setLaneErrors] = useState<Record<string, string | undefined>>({});

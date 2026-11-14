@@ -52,6 +52,8 @@ def preview(
     verifier: RetainedIdentityVerifier | None = None,
 ) -> dict[str, Any]:
     detail = case_detail(connection, root, request["case_key"], verifier)
+    # Guidance is presentation; previews, approvals and audit events bind evidence only.
+    detail.pop("guidance", None)
     action = request["action"]
     if request["case_key"].split(":", 1)[0] not in {
         "team",

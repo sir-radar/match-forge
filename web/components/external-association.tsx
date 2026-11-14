@@ -41,6 +41,11 @@ const EXPLANATIONS: Record<string, string> = {
   NOT_EVALUATED: "Matching has not run for this pick yet.",
 };
 
+// Shared with the Resolution Center so both explain a pick the same way.
+export function associationExplanation(reason: unknown): string | undefined {
+  return typeof reason === "string" ? EXPLANATIONS[reason] : undefined;
+}
+
 export function associationLabel(association: ExternalAssociation): string {
   if (association.classification === "VERIFIED") return "Verified fixture";
   if (association.classification === "CONTEXTUAL_MATCH") {

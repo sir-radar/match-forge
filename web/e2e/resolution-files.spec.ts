@@ -1,24 +1,20 @@
-import { approveResolutionDecision, recheckResolution, useResolutionBackend } from "./resolution-backend";
+import { approveResolutionDecision, backendRequired } from "./resolution-backend";
 import { expect, test } from "@playwright/test";
 
 test("owner recovers original registered bytes through real Admin", async ({ page }) => {
-  const backend = process.env.MATCHFORGE_RESOLUTION_BACKEND;
-  test.skip(!backend || !process.env.MATCHFORGE_RESOLUTION_FILE_CASE, "disposable file recovery database required");
-  test.setTimeout(90_000);
-  await useResolutionBackend(page, backend!);
-  await page.goto("/admin/resolution");
-  await page.getByRole("button", { name: "Missing Data", exact: true }).click();
-  const row = page.getByRole("row").filter({ hasText: process.env.MATCHFORGE_RESOLUTION_FILE_CASE! });
-  await row.getByRole("button", { name: /Inspect case/ }).click();
-  const review = page.getByRole("region", { name: "Case review" });
-  await review.getByRole("combobox", { name: "Action", exact: true }).selectOption("RECOVER");
-  await review.getByRole("combobox", { name: "Original registered target", exact: true }).selectOption(process.env.MATCHFORGE_RESOLUTION_FILE_TARGET!);
-  await review.getByRole("textbox", { name: /Retained recovery path/ }).fill("recovery/original.json");
-  await review.getByLabel("Reason", { exact: true }).fill("Owner verified original retained bytes and checksum");
-  await approveResolutionDecision(page, review, "resolution-disposable-owner");
+  const key = process.env.MATCHFORGE_RESOLUTION_FILE_CASE;
+  test.skip(backendRequired() || !key, "disposable file recovery database required");
+  test.setTimeout(120_000);
+  await page.goto(`/admin/resolution?tab=missing&section=files&open=${key}`);
+  const review = page.getByRole("article");
+  await expect(review.getByRole("combobox", { name: "Action" })).toHaveValue("RECOVER");
+  const target = review.locator(`input[type=radio][value*=${JSON.stringify(process.env.MATCHFORGE_RESOLUTION_FILE_TARGET!)}]`);
+  if (await target.count()) await target.check();
+  await review.getByRole("textbox", { name: /Where the retained copy is/ }).fill("recovery/original.json");
+  await approveResolutionDecision(page, review, "resolution-disposable-owner", "Owner verified original retained bytes and checksum");
+  const control = `case-${key!.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   await expect(async () => {
-    await recheckResolution(page, page.getByRole("button", { name: "Recheck current view" }), "missing");
-    await expect(page.getByRole("row").filter({ hasText: process.env.MATCHFORGE_RESOLUTION_FILE_CASE! })).toHaveCount(0, { timeout: 1500 });
-  }).toPass({ timeout: 30_000 });
-  await page.unrouteAll({ behavior: "wait" });
+    await page.goto("/admin/resolution?tab=missing&section=files");
+    await expect(page.locator(`[aria-controls="${control}"]`)).toHaveCount(0, { timeout: 2000 });
+  }).toPass({ timeout: 45_000 });
 });

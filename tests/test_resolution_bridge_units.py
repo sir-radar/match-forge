@@ -1,0 +1,348 @@
+"""Unit coverage for the Resolution Center bridge, file listing and overview."""
+
+import pytest
+from football.product import resolution_overview as overview_module
+from football.product.resolution_center import data_root, execute, handle, read_view, validate_case
+from football.product.resolution_data import contained, quick_resource_check
+from football.product.resolution_errors import ResolutionError, classify
+from football.product.resolution_guidance import case_guidance, item_summary
+from psycopg import errors as pg_errors
+
+DECISION = {"case_key": "team:one", "action": "BLOCK", "reason": "checked"}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"extra": 1},
+        {"case_key": "bad key"},
+        {"action": "DELETE"},
+        {"reason": " "},
+        {"candidate": {"fixture_id": 1}},
+        {"candidate": {"unknown": "x"}},
+    ],
+)
+def test_invalid_decisions_are_400(change):
+    with pytest.raises(ResolutionError) as raised:
+        validate_case({**DECISION, **change})
+    assert raised.value.status == 400
+
+
+def test_approval_requires_explicit_versioned_request():
+    for request in (
+        {**DECISION},
+        {**DECISION, "approved": True},
+        {**DECISION, "approved": True, "request_id": "not-a-uuid"},
+        {**DECISION, "approved": True, "request_id": "00000000-0000-4000-8000-000000000001"},
+    ):
+        with pytest.raises(ResolutionError):
+            validate_case(request, applying=True)
+    validate_case(
+        {
+            **DECISION,
+            "approved": True,
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "evidence_version": "a" * 64,
+        },
+        applying=True,
+    )
+
+
+def test_unknown_operations_and_views_are_rejected_before_queries(tmp_path):
+    with pytest.raises(ResolutionError):
+        execute(None, tmp_path, tmp_path, {"operation": "drop"})
+    for request in (
+        {"operation": "read", "view": "nope", "query": {}},
+        {"operation": "read", "view": "identity", "query": {"x": 1}},
+        {"x": 1},
+    ):
+        with pytest.raises(ResolutionError):
+            read_view(None, tmp_path, tmp_path, request)
+    with pytest.raises(ResolutionError):
+        execute(
+            None, tmp_path, tmp_path, {"operation": "apply", "request": DECISION, "actor": "anyone"}
+        )
+
+
+def test_handle_classifies_a_non_object_request(tmp_path):
+    assert handle(tmp_path, tmp_path, ["not", "an", "object"])["code"] == "invalid_request"
+
+
+def test_data_root_is_resolved_against_the_repository(tmp_path, monkeypatch):
+    monkeypatch.setenv("FOOTBALL_DATA_ROOT", "relative/data")
+    assert data_root(tmp_path) == tmp_path / "relative/data"
+    monkeypatch.setenv("FOOTBALL_DATA_ROOT", str(tmp_path))
+    assert data_root(tmp_path / "other") == tmp_path
+
+
+def test_more_failure_classes():
+    for error, code in (
+        (pg_errors.SerializationFailure("x"), "service_busy"),
+        (pg_errors.OperationalError("x"), "database_unavailable"),
+        (ResolutionError("unsupported_scope", "x", 422), "unsupported_scope"),
+    ):
+        assert classify(error)[0]["code"] == code
+
+
+def test_contained_rejects_paths_that_leave_the_root():
+    assert contained("/root", "raw/a.json") == "/root/raw/a.json"
+    for value in ("", "/etc/passwd", "a/../b", "a//b", "./a", "a\\b"):
+        with pytest.raises(ValueError):
+            contained("/root", value)
+
+
+def row(provider, path, size, revision="r1"):
+    # provider, manifest, manifest_sha, identity, revision, git_sha, id, path, sha256, size
+    return (provider, "manifest.json", "m", "id", revision, "g", "rid", path, "f" * 64, size)
+
+
+def test_quick_check_reports_missing_resized_and_present_files(tmp_path):
+    raw = tmp_path / "raw/provider=statsbomb_open_data/snapshot=r1"
+    raw.mkdir(parents=True)
+    (raw / "a.json").write_bytes(b"1234")
+    (raw / "dir.json").mkdir()
+    root = str(tmp_path)
+    assert quick_resource_check(root, row("statsbomb_open_data", "a.json", 4), {}) is None
+    assert (
+        quick_resource_check(root, row("statsbomb_open_data", "a.json", 5), {})["reason"]
+        == "REGISTERED_SIZE_MISMATCH"
+    )
+    assert (
+        quick_resource_check(root, row("statsbomb_open_data", "dir.json", 4), {})["reason"]
+        == "REGISTERED_PATH_NOT_A_REGULAR_FILE"
+    )
+    assert (
+        quick_resource_check(root, row("statsbomb_open_data", "gone.json", 4), {})["reason"]
+        == "REGISTERED_FILE_MISSING"
+    )
+    # Legacy registrations fall back to the manifest path, which is the resource itself.
+    assert (
+        quick_resource_check(root, row("other", "x", 4), {})["reason"] == "REGISTERED_FILE_MISSING"
+    )
+
+
+def actions(guidance):
+    return {item["action"]: item for item in guidance["actions"]}
+
+
+def test_native_fixture_resolution_needs_a_retained_candidate():
+    ready = case_guidance(
+        "fixture",
+        {
+            "decision": {"candidate_fixture_id": "f", "reason": "X"},
+            "observation": {"source_snapshot_id": "s"},
+        },
+    )
+    assert ready["recommended"]["action"] == "RESOLVE_DUPLICATE"
+    assert actions(ready)["RESOLVE_DUPLICATE"]["options"][0]["value"] == {
+        "fixture_id": "f",
+        "source_snapshot_id": "s",
+    }
+    missing = case_guidance("fixture", {"decision": {}, "observation": None})
+    assert missing["recommended"]["action"] == "REQUEST_EVIDENCE" and missing["blockers"]
+
+
+def test_quarantined_fixture_explains_the_history_guard():
+    guidance = case_guidance(
+        "fixture_record",
+        {
+            "published_forecasts": 2,
+            "resolutions": [{"active": True, "resolution_status": "AMBIGUOUS_QUARANTINED"}],
+        },
+    )
+    assert "history-integrity guard" in guidance["blockers"][0]
+    assert guidance["expected_impact"].startswith("2 published forecasts")
+    assert case_guidance("fixture_record", {"resolutions": []})["blockers"] == []
+
+
+def test_external_guidance_never_needs_internal_forecasts():
+    candidate = {"effective_fixture_id": "f1", "home_team": "A", "away_team": "B"}
+    one = case_guidance(
+        "external_prediction",
+        {"decision": {"reason": "MULTIPLE"}, "candidates": [candidate, candidate]},
+    )
+    assert (
+        one["recommended"]["action"] == "APPROVE" and len(actions(one)["APPROVE"]["options"]) == 1
+    )
+    assert "Internal forecasts are not required" in one["expected_impact"]
+    verified = case_guidance(
+        "external_prediction",
+        {"verified_association": True, "settlement": {"settlement_state": "WON"}},
+    )
+    assert verified["recommended"] is None and not actions(verified)["REVALIDATE"]["eligible"]
+    fresh = case_guidance("external_prediction", {"decision": None, "candidates": []})
+    assert fresh["recommended"]["action"] == "REVALIDATE" and fresh["auto_recoverable"]
+
+
+def test_intact_files_and_parity_rechecks():
+    intact = case_guidance(
+        "dataset", {"verification": {"status": "PASS"}, "dependent_datasets": ["d"]}
+    )
+    assert (
+        intact["recommended"]["action"] == "VERIFY" and not actions(intact)["RECOVER"]["eligible"]
+    )
+    parity = case_guidance(
+        "parity",
+        {
+            "status": "BLOCKED",
+            "reason": "COMPLETE_SCOPE_REQUIRED",
+            "dependencies": ["coverage_and_quality"],
+        },
+    )
+    assert parity["recommended"]["action"] == "RECHECK_PARITY" and parity["blockers"] == [
+        "Complete scope required.",
+        "Depends on: Coverage and quality.",
+    ]
+    isolated = case_guidance(
+        "stage", {"order": 8, "environment": "ISOLATED", "rehearsal_available": True}
+    )
+    assert isolated["recommended"]["action"] == "REHEARSE_STAGE"
+
+
+@pytest.mark.parametrize(
+    ("view", "item", "step"),
+    [
+        ("parity", {}, "Inspect parity check"),
+        ("cutover", {}, "Inspect migration blocker"),
+        ("history", {}, "Show decision details"),
+        ("missing", {"kind": "resource"}, "Review unavailable file"),
+        (
+            "external",
+            {"kind": "external_prediction", "status": "NEEDS_REVIEW"},
+            "Review prediction fixture",
+        ),
+        (
+            "external",
+            {"kind": "external_prediction", "status": "UNMATCHED"},
+            "Re-run fixture matching",
+        ),
+        (
+            "external",
+            {"kind": "external_prediction", "status": "CONTEXTUAL_MATCH"},
+            "Check association",
+        ),
+        ("fixtures", {"kind": "fixture", "status": "BLOCKED"}, "Inspect history qualification"),
+        (
+            "fixtures",
+            {"kind": "fixture", "status": "CONTRADICTORY", "case_key": "fixture:p:1"},
+            "Review conflicting provider fixture",
+        ),
+        (
+            "fixtures",
+            {"kind": "fixture", "status": "REVIEW_REQUIRED", "case_key": "fixture:p:1"},
+            "Review provider fixture match",
+        ),
+        (
+            "fixtures",
+            {"kind": "fixture", "status": "NEEDS_REVIEW", "case_key": "fixture_record:x"},
+            "Review fixture identity",
+        ),
+        (
+            "fixtures",
+            {"kind": "fixture", "status": "AUTO_ACCEPTED", "case_key": "fixture:p:1"},
+            "Check provider fixture match",
+        ),
+        ("history", {"source": "resolution_review_events"}, "Show decision details"),
+        ("identity", {"kind": "competition", "status": "UNRESOLVED"}, "Verify competition mapping"),
+        ("results", {"identity_status": "PROVISIONAL"}, "Verify fixture identity first"),
+        ("results", {"identity_status": "VERIFIED", "in_progress": True}, "Recovery in progress"),
+        (
+            "results",
+            {"identity_status": "VERIFIED", "next_check_at": "x"},
+            "Waiting for next provider check",
+        ),
+        (
+            "results",
+            {"identity_status": "VERIFIED", "routed": False},
+            "No authorized provider covers this fixture",
+        ),
+    ],
+)
+def test_next_steps_are_plain_language(view, item, step):
+    assert item_summary(view, item)["next_step"] == step
+
+
+class FakeConnection:
+    def __init__(self, fail=None):
+        self.fail = fail
+
+    def execute(self, *args):
+        if self.fail:
+            raise self.fail
+        return self
+
+    def fetchone(self):
+        return ("football.x",)
+
+    def fetchall(self):
+        return [("BLOCKED", 3)]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def test_overview_reports_failed_sections_without_zeroes(monkeypatch, tmp_path):
+    monkeypatch.setattr(overview_module, "missing_counts", lambda connection, root: {"total": 2})
+    monkeypatch.setattr(
+        overview_module,
+        "migration_counts",
+        lambda connection, repo: {"parity": {"BLOCKED": 1}, "cutover": {"BLOCKED": 13}},
+    )
+    monkeypatch.setattr(
+        overview_module,
+        "work_counts",
+        lambda connection: (_ for _ in ()).throw(pg_errors.QueryCanceled("slow")),
+    )
+    result = overview_module.overview(lambda: FakeConnection(), tmp_path, tmp_path)
+    assert result["errors"]["work"]["code"] == "timeout"
+    counts = {row["key"]: row["count"] for row in result["categories"]}
+    assert counts["in_progress"] is None and counts["awaiting_evidence"] == 3
+    assert result["priorities"][0]["priority"] == 1
+
+
+def test_work_counts_without_resolution_tables():
+    class Empty(FakeConnection):
+        def fetchone(self):
+            return (None,) if self.calls < 4 else (0,) * 7
+
+        def execute(self, *args):
+            self.calls = getattr(self, "calls", 0) + 1
+            return self
+
+    assert set(overview_module.work_counts(Empty()).values()) == {0}
+
+
+def test_policy_match_needs_no_action_and_a_blocked_settlement_names_its_path():
+    candidate = {"effective_fixture_id": "f1", "home_team": "A", "away_team": "B"}
+    matched = case_guidance(
+        "external_prediction",
+        {
+            "status": "CONTEXTUAL_MATCH",
+            "decision": {"reason": "UNIQUE_SAME_DAY"},
+            "candidates": [candidate],
+            "settlement": {"settlement_state": "LOST", "association": "CONTEXTUAL_MATCH"},
+        },
+    )
+    assert matched["recommended"] is None and matched["blockers"] == []
+    waiting = case_guidance(
+        "external_prediction",
+        {
+            "status": "NEEDS_REVIEW",
+            "decision": {"reason": "MULTIPLE_CANDIDATES"},
+            "candidates": [candidate],
+            "settlement": {"settlement_state": "PENDING", "association": "FIXTURE_IDENTITY"},
+        },
+    )
+    assert waiting["recommended"]["action"] == "APPROVE"
+    assert waiting["blockers"][0].startswith("Settlement waits for: Fixture identity.")
+
+
+def test_overview_priorities_are_ranked_and_history_rows_are_named():
+    ranked = overview_module.priorities({"fixtures": {"REVIEW_REQUIRED": 3, "CONTRADICTORY": 1}})
+    assert [item["priority"] for item in ranked] == sorted(item["priority"] for item in ranked)
+    assert ranked[0]["action"] == "Review conflicting provider fixture"
+    row = item_summary("history", {"source": "resolution_review_events", "provider": "fotmob"})
+    assert row["name"] == "Owner decision · fotmob"

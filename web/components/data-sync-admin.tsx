@@ -6,7 +6,7 @@ import { api } from "@/lib/api";
 import { MarketReadinessAdmin } from "@/components/market-readiness-admin";
 import { AdminNavigation } from "@/components/admin-navigation";
 import { TableScroll } from "@/components/table-scroll";
-import type { HistoricalCoverage, ProviderConfiguration, SyncRun, SyncType } from "@/lib/contracts";
+import type { HistoricalCoverage, ProviderConfiguration, SyncRun, SyncRunsResponse, SyncType } from "@/lib/contracts";
 import { syncLane, useSyncAdminState, type HistoryProvider, type SyncFilters as Filters } from "@/hooks/use-sync-admin";
 
 type Action = {
@@ -35,8 +35,8 @@ const LIVE_ACTIONS: Action[] = [
   { type: "PITCHAPI_SYNC", title: "PitchAPI Fixtures and Scores", kind: "Date-range sync", description: "Fetch fixtures across all statuses and available match details for the selected dates.", button: "Sync PitchAPI", start: api.startPitchAPISync },
 ];
 
-export function DataSyncAdmin({ initialDate }: { initialDate: string }) {
-  const state = useSyncAdminState(initialDate);
+export function DataSyncAdmin({ initialDate, initial }: { initialDate: string; initial?: SyncRunsResponse }) {
+  const state = useSyncAdminState(initialDate, initial);
   const { accessDenied, active, clock, coverage, error, filters, laneErrors, laneBusy, loading, providerConfiguration, recover, refreshHistory, retry, runs, setFilters, start, stop, submitting, reload } = state;
   const settlement = runs.find((run) => run.sync_type === "EXTERNAL_PREDICTION_SETTLEMENT");
   // Settlement stays visible while status is loading or temporarily failing;

@@ -1568,6 +1568,28 @@ Go fixture serving accepts only the closed legacy/V2 relation mapping and rechec
 a V2 route before returning its response. These controls do not enable production
 cutover, replace unbound stages, or authorize scheduler retirement.
 
+The Go API answers Resolution Center requests through up to three long-lived
+Python workers (`football.product.resolution_center --serve`), one JSON request
+per line, recycled after 500 requests or 10 minutes. A cancelled or timed-out
+request kills its worker. Failures carry a stable code and an accurate status:
+`invalid_request` 400, `case_not_found` 404, `decision_blocked`,
+`stale_decision` and `integrity_conflict` 409, `unsupported_scope` 422,
+`server_error` 500 with a logged reference, `service_busy`,
+`database_unavailable` and `evidence_unavailable` 503, and `timeout` 504.
+
+Case details carry `guidance`, the action-discovery contract: the problem in
+plain language, the owning domain, each supported action with its precondition,
+effect and approval requirement, prepopulated retained options, the recommended
+action, missing evidence, impact, downstream work and blockers. Eligibility is a
+precondition check only; previews, approvals and audit events bind evidence,
+not guidance. `overview` reads each section on its own read-only connection and
+reports a failed section instead of counting it as zero. `results` lists missing
+final results from `product_result_recovery_candidates` and the per-provider
+recovery state; recovery runs through the existing `RESULT_RECOVERY` worker for one
+fixture and reports the verified outcome, never a finished request as recovered.
+Missing-file listings check presence and registered size; opening a case
+verifies checksums and full dataset integrity.
+
 Stage13 details and parity verification include read-only retirement preparation:
 operator/history/provider-scope ownership, forecast generations registered on claim,
 active/expired shared leases, unfinished dependencies and current source bindings.
