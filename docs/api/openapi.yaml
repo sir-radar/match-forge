@@ -161,6 +161,33 @@ paths:
         '400': { description: Invalid prediction date }
         '403': { $ref: '#/components/responses/AdminDenied' }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/admin/external-sources/registry:
+    get:
+      operationId: listAdminExternalSourceRegistry
+      summary: Search source names, website addresses and source codes with backend pagination
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: date, in: query, schema: { type: string, format: date } }
+        - { name: q, in: query, schema: { type: string, maxLength: 120 } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, enum: [20, 50, 100], default: 20 } }
+      responses:
+        '200':
+          description: One registry page and global counts
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [sources, pagination, registered, enabled]
+                properties:
+                  sources: { type: array, items: { $ref: '#/components/schemas/ExternalPredictionSource' } }
+                  pagination: { $ref: '#/components/schemas/Pagination' }
+                  registered: { type: integer, minimum: 0 }
+                  enabled: { type: integer, minimum: 0 }
+        '400': { description: Invalid date, search or pagination }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /v1/admin/storage:
     get:
       operationId: storageStatus

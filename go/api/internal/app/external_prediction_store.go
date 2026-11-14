@@ -231,7 +231,14 @@ func externalConsensus(ctx context.Context, tx pgx.Tx, query string, args []any)
 }
 
 func (store *PostgresProductStore) ExternalPredictionSources(ctx context.Context, filters ExternalPredictionFilters) ([]ExternalPredictionSource, error) {
+	return readExternalSourceMetrics(ctx, store.pool, filters, nil)
+}
+
+func readExternalSourceMetrics(ctx context.Context, reader externalSourceReader, filters ExternalPredictionFilters, codes []string) ([]ExternalPredictionSource, error) {
 	query, args := filteredExternalPredictions(filters)
+	if codes != nil {
+		query = addExternalSourceScope(query, &args, "ep", codes)
+	}
 	statement := `WITH filtered AS (SELECT ep.source_code,` + externalEligibleSQL + ` AS prospective,
         ep.collected_at,ep.revision_started_at,pf.kickoff_at,
         ((binding.evidence->>'method'='REVIEWED_VERIFIED_PROVIDER_ID' AND binding.decided_at>=pf.kickoff_at)
@@ -263,8 +270,11 @@ func (store *PostgresProductStore) ExternalPredictionSources(ctx context.Context
 	if filters.Source != "" {
 		statement = addFilter(statement, &args, "source.source_code", filters.Source)
 	}
-	statement += " ORDER BY source.name"
-	rows, err := store.pool.Query(ctx, statement, args...)
+	if codes != nil {
+		statement = addExternalSourceScope(statement, &args, "source", codes)
+	}
+	statement += " ORDER BY source.name,source.source_code"
+	rows, err := reader.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}

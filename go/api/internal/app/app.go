@@ -100,6 +100,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/sync/result-recovery", application.startSync(SyncResultRecovery))
 	mux.HandleFunc("POST /v1/admin/sync/forecast-refresh", application.startSync(SyncForecastRefresh))
 	mux.HandleFunc("GET /v1/admin/external-sources", application.externalPredictionSources)
+	mux.HandleFunc("GET /v1/admin/external-sources/registry", application.externalSourceRegistry)
 	mux.HandleFunc("POST /v1/admin/sync/external-predictions", application.startSync(SyncExternalPredictions))
 	mux.HandleFunc("POST /v1/admin/sync/settle-external-predictions", application.startExternalSettlement)
 	mux.HandleFunc("POST /v1/admin/sync/fotmob", application.startSync(SyncFotMob))

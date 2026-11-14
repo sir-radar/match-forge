@@ -73,6 +73,7 @@ type ProductStore interface {
 	Performances(context.Context, PerformanceFilters) (PerformancePage, error)
 	ExternalPredictions(context.Context, ExternalPredictionFilters) (ExternalPredictionPage, error)
 	ExternalPredictionSources(context.Context, ExternalPredictionFilters) ([]ExternalPredictionSource, error)
+	ExternalSourceRegistry(context.Context, string, ExternalPredictionFilters) (ExternalSourceRegistry, error)
 }
 
 type unavailableProductStore struct{}
@@ -109,6 +110,10 @@ func (unavailableProductStore) ExternalPredictions(context.Context, ExternalPred
 }
 func (unavailableProductStore) ExternalPredictionSources(context.Context, ExternalPredictionFilters) ([]ExternalPredictionSource, error) {
 	return nil, errProductUnavailable
+}
+
+func (unavailableProductStore) ExternalSourceRegistry(context.Context, string, ExternalPredictionFilters) (ExternalSourceRegistry, error) {
+	return ExternalSourceRegistry{}, errProductUnavailable
 }
 
 type Competition struct {

@@ -15,8 +15,10 @@ function parseAudit(value: unknown) {
   catch (error) { throw new ContractError(error instanceof Error ? error.message : "Invalid source audit"); }
 }
 
-export async function SourceAudit({ day }: { day: string }) {
-  const result = await adminGet(`/v1/admin/external-sources?${new URLSearchParams({ date: day })}`, parseAudit);
+export async function SourceAudit({ day, source }: { day: string; source: string }) {
+  const query = new URLSearchParams({ date: day });
+  if (source) query.set("source", source);
+  const result = await adminGet(`/v1/admin/external-sources?${query}`, parseAudit);
   if (!result.ok) return <SectionFailure what="Source audit" failure={result.error} />;
   const sources = result.data;
   return <section className="space-y-3" aria-labelledby="source-audit-heading">

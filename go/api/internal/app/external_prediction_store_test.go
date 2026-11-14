@@ -16,6 +16,7 @@ func TestExternalPredictionReadersDatabase(t *testing.T) {
 	verifyExternalPageIdentities(t, first, second)
 	verifyExternalConsensus(t, first)
 	verifyExternalSourceMetrics(t, store, counter)
+	verifyExternalRegistry(t, store)
 	verifyExternalPendingCorrection(t, store)
 }
 
@@ -76,6 +77,24 @@ func verifyExternalSourceMetrics(t *testing.T, store *PostgresProductStore, coun
 	verifyUnobservedCollection(t, source)
 	if source.TrackedSelections != 2 || source.SettledSelections != 1 || source.CorrectSelections != 1 || source.RetrospectiveSelections != 1 {
 		t.Fatalf("incorrect current/prospective denominators: %+v", source)
+	}
+}
+
+func verifyExternalRegistry(t *testing.T, store *PostgresProductStore) {
+	t.Helper()
+	ctx := context.Background()
+	registry, err := store.ExternalSourceRegistry(ctx, "R2Bet.COM", ExternalPredictionFilters{Page: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if registry.Pagination != (Pagination{Page: 1, PageSize: 20, TotalItems: 1, TotalPages: 1}) ||
+		len(registry.Sources) != 1 || registry.Sources[0].Code != "r2bet" || registry.Sources[0].TrackedSelections != 2 {
+		t.Fatalf("unexpected filtered registry: %+v", registry)
+	}
+	empty, err := store.ExternalSourceRegistry(ctx, "no such source", ExternalPredictionFilters{})
+	if err != nil || empty.Registered != registry.Registered || empty.Pagination.TotalItems != 0 ||
+		len(empty.Sources) != 0 {
+		t.Fatalf("unexpected empty registry: %+v %v", empty, err)
 	}
 }
 

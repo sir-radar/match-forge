@@ -742,6 +742,18 @@ export function parseSources(value: unknown): ExternalSource[] {
   });
 }
 
+export function parseExternalSourceRegistry(value: unknown) {
+  const envelope = object(value, "external source registry");
+  const pagination = parsePagination(envelope.pagination);
+  const sources = parseSources(envelope);
+  if (sources.length > pagination.page_size) throw new Error("registry page exceeds row bound");
+  return {
+    sources, pagination,
+    registered: integer(envelope.registered, "registered", 0),
+    enabled: integer(envelope.enabled, "enabled", 0),
+  };
+}
+
 export function parseSyncRun(value: unknown): SyncRun {
   const item = object(value, "sync run");
   const syncType = text(item.sync_type, "sync_type") as SyncType;

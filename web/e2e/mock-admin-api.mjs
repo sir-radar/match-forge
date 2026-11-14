@@ -90,8 +90,8 @@ createServer(async (request, response) => {
   if (url.pathname === "/healthz") return send(response, 200, { status: "ok" });
   log.push(`${request.method} ${url.pathname}${url.search}`);
   if (request.headers.origin !== origin) return send(response, 403, { error: "administrative access denied" });
-  if (request.method === "GET" && url.pathname === "/v1/admin/external-sources") {
-    return send(response, 200, { sources: [{
+  if (request.method === "GET" && /^\/v1\/admin\/external-sources(?:\/registry)?$/.test(url.pathname)) {
+    const source = {
       code: "example", name: "Example Predictions", url: "https://example.com/predictions",
       public_predictions: true, prediction_date_available: true, login_required: false,
       paid_content: false, automated_access_status: "ALLOWED", adapter_status: "ENABLED",
@@ -99,7 +99,16 @@ createServer(async (request, response) => {
       prospectively_captured_selections: 3, retrospectively_captured_selections: 1,
       settled_selections: 2, correct_selections: 1, settled_hit_rate: 0.5,
       matchforge_agreement_rate: null,
-    }] });
+    };
+    if (url.pathname.endsWith("/registry")) {
+      const q = url.searchParams.get("q") ?? "";
+      const sources = source.name.toLowerCase().includes(q.toLowerCase()) ? [source] : [];
+      return send(response, 200, {
+        sources, registered: 1, enabled: 1,
+        pagination: { page: 1, page_size: 20, total_items: sources.length, total_pages: sources.length },
+      });
+    }
+    return send(response, 200, { sources: [source] });
   }
   const match = url.pathname.match(/^\/v1\/admin\/resolution\/([a-z-]+)$/);
   if (request.method === "GET" && match) {
