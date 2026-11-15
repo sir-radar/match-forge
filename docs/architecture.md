@@ -1317,6 +1317,9 @@ constraint trigger:
 3. bumps `football.product_event_entities` versions in entity order;
 4. assigns gapless offsets per scope and sends `pg_notify('matchforge_product_events')`.
 
+The trigger fires once per staged row; a statement trigger marks the
+transaction as having staged events, so only the first firing does the work,
+in indexed statements whose cost grows linearly with the transaction.
 Offsets are assigned while the scope row is locked until commit, so a later
 offset can never commit before an earlier one. A sequence or UUID is not used as
 the order. These are the last locks a transaction takes, and they are held only
@@ -1347,6 +1350,19 @@ before it receives `reset` and reloads one snapshot. Pruning touches only this
 log, never source evidence, observations, forecasts or settlement revisions.
 Setting `matchforge.product_events = 'off'` on the database stops staging
 without a migration.
+
+Delivery: the Go API serves `GET /v1/events` and, for `admin:sync`, the Admin
+`GET /v1/admin/events` (see the [API contract](frontend/api-requirements.md#implemented-committed-events-p04)).
+Browsers reach them only through the same-origin Next route `/api/events`, with
+no credential in the browser. Each tab keeps one connection in
+`web/lib/live-events.ts`. Streams hold no database connection: one `LISTEN`
+session wakes them, they replay with short indexed queries, and a 10 s backend
+catch-up covers missed notifications. Streams are capped at 64, end after 30
+minutes so the client is authorized again, and close on shutdown.
+`MATCHFORGE_EVENT_STREAMS=off` disables delivery only and
+`MATCHFORGE_EVENT_RETENTION` (default 48 h) sets the replay window. Rollout and
+rollback: [runbook](operations/runbooks/p04-event-delivery-rollout.md);
+measurements: [evidence](evidence/p04-event-delivery-2026-11-15.json).
 
 ## API Boundary
 
