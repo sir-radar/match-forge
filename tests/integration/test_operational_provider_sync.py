@@ -1443,3 +1443,35 @@ def _seed_schedule_crosswalks(
                 sha256_json(proof),
             ),
         )
+
+
+def test_first_verified_score_publishes_to_a_live_fixture_without_a_score(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    # P03 live-score audit: LIVE with null scores, then a provider score that has
+    # neither a football minute nor a provider update time used to be UNORDERED.
+    sync, fixture_id, _, snapshot_id, live, kickoff, _ = seed_reviewed_operational_fixture(
+        connection, tmp_path
+    )
+    connection.execute(
+        "UPDATE football.product_fixtures SET status='LIVE',home_score=NULL,away_score=NULL,"
+        "updated_at=%s WHERE fixture_id=%s",
+        (kickoff + timedelta(minutes=5), fixture_id),
+    )
+    unclocked = replace(
+        live,
+        home_score=0,
+        away_score=0,
+        minute=None,
+        source_updated_at=None,
+        observed_at=kickoff + timedelta(minutes=30),
+    )
+    sync._store_observation(unclocked, snapshot_id, fixture_id)
+    assert sync._update_canonical_fixture(unclocked, fixture_id, snapshot_id) == 1
+    score = "SELECT status,home_score,away_score FROM football.product_fixtures WHERE fixture_id=%s"
+    assert connection.execute(score, (fixture_id,)).fetchone() == ("LIVE", 0, 0)
+    # Once a score is held, an unclocked different score is not a newer fact.
+    other = replace(unclocked, home_score=1, observed_at=kickoff + timedelta(minutes=31))
+    sync._store_observation(other, snapshot_id, fixture_id)
+    assert sync._update_canonical_fixture(other, fixture_id, snapshot_id) == 0
+    assert connection.execute(score, (fixture_id,)).fetchone() == ("LIVE", 0, 0)

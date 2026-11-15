@@ -91,6 +91,8 @@ def live_update_order(
         return "NEWER"
     if current.status == "SCHEDULED" and incoming.status in {"LIVE", "HALF_TIME"}:
         return "NEWER"
+    if _first_known_score(current, incoming):
+        return "NEWER"
     if (
         current.minute is not None
         and incoming.minute == current.minute
@@ -98,6 +100,24 @@ def live_update_order(
     ):
         return "CONFLICT"
     return "UNORDERED"
+
+
+def _first_known_score(current: LiveUpdate, incoming: LiveUpdate) -> bool:
+    """A verified score may fill a live fixture that has none yet.
+
+    Reached only when no provider or football clock orders the two states. A
+    missing score is not a fact (never 0-0), so there is nothing for the first
+    score to contradict. Once any score is held, a different one still needs a
+    clock to replace it, and a score never fills a fixture that is not in play.
+    """
+    return (
+        current.home_score is None
+        and current.away_score is None
+        and incoming.home_score is not None
+        and incoming.away_score is not None
+        and current.status in {"LIVE", "HALF_TIME"}
+        and incoming.status in {"LIVE", "HALF_TIME"}
+    )
 
 
 def normalize_events(
