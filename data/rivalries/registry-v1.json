@@ -1,7 +1,7 @@
 {
  "schema_version": "rivalry-registry-v1",
- "registry_version": "2026-11-15.1",
- "curated_at": "2026-11-15T00:00:00Z",
+ "registry_version": "2026-11-15.2",
+ "curated_at": "2026-11-15T12:00:00Z",
  "curated_by": "matchforge-rivalry-registry-v1",
  "verification_policy": "VERIFIED entries cite a dedicated English Wikipedia rivalry article or a cited independent press report; other entries are CANDIDATE and need Admin review.",
  "clubs": [
@@ -8296,12 +8296,12 @@
   },
   {
    "rivalry_id": "aberdeen-f-c-rangers-f-c-rivalry",
-   "name": "Aberdeen F.C.–Rangers F.C. rivalry",
+   "name": "Aberdeen–Rangers rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
    ],
-   "geographic_scope": "INTERNATIONAL",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -8395,7 +8395,7 @@
   },
   {
    "rivalry_id": "acf-fiorentinajuventus-f-c-rivalry",
-   "name": "ACF Fiorentina–Juventus F.C. rivalry",
+   "name": "Fiorentina–Juventus rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -8465,7 +8465,7 @@
   },
   {
    "rivalry_id": "adelaide-united-fcmelbourne-victory-fc-rivalry",
-   "name": "Adelaide United FC–Melbourne Victory FC rivalry",
+   "name": "Adelaide United–Melbourne Victory rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -8639,7 +8639,7 @@
   },
   {
    "rivalry_id": "al-ahli-saudi-fc-al-nassr-rivalry",
-   "name": "Al-Ahli Saudi FC - Al Nassr rivalry",
+   "name": "Al-Ahli Saudi–Al Nassr rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -8769,7 +8769,7 @@
   },
   {
    "rivalry_id": "al-minaa-scnaft-al-janoob-sc-rivalry",
-   "name": "Al-Minaa SC–Naft Al-Janoob SC rivalry",
+   "name": "Al-Minaa–Naft Al-Janoob rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -9007,7 +9007,7 @@
   },
   {
    "rivalry_id": "anorthosis-fc-nea-salamina-fc-rivalry",
-   "name": "Anorthosis FC - Nea Salamina FC rivalry",
+   "name": "Anorthosis–Nea Salamina rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -9072,7 +9072,7 @@
   },
   {
    "rivalry_id": "ararat-armenia-noah-rivalry",
-   "name": "Ararat-Armenia – Noah rivalry",
+   "name": "Ararat-Armenia–Noah rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -9277,7 +9277,7 @@
    "rivalry_types": [
     "REGIONAL"
    ],
-   "geographic_scope": "INTERNATIONAL",
+   "geographic_scope": "REGION",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -9580,7 +9580,7 @@
   },
   {
    "rivalry_id": "beijing-guoan-f-c-shandong-taishan-f-c-rivalry",
-   "name": "Beijing Guoan F.C.–Shandong Taishan F.C. rivalry",
+   "name": "Beijing Guoan–Shandong Taishan rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -9615,7 +9615,7 @@
   },
   {
    "rivalry_id": "beitar-jerusalem-f-c-hapoel-tel-aviv-f-c-rivalry",
-   "name": "Beitar Jerusalem F.C.–Hapoel Tel Aviv F.C. rivalry",
+   "name": "Beitar Jerusalem–Hapoel Tel Aviv rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -9885,7 +9885,7 @@
   },
   {
    "rivalry_id": "bristol-rovers-f-c-swindon-town-f-c-rivalry",
-   "name": "Bristol Rovers F.C.–Swindon Town F.C. rivalry",
+   "name": "Bristol Rovers–Swindon Town rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -10084,7 +10084,7 @@
   },
   {
    "rivalry_id": "buriram-united-f-c-muangthong-united-f-c-rivalry",
-   "name": "Buriram United F.C.–Muangthong United F.C. rivalry",
+   "name": "Buriram United–Muangthong United rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -10438,7 +10438,7 @@
   },
   {
    "rivalry_id": "cavalry-fcforge-fc-rivalry",
-   "name": "Cavalry FC–Forge FC rivalry",
+   "name": "Cavalry–Forge rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -10533,7 +10533,7 @@
   },
   {
    "rivalry_id": "central-coast-mariners-fcwestern-sydney-wanderers-fc-rivalry",
-   "name": "Central Coast Mariners FC–Western Sydney Wanderers FC rivalry",
+   "name": "Central Coast Mariners–Western Sydney Wanderers rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -10568,7 +10568,7 @@
   },
   {
    "rivalry_id": "cf-montrealvancouver-whitecaps-fc-rivalry",
-   "name": "CF Montréal–Vancouver Whitecaps FC rivalry",
+   "name": "Montréal–Vancouver Whitecaps rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -10603,7 +10603,7 @@
   },
   {
    "rivalry_id": "chelsea-f-c-tottenham-hotspur-f-c-rivalry",
-   "name": "Chelsea F.C.–Tottenham Hotspur F.C. rivalry",
+   "name": "Chelsea–Tottenham Hotspur rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -11908,7 +11908,7 @@
   },
   {
    "rivalry_id": "cong-an-hanoi-fchanoi-fc-rivalry",
-   "name": "Cong An Hanoi FC–Hanoi FC rivalry",
+   "name": "Cong An Hanoi–Hanoi rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -11943,7 +11943,7 @@
   },
   {
    "rivalry_id": "cong-an-hanoi-fcthe-cong-viettel-fc-rivalry",
-   "name": "Cong An Hanoi FC–The Cong-Viettel FC rivalry",
+   "name": "Cong An Hanoi–The Cong-Viettel rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -12325,9 +12325,9 @@
    "name": "Derbi barceloní",
    "display_kind": "DERBY",
    "rivalry_types": [
-    "REGIONAL"
+    "SAME_CITY"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "CITY",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -12338,7 +12338,7 @@
     "wikidata:Q7156",
     "wikidata:Q8780"
    ],
-   "summary": "Regional derby between FC Barcelona and RCD Espanyol de Barcelona.",
+   "summary": "Same-city derby between FC Barcelona and RCD Espanyol de Barcelona.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -12512,11 +12512,11 @@
   {
    "rivalry_id": "derby-d-italia",
    "name": "Derby d'Italia",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -12527,7 +12527,7 @@
     "wikidata:Q631",
     "wikidata:Q1422"
    ],
-   "summary": "Regional derby between Inter Milan and Juventus FC.",
+   "summary": "Long-standing rivalry between Inter Milan and Juventus FC.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -12617,11 +12617,11 @@
   {
    "rivalry_id": "derby-del-sole",
    "name": "Derby del Sole",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -12632,7 +12632,7 @@
     "wikidata:Q2641",
     "wikidata:Q2739"
    ],
-   "summary": "Regional derby between SSC Napoli and AS Roma.",
+   "summary": "Long-standing rivalry between SSC Napoli and AS Roma.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -12932,11 +12932,11 @@
   {
    "rivalry_id": "derby-of-ghana",
    "name": "Derby of Ghana",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -12947,7 +12947,7 @@
     "wikidata:Q339560",
     "wikidata:Q578491"
    ],
-   "summary": "Regional derby between Accra Hearts of Oak SC and Asante Kotoko F.C.",
+   "summary": "Long-standing rivalry between Accra Hearts of Oak SC and Asante Kotoko F.C.",
    "source_references": [
     {
      "kind": "WIKIPEDIA",
@@ -13073,9 +13073,9 @@
    "name": "Derby of the Eternal Enemies",
    "display_kind": "DERBY",
    "rivalry_types": [
-    "REGIONAL"
+    "SAME_CITY"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "CITY",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -13086,7 +13086,7 @@
     "wikidata:Q19628",
     "wikidata:Q4122219"
    ],
-   "summary": "Regional derby between Olympiacos F.C. and Panathinaikos F.C.",
+   "summary": "Same-city derby between Olympiacos F.C. and Panathinaikos F.C.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -13306,11 +13306,11 @@
   {
    "rivalry_id": "double-headed-eagles-derby",
    "name": "Double-headed eagles derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -13321,7 +13321,7 @@
     "wikidata:Q201584",
     "wikidata:Q204888"
    ],
-   "summary": "Regional derby between AEK Athens F.C. and PAOK FC.",
+   "summary": "Long-standing rivalry between AEK Athens F.C. and PAOK FC.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -13504,7 +13504,7 @@
    "rivalry_types": [
     "REGIONAL"
    ],
-   "geographic_scope": "INTERNATIONAL",
+   "geographic_scope": "REGION",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -13534,7 +13534,7 @@
   },
   {
    "rivalry_id": "east-stirlingshire-f-c-falkirk-f-c-rivalry",
-   "name": "East Stirlingshire F.C.–Falkirk F.C. rivalry",
+   "name": "East Stirlingshire–Falkirk rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -13874,7 +13874,7 @@
   },
   {
    "rivalry_id": "esteghlal-f-c-shahin-f-c-rivalry",
-   "name": "Esteghlal F.C. - Shahin F.C. Rivalry",
+   "name": "Esteghlal–Shahin rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -13904,7 +13904,7 @@
   },
   {
    "rivalry_id": "esteghlal-fc-and-pas-fc-rivalry",
-   "name": "Esteghlal FC and Pas FC Rivalry",
+   "name": "Esteghlal and Pas rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -13970,11 +13970,11 @@
   {
    "rivalry_id": "eternal-derby-croatia",
    "name": "Eternal derby (Croatia)",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -13985,7 +13985,7 @@
     "wikidata:Q172803",
     "wikidata:Q181216"
    ],
-   "summary": "Regional derby between GNK Dinamo Zagreb and HNK Hajduk Split.",
+   "summary": "Long-standing rivalry between GNK Dinamo Zagreb and HNK Hajduk Split.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -14075,11 +14075,11 @@
   {
    "rivalry_id": "eternal-derby-q31932-q210530",
    "name": "Eternal derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -14090,7 +14090,7 @@
     "wikidata:Q31932",
     "wikidata:Q210530"
    ],
-   "summary": "Regional derby between NK Olimpija Ljubljana and NK Maribor.",
+   "summary": "Long-standing rivalry between NK Olimpija Ljubljana and NK Maribor.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -14214,7 +14214,7 @@
   },
   {
    "rivalry_id": "f-c-dniprof-c-metalist-rivalry",
-   "name": "F.C. Dnipro–F.C. Metalist rivalry",
+   "name": "Dnipro–Metalist rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -14244,7 +14244,7 @@
   },
   {
    "rivalry_id": "fc-portosporting-cp-rivalry",
-   "name": "FC Porto–Sporting CP rivalry",
+   "name": "Porto–Sporting CP rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -15200,7 +15200,7 @@
   },
   {
    "rivalry_id": "hanoi-fc-song-lam-nghe-an-rivalry",
-   "name": "Hanoi FC – Song Lam Nghe An Rivalry",
+   "name": "Hanoi–Song Lam Nghe An rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -15235,7 +15235,7 @@
   },
   {
    "rivalry_id": "hanoi-fchoang-anh-gia-lai-fc-rivalry",
-   "name": "Hanoi FC–Hoang Anh Gia Lai FC rivalry",
+   "name": "Hanoi–Hoang Anh Gia Lai rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -15334,7 +15334,7 @@
   },
   {
    "rivalry_id": "hellas-verona-f-c-derby-with-chievoverona",
-   "name": "Hellas Verona F.C.#Derby with ChievoVerona",
+   "name": "Derby della Scala",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -15859,7 +15859,7 @@
   },
   {
    "rivalry_id": "inter-miami-cforlando-city-sc-rivalry",
-   "name": "Inter Miami CF–Orlando City SC rivalry",
+   "name": "Inter Miami–Orlando City rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -16133,7 +16133,7 @@
   },
   {
    "rivalry_id": "johor-darul-ta-zim-f-c-melaka-united-fc-rivalry",
-   "name": "Johor Darul Ta'zim F.C.–Melaka United FC rivalry",
+   "name": "Johor Darul Ta'zim–Melaka United rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -16168,7 +16168,7 @@
   },
   {
    "rivalry_id": "johor-darul-ta-zim-f-c-negeri-sembilan-fc-rivalry",
-   "name": "Johor Darul Ta'zim F.C.–Negeri Sembilan FC rivalry",
+   "name": "Johor Darul Ta'zim–Negeri Sembilan rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -16203,7 +16203,7 @@
   },
   {
    "rivalry_id": "johor-darul-ta-zim-f-c-sri-pahang-fc-rivalry",
-   "name": "Johor Darul Ta'zim F.C. – Sri Pahang FC rivalry",
+   "name": "Johor Darul Ta'zim–Sri Pahang rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -16355,7 +16355,7 @@
   },
   {
    "rivalry_id": "juventus-fcssc-napoli-rivalry",
-   "name": "Juventus FC–SSC Napoli rivalry",
+   "name": "Juventus–Napoli rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -17134,7 +17134,7 @@
   },
   {
    "rivalry_id": "leeds-united-a-f-c-manchester-united-f-c-rivalry",
-   "name": "Leeds United A.F.C.–Manchester United F.C. rivalry",
+   "name": "Roses rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -17248,12 +17248,12 @@
   },
   {
    "rivalry_id": "liverpool-f-c-manchester-united-f-c-rivalry",
-   "name": "Liverpool F.C.–Manchester United F.C. rivalry",
-   "display_kind": "RIVALRY",
+   "name": "North West derby",
+   "display_kind": "DERBY",
    "rivalry_types": [
-    "HISTORIC"
+    "REGIONAL"
    ],
-   "geographic_scope": "NATIONAL",
+   "geographic_scope": "REGION",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -17264,7 +17264,7 @@
     "wikidata:Q18656",
     "wikidata:Q1130849"
    ],
-   "summary": "Long-standing rivalry between Manchester United F.C. and Liverpool F.C.",
+   "summary": "Regional derby between Manchester United F.C. and Liverpool F.C.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -17993,11 +17993,11 @@
   {
    "rivalry_id": "montenegrin-derby",
    "name": "Montenegrin Derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -18008,7 +18008,7 @@
     "wikidata:Q219264",
     "wikidata:Q431139"
    ],
-   "summary": "Regional derby between FK Budućnost Podgorica and FK Sutjeska Nikšić.",
+   "summary": "Long-standing rivalry between FK Budućnost Podgorica and FK Sutjeska Nikšić.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -21697,11 +21697,11 @@
   {
    "rivalry_id": "railroaders-derby",
    "name": "Railroaders derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -21712,7 +21712,7 @@
     "wikidata:Q309025",
     "wikidata:Q1124841"
    ],
-   "summary": "Regional derby between FC Lokomotiv 1929 Sofia and PFC Lokomotiv Plovdiv.",
+   "summary": "Long-standing rivalry between FC Lokomotiv 1929 Sofia and PFC Lokomotiv Plovdiv.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -21976,7 +21976,7 @@
    "rivalry_types": [
     "SAME_CITY"
    ],
-   "geographic_scope": "CITY",
+   "geographic_scope": "INTERNATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -22877,7 +22877,7 @@
   },
   {
    "rivalry_id": "south-china-aasun-pegasus-fc-rivalry",
-   "name": "South China AA–Sun Pegasus FC rivalry",
+   "name": "South China–Sun Pegasus rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -23087,11 +23087,11 @@
   {
    "rivalry_id": "spartak-moscowdinamo-kyiv-derby",
    "name": "Spartak Moscow–Dinamo Kyiv derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "SAME_CITY"
+    "HISTORIC"
    ],
-   "geographic_scope": "CITY",
+   "geographic_scope": "INTERNATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -23102,7 +23102,7 @@
     "wikidata:Q29112",
     "wikidata:Q179075"
    ],
-   "summary": "Same-city derby between Spartak Moscow and FC Dynamo Kyiv.",
+   "summary": "Long-standing rivalry between Spartak Moscow and FC Dynamo Kyiv.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -24069,9 +24069,9 @@
    "name": "The Intercontinental Derby",
    "display_kind": "DERBY",
    "rivalry_types": [
-    "REGIONAL"
+    "SAME_CITY"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "CITY",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -24082,7 +24082,7 @@
     "wikidata:Q495299",
     "wikidata:Q6601875"
    ],
-   "summary": "Regional derby between Galatasaray S.K. and Fenerbahçe Istanbul.",
+   "summary": "Same-city derby between Galatasaray S.K. and Fenerbahçe Istanbul.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -24266,7 +24266,7 @@
   },
   {
    "rivalry_id": "tottenham-hotspur-f-c-west-ham-united-f-c-rivalry",
-   "name": "Tottenham Hotspur F.C.–West Ham United F.C. rivalry",
+   "name": "Tottenham Hotspur–West Ham United rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -24475,7 +24475,7 @@
    "rivalry_types": [
     "REGIONAL"
    ],
-   "geographic_scope": "INTERNATIONAL",
+   "geographic_scope": "REGION",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -24506,11 +24506,11 @@
   {
    "rivalry_id": "ukrainian-derby",
    "name": "Ukrainian derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -24521,7 +24521,7 @@
     "wikidata:Q172969",
     "wikidata:Q179075"
    ],
-   "summary": "Regional derby between FC Shakhtar Donetsk and FC Dynamo Kyiv.",
+   "summary": "Long-standing rivalry between FC Shakhtar Donetsk and FC Dynamo Kyiv.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -24775,7 +24775,7 @@
    "rivalry_types": [
     "HISTORIC"
    ],
-   "geographic_scope": "INTERNATIONAL",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -24810,7 +24810,7 @@
    "rivalry_types": [
     "REGIONAL"
    ],
-   "geographic_scope": "INTERNATIONAL",
+   "geographic_scope": "REGION",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -24840,7 +24840,7 @@
   },
   {
    "rivalry_id": "yadanarbon-f-c-yangon-united-f-c-rivalry",
-   "name": "Yadanarbon F.C.–Yangon United F.C. rivalry",
+   "name": "Yadanarbon–Yangon United rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"

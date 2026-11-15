@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -193,3 +194,21 @@ def test_forecasting_code_never_reads_the_rivalry_registry() -> None:
         text = migration.read_text(encoding="utf-8")
         if "rivalry_definitions" in text:
             assert migration.name == "202611170100_rivalry_registry.sql"
+
+
+def test_seed_labels_are_consistent() -> None:
+    """Badge, type and scope agree; names are established names, not raw page titles."""
+    registry = load_registry(DEFAULT_REGISTRY_PATH)
+    clubs = {club["club_key"]: club for club in registry.clubs}
+    for item in registry.rivalries:
+        first, second = (clubs[key]["country"] for key in item["club_keys"])
+        same_country = bool(country_keys(first) & country_keys(second))
+        assert (item["geographic_scope"] == "INTERNATIONAL") != same_country, item["rivalry_id"]
+        local = {"SAME_CITY", "REGIONAL"} & set(item["rivalry_types"])
+        assert (item["display_kind"] == "DERBY") == bool(local), item["rivalry_id"]
+        assert not re.search(r"\b(F\.C|A\.F\.C|FC)\b|#", item["name"]), item["name"]
+    names = {item["rivalry_id"]: item for item in registry.rivalries}
+    assert names["liverpool-f-c-manchester-united-f-c-rivalry"]["name"] == "North West derby"
+    assert names["derby-d-italia"]["display_kind"] == "RIVALRY"
+    assert names["tynewear-derby"]["geographic_scope"] == "REGION"
+    assert names["the-intercontinental-derby"]["rivalry_types"] == ["SAME_CITY"]
