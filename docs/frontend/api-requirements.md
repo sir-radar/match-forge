@@ -108,6 +108,31 @@ score/event/statistics provenance, resource availability and a partial-data
 flag. It does not expose raw provider payloads. Missing values remain null,
 while valid zero scores and statistics remain zero.
 
+### Implemented committed events (P04)
+
+Browsers do not poll fixtures, live data, context, Data Sync, performance or
+predictions. They subscribe to committed changes over one Server-Sent Events
+connection per tab through the same-origin Next route `/api/events`, which
+forwards to `GET /v1/events` or, for `admin:sync`, `GET /v1/admin/events`.
+
+- `GET /v1/fixtures?timezone=Africa/Lagos` returns `checkpoint` for the
+  `fixtures:<date>` scope, read in the same snapshot as the fixtures. Each
+  fixture carries `version` and `stale_after`.
+- `fixtures=<id,...>` (at most 100) reloads only the fixtures an event named.
+- `/v1/admin/sync-runs`, `/v1/performance` and
+  `/v1/external-predictions/archive` return `checkpoint` for `admin:sync`,
+  `reports` and `predictions`.
+- Subscribe from the snapshot's checkpoint. A `change` names the resources to
+  reload in `invalidates`. Ignore a duplicate `change_id` and any response whose
+  `version` is older than the latest event seen for that fixture.
+- A `reset` means replay is impossible for that scope: reload one snapshot. Do
+  not fall back to timed polling.
+- Heartbeats prove the connection, not the data. Fixture freshness comes from
+  `freshness`, `stale` and `stale_after`.
+
+The event contract is
+[`product-event-v1`](../../schemas/contracts/product-event-v1.schema.json).
+
 ## 3. Forecast retrieval
 
 Requirement ID: FE-API-002

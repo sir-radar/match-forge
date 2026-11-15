@@ -1457,6 +1457,7 @@ func appendSyncSelectorArgs(args []string, request SyncRequest) []string {
 }
 
 func (application *App) listSyncRuns(response http.ResponseWriter, request *http.Request) {
+	checkpoint := application.eventCheckpoint(request.Context(), adminSyncScope)
 	runs, err := application.syncRunner.List(request.Context())
 	if err != nil {
 		application.writeSyncError(response, err)
@@ -1469,7 +1470,7 @@ func (application *App) listSyncRuns(response http.ResponseWriter, request *http
 	}
 	calculateHistoryThroughput(coverage.ProviderHistory, application.config.HistorySyncInterval)
 	application.writeJSON(response, http.StatusOK, map[string]interface{}{
-		"runs": runs, "coverage": coverage,
+		"runs": runs, "coverage": coverage, "checkpoint": checkpoint,
 		"provider_configuration": map[string]interface{}{
 			"fotmob_enabled":            application.config.FotMobEnabled,
 			"pitchapi_enabled":          application.config.PitchAPIEnabled,

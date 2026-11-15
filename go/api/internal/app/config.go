@@ -13,6 +13,7 @@ const (
 	defaultDependencyWait   = 500 * time.Millisecond
 	defaultReadHeaderWait   = 5 * time.Second
 	defaultShutdownDeadline = 5 * time.Second
+	defaultEventRetention   = 48 * time.Hour
 )
 
 // Config contains the operational API settings owned by this process.
@@ -42,6 +43,11 @@ type Config struct {
 	LiveSyncMaxRuntime time.Duration
 	FotMobEnabled      bool
 	PitchAPIEnabled    bool
+	// EventStreamsEnabled serves committed product events over SSE. Turning it
+	// off stops browser delivery only; publication and syncs continue.
+	EventStreamsEnabled bool
+	// EventRetention is the replay window kept in football.product_events.
+	EventRetention time.Duration
 }
 
 // ConfigFromEnv loads and validates process configuration.
@@ -98,6 +104,7 @@ func ConfigFromEnv(version string) (Config, error) {
 		LiveSyncMaxRuntime:         liveSyncMaxRuntime,
 		FotMobEnabled:              fotMobEnabled,
 		PitchAPIEnabled:            pitchAPIEnabled,
+		EventStreamsEnabled:        os.Getenv("MATCHFORGE_EVENT_STREAMS") != "off",
 	}
 	if err := validateRuntimeConfig(&config); err != nil {
 		return Config{}, err
@@ -109,6 +116,11 @@ func validateRuntimeConfig(config *Config) error {
 	if err := loadServingDurations(config); err != nil {
 		return err
 	}
+	retention, err := eventRetentionFromEnv()
+	if err != nil {
+		return err
+	}
+	config.EventRetention = retention
 	addresses := []struct {
 		name  string
 		value string
@@ -159,6 +171,14 @@ func optionalScheduleIntervals() (time.Duration, time.Duration, time.Duration, e
 	// The live sync run deadline is zero (off) unless configured.
 	liveDeadline, err := optionalDurationFromEnv("MATCHFORGE_LIVE_SYNC_MAX_RUNTIME")
 	return resultRecovery, rivalry, liveDeadline, err
+}
+
+func eventRetentionFromEnv() (time.Duration, error) {
+	retention, err := durationFromEnv("MATCHFORGE_EVENT_RETENTION", defaultEventRetention)
+	if err != nil || retention < time.Hour {
+		return 0, fmt.Errorf("MATCHFORGE_EVENT_RETENTION must be at least 1h")
+	}
+	return retention, nil
 }
 
 func optionalDurationFromEnv(name string) (time.Duration, error) {

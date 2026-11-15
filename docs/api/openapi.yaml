@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: MatchForge MVP API
-  version: 0.10.0
+  version: 0.11.0
   description: >-
     Versioned MatchForge domain responses and protected operational controls.
     Python produces immutable analytical read reports through shared work; Go
@@ -33,10 +33,44 @@ paths:
         - { name: continent, in: query, schema: { type: string } }
         - { name: forecast_availability, in: query, schema: { $ref: '#/components/schemas/ForecastAvailability' } }
         - { name: rivalry, in: query, schema: { type: string, enum: [exclude, only] }, description: 'Drop (exclude) or keep only (only) fixtures in the verified rivalry registry. Applied before pagination.' }
+        - { name: timezone, in: query, schema: { type: string }, description: 'IANA zone for the date. With Africa/Lagos the response carries the event checkpoint for the fixtures:<date> scope.' }
+        - { name: fixtures, in: query, schema: { type: string, maxLength: 3700 }, description: 'Comma-separated fixture UUIDs, at most 100. Narrows the day to the fixtures a committed event named.' }
       responses:
         '200': { description: Fixtures grouped by competition, content: { application/json: { schema: { $ref: '#/components/schemas/FixturePage' } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/events:
+    get:
+      operationId: streamProductEvents
+      description: >-
+        Server-Sent Events of committed changes (contract schemas/contracts/product-event-v1.schema.json).
+        Events invalidate named resources and carry the entity version; clients reload those resources.
+        The SSE id of a change or heartbeat is the checkpoint after it, so a reconnect with
+        Last-Event-ID replays everything committed since. A checkpoint ahead of the log, older than
+        retention or unreadable produces a reset event for that scope. Heartbeats report connection
+        liveness only, never source freshness. A present Origin must equal the configured web origin.
+      parameters:
+        - { name: scopes, in: query, required: true, schema: { type: string }, description: 'Comma-separated: fixtures:<YYYY-MM-DD Africa/Lagos>, reports, predictions. At most 8.' }
+        - { name: checkpoint, in: query, schema: { type: string, maxLength: 512 }, description: 'Checkpoint from a resource snapshot. Last-Event-ID takes precedence.' }
+        - { name: Last-Event-ID, in: header, schema: { type: string, maxLength: 512 } }
+      responses:
+        '200': { description: 'text/event-stream of ready, change, heartbeat and reset events', content: { text/event-stream: { schema: { type: string } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { description: Admin scope on the public stream or a foreign Origin }
+        '503': { description: Live updates are off, the database is unavailable or the connection limit is reached (Retry-After) }
+  /v1/admin/events:
+    get:
+      summary: Local operational/admin endpoint
+      operationId: streamAdminProductEvents
+      description: The /v1/events stream with the Admin-only admin:sync scope, behind the local Admin access policy.
+      parameters:
+        - { name: scopes, in: query, required: true, schema: { type: string }, description: 'As /v1/events, plus admin:sync.' }
+        - { name: checkpoint, in: query, schema: { type: string, maxLength: 512 } }
+        - { name: Last-Event-ID, in: header, schema: { type: string, maxLength: 512 } }
+      responses:
+        '200': { description: 'text/event-stream', content: { text/event-stream: { schema: { type: string } } } }
+        '403': { description: Not a trusted local Admin request }
+        '503': { description: Live updates unavailable }
   /v1/fixtures/{fixture_id}/live:
     get:
       operationId: getLiveFixture
@@ -1305,6 +1339,7 @@ components:
       properties:
         runs: { type: array, items: { $ref: '#/components/schemas/SyncRun' } }
         coverage: { $ref: '#/components/schemas/HistoricalCoverage' }
+        checkpoint: { type: string, description: 'admin:sync checkpoint read before the runs. Empty while live updates are off.' }
     ForecastAvailability: { type: string, enum: [FORECAST_AVAILABLE, NOT_ENOUGH_HISTORY, SOURCE_DATA_INCOMPLETE, TEMPORARILY_UNAVAILABLE] }
     Availability:
       type: object
@@ -1379,6 +1414,8 @@ components:
         recovery_blocker: { type: string, enum: [IDENTITY_BLOCKED, SOURCE_UNAVAILABLE, CONFLICTING_EVIDENCE, PROVIDER_RESTRICTED, EVIDENCE_UNQUALIFIED], description: 'Present with RECOVERY_BLOCKED. IDENTITY_BLOCKED needs identity review; SOURCE_UNAVAILABLE has no recovery provider mapping; CONFLICTING_EVIDENCE has providers disagreeing; PROVIDER_RESTRICTED is a date outside the provider plan window; EVIDENCE_UNQUALIFIED is a returned result that did not qualify.' }
         goal_scorers: { type: array, items: { $ref: '#/components/schemas/LiveEvent' } }
         rivalry: { anyOf: [ { $ref: '#/components/schemas/FixtureRivalry' }, { type: 'null' } ] }
+        version: { type: integer, minimum: 0, description: 'Committed event version of this fixture; 0 before its first event. A client never replaces a newer version with an older response.' }
+        stale_after: { type: [string, 'null'], format: date-time, description: 'Freshness deadline of the served live observation. Null is unknown.' }
     FixtureRivalry:
       type: object
       additionalProperties: false
@@ -1402,6 +1439,7 @@ components:
       properties:
         date: { type: string, format: date }
         groups: { type: array, items: { $ref: '#/components/schemas/FixtureGroup' } }
+        checkpoint: { type: string, description: 'Committed offset of the fixtures:<date> scope, read in the same snapshot as groups. Present for Africa/Lagos days while live updates are on.' }
     Forecast:
       allOf:
         - { $ref: '#/components/schemas/ForecastSummary' }
@@ -1605,6 +1643,7 @@ components:
       properties:
         performance: { type: array, items: { $ref: '#/components/schemas/Performance' } }
         pagination: { $ref: '#/components/schemas/Pagination' }
+        checkpoint: { type: string, description: 'reports checkpoint read before the page. Absent while live updates are off.' }
     FormMatch:
       type: object
       additionalProperties: false
@@ -2013,6 +2052,7 @@ components:
       properties:
         predictions: {type: array, items: {$ref: '#/components/schemas/ExternalPrediction'}}
         consensus: {type: array, maxItems: 3, items: {$ref: '#/components/schemas/ExternalConsensus'}}
+        checkpoint: {type: string, description: 'predictions checkpoint read before the archive. Empty while live updates are off.'}
     ExternalPredictionPage:
       type: object
       additionalProperties: false
