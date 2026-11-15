@@ -374,3 +374,34 @@ func TestOperationalScheduleCoalescesTicksMissedDuringSleep(t *testing.T) {
 		t.Fatalf("%d starts within 10ms of waking at %v; missed ticks were replayed", burst, woke)
 	}
 }
+
+func TestConfigFromEnvReadsAPIDatabasePoolSize(t *testing.T) {
+	t.Setenv("DATABASE_URL", "test-database-url")
+	t.Setenv("POSTGRES_ADDR", "127.0.0.1:1")
+	t.Setenv("REDIS_ADDR", "127.0.0.1:2")
+	for value, want := range map[string]int32{"": 0, "20": 20} {
+		t.Setenv("MATCHFORGE_API_DB_MAX_CONNS", value)
+		config, err := ConfigFromEnv("test")
+		if err != nil || config.DatabaseMaxConns != want {
+			t.Fatalf("%q: max conns %d, error %v", value, config.DatabaseMaxConns, err)
+		}
+	}
+	for _, value := range []string{"3", "201", "many", "-5"} {
+		t.Setenv("MATCHFORGE_API_DB_MAX_CONNS", value)
+		if _, err := ConfigFromEnv("test"); err == nil || !strings.Contains(err.Error(), "MATCHFORGE_API_DB_MAX_CONNS") {
+			t.Fatalf("%q accepted: %v", value, err)
+		}
+	}
+}
+
+func TestNewDatabasePoolAppliesAPIPoolSize(t *testing.T) {
+	// pgxpool connects lazily, so no database is needed.
+	pool, err := NewDatabasePool(context.Background(), Config{DatabaseURL: "postgres://user:secret@127.0.0.1:1/db?sslmode=disable", DatabaseMaxConns: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if pool.Config().MaxConns != 20 {
+		t.Fatalf("max conns %d", pool.Config().MaxConns)
+	}
+}
