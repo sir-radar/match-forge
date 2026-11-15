@@ -132,6 +132,9 @@ describe("admin sync status", () => {
     expect(state.result.current.laneBusy("MVP_SYNC")).toBe(true);
     expect(state.result.current.laneBusy("HISTORY_BACKFILL")).toBe(false);
     expect(syncLanes("MANUAL_BACKUP")).toEqual(["BULK", "EXTERNAL_PREDICTIONS", "FORECASTS", "RESULT_RECOVERY"]);
+    // Mirrors football.sync_run_lanes: rivalry maintenance blocks only itself.
+    expect(syncLanes("RIVALRY_MAINTENANCE")).toEqual(["RIVALRIES"]);
+    expect(parseSyncRun({ ...active, sync_type: "RIVALRY_MAINTENANCE" }).sync_type).toBe("RIVALRY_MAINTENANCE");
     state.unmount();
   });
   it("keeps the last status through one failed background reload", async () => {

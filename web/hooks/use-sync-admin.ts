@@ -12,7 +12,7 @@ export type SyncFilters = { date: string; from_date: string; season: string; com
 const LANES: Partial<Record<SyncType, string[]>> = {
   FOTMOB_SYNC: ["LIVE_FOTMOB"], PITCHAPI_SYNC: ["LIVE_PITCHAPI"],
   CONTEXT_REPORTS: ["PUBLIC_REPORTS"], PUBLIC_REPORTS: ["PUBLIC_REPORTS"],
-  RESULT_RECOVERY: ["RESULT_RECOVERY"], FORECAST_REFRESH: ["FORECASTS"],
+  RESULT_RECOVERY: ["RESULT_RECOVERY"], FORECAST_REFRESH: ["FORECASTS"], RIVALRY_MAINTENANCE: ["RIVALRIES"],
   EXTERNAL_PREDICTIONS: ["EXTERNAL_PREDICTIONS"], EXTERNAL_PREDICTION_SETTLEMENT: ["EXTERNAL_PREDICTIONS"],
   HISTORY_BACKFILL: ["BULK"], MVP_SYNC: ["BULK", "FORECASTS"], OPENFOOTBALL: ["BULK", "FORECASTS"],
   FOOTBALL_DATA_UK: ["BULK", "FORECASTS"], ALL_DATA: ["BULK", "EXTERNAL_PREDICTIONS", "FORECASTS"],
@@ -20,7 +20,7 @@ const LANES: Partial<Record<SyncType, string[]>> = {
 export function syncLanes(type: SyncType): string[] { return LANES[type] ?? ["BULK", "EXTERNAL_PREDICTIONS", "FORECASTS", "RESULT_RECOVERY"]; }
 export function syncLane(type: SyncType): string { return syncLanes(type)[0]; }
 function lanesOverlap(left: SyncType, right: SyncType): boolean { const lanes = syncLanes(right); return syncLanes(left).some((lane) => lanes.includes(lane)); }
-const LANE_LABELS: Record<string, string> = { LIVE_FOTMOB: "FotMob", LIVE_PITCHAPI: "PitchAPI", PUBLIC_REPORTS: "Report", RESULT_RECOVERY: "Result recovery", FORECASTS: "Forecast", EXTERNAL_PREDICTIONS: "External prediction" };
+const LANE_LABELS: Record<string, string> = { LIVE_FOTMOB: "FotMob", LIVE_PITCHAPI: "PitchAPI", PUBLIC_REPORTS: "Report", RESULT_RECOVERY: "Result recovery", RIVALRIES: "Rivalry", FORECASTS: "Forecast", EXTERNAL_PREDICTIONS: "External prediction" };
 export function laneLabel(lane: string): string { return LANE_LABELS[lane] ?? "Bulk"; }
 function runActive(run: SyncRun): boolean { return run.status === "QUEUED" || run.status === "RUNNING"; }
 
