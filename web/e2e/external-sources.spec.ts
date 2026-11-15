@@ -41,6 +41,8 @@ test("searches the registry and opens source details without leaving the table",
   await page.getByRole("link", { name: "Clear search" }).click();
   await expect(source).toBeVisible();
   expect(documentNavigations).toEqual([]);
+  // A client-side navigation streams the title back in; audit the settled document.
+  await expect(page).toHaveTitle(/\S/);
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
 
