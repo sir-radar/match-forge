@@ -59,6 +59,19 @@ export type Fixture = {
   stale: boolean;
   lifecycle_state?: "RESULT_OVERDUE";
   goal_scorers: LiveEvent[];
+  rivalry: FixtureRivalry | null;
+};
+
+const rivalryKinds = ["DERBY", "RIVALRY"] as const;
+const rivalryTypes = ["SAME_CITY", "REGIONAL", "HISTORIC", "CULTURAL_OR_POLITICAL", "INSTITUTIONAL"] as const;
+
+/** Display-only registry membership. Never a forecast input or an unpredictability claim. */
+export type FixtureRivalry = {
+  id: string;
+  name: string;
+  kind: (typeof rivalryKinds)[number];
+  types: (typeof rivalryTypes)[number][];
+  summary: string;
 };
 
 export type FixtureGroup = { competition: Competition; fixtures: Fixture[] };
@@ -279,6 +292,7 @@ export type ExternalPrediction = {
   result_score_basis: string | null;
   result_provider: string | null;
   result_updated_at: string | null;
+  rivalry: FixtureRivalry | null;
 };
 
 export type ExternalAssociation = {
@@ -707,6 +721,7 @@ export function parsePredictions(value: unknown): ExternalPrediction[] {
       result_score_basis: item.result_score_basis === undefined ? null : nullableText(item.result_score_basis, "result_score_basis"),
       result_provider: item.result_provider === undefined ? null : nullableText(item.result_provider, "result_provider"),
       result_updated_at: item.result_updated_at === undefined ? null : nullableTimestamp(item.result_updated_at, "result_updated_at"),
+      rivalry: parseFixtureRivalry(item.rivalry),
     };
   });
 }
@@ -967,6 +982,20 @@ function parseFixture(value: unknown): Fixture {
     stale: item.stale === undefined ? false : boolean(item.stale, "stale"),
     ...(item.lifecycle_state === "RESULT_OVERDUE" ? { lifecycle_state: "RESULT_OVERDUE" as const } : {}),
     goal_scorers: item.goal_scorers === undefined ? [] : array(item.goal_scorers, "goal_scorers").map(parseLiveEvent),
+    rivalry: parseFixtureRivalry(item.rivalry),
+  };
+}
+
+/** An absent field is an older API without the registry; both mean "no rivalry". */
+export function parseFixtureRivalry(value: unknown): FixtureRivalry | null {
+  if (value === undefined || value === null) return null;
+  const item = object(value, "rivalry");
+  return {
+    id: text(item.id, "rivalry.id"),
+    name: text(item.name, "rivalry.name"),
+    kind: oneOf(item.kind, "rivalry.kind", rivalryKinds),
+    types: array(item.types, "rivalry.types").map((type) => oneOf(type, "rivalry.types", rivalryTypes)),
+    summary: text(item.summary, "rivalry.summary"),
   };
 }
 

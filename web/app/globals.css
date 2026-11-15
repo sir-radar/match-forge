@@ -85,3 +85,7 @@
 }
 .resolution-center table td, .resolution-center table th { padding: .55rem .6rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--high); }
 .resolution-center label.flex-row { flex-direction: row; }
+
+/* Rivalry badge: the design's DERBY tag (fixtures list and expanded overview). */
+.rivalry-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border-radius:2px;background:rgb(255 180 171/.12);color:var(--error);font:700 9px "JetBrains Mono",monospace;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap}.rivalry-dot{width:4px;height:4px;border-radius:50%;background:var(--error)}.teams.has-rivalry{grid-template-columns:1fr 20px 1fr auto}.rivalry-note{margin-top:6px;display:flex;flex-wrap:wrap;align-items:center;gap:6px;color:var(--muted);font-size:11px}.rivalry-note b{color:var(--ink)}
+@media(max-width:760px){.teams.has-rivalry{grid-template-columns:1fr auto;grid-template-rows:1fr 1fr auto}.teams.has-rivalry .rivalry-badge{grid-column:1;grid-row:3;justify-self:start}}

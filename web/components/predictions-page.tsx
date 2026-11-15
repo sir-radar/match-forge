@@ -2,6 +2,9 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { RivalryBadge } from "@/components/rivalry-badge";
+import { useRivalryFilter } from "@/hooks/use-rivalry-filter";
+import { parseRivalryFilter, RIVALRY_FILTER_OPTIONS, type RivalryFilter } from "@/lib/rivalry-filter";
 import { Icon } from "@/components/icon";
 import { Logo } from "@/components/logo";
 import { useResource } from "@/hooks/use-resource";
@@ -22,6 +25,7 @@ type FacetFilters = {
   agreement: string;
   settlement: string;
   search: string;
+  rivalry: RivalryFilter;
 };
 
 
@@ -34,6 +38,7 @@ const EMPTY_FILTERS: FacetFilters = {
   agreement: "",
   settlement: "",
   search: "",
+  rivalry: "",
 };
 
 const FILTER_LABELS: Record<keyof FacetFilters, string> = {
@@ -45,6 +50,7 @@ const FILTER_LABELS: Record<keyof FacetFilters, string> = {
   agreement: "Agreement",
   settlement: "Settlement",
   search: "Search",
+  rivalry: "Rivalries",
 };
 
 const mono = "font-mono tabular-nums";
@@ -52,7 +58,9 @@ const control = "h-8 w-full min-w-0 rounded-sm border border-[#262a34] bg-[#1c1f
 
 export function PredictionsPage({ initialDate }: { initialDate: string }) {
   const [day, setDay] = useState(initialDate);
-  const [filters, setFilters] = useState<FacetFilters>(EMPTY_FILTERS);
+  const [baseFilters, setFilters] = useState<FacetFilters>(EMPTY_FILTERS);
+  const [rivalry, setRivalry] = useRivalryFilter();
+  const filters = useMemo(() => ({ ...baseFilters, rivalry }), [baseFilters, rivalry]);
   const predictionQuery = useMemo(() => buildPredictionQuery(day, filters), [day, filters]);
   const sourceQuery = useMemo(() => buildSourceQuery(day, filters), [day, filters]);
   const loadSources = useCallback(
@@ -98,10 +106,12 @@ export function PredictionsPage({ initialDate }: { initialDate: string }) {
   const tracked = sourceItems.reduce((sum, item) => sum + item.tracked_selections, 0);
 
   const updateFilter = (key: keyof FacetFilters, value: string) => {
-    setFilters((current) => ({ ...current, [key]: value }));
+    if (key === "rivalry") setRivalry(parseRivalryFilter(value));
+    else setFilters((current) => ({ ...current, [key]: value }));
   };
   const resetFilters = () => {
     setFilters(EMPTY_FILTERS);
+    setRivalry("");
   };
 
   return (
@@ -327,6 +337,7 @@ function FiltersBar({ day, today, filters, sources, count, refreshing, status, o
         <div className="grid grid-cols-2 items-center gap-1.5 sm:grid-cols-4">
           <input type="search" aria-label="Search predictions" placeholder="Search teams, leagues or picks" className={control} maxLength={80} value={filters.search} onChange={(event) => onFilterChange("search", event.target.value)} />
           <select aria-label="Settlement" className={control} value={filters.settlement} onChange={(event) => onFilterChange("settlement", event.target.value)}><option value="">All settlements</option><option value="PENDING">Pending</option><option value="WON">Won</option><option value="LOST">Lost</option><option value="VOID">Void</option></select>
+          <select aria-label="Derbies and rivalries" className={control} value={filters.rivalry} onChange={(event) => onFilterChange("rivalry", event.target.value)}>{RIVALRY_FILTER_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
         </div>
         <div className={`flex flex-wrap items-center justify-between gap-1.5 border-t border-[#262a34]/50 pt-1.5 text-[9px] ${mono}`}>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -399,7 +410,7 @@ function Results({ items, refreshing }: { items: ExternalPrediction[]; refreshin
                 <TD className="text-[#86948a]">{collected(item.collected_at)}</TD>
                 <TD><a href={item.source_page} target="_blank" rel="noreferrer" className="font-['Space_Grotesk',system-ui,sans-serif] font-semibold hover:text-[#7bd0ff]">{item.source}<span aria-hidden="true" className="ml-1 text-[#86948a]">↗</span><span className="sr-only"> (opens in new tab)</span></a></TD>
                 <TD className="text-[#bbcabf]">{item.competition}</TD>
-                <TD><strong className="font-['Space_Grotesk',system-ui,sans-serif] text-[15px] font-semibold">{item.home_team} <span className="font-normal text-[#86948a]">vs</span> {item.away_team}</strong>{item.source_revision_conflict && <p className="text-amber-300">Conflicting picks at the same capture time</p>}{item.fixture_association === "VERIFIED_PROVIDER_ONLY"
+                <TD><strong className="font-['Space_Grotesk',system-ui,sans-serif] text-[15px] font-semibold">{item.home_team} <span className="font-normal text-[#86948a]">vs</span> {item.away_team}</strong>{item.rivalry && <> <RivalryBadge rivalry={item.rivalry} /></>}{item.source_revision_conflict && <p className="text-amber-300">Conflicting picks at the same capture time</p>}{item.fixture_association === "VERIFIED_PROVIDER_ONLY"
                   ? <p className="text-[#bbcabf]">Verified provider fixture</p>
                   : <AssociationSummary item={item} />}</TD>
                 <TD className="text-center text-[#86948a]">{kickoffTime(item.kickoff_at)}</TD>
@@ -521,6 +532,7 @@ function market(value: string) {
 function filterDisplay(key: keyof FacetFilters, value: string) {
   if (key === "market") return market(value);
   if (key === "agreement") return agreement(value as ExternalPrediction["agreement"]);
+  if (key === "rivalry") return RIVALRY_FILTER_OPTIONS.find((option) => option.value === value)?.label ?? value;
   return value;
 }
 
