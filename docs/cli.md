@@ -180,9 +180,10 @@ the interval, limits backlog progress
 
 Rivalry maintenance (`uv run --locked python -m football.product.cli
 rivalry-maintenance`) imports `data/rivalries/registry-v1.json` (or `--registry PATH`),
-refreshes team bindings and, when the last completed discovery is a week old, nominates
-candidates (`--discover` / `--no-discover` force it). Admin Derbies & Rivalries can queue
-it; `MATCHFORGE_RIVALRY_MAINTENANCE_INTERVAL` (zero disables, `24h` recommended)
+when the last completed discovery is a week old nominates and verifies candidates
+(`--discover` / `--no-discover` force it), links teams and rebuilds review suggestions,
+and reruns the forecast-error study when enough new evidence exists. Admin Derbies &
+Rivalries can queue it; `MATCHFORGE_RIVALRY_MAINTENANCE_INTERVAL` (zero disables, `24h` recommended)
 schedules it. It writes only the rivalry tables.
 
 The summary counts outcomes, not fetched resources: `recovered`, `corrected`,
