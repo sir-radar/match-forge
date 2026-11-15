@@ -348,10 +348,18 @@ describe("FixtureExplorer", () => {
   });
 
   it("marks a fixture whose result is overdue instead of showing it as upcoming", async () => {
-    const overdue = { ...fixture, lifecycle_state: "RESULT_OVERDUE" };
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(String(input).includes("/fixtures?") ? { groups: [{ competition, fixtures: [overdue] }] } : liveMatch), { status: 200 })));
+    const overdue = { ...fixture, lifecycle_state: "RECOVERY_BLOCKED", recovery_blocker: "PROVIDER_RESTRICTED" };
+    const stuck = { ...fixture, id: "fixture-2", status: "LIVE", home_score: 1, away_score: 0, lifecycle_state: "RECOVERY_IN_PROGRESS" };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(String(input).includes("/fixtures?") ? { groups: [{ competition, fixtures: [overdue, stuck] }] } : liveMatch), { status: 200 })));
     render(<FixtureExplorer initialDate="2026-09-29" />);
-    expect(await screen.findByText(/SCHEDULED · result overdue/)).toBeInTheDocument();
+    expect(await screen.findByText(/SCHEDULED · result unavailable \(provider window closed\)/)).toBeInTheDocument();
+    expect(screen.getByText(/LIVE · checking for result/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Upcoming 0" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Live 0" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Awaiting result 2" })).toBeInTheDocument();
+    // A stored LIVE status long after kickoff is neither live nor a result.
+    expect(screen.queryByText("LIVE", { selector: ".live-indicator" })).not.toBeInTheDocument();
+    expect(screen.queryByText("1–0")).not.toBeInTheDocument();
   });
 
   it("distinguishes unknown freshness and unresolved lifecycle from timed incidents", async () => {

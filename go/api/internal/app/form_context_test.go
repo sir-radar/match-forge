@@ -43,23 +43,45 @@ func TestLegacyContextReportDecodesWithoutFormMetadata(t *testing.T) {
 	}
 }
 
-func TestLifecycleStateMarksUnresolvedFixturesLongAfterKickoff(t *testing.T) {
-	kickoff := time.Date(2026, 11, 10, 18, 0, 0, 0, time.UTC)
+func TestLifecycleStateNeverShowsAPastFixtureAsUpcoming(t *testing.T) {
+	kickoff := time.Date(2026, 11, 8, 18, 0, 0, 0, time.UTC)
+	checking := &RecoverySignal{Verified: true, Routed: true, Checks: 1, Active: 1}
+	window := &RecoverySignal{Verified: true, Routed: true, Checks: 1, Window: true}
 	cases := []struct {
-		status string
-		after  time.Duration
-		want   string
+		status   string
+		after    time.Duration
+		recovery *RecoverySignal
+		state    string
+		blocker  string
 	}{
-		{"SCHEDULED", 3 * time.Hour, ""},
-		{"SCHEDULED", 5 * time.Hour, "RESULT_OVERDUE"},
-		{"LIVE", 30 * time.Hour, "RESULT_OVERDUE"},
-		{"POSTPONED", 30 * time.Hour, ""},
-		{"FINISHED", 30 * time.Hour, ""},
-		{"SCHEDULED", -time.Hour, ""},
+		{"SCHEDULED", -time.Hour, nil, "UPCOMING", ""},
+		// Past kickoff with no newer status: never upcoming, never a result.
+		{"SCHEDULED", time.Hour, nil, "AWAITING_RESULT", ""},
+		{"LIVE", time.Hour, nil, "LIVE", ""},
+		{"HALF_TIME", time.Hour, nil, "LIVE", ""},
+		{"SUSPENDED", time.Hour, nil, "AWAITING_RESULT", ""},
+		{"INTERRUPTED", time.Hour, nil, "AWAITING_RESULT", ""},
+		{"SCHEDULED", 5 * time.Hour, nil, "AWAITING_RESULT", ""},
+		{"SCHEDULED", 30 * time.Hour, &RecoverySignal{Verified: true, Routed: true}, "AWAITING_RESULT", ""},
+		{"LIVE", 30 * time.Hour, checking, "RECOVERY_IN_PROGRESS", ""},
+		{"SCHEDULED", 30 * time.Hour, window, "RECOVERY_BLOCKED", "PROVIDER_RESTRICTED"},
+		// One provider still checking outranks another that is blocked.
+		{"SCHEDULED", 30 * time.Hour, &RecoverySignal{Verified: true, Routed: true, Checks: 2, Active: 1, Window: true}, "RECOVERY_IN_PROGRESS", ""},
+		{"SCHEDULED", 30 * time.Hour, &RecoverySignal{Routed: true}, "RECOVERY_BLOCKED", "IDENTITY_BLOCKED"},
+		{"SCHEDULED", 30 * time.Hour, &RecoverySignal{Verified: true}, "RECOVERY_BLOCKED", "SOURCE_UNAVAILABLE"},
+		{"SCHEDULED", 30 * time.Hour, &RecoverySignal{Verified: true, Routed: true, Checks: 1, Identity: true}, "RECOVERY_BLOCKED", "IDENTITY_BLOCKED"},
+		{"SCHEDULED", 30 * time.Hour, &RecoverySignal{Verified: true, Routed: true, Checks: 1, Conflict: true}, "RECOVERY_BLOCKED", "CONFLICTING_EVIDENCE"},
+		{"SCHEDULED", 30 * time.Hour, &RecoverySignal{Verified: true, Routed: true, Checks: 1}, "RECOVERY_BLOCKED", "EVIDENCE_UNQUALIFIED"},
+		{"POSTPONED", 30 * time.Hour, nil, "NOT_PLAYED", ""},
+		{"CANCELLED", -time.Hour, nil, "NOT_PLAYED", ""},
+		{"ABANDONED", time.Hour, nil, "NOT_PLAYED", ""},
+		{"FINISHED", time.Hour, nil, "FINISHED", ""},
+		{"AWARDED", 30 * time.Hour, nil, "FINISHED", ""},
 	}
 	for _, item := range cases {
-		if got := lifecycleState(item.status, kickoff, kickoff.Add(item.after)); got != item.want {
-			t.Errorf("%s +%s: got %q want %q", item.status, item.after, got, item.want)
+		state, blocker := lifecycleState(item.status, kickoff, kickoff.Add(item.after), item.recovery)
+		if state != item.state || blocker != item.blocker {
+			t.Errorf("%s +%s: got %q/%q want %q/%q", item.status, item.after, state, blocker, item.state, item.blocker)
 		}
 	}
 }

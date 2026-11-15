@@ -53,8 +53,28 @@ describe("fixture filters", () => {
     expect(matches(filters)).toHaveLength(1);
     for (const changes of [{ continent: "Africa" }, { country: "France" }, { competition: "other" }, { team: "Liverpool" }, { status: "LIVE" }, { forecast: "NOT_ENOUGH_HISTORY" }, { minimumProbability: 56 }, { result: "DRAW" as const }]) expect(matches({ ...filters, ...changes })).toHaveLength(0);
   });
-  it.each([["UPCOMING", "SCHEDULED"], ["LIVE", "HALF_TIME"], ["LIVE", "LIVE"], ["FINISHED", "FINISHED"]] as const)("supports %s status for %s", (status, fixtureStatus) => {
-    expect(matches({ status }, { ...fixture, status: fixtureStatus })).toHaveLength(1);
+  it.each([["UPCOMING", "UPCOMING"], ["LIVE", "LIVE"], ["AWAITING_RESULT", "AWAITING_RESULT"], ["AWAITING_RESULT", "RECOVERY_IN_PROGRESS"], ["AWAITING_RESULT", "RECOVERY_BLOCKED"], ["FINISHED", "FINISHED"], ["NOT_PLAYED", "NOT_PLAYED"]] as const)("supports %s status for lifecycle %s", (status, lifecycle_state) => {
+    expect(matches({ status }, { ...fixture, lifecycle_state })).toHaveLength(1);
+  });
+  it("never counts a past fixture still stored as SCHEDULED as upcoming (8 November regression)", () => {
+    const parsed = parseFixtureGroups({ groups: [{ competition, fixtures: [
+      { ...raw, id: "window", status: "SCHEDULED", home_score: null, away_score: null, lifecycle_state: "RECOVERY_BLOCKED", recovery_blocker: "PROVIDER_RESTRICTED" },
+      { ...raw, id: "stuck-live", status: "LIVE", home_score: 1, away_score: 0, lifecycle_state: "RECOVERY_IN_PROGRESS" },
+      { ...raw, id: "future", status: "SCHEDULED", home_score: null, away_score: null, lifecycle_state: "UPCOMING" },
+    ] }] })[0].fixtures;
+    const ids = (status: string) => parsed.filter((item) => matches({ status }, item).length).map((item) => item.id);
+    expect(ids("UPCOMING")).toEqual(["future"]);
+    expect(ids("LIVE")).toEqual([]);
+    expect(ids("AWAITING_RESULT")).toEqual(["window", "stuck-live"]);
+    expect(parsed[0].recovery_blocker).toBe("PROVIDER_RESTRICTED");
+  });
+  it("reads responses from builds before the derived lifecycle", () => {
+    const parse = (item: Record<string, unknown>) => parseFixtureGroups({ groups: [{ competition, fixtures: [{ ...raw, ...item }] }] })[0].fixtures[0].lifecycle_state;
+    expect(parse({ status: "SCHEDULED", home_score: null, away_score: null, lifecycle_state: "RESULT_OVERDUE" })).toBe("AWAITING_RESULT");
+    expect(parse({ status: "SCHEDULED", home_score: null, away_score: null })).toBe("UPCOMING");
+    expect(parse({ status: "SUSPENDED" })).toBe("AWAITING_RESULT");
+    expect(parse({ status: "POSTPONED", home_score: null, away_score: null })).toBe("NOT_PLAYED");
+    expect(() => parse({ lifecycle_state: "SOMETHING_ELSE" })).toThrow("Invalid lifecycle_state");
   });
   it("removes empty competition groups and never mutates source data", () => {
     const groups = [{ competition: { ...competition, type: "LEAGUE" as const }, fixtures: [fixture] }];

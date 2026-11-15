@@ -170,23 +170,85 @@ type Fixture struct {
 	LastSuccessfulUpdate *time.Time       `json:"last_successful_update"`
 	Stale                bool             `json:"stale"`
 	LifecycleState       string           `json:"lifecycle_state,omitempty"`
+	RecoveryBlocker      string           `json:"recovery_blocker,omitempty"`
 	GoalScorers          []LiveEvent      `json:"goal_scorers"`
 }
 
 // resultOverdueAfter covers regulation, extra time, a shootout and normal delays.
 const resultOverdueAfter = 4 * time.Hour
 
-// lifecycleState marks a fixture whose stored status still says it has not
-// ended long after kickoff. The stored status is kept; only its currency is
-// reported, so the fixture is not presented as an ordinary upcoming match.
-func lifecycleState(status string, kickoff, now time.Time) string {
+// Presentation states of a fixture's lifecycle, for display and filtering only. The
+// stored football status stays authoritative, and elapsed time never produces a result.
+const (
+	lifecycleUpcoming           = "UPCOMING"
+	lifecycleLive               = "LIVE"
+	lifecycleAwaitingResult     = "AWAITING_RESULT"
+	lifecycleRecoveryInProgress = "RECOVERY_IN_PROGRESS"
+	lifecycleRecoveryBlocked    = "RECOVERY_BLOCKED"
+	lifecycleFinished           = "FINISHED"
+	lifecycleNotPlayed          = "NOT_PLAYED"
+)
+
+// RecoverySignal summarizes result recovery for an overdue fixture: whether a
+// recovery provider can be asked at all, and the per-provider outcomes so far.
+// Active counts providers still checking; Conflict, Identity and Window record the
+// blocking outcomes (a conflicting result, an identity refusal, a date outside the
+// provider's plan window).
+type RecoverySignal struct {
+	Verified bool
+	Routed   bool
+	Checks   int
+	Active   int
+	Conflict bool
+	Identity bool
+	Window   bool
+}
+
+// lifecycleState derives the presentation state and, for a blocked recovery, why.
+func lifecycleState(status string, kickoff, now time.Time, recovery *RecoverySignal) (string, string) {
 	switch status {
-	case "SCHEDULED", "LIVE", "HALF_TIME", "SUSPENDED", "INTERRUPTED":
-		if now.Sub(kickoff) > resultOverdueAfter {
-			return "RESULT_OVERDUE"
-		}
+	case "FINISHED", "AWARDED":
+		return lifecycleFinished, ""
+	case "POSTPONED", "CANCELLED", "ABANDONED":
+		return lifecycleNotPlayed, ""
 	}
-	return ""
+	elapsed := now.Sub(kickoff)
+	if elapsed < 0 {
+		return lifecycleUpcoming, ""
+	}
+	if elapsed <= resultOverdueAfter {
+		// A suspended or interrupted match is not in play, and a past kickoff still
+		// stored as SCHEDULED has no newer status yet.
+		if status == "LIVE" || status == "HALF_TIME" {
+			return lifecycleLive, ""
+		}
+		return lifecycleAwaitingResult, ""
+	}
+	return overdueState(recovery)
+}
+
+// overdueState names what recovery is doing for a fixture with no result long after
+// kickoff. A provider still checking outranks a blocked one.
+func overdueState(recovery *RecoverySignal) (string, string) {
+	switch {
+	case recovery == nil:
+		return lifecycleAwaitingResult, ""
+	case !recovery.Verified:
+		return lifecycleRecoveryBlocked, "IDENTITY_BLOCKED"
+	case !recovery.Routed:
+		return lifecycleRecoveryBlocked, "SOURCE_UNAVAILABLE"
+	case recovery.Active > 0:
+		return lifecycleRecoveryInProgress, ""
+	case recovery.Identity:
+		return lifecycleRecoveryBlocked, "IDENTITY_BLOCKED"
+	case recovery.Conflict:
+		return lifecycleRecoveryBlocked, "CONFLICTING_EVIDENCE"
+	case recovery.Window:
+		return lifecycleRecoveryBlocked, "PROVIDER_RESTRICTED"
+	case recovery.Checks > 0:
+		return lifecycleRecoveryBlocked, "EVIDENCE_UNQUALIFIED"
+	}
+	return lifecycleAwaitingResult, ""
 }
 
 type LiveEvent struct {

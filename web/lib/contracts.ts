@@ -57,9 +57,15 @@ export type Fixture = {
   last_successful_update: string | null;
   freshness?: "UNKNOWN" | "FRESH" | "STALE";
   stale: boolean;
-  lifecycle_state?: "RESULT_OVERDUE";
+  lifecycle_state: FixtureLifecycle;
+  recovery_blocker?: RecoveryBlocker;
   goal_scorers: LiveEvent[];
 };
+
+export const fixtureLifecycles = ["UPCOMING", "LIVE", "AWAITING_RESULT", "RECOVERY_IN_PROGRESS", "RECOVERY_BLOCKED", "FINISHED", "NOT_PLAYED"] as const;
+export type FixtureLifecycle = (typeof fixtureLifecycles)[number];
+const recoveryBlockers = ["IDENTITY_BLOCKED", "SOURCE_UNAVAILABLE", "CONFLICTING_EVIDENCE", "PROVIDER_RESTRICTED", "EVIDENCE_UNQUALIFIED"] as const;
+export type RecoveryBlocker = (typeof recoveryBlockers)[number];
 
 export type FixtureGroup = { competition: Competition; fixtures: Fixture[] };
 
@@ -902,9 +908,24 @@ function parseFixture(value: unknown): Fixture {
     last_successful_update: item.last_successful_update === undefined ? null : nullableTimestamp(item.last_successful_update, "last_successful_update"),
     freshness: parseFreshness(item.freshness),
     stale: item.stale === undefined ? false : boolean(item.stale, "stale"),
-    ...(item.lifecycle_state === "RESULT_OVERDUE" ? { lifecycle_state: "RESULT_OVERDUE" as const } : {}),
+    ...parseLifecycle(item),
     goal_scorers: item.goal_scorers === undefined ? [] : array(item.goal_scorers, "goal_scorers").map(parseLiveEvent),
   };
+}
+
+// The API derives the lifecycle. Responses from builds before it carried only
+// RESULT_OVERDUE for a past unresolved fixture, so the stored status is the fallback.
+function parseLifecycle(item: Record<string, unknown>): Pick<Fixture, "lifecycle_state" | "recovery_blocker"> {
+  const blocker = recoveryBlockers.find((value) => value === item.recovery_blocker);
+  const served = fixtureLifecycles.find((value) => value === item.lifecycle_state);
+  if (served) return { lifecycle_state: served, ...(served === "RECOVERY_BLOCKED" && blocker ? { recovery_blocker: blocker } : {}) };
+  if (item.lifecycle_state !== undefined && item.lifecycle_state !== "RESULT_OVERDUE") throw new Error("Invalid lifecycle_state");
+  if (item.lifecycle_state === "RESULT_OVERDUE") return { lifecycle_state: "AWAITING_RESULT" };
+  const status = parseFixtureStatus(item.status);
+  if (status === "SCHEDULED") return { lifecycle_state: "UPCOMING" };
+  if (status === "FINISHED" || status === "AWARDED") return { lifecycle_state: "FINISHED" };
+  if (status === "POSTPONED" || status === "CANCELLED" || status === "ABANDONED") return { lifecycle_state: "NOT_PLAYED" };
+  return { lifecycle_state: status === "LIVE" || status === "HALF_TIME" ? "LIVE" : "AWAITING_RESULT" };
 }
 
 function parseFixtureResult(item: Record<string, unknown>): Pick<Fixture, "home_score" | "away_score" | "result_score_basis"> {
