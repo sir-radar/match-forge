@@ -174,7 +174,7 @@ def test_rollback_replays_pending_days_and_reapply_restores_coalescing(database)
             timeout=120,
         )
 
-    goose("down-to", "202611160200")
+    goose("down-to", "202611160400")
     # Down hands the still pending day to the restored direct trigger.
     assert refresh_generation(database, prediction) == before + 1
     with psycopg.connect(database) as c:

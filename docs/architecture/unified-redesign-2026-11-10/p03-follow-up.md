@@ -91,7 +91,7 @@ Not authorized. Before asking for deployment approval, provide:
   pending days unexpanded, so the code release must precede or accompany
   the migration.
 - Migration `202611170100`: apply with `make migrate` after the code release;
-  rollback is `goose down-to 202611160200`, which replays pending days through
+  rollback is one `goose down` step (to `202611160400`), which replays pending days through
   the restored trigger (rehearsed in
   `tests/integration/test_affected_only_enqueue.py`).
 - Monitoring for 24 hours after apply: `pg_stat_user_tables.n_tup_upd` on
