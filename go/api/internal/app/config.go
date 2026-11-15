@@ -36,8 +36,10 @@ type Config struct {
 	HistorySyncEnabled      bool
 	HistorySyncInterval     time.Duration
 	ResultRecoveryInterval  time.Duration
-	FotMobEnabled           bool
-	PitchAPIEnabled         bool
+	// RivalryMaintenanceInterval is zero (off) unless configured.
+	RivalryMaintenanceInterval time.Duration
+	FotMobEnabled              bool
+	PitchAPIEnabled            bool
 }
 
 // ConfigFromEnv loads and validates process configuration.
@@ -66,7 +68,7 @@ func ConfigFromEnv(version string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	resultRecoveryInterval, err := optionalDurationFromEnv("MATCHFORGE_RESULT_RECOVERY_INTERVAL")
+	resultRecoveryInterval, rivalryInterval, err := optionalScheduleIntervals()
 	if err != nil {
 		return Config{}, err
 	}
@@ -75,23 +77,24 @@ func ConfigFromEnv(version string) (Config, error) {
 		return Config{}, err
 	}
 	config := Config{
-		Address:                 valueFromEnv("API_ADDR", defaultAPIAddress),
-		DatabaseURL:             databaseURL,
-		AllowedOrigin:           valueFromEnv("WEB_ORIGIN", "http://127.0.0.1:3000"),
-		AdminCLIToken:           os.Getenv("MATCHFORGE_ADMIN_CLI_TOKEN"),
-		PostgresAddress:         postgresAddress,
-		RedisAddress:            redisAddress,
-		Version:                 version,
-		RepoRoot:                repoRoot,
-		DependencyTimeout:       dependencyTimeout,
-		ReadHeaderTimeout:       readHeaderTimeout,
-		ShutdownTimeout:         shutdownTimeout,
-		OperationalSyncInterval: operationalSyncInterval,
-		HistorySyncEnabled:      os.Getenv("MATCHFORGE_HISTORY_SYNC_ENABLED") == "true",
-		HistorySyncInterval:     historySyncInterval,
-		ResultRecoveryInterval:  resultRecoveryInterval,
-		FotMobEnabled:           fotMobEnabled,
-		PitchAPIEnabled:         pitchAPIEnabled,
+		Address:                    valueFromEnv("API_ADDR", defaultAPIAddress),
+		DatabaseURL:                databaseURL,
+		AllowedOrigin:              valueFromEnv("WEB_ORIGIN", "http://127.0.0.1:3000"),
+		AdminCLIToken:              os.Getenv("MATCHFORGE_ADMIN_CLI_TOKEN"),
+		PostgresAddress:            postgresAddress,
+		RedisAddress:               redisAddress,
+		Version:                    version,
+		RepoRoot:                   repoRoot,
+		DependencyTimeout:          dependencyTimeout,
+		ReadHeaderTimeout:          readHeaderTimeout,
+		ShutdownTimeout:            shutdownTimeout,
+		OperationalSyncInterval:    operationalSyncInterval,
+		HistorySyncEnabled:         os.Getenv("MATCHFORGE_HISTORY_SYNC_ENABLED") == "true",
+		HistorySyncInterval:        historySyncInterval,
+		ResultRecoveryInterval:     resultRecoveryInterval,
+		RivalryMaintenanceInterval: rivalryInterval,
+		FotMobEnabled:              fotMobEnabled,
+		PitchAPIEnabled:            pitchAPIEnabled,
 	}
 	if err := validateRuntimeConfig(&config); err != nil {
 		return Config{}, err
@@ -138,6 +141,16 @@ func operationalConfigFromEnv() (time.Duration, bool, bool, error) {
 		os.Getenv("MATCHFORGE_FOTMOB_ENABLED") == "true",
 		os.Getenv("MATCHFORGE_PITCHAPI_ENABLED") == "true",
 		err
+}
+
+// optionalScheduleIntervals reads the schedules that stay off unless configured.
+func optionalScheduleIntervals() (time.Duration, time.Duration, error) {
+	resultRecovery, err := optionalDurationFromEnv("MATCHFORGE_RESULT_RECOVERY_INTERVAL")
+	if err != nil {
+		return 0, 0, err
+	}
+	rivalry, err := optionalDurationFromEnv("MATCHFORGE_RIVALRY_MAINTENANCE_INTERVAL")
+	return resultRecovery, rivalry, err
 }
 
 func optionalDurationFromEnv(name string) (time.Duration, error) {

@@ -187,6 +187,13 @@ counts by local date, provider, competition and status. `--from-date` and
 writes the per-fixture JSON. `--all-reasons` adds finished fixtures that lack a
 score basis or history.
 
+Rivalry maintenance (`uv run --locked python -m football.product.cli
+rivalry-maintenance`) imports `data/rivalries/registry-v1.json` (or `--registry PATH`),
+refreshes team bindings and, when the last completed discovery is a week old, nominates
+candidates (`--discover` / `--no-discover` force it). Admin Derbies & Rivalries can queue
+it; `MATCHFORGE_RIVALRY_MAINTENANCE_INTERVAL` (zero disables, `24h` recommended)
+schedules it. It writes only the rivalry tables.
+
 The summary counts outcomes, not fetched resources: `recovered`, `corrected`,
 `verified_unchanged`, `unresolved` and `coordinated` (covered by a concurrent
 request), with per-provider `outcomes` and `deferred_until`. A fixture request

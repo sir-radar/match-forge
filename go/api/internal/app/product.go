@@ -31,6 +31,7 @@ type FixtureFilters struct {
 	Country              string
 	Continent            string
 	ForecastAvailability string
+	Rivalry              string
 }
 
 type ExternalPredictionFilters struct {
@@ -50,6 +51,7 @@ type ExternalPredictionFilters struct {
 	Market         string
 	Agreement      string
 	FixtureID      string
+	Rivalry        string
 }
 
 type PerformanceFilters struct {
@@ -183,6 +185,32 @@ type Fixture struct {
 	LifecycleState       string           `json:"lifecycle_state,omitempty"`
 	RecoveryBlocker      string           `json:"recovery_blocker,omitempty"`
 	GoalScorers          []LiveEvent      `json:"goal_scorers"`
+	Rivalry              *FixtureRivalry  `json:"rivalry"`
+}
+
+// FixtureRivalry is display-only registry membership. It is never read by
+// forecasting and never changes a forecast, its hashes or its availability.
+type FixtureRivalry struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Kind    string   `json:"kind"`
+	Types   []string `json:"types"`
+	Summary string   `json:"summary"`
+}
+
+// rivalryFilterSQL maps the public rivalry filter to a condition on the
+// LEFT JOIN LATERAL football.fixture_rivalry(...) alias "rivalry".
+func rivalryFilterSQL(value string) (string, error) {
+	switch value {
+	case "":
+		return "", nil
+	case "exclude":
+		return " AND rivalry.rivalry_id IS NULL", nil
+	case "only":
+		return " AND rivalry.rivalry_id IS NOT NULL", nil
+	default:
+		return "", errors.New("rivalry must be exclude or only")
+	}
 }
 
 // resultOverdueAfter covers regulation, extra time, a shootout and normal delays.
@@ -638,6 +666,7 @@ type ExternalPrediction struct {
 	ResultScoreBasis       *string             `json:"result_score_basis"`
 	ResultProvider         *string             `json:"result_provider"`
 	ResultUpdatedAt        *time.Time          `json:"result_updated_at"`
+	Rivalry                *FixtureRivalry     `json:"rivalry"`
 }
 
 // ExternalAssociation explains how a pick was linked to a MatchForge fixture.
@@ -726,6 +755,11 @@ func (application *App) listFixtures(response http.ResponseWriter, request *http
 		Start: start.UTC(), End: start.AddDate(0, 0, 1).UTC(), CompetitionID: request.URL.Query().Get("competition"),
 		Country: request.URL.Query().Get("country"), Continent: request.URL.Query().Get("continent"),
 		ForecastAvailability: request.URL.Query().Get("forecast_availability"),
+		Rivalry:              request.URL.Query().Get("rivalry"),
+	}
+	if _, err := rivalryFilterSQL(filters.Rivalry); err != nil {
+		application.publicError(response, http.StatusBadRequest, err.Error())
+		return
 	}
 	items, err := application.product.Fixtures(request.Context(), filters)
 	application.respondProduct(response, map[string]any{"date": value, "groups": items}, err)
@@ -932,7 +966,7 @@ func externalFilters(request *http.Request) (ExternalPredictionFilters, error) {
 		Source: request.URL.Query().Get("source"), Competition: request.URL.Query().Get("competition"),
 		Continent: request.URL.Query().Get("continent"), Country: request.URL.Query().Get("country"),
 		Market: request.URL.Query().Get("market"), Agreement: request.URL.Query().Get("agreement"),
-		FixtureID: request.URL.Query().Get("fixture_id"),
+		FixtureID: request.URL.Query().Get("fixture_id"), Rivalry: request.URL.Query().Get("rivalry"),
 	}
 	for name, target := range map[string]*time.Time{
 		"date_from": &filters.DateFrom, "date_to": &filters.DateTo,
@@ -960,7 +994,8 @@ func externalFilters(request *http.Request) (ExternalPredictionFilters, error) {
 	if !filters.DateFrom.IsZero() && !filters.DateTo.IsZero() && filters.DateFrom.After(filters.DateTo) {
 		return ExternalPredictionFilters{}, errors.New("date_from must not follow date_to")
 	}
-	return filters, nil
+	_, err = rivalryFilterSQL(filters.Rivalry)
+	return filters, err
 }
 
 func applyExternalArchiveFilters(request *http.Request, filters *ExternalPredictionFilters) error {

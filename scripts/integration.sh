@@ -52,7 +52,7 @@ TEST_DATABASE_URL="$API_TEST_DATABASE_URL" DATABASE_URL="$API_TEST_DATABASE_URL"
 
 (
 	cd "$FOOTBALL_PROJECT_ROOT/go/api"
-	TEST_DATABASE_URL="$API_TEST_DATABASE_URL" go test ./internal/app -run '^(TestServingDatabaseFixtureHTTPFiltersUnknownSeasons|TestServingDatabaseFixtureScoreBasis|TestUnknownSeasonFixtureRepairRequiresUniqueExactProviderIdentity)$'
+	TEST_DATABASE_URL="$API_TEST_DATABASE_URL" go test ./internal/app -run '^(TestServingDatabaseFixtureHTTPFiltersUnknownSeasons|TestServingDatabaseFixtureScoreBasis|TestUnknownSeasonFixtureRepairRequiresUniqueExactProviderIdentity|TestServingDatabaseFixtureRivalryAndFilters|TestServingDatabaseRivalryAdminActionsAreAudited)$'
 )
 
 MATCHFORGE_OPERATIONAL_SYNC_INTERVAL=0 MATCHFORGE_HISTORY_SYNC_ENABLED=false \

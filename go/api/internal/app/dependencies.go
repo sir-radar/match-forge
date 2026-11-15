@@ -50,6 +50,7 @@ var syncSchemaProbes = map[SyncType]string{
 	SyncExternalSettlement:  "SELECT to_regprocedure('football.enqueue_external_settlement_evidence_change()') IS NOT NULL",
 	SyncManualBackup:        "SELECT EXISTS(SELECT 1 FROM public.goose_db_version WHERE version_id=202611100300 AND is_applied)",
 	SyncResultRecovery:      "SELECT to_regclass('football.product_result_recovery_candidates') IS NOT NULL",
+	SyncRivalryMaintenance:  "SELECT to_regclass('football.rivalry_definitions') IS NOT NULL",
 }
 
 func requireProviderSyncSchema(

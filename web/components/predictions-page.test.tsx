@@ -57,6 +57,24 @@ describe("PredictionsPage", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it("labels rivalries and sends the remembered rivalry filter to the server before pagination", async () => {
+    const items = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => { items.set(key, value); }, removeItem: (key: string) => { items.delete(key); } });
+    const derby = { id: "north-london-derby", name: "North London derby", kind: "DERBY", types: ["SAME_CITY"], summary: "Same-city derby." };
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const payload = url.includes("external-prediction-sources") ? { sources: [source] } : predictionPage([{ ...prediction, rivalry: derby }]);
+      return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    expect(await screen.findByTitle("Derby: North London derby")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Derbies and rivalries"), { target: { value: "exclude" } });
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes("/archive?") && String(input).includes("rivalry=exclude"))).toBe(true));
+    expect(items.get("matchforge.rivalry-filter")).toBe("exclude");
+    fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
+    await waitFor(() => expect(items.has("matchforge.rivalry-filter")).toBe(false));
+  });
+
   it("labels actual request state and capture/kickoff clocks without simulated controls", async () => {
     render(<PredictionsPage initialDate="2026-09-28" />);
     expect(await screen.findByText("Records: Loaded")).toBeInTheDocument();

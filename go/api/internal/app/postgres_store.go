@@ -108,6 +108,7 @@ func (store *PostgresProductStore) Fixtures(ctx context.Context, filters Fixture
                CASE WHEN observation.stale_after IS NULL THEN 'UNKNOWN'
                  WHEN observation.stale_after < clock_timestamp() THEN 'STALE' ELSE 'FRESH' END,
 		       COALESCE(event_resource.payload->'events', '[]'::jsonb), event_resource.provider_code,
+		       ` + rivalryColumns + `,
 		       recovery.fixture_id IS NOT NULL, pf.identity_status = 'VERIFIED',
 		       COALESCE(recovery.routed, false), COALESCE(recovery.checks, 0),
 		       COALESCE(recovery.active, 0), COALESCE(recovery.conflict, false),
@@ -144,6 +145,7 @@ func (store *PostgresProductStore) Fixtures(ctx context.Context, filters Fixture
 			  AND resource.resource_type = 'NORMALIZED_EVENTS'
 			ORDER BY resource.observed_at DESC, resource.resource_observation_id DESC LIMIT 1
 		) event_resource ON true
+		` + rivalryJoin + `
 		LEFT JOIN LATERAL (` + recoverySignalSQL + `) recovery
 		  ON pf.status IN ('SCHEDULED','LIVE','HALF_TIME','SUSPENDED','INTERRUPTED')
 		 AND pf.kickoff_at < clock_timestamp() - interval '4 hours'
@@ -156,6 +158,11 @@ func (store *PostgresProductStore) Fixtures(ctx context.Context, filters Fixture
 	query = addFilter(query, &args, "COALESCE(pc.geographic_scope, pc.country)", filters.Country)
 	query = addFilter(query, &args, "pc.continent", filters.Continent)
 	query = addFilter(query, &args, "availability.forecast_availability", filters.ForecastAvailability)
+	rivalryFilter, err := rivalryFilterSQL(filters.Rivalry)
+	if err != nil {
+		return nil, err
+	}
+	query += rivalryFilter
 	query += " ORDER BY pc.continent, COALESCE(pc.geographic_scope, pc.country), pc.name, pf.kickoff_at, pf.fixture_id"
 	rows, err := store.pool.Query(ctx, query, args...)
 	if err != nil {
@@ -765,6 +772,7 @@ func scanFixture(row pgx.Row) (Competition, Fixture, *RecoverySignal, error) {
 	var homeMean, awayMean *float64
 	var overdue bool
 	var recovery RecoverySignal
+	var rivalry rivalryRow
 	err := row.Scan(
 		&competition.ID, &competition.Name, &competition.Country, &competition.Continent,
 		&competition.Division, &competition.Type, &competition.Season,
@@ -780,6 +788,7 @@ func scanFixture(row pgx.Row) (Competition, Fixture, *RecoverySignal, error) {
 		&fixture.Provider, &fixture.ProviderStatus, &fixture.MatchMinute, &fixture.AddedTime,
 		&fixture.Period, &fixture.LastSuccessfulUpdate, &fixture.Stale, &fixture.Freshness,
 		&eventJSON, &eventProvider,
+		&rivalry.ID, &rivalry.Name, &rivalry.Kind, &rivalry.Types, &rivalry.Summary,
 		&overdue, &recovery.Verified, &recovery.Routed, &recovery.Checks, &recovery.Active,
 		&recovery.Conflict, &recovery.Identity, &recovery.Window,
 	)
@@ -789,6 +798,7 @@ func scanFixture(row pgx.Row) (Competition, Fixture, *RecoverySignal, error) {
 	if err != nil {
 		return Competition{}, Fixture{}, nil, err
 	}
+	fixture.Rivalry = rivalry.value()
 	if !overdue {
 		return competition, fixture, nil, nil
 	}
@@ -872,3 +882,22 @@ func productQueryError(err error) error {
 }
 
 func floatPointer(value float64) *float64 { return &value }
+
+// rivalryJoin attaches display-only registry membership through canonical team
+// ids. It needs the aliases pf (fixture) and pc (competition).
+const rivalryJoin = `LEFT JOIN LATERAL football.fixture_rivalry(
+		pf.home_team_id, pf.away_team_id, pf.kickoff_at, pc.competition_type, pc.name) rivalry ON true`
+
+const rivalryColumns = `rivalry.rivalry_id, rivalry.name, rivalry.display_kind, rivalry.rivalry_types, rivalry.summary`
+
+type rivalryRow struct {
+	ID, Name, Kind, Summary *string
+	Types                   []string
+}
+
+func (row rivalryRow) value() *FixtureRivalry {
+	if row.ID == nil || row.Name == nil || row.Kind == nil || row.Summary == nil {
+		return nil
+	}
+	return &FixtureRivalry{ID: *row.ID, Name: *row.Name, Kind: *row.Kind, Types: row.Types, Summary: *row.Summary}
+}

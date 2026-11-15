@@ -1,0 +1,195 @@
+import json
+from datetime import date
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import pytest
+from football.rivalries.bindings import Club, Team, country_keys, match_teams
+from football.rivalries.discovery import parse_wikidata, slug
+from football.rivalries.registry import (
+    DEFAULT_REGISTRY_PATH,
+    RegistryError,
+    load_registry,
+    normalized_aliases,
+)
+
+ARSENAL = Club("wikidata:Q9617", "England", frozenset({"arsenal"}))
+SPURS = Club("wikidata:Q18741", "England", frozenset({"tottenham hotspur", "spurs"}))
+ENUGU = Club("wikidata:Q1365", "Nigeria", frozenset({"enugu rangers", "rangers international"}))
+GLASGOW = Club("wikidata:Q19448", "United-Kingdom", frozenset({"rangers"}))
+
+
+def _registry() -> dict[str, Any]:
+    document: dict[str, Any] = json.loads(DEFAULT_REGISTRY_PATH.read_bytes())
+    return document
+
+
+def _write(tmp_path: Path, document: dict[str, Any]) -> Path:
+    path = tmp_path / "registry.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
+def test_seed_registry_is_valid_and_covers_required_regions() -> None:
+    registry = load_registry(DEFAULT_REGISTRY_PATH)
+    clubs = {club["club_key"]: club for club in registry.clubs}
+    verified = [item for item in registry.rivalries if item["review_status"] == "VERIFIED"]
+    names = {item["name"] for item in verified}
+    assert {
+        "North London derby",
+        "El Clásico",
+        "Superclásico",
+        "Old Firm",
+        "Cairo derby",
+        "Soweto derby",
+        "Oriental derby",
+        "Southwest derby",
+        "Kariakoo derby",
+    } <= names
+    nigerian = {
+        item["name"]
+        for item in verified
+        if all(clubs[key]["country"] == "Nigeria" for key in item["club_keys"])
+    }
+    assert {
+        "Oriental derby",
+        "Jos derby",
+        "Southwest derby",
+        "Northwest derby",
+        "Niger Delta derby",
+        "Zobia Super Classic",
+    } <= nigerian
+    for item in verified:
+        assert any(ref["kind"] != "WIKIDATA" for ref in item["source_references"]), item
+        assert "FRIENDLY" not in item["competition_scope"]
+
+
+def test_registry_rejects_unknown_clubs_and_repeated_ids(tmp_path: Path) -> None:
+    document = _registry()
+    document["rivalries"][0]["club_keys"] = ["wikidata:Q1", "wikidata:Q2"]
+    with pytest.raises(RegistryError, match="unknown clubs"):
+        load_registry(_write(tmp_path, document))
+    document = _registry()
+    document["rivalries"][1]["rivalry_id"] = document["rivalries"][0]["rivalry_id"]
+    with pytest.raises(RegistryError, match="repeats rivalry_id"):
+        load_registry(_write(tmp_path, document))
+
+
+def test_registry_schema_refuses_friendlies_and_bad_dates(tmp_path: Path) -> None:
+    document = _registry()
+    document["rivalries"][0]["competition_scope"] = ["LEAGUE", "FRIENDLY"]
+    with pytest.raises(RegistryError, match="competition_scope"):
+        load_registry(_write(tmp_path, document))
+    document = _registry()
+    document["rivalries"][0]["valid_to"] = document["rivalries"][0]["valid_from"]
+    with pytest.raises(RegistryError, match="ends before it starts"):
+        load_registry(_write(tmp_path, document))
+
+
+def test_aliases_ignore_punctuation_and_club_suffixes() -> None:
+    club = {"name": "Arsenal F.C.", "aliases": ["Arsenal F.C.", "Arsenal"]}
+    assert normalized_aliases(club) == ["arsenal", "arsenal f c"]
+
+
+def test_uk_nations_and_country_synonyms_corroborate() -> None:
+    assert country_keys("England") & country_keys("United-Kingdom")
+    assert country_keys("Scotland") & country_keys("United Kingdom")
+    assert country_keys("USA") == country_keys("United States")
+    assert not country_keys("World")
+    assert not country_keys(None)
+    assert not country_keys("Nigeria") & country_keys("Scotland")
+
+
+def _team(number: int, names: set[str], countries: set[str], *, squad: bool = False) -> Team:
+    return Team(UUID(int=number), names, countries, squad)
+
+
+def test_match_teams_binds_every_identity_of_a_club() -> None:
+    teams = [
+        _team(1, {"arsenal"}, {"England"}),
+        _team(2, {"arsenal"}, {"England", "World"}),  # second provider identity
+        _team(3, {"tottenham hotspur"}, {"England"}),
+    ]
+    matches, ambiguous = match_teams([ARSENAL, SPURS], teams)
+    assert {(m.team_id.int, m.club_key) for m in matches} == {
+        (1, ARSENAL.club_key),
+        (2, ARSENAL.club_key),
+        (3, SPURS.club_key),
+    }
+    assert ambiguous == {}
+
+
+def test_match_teams_needs_country_evidence_and_skips_squad_sides() -> None:
+    teams = [
+        _team(1, {"arsenal"}, {"Russia"}),  # same name, other country
+        _team(2, {"arsenal"}, set()),  # no country evidence at all
+        _team(3, {"arsenal"}, {"England"}, squad=True),  # Arsenal W
+        _team(4, {"rangers"}, {"Nigeria"}),  # Glasgow Rangers alias, Nigerian team
+    ]
+    matches, ambiguous = match_teams([ARSENAL, GLASGOW, ENUGU], teams)
+    assert matches == []
+    assert ambiguous == {}
+
+
+def test_match_teams_reports_ambiguous_teams() -> None:
+    twin = Club("wikidata:Q99", "England", frozenset({"arsenal"}))
+    matches, ambiguous = match_teams([ARSENAL, twin], [_team(1, {"arsenal"}, {"England"})])
+    assert matches == []
+    assert ambiguous == {UUID(int=1): sorted([ARSENAL.club_key, twin.club_key])}
+
+
+def _binding(rivalry: str, team: str, **extra: str) -> dict[str, Any]:
+    row = {
+        "r": {"value": f"http://www.wikidata.org/entity/{rivalry}"},
+        "rLabel": {"value": "Test derby"},
+        "t": {"value": f"http://www.wikidata.org/entity/{team}"},
+        "tLabel": {"value": extra.pop("label", f"Club {team}")},
+    }
+    row.update({key: {"value": value} for key, value in extra.items()})
+    return row
+
+
+def test_parse_wikidata_keeps_two_club_items_only() -> None:
+    rows = [
+        _binding("Q10", "Q1", country="Nigeria", founded="1976-01-01T00:00:00Z"),
+        _binding(
+            "Q10",
+            "Q2",
+            country="Nigeria",
+            founded="1990-05-01T00:00:00Z",
+            article="https://en.wikipedia.org/wiki/Test_derby",
+        ),
+        _binding("Q11", "Q3", country="Spain"),  # one participant only
+        _binding("Q12", "Q4", country="Spain"),
+        _binding("Q12", "Q5", country="Spain", label="Spain women's national football team"),
+    ]
+    payload = json.dumps({"results": {"bindings": rows}}).encode()
+    [candidate] = parse_wikidata(payload, date(2026, 11, 15))
+    assert [club.club_key for club in candidate.clubs] == ["wikidata:Q1", "wikidata:Q2"]
+    assert candidate.clubs[1].founded == "1990-05-01"
+    assert [ref["kind"] for ref in candidate.references] == ["WIKIDATA", "WIKIPEDIA"]
+    assert candidate.reason == "WIKIDATA_RIVALRY_ITEM"
+
+
+def test_slug_is_ascii_and_bounded() -> None:
+    assert slug("Derby de Lisboa – Clássico") == "derby-de-lisboa-classico"
+    assert len(slug("x" * 400)) == 120
+
+
+def test_forecasting_code_never_reads_the_rivalry_registry() -> None:
+    """Rivalry flags are display-only: no modelling, feature or forecast module may see them."""
+    source = Path(__file__).resolve().parents[1] / "src" / "football"
+    allowed = {source / "rivalries", source / "product" / "cli.py"}
+    offenders = [
+        str(path.relative_to(source))
+        for path in source.rglob("*.py")
+        if not any(path == item or item in path.parents for item in allowed)
+        and ("rivalr" in path.read_text(encoding="utf-8").lower())
+    ]
+    assert offenders == []
+    migrations = Path(__file__).resolve().parents[3] / "infrastructure" / "migrations"
+    for migration in sorted(migrations.glob("*.sql")):
+        text = migration.read_text(encoding="utf-8")
+        if "rivalry_definitions" in text:
+            assert migration.name == "202611170100_rivalry_registry.sql"

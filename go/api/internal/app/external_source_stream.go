@@ -45,8 +45,9 @@ func (application *App) externalSourceRunEvents(response http.ResponseWriter, re
 
 func (application *App) controlExternalSourceRun(response http.ResponseWriter, request *http.Request) {
 	response.Header().Set("Cache-Control", "private, no-store")
-	if !validAdminToken(application.config.AdminCLIToken, request.Header.Get("Authorization")) {
-		application.publicError(response, http.StatusForbidden, "Owner approval is required")
+	if !application.ownerApproved(request) {
+		application.resolutionError(response, http.StatusForbidden, "owner_approval_required",
+			"Unlock owner actions to continue", false, "")
 		return
 	}
 	id, action := request.PathValue("run_id"), request.PathValue("action")
@@ -103,7 +104,11 @@ func streamExternalRun(ctx context.Context, connection *pgxpool.Conn, response h
 }
 
 func writeSourceEvent(response http.ResponseWriter, run SyncRun) bool {
-	value, err := json.Marshal(map[string]string{"status": run.Status})
+	event := map[string]string{"status": run.Status}
+	if run.ErrorMessage != nil {
+		event["error"] = *run.ErrorMessage
+	}
+	value, err := json.Marshal(event)
 	if err != nil {
 		return false
 	}

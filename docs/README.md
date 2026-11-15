@@ -39,6 +39,7 @@ Every file marked *proposed* under `docs/` is a proposal, not an approval. A sta
 - [Immutable forecast](contracts/forecast-artifact-v1.md), [canonical hashes](contracts/canonical-hashing-v1.md), [Rust evidence](contracts/simulation-validation-v1.md)
 - [Optional enrichment](contracts/forecast-enrichment-v1.md), [parity checks](contracts/forecast-enrichment-parity-v1.md)
 - [Live match context](contracts/live-match-context-v1.md), [contextual goal model](contracts/contextual-goal-model-v1.md)
+- [Rivalry registry](contracts/rivalry-definition-v1.md#implementation) (implemented, display-only), [Phase 2 uncertainty study](evidence/rivalry-uncertainty-study-2026-11-15.json)
 - [Source-derived feature contracts](contracts/): rivalry, expected performance, H2H, cutoff availability, matchup, travel/load, lineup, revision, squad transition, goalkeeper and pre-shot threat. Inspect individual files in the directory.
 
 ## Models, evaluation and experimentation

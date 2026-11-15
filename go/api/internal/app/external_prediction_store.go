@@ -44,6 +44,7 @@ const externalPredictionFromSQL = `
       ON report_work.report_kind='COMPARISON' AND report_work.scope_id=ep.prediction_id
       AND report_work.horizon='LATEST'
     LEFT JOIN football.external_prediction_current_results result ON result.prediction_id=ep.prediction_id
+    ` + rivalryJoin + `
     WHERE true`
 
 const externalAssociationColumns = `CASE WHEN ep.effective_match_status='MATCHED' THEN 'VERIFIED'
@@ -78,6 +79,9 @@ func filteredExternalPredictions(filters ExternalPredictionFilters) (string, []a
 	} {
 		query = addFilter(query, &args, filter.column, filter.value)
 	}
+	// externalFilters has already validated the value.
+	rivalryFilter, _ := rivalryFilterSQL(filters.Rivalry)
+	query += rivalryFilter
 	if filters.Search != "" {
 		args = append(args, filters.Search)
 		query += fmt.Sprintf(" AND strpos(lower(concat_ws(' ',ep.home_team_text,ep.away_team_text,ep.competition_text,eps.name,ep.selection)),lower($%d))>0", len(args))
@@ -156,6 +160,7 @@ func externalPredictionRows(ctx context.Context, tx pgx.Tx, query string, args [
         result.evidence->>'fixture_association',
         ep.date_status,` + externalAssociationColumns + `,`
 	query += " ORDER BY ep.prediction_date DESC,ep.collected_at DESC,ep.prediction_id DESC"
+	columns += rivalryColumns + ","
 	if page == nil {
 		columns += "COALESCE(current_selection.source_revision_conflict,false)"
 	} else {
@@ -175,6 +180,7 @@ func scanExternalPrediction(row pgx.CollectableRow) (ExternalPrediction, error) 
 	var item ExternalPrediction
 	var comparison []byte
 	var digest, forecastID, comparisonError *string
+	var rivalry rivalryRow
 	if err := row.Scan(&item.ID, &item.Source, &item.SourcePage, &item.PredictionDate,
 		&item.OriginalDateText, &item.CollectedAt, &item.FixtureID, &item.KickoffAt,
 		&item.Competition, &item.HomeTeam, &item.AwayTeam, &item.Market, &item.Selection,
@@ -186,9 +192,11 @@ func scanExternalPrediction(row pgx.CollectableRow) (ExternalPrediction, error) 
 		&item.Association.DecidedAt, &item.Association.CandidateCount, &item.Association.FixtureHomeTeam,
 		&item.Association.FixtureAwayTeam, &item.Association.FixtureCompetition,
 		&item.Association.SettlementEligible, &item.Association.SettlementBlocker,
-		&item.Association.Evaluation, &item.SourceRevisionConflict); err != nil {
+		&item.Association.Evaluation, &rivalry.ID, &rivalry.Name, &rivalry.Kind, &rivalry.Types,
+		&rivalry.Summary, &item.SourceRevisionConflict); err != nil {
 		return item, err
 	}
+	item.Rivalry = rivalry.value()
 	if err := attachComparison(&item, forecastID, comparison, digest); err != nil {
 		return item, err
 	}

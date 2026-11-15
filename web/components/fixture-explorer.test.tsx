@@ -32,6 +32,63 @@ const liveMatch = {
   availability: { score: true, events: true, statistics: true }, partial: false,
 };
 
+function memoryStorage() {
+  const items = new Map<string, string>();
+  return { getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => { items.set(key, value); }, removeItem: (key: string) => { items.delete(key); }, clear: () => items.clear() };
+}
+
+describe("FixtureExplorer rivalries", () => {
+  const derby = { id: "north-london-derby", name: "North London derby", kind: "DERBY", types: ["SAME_CITY"], summary: "Same-city derby between Arsenal F.C. and Tottenham Hotspur F.C." };
+  const plain = { ...fixture, id: "fixture-2", away: { id: "away-2", name: "Brentford", crest_url: null }, rivalry: null };
+  const derbyFixture = { ...fixture, away: { id: "spurs", name: "Tottenham Hotspur", crest_url: null }, forecast: null, forecast_availability: "NOT_ENOUGH_HISTORY", rivalry: derby };
+  beforeEach(() => {
+    vi.stubGlobal("localStorage", memoryStorage());
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const payload = url.includes("/v1/competitions?") ? { competitions: [competition] }
+        : url.includes("/v1/fixtures?") ? { date: "2026-09-29", groups: [{ competition, fixtures: [derbyFixture, plain] }] }
+        : url.includes("/context") ? context : url.includes("/live") ? liveMatch : {};
+      return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+    }));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("labels a derby without a forecast and explains it in the expanded detail", async () => {
+    await act(async () => { render(<FixtureExplorer initialDate="2026-09-29" />); });
+    const badge = await screen.findByTitle("Derby: North London derby");
+    expect(badge).toHaveTextContent("Derby");
+    fireEvent.click(badge.closest("button")!);
+    expect(await screen.findByText("North London derby")).toBeInTheDocument();
+    expect(screen.getByText(/does not change the forecast/)).toBeInTheDocument();
+  });
+
+  it("hides or isolates rivalries locally and remembers the choice", async () => {
+    await act(async () => { render(<FixtureExplorer initialDate="2026-09-29" />); });
+    await screen.findByText("Brentford");
+    const fixtureRequests = () => vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes("/v1/fixtures?")).length;
+    const before = fixtureRequests();
+    fireEvent.change(screen.getByLabelText("Derbies & rivalries"), { target: { value: "exclude" } });
+    await waitFor(() => expect(screen.queryByText("Tottenham Hotspur")).not.toBeInTheDocument());
+    expect(screen.getByText("Brentford")).toBeInTheDocument();
+    expect(window.localStorage.getItem("matchforge.rivalry-filter")).toBe("exclude");
+    fireEvent.change(screen.getByLabelText("Derbies & rivalries"), { target: { value: "only" } });
+    await waitFor(() => expect(screen.queryByText("Brentford")).not.toBeInTheDocument());
+    expect(screen.getByText("Tottenham Hotspur")).toBeInTheDocument();
+    expect(fixtureRequests()).toBe(before);
+    fireEvent.click(screen.getByRole("button", { name: "Reset Filters" }));
+    await screen.findByText("Brentford");
+    expect(window.localStorage.getItem("matchforge.rivalry-filter")).toBeNull();
+  });
+
+  it("applies a remembered choice on the next visit", async () => {
+    window.localStorage.setItem("matchforge.rivalry-filter", "exclude");
+    await act(async () => { render(<FixtureExplorer initialDate="2026-09-29" />); });
+    await screen.findByText("Brentford");
+    expect(screen.queryByText("Tottenham Hotspur")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Derbies & rivalries")).toHaveValue("exclude");
+  });
+});
+
 describe("FixtureExplorer", () => {
   it.each([undefined, null, "UNKNOWN", "REGULATION_90", "EXTRA_TIME", "PENALTY_SHOOTOUT"])("preserves score basis %s without inferring it", (basis) => {
     const parsed = parseFixtureGroups({ groups: [{ competition, fixtures: [{ ...fixture, result_score_basis: basis }] }] });

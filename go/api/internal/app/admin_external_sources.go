@@ -15,6 +15,9 @@ type ExternalSourceRuntime struct {
 	Engine             string     `json:"engine"`
 	Lifecycle          string     `json:"lifecycle"`
 	Version            *int       `json:"version"`
+	Candidate          *int       `json:"candidate_version"`
+	ActivationReady    bool       `json:"activation_ready"`
+	Removable          bool       `json:"removable"`
 	LastSuccess        *time.Time `json:"last_success"`
 	Associated         int        `json:"associated"`
 	SettlementEligible int        `json:"settlement_eligible"`
@@ -103,7 +106,16 @@ func externalSourceCodes(ctx context.Context, tx pgx.Tx, search string, paginati
 
 func sourceRuntime(ctx context.Context, tx pgx.Tx, codes []string, day time.Time) (map[string]ExternalSourceRuntime, error) {
 	rows, err := tx.Query(ctx, `SELECT source.source_code,coalesce(settings.engine,'UNKNOWN'),
-	    coalesce(settings.lifecycle,'UNKNOWN'),settings.approved_version,latest.collected_at,assessment.associated,assessment.eligible
+	    coalesce(settings.lifecycle,'UNKNOWN'),settings.approved_version,settings.candidate_version,
+	    coalesce(settings.reviewed_at IS NOT NULL
+	        AND (settings.engine='CUSTOM' OR (settings.engine='DECLARATIVE' AND settings.candidate_version IS NOT NULL))
+	        AND (settings.lifecycle<>'ACTIVE' OR settings.approved_version IS DISTINCT FROM settings.candidate_version)
+	        AND (`+qualifiedExternalTests("settings.source_code", "settings.candidate_version", "settings.reviewed_at")+`),false),
+	    settings.lifecycle='DRAFT' AND settings.candidate_version IS NULL
+	        AND NOT EXISTS (SELECT 1 FROM football.external_source_reviews WHERE source_code=source.source_code)
+	        AND NOT EXISTS (SELECT 1 FROM football.external_source_lifecycle_events WHERE source_code=source.source_code)
+	        AND NOT EXISTS (SELECT 1 FROM football.external_prediction_collection_attempts WHERE source_code=source.source_code),
+	    latest.collected_at,assessment.associated,assessment.eligible
 		FROM football.external_prediction_sources source
 		LEFT JOIN football.external_source_settings settings USING(source_code)
 		LEFT JOIN LATERAL (
@@ -132,7 +144,8 @@ func sourceRuntime(ctx context.Context, tx pgx.Tx, codes []string, day time.Time
 	for rows.Next() {
 		var code string
 		var item ExternalSourceRuntime
-		if err := rows.Scan(&code, &item.Engine, &item.Lifecycle, &item.Version, &item.LastSuccess, &item.Associated, &item.SettlementEligible); err != nil {
+		if err := rows.Scan(&code, &item.Engine, &item.Lifecycle, &item.Version, &item.Candidate,
+			&item.ActivationReady, &item.Removable, &item.LastSuccess, &item.Associated, &item.SettlementEligible); err != nil {
 			return nil, err
 		}
 		result[code] = item

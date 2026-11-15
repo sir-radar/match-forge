@@ -60,6 +60,19 @@ export type Fixture = {
   lifecycle_state: FixtureLifecycle;
   recovery_blocker?: RecoveryBlocker;
   goal_scorers: LiveEvent[];
+  rivalry: FixtureRivalry | null;
+};
+
+const rivalryKinds = ["DERBY", "RIVALRY"] as const;
+const rivalryTypes = ["SAME_CITY", "REGIONAL", "HISTORIC", "CULTURAL_OR_POLITICAL", "INSTITUTIONAL"] as const;
+
+/** Display-only registry membership. Never a forecast input or an unpredictability claim. */
+export type FixtureRivalry = {
+  id: string;
+  name: string;
+  kind: (typeof rivalryKinds)[number];
+  types: (typeof rivalryTypes)[number][];
+  summary: string;
 };
 
 export const fixtureLifecycles = ["UPCOMING", "LIVE", "AWAITING_RESULT", "RECOVERY_IN_PROGRESS", "RECOVERY_BLOCKED", "FINISHED", "NOT_PLAYED"] as const;
@@ -285,6 +298,7 @@ export type ExternalPrediction = {
   result_score_basis: string | null;
   result_provider: string | null;
   result_updated_at: string | null;
+  rivalry: FixtureRivalry | null;
 };
 
 export type ExternalAssociation = {
@@ -713,6 +727,7 @@ export function parsePredictions(value: unknown): ExternalPrediction[] {
       result_score_basis: item.result_score_basis === undefined ? null : nullableText(item.result_score_basis, "result_score_basis"),
       result_provider: item.result_provider === undefined ? null : nullableText(item.result_provider, "result_provider"),
       result_updated_at: item.result_updated_at === undefined ? null : nullableTimestamp(item.result_updated_at, "result_updated_at"),
+      rivalry: parseFixtureRivalry(item.rivalry),
     };
   });
 }
@@ -762,6 +777,8 @@ export function parseExternalSourceRegistry(value: unknown) {
         const state = object(value, "source runtime");
         return [code, { engine: text(state.engine, "engine"), lifecycle: text(state.lifecycle, "lifecycle"),
           version: state.version === null ? null : integer(state.version, "version", 1),
+          candidate_version: state.candidate_version == null ? null : integer(state.candidate_version, "candidate_version", 1),
+          activation_ready: state.activation_ready === true, removable: state.removable === true,
           last_success: nullableTimestamp(state.last_success, "last_success"),
           associated: integer(state.associated, "associated", 0), settlement_eligible: integer(state.settlement_eligible, "settlement_eligible", 0) }] as const;
       })),
@@ -780,6 +797,8 @@ export function parseExternalCollectionActivity(value: unknown) {
     const attempt = object(entry, "collection attempt");
     return {
       id: text(attempt.id, "id"), source: text(attempt.source, "source"),
+      source_code: attempt.source_code === undefined ? "" : text(attempt.source_code, "source_code"),
+      lifecycle: attempt.lifecycle === undefined ? "UNKNOWN" : text(attempt.lifecycle, "lifecycle"),
       prediction_date: text(attempt.prediction_date, "prediction_date"),
       recorded_at: timestamp(attempt.recorded_at, "recorded_at"),
       status: text(attempt.status, "status"), attempted: boolean(attempt.attempted, "attempted"),
@@ -799,6 +818,11 @@ export function parseExternalCollectionActivity(value: unknown) {
     successful: integer(data.successful, "successful", 0), partial: integer(data.partial, "partial", 0),
     failed: integer(data.failed, "failed", 0), skipped: integer(data.skipped, "skipped", 0),
     last_success: nullableTimestamp(data.last_success, "last_success"),
+    active_runs: (data.active_runs == null ? [] : array(data.active_runs, "active_runs")).map((value) => {
+      const run = object(value, "active run");
+      return { run_id: text(run.run_id, "run_id"), status: text(run.status, "status"), source_code: text(run.source_code, "source_code"),
+        operation: text(run.operation, "operation"), prediction_date: run.prediction_date == null ? null : text(run.prediction_date, "prediction_date") };
+    }),
     daily: (data.daily === undefined ? [] : array(data.daily, "daily")).map((value) => {
       const day = object(value, "collection day");
       return { day: text(day.day, "day"), attempted: integer(day.attempted, "attempted", 0),
@@ -973,6 +997,20 @@ function parseFixture(value: unknown): Fixture {
     stale: item.stale === undefined ? false : boolean(item.stale, "stale"),
     ...parseLifecycle(item),
     goal_scorers: item.goal_scorers === undefined ? [] : array(item.goal_scorers, "goal_scorers").map(parseLiveEvent),
+    rivalry: parseFixtureRivalry(item.rivalry),
+  };
+}
+
+/** An absent field is an older API without the registry; both mean "no rivalry". */
+export function parseFixtureRivalry(value: unknown): FixtureRivalry | null {
+  if (value === undefined || value === null) return null;
+  const item = object(value, "rivalry");
+  return {
+    id: text(item.id, "rivalry.id"),
+    name: text(item.name, "rivalry.name"),
+    kind: oneOf(item.kind, "rivalry.kind", rivalryKinds),
+    types: array(item.types, "rivalry.types").map((type) => oneOf(type, "rivalry.types", rivalryTypes)),
+    summary: text(item.summary, "rivalry.summary"),
   };
 }
 
@@ -1247,4 +1285,83 @@ export function parseMarketCapabilitySummary(value: unknown): MarketCapabilitySu
       return { provider: text(candidate.provider, "provider"), resource: text(candidate.resource, "resource"), availability: enumMember(candidate.availability, ["SUPPORTED", "UNSUPPORTED", "PARTIAL", "UNKNOWN", "PLAN_RESTRICTED", "AUTHORIZATION_REQUIRED", "TEMPORARILY_UNAVAILABLE"], "availability") };
     }),
   };
+}
+
+// Admin review of the rivalry registry (GET /v1/admin/rivalries).
+export type RivalryStatus = "VERIFIED" | "CANDIDATE" | "REJECTED" | "DISABLED";
+const rivalryStatuses: readonly RivalryStatus[] = ["VERIFIED", "CANDIDATE", "REJECTED", "DISABLED"];
+export type RivalryClub = { key: string; name: string; country: string; bound_teams: number };
+export type AdminRivalry = {
+  id: string; name: string; kind: FixtureRivalry["kind"]; types: FixtureRivalry["types"]; geographic_scope: string;
+  competition_scope: string[]; valid_from: string; valid_to: string | null; status: RivalryStatus; origin: string;
+  summary: string; clubs: RivalryClub[]; reviewed_by: string | null; reviewed_at: string | null; updated_at: string; revision: number;
+};
+export type RivalryReference = { kind: string; url: string | null; detail: string | null; retrieved_at: string | null };
+export type RivalryBinding = { club_key: string; team_id: string; team_name: string; country: string | null; status: "ACTIVE" | "REJECTED"; method: string; decided_by: string; decided_at: string };
+export type RivalryEvent = { id: number; action: string; actor: string; reason: string | null; created_at: string };
+export type AdminRivalryDetail = AdminRivalry & { notes: string | null; source_references: RivalryReference[]; bindings: RivalryBinding[]; events: RivalryEvent[] };
+export type RivalryTeam = { team_id: string; name: string; country: string | null; bound_club: string | null };
+
+function parseAdminRivalry(value: unknown): AdminRivalry {
+  const item = object(value, "rivalry");
+  const fixture = parseFixtureRivalry({ id: item.id, name: item.name, kind: item.kind, types: item.types, summary: item.summary })!;
+  return {
+    ...fixture,
+    geographic_scope: text(item.geographic_scope, "geographic_scope"),
+    competition_scope: array(item.competition_scope, "competition_scope").map((scope) => text(scope, "competition_scope")),
+    valid_from: text(item.valid_from, "valid_from"),
+    valid_to: nullableText(item.valid_to, "valid_to"),
+    status: oneOf(item.status, "status", rivalryStatuses),
+    origin: text(item.origin, "origin"),
+    clubs: array(item.clubs, "clubs").map((entry) => {
+      const club = object(entry, "club");
+      return { key: text(club.key, "club.key"), name: text(club.name, "club.name"), country: text(club.country, "club.country"), bound_teams: integer(club.bound_teams, "club.bound_teams", 0) };
+    }),
+    reviewed_by: nullableText(item.reviewed_by, "reviewed_by"),
+    reviewed_at: nullableTimestamp(item.reviewed_at, "reviewed_at"),
+    updated_at: timestamp(item.updated_at, "updated_at"),
+    revision: integer(item.revision, "revision", 1),
+  };
+}
+
+export function parseAdminRivalryPage(value: unknown): { rivalries: AdminRivalry[]; counts: Partial<Record<RivalryStatus, number>>; pagination: Pagination } {
+  const envelope = object(value, "rivalries response");
+  const counts = object(envelope.counts, "counts");
+  return {
+    rivalries: array(envelope.rivalries, "rivalries").map(parseAdminRivalry),
+    counts: Object.fromEntries(rivalryStatuses.filter((status) => counts[status] !== undefined).map((status) => [status, integer(counts[status], status, 0)])),
+    pagination: parsePagination(envelope.pagination),
+  };
+}
+
+export function parseAdminRivalryDetail(value: unknown): AdminRivalryDetail {
+  const item = object(value, "rivalry detail");
+  return {
+    ...parseAdminRivalry(item),
+    notes: nullableText(item.notes, "notes"),
+    source_references: array(item.source_references, "source_references").map((entry) => {
+      const reference = object(entry, "reference");
+      const optional = (field: string) => reference[field] === undefined ? null : nullableText(reference[field], field);
+      return { kind: text(reference.kind, "reference.kind"), url: optional("url"), detail: optional("detail"), retrieved_at: optional("retrieved_at") };
+    }),
+    bindings: array(item.bindings, "bindings").map((entry) => {
+      const binding = object(entry, "binding");
+      return {
+        club_key: text(binding.club_key, "club_key"), team_id: text(binding.team_id, "team_id"), team_name: text(binding.team_name, "team_name"),
+        country: nullableText(binding.country, "country"), status: oneOf(binding.status, "binding.status", ["ACTIVE", "REJECTED"] as const),
+        method: text(binding.method, "method"), decided_by: text(binding.decided_by, "decided_by"), decided_at: timestamp(binding.decided_at, "decided_at"),
+      };
+    }),
+    events: array(item.events, "events").map((entry) => {
+      const event = object(entry, "event");
+      return { id: integer(event.id, "event.id", 1), action: text(event.action, "action"), actor: text(event.actor, "actor"), reason: nullableText(event.reason, "reason"), created_at: timestamp(event.created_at, "created_at") };
+    }),
+  };
+}
+
+export function parseRivalryTeams(value: unknown): RivalryTeam[] {
+  return array(object(value, "teams response").teams, "teams").map((entry) => {
+    const team = object(entry, "team");
+    return { team_id: text(team.team_id, "team_id"), name: text(team.name, "name"), country: nullableText(team.country, "country"), bound_club: nullableText(team.bound_club, "bound_club") };
+  });
 }
