@@ -1,6 +1,6 @@
 # Forecast interpretation and market coverage
 
-Status: Phase 0 audit recorded 2026-11-15. Later sections are added as each phase lands.
+Status: Phases 0–4 implemented on branch `ft/forecast-interpretation-markets` (2026-11-15); Phases 5–6 are a gated backlog. Not deployed.
 
 This document covers how MatchForge turns a published MVP forecast into a plain
 reading and into football market selections, which markets it can and cannot
@@ -245,3 +245,136 @@ licensed data; it is listed in the backlog, not built.
 | Storage growth | About 110 KB per record before TOAST compression; one per forecast |
 | Slow source query | Team-scoped history function: 0.13 s per record on the operating copy (was 4.5 s with the unscoped function) |
 | Sportsbook rule differences | Equivalence stays `UNVERIFIED`; no selection is presented as a bookmaker market |
+
+## 6. Mathematical validation
+
+Code: `python/football/tests/test_market_projection.py`,
+`test_market_coverage.py`, `test_forecast_interpretation.py`,
+`test_market_reliability.py`.
+
+| Check | Evidence |
+| --- | --- |
+| 1X2 sums to 1; double chance and draw no bet equal sums of published 1X2 | Unit identities; 0 violations over 768 records from the operating copy |
+| BTTS, clean-sheet, team-to-score and total complements | Unit identities to 1e-9 |
+| Correct-score, winning-margin, exact-total and scoring-teams partitions | Sum of lower bounds ≤ 1 ≤ sum of upper bounds; 0 violations over 768 records |
+| Asian quarter and whole lines | Quarter line gives a half-loss share bounded around P(draw); whole line pushes exactly on the matching total |
+| AND versus OR | AND never exceeds either condition; OR equals P(A)+P(B)−P(A and B); the joint differs from the product of marginals |
+| Censored `5+` | Never reported as an exact score; bounds always contain the value from a 40×40 uncensored grid of the same model |
+| Golden comparison | On an exact grid the projector matches `score_products` to 1e-12 for handicaps, quarter totals and ranges |
+| Invalid input | Non-finite, negative, unnormalised and duplicate cells rejected; a published value outside its grid bounds fails the record |
+| Enumeration bound | Widening the censored enumeration fourfold changes no result; every parameter is within the proven bound |
+| Property test | 60 random censored grids keep bounds ordered and settlement sums consistent |
+
+On the operating copy (768 records): 59.3% of selections are exact; the 99th
+percentile interval width is 4.1 points. Wide intervals come from odd/even goals
+(median 4.8 points) and totals above 4.5 on high-scoring forecasts (up to 20.4
+points when about a fifth of the forecast lies in `5+` cells). Those are shown as
+ranges, never as a single number.
+
+Interpretation checks: every number in every statement is traced to the values
+stored with it; H2H, standings, injuries, lineups and causal words never appear;
+changed history withholds input statements; a wrong artifact withholds the
+arithmetic breakdown; output is byte-identical for the same forecast. On the
+operating copy 766 of 768 records re-verified inputs and arithmetic; 2 could not
+be reproduced and show the reduced reading.
+
+## 7. User experience verification
+
+- Unit (Vitest): `market-explorer.test.tsx` (contract parsing, statements,
+  ranking caveat, family filter, alias search, goal-line, handicap and team
+  selectors, threshold, comparison, unavailable list, lazy reliability, pending
+  states) and `fixture-explorer.test.tsx` (same forecast id, pending and error
+  states, no extra forecast requests).
+- Browser (Playwright, desktop 1440 px and iPhone 13): `e2e/fixtures.spec.ts`
+  "market explorer explains the forecast and its markets accessibly" checks the
+  reading, alias search, unavailable list, axe with no violations, no console
+  errors and no horizontal scroll. Screenshots are written to
+  `web/test-results/{desktop,mobile}-market-explorer.png`.
+- Manual run against the operating copy: pending state with retry, then the
+  stored reading and market list for a real fixture.
+
+Rendering: the fixture list and expanded panel were already client components
+loaded on expansion; the interpretation is computed and stored on the server and
+only rendered in the browser. Server-rendering an expanded panel would need the
+expanded fixture in the URL, which is outside this change.
+
+## 8. Model and data backlog
+
+Each item needs its own authorization; none is started here.
+
+| ID | Item | Needs |
+| --- | --- | --- |
+| FI-01 | Store exact goals beyond 4 in future forecasts (new `score_matrix_version`) so odd/even and high totals become exact | Publisher change for new forecasts only; old forecasts stay as published |
+| FI-02 | Period scores: qualify half-time and second-half scores from providers | Field coverage and score-basis qualification via the existing eligibility owners |
+| FI-03 | Period model (first/second half, HT/FT) | FI-02, a joint period distribution, walk-forward evaluation, publication decision |
+| FI-04 | Corner count model | Qualified corner history, NB/Poisson research reuse, evaluation, publication decision |
+| FI-05 | Card model and counting rule | Card-event qualification, booking-point rule, evaluation |
+| FI-06 | Team statistic models (shots, fouls, saves…) | Source definition agreement per statistic, count models |
+| FI-07 | Player markets | Canonical player identity, membership, expected minutes, nonappearance rules |
+| FI-08 | Goal sequence model (first goal, 1UP/2UP, timing) | Qualified ordered goal events |
+| FI-09 | Knockout and live models | Extra-time and shootout data; a live state model |
+| FI-10 | Cross-family joint models | Evidence of dependence between goals, corners, cards and players |
+| FI-11 | Pooled, governed market evaluation | Per-competition samples are all under 50 today; a pooled walk-forward evaluation under the evaluation policy |
+| FI-12 | Bookmaker equivalence checks | Rule-by-rule comparison per market; SportyBet publishes no per-market rules as text |
+| FI-13 | Optional licensed price comparison | Separate owner decision; licensed data; push-aware expected value |
+| FI-14 | Retire or rewrite `forecasting/explanation.py` | Its H2H and rest codes do not describe the champion |
+
+Phase 6 (continuous improvement): new families enter through the extension path
+in section 3. Reliability reports refresh with performance reports, so drift is
+visible per competition as forecasts settle. Retraining never edits an old
+forecast or its interpretation; a new forecast gets a new record.
+
+## 9. Compatibility and regression
+
+- Python: 2,542 of 2,543 non-integration tests pass. The one failure,
+  `test_pitchapi_rust_adapters.py::test_adapter_stops_waiting_for_a_hung_executable`,
+  fails identically on unmodified `main` in this environment.
+- Go: `go vet` and `go test ./internal/app` pass, including new endpoint tests.
+- Web: lint (one existing warning), type check, 291+ unit tests and the fixture
+  Playwright suite (27 cases, desktop and mobile) pass; production build succeeds.
+- The frozen performance report is unchanged (its reference test still passes);
+  reliability is a separate report kind.
+- External predictions: ingestion, association, settlement and
+  `selection_agreement` are untouched; nothing new depends on them or they on it.
+- Forecast rows, artifacts and model governance are untouched; interpretations
+  and reliability are new immutable read reports.
+- Migrations were applied, rolled back and re-applied on the isolated copy.
+
+## 10. Rollout and rollback
+
+Deploy order: migrations `202611160100` and `202611160200`, then the Python
+worker, the Go API and the web app. The migration queues one interpretation per
+fixture's current forecast (5,059 on the operating copy) and one reliability
+report per competition with forecasts (375). The existing public-report worker
+drains them in its normal batches; each interpretation takes about 0.13 s and
+about 21 KB after compression (about 110 MB in total).
+
+Verify after deploy: interpretation work drains with no `PUBLIC_REPORT_FAILED`
+rows; the endpoint returns `AVAILABLE` for an upcoming fixture; the Markets tab
+shows the explorer; the performance and external-prediction pages are unchanged.
+
+Rollback: revert the web app to restore the previous panel (the API additions
+are unused by it); revert the API and worker. The `Down` migrations refuse to run
+once immutable reports exist, matching the other read-report migrations, so the
+schema rolls forward; the extra report kinds are harmless to older code.
+
+## 11. Coverage summary
+
+| Family | Researched | Existing code found | Implemented | Tested | Evaluated | Publishable | Public | Next action |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A. Result | Yes | `score_products` (exact grids only) | Projected incl. DNB, no-bet, handicaps, margin, win to nil | Yes | Reliability for 1X2 and double chance; samples insufficient | Derived from the published distribution | Yes | FI-11, FI-12 |
+| B. Totals and team goals | Yes | Same | Projected incl. exact, ranges, odd/even, team markets | Yes | Over 1.5/2.5/3.5, BTTS, clean sheets; insufficient | Same | Yes | FI-01, FI-11 |
+| C. Correct score | Yes | Score grid | Projected 0–4 plus "any other" by result | Yes | Existing exact/top-3 score rates | Same | Yes | Multiscores need FI-12 |
+| D. Combined | Yes | `result_btts`, `result_totals` | AND and OR over one grid | Yes | Not yet | Same | Yes | FI-11 |
+| E. Periods | Yes | Catalogue targets | No | Catalogue | No | No | Explained | FI-02, FI-03 |
+| F. Sequence | Yes | Catalogue `SCORING_INTERVALS` | No | Catalogue | No | No | Explained | FI-08 |
+| G. Corners | Yes | Research models | No | Catalogue | No | No | Explained | FI-04 |
+| H. Cards | Yes | Catalogue | No | Catalogue | No | No | Explained | FI-05 |
+| I. Team statistics | Yes | Catalogue | No | Catalogue | No | No | Explained | FI-06 |
+| J. Players | Yes | Catalogue | No | Catalogue | No | No | Explained | FI-07 |
+| K. Knockout and live | Yes | None | No | Inventory | No | No | Explained | FI-09 |
+| L. Same-game | Yes | Catalogue joint targets | No | Inventory | No | No | Explained | FI-10 |
+
+Admin: blocked families keep their catalogue targets, so Market Readiness
+(`market_capabilities`) continues to diagnose them by input coverage, semantics,
+model, evaluation and publication. The public view shows only the plain reason.
