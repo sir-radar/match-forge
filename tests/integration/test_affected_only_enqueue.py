@@ -151,3 +151,40 @@ def test_unfinished_fixture_writes_do_not_queue_performance_reports(database):  
             (FIXTURE,),
         )
     assert _performance_generation(database) == finished + 2
+
+
+def test_rollback_replays_pending_days_and_reapply_restores_coalescing(database):  # noqa: F811
+    import subprocess
+    from pathlib import Path
+
+    prediction = imported(
+        database, pick(home_team="Nobody", away_team="Nowhere"), KICKOFF - timedelta(hours=5)
+    )
+    with psycopg.connect(database) as c:
+        expand_context_pending_days(c)
+    before = refresh_generation(database, prediction)
+    _insert_fixture(database, EXTRA_FIXTURES[0], KICKOFF)
+    migrations = Path(__file__).resolve().parents[2] / "infrastructure/migrations"
+
+    def goose(*command: str) -> None:
+        subprocess.run(
+            ["goose", "-dir", str(migrations), "postgres", database, *command],
+            check=True,
+            capture_output=True,
+            timeout=120,
+        )
+
+    goose("down-to", "202611160200")
+    # Down hands the still pending day to the restored direct trigger.
+    assert refresh_generation(database, prediction) == before + 1
+    with psycopg.connect(database) as c:
+        assert c.execute(
+            "SELECT to_regclass('football.external_context_pending_days')"
+        ).fetchone() == (None,)
+        assert expand_context_pending_days(c) == 0  # new code tolerates the old schema
+    _insert_fixture(database, EXTRA_FIXTURES[1], KICKOFF)
+    assert refresh_generation(database, prediction) == before + 2  # direct path again
+    goose("up")
+    _insert_fixture(database, EXTRA_FIXTURES[2], KICKOFF)
+    assert refresh_generation(database, prediction) == before + 2
+    assert _pending_days(database) == [KICKOFF.date()]
