@@ -25,6 +25,7 @@ from football.product.result_recovery import (
     RecoveryRequest,
     _explain_declined_replay,
     discover_unmapped_fixtures,
+    due_fixtures,
     recover_api_football_results,
     recover_provider_results,
     summarize_recovery,
@@ -376,6 +377,42 @@ def test_a_provider_cooldown_holds_requests_but_not_retained_evidence(
     assert world.calls == [] and report["failed"] == 1 and report["recovered"] == 1
     assert report["failure_reasons"] == {"PROVIDER_COOLDOWN": 1}
     assert world.state(872)[0] == "RECOVERED"
+
+
+def test_a_new_identity_decision_wakes_an_identity_blocked_fixture(
+    recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = ApiFootballWorld(recovery_connection, tmp_path, monkeypatch, {881: (OLD, "NS")})
+    fixture = world.fixture(881)
+    recovery_connection.execute(
+        """INSERT INTO football.product_result_recovery_state
+           (fixture_id,provider_code,purpose,outcome,attempts,first_checked_at,
+            last_checked_at,next_check_at)
+           VALUES(%s,'api_football','RECOVERY','IDENTITY_UNRESOLVED',1,
+                  clock_timestamp(),clock_timestamp(),clock_timestamp()+interval '7 days')""",
+        (fixture,),
+    )
+    recovery_connection.commit()
+
+    def due() -> list[UUID]:
+        return [
+            item.fixture_id
+            for item in due_fixtures(recovery_connection, "api_football", RecoveryRequest(4))
+        ]
+
+    assert due() == []
+    # A duplicate resolution naming the fixture as representative, recorded after
+    # the last check, makes it due without waiting out the 7-day recheck.
+    recovery_connection.execute(
+        """INSERT INTO football.fixture_identity_resolutions
+           (canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
+            resolution_status,resolution_reason,evidence_json,evidence_sha256,
+            resolution_version,created_at)
+           VALUES(%s,%s,%s,'UNIQUE','test','{}',repeat('0',64),'test',clock_timestamp())""",
+        (fixture, fixture, fixture),
+    )
+    recovery_connection.commit()
+    assert due() == [fixture]
 
 
 def _unmapped_retained_final(

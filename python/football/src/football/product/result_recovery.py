@@ -46,6 +46,16 @@ LEASE = timedelta(minutes=15)
 CORRECTION_SCHEDULE = (timedelta(days=1), timedelta(days=7), timedelta(days=28))
 CORRECTION_HORIZON = CORRECTION_SCHEDULE[-1] + timedelta(days=1)
 RESOLVED = frozenset({"RECOVERED", "CORRECTED", "VERIFIED_UNCHANGED"})
+# A newer identity decision for the fixture, its teams or its competition makes a
+# blocked fixture due at once instead of waiting out its recheck.
+_IDENTITY_WAKE = """EXISTS (
+    SELECT 1 FROM football.product_identity_admissions a
+    WHERE a.decided_at>s.last_checked_at
+      AND a.canonical_id IN (f.home_team_id,f.away_team_id,f.competition_id))
+ OR EXISTS (
+    SELECT 1 FROM football.fixture_identity_resolutions r
+    WHERE r.representative_fixture_id=f.fixture_id AND r.active
+      AND r.created_at>s.last_checked_at)"""
 _EXACT_MAPPING = """m.valid_to IS NULL AND m.mapping_confidence=1
     AND (m.valid_from IS NULL OR m.valid_from<=statement_timestamp())
     AND m.mapping_method IN ('deterministic','explicit_crosswalk','manual')"""
@@ -220,7 +230,8 @@ def due_fixtures(
           ON s.fixture_id=f.fixture_id AND s.provider_code=p.code
         WHERE f.identity_status='VERIFIED'
           AND (%(manual)s OR s.fixture_id IS NULL OR s.next_check_at<=statement_timestamp()
-               OR s.purpose<>t.purpose OR m.created_at>s.last_checked_at)
+               OR s.purpose<>t.purpose OR m.created_at>s.last_checked_at
+               OR (s.outcome='IDENTITY_UNRESOLVED' AND ({_IDENTITY_WAKE})))
         ORDER BY f.kickoff_at,f.fixture_id""",
         {
             "provider": provider,
@@ -250,7 +261,7 @@ def discover_unmapped_fixtures(
     observation resolves to the fixture and records the mapping and its decision.
     """
     rows = connection.execute(
-        """WITH evidence AS MATERIALIZED (
+        f"""WITH evidence AS MATERIALIZED (
             SELECT DISTINCT ON (o.provider_match_id) o.provider_match_id,
                    o.provider_competition_id,o.provider_home_team_id,
                    o.provider_away_team_id,o.kickoff_at
@@ -294,9 +305,11 @@ def discover_unmapped_fixtures(
         SELECT m.fixture_id,m.provider_match_id,(m.kickoff_at AT TIME ZONE 'UTC')::date,
                m.kickoff_at,'RECOVERY',COALESCE(s.attempts,0),s.outcome,s.last_checked_at
         FROM matched m
+        JOIN football.product_fixtures f ON f.fixture_id=m.fixture_id
         LEFT JOIN football.product_result_recovery_state s
           ON s.fixture_id=m.fixture_id AND s.provider_code=%(provider)s
         WHERE %(manual)s OR s.fixture_id IS NULL OR s.next_check_at<=statement_timestamp()
+           OR ({_IDENTITY_WAKE})
         ORDER BY m.kickoff_at,m.fixture_id""",
         {
             "provider": provider,

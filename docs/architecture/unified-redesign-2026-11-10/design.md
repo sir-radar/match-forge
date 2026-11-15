@@ -216,7 +216,12 @@ pass. A deadline or the live-sync reserve holds requests only: every selected
 date still replays retained evidence, is classified against the provider's
 date window and records its outcome and next check, so a held provider never
 makes later runs select the same dates again. A new exact mapping makes a
-blocked fixture due at once.
+blocked fixture due at once, and so does a newer identity admission for its
+teams or competition or a duplicate resolution naming it as representative.
+The duplicate worklist (`identity-backlog`) also reviews provisional overdue
+fixtures whose verified twin already finished, and twins at the kickoff the
+fixture's own provider now reports; it proposes, and the Resolution Center
+applies.
 
 Each run splits its date limit between the newest due dates and the dates that
 have waited longest. Retry delays grow with the fixture's age and repeated
