@@ -1298,6 +1298,56 @@ remains with the existing advisory locks and work fences; lanes only decide
 which runs may be active together. The Admin page mirrors the mapping to
 disable only conflicting actions.
 
+### Committed product events
+
+P04 delivers committed backend changes to open browsers without browser polling.
+Provider acquisition stays backend-owned and unchanged; FotMob and PitchAPI are
+still polled by the P03 scheduler. The wire contract is
+[`product-event-v1`](../schemas/contracts/product-event-v1.schema.json).
+
+Statement triggers on the existing publication tables stage one event per
+changed entity, scope and transaction in `football.product_events`. The writers,
+fences and work owners do not change. A rejected or rolled-back write leaves no
+event, and an unchanged repeat write stages nothing. At commit a deferred
+constraint trigger:
+
+1. rechecks `football.authorize_worker_publication()`, so a worker that lost its
+   sync-run lease cannot commit the change or its event;
+2. locks the touched `football.product_event_streams` rows in scope order;
+3. bumps `football.product_event_entities` versions in entity order;
+4. assigns gapless offsets per scope and sends `pg_notify('matchforge_product_events')`.
+
+Offsets are assigned while the scope row is locked until commit, so a later
+offset can never commit before an earlier one. A sequence or UUID is not used as
+the order. These are the last locks a transaction takes, and they are held only
+for the commit itself.
+
+| Scope | Producers | Readers |
+| --- | --- | --- |
+| `fixtures:<day>` | `product_fixtures`, live fixture and resource observations, forecasts, result recovery state, identity resolutions, context and interpretation reports | Fixture explorer and expanded fixture |
+| `reports` | Performance and market reliability reports | Performance page |
+| `predictions` | External predictions, settlement revisions, comparison reports | Predictions page |
+| `admin:sync` | `product_sync_runs` status and progress | Data Sync, External Sources (Admin only) |
+
+`<day>` is the kickoff date in Africa/Lagos. A kickoff or identity change that
+moves a fixture between days publishes the same entity version in both scopes.
+Live observation refreshes that only extend `stale_after` publish a `freshness`
+change for in-play fixtures; other refreshes publish nothing.
+
+Events are invalidations with a safe payload. They name the resources a client
+must reload (`fixture`, `live`, `context` and so on). Resource responses carry
+the entity `version` and the scope `checkpoint` read in the same database
+snapshot, so a client never applies a response older than an event it has seen.
+
+`LISTEN/NOTIFY` only wakes the Go reader. The table is the replay source, and the
+reader also catches up on a short backend timer, so a missed notification or an
+API restart loses nothing. `football.prune_product_events` deletes events older
+than the retention window and advances `retained_after`; a client resuming from
+before it receives `reset` and reloads one snapshot. Pruning touches only this
+log, never source evidence, observations, forecasts or settlement revisions.
+Setting `matchforge.product_events = 'off'` on the database stops staging
+without a migration.
+
 ## API Boundary
 
 The Go API exposes only capabilities supported by executed data and evaluation gates.

@@ -1,0 +1,95 @@
+{
+  "$id": "https://matchforge.local/contracts/product-event-v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MatchForge committed product event stream, version 1",
+  "description": "Server-Sent Event data for /v1/events and /v1/admin/events. A change is visible only after its database transaction committed. Offsets are gapless and ordered within one scope. The SSE id of every change and heartbeat is the checkpoint after it.",
+  "oneOf": [
+    { "$ref": "#/$defs/change" },
+    { "$ref": "#/$defs/ready" },
+    { "$ref": "#/$defs/heartbeat" },
+    { "$ref": "#/$defs/reset" }
+  ],
+  "$defs": {
+    "scope": {
+      "type": "string",
+      "pattern": "^(fixtures:[0-9]{4}-[0-9]{2}-[0-9]{2}|reports|predictions|admin:sync)$",
+      "description": "fixtures:<Africa/Lagos kickoff day>, reports (competition reports), predictions (external predictions), admin:sync (Admin only)."
+    },
+    "checkpoint": {
+      "type": "string",
+      "maxLength": 512,
+      "pattern": "^v1(;(fixtures:[0-9]{4}-[0-9]{2}-[0-9]{2}|reports|predictions|admin:sync)=[0-9]{1,18})*$",
+      "description": "Opaque to clients. Committed offset per subscribed scope, sorted by scope."
+    },
+    "change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "change_id", "scope", "offset", "entity_type", "entity_id", "version", "previous_version", "changes", "invalidates", "payload", "published_at"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "change_id": { "type": "string", "format": "uuid" },
+        "scope": { "$ref": "#/$defs/scope" },
+        "offset": { "type": "integer", "minimum": 1 },
+        "entity_type": { "enum": ["fixture", "sync_run", "report", "prediction"] },
+        "entity_id": { "type": "string", "format": "uuid" },
+        "version": { "type": "integer", "minimum": 1, "description": "Entity version assigned at commit; shared by every scope the change appears in." },
+        "previous_version": { "type": ["integer", "null"], "minimum": 1 },
+        "changes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["created", "kickoff", "status", "score", "identity", "details", "live", "events", "statistics", "lineups", "resource", "freshness", "forecast", "recovery", "context", "interpretation", "performance", "market_reliability", "comparison", "settlement", "captured", "run_status", "progress"] }
+        },
+        "invalidates": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["fixture", "live", "context", "forecasts", "interpretation", "performance", "market_reliability", "predictions", "sync_run"] }
+        },
+        "payload": {
+          "type": "object",
+          "description": "Safe minimal values. Null means unknown and is never zero. Never raw provider bodies, credentials, paths or evidence.",
+          "properties": {
+            "status": { "type": ["string", "null"] },
+            "home_score": { "type": ["integer", "null"] },
+            "away_score": { "type": ["integer", "null"] },
+            "score_basis": { "type": ["string", "null"] },
+            "kickoff_at": { "type": ["string", "null"], "format": "date-time" },
+            "stale_after": { "type": ["string", "null"], "format": "date-time" },
+            "last_fetched_at": { "type": ["string", "null"], "format": "date-time" },
+            "sync_type": { "type": "string" },
+            "settlement_state": { "type": "string" }
+          }
+        },
+        "published_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "ready": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["checkpoint", "scopes"],
+      "properties": {
+        "checkpoint": { "$ref": "#/$defs/checkpoint" },
+        "scopes": { "type": "array", "items": { "$ref": "#/$defs/scope" } }
+      }
+    },
+    "heartbeat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["at", "checkpoint"],
+      "properties": {
+        "at": { "type": "string", "format": "date-time", "description": "Connection liveness only. Says nothing about source freshness." },
+        "checkpoint": { "$ref": "#/$defs/checkpoint" }
+      }
+    },
+    "reset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "reason", "checkpoint"],
+      "properties": {
+        "scope": { "$ref": "#/$defs/scope" },
+        "reason": { "enum": ["retention_gap", "invalid_checkpoint", "checkpoint_ahead"] },
+        "checkpoint": { "$ref": "#/$defs/checkpoint" }
+      }
+    }
+  }
+}
