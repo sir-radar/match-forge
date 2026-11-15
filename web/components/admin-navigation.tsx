@@ -9,6 +9,7 @@ export function AdminNavigation() {
     <Link href="/admin/data-sync" aria-current={pathname === "/admin/data-sync" ? "page" : undefined}>Data Sync</Link>
     <Link href="/admin/resolution" aria-current={pathname === "/admin/resolution" ? "page" : undefined}>Resolution Center</Link>
     <Link href="/admin/external-sources" aria-current={pathname === "/admin/external-sources" ? "page" : undefined}>External Sources</Link>
+    <Link href="/admin/rivalries" aria-current={pathname === "/admin/rivalries" ? "page" : undefined}>Derbies &amp; Rivalries</Link>
     <Link href="/admin/storage" aria-current={pathname === "/admin/storage" ? "page" : undefined}>Storage Management</Link>
     <Link href="/admin/backup" aria-current={pathname === "/admin/backup" ? "page" : undefined}>Backup &amp; Recovery</Link>
   </nav>;

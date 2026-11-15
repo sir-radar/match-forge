@@ -1256,3 +1256,82 @@ export function parseMarketCapabilitySummary(value: unknown): MarketCapabilitySu
     }),
   };
 }
+
+// Admin review of the rivalry registry (GET /v1/admin/rivalries).
+export type RivalryStatus = "VERIFIED" | "CANDIDATE" | "REJECTED" | "DISABLED";
+const rivalryStatuses: readonly RivalryStatus[] = ["VERIFIED", "CANDIDATE", "REJECTED", "DISABLED"];
+export type RivalryClub = { key: string; name: string; country: string; bound_teams: number };
+export type AdminRivalry = {
+  id: string; name: string; kind: FixtureRivalry["kind"]; types: FixtureRivalry["types"]; geographic_scope: string;
+  competition_scope: string[]; valid_from: string; valid_to: string | null; status: RivalryStatus; origin: string;
+  summary: string; clubs: RivalryClub[]; reviewed_by: string | null; reviewed_at: string | null; updated_at: string; revision: number;
+};
+export type RivalryReference = { kind: string; url: string | null; detail: string | null; retrieved_at: string | null };
+export type RivalryBinding = { club_key: string; team_id: string; team_name: string; country: string | null; status: "ACTIVE" | "REJECTED"; method: string; decided_by: string; decided_at: string };
+export type RivalryEvent = { id: number; action: string; actor: string; reason: string | null; created_at: string };
+export type AdminRivalryDetail = AdminRivalry & { notes: string | null; source_references: RivalryReference[]; bindings: RivalryBinding[]; events: RivalryEvent[] };
+export type RivalryTeam = { team_id: string; name: string; country: string | null; bound_club: string | null };
+
+function parseAdminRivalry(value: unknown): AdminRivalry {
+  const item = object(value, "rivalry");
+  const fixture = parseFixtureRivalry({ id: item.id, name: item.name, kind: item.kind, types: item.types, summary: item.summary })!;
+  return {
+    ...fixture,
+    geographic_scope: text(item.geographic_scope, "geographic_scope"),
+    competition_scope: array(item.competition_scope, "competition_scope").map((scope) => text(scope, "competition_scope")),
+    valid_from: text(item.valid_from, "valid_from"),
+    valid_to: nullableText(item.valid_to, "valid_to"),
+    status: oneOf(item.status, "status", rivalryStatuses),
+    origin: text(item.origin, "origin"),
+    clubs: array(item.clubs, "clubs").map((entry) => {
+      const club = object(entry, "club");
+      return { key: text(club.key, "club.key"), name: text(club.name, "club.name"), country: text(club.country, "club.country"), bound_teams: integer(club.bound_teams, "club.bound_teams", 0) };
+    }),
+    reviewed_by: nullableText(item.reviewed_by, "reviewed_by"),
+    reviewed_at: nullableTimestamp(item.reviewed_at, "reviewed_at"),
+    updated_at: timestamp(item.updated_at, "updated_at"),
+    revision: integer(item.revision, "revision", 1),
+  };
+}
+
+export function parseAdminRivalryPage(value: unknown): { rivalries: AdminRivalry[]; counts: Partial<Record<RivalryStatus, number>>; pagination: Pagination } {
+  const envelope = object(value, "rivalries response");
+  const counts = object(envelope.counts, "counts");
+  return {
+    rivalries: array(envelope.rivalries, "rivalries").map(parseAdminRivalry),
+    counts: Object.fromEntries(rivalryStatuses.filter((status) => counts[status] !== undefined).map((status) => [status, integer(counts[status], status, 0)])),
+    pagination: parsePagination(envelope.pagination),
+  };
+}
+
+export function parseAdminRivalryDetail(value: unknown): AdminRivalryDetail {
+  const item = object(value, "rivalry detail");
+  return {
+    ...parseAdminRivalry(item),
+    notes: nullableText(item.notes, "notes"),
+    source_references: array(item.source_references, "source_references").map((entry) => {
+      const reference = object(entry, "reference");
+      const optional = (field: string) => reference[field] === undefined ? null : nullableText(reference[field], field);
+      return { kind: text(reference.kind, "reference.kind"), url: optional("url"), detail: optional("detail"), retrieved_at: optional("retrieved_at") };
+    }),
+    bindings: array(item.bindings, "bindings").map((entry) => {
+      const binding = object(entry, "binding");
+      return {
+        club_key: text(binding.club_key, "club_key"), team_id: text(binding.team_id, "team_id"), team_name: text(binding.team_name, "team_name"),
+        country: nullableText(binding.country, "country"), status: oneOf(binding.status, "binding.status", ["ACTIVE", "REJECTED"] as const),
+        method: text(binding.method, "method"), decided_by: text(binding.decided_by, "decided_by"), decided_at: timestamp(binding.decided_at, "decided_at"),
+      };
+    }),
+    events: array(item.events, "events").map((entry) => {
+      const event = object(entry, "event");
+      return { id: integer(event.id, "event.id", 1), action: text(event.action, "action"), actor: text(event.actor, "actor"), reason: nullableText(event.reason, "reason"), created_at: timestamp(event.created_at, "created_at") };
+    }),
+  };
+}
+
+export function parseRivalryTeams(value: unknown): RivalryTeam[] {
+  return array(object(value, "teams response").teams, "teams").map((entry) => {
+    const team = object(entry, "team");
+    return { team_id: text(team.team_id, "team_id"), name: text(team.name, "name"), country: nullableText(team.country, "country"), bound_club: nullableText(team.bound_club, "bound_club") };
+  });
+}
