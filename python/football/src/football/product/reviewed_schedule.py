@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, cast
+from typing import Any
 from uuid import UUID
 
 from psycopg import Connection
 
 from football.product.domain import stable_id
 from football.product.fixture_schedule import (
+    ApiFootballSchedule,
     retained_api_football_schedule,
     retained_fotmob_schedule,
     schedule_context,
@@ -58,15 +59,12 @@ def reviewed_schedule_move(
     ):
         raise ValueError("retained FotMob occurrence or schedule history contradicts the move")
 
-    bindings = _api_football_bindings(connection, target)
+    bindings = trusted_api_football_fixture_schedules(connection, verifier, target)
     if len(bindings) != 1:
         raise ValueError("schedule move requires one trusted API-Football fixture binding")
-    native, target_snapshot, league, home, away = bindings[0]
-    corroboration = retained_api_football_schedule(connection, verifier, target_snapshot, native)
+    target_snapshot, corroboration = bindings[0]
     if (
-        corroboration is None
-        or corroboration.native_context != (native, league, home, away)
-        or corroboration.kickoff != row.kickoff_at
+        corroboration.kickoff != row.kickoff_at
         or corroboration.round_name != incoming.round_name
         or previous.season != f"{corroboration.season}/{int(corroboration.season) + 1}"
         or stable_id("season", competition, corroboration.season) != season
@@ -87,7 +85,7 @@ def reviewed_schedule_move(
             "api_football": {
                 "snapshot_id": str(target_snapshot),
                 "sha256": corroboration.sha256,
-                "provider_match_id": native,
+                "provider_match_id": corroboration.native_context[0],
             },
         },
     )
@@ -156,35 +154,53 @@ def _scheduled_member(
     return member, competition, season, old_kickoff, origin
 
 
-def _api_football_bindings(
-    connection: Connection[Any], fixture: UUID
-) -> list[tuple[str, UUID, str, str, str]]:
-    return cast(
-        list[tuple[str, UUID, str, str, str]],
+def trusted_api_football_fixture_schedules(
+    connection: Connection[Any], verifier: RetainedIdentityVerifier, fixture: UUID
+) -> list[tuple[UUID, ApiFootballSchedule]]:
+    bindings = connection.execute(
+        """SELECT binding.provider_match_id,binding.source_snapshot_id,p.id,
+                  f.competition_id,f.home_team_id,f.away_team_id
+           FROM football.match_provider_mappings binding
+           JOIN football.providers p ON p.id=binding.provider_id AND p.code='api_football'
+           JOIN football.product_effective_fixtures f ON f.fixture_id=binding.match_id
+           WHERE binding.match_id=%s AND binding.valid_to IS NULL
+             AND binding.mapping_confidence=1
+             AND binding.mapping_method IN ('deterministic','manual','explicit_crosswalk')
+           LIMIT 2""",
+        (fixture,),
+    ).fetchall()
+    if len(bindings) != 1:
+        return []
+    native, snapshot, provider, competition, home, away = bindings[0]
+    proof = retained_api_football_schedule(connection, verifier, snapshot, native)
+    if proof is None or not _api_football_context_trusted(
+        connection, provider, proof.native_context[1:], competition, home, away
+    ):
+        return []
+    return [(snapshot, proof)]
+
+
+def _api_football_context_trusted(
+    connection: Connection[Any],
+    provider: UUID,
+    native: tuple[str, ...],
+    competition: UUID,
+    home: UUID,
+    away: UUID,
+) -> bool:
+    return (
         connection.execute(
-            """SELECT binding.provider_match_id,binding.source_snapshot_id,
-                      competition.provider_competition_id,
-                      home.provider_team_id,away.provider_team_id
-               FROM football.match_provider_mappings binding
-               JOIN football.providers p ON p.id=binding.provider_id AND p.code='api_football'
-               JOIN football.product_effective_fixtures f ON f.fixture_id=binding.match_id
-               JOIN football.competition_provider_mappings competition
-                 ON competition.provider_id=p.id AND competition.competition_id=f.competition_id
-                AND competition.valid_to IS NULL
-                AND football.product_mapping_trusted(
-                    'competition',competition.id,competition.competition_id)
-               JOIN football.product_effective_team_mappings home
-                 ON home.provider_id=p.id AND home.effective_team_id=f.home_team_id
-                AND home.valid_to IS NULL
-                AND football.product_mapping_trusted('team',home.id,home.effective_team_id)
-               JOIN football.product_effective_team_mappings away
-                 ON away.provider_id=p.id AND away.effective_team_id=f.away_team_id
-                AND away.valid_to IS NULL
-                AND football.product_mapping_trusted('team',away.id,away.effective_team_id)
-               WHERE binding.match_id=%s AND binding.valid_to IS NULL
-                 AND binding.mapping_confidence=1
-                 AND binding.mapping_method IN ('deterministic','manual','explicit_crosswalk')
-               LIMIT 2""",
-            (fixture,),
-        ).fetchall(),
+            """SELECT 1 FROM football.competition_provider_mappings cm
+           JOIN football.product_effective_team_mappings hm ON hm.provider_id=cm.provider_id
+           JOIN football.product_effective_team_mappings am ON am.provider_id=cm.provider_id
+           WHERE cm.provider_id=%s AND cm.provider_competition_id=%s
+             AND hm.provider_team_id=%s AND am.provider_team_id=%s
+             AND cm.valid_to IS NULL AND hm.valid_to IS NULL AND am.valid_to IS NULL
+             AND cm.competition_id=%s AND hm.effective_team_id=%s AND am.effective_team_id=%s
+             AND football.product_mapping_trusted('competition',cm.id,cm.competition_id)
+             AND football.product_mapping_trusted('team',hm.id,hm.effective_team_id)
+             AND football.product_mapping_trusted('team',am.id,am.effective_team_id)""",
+            (provider, *native, competition, home, away),
+        ).fetchone()
+        is not None
     )
