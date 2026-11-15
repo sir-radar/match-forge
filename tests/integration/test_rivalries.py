@@ -277,3 +277,33 @@ def test_maintenance_survives_a_discovery_outage(
     monkeypatch.setattr(maintenance, "fetch_wikidata", lambda: b'{"results":{"bindings":[]}}')
     assert maintenance.run_maintenance(connection, request, now)["status"] == "COMPLETED"
     assert "discovery" not in maintenance.run_maintenance(connection, request, now)
+
+
+def _table_digests(connection: psycopg.Connection[Any]) -> dict[str, str]:
+    tables = [
+        row[0]
+        for row in connection.execute(
+            "SELECT tablename FROM pg_tables WHERE schemaname='football' "
+            "AND tablename NOT LIKE 'rivalry\\_%' ORDER BY tablename"
+        )
+    ]
+    digests = {}
+    for table in tables:
+        row = connection.execute(
+            f"SELECT md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) "
+            f"FROM football.{table} t"
+        ).fetchone()
+        assert row is not None
+        digests[table] = str(row[0])
+    return digests
+
+
+def test_maintenance_never_writes_outside_the_registry(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    """Forecasts, features, fixtures and every other table are byte-identical."""
+    before = _table_digests(connection)
+    request = maintenance.MaintenanceRequest(DEFAULT_REGISTRY_PATH, tmp_path, discover=False)
+    result = maintenance.run_maintenance(connection, request)
+    assert result["bindings"]["bound"] > 0
+    assert _table_digests(connection) == before

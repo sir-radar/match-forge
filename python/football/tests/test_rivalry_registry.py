@@ -175,3 +175,21 @@ def test_parse_wikidata_keeps_two_club_items_only() -> None:
 def test_slug_is_ascii_and_bounded() -> None:
     assert slug("Derby de Lisboa – Clássico") == "derby-de-lisboa-classico"
     assert len(slug("x" * 400)) == 120
+
+
+def test_forecasting_code_never_reads_the_rivalry_registry() -> None:
+    """Rivalry flags are display-only: no modelling, feature or forecast module may see them."""
+    source = Path(__file__).resolve().parents[1] / "src" / "football"
+    allowed = {source / "rivalries", source / "product" / "cli.py"}
+    offenders = [
+        str(path.relative_to(source))
+        for path in source.rglob("*.py")
+        if not any(path == item or item in path.parents for item in allowed)
+        and ("rivalr" in path.read_text(encoding="utf-8").lower())
+    ]
+    assert offenders == []
+    migrations = Path(__file__).resolve().parents[3] / "infrastructure" / "migrations"
+    for migration in sorted(migrations.glob("*.sql")):
+        text = migration.read_text(encoding="utf-8")
+        if "rivalry_definitions" in text:
+            assert migration.name == "202611170100_rivalry_registry.sql"
