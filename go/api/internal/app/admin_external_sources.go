@@ -14,6 +14,11 @@ type ExternalSourceRegistry struct {
 	Sources    []ExternalPredictionSource `json:"sources"`
 	Pagination Pagination                 `json:"pagination"`
 	Registered int                        `json:"registered"`
+	Active     int                        `json:"active"`
+	Paused     int                        `json:"paused"`
+	Retired    int                        `json:"retired"`
+	Pending    int                        `json:"pending"`
+	Attention  int                        `json:"attention"`
 	Enabled    int                        `json:"enabled"`
 }
 
@@ -45,8 +50,17 @@ func readExternalSourceRegistry(ctx context.Context, tx pgx.Tx, search string, f
 	registry := ExternalSourceRegistry{Sources: []ExternalPredictionSource{}}
 	var total int
 	err := tx.QueryRow(ctx, `SELECT count(*),count(*) FILTER (WHERE adapter_status='ENABLED'),
-		count(*) FILTER (WHERE `+externalSourceRegistryMatches+`)
-		FROM football.external_prediction_sources`, search).Scan(&registry.Registered, &registry.Enabled, &total)
+		count(*) FILTER (WHERE `+externalSourceRegistryMatches+`),
+		count(*) FILTER (WHERE lifecycle='ACTIVE'),
+		count(*) FILTER (WHERE lifecycle='PAUSED'),
+		count(*) FILTER (WHERE lifecycle='RETIRED'),
+		count(*) FILTER (WHERE lifecycle IN ('DRAFT','CONFIGURING')),
+		count(*) FILTER (WHERE lifecycle='CUSTOM_ADAPTER_REQUIRED'
+		  OR automated_access_status IN ('TECHNICALLY_UNAVAILABLE','AUTH_REQUIRED','PAID_ONLY','PARSER_BROKEN'))
+		FROM football.external_prediction_sources
+		LEFT JOIN football.external_source_settings USING(source_code)`, search).
+		Scan(&registry.Registered, &registry.Enabled, &total, &registry.Active,
+			&registry.Paused, &registry.Retired, &registry.Pending, &registry.Attention)
 	if err != nil {
 		return registry, err
 	}

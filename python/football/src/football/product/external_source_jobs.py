@@ -62,11 +62,11 @@ def read_source(connection: Connection[Any], code: str, *, approved: bool = Fals
         JOIN football.external_prediction_sources registry USING(source_code)
         LEFT JOIN football.external_source_versions version
           ON version.source_code=settings.source_code AND version.version=settings.{pointer}
-        WHERE settings.source_code=%s AND settings.lifecycle<>'RETIRED'""",
+        WHERE settings.source_code=%s""",
         (code,),
     ).fetchone()
     if value is None:
-        raise ValueError("Source does not exist or has been retired")
+        raise ValueError("Source does not exist")
     return Source(*value)
 
 

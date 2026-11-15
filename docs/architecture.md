@@ -1430,6 +1430,13 @@ existing market normalizer. Test previews store only normalized fields plus
 counts and issue codes. Site HTML is held in memory. Pages that require scripts,
 credentials or unsupported navigation need a reviewed deployed adapter.
 
+Retirement stops new collection and keeps the original source identity,
+versions, picks, associations, settlements and recorded attempts. Reactivation
+requires a new access review and new passing tests. Restoring an approved
+version selects it as a candidate so the owner can review the change. Removal
+is available for unused drafts, with database references preventing deletion
+when historical records exist.
+
 #### Admin collection history
 
 The External Prediction Sources Admin page separates prediction-day

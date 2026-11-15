@@ -185,6 +185,11 @@ paths:
                   pagination: { $ref: '#/components/schemas/Pagination' }
                   registered: { type: integer, minimum: 0 }
                   enabled: { type: integer, minimum: 0 }
+                  active: { type: integer, minimum: 0 }
+                  paused: { type: integer, minimum: 0 }
+                  retired: { type: integer, minimum: 0 }
+                  pending: { type: integer, minimum: 0 }
+                  attention: { type: integer, minimum: 0 }
         '400': { description: Invalid date, search or pagination }
         '403': { $ref: '#/components/responses/AdminDenied' }
         '503': { $ref: '#/components/responses/Unavailable' }
@@ -234,7 +239,7 @@ paths:
               additionalProperties: false
               required: [action]
               properties:
-                action: { enum: [configure, inspect, test, review_access, activate] }
+                action: { enum: [configure, inspect, test, review_access, activate, pause, resume, retire, restore, remove_draft] }
                 version: { type: [integer, 'null'], minimum: 1 }
                 configuration: { type: object }
                 date: { type: string, format: date }

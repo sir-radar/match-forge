@@ -25,7 +25,7 @@ export type ManagedSourceData = {
   schedule_hour: number | null;
   versions: { version: number; origin: string; created_at: string }[];
   reviews: SourceReview[];
-  events: { event_id: string; action: string; reason: string; recorded_at: string }[];
+  events: { event_id: string; action: string; reason: string; recorded_at: string; configuration_version: number | null }[];
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {

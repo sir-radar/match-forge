@@ -24,13 +24,19 @@ func changeExternalSettings(ctx context.Context, tx pgx.Tx, code string, input e
 		return reviewExternalAccess(ctx, tx, code, state, input)
 	case "activate":
 		return approveExternalSource(ctx, tx, code, state, input)
+	case "pause", "resume", "retire":
+		return changeExternalLifecycle(ctx, tx, code, state, input)
+	case "restore":
+		return restoreExternalConfiguration(ctx, tx, code, state, input)
+	case "remove_draft":
+		return removeExternalDraft(ctx, tx, code, state)
 	default:
 		return errSourceRequest
 	}
 }
 
 func saveExternalConfiguration(ctx context.Context, tx pgx.Tx, code string, state externalSourceSettings, input externalSourceInput) error {
-	if state.Engine != "DECLARATIVE" || state.Lifecycle == "RETIRED" || !sameExternalVersion(state.Candidate, input.Version) {
+	if state.Engine != "DECLARATIVE" || !sameExternalVersion(state.Candidate, input.Version) {
 		return errSourceTransition
 	}
 	var definition map[string]json.RawMessage
@@ -55,7 +61,7 @@ func sameExternalVersion(left, right *int) bool {
 }
 
 func reviewExternalAccess(ctx context.Context, tx pgx.Tx, code string, state externalSourceSettings, input externalSourceInput) error {
-	if state.Lifecycle == "RETIRED" || (state.Engine != "DECLARATIVE" && state.Engine != "CUSTOM") {
+	if state.Engine != "DECLARATIVE" && state.Engine != "CUSTOM" {
 		return errSourceTransition
 	}
 	_, err := tx.Exec(ctx, `UPDATE football.external_source_settings
@@ -113,6 +119,70 @@ func recordExternalAction(ctx context.Context, tx pgx.Tx, code string, input ext
 	return err
 }
 
+func changeExternalLifecycle(ctx context.Context, tx pgx.Tx, code string, state externalSourceSettings, input externalSourceInput) error {
+	if state.Engine == "MANUAL" || state.Engine == "UNAVAILABLE" && input.Action != "retire" {
+		return errSourceTransition
+	}
+	next, adapter, err := externalLifecycleTransition(state, input.Action)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE football.external_source_settings SET lifecycle=$2,
+		reviewed_at=CASE WHEN $2='RETIRED' THEN NULL ELSE reviewed_at END WHERE source_code=$1`, code, next)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE football.external_prediction_sources SET adapter_status=$2
+		WHERE source_code=$1`, code, adapter); err != nil {
+		return err
+	}
+	input.Version = state.Approved
+	return recordExternalAction(ctx, tx, code, input)
+}
+
+func externalLifecycleTransition(state externalSourceSettings, action string) (string, string, error) {
+	switch {
+	case action == "pause" && state.Lifecycle == "ACTIVE":
+		return "PAUSED", "DISABLED", nil
+	case action == "resume" && state.Lifecycle == "PAUSED" &&
+		(state.Engine == "CUSTOM" || state.Approved != nil):
+		return "ACTIVE", "ENABLED", nil
+	case action == "retire" && state.Lifecycle != "RETIRED":
+		return "RETIRED", "DISABLED", nil
+	default:
+		return "", "", errSourceTransition
+	}
+}
+
+func restoreExternalConfiguration(ctx context.Context, tx pgx.Tx, code string, state externalSourceSettings, input externalSourceInput) error {
+	if state.Engine != "DECLARATIVE" || input.Version == nil {
+		return errSourceTransition
+	}
+	result, err := tx.Exec(ctx, `UPDATE football.external_source_settings SET candidate_version=$2
+		WHERE source_code=$1 AND EXISTS (SELECT 1 FROM football.external_source_lifecycle_events
+		  WHERE source_code=$1 AND action='activate' AND configuration_version=$2)`, code, input.Version)
+	if err != nil {
+		return err
+	}
+	if result.RowsAffected() != 1 {
+		return errSourceTransition
+	}
+	return recordExternalAction(ctx, tx, code, input)
+}
+
+func removeExternalDraft(ctx context.Context, tx pgx.Tx, code string, state externalSourceSettings) error {
+	if state.Lifecycle != "DRAFT" || state.Candidate != nil || state.Approved != nil {
+		return errSourceTransition
+	}
+	// The foreign keys block removal when any version, review, event,
+	// prediction or collection attempt depends on the source.
+	if _, err := tx.Exec(ctx, `DELETE FROM football.external_source_settings WHERE source_code=$1`, code); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM football.external_prediction_sources WHERE source_code=$1`, code)
+	return err
+}
+
 func (application *App) startExternalSourceJob(
 	response http.ResponseWriter, request *http.Request, store *PostgresProductStore, code string, input externalSourceInput,
 ) {
@@ -124,7 +194,7 @@ func (application *App) startExternalSourceJob(
 	var state struct {
 		Lifecycle string `json:"lifecycle"`
 	}
-	if json.Unmarshal(details, &state) != nil || state.Lifecycle == "RETIRED" {
+	if json.Unmarshal(details, &state) != nil || (state.Lifecycle == "RETIRED" && input.Action != "test") {
 		application.writeExternalSourceError(response, errSourceTransition)
 		return
 	}

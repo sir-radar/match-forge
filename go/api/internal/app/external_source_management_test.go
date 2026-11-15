@@ -35,6 +35,7 @@ func TestExternalSourceApprovalDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	verifyExternalApprovalEvidence(t, store, code, manage)
+	verifyExternalRetirement(t, store, code, manage)
 }
 
 func verifyExternalApprovalEvidence(t *testing.T, store *PostgresProductStore, code string, manage func(externalSourceInput) error) {
@@ -61,5 +62,24 @@ func verifyExternalApprovalEvidence(t *testing.T, store *PostgresProductStore, c
 	approve.Version = &stale
 	if err := manage(approve); !errors.Is(err, errSourceTransition) {
 		t.Fatalf("wrong revision activation returned %v", err)
+	}
+}
+
+func verifyExternalRetirement(t *testing.T, store *PostgresProductStore, code string, manage func(externalSourceInput) error) {
+	t.Helper()
+	for _, action := range []string{"pause", "resume", "retire"} {
+		if err := manage(externalSourceInput{Action: action, Reason: "lifecycle test"}); err != nil {
+			t.Fatalf("%s: %v", action, err)
+		}
+	}
+	if err := manage(externalSourceInput{Action: "resume"}); !errors.Is(err, errSourceTransition) {
+		t.Fatalf("retired source resumed: %v", err)
+	}
+	var reviews, versions int
+	err := store.pool.QueryRow(context.Background(), `SELECT
+		(SELECT count(*) FROM football.external_source_reviews WHERE source_code=$1),
+		(SELECT count(*) FROM football.external_source_versions WHERE source_code=$1)`, code).Scan(&reviews, &versions)
+	if err != nil || reviews != 2 || versions != 1 {
+		t.Fatalf("retirement affected retained evidence: reviews=%d versions=%d error=%v", reviews, versions, err)
 	}
 }

@@ -49,12 +49,14 @@ export async function SourceRegistry({ day, search, page }: { day: string; searc
   const query = new URLSearchParams({ date: day, page, q: search });
   const result = await adminGet(`/v1/admin/external-sources/registry?${query}`, parseRegistry);
   if (!result.ok) return <SectionFailure what="Source registry" failure={result.error} />;
-  const { sources, registered, enabled, pagination } = result.data;
+  const { sources, registered, enabled, pagination, active, paused, retired, pending, attention } = result.data;
   const pageHref = (number: number) => `${basePath}?${new URLSearchParams({ date: day, q: search, page: String(number) })}`;
   return <section className="space-y-3" aria-labelledby="source-registry-heading">
     <h2 id="source-registry-heading">Source Management</h2>
     <dl className="flex flex-wrap gap-x-8 gap-y-2">
       <div><dt>Registered sources</dt><dd className="text-xl font-semibold tabular-nums">{registered}</dd></div>
+      {[["Active", active], ["Paused", paused], ["Retired", retired], ["Setup pending", pending], ["Requires attention", attention]].map(([label, value]) =>
+        <div key={label}><dt>{label}</dt><dd className="text-xl font-semibold tabular-nums">{value ?? "Unavailable"}</dd></div>)}
       <div><dt>Enabled adapters</dt><dd className="text-xl font-semibold tabular-nums">{enabled}</dd></div>
     </dl>
     <Form action={basePath} prefetch={false} className="flex flex-wrap items-end gap-2">

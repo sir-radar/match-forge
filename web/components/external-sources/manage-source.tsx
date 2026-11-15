@@ -76,6 +76,10 @@ export function ManageExternalSource({ source, day }: { source: ManagedSourceDat
         action, version: source.candidate_version, ...extras,
         ...(owner ? { reason, confirmed } : {}),
       }, owner ? credential : undefined);
+      if (action === "remove_draft") {
+        router.push(`/admin/external-sources?date=${day}`);
+        return;
+      }
       setNotice(result.run_id ? "Job queued. Refresh when the run finishes." : "Source updated.");
       if (owner) {
         setCredential("");
@@ -89,14 +93,15 @@ export function ManageExternalSource({ source, day }: { source: ManagedSourceDat
     }
   }
 
-  const editable = source.engine === "DECLARATIVE" && source.lifecycle !== "RETIRED";
+  const editable = source.engine === "DECLARATIVE";
+  const retired = source.lifecycle === "RETIRED";
   const canTest = (editable && !!source.configuration && !!source.rights_review) || source.engine === "CUSTOM";
   const ownerDisabled = busy || !credential || !reason.trim() || !confirmed;
   return <section id="manage-source" className="space-y-4 rounded border border-[var(--line)] p-4" aria-labelledby="source-management-title">
     <h2 id="source-management-title">{source.name}</h2>
     <p>{source.lifecycle.toLowerCase().replaceAll("_", " ")} · {source.engine.toLowerCase()}</p>
     <p className="mf-muted">Candidate {source.candidate_version ?? "unconfigured"} · Approved {source.approved_version ?? "none"}</p>
-    {editable && <div className={controls}>
+    {editable && !retired && <div className={controls}>
       <label>Source timezone<input className={input} value={timezone} onChange={(event) => setTimezone(event.target.value)} maxLength={100} /></label>
       <button type="button" className={button} disabled={busy} onClick={() => void apply("inspect", { timezone })}>Inspect website</button>
     </div>}
@@ -122,13 +127,21 @@ export function ManageExternalSource({ source, day }: { source: ManagedSourceDat
       <p className="mf-muted">Record the access terms and restrictions. Activation requires passing tests on two dates, including a populated sample, after this review.</p>
       <div className={controls}>
         <button type="button" className={button} disabled={ownerDisabled} onClick={() => void apply("review_access", {}, true)}>Record access review</button>
+        {source.lifecycle === "ACTIVE" && <button type="button" className={button} disabled={ownerDisabled} onClick={() => void apply("pause", {}, true)}>Pause collection</button>}
+        {source.lifecycle === "PAUSED" && (source.approved_version !== null || source.engine === "CUSTOM") &&
+          <button type="button" className={button} disabled={ownerDisabled} onClick={() => void apply("resume", {}, true)}>Resume collection</button>}
+        {!retired && <button type="button" className={button} disabled={ownerDisabled} onClick={() => void apply("retire", {}, true)}>Retire source</button>}
+        {source.lifecycle === "DRAFT" && !source.configuration && !source.events.length && !source.reviews.length &&
+          <button type="button" className={button} disabled={ownerDisabled} onClick={() => void apply("remove_draft", {}, true)}>Remove unused draft</button>}
         {canTest && source.rights_review && <button type="button" className={button} disabled={ownerDisabled} onClick={() => void apply("activate", {}, true)}>Approve and activate</button>}
       </div>
     </details>}
     {source.reviews.length > 0 && <SourceReviews reviews={source.reviews}
       onSuggestion={editable ? setConfiguration : undefined} />}
     {source.versions.length > 0 && <details><summary className="cursor-pointer">Configuration history</summary>
-      <ul>{source.versions.map((version) => <li key={version.version}>Version {version.version} · {version.origin.toLowerCase()} · {version.created_at}</li>)}</ul>
+      <ul>{source.versions.map((version) => <li key={version.version}>Version {version.version} · {version.origin.toLowerCase()} · {version.created_at}
+        {source.events.some((event) => event.action === "activate" && event.configuration_version === version.version) &&
+          <button type="button" className={button} disabled={ownerDisabled} onClick={() => void apply("restore", { version: version.version }, true)}>Restore as candidate</button>}</li>)}</ul>
     </details>}
     {source.events.length > 0 && <details><summary className="cursor-pointer">Action history</summary>
       <ul>{source.events.map((item) => <li key={item.event_id}>{item.action.replaceAll("_", " ")} · {item.reason} · {item.recorded_at}</li>)}</ul>

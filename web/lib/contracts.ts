@@ -751,6 +751,11 @@ export function parseExternalSourceRegistry(value: unknown) {
     sources, pagination,
     registered: integer(envelope.registered, "registered", 0),
     enabled: integer(envelope.enabled, "enabled", 0),
+    active: envelope.active === undefined ? null : integer(envelope.active, "active", 0),
+    paused: envelope.paused === undefined ? null : integer(envelope.paused, "paused", 0),
+    retired: envelope.retired === undefined ? null : integer(envelope.retired, "retired", 0),
+    pending: envelope.pending === undefined ? null : integer(envelope.pending, "pending", 0),
+    attention: envelope.attention === undefined ? null : integer(envelope.attention, "attention", 0),
   };
 }
 
