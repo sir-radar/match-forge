@@ -207,3 +207,61 @@ func TestServingDatabaseRivalryAdminActionsAreAudited(t *testing.T) {
 		t.Fatal("binding rejection not stored")
 	}
 }
+
+func TestServingDatabaseRivalryQueuesAndBulkActions(t *testing.T) {
+	pool := servingDatabasePool(t)
+	_, home, away, _ := seedServingFixtureIdentities(t, pool, "Rivalry queues")
+	seedRivalry(t, pool, home, away, "CANDIDATE")
+	cleanupTestRivalry(t, pool)
+	t.Cleanup(func() {
+		mustExec(t, pool, `DELETE FROM football.rivalry_link_suggestions WHERE club_key='wikidata:Q902'`)
+	})
+	// Club Q902 has no team yet; a suggestion explains the likely one.
+	mustExec(t, pool, `DELETE FROM football.rivalry_team_bindings WHERE club_key='wikidata:Q902'`)
+	mustExec(t, pool, `INSERT INTO football.rivalry_link_suggestions(club_key,team_id,reason,explanation,evidence)
+		VALUES('wikidata:Q902',$1,'NO_RECORDED_MEETING','Name matches.','{}')`, away)
+	application := New(Config{AllowedOrigin: "http://127.0.0.1:3000", AdminCLIToken: "owner-secret"},
+		slog.New(slog.NewTextHandler(io.Discard, nil)), readinessStub{}, NewPostgresProductStore(pool))
+	steps := []struct {
+		path, body string
+		want       int
+	}{
+		{"/v1/admin/rivalries/bulk", `{"action":"reject","rivalry_ids":["test-derby"]}`, http.StatusBadRequest},
+		{"/v1/admin/rivalries/bulk", `{"action":"approve","rivalry_ids":["test-derby"]}`, http.StatusOK},
+		{"/v1/admin/rivalries/test-derby/actions", `{"action":"update","changes":{"types":["HISTORIC"]}}`, http.StatusOK},
+	}
+	for _, step := range steps {
+		if response := ownerAdminCall(t, application, http.MethodPost, step.path, step.body); response.Code != step.want {
+			t.Fatalf("%s: %d %s", step.body, response.Code, response.Body)
+		}
+	}
+	if kind := queryString(t, pool, `SELECT display_kind||'/'||geographic_scope FROM football.rivalry_definitions WHERE rivalry_id='test-derby'`); kind != "RIVALRY/NATIONAL" {
+		t.Fatalf("type correction did not set badge and scope: %s", kind)
+	}
+	assertLinkSuggestion(t, application, "wikidata:Q902", away)
+	link := `{"action":"bind","club_key":"wikidata:Q902","team_id":"` + away + `"}`
+	if response := ownerAdminCall(t, application, http.MethodPost, "/v1/admin/rivalry-bindings", link); response.Code != http.StatusOK {
+		t.Fatalf("link: %d %s", response.Code, response.Body)
+	}
+	if queryInt(t, pool, `SELECT count(*) FROM football.rivalry_link_suggestions WHERE team_id=$1`, away) != 0 {
+		t.Fatal("suggestion survived the decision")
+	}
+	var overview RivalryOverview
+	response := ownerAdminCall(t, application, http.MethodGet, "/v1/admin/rivalry-overview", "")
+	if err := json.Unmarshal(response.Body.Bytes(), &overview); err != nil || response.Code != http.StatusOK {
+		t.Fatalf("overview: %v %s", err, response.Body)
+	}
+}
+
+func assertLinkSuggestion(t *testing.T, application *App, club, team string) {
+	t.Helper()
+	var queue RivalryLinkQueue
+	response := ownerAdminCall(t, application, http.MethodGet, "/v1/admin/rivalry-links", "")
+	if err := json.Unmarshal(response.Body.Bytes(), &queue); err != nil {
+		t.Fatal(err, response.Body.String())
+	}
+	index := slices.IndexFunc(queue.Clubs, func(item RivalryMissingClub) bool { return item.ClubKey == club })
+	if index < 0 || len(queue.Clubs[index].Suggestions) != 1 || queue.Clubs[index].Suggestions[0].TeamID != team {
+		t.Fatalf("link queue: %+v", queue)
+	}
+}
