@@ -1,6 +1,6 @@
 {
   "contract": "ProjectStatusV2",
-  "updated_at": "2026-11-15T06:00:00Z",
+  "updated_at": "2026-11-15T16:30:00Z",
   "unified_architecture_investigation": {
     "status": "PASS_WITH_WARNINGS",
     "scope": "CURRENT_TASK.md revision 3; architecture investigation/planning only",
@@ -100,7 +100,8 @@
     "AUTHORIZE_PRE_P03_ADDITIONAL_RECOVERY_BATCHES_V1",
     "AUTHORIZE_PRE_P03_TIER1_DUPLICATE_RESOLUTION_V1",
     "AUTHORIZE_PRE_P03_IDENTITY_MAPPING_ADMISSION_V1",
-    "AUTHORIZE_UNIFIED_P03_BACKEND_SYNCHRONIZATION_IMPLEMENTATION_V1"
+    "AUTHORIZE_UNIFIED_P03_BACKEND_SYNCHRONIZATION_IMPLEMENTATION_V1",
+    "AUTHORIZE_UNIFIED_P03_OPERATING_ROLLOUT_V1"
   ],
   "closed_routes": [
     {
@@ -4138,27 +4139,39 @@
     }
   },
   "unified_architecture_p03": {
-    "status": "IMPLEMENTATION_PR_OPEN",
+    "status": "OPERATING_ROLLOUT_APPLIED",
     "authorized_tickets": [
       "P03-01",
       "P03-02"
     ],
     "authorization_decision_id": "AUTHORIZE_UNIFIED_P03_BACKEND_SYNCHRONIZATION_IMPLEMENTATION_V1",
     "authorization_ref": "docs/evidence/owner-decision-authorize-p03-backend-synchronization-2026-11-15.json",
-    "branch": "ft/p03-backend-synchronization",
+    "branch": "main",
+    "merged_git_sha": "77fbbad",
+    "pr": "https://github.com/sir-radar/match-forge/pull/260",
     "baseline_git_sha": "abcccc3",
     "evidence_ref": "docs/evidence/p03-backend-synchronization-2026-11-15.json",
     "follow_up_ref": "docs/architecture/unified-redesign-2026-11-10/p03-follow-up.md",
     "migration": "202611170200_affected_only_dependency_enqueue",
-    "migration_status": "NOT_APPLIED_TO_OPERATING",
-    "operating_rollout_status": "NOT_AUTHORIZED",
-    "operating_mutations_by_this_task": 0,
+    "migration_status": "APPLIED",
+    "operating_rollout_status": "APPLIED_MONITORING",
     "pitchapi_live_polling": "IMPLEMENTED_NOT_SCHEDULED",
     "live_sync_max_runtime": "DISABLED_BY_DEFAULT",
     "follow_up_owners": {
       "provider_identity_linking": "P08/P09",
       "stuck_live_fixtures": "P09",
       "pitchapi_live_activation": "P03 follow-up, separate owner decision"
+    },
+    "operating_rollout": {
+      "decision_id": "AUTHORIZE_UNIFIED_P03_OPERATING_ROLLOUT_V1",
+      "decision_ref": "docs/evidence/owner-decision-authorize-p03-operating-rollout-2026-11-15.json",
+      "evidence_ref": "docs/evidence/p03-operating-rollout-2026-11-15.json",
+      "release_git_sha": "77fbbad",
+      "migration_applied_at": "2026-11-15T16:00:22Z",
+      "backup": "LOGICAL_DUMP_ISOLATED_RESTORE_VERIFIED",
+      "external_settlement": "AUDIT_ONLY_COMPLETED",
+      "queue_reduction": "NOT_YET_MEASURED_NO_FIXTURE_INSERTS",
+      "monitoring": "24H_PENDING"
     }
   },
   "storage_lifecycle": {
