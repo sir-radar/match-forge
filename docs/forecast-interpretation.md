@@ -209,7 +209,10 @@ research by data readiness and modelling feasibility (1 = period scores first).
    (and sums of disjoint published outcomes such as double chance) replace grid
    bounds only after a consistency check; a contradiction fails the report.
 5. The record is stored once with its input manifest, code commit and lockfile
-   hash. Go checks the checksum and identity and returns it unchanged.
+   hash. Go checks the checksum and identity and returns it unchanged. A stored
+   forecast whose grid is incomplete or contradicts its published values gets a
+   record with `distribution_status: INVALID`, a plain explanation and no
+   markets; it is not retried or repaired.
 6. The web app fetches the interpretation for the forecast id it already shows,
    so the hero numbers and the explorer always describe the same revision.
 
@@ -326,9 +329,13 @@ forecast or its interpretation; a new forecast gets a new record.
 
 ## 9. Compatibility and regression
 
-- Python: 2,542 of 2,543 non-integration tests pass. The one failure,
-  `test_pitchapi_rust_adapters.py::test_adapter_stops_waiting_for_a_hung_executable`,
-  fails identically on unmodified `main` in this environment.
+- Python: `make check` runs the full non-integration suite (about 2,550 tests).
+  `test_pitchapi_rust_adapters.py::test_adapter_stops_waiting_for_a_hung_executable`
+  is timing-dependent here: it failed in isolation on this branch and on
+  unmodified `main`, and passed inside `make check`. This work does not touch it.
+- Integration (throwaway database): public reports (40), external predictions
+  and forecast worklist (45), market capability report, product analytics and
+  worker publication fencing pass.
 - Go: `go vet` and `go test ./internal/app` pass, including new endpoint tests.
 - Web: lint (one existing warning), type check, 291+ unit tests and the fixture
   Playwright suite (27 cases, desktop and mobile) pass; production build succeeds.
