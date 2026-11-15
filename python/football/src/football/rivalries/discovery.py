@@ -30,6 +30,7 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 from football.product.domain import normalize_team_name
+from football.rivalries.bindings import country_keys
 from football.storage.raw import ImmutableFileStore
 
 WIKIDATA_ENDPOINT = "https://query.wikidata.org/sparql"
@@ -315,7 +316,7 @@ def _insert_candidate(
 ) -> None:
     first, second = candidate.clubs
     derby = re.search(r"derb", candidate.name, re.IGNORECASE) is not None
-    same_country = first.country == second.country
+    same_country = bool(country_keys(first.country) & country_keys(second.country))
     founded = [club.founded for club in candidate.clubs if club.founded]
     ended = sorted(club.dissolved for club in candidate.clubs if club.dissolved)
     valid_from = max(founded) if len(founded) == 2 else FOOTBALL_CODIFIED
