@@ -100,3 +100,69 @@ func verifyExternalManagementReady(t *testing.T, store *PostgresProductStore, co
 		t.Fatalf("activation eligibility: got %v want %v (parse error %v)", state.Ready, ready, err)
 	}
 }
+
+func TestExternalSourceApproveAndActivateDatabase(t *testing.T) {
+	store := NewPostgresProductStore(servingDatabasePool(t))
+	runner := &CommandSyncRunner{pool: store.pool}
+	ctx := context.Background()
+	code := "example_onboard"
+	manage := func(input externalSourceInput) error { return store.changeExternalSource(ctx, code, input) }
+	if err := manage(externalSourceInput{Action: "create", URL: "https://example-onboard.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manage(externalSourceInput{Action: "configure", Configuration: json.RawMessage(`{"engine":"html"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	version, hour := 1, 9
+	approval := externalSourceInput{Action: "approve", Version: &version, ScheduleHour: &hour, Confirmed: true, Reason: externalAccessDeclaration}
+	if err := store.recordExternalApproval(ctx, code, approval); err != nil {
+		t.Fatal(err)
+	}
+	qualify := SyncRequest{Type: SyncExternalPredictions, ExternalSource: code, ExternalOperation: "qualify", ExternalVersion: "1"}
+	if err := runner.activateQualifiedSource(ctx, "00000000-0000-4000-8000-000000000001", qualify); !errors.Is(err, errExternalNotQualified) {
+		t.Fatalf("untested source activation returned %v", err)
+	}
+	_, err := store.pool.Exec(ctx, `INSERT INTO football.external_source_reviews
+		(source_code,configuration_version,operation,prediction_date,status,evidence)
+		SELECT $1,1,'TEST',day,'PASSED',jsonb_build_object('accepted',1,'access_reviewed_at',reviewed_at)
+		FROM (VALUES (DATE '2026-11-14'), (DATE '2026-11-15')) AS dates(day)
+		CROSS JOIN football.external_source_settings WHERE source_code=$1`, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // A retried job finds the revision already active.
+		if err := runner.activateQualifiedSource(ctx, "00000000-0000-4000-8000-000000000001", qualify); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var lifecycle string
+	var approved, schedule *int
+	var activations int
+	err = store.pool.QueryRow(ctx, `SELECT lifecycle,approved_version,schedule_hour,
+		(SELECT count(*) FROM football.external_source_lifecycle_events WHERE source_code=$1 AND action='activate')
+		FROM football.external_source_settings WHERE source_code=$1`, code).Scan(&lifecycle, &approved, &schedule, &activations)
+	if err != nil || lifecycle != "ACTIVE" || approved == nil || *approved != 1 || schedule == nil || *schedule != 9 || activations != 1 {
+		t.Fatalf("activation state %s approved=%v schedule=%v activations=%d err=%v", lifecycle, approved, schedule, activations, err)
+	}
+	verifyExternalSaveKeepsApproved(t, store, code, manage)
+}
+
+func verifyExternalSaveKeepsApproved(t *testing.T, store *PostgresProductStore, code string, manage func(externalSourceInput) error) {
+	t.Helper()
+	version, hour := 1, 11
+	save := externalSourceInput{Action: "save", Version: &version, ScheduleHour: &hour, Reason: "Owner saved source settings",
+		Configuration: json.RawMessage(`{"engine":"html","rows":"li"}`)}
+	if err := manage(save); err != nil {
+		t.Fatal(err)
+	}
+	var lifecycle string
+	var candidate, approved, schedule int
+	err := store.pool.QueryRow(context.Background(), `SELECT lifecycle,candidate_version,approved_version,schedule_hour
+		FROM football.external_source_settings WHERE source_code=$1`, code).Scan(&lifecycle, &candidate, &approved, &schedule)
+	if err != nil || lifecycle != "ACTIVE" || candidate != 2 || approved != 1 || schedule != 11 {
+		t.Fatalf("save replaced the approved revision: %s candidate=%d approved=%d schedule=%d err=%v", lifecycle, candidate, approved, schedule, err)
+	}
+	if err := manage(save); !errors.Is(err, errSourceTransition) {
+		t.Fatalf("stale save returned %v", err)
+	}
+}

@@ -11,6 +11,8 @@ import (
 type ExternalCollectionAttempt struct {
 	ID             string         `json:"id"`
 	Source         string         `json:"source"`
+	SourceCode     string         `json:"source_code"`
+	Lifecycle      string         `json:"lifecycle"`
 	PredictionDate string         `json:"prediction_date"`
 	RecordedAt     time.Time      `json:"recorded_at"`
 	Status         string         `json:"status"`
@@ -50,6 +52,18 @@ type ExternalCollectionActivity struct {
 	MedianElapsed   *float64                    `json:"median_elapsed_ms"`
 	MeasuredElapsed int                         `json:"measured_elapsed"`
 	LastSuccess     *time.Time                  `json:"last_success"`
+	ActiveRuns      []ExternalActiveRun         `json:"active_runs"`
+}
+
+// ExternalActiveRun is a queued or running source job, shown with live
+// progress above the history.
+type ExternalActiveRun struct {
+	ID          string    `json:"run_id"`
+	Status      string    `json:"status"`
+	Source      string    `json:"source_code"`
+	Operation   string    `json:"operation"`
+	Date        *string   `json:"prediction_date"`
+	RequestedAt time.Time `json:"requested_at"`
 }
 
 const externalActivityFrom = ` FROM football.external_prediction_collection_attempts attempt
@@ -71,6 +85,10 @@ func (store *PostgresProductStore) ExternalCollectionActivity(ctx context.Contex
 		return activity, err
 	}
 	activity.Daily, err = readExternalCollectionDays(ctx, tx, source, activity.Since, activity.ReadAt)
+	if err != nil {
+		return activity, err
+	}
+	activity.ActiveRuns, err = readExternalActiveRuns(ctx, tx, source)
 	if err != nil {
 		return activity, err
 	}
@@ -96,7 +114,8 @@ func readExternalCollectionSummary(ctx context.Context, tx pgx.Tx, source string
 }
 
 func readExternalCollectionAttempts(ctx context.Context, tx pgx.Tx, source string, pagination Pagination) ([]ExternalCollectionAttempt, error) {
-	rows, err := tx.Query(ctx, `SELECT attempt.attempt_id::text,source.name, to_char(attempt.prediction_date,'YYYY-MM-DD'),
+	rows, err := tx.Query(ctx, `SELECT attempt.attempt_id::text,source.name,source_code,
+		coalesce((SELECT lifecycle FROM football.external_source_settings WHERE source_code=attempt.source_code),'UNKNOWN'), to_char(attempt.prediction_date,'YYYY-MM-DD'),
 		attempt.collected_at,attempt.status,attempt.attempted,attempt.parsed,nullif(attempt.error_message,''),
 		attempt.configuration_version,attempt.elapsed_ms,attempt.requests,attempt.response_bytes,
 		attempt.pages,attempt.detected,attempt.accepted,attempt.duplicates,attempt.conflicts,attempt.rejected`+
@@ -107,7 +126,7 @@ func readExternalCollectionAttempts(ctx context.Context, tx pgx.Tx, source strin
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ExternalCollectionAttempt, error) {
 		var item ExternalCollectionAttempt
-		err := row.Scan(&item.ID, &item.Source, &item.PredictionDate, &item.RecordedAt, &item.Status, &item.Attempted, &item.Parsed, &item.Error, &item.Version, &item.Elapsed, &item.Requests,
+		err := row.Scan(&item.ID, &item.Source, &item.SourceCode, &item.Lifecycle, &item.PredictionDate, &item.RecordedAt, &item.Status, &item.Attempted, &item.Parsed, &item.Error, &item.Version, &item.Elapsed, &item.Requests,
 			&item.ResponseBytes, &item.Pages, &item.Detected, &item.Accepted, &item.Duplicates, &item.Conflicts, &item.Rejected)
 		return item, err
 	})
@@ -140,4 +159,21 @@ func (application *App) externalCollectionActivity(response http.ResponseWriter,
 	}
 	activity, err := application.product.ExternalCollectionActivity(request.Context(), request.URL.Query().Get("source"), page, size)
 	application.respondProduct(response, activity, err)
+}
+
+func readExternalActiveRuns(ctx context.Context, tx pgx.Tx, source string) ([]ExternalActiveRun, error) {
+	rows, err := tx.Query(ctx, `SELECT run_id::text,status,coalesce(parameters->>'source',''),
+		coalesce(parameters->>'source_operation','collect'),to_char(requested_date,'YYYY-MM-DD'),requested_at
+		FROM football.product_sync_runs
+		WHERE sync_type='EXTERNAL_PREDICTIONS' AND status IN ('QUEUED','RUNNING')
+		  AND ($1='' OR parameters->>'source'=$1)
+		ORDER BY requested_at DESC LIMIT 10`, source)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ExternalActiveRun, error) {
+		var item ExternalActiveRun
+		err := row.Scan(&item.ID, &item.Status, &item.Source, &item.Operation, &item.Date, &item.RequestedAt)
+		return item, err
+	})
 }

@@ -7,35 +7,36 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
 var externalTimezone = regexp.MustCompile(`^[A-Za-z0-9_+/-]{1,100}$`)
 
+type externalTransition func(context.Context, pgx.Tx, string, externalSourceSettings, externalSourceInput) error
+
+var externalTransitions = map[string]externalTransition{
+	"configure": saveExternalConfiguration, "review_access": reviewExternalAccess,
+	"activate": approveExternalSource, "pause": changeExternalLifecycle,
+	"resume": changeExternalLifecycle, "retire": changeExternalLifecycle,
+	"restore": restoreExternalConfiguration, "schedule": scheduleExternalSource,
+	"save": saveExternalSettings,
+	"remove_draft": func(ctx context.Context, tx pgx.Tx, code string, state externalSourceSettings, _ externalSourceInput) error {
+		return removeExternalDraft(ctx, tx, code, state)
+	},
+}
+
 func changeExternalSettings(ctx context.Context, tx pgx.Tx, code string, input externalSourceInput) error {
+	transition, ok := externalTransitions[input.Action]
+	if !ok {
+		return errSourceRequest
+	}
 	state, err := loadExternalSettings(ctx, tx, code)
 	if err != nil {
 		return err
 	}
-	switch input.Action {
-	case "configure":
-		return saveExternalConfiguration(ctx, tx, code, state, input)
-	case "review_access":
-		return reviewExternalAccess(ctx, tx, code, state, input)
-	case "activate":
-		return approveExternalSource(ctx, tx, code, state, input)
-	case "pause", "resume", "retire":
-		return changeExternalLifecycle(ctx, tx, code, state, input)
-	case "restore":
-		return restoreExternalConfiguration(ctx, tx, code, state, input)
-	case "schedule":
-		return scheduleExternalSource(ctx, tx, code, state, input)
-	case "remove_draft":
-		return removeExternalDraft(ctx, tx, code, state)
-	default:
-		return errSourceRequest
-	}
+	return transition(ctx, tx, code, state, input)
 }
 
 func saveExternalConfiguration(ctx context.Context, tx pgx.Tx, code string, state externalSourceSettings, input externalSourceInput) error {
@@ -219,12 +220,12 @@ func (application *App) startExternalSourceJob(
 		application.writeExternalSourceError(response, err)
 		return
 	}
-	timezone := input.Timezone
-	if timezone == "" {
-		timezone = "UTC"
-	}
+	timezone := externalTimezoneOrDefault(input.Timezone)
 	if !externalTimezone.MatchString(timezone) {
 		application.writeExternalSourceError(response, errSourceRequest)
+		return
+	}
+	if input.Action == "collect" && !application.externalCollectAllowed(response, request, store, code, input.Date) {
 		return
 	}
 	operation := input.Action
@@ -240,4 +241,24 @@ func (application *App) startExternalSourceJob(
 		return
 	}
 	application.writeJSON(response, http.StatusAccepted, run)
+}
+
+// externalCollectAllowed keeps owner retries inside the source's cooldown so a
+// rate-limited website is not requested again immediately.
+func (application *App) externalCollectAllowed(
+	response http.ResponseWriter, request *http.Request, store *PostgresProductStore, code, day string,
+) bool {
+	until, err := externalRetryBlockedUntil(request.Context(), store, code, day)
+	if err != nil {
+		application.writeExternalSourceError(response, err)
+		return false
+	}
+	if until == nil {
+		return true
+	}
+	application.writeJSON(response, http.StatusConflict, map[string]string{
+		"error":    "The website asked MatchForge to slow down. Retry is available after the cooldown.",
+		"retry_at": until.UTC().Format(time.RFC3339),
+	})
+	return false
 }
