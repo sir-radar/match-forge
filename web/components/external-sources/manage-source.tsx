@@ -125,7 +125,8 @@ export function ManageExternalSource({ source, day }: { source: ManagedSourceDat
         {canTest && source.rights_review && <button type="button" className={button} disabled={ownerDisabled} onClick={() => void apply("activate", {}, true)}>Approve and activate</button>}
       </div>
     </details>}
-    {source.reviews.length > 0 && <SourceReviews reviews={source.reviews} />}
+    {source.reviews.length > 0 && <SourceReviews reviews={source.reviews}
+      onSuggestion={editable ? setConfiguration : undefined} />}
     {source.versions.length > 0 && <details><summary className="cursor-pointer">Configuration history</summary>
       <ul>{source.versions.map((version) => <li key={version.version}>Version {version.version} · {version.origin.toLowerCase()} · {version.created_at}</li>)}</ul>
     </details>}
@@ -169,15 +170,47 @@ function MappingEditor({ configuration, onChange, save, busy }: {
   </details>;
 }
 
-function SourceReviews({ reviews }: { reviews: SourceReview[] }) {
+function SourceReviews({ reviews, onSuggestion }: {
+  reviews: SourceReview[];
+  onSuggestion?: (value: Record<string, unknown>) => void;
+}) {
   return <div className="space-y-2">
     <h3>Inspection and test evidence</h3>
     {reviews.map((review) => <details key={review.review_id}>
       <summary className="cursor-pointer">{review.operation.toLowerCase()} · {review.status.toLowerCase().replaceAll("_", " ")} {review.prediction_date ?? ""}</summary>
       <p>{String(review.evidence.issue ?? review.evidence.explanation ?? "")}</p>
+      {review.status === "FAILED" && <p>{repairAdvice(review.evidence.code)}</p>}
+      <MappingSuggestion review={review} onSuggestion={onSuggestion} />
       {typeof review.evidence.detected === "number" && <p>Detected {review.evidence.detected} · Accepted {String(review.evidence.accepted ?? "unavailable")}</p>}
       <PredictionPreview rows={review.evidence.rows} />
     </details>)}
+  </div>;
+}
+
+function repairAdvice(code: unknown) {
+  switch (code) {
+    case "AUTH_REQUIRED": case "PAID_ONLY": case "ACCESS_DENIED": case "ROBOTS_DENIED":
+      return "Review access and use a permitted public endpoint before trying again.";
+    case "RATE_LIMITED":
+      return "Wait for the source's cooldown or request limit to reset before trying again.";
+    case "TRANSPORT_FAILED": case "HTTP_ERROR":
+      return "Check the source is reachable and retry the same sample day.";
+    default:
+      return "Inspect the website and compare its proposed mapping with the saved mapping. Test a new revision on representative dates before approval.";
+  }
+}
+
+function MappingSuggestion({ review, onSuggestion }: {
+  review: SourceReview;
+  onSuggestion?: (value: Record<string, unknown>) => void;
+}) {
+  const suggested = review.evidence.suggested_configuration;
+  if (!onSuggestion || !review.evidence.changed_mapping || !suggested || typeof suggested !== "object" || Array.isArray(suggested)) return null;
+  const draft = suggested as Record<string, unknown>;
+  return <div className="space-y-2">
+    <p>A different mapping was detected. Review the proposed fields and test a saved revision.</p>
+    <pre className="overflow-x-auto text-xs">{JSON.stringify(draft.fields, null, 2)}</pre>
+    <button type="button" className={button} onClick={() => onSuggestion(draft)}>Load suggestion into editor</button>
   </div>;
 }
 

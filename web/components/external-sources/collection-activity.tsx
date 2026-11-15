@@ -50,7 +50,9 @@ export async function CollectionActivity({ day, source, page }: { day: string; s
               <dl>{Object.entries(attempt.telemetry).map(([key, value]) => <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd>{value ?? "Unavailable"}</dd></div>)}</dl>
               {attempt.rejected && Object.entries(attempt.rejected).map(([issue, total]) => <p key={issue}>{issue} · {String(total)}</p>)}
             </details></td>
-            <td className="max-w-md whitespace-normal">{attempt.error ? <details><summary className="min-h-11 cursor-pointer py-2">View issue</summary><p>{attempt.error}</p></details> : "None recorded"}</td>
+            <td className="max-w-md whitespace-normal">{attempt.error ? <details><summary className="min-h-11 cursor-pointer py-2">View issue</summary><p>{attempt.error}</p>
+              {source && <Link prefetch={false} className="underline" href={`${basePath}?date=${attempt.prediction_date}&manage=${encodeURIComponent(source)}#manage-source`}>Inspect source and review extraction</Link>}
+            </details> : "None recorded"}</td>
           </tr>)}</tbody>
         </table>
       </div>

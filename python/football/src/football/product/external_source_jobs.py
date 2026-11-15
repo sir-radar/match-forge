@@ -190,6 +190,8 @@ def _inspect_source(source: Source, timezone: str) -> tuple[Config | None, dict[
         "requests": reader.requests,
         "response_bytes": reader.bytes_read,
         "confidence": "candidate" if candidate else "unmapped",
+        "suggested_configuration": candidate,
+        "changed_mapping": candidate is not None and candidate != source.configuration,
     }
 
 
