@@ -1,7 +1,10 @@
-import Form from "next/form";
+import Link from "next/link";
 import { EmptyMessage, SectionFailure } from "@/components/resolution/section-state";
 import { ContractError } from "@/lib/admin-errors";
 import { adminGet } from "@/lib/admin-server";
+import { displayDay } from "@/lib/display-date";
+import { interpretPerformance, MIN_RELIABLE_SAMPLE } from "@/lib/external-source-actions";
+import { PerformanceRefinements } from "./performance-filters";
 
 const marks = ["tracked", "prospective", "retrospective", "associated", "eligible", "settled", "won", "lost", "void", "unsupported", "pending", "agrees", "comparable"] as const;
 type Cohort = Record<(typeof marks)[number], number> & { name: string; source_code: string; market: string; bucket: string | null };
@@ -32,30 +35,29 @@ function queryOf(scope: Scope) {
   return query;
 }
 
+const PRESETS = [["day", "Today"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"], ["all", "All history"], ["custom", "Custom range"]] as const;
+
+// Presets apply in one click; custom dates appear only for a custom range.
 export function PerformanceFilters({ day, scope }: { day: string; scope: Scope }) {
-  return <Form action="/admin/external-sources" prefetch={false} className="flex flex-wrap items-end gap-2">
-    <input type="hidden" name="date" value={day} />
-    <input type="hidden" name="view" value="performance" />
-    {scope.source && <input type="hidden" name="source" value={scope.source} />}
-    <label>Period<select name="period" defaultValue={scope.period}>
-      <option value="day">Selected day</option><option value="7">Last 7 days</option>
-      <option value="30">Last 30 days</option><option value="90">Last 90 days</option>
-      <option value="custom">Custom range</option><option value="all">All available history</option>
-    </select></label>
-    <label>Custom start<input type="date" name="from" defaultValue={scope.from} /></label>
-    <label>Custom end<input type="date" name="to" defaultValue={scope.to} /></label>
-    <label>Market<select name="market" defaultValue={scope.market}>
-      <option value="">All markets</option><option value="RESULT_1X2">1X2</option><option value="DOUBLE_CHANCE">Double chance</option>
-      <option value="TOTAL_GOALS">Total goals</option><option value="BTTS">Both teams to score</option>
-      <option value="UNMAPPED">Unsupported markets</option>
-    </select></label>
-    <label>Competition<input name="competition" defaultValue={scope.competition} maxLength={120} /></label>
-    <button type="submit" className="mf-button">Apply filters</button>
-  </Form>;
+  const today = displayDay();
+  const href = (period: string) => `?${new URLSearchParams({
+    view: "performance", date: period === "day" ? today : day, period,
+    ...(scope.market ? { market: scope.market } : {}), ...(scope.competition ? { competition: scope.competition } : {}),
+    ...(scope.source ? { source: scope.source } : {}),
+    ...(period === "custom" ? { from: scope.from, to: scope.to } : {}),
+  })}`;
+  return <div className="mb-4 grid gap-3">
+    <nav aria-label="Performance period" className="flex flex-wrap gap-2">
+      {PRESETS.map(([period, label]) => <Link key={period} className="mf-chip" href={href(period)} scroll={false}
+        aria-current={scope.period === period ? "page" : undefined}>{period === "day" && day !== today && scope.period === "day" ? `Day ${day}` : label}</Link>)}
+    </nav>
+    <PerformanceRefinements market={scope.market} competition={scope.competition} custom={scope.period === "custom"} from={scope.from} to={scope.to} />
+    {scope.source && <p className="text-sm">Showing one source. <Link className="underline" href={`?${new URLSearchParams({ view: "performance", date: day, period: scope.period })}`}>Show all sources</Link></p>}
+  </div>;
 }
 
 export function readPerformanceScope(query: Record<string, string | string[] | undefined>, day: string): Scope {
-  const period = typeof query.period === "string" ? query.period : "30";
+  const period = typeof query.period === "string" && PRESETS.some(([value]) => value === query.period) ? query.period : "30";
   const range = dateRange(period, day, query);
   return {
     period, ...range,
@@ -82,28 +84,46 @@ function rate(top: number, bottom: number) {
   return bottom ? `${percent.format(top / bottom)} (${top}/${bottom})` : "No eligible sample";
 }
 
-export async function SourcePerformance({ scope }: { scope: Scope }) {
+export async function SourcePerformance({ scope, day }: { scope: Scope; day: string }) {
   const result = await adminGet(`/v1/admin/external-sources/performance?${queryOf(scope)}`, performance);
   if (!result.ok) return <SectionFailure what="Prediction performance" failure={result.error} />;
-  const summaries = result.data.cohorts.filter((row) => row.bucket === null);
+  const summaries = result.data.cohorts.filter((row) => row.bucket === null)
+    .sort((left, right) => (right.won + right.lost) - (left.won + left.lost) || left.name.localeCompare(right.name));
   const history = Map.groupBy(result.data.cohorts.filter((row) => row.bucket !== null), cohortKey);
   return <section className="space-y-4" aria-labelledby="prediction-performance-heading">
     <h2 id="prediction-performance-heading">Prediction Performance</h2>
-    <p className="mf-muted">Prediction date {scope.from || "earliest available"} to {scope.to || "latest available"}. Audit read <time dateTime={result.data.readAt}>{result.data.readAt}</time>.</p>
-    <p className="mf-muted">Compare the same market and date range. Small samples can vary widely. Hit rate excludes retrospective picks, voids and unresolved outcomes. Agreement uses compatible comparisons only.</p>
-    {!summaries.length ? <EmptyMessage title="No predictions match these filters" /> :
+    <p className="mf-muted">Prediction date {scope.from || "earliest available"} to {scope.to || "latest available"}. Compare sources within the same market. Fewer than {MIN_RELIABLE_SAMPLE} settled predictions is too few to judge a source.</p>
+    {!summaries.length ? <EmptyMessage title="No predictions match these filters" detail="Try a longer period or clear the market filter." /> :
       <div className="overflow-x-auto" role="region" aria-label="Prediction performance comparison" tabIndex={0}>
-        <table className="w-full min-w-max text-sm">
-          <thead><tr>{["Source", "Market", "Tracked", "Prospective", "Retrospective", "Associated", "Settlement eligible", "Settled", "Void", "Unsupported", "Pending", "Hit rate", "Agreement", "Trend"].map((label) => <th key={label} scope="col">{label}</th>)}</tr></thead>
-          <tbody>{summaries.map((row) => <tr key={cohortKey(row)}>
-            <th scope="row">{row.name}</th><td>{row.market.replaceAll("_", " ")}</td><td>{row.tracked}</td>
-            <td>{row.prospective}</td><td>{row.retrospective}</td><td>{rate(row.associated, row.tracked)}</td>
-            <td>{row.eligible}</td><td>{row.settled}</td><td>{row.void}</td><td>{row.unsupported}</td><td>{row.pending}</td>
-            <td>{rate(row.won, row.won + row.lost)}</td><td>{rate(row.agrees, row.comparable)}</td>
-            <td><Trend rows={history.get(cohortKey(row)) ?? []} bucket={result.data.bucket} /></td>
-          </tr>)}</tbody>
+        <table className="w-full min-w-max text-left text-sm [&_td]:p-2 [&_th]:p-2 [&_tr]:border-b">
+          <thead><tr>{["Source", "Market", "Settled predictions", "Hit rate", "Fixture coverage", "Recent trend", "Assessment", ""].map((label, index) => <th key={label || index} scope="col">{label || <span className="sr-only">Actions</span>}</th>)}</tr></thead>
+          <tbody>{summaries.map((row) => {
+            const settled = row.won + row.lost;
+            const coverage = row.tracked ? row.associated / row.tracked : 0;
+            return <tr key={cohortKey(row)} className="align-top">
+              <th scope="row">{row.name}</th>
+              <td>{row.market.replaceAll("_", " ").toLowerCase()}</td>
+              <td className="tabular-nums">{settled}</td>
+              <td>{settled ? <span className="inline-flex items-center gap-2">
+                <meter aria-label={`Hit rate for ${row.name} ${row.market}`} min={0} max={1} low={0.4} high={0.6} optimum={1} value={row.won / settled} />
+                {rate(row.won, settled)}</span> : "No eligible sample"}</td>
+              <td>{row.tracked ? `${percent.format(coverage)} of ${row.tracked}` : "No predictions"}</td>
+              <td><Trend rows={history.get(cohortKey(row)) ?? []} bucket={result.data.bucket} /></td>
+              <td className="max-w-72 whitespace-normal">{interpretPerformance(row)}
+                <details><summary className="cursor-pointer text-xs">Full counts</summary>
+                  <ul className="text-xs">
+                    <li>Tracked {row.tracked} · prospective {row.prospective} · retrospective {row.retrospective}</li>
+                    <li>Eligible {row.eligible} · settled {row.settled} · void {row.void} · unsupported {row.unsupported} · pending {row.pending}</li>
+                    <li>MatchForge agreement {rate(row.agrees, row.comparable)}</li>
+                  </ul>
+                </details>
+              </td>
+              <td><Link className="inline-flex min-h-11 items-center underline" href={`?${new URLSearchParams({ date: day, manage: row.source_code })}#manage-source`}>View source<span className="sr-only"> {row.name}</span></Link></td>
+            </tr>;
+          })}</tbody>
         </table>
       </div>}
+    <p className="mf-muted text-sm">Hit rate counts wins among conclusively settled pre-kickoff predictions; it excludes retrospective picks, voids and unresolved outcomes. Agreement uses compatible comparisons only. Read <time dateTime={result.data.readAt}>{result.data.readAt}</time>.</p>
   </section>;
 }
 
@@ -112,10 +132,19 @@ function cohortKey(row: Cohort) {
 }
 
 function Trend({ rows, bucket }: { rows: Cohort[]; bucket: string }) {
-  return <details><summary className="cursor-pointer">By {bucket}</summary>
+  const recent = rows.slice(-8);
+  if (!recent.some((row) => row.won + row.lost > 0)) return <span className="mf-muted">Not enough results</span>;
+  return <details><summary className="cursor-pointer">
+    <span className="inline-flex items-end gap-0.5 align-middle" aria-hidden="true">
+      {recent.map((row) => {
+        const settled = row.won + row.lost;
+        return <span key={row.bucket} className="inline-block w-1.5 bg-[var(--primary)]" style={{ height: settled ? `${Math.max(2, Math.round((row.won / settled) * 20))}px` : "1px", opacity: settled ? 1 : 0.3 }} />;
+      })}
+    </span>
+    <span className="ml-2">By {bucket}</span>
+  </summary>
     <ul>{rows.map((row) => <li key={row.bucket} className="grid gap-1 text-sm">
       <span>{row.bucket} · {rate(row.won, row.won + row.lost)}</span>
-      {row.won + row.lost > 0 && <meter aria-label={`Prospective hit rate for ${row.bucket}`} max={row.won + row.lost} value={row.won} />}
       <span>{row.tracked} captured · {row.associated} associated · {row.settled} settled</span>
     </li>)}</ul>
   </details>;

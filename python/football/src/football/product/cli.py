@@ -213,8 +213,10 @@ def build_parser() -> argparse.ArgumentParser:
     external = commands.add_parser("external-predictions")
     external.add_argument("--date", type=date.fromisoformat, default=_lagos_today())
     external.add_argument("--source")
-    external.add_argument("--source-operation", choices=("inspect", "test"))
-    external.add_argument("--source-timezone", default="UTC")
+    external.add_argument(
+        "--source-operation", choices=("inspect", "test", "preview", "repair", "qualify")
+    )
+    external.add_argument("--source-timezone", default="Africa/Lagos")
     external.add_argument(
         "--import-file",
         type=Path,

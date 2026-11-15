@@ -1,10 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { ADMIN_ORIGIN, adminRequest } from "@/lib/admin-server";
+import { OWNER_SESSION_COOKIE } from "@/lib/owner-session";
 
 // Same-origin bridge for browser islands. The browser never calls the private
 // API directly; this route admits only same-origin requests to an allowlist and
 // forwards them with the trusted Admin origin. The owner credential is passed
-// through only for approval endpoints and is never stored or logged.
+// through only for approval endpoints and is never stored or logged. Source
+// actions also forward the HttpOnly owner session, which the API verifies.
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const GETS = [new RegExp("^resolution/(identity|fixtures|external|missing|results|parity|cutover|history|detail|overview)$"), new RegExp(`^sync-runs/${UUID}$`)];
@@ -71,8 +73,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const body = await request.text();
   if (body.length > MAX_BODY) return denied(413, "invalid_request", "Request is too large");
   const authorization = APPROVALS.has(path) || sourceAction ? request.headers.get("authorization") ?? undefined : undefined;
+  const ownerSession = sourceAction ? request.cookies.get(OWNER_SESSION_COOKIE)?.value : undefined;
   try {
-    return await forward(await adminRequest(target, { method: "POST", body, authorization, signal: request.signal }));
+    return await forward(await adminRequest(target, { method: "POST", body, authorization, ownerSession, signal: request.signal }));
   } catch (error) {
     return unreachable(error);
   }

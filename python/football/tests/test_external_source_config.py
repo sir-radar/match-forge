@@ -175,3 +175,18 @@ def test_json_links_and_explicit_empty_days() -> None:
         "https://example.com/",
     )
     assert not result.passed and result.next_page == "/page/2"
+
+
+def test_rows_for_other_days_are_out_of_scope_not_rejected() -> None:
+    config = candidate("json", "predictions", FIELDS, timezone="Africa/Lagos")
+    body = (
+        '{"predictions": ['
+        '{"home": "A", "away": "B", "date": "2026-11-15", "prediction": "1"},'
+        '{"home": "C", "away": "D", "date": "2026-11-16", "prediction": "X"},'
+        '{"home": "E", "away": "F", "date": "", "prediction": "2"}]}'
+    )
+    result = extract(body, config, DAY, "https://example.com/picks")
+    assert [row.home_team for row in result.rows] == ["A"]
+    assert result.rejected == {"missing date": 1}
+    other = extract(body, config, date(2026, 11, 17), "https://example.com/picks")
+    assert not other.rows and other.rejected == {"missing date": 1}
