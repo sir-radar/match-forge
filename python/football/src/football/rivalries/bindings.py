@@ -137,7 +137,7 @@ def refresh_bindings(connection: Connection[Any], actor: str) -> BindingSummary:
     """Recompute automatic bindings in the caller's transaction."""
     clubs = _load_clubs(connection)
     aliases = frozenset().union(*(club.normalized_aliases for club in clubs))
-    matches, ambiguous = match_teams(clubs, _load_candidate_teams(connection, aliases))
+    matches, ambiguous = match_teams(clubs, load_candidate_teams(connection, aliases))
     summary = BindingSummary(
         ambiguous=[
             {"team_id": str(team_id), "club_keys": keys} for team_id, keys in ambiguous.items()
@@ -162,7 +162,7 @@ def _load_clubs(connection: Connection[Any]) -> list[Club]:
     return [Club(key, country, frozenset(aliases)) for key, country, aliases in rows]
 
 
-def _load_candidate_teams(connection: Connection[Any], aliases: frozenset[str]) -> list[Team]:
+def load_candidate_teams(connection: Connection[Any], aliases: frozenset[str]) -> list[Team]:
     teams: dict[UUID, Team] = {}
     squad_sides: set[UUID] = set()
     for team_id, name in connection.execute("SELECT team_id,name FROM football.product_teams"):

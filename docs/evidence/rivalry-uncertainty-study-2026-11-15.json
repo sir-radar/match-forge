@@ -1,0 +1,105 @@
+{
+ "first_kickoff": "2026-10-04 05:00:00+00",
+ "halves": {
+  "early": {
+   "excess_brier": {
+    "estimate": 0.06595,
+    "interval": [
+     -0.11624,
+     0.28524
+    ]
+   },
+   "excess_log_loss": {
+    "estimate": 0.08286,
+    "interval": [
+     -0.15048,
+     0.39029
+    ]
+   },
+   "rivalry_n": 15
+  },
+  "late": {
+   "excess_brier": {
+    "estimate": null,
+    "interval": null
+   },
+   "excess_log_loss": {
+    "estimate": null,
+    "interval": null
+   },
+   "rivalry_n": 4
+  }
+ },
+ "last_kickoff": "2026-11-15 05:00:00+00",
+ "non_rivalry": {
+  "brier": 0.63092,
+  "calibration": [
+   {
+    "bin": "0.3-0.4",
+    "hit_rate": 0.3859,
+    "mean_probability": 0.384,
+    "n": 412
+   },
+   {
+    "bin": "0.4-0.5",
+    "hit_rate": 0.4419,
+    "mean_probability": 0.4473,
+    "n": 1317
+   },
+   {
+    "bin": "0.5-0.6",
+    "hit_rate": 0.5305,
+    "mean_probability": 0.5391,
+    "n": 639
+   },
+   {
+    "bin": "0.6-0.7",
+    "hit_rate": 0.6348,
+    "mean_probability": 0.6357,
+    "n": 115
+   },
+   {
+    "bin": "0.7-0.8",
+    "hit_rate": 0.7143,
+    "mean_probability": 0.7336,
+    "n": 14
+   }
+  ],
+  "log_loss": 1.04694,
+  "n": 2497
+ },
+ "qualified_fixtures": 2516,
+ "rivalry": {
+  "brier": 0.67942,
+  "calibration": [
+   {
+    "bin": "0.3-0.4",
+    "hit_rate": 0.5,
+    "mean_probability": 0.3871,
+    "n": 2
+   },
+   {
+    "bin": "0.4-0.5",
+    "hit_rate": 0.3333,
+    "mean_probability": 0.4455,
+    "n": 9
+   },
+   {
+    "bin": "0.5-0.6",
+    "hit_rate": 0.375,
+    "mean_probability": 0.5434,
+    "n": 8
+   }
+  ],
+  "log_loss": 1.10929,
+  "n": 19
+ },
+ "rules": {
+  "bootstrap": 2000,
+  "min_per_half": 100,
+  "min_rivalry_fixtures": 300,
+  "seed": 20261115
+ },
+ "study": "rivalry-uncertainty-v1",
+ "verdict": "INSUFFICIENT_EVIDENCE"
+}
