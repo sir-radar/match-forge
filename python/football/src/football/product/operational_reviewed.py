@@ -142,6 +142,7 @@ class OperationalReviewedMappingMixin(OperationalIdentityMixin):
             candidate,
             mapping_method="manual",
             competition_only=competition_only,
+            preserve_observations=move is not None or self._has_reviewed_schedule(row, fixture_id),
         )
         review = self._record_mapping_decision(
             row,
@@ -167,6 +168,20 @@ class OperationalReviewedMappingMixin(OperationalIdentityMixin):
         self._apply_reviewed_members(row, candidate, snapshot_id, review, members, move)
         self._update_canonical_fixture(row, fixture_id, snapshot_id)
         self._insert_qualified_history(row, fixture_id, snapshot_id)
+
+    def _has_reviewed_schedule(self, row: FixtureObservation, fixture: UUID) -> bool:
+        return (
+            self.connection.execute(
+                """SELECT 1 FROM football.fixture_identity_resolutions
+               WHERE representative_fixture_id=%s AND active
+                 AND resolution_status='DUPLICATE_RESOLVED'
+                 AND evidence_json ? 'schedule_move'
+                 AND evidence_json->>'provider'=%s AND evidence_json->>'provider_match_id'=%s
+               LIMIT 1""",
+                (fixture, self.provider_code, row.provider_match_id),
+            ).fetchone()
+            is not None
+        )
 
     def _reviewed_schedule_move(
         self,
@@ -201,7 +216,6 @@ class OperationalReviewedMappingMixin(OperationalIdentityMixin):
     ) -> None:
         if move is not None:
             self._resolve_reviewed_member(move.member, target, row, snapshot, review, move=move)
-            self._store_observation(row, snapshot, target[0])
             return
         for member in members:
             self._resolve_reviewed_member(member, target, row, snapshot, review)

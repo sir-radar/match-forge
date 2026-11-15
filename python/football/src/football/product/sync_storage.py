@@ -25,6 +25,7 @@ from football.product.fixture_schedule import (
     SCHEDULE_REVISION,
     fixture_schedule_candidates,
     record_fixture_mapping_decision,
+    regular_round,
 )
 from football.product.identity_crosswalks import FOOTBALL_DATA_COMPETITIONS
 from football.product.sync_identity import ProductIdentityMixin
@@ -468,7 +469,7 @@ class ProductStorageMixin(ProductIdentityMixin):
                 provider, native, snapshot, observed, occurrence, mapped
             )
         generated = fixture_identity(competition, str(season), kickoff, home, away)
-        candidates = fixture_schedule_candidates(self.connection, occurrence, kickoff)
+        candidates = fixture_schedule_candidates(self.connection, occurrence, kickoff, round_name)
         if not candidates or (len(candidates) == 1 and candidates[0][0] == generated):
             return generated
         if len(candidates) == 1 and candidates[0][1] == kickoff:
@@ -535,7 +536,7 @@ class ProductStorageMixin(ProductIdentityMixin):
     def _corroborates_schedule_revision(
         self, fixture: UUID, kickoff: datetime, round_name: str | None
     ) -> bool:
-        round_number = (round_name or "").removeprefix("Regular Season - ")
+        round_number = regular_round(round_name)
         return (
             self.connection.execute(
                 """SELECT 1 FROM football.product_provider_mapping_decisions

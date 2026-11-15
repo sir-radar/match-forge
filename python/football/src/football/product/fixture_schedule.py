@@ -121,18 +121,12 @@ def _fotmob_schedule(response: FotmobResponse, resource: str, native: str) -> Fo
         if resource != f"league-{league}-{season}":
             return None
         rows = _fotmob_season_rows(response, league, season)
-        matches = payload["fixtures"]["allMatches"]
     else:
         rows = normalize_daily_matches(response)
-        matches = [match for league in payload["leagues"] for match in league["matches"]]
     row = next((row for row in rows if row.provider_match_id == native), None)
-    if row is None:
+    if row is None or not row.round_name:
         return None
-    match = next(match for match in matches if str(match["id"]) == native)
-    round_name = match.get("round", match.get("tournamentStage"))
-    if not isinstance(round_name, (str, int)) or not str(round_name).strip():
-        return None
-    return FotmobSchedule(row, str(round_name).strip(), season, response.sha256)
+    return FotmobSchedule(row, row.round_name, season, response.sha256)
 
 
 def schedule_context(row: FixtureObservation) -> tuple[str, str, str, str]:
@@ -144,22 +138,37 @@ def schedule_context(row: FixtureObservation) -> tuple[str, str, str, str]:
     )
 
 
+def regular_round(value: str | None) -> str | None:
+    number = (value or "").removeprefix("Regular Season - ")
+    return number if number.isascii() and number.isdecimal() else None
+
+
 def fixture_schedule_candidates(
     connection: Connection[Any],
     occurrence: tuple[UUID, UUID, UUID, UUID],
     kickoff: datetime,
+    round_name: str | None = None,
 ) -> list[tuple[UUID, datetime, str | None]]:
-    """Find nearby verified occurrences with the identity admission lock held."""
+    """Find nearby or same-round occurrences while holding the identity admission lock."""
     competition, season, home, away = occurrence
-    return cast(
+    number = regular_round(round_name)
+    round_labels = [number, f"Regular Season - {number}"] if number else []
+    rows = cast(
         list[tuple[UUID, datetime, str | None]],
         connection.execute(
-            """SELECT f.fixture_id,f.kickoff_at,f.round_name
-               FROM football.product_effective_fixtures f
-               JOIN football.matches m ON m.id=f.fixture_id
-               WHERE m.competition_id=%s AND m.season_id=%s
-                 AND f.home_team_id=%s AND f.away_team_id=%s
-                 AND f.kickoff_at BETWEEN %s AND %s AND f.identity_status='VERIFIED'
+            """WITH candidates AS MATERIALIZED (
+                   SELECT f.fixture_id,f.kickoff_at,f.round_name,f.home_team_id,f.away_team_id
+                   FROM football.product_fixtures f
+                   JOIN football.matches m ON m.id=f.fixture_id
+                   WHERE f.competition_id=%s AND m.season_id=%s AND f.identity_status='VERIFIED'
+                     AND (f.kickoff_at BETWEEN %s AND %s
+                          OR (f.home_team_id=%s AND f.round_name=ANY(%s)))
+               )
+               SELECT f.fixture_id,f.kickoff_at,f.round_name FROM candidates f
+               WHERE football.product_fixture_team_at(
+                       f.fixture_id,f.home_team_id,statement_timestamp())=%s
+                 AND football.product_fixture_team_at(
+                       f.fixture_id,f.away_team_id,statement_timestamp())=%s
                  AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions r
                      WHERE r.member_fixture_id=f.fixture_id AND r.active
                        AND r.resolution_status='DUPLICATE_RESOLVED'
@@ -168,13 +177,20 @@ def fixture_schedule_candidates(
             (
                 competition,
                 season,
-                home,
-                away,
                 kickoff - timedelta(days=1),
                 kickoff + timedelta(days=1),
+                home,
+                round_labels,
+                home,
+                away,
             ),
         ).fetchall(),
     )
+    return [
+        row
+        for row in rows
+        if row[1] == kickoff or number is None or regular_round(row[2]) in {None, number}
+    ]
 
 
 def record_fixture_mapping_decision(

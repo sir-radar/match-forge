@@ -1135,7 +1135,7 @@ def test_bound_alternate_provider_can_advance_the_canonical_match_clock(
     assert alternate._update_canonical_fixture(stale, fixture_id, snapshot_id) == 0
 
 
-@pytest.mark.parametrize("already_split", [False, True])
+@pytest.mark.parametrize("arrival", ["fotmob_first", "split", "api_first"])
 @pytest.mark.parametrize(
     ("league", "country", "fotmob_league", "fotmob_match", "api_match", "teams", "hour"),
     [
@@ -1169,7 +1169,7 @@ def test_cross_provider_schedule_revision(
     api_match: int,
     teams: tuple[tuple[int, int, str], tuple[int, int, str]],
     hour: int,
-    already_split: bool,
+    arrival: str,
 ) -> None:
     kickoff = datetime(2026, 11, 15, 15, 30, tzinfo=UTC)
     revised = kickoff.replace(hour=hour, minute=0)
@@ -1249,21 +1249,39 @@ def test_cross_provider_schedule_revision(
         (teams[0][1], home_id),
         (teams[1][1], away_id),
     )
-    fixture = fotmob._create_provider_scoped_fixture(old, old_snapshot, season_label="2026/2027")
-    assert fixture == fixture_identity(competition_id, "2026", kickoff, home_id, away_id)
-    fotmob._store_observation(old, old_snapshot, fixture)
+    fixture = fixture_identity(competition_id, "2026", kickoff, home_id, away_id)
+    registered = fixture
+    if arrival == "api_first":
+        api._store_fixtures([api_row], api_snapshot, api_at)
+        admit_provider_mappings(connection, tmp_path, "api_football")
+        assert (
+            fotmob._create_provider_scoped_fixture(old, old_snapshot, season_label="2026/2027")
+            is None
+        )
+        registered = None
+    else:
+        assert (
+            fotmob._create_provider_scoped_fixture(old, old_snapshot, season_label="2026/2027")
+            == fixture
+        )
+    fotmob._store_observation(old, old_snapshot, registered)
     assert connection.execute(
         """SELECT kickoff_at, canonical_fixture_id
            FROM football.product_provider_fixture_observations
            WHERE source_snapshot_id=%s AND provider_match_id=%s""",
         (old_snapshot, str(fotmob_match)),
-    ).fetchone() == (kickoff, fixture)
+    ).fetchone() == (kickoff, registered)
 
     survivor = fixture
-    if already_split:
+    if arrival == "split":
         survivor = _seed_split_api_fixture(
             api, api_row, api_snapshot, api_at, competition_id, home_id, away_id, revised
         )
+    elif arrival == "api_first":
+        survivor = fixture_identity(competition_id, "2026", revised, home_id, away_id)
+        assert _serving_schedule(connection, competition_id, home_id, away_id) == [
+            (survivor, revised)
+        ]
     else:
         api._store_fixtures([api_row], api_snapshot, api_at)
         assert _serving_schedule(connection, competition_id, home_id, away_id) == [
@@ -1282,8 +1300,9 @@ def test_cross_provider_schedule_revision(
     )
     daily = fotmob._record_response("fixtures-2026-11-15", response)
     (new,) = normalize_daily_matches(response)
-    resolved = fotmob._ingest_observations([new], daily, SyncCounts())
-    if already_split:
+    counts = SyncCounts()
+    resolved = fotmob._ingest_observations([new], daily, counts)
+    if arrival == "split":
         assert resolved == [(new, None)]
         _repair_split_fixture(fotmob, str(fotmob_match), survivor, daily)
         assert connection.execute(
@@ -1299,8 +1318,11 @@ def test_cross_provider_schedule_revision(
             (str(fotmob_match),),
         ).fetchall() == [(fixture, False), (survivor, True)]
     else:
-        assert resolved == [(new, fixture)]
-        assert fotmob._ingest_observations([old], old_snapshot, SyncCounts()) == [(old, fixture)]
+        assert resolved == [(new, survivor)], counts.to_dict()
+        if arrival == "fotmob_first":
+            assert fotmob._ingest_observations([old], old_snapshot, SyncCounts()) == [
+                (old, fixture)
+            ]
     api._store_fixtures([api_row], api_snapshot, api_at)
     fotmob._ingest_observations([old], old_snapshot, SyncCounts())
     fotmob._ingest_observations([new], daily, SyncCounts())
@@ -1309,8 +1331,8 @@ def test_cross_provider_schedule_revision(
     assert _serving_schedule(connection, competition_id, home_id, away_id) == [(survivor, revised)]
     assert connection.execute(
         """SELECT DISTINCT kickoff_at FROM football.product_provider_fixture_observations
-           WHERE canonical_fixture_id=%s AND source_snapshot_id=%s""",
-        (fixture, old_snapshot),
+           WHERE canonical_fixture_id IS NOT DISTINCT FROM %s AND source_snapshot_id=%s""",
+        (registered, old_snapshot),
     ).fetchall() == [(kickoff,)]
 
 
