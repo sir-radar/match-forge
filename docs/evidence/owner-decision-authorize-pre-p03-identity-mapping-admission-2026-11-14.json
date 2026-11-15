@@ -1,0 +1,33 @@
+{
+ "contract": "OwnerDecisionRecordV1",
+ "decision_id": "AUTHORIZE_PRE_P03_IDENTITY_MAPPING_ADMISSION_V1",
+ "recorded_at": "2026-11-14T23:59:00Z",
+ "title": "Apply the rehearsed FotMob identity-mapping admission plan on the operating database",
+ "status": "APPROVED",
+ "owner": "repository owner / sir-radar",
+ "map": "unified-architecture-redesign",
+ "ticket": "Pre-P03 identity remediation",
+ "source": {
+  "execution_instruction": "The owner ran the owner-only apply from PR #244 with the owner admin credential and confirmed the rehearsed plan at its apply prompt; applied 2026-11-14 19:27-19:38Z",
+  "code_git_sha": "5b8ed41",
+  "plan_policy": "ProviderMappingEvidenceV1",
+  "rehearsal_ref": "docs/evidence/identity-mapping-evidence-rehearsal-2026-11-14.md",
+  "result_ref": "docs/evidence/pre-p03-scheduled-recovery-2026-11-14.json"
+ },
+ "authorizes": [
+  "40 FotMob team admissions classified ADMIT: the provider team appears at exact kickoffs of VERIFIED fixtures against trusted opponents, repeatedly, with no conflicts",
+  "8 FotMob competition admissions classified ADMIT on the same verified-fixture evidence",
+  "23 tier-1 RESOLVE_DUPLICATE decisions that those admissions made eligible, each re-previewed against its live evidence version",
+  "verification of identity, history, settlement and preservation afterwards"
+ ],
+ "requires": [
+  "every request applied through the Resolution Center preview and apply path",
+  "no binding on names or dates alone",
+  "no change to forecasts, settlements or unrelated identities"
+ ],
+ "explicitly_not_authorized": [
+  "REVIEW and REJECT classifications (76 teams, 11 competitions, 21 rejected teams)",
+  "the 4 blocked tier-1 duplicates, tier-2 and tier-3 cases outside the plan, and PitchAPI provisional fixtures",
+  "weakening identity rules or deleting records"
+ ]
+}
