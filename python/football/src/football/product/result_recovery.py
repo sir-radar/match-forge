@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -164,6 +164,8 @@ class RecoveryRoute:
     # Returns a deadline while the provider's remaining capacity is reserved for other
     # work (live synchronization); recovery then holds its requests without failing.
     held_until: Callable[[], datetime | None] | None = None
+    # Why requests are held: the live-sync reserve unless a provider deadline applies.
+    hold_reason: str | None = None
     # Operational providers whose retained observations can be offered to the identity
     # resolver for fixtures that have no exact mapping for this provider yet.
     discovery_tolerance: timedelta | None = None
@@ -607,9 +609,9 @@ def _acquire_date(
             result.outside_window = True
         elif held is not None:
             result.held_until = held
-            counts.failure_reasons[API_FOOTBALL_LIVE_RESERVE] = (
-                counts.failure_reasons.get(API_FOOTBALL_LIVE_RESERVE, 0) + 1
-            )
+            result.reason = route.hold_reason or API_FOOTBALL_LIVE_RESERVE
+            # A hold is reported once per run, however many dates it covers.
+            counts.failure_reasons[result.reason] = 1
         elif needed:
             counts.attempted_requests += 1
             result.returned, result.snapshot = route.acquire(day, needed, counts)
@@ -640,7 +642,7 @@ def _disposition(
         reason = f"{OUTSIDE_WINDOW}: {acquired.reason}" if acquired.reason else OUTSIDE_WINDOW
         return "PROVIDER_UNAVAILABLE", reason, datetime.now(UTC) + OUTSIDE_WINDOW_RECHECK
     if acquired.held_until is not None:
-        return "PROVIDER_RATE_LIMITED", API_FOOTBALL_LIVE_RESERVE, acquired.held_until
+        return "PROVIDER_RATE_LIMITED", acquired.reason, acquired.held_until
     declined = acquired.replay_declined.get(fixture.provider_match_id)
     if declined is not None:
         detail = f"{declined}; {detail}" if detail else declined
@@ -700,8 +702,10 @@ def _process_date(
     connection.commit()
     _release_date(connection, route.provider, day, claimed, error)
     if until is None and acquired.held_until is not None:
+        # A hold suppresses requests only; later dates may still replay retained
+        # evidence or be outside the provider's window, which needs no request.
         report.deferred_until = acquired.held_until
-        return False
+        return True
     if until is not None:
         report.deferred_until = until
         return False
@@ -730,17 +734,18 @@ def run_recovery(route: RecoveryRoute, request: RecoveryRequest) -> dict[str, ob
         # A provider deadline applies to every request, including an operator's.
         # The live-sync reserve is MatchForge's own budget hold, not a provider
         # failure, so it defers the run without failing it.
+        #
+        # The hold covers requests only. Each selected date still replays retained
+        # evidence, is classified against the provider's window and records its
+        # outcome, so a held provider neither blocks evidence that needs no request
+        # nor makes the next run select the same dates again.
         until, reason = cooldown
         report.deferred_until = until
-        if reason == API_FOOTBALL_LIVE_RESERVE:
-            report.counts.failure_reasons[API_FOOTBALL_LIVE_RESERVE] = 1
-        else:
+        if reason != API_FOOTBALL_LIVE_RESERVE:
+            reason = "PROVIDER_COOLDOWN"
             report.counts.failed += 1
-            report.counts.failure_reasons["PROVIDER_COOLDOWN"] = 1
-        for _day, fixtures in selected:
-            for fixture in fixtures:
-                report.record(fixture, "PROVIDER_RATE_LIMITED")
-        return report.to_dict(include_fixtures=request.fixture_id is not None)
+        report.counts.failure_reasons[reason] = 1
+        route = replace(route, held_until=lambda: until, hold_reason=reason)
     for day, fixtures in selected:
         if not _process_date(route, day, fixtures, report):
             break

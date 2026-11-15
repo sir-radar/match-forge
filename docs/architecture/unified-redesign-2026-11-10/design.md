@@ -212,7 +212,11 @@ suppresses a newly eligible fixture on the same date. An operator's fixture or
 date request ignores MatchForge's own schedule. Provider deadlines and quotas
 still apply to every request: they are enforced by `HistoryRequestBudget` and
 the API-Football budget, and the latest provider deadline also gates the next
-pass. A new exact mapping makes a blocked fixture due at once.
+pass. A deadline or the live-sync reserve holds requests only: every selected
+date still replays retained evidence, is classified against the provider's
+date window and records its outcome and next check, so a held provider never
+makes later runs select the same dates again. A new exact mapping makes a
+blocked fixture due at once.
 
 Each run splits its date limit between the newest due dates and the dates that
 have waited longest. Retry delays grow with the fixture's age and repeated
