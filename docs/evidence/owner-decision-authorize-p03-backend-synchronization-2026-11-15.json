@@ -31,7 +31,7 @@
     "track P08/P09 identity and stuck-LIVE work as follow-up without blocking the P03 PR"
   ],
   "explicitly_not_authorized": [
-    "operating-database writes, including applying migration 202611170100",
+    "operating-database writes, including applying migration 202611170200",
     "production migrations, deployment or service restarts",
     "enabling live jobs, MATCHFORGE_LIVE_SYNC_MAX_RUNTIME or PitchAPI live fetching in production",
     "production rollout of any P03 functionality",

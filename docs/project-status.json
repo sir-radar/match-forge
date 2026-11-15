@@ -4149,7 +4149,7 @@
     "baseline_git_sha": "abcccc3",
     "evidence_ref": "docs/evidence/p03-backend-synchronization-2026-11-15.json",
     "follow_up_ref": "docs/architecture/unified-redesign-2026-11-10/p03-follow-up.md",
-    "migration": "202611170100_affected_only_dependency_enqueue",
+    "migration": "202611170200_affected_only_dependency_enqueue",
     "migration_status": "NOT_APPLIED_TO_OPERATING",
     "operating_rollout_status": "NOT_AUTHORIZED",
     "operating_mutations_by_this_task": 0,

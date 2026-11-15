@@ -394,7 +394,7 @@ func (runner *CommandSyncRunner) PendingPublicReports(ctx context.Context) (bool
 	if err != nil || pending {
 		return pending, err
 	}
-	// Coalesced catalogue days (migration 202611170100) also need a run. The
+	// Coalesced catalogue days (migration 202611170200) also need a run. The
 	// table is probed first so this API still schedules against an older schema.
 	var coalesced bool
 	err = runner.pool.QueryRow(ctx, `SELECT to_regclass('football.external_context_pending_days') IS NOT NULL`).Scan(&coalesced)

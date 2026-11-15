@@ -9,7 +9,7 @@
   "operating_state_observed": {
     "observed_at": "2026-11-15T04:07:00Z",
     "latest_applied_migration": "202611160200",
-    "note": "Another session applied 202611160100 and 202611160200 and restarted the API at 04:06 UTC during this task; 202611170100 (this branch) is not applied.",
+    "note": "Another session applied 202611160100 and 202611160200 and restarted the API at 04:06 UTC during this task; 202611170200 (this branch) is not applied.",
     "running_api_version": "dev build, code_commit_sha unknown",
     "intervals": {"operational_sync": "2m", "result_recovery": "30m", "history_sync_enabled": false}
   },
@@ -47,7 +47,7 @@
     "external_context_requeue": "one expansion per pending kickoff day per settlement run instead of one per fixture insert statement",
     "performance_reports": "queued only when a finished, regulation-time, verified fixture changes a column the report reads",
     "comparison_reports_from_fixture_writes": "queued only on kickoff or identity-status change",
-    "measured_after": "NOT_MEASURED_ON_OPERATING; migration 202611170100 is not applied. Integration tests prove the per-day coalescing (5 inserts -> 1 refresh) and the performance gating."
+    "measured_after": "NOT_MEASURED_ON_OPERATING; migration 202611170200 is not applied. Integration tests prove the per-day coalescing (5 inserts -> 1 refresh) and the performance gating."
   },
   "live_score_census": {
     "observed_at": "2026-11-15T04:30:00Z",
@@ -101,7 +101,7 @@
     "Run-interruption causes: operator stop CANCELLED; API shutdown CANCELLED 'interrupted by API shutdown; safe to retry'; lease loss and live deadline FAILED; owner-guarded writes",
     "Failure-cause extraction skips PostgreSQL CONTEXT/LINE/HINT/caret lines and traceback frames",
     "MATCHFORGE_LIVE_SYNC_MAX_RUNTIME, disabled by default",
-    "Migration 202611170100: pending kickoff days for contextual external refresh; change-gated fixture report trigger; reversible with replay",
+    "Migration 202611170200: pending kickoff days for contextual external refresh; change-gated fixture report trigger; reversible with replay",
     "First verified live score publishes when no clock orders the states",
     "PitchAPI live-snapshot client, parser and pacing budget (unscheduled)",
     "score_availability on fixture rows and the fixture-list explanation"

@@ -305,7 +305,7 @@ def expand_context_pending_days(
 ) -> int:
     """Turn coalesced catalogue days into prediction refreshes (P03-02).
 
-    A database that has not applied 202611170100 still queues refreshes
+    A database that has not applied 202611170200 still queues refreshes
     directly from its triggers, so the step is skipped there.
     """
     if type(day_limit) is not int or not 1 <= day_limit <= CONTEXT_PENDING_DAY_LIMIT:
