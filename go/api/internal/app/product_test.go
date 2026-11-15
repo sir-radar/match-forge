@@ -252,3 +252,88 @@ func TestPerformanceFilteringAndOrderingPrecedePagination(t *testing.T) {
 		t.Fatalf("filtered page = %+v", result)
 	}
 }
+
+type interpretationStoreStub struct {
+	unavailableProductStore
+	item ForecastInterpretation
+	err  error
+}
+
+func (store *interpretationStoreStub) ForecastInterpretation(
+	_ context.Context, fixtureID, forecastID string,
+) (ForecastInterpretation, error) {
+	if store.err != nil {
+		return ForecastInterpretation{}, store.err
+	}
+	store.item.FixtureID, store.item.ForecastID = fixtureID, forecastID
+	return store.item, nil
+}
+
+func TestForecastInterpretationAPI(t *testing.T) {
+	fixture := "11111111-1111-5111-8111-111111111111"
+	forecast := "22222222-2222-5222-9222-222222222222"
+	cases := []struct {
+		name   string
+		path   string
+		store  *interpretationStoreStub
+		status int
+		body   string
+	}{
+		{"available", "/v1/fixtures/" + fixture + "/forecasts/" + forecast + "/interpretation",
+			&interpretationStoreStub{item: ForecastInterpretation{Status: "AVAILABLE", Interpretation: []byte(`{"claims":[]}`)}},
+			http.StatusOK, `"interpretation":{"claims":[]}`},
+		{"pending is not an error", "/v1/fixtures/" + fixture + "/forecasts/" + forecast + "/interpretation",
+			&interpretationStoreStub{item: ForecastInterpretation{Status: "PENDING"}},
+			http.StatusOK, `"status":"PENDING","interpretation":null`},
+		{"unknown forecast", "/v1/fixtures/" + fixture + "/forecasts/" + forecast + "/interpretation",
+			&interpretationStoreStub{err: errProductUnavailable}, http.StatusNotFound, `forecast not found`},
+		{"invalid id", "/v1/fixtures/not-a-uuid/forecasts/" + forecast + "/interpretation",
+			&interpretationStoreStub{}, http.StatusBadRequest, `invalid fixture_id`},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			application := New(
+				Config{AllowedOrigin: "http://127.0.0.1:3000"},
+				slog.New(slog.NewTextHandler(io.Discard, nil)), readinessStub{}, test.store,
+			)
+			request := httptest.NewRequest(http.MethodGet, test.path, nil)
+			response := httptest.NewRecorder()
+			application.Handler().ServeHTTP(response, request)
+			if response.Code != test.status || !strings.Contains(response.Body.String(), test.body) {
+				t.Fatalf("response = %d %s", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
+type reliabilityStoreStub struct {
+	unavailableProductStore
+}
+
+func (reliabilityStoreStub) MarketReliability(_ context.Context, competitionID string) (MarketReliability, error) {
+	if competitionID == "33333333-3333-5333-8333-333333333333" {
+		return MarketReliability{}, errProductNotFound
+	}
+	return MarketReliability{CompetitionID: competitionID, Status: "AVAILABLE", Reliability: []byte(`{"selections":[]}`)}, nil
+}
+
+func TestMarketReliabilityAPI(t *testing.T) {
+	application := New(
+		Config{AllowedOrigin: "http://127.0.0.1:3000"},
+		slog.New(slog.NewTextHandler(io.Discard, nil)), readinessStub{}, reliabilityStoreStub{},
+	)
+	for path, expected := range map[string]struct {
+		status int
+		body   string
+	}{
+		"/v1/competitions/11111111-1111-5111-8111-111111111111/market-reliability": {http.StatusOK, `"reliability":{"selections":[]}`},
+		"/v1/competitions/33333333-3333-5333-8333-333333333333/market-reliability": {http.StatusNotFound, `not found`},
+		"/v1/competitions/nope/market-reliability":                                 {http.StatusBadRequest, `invalid competition_id`},
+	} {
+		response := httptest.NewRecorder()
+		application.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != expected.status || !strings.Contains(response.Body.String(), expected.body) {
+			t.Fatalf("%s = %d %s", path, response.Code, response.Body.String())
+		}
+	}
+}

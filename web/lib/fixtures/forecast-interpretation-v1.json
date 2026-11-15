@@ -1,0 +1,6494 @@
+{
+ "aliases": {
+  "ASIAN_GOAL_HANDICAP": [
+   "Asian handicap",
+   "AH",
+   "Goal line handicap"
+  ],
+  "AWAY_NO_BET": [
+   "Away no bet"
+  ],
+  "BTTS": [
+   "Both teams to score",
+   "GG/NG",
+   "Goal/No goal"
+  ],
+  "CLEAN_SHEET": [
+   "Clean sheet"
+  ],
+  "CORRECT_SCORE": [
+   "Correct score",
+   "Exact score",
+   "Any other score"
+  ],
+  "DOUBLE_CHANCE": [
+   "Double chance",
+   "1X",
+   "X2",
+   "12"
+  ],
+  "DOUBLE_CHANCE_BTTS": [
+   "Double chance & GG/NG"
+  ],
+  "DOUBLE_CHANCE_GOALS": [
+   "Double chance & Over/Under"
+  ],
+  "DRAW_NO_BET": [
+   "Draw no bet",
+   "DNB"
+  ],
+  "EUROPEAN_GOAL_HANDICAP": [
+   "European handicap",
+   "3-way handicap",
+   "Handicap"
+  ],
+  "EXACT_TOTAL_GOALS": [
+   "Exact goals",
+   "Total goals exact"
+  ],
+  "GOALS_BTTS": [
+   "Over/Under & GG/NG"
+  ],
+  "GOAL_RANGE": [
+   "Multigoals",
+   "Total goal range",
+   "Goal range"
+  ],
+  "HOME_NO_BET": [
+   "Home no bet"
+  ],
+  "ODD_EVEN_GOALS": [
+   "Odd/Even goals"
+  ],
+  "RESULT_1X2": [
+   "Match result",
+   "Full time result",
+   "3-way",
+   "Home/Draw/Away"
+  ],
+  "RESULT_BTTS": [
+   "1X2 & GG/NG",
+   "Result and both teams to score"
+  ],
+  "RESULT_GOALS": [
+   "1X2 & Over/Under",
+   "Result and total"
+  ],
+  "RESULT_OR_BTTS": [
+   "1X2 or GG/NG"
+  ],
+  "RESULT_OR_GOALS": [
+   "1X2 or Over/Under"
+  ],
+  "SCORING_TEAMS": [
+   "Only home / only away / both / neither to score"
+  ],
+  "TEAM_EXACT_GOALS": [
+   "Home/Away exact goals"
+  ],
+  "TEAM_GOALS": [
+   "Home/Away over/under",
+   "Team total"
+  ],
+  "TEAM_GOAL_RANGE": [
+   "Home/Away multigoals",
+   "Team goal range"
+  ],
+  "TEAM_TO_SCORE": [
+   "Team to score",
+   "Home to score",
+   "Away to score"
+  ],
+  "TOTAL_GOALS": [
+   "Over/Under",
+   "Total goals",
+   "O/U",
+   "Goal line"
+  ],
+  "WINNING_MARGIN": [
+   "Winning margin",
+   "Goal difference",
+   "Draw scorelines"
+  ],
+  "WIN_TO_NIL": [
+   "Win to nil",
+   "Home win to nil",
+   "Away win to nil"
+  ]
+ },
+ "claims": [
+  {
+   "basis": "PUBLISHED_PROBABILITY",
+   "id": "leading_result",
+   "level": "SUMMARY",
+   "text": "The most likely single result is a win for {home} at 62.0%. That is more than half of the forecast's probability.",
+   "values": {
+    "majority": true,
+    "others": 0.37953845647140516,
+    "probability": 0.6204615435285948,
+    "result": "HOME"
+   }
+  },
+  {
+   "basis": "PUBLISHED_PROBABILITY",
+   "id": "result_gap",
+   "level": "SUMMARY",
+   "text": "It leads a draw (20.6%) by 41.5 percentage points, a clear gap. The gap describes the forecast, not how reliable it is.",
+   "values": {
+    "gap_label": "CLEAR",
+    "gap_points": 41.5,
+    "second_probability": 0.20564043404606416,
+    "second_result": "DRAW"
+   }
+  },
+  {
+   "basis": "PUBLISHED_PROBABILITY",
+   "id": "home_avoids_defeat",
+   "level": "SUMMARY",
+   "text": "{home} avoids defeat (win or draw) in 82.6% of outcomes, against 62.0% to win outright.",
+   "values": {
+    "avoid_defeat": 0.826101977574659,
+    "win": 0.6204615435285948
+   }
+  },
+  {
+   "basis": "PUBLISHED_PROBABILITY",
+   "id": "expected_goals",
+   "level": "SUMMARY",
+   "text": "Expected goals are 2.06 for {home} and 0.99 for {away} (3.06 combined). These are averages over the forecast, not a predicted score.",
+   "values": {
+    "away": 0.9942411104945824,
+    "home": 2.064164799788805,
+    "total": 3.0584059102833874
+   }
+  },
+  {
+   "basis": "PUBLISHED_PROBABILITY",
+   "id": "goal_tendency",
+   "level": "SUMMARY",
+   "text": "Over 2.5 goals has 59.0%, which gives no strong lean either way.",
+   "values": {
+    "over_2_5": 0.5897671166432199
+   }
+  },
+  {
+   "basis": "SCORE_DISTRIBUTION",
+   "id": "goal_scenarios",
+   "level": "COUNTER",
+   "text": "Low-scoring games (0 or 1 goal) have 19.1%; games with 4 or more goals have 36.6%.",
+   "values": {
+    "total_0_1": {
+     "lower": 0.19059287951840898,
+     "upper": 0.19059287951840898
+    },
+    "total_4_plus": {
+     "lower": 0.36585102135190656,
+     "upper": 0.36585102135190656
+    }
+   }
+  },
+  {
+   "basis": "SCORE_DISTRIBUTION",
+   "id": "top_scores",
+   "level": "SUMMARY",
+   "text": "The most likely exact score is 2\u20130 at 10.0%. Exact scores are individually unlikely: the three most likely together cover 29.6%.",
+   "values": {
+    "scores": [
+     {
+      "away": 0,
+      "home": 2,
+      "probability": 0.10004834975796102
+     },
+     {
+      "away": 1,
+      "home": 2,
+      "probability": 0.09947218236650554
+     },
+     {
+      "away": 0,
+      "home": 1,
+      "probability": 0.09693833531915426
+     }
+    ],
+    "top_three": 0.2964588674436208
+   }
+  },
+  {
+   "basis": "SCORE_DISTRIBUTION",
+   "id": "btts_versus_over",
+   "level": "MARKET",
+   "text": "Both teams scoring (55.0%) and over 2.5 goals (59.0%) are different events; both happen together in 45.4%.",
+   "values": {
+    "both": {
+     "lower": 0.45365403610859717,
+     "upper": 0.45365403610859717
+    },
+    "btts_yes": 0.5500341142658092,
+    "over_2_5": 0.5897671166432199
+   }
+  },
+  {
+   "basis": "PUBLISHED_PROBABILITY",
+   "id": "alternative_result",
+   "level": "COUNTER",
+   "text": "A win for {away} is the least likely result but still has 17.4%, roughly one match in 6.",
+   "values": {
+    "probability": 0.17389802242534108,
+    "result": "AWAY"
+   }
+  },
+  {
+   "basis": "MODEL_INPUT",
+   "id": "home_inputs",
+   "level": "EVIDENCE",
+   "text": "Over its last 10 qualified matches {home} scored 2.00 and conceded 0.50 goals per match.",
+   "values": {
+    "days_since_last_match": 7.0,
+    "first_match_at": "2026-09-11T15:00:00+00:00",
+    "goals_against_per_match": 0.5,
+    "goals_for_per_match": 2.0,
+    "last_match_at": "2026-11-13T15:00:00+00:00",
+    "matches": 10,
+    "window_days": 63.0
+   }
+  },
+  {
+   "basis": "MODEL_INPUT",
+   "id": "away_inputs",
+   "level": "EVIDENCE",
+   "text": "Over its last 10 qualified matches {away} scored 1.00 and conceded 1.90 goals per match.",
+   "values": {
+    "days_since_last_match": 7.1,
+    "first_match_at": "2026-09-11T12:00:00+00:00",
+    "goals_against_per_match": 1.9,
+    "goals_for_per_match": 1.0,
+    "last_match_at": "2026-11-13T12:00:00+00:00",
+    "matches": 10,
+    "window_days": 63.0
+   }
+  },
+  {
+   "basis": "MODEL_STRUCTURE",
+   "id": "model_structure",
+   "level": "EVIDENCE",
+   "text": "The model starts from a home and an away baseline and adjusts each side's expected goals for its own scoring rate and the opponent's conceding rate, compared with an average of 1.56 goals per team per match.",
+   "values": {
+    "population_goal_mean": 1.5588235294117647
+   }
+  },
+  {
+   "basis": "MODEL_STRUCTURE",
+   "id": "home_decomposition",
+   "level": "EVIDENCE",
+   "text": "{home}: baseline 1.78, \u00d71.13 for its scoring rate, \u00d71.03 for the conceding rate of {away}, giving 2.06 expected goals.",
+   "values": {
+    "baseline": 1.7781405650220816,
+    "expected_goals": 2.064164799788805,
+    "opponent_defence": 1.027386814612709,
+    "own_attack": 1.1299111396512473
+   }
+  },
+  {
+   "basis": "MODEL_STRUCTURE",
+   "id": "away_decomposition",
+   "level": "EVIDENCE",
+   "text": "{away}: baseline 1.44, \u00d70.80 for its scoring rate, \u00d70.86 for the conceding rate of {home}, giving 0.99 expected goals.",
+   "values": {
+    "baseline": 1.4434202448140168,
+    "expected_goals": 0.9942411104945824,
+    "opponent_defence": 0.8562240473830444,
+    "own_attack": 0.8044730568214334
+   }
+  },
+  {
+   "basis": "MODEL_STRUCTURE",
+   "id": "probability_not_certainty",
+   "level": "UNCERTAINTY",
+   "text": "These are model probabilities, not certainties or betting value. A 60% outcome is expected to fail about four times in ten.",
+   "values": {}
+  },
+  {
+   "basis": "MODEL_STRUCTURE",
+   "id": "single_model",
+   "level": "UNCERTAINTY",
+   "text": "One published model produced this forecast, so MatchForge has no model-agreement measure for it.",
+   "values": {
+    "models": 1
+   }
+  },
+  {
+   "basis": "SCORE_DISTRIBUTION",
+   "id": "censored_scores",
+   "level": "UNCERTAINTY",
+   "text": "Scores with 5 or more goals for a side are stored as one group (6.2% of the forecast). Markets that depend on those scores are shown as a range.",
+   "values": {
+    "censored_probability": 0.06199075353647291
+   }
+  }
+ ],
+ "coverage_version": "market-coverage-v1",
+ "distribution_status": "VALID",
+ "fixture_id": "00000000-0000-0000-0000-0000000003e7",
+ "football_cutoff": "2026-11-18T10:00:00+00:00",
+ "forecast_id": "00000000-0000-0000-0000-00000000002a",
+ "forecast_payload_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "interpretation_version": "forecast-interpretation-v1",
+ "issued_at": "2026-11-18T10:00:00+00:00",
+ "knowledge_cutoff": "2026-11-18T10:00:00+00:00",
+ "market_publication": {
+  "basis": "DERIVED_FROM_PUBLISHED_SCORE_DISTRIBUTION",
+  "independent_market_evaluation": "SEE_PERFORMANCE",
+  "publication_mode": "MVP_OWNER_AUTHORIZED"
+ },
+ "markets": [
+  {
+   "group": "MATCH_RESULT",
+   "label": "Match result (1X2)",
+   "market_id": "RESULT_1X2",
+   "meaning": "Which side wins after regulation time, or a draw.",
+   "parameters": {},
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.6204615435285948,
+      "upper": 0.6204615435285948
+     },
+     "exact": true,
+     "key": "HOME",
+     "label": "{home} win",
+     "probability": 0.6204615435285948,
+     "settlement": "BINARY",
+     "source": "PUBLISHED_PROBABILITY"
+    },
+    {
+     "bounds": {
+      "lower": 0.20564043404606416,
+      "upper": 0.20564043404606416
+     },
+     "exact": true,
+     "key": "DRAW",
+     "label": "Draw",
+     "probability": 0.20564043404606416,
+     "settlement": "BINARY",
+     "source": "PUBLISHED_PROBABILITY"
+    },
+    {
+     "bounds": {
+      "lower": 0.17389802242534108,
+      "upper": 0.17389802242534108
+     },
+     "exact": true,
+     "key": "AWAY",
+     "label": "{away} win",
+     "probability": 0.17389802242534108,
+     "settlement": "BINARY",
+     "source": "PUBLISHED_PROBABILITY"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Double chance",
+   "market_id": "DOUBLE_CHANCE",
+   "meaning": "Two of the three regulation results; succeeds if either happens.",
+   "parameters": {},
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.826101977574659,
+      "upper": 0.826101977574659
+     },
+     "exact": true,
+     "key": "HOME_OR_DRAW",
+     "label": "{home} or draw",
+     "probability": 0.826101977574659,
+     "settlement": "BINARY",
+     "source": "PUBLISHED_PROBABILITY"
+    },
+    {
+     "bounds": {
+      "lower": 0.37953845647140527,
+      "upper": 0.37953845647140527
+     },
+     "exact": true,
+     "key": "AWAY_OR_DRAW",
+     "label": "{away} or draw",
+     "probability": 0.37953845647140527,
+     "settlement": "BINARY",
+     "source": "PUBLISHED_PROBABILITY"
+    },
+    {
+     "bounds": {
+      "lower": 0.794359565953936,
+      "upper": 0.794359565953936
+     },
+     "exact": true,
+     "key": "HOME_OR_AWAY",
+     "label": "{home} or {away}",
+     "probability": 0.794359565953936,
+     "settlement": "BINARY",
+     "source": "PUBLISHED_PROBABILITY"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Draw no bet",
+   "market_id": "DRAW_NO_BET",
+   "meaning": "Pick a winner; the stake is returned if the match is drawn.",
+   "parameters": {},
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.6204615435285948,
+      "upper": 0.6204615435285948
+     },
+     "exact": true,
+     "key": "HOME",
+     "label": "{home} win",
+     "probability": 0.6204615435285948,
+     "settlement": "VOID_ON_CONDITION",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.17389802242534108,
+       "upper": 0.17389802242534108
+      },
+      "FULL_WIN": {
+       "lower": 0.6204615435285948,
+       "upper": 0.6204615435285948
+      },
+      "PUSH": {
+       "lower": 0.20564043404606416,
+       "upper": 0.20564043404606416
+      }
+     },
+     "source": "PUBLISHED_PROBABILITY"
+    },
+    {
+     "bounds": {
+      "lower": 0.17389802242534108,
+      "upper": 0.17389802242534108
+     },
+     "exact": true,
+     "key": "AWAY",
+     "label": "{away} win",
+     "probability": 0.17389802242534108,
+     "settlement": "VOID_ON_CONDITION",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.6204615435285948,
+       "upper": 0.6204615435285948
+      },
+      "FULL_WIN": {
+       "lower": 0.17389802242534108,
+       "upper": 0.17389802242534108
+      },
+      "PUSH": {
+       "lower": 0.20564043404606416,
+       "upper": 0.20564043404606416
+      }
+     },
+     "source": "PUBLISHED_PROBABILITY"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Home no bet",
+   "market_id": "HOME_NO_BET",
+   "meaning": "Back the draw or the away side; the stake is returned if the home side wins.",
+   "parameters": {},
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.20564043404606416,
+      "upper": 0.20564043404606416
+     },
+     "exact": true,
+     "key": "DRAW",
+     "label": "Draw",
+     "probability": 0.20564043404606416,
+     "settlement": "VOID_ON_CONDITION",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.17389802242534108,
+       "upper": 0.17389802242534108
+      },
+      "FULL_WIN": {
+       "lower": 0.20564043404606416,
+       "upper": 0.20564043404606416
+      },
+      "PUSH": {
+       "lower": 0.6204615435285948,
+       "upper": 0.6204615435285948
+      }
+     },
+     "source": "PUBLISHED_PROBABILITY"
+    },
+    {
+     "bounds": {
+      "lower": 0.17389802242534108,
+      "upper": 0.17389802242534108
+     },
+     "exact": true,
+     "key": "AWAY",
+     "label": "{away} win",
+     "probability": 0.17389802242534108,
+     "settlement": "VOID_ON_CONDITION",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.20564043404606416,
+       "upper": 0.20564043404606416
+      },
+      "FULL_WIN": {
+       "lower": 0.17389802242534108,
+       "upper": 0.17389802242534108
+      },
+      "PUSH": {
+       "lower": 0.6204615435285948,
+       "upper": 0.6204615435285948
+      }
+     },
+     "source": "PUBLISHED_PROBABILITY"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Away no bet",
+   "market_id": "AWAY_NO_BET",
+   "meaning": "Back the home side or the draw; the stake is returned if the away side wins.",
+   "parameters": {},
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.6204615435285948,
+      "upper": 0.6204615435285948
+     },
+     "exact": true,
+     "key": "HOME",
+     "label": "{home} win",
+     "probability": 0.6204615435285948,
+     "settlement": "VOID_ON_CONDITION",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.20564043404606416,
+       "upper": 0.20564043404606416
+      },
+      "FULL_WIN": {
+       "lower": 0.6204615435285948,
+       "upper": 0.6204615435285948
+      },
+      "PUSH": {
+       "lower": 0.17389802242534108,
+       "upper": 0.17389802242534108
+      }
+     },
+     "source": "PUBLISHED_PROBABILITY"
+    },
+    {
+     "bounds": {
+      "lower": 0.20564043404606416,
+      "upper": 0.20564043404606416
+     },
+     "exact": true,
+     "key": "DRAW",
+     "label": "Draw",
+     "probability": 0.20564043404606416,
+     "settlement": "VOID_ON_CONDITION",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.6204615435285948,
+       "upper": 0.6204615435285948
+      },
+      "FULL_WIN": {
+       "lower": 0.20564043404606416,
+       "upper": 0.20564043404606416
+      },
+      "PUSH": {
+       "lower": 0.17389802242534108,
+       "upper": 0.17389802242534108
+      }
+     },
+     "source": "PUBLISHED_PROBABILITY"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Winning margin",
+   "market_id": "WINNING_MARGIN",
+   "meaning": "Exact regulation goal difference, with four or more grouped.",
+   "parameters": {},
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.07878381150333152,
+      "upper": 0.09415149551189111
+     },
+     "exact": false,
+     "key": "HOME_4_PLUS",
+     "label": "{home} by 4+",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.10415782054863743,
+      "upper": 0.11952550455719703
+     },
+     "exact": false,
+     "key": "HOME_3",
+     "label": "{home} by 3",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.1860485062422996,
+      "upper": 0.19069448056678306
+     },
+     "exact": false,
+     "key": "HOME_2",
+     "label": "{home} by 2",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.2362535103822137,
+      "upper": 0.23734616319246504
+     },
+     "exact": false,
+     "key": "HOME_1",
+     "label": "{home} by 1",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.20551464020157342,
+      "upper": 0.20572407842976115
+     },
+     "exact": false,
+     "key": "DRAW",
+     "label": "Draw",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.11379563906171088,
+      "upper": 0.11434805252964708
+     },
+     "exact": false,
+     "key": "AWAY_1",
+     "label": "{away} by 1",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.043163920629256385,
+      "upper": 0.04438096172728021
+     },
+     "exact": false,
+     "key": "AWAY_2",
+     "label": "{away} by 2",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.011639489439399431,
+      "upper": 0.01382248194327365
+     },
+     "exact": false,
+     "key": "AWAY_3",
+     "label": "{away} by 3",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.0033014237073315383,
+      "upper": 0.005484416211205757
+     },
+     "exact": false,
+     "key": "AWAY_4_PLUS",
+     "label": "{away} by 4+",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap -2.5 / +2.5",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": -2.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.1936633417360451,
+      "upper": 0.19830931606052854
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} -2.5",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.8016906839394715,
+       "upper": 0.806336658263955
+      },
+      "FULL_WIN": {
+       "lower": 0.1936633417360451,
+       "upper": 0.19830931606052854
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.8016906839394715,
+      "upper": 0.806336658263955
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} +2.5",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.1936633417360451,
+       "upper": 0.19830931606052854
+      },
+      "FULL_WIN": {
+       "lower": 0.8016906839394715,
+       "upper": 0.806336658263955
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap -2.25 / +2.25",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": -2.25
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.1936633417360451,
+      "upper": 0.19830931606052854
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} -2.25",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.6156421776971719,
+       "upper": 0.6167348305074232
+      },
+      "FULL_WIN": {
+       "lower": 0.1936633417360451,
+       "upper": 0.19830931606052854
+      },
+      "HALF_LOSS": {
+       "lower": 0.1860485062422996,
+       "upper": 0.19069448056678306
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6156421776971719,
+      "upper": 0.6167348305074232
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} +2.25",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.1936633417360451,
+       "upper": 0.19830931606052854
+      },
+      "FULL_WIN": {
+       "lower": 0.6156421776971719,
+       "upper": 0.6167348305074232
+      },
+      "HALF_WIN": {
+       "lower": 0.1860485062422996,
+       "upper": 0.19069448056678306
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap -2 / +2",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": -2.0
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.1936633417360451,
+      "upper": 0.19830931606052854
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} -2",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.6156421776971719,
+       "upper": 0.6167348305074232
+      },
+      "FULL_WIN": {
+       "lower": 0.1936633417360451,
+       "upper": 0.19830931606052854
+      },
+      "PUSH": {
+       "lower": 0.1860485062422996,
+       "upper": 0.19069448056678306
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6156421776971719,
+      "upper": 0.6167348305074232
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} +2",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.1936633417360451,
+       "upper": 0.19830931606052854
+      },
+      "FULL_WIN": {
+       "lower": 0.6156421776971719,
+       "upper": 0.6167348305074232
+      },
+      "PUSH": {
+       "lower": 0.1860485062422996,
+       "upper": 0.19069448056678306
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap -1.75 / +1.75",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": -1.75
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.1936633417360451,
+      "upper": 0.19830931606052854
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} -1.75",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.6156421776971719,
+       "upper": 0.6167348305074232
+      },
+      "FULL_WIN": {
+       "lower": 0.1936633417360451,
+       "upper": 0.19830931606052854
+      },
+      "HALF_WIN": {
+       "lower": 0.1860485062422996,
+       "upper": 0.19069448056678306
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6156421776971719,
+      "upper": 0.6167348305074232
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} +1.75",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.1936633417360451,
+       "upper": 0.19830931606052854
+      },
+      "FULL_WIN": {
+       "lower": 0.6156421776971719,
+       "upper": 0.6167348305074232
+      },
+      "HALF_LOSS": {
+       "lower": 0.1860485062422996,
+       "upper": 0.19069448056678306
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap -1.5 / +1.5",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": -1.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.38326516949257683,
+      "upper": 0.38435782230282817
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} -1.5",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.6156421776971719,
+       "upper": 0.6167348305074232
+      },
+      "FULL_WIN": {
+       "lower": 0.38326516949257683,
+       "upper": 0.38435782230282817
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6156421776971719,
+      "upper": 0.6167348305074232
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} +1.5",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.38326516949257683,
+       "upper": 0.38435782230282817
+      },
+      "FULL_WIN": {
+       "lower": 0.6156421776971719,
+       "upper": 0.6167348305074232
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap -1.25 / +1.25",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": -1.25
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.38326516949257683,
+      "upper": 0.38435782230282817
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} -1.25",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.3793886673149582,
+       "upper": 0.3795981055431459
+      },
+      "FULL_WIN": {
+       "lower": 0.38326516949257683,
+       "upper": 0.38435782230282817
+      },
+      "HALF_LOSS": {
+       "lower": 0.2362535103822137,
+       "upper": 0.23734616319246504
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.3793886673149582,
+      "upper": 0.3795981055431459
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} +1.25",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.38326516949257683,
+       "upper": 0.38435782230282817
+      },
+      "FULL_WIN": {
+       "lower": 0.3793886673149582,
+       "upper": 0.3795981055431459
+      },
+      "HALF_WIN": {
+       "lower": 0.2362535103822137,
+       "upper": 0.23734616319246504
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap -1 / +1",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": -1.0
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.38326516949257683,
+      "upper": 0.38435782230282817
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} -1",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.3793886673149582,
+       "upper": 0.3795981055431459
+      },
+      "FULL_WIN": {
+       "lower": 0.38326516949257683,
+       "upper": 0.38435782230282817
+      },
+      "PUSH": {
+       "lower": 0.2362535103822137,
+       "upper": 0.23734616319246504
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.3793886673149582,
+      "upper": 0.3795981055431459
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} +1",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.38326516949257683,
+       "upper": 0.38435782230282817
+      },
+      "FULL_WIN": {
+       "lower": 0.3793886673149582,
+       "upper": 0.3795981055431459
+      },
+      "PUSH": {
+       "lower": 0.2362535103822137,
+       "upper": 0.23734616319246504
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap -0.75 / +0.75",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": -0.75
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.38326516949257683,
+      "upper": 0.38435782230282817
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} -0.75",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.3793886673149582,
+       "upper": 0.3795981055431459
+      },
+      "FULL_WIN": {
+       "lower": 0.38326516949257683,
+       "upper": 0.38435782230282817
+      },
+      "HALF_WIN": {
+       "lower": 0.2362535103822137,
+       "upper": 0.23734616319246504
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.3793886673149582,
+      "upper": 0.3795981055431459
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} +0.75",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.38326516949257683,
+       "upper": 0.38435782230282817
+      },
+      "FULL_WIN": {
+       "lower": 0.3793886673149582,
+       "upper": 0.3795981055431459
+      },
+      "HALF_LOSS": {
+       "lower": 0.2362535103822137,
+       "upper": 0.23734616319246504
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap -0.5 / +0.5",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": -0.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.6204018944568541,
+      "upper": 0.6206113326850419
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} -0.5",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.3793886673149582,
+       "upper": 0.3795981055431459
+      },
+      "FULL_WIN": {
+       "lower": 0.6204018944568541,
+       "upper": 0.6206113326850419
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.3793886673149582,
+      "upper": 0.3795981055431459
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} +0.5",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.6204018944568541,
+       "upper": 0.6206113326850419
+      },
+      "FULL_WIN": {
+       "lower": 0.3793886673149582,
+       "upper": 0.3795981055431459
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap -0.25 / +0.25",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": -0.25
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.6204018944568541,
+      "upper": 0.6206113326850419
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} -0.25",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.17387402711338473,
+       "upper": 0.17408346534157246
+      },
+      "FULL_WIN": {
+       "lower": 0.6204018944568541,
+       "upper": 0.6206113326850419
+      },
+      "HALF_LOSS": {
+       "lower": 0.20551464020157342,
+       "upper": 0.20572407842976115
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.17387402711338473,
+      "upper": 0.17408346534157246
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} +0.25",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.6204018944568541,
+       "upper": 0.6206113326850419
+      },
+      "FULL_WIN": {
+       "lower": 0.17387402711338473,
+       "upper": 0.17408346534157246
+      },
+      "HALF_WIN": {
+       "lower": 0.20551464020157342,
+       "upper": 0.20572407842976115
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap 0 / 0",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": 0.0
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.6204615435285948,
+      "upper": 0.6204615435285948
+     },
+     "exact": true,
+     "key": "HOME",
+     "label": "{home} 0",
+     "probability": 0.6204615435285948,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.17389802242534108,
+       "upper": 0.17389802242534108
+      },
+      "FULL_WIN": {
+       "lower": 0.6204615435285948,
+       "upper": 0.6204615435285948
+      },
+      "PUSH": {
+       "lower": 0.20564043404606416,
+       "upper": 0.20564043404606416
+      }
+     },
+     "source": "PUBLISHED_PROBABILITY"
+    },
+    {
+     "bounds": {
+      "lower": 0.17389802242534108,
+      "upper": 0.17389802242534108
+     },
+     "exact": true,
+     "key": "AWAY",
+     "label": "{away} 0",
+     "probability": 0.17389802242534108,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.6204615435285948,
+       "upper": 0.6204615435285948
+      },
+      "FULL_WIN": {
+       "lower": 0.17389802242534108,
+       "upper": 0.17389802242534108
+      },
+      "PUSH": {
+       "lower": 0.20564043404606416,
+       "upper": 0.20564043404606416
+      }
+     },
+     "source": "PUBLISHED_PROBABILITY"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap +0.25 / -0.25",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": 0.25
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.6204018944568541,
+      "upper": 0.6206113326850419
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} +0.25",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.17387402711338473,
+       "upper": 0.17408346534157246
+      },
+      "FULL_WIN": {
+       "lower": 0.6204018944568541,
+       "upper": 0.6206113326850419
+      },
+      "HALF_WIN": {
+       "lower": 0.20551464020157342,
+       "upper": 0.20572407842976115
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.17387402711338473,
+      "upper": 0.17408346534157246
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} -0.25",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.6204018944568541,
+       "upper": 0.6206113326850419
+      },
+      "FULL_WIN": {
+       "lower": 0.17387402711338473,
+       "upper": 0.17408346534157246
+      },
+      "HALF_LOSS": {
+       "lower": 0.20551464020157342,
+       "upper": 0.20572407842976115
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap +0.5 / -0.5",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": 0.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.8259165346584276,
+      "upper": 0.8261259728866153
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} +0.5",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.17387402711338473,
+       "upper": 0.17408346534157246
+      },
+      "FULL_WIN": {
+       "lower": 0.8259165346584276,
+       "upper": 0.8261259728866153
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.17387402711338473,
+      "upper": 0.17408346534157246
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} -0.5",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.8259165346584276,
+       "upper": 0.8261259728866153
+      },
+      "FULL_WIN": {
+       "lower": 0.17387402711338473,
+       "upper": 0.17408346534157246
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap +0.75 / -0.75",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": 0.75
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.8259165346584276,
+      "upper": 0.8261259728866153
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} +0.75",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.059735412811925376,
+       "upper": 0.060287826279861574
+      },
+      "FULL_WIN": {
+       "lower": 0.8259165346584276,
+       "upper": 0.8261259728866153
+      },
+      "HALF_LOSS": {
+       "lower": 0.11379563906171088,
+       "upper": 0.11434805252964708
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.059735412811925376,
+      "upper": 0.060287826279861574
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} -0.75",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.8259165346584276,
+       "upper": 0.8261259728866153
+      },
+      "FULL_WIN": {
+       "lower": 0.059735412811925376,
+       "upper": 0.060287826279861574
+      },
+      "HALF_WIN": {
+       "lower": 0.11379563906171088,
+       "upper": 0.11434805252964708
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap +1 / -1",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": 1.0
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.8259165346584276,
+      "upper": 0.8261259728866153
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} +1",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.059735412811925376,
+       "upper": 0.060287826279861574
+      },
+      "FULL_WIN": {
+       "lower": 0.8259165346584276,
+       "upper": 0.8261259728866153
+      },
+      "PUSH": {
+       "lower": 0.11379563906171088,
+       "upper": 0.11434805252964708
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.059735412811925376,
+      "upper": 0.060287826279861574
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} -1",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.8259165346584276,
+       "upper": 0.8261259728866153
+      },
+      "FULL_WIN": {
+       "lower": 0.059735412811925376,
+       "upper": 0.060287826279861574
+      },
+      "PUSH": {
+       "lower": 0.11379563906171088,
+       "upper": 0.11434805252964708
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap +1.25 / -1.25",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": 1.25
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.8259165346584276,
+      "upper": 0.8261259728866153
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} +1.25",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.059735412811925376,
+       "upper": 0.060287826279861574
+      },
+      "FULL_WIN": {
+       "lower": 0.8259165346584276,
+       "upper": 0.8261259728866153
+      },
+      "HALF_WIN": {
+       "lower": 0.11379563906171088,
+       "upper": 0.11434805252964708
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.059735412811925376,
+      "upper": 0.060287826279861574
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} -1.25",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.8259165346584276,
+       "upper": 0.8261259728866153
+      },
+      "FULL_WIN": {
+       "lower": 0.059735412811925376,
+       "upper": 0.060287826279861574
+      },
+      "HALF_LOSS": {
+       "lower": 0.11379563906171088,
+       "upper": 0.11434805252964708
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap +1.5 / -1.5",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": 1.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.9397121737201385,
+      "upper": 0.9402645871880747
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} +1.5",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.059735412811925376,
+       "upper": 0.060287826279861574
+      },
+      "FULL_WIN": {
+       "lower": 0.9397121737201385,
+       "upper": 0.9402645871880747
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.059735412811925376,
+      "upper": 0.060287826279861574
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} -1.5",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.9397121737201385,
+       "upper": 0.9402645871880747
+      },
+      "FULL_WIN": {
+       "lower": 0.059735412811925376,
+       "upper": 0.060287826279861574
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap +1.75 / -1.75",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": 1.75
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.9397121737201385,
+      "upper": 0.9402645871880747
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} +1.75",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.01590686455258136,
+       "upper": 0.01712390565060519
+      },
+      "FULL_WIN": {
+       "lower": 0.9397121737201385,
+       "upper": 0.9402645871880747
+      },
+      "HALF_LOSS": {
+       "lower": 0.043163920629256385,
+       "upper": 0.04438096172728021
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.01590686455258136,
+      "upper": 0.01712390565060519
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} -1.75",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.9397121737201385,
+       "upper": 0.9402645871880747
+      },
+      "FULL_WIN": {
+       "lower": 0.01590686455258136,
+       "upper": 0.01712390565060519
+      },
+      "HALF_WIN": {
+       "lower": 0.043163920629256385,
+       "upper": 0.04438096172728021
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap +2 / -2",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": 2.0
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.9397121737201385,
+      "upper": 0.9402645871880747
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} +2",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.01590686455258136,
+       "upper": 0.01712390565060519
+      },
+      "FULL_WIN": {
+       "lower": 0.9397121737201385,
+       "upper": 0.9402645871880747
+      },
+      "PUSH": {
+       "lower": 0.043163920629256385,
+       "upper": 0.04438096172728021
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.01590686455258136,
+      "upper": 0.01712390565060519
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} -2",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.9397121737201385,
+       "upper": 0.9402645871880747
+      },
+      "FULL_WIN": {
+       "lower": 0.01590686455258136,
+       "upper": 0.01712390565060519
+      },
+      "PUSH": {
+       "lower": 0.043163920629256385,
+       "upper": 0.04438096172728021
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap +2.25 / -2.25",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": 2.25
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.9397121737201385,
+      "upper": 0.9402645871880747
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} +2.25",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.01590686455258136,
+       "upper": 0.01712390565060519
+      },
+      "FULL_WIN": {
+       "lower": 0.9397121737201385,
+       "upper": 0.9402645871880747
+      },
+      "HALF_WIN": {
+       "lower": 0.043163920629256385,
+       "upper": 0.04438096172728021
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.01590686455258136,
+      "upper": 0.01712390565060519
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} -2.25",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.9397121737201385,
+       "upper": 0.9402645871880747
+      },
+      "FULL_WIN": {
+       "lower": 0.01590686455258136,
+       "upper": 0.01712390565060519
+      },
+      "HALF_LOSS": {
+       "lower": 0.043163920629256385,
+       "upper": 0.04438096172728021
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "Asian handicap +2.5 / -2.5",
+   "market_id": "ASIAN_GOAL_HANDICAP",
+   "meaning": "Goal difference after the handicap; whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "home_handicap": 2.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.9828760943493948,
+      "upper": 0.9840931354474187
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} +2.5",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.01590686455258136,
+       "upper": 0.01712390565060519
+      },
+      "FULL_WIN": {
+       "lower": 0.9828760943493948,
+       "upper": 0.9840931354474187
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.01590686455258136,
+      "upper": 0.01712390565060519
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} -2.5",
+     "probability": null,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.9828760943493948,
+       "upper": 0.9840931354474187
+      },
+      "FULL_WIN": {
+       "lower": 0.01590686455258136,
+       "upper": 0.01712390565060519
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "European handicap {home} -3",
+   "market_id": "EUROPEAN_GOAL_HANDICAP",
+   "meaning": "Three-way result after adding the handicap to the home side's goals.",
+   "parameters": {
+    "home_handicap": -3
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.07878381150333152,
+      "upper": 0.09415149551189111
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} -3",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.10415782054863743,
+      "upper": 0.11952550455719703
+     },
+     "exact": false,
+     "key": "DRAW",
+     "label": "Handicap draw (-3)",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.8016906839394715,
+      "upper": 0.806336658263955
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} +3",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "European handicap {home} -2",
+   "market_id": "EUROPEAN_GOAL_HANDICAP",
+   "meaning": "Three-way result after adding the handicap to the home side's goals.",
+   "parameters": {
+    "home_handicap": -2
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.1936633417360451,
+      "upper": 0.19830931606052854
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} -2",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.1860485062422996,
+      "upper": 0.19069448056678306
+     },
+     "exact": false,
+     "key": "DRAW",
+     "label": "Handicap draw (-2)",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6156421776971719,
+      "upper": 0.6167348305074232
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} +2",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "European handicap {home} -1",
+   "market_id": "EUROPEAN_GOAL_HANDICAP",
+   "meaning": "Three-way result after adding the handicap to the home side's goals.",
+   "parameters": {
+    "home_handicap": -1
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.38326516949257683,
+      "upper": 0.38435782230282817
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} -1",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.2362535103822137,
+      "upper": 0.23734616319246504
+     },
+     "exact": false,
+     "key": "DRAW",
+     "label": "Handicap draw (-1)",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.3793886673149582,
+      "upper": 0.3795981055431459
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} +1",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "European handicap {home} +1",
+   "market_id": "EUROPEAN_GOAL_HANDICAP",
+   "meaning": "Three-way result after adding the handicap to the home side's goals.",
+   "parameters": {
+    "home_handicap": 1
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.8259165346584276,
+      "upper": 0.8261259728866153
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} +1",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.11379563906171088,
+      "upper": 0.11434805252964708
+     },
+     "exact": false,
+     "key": "DRAW",
+     "label": "Handicap draw (+1)",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.059735412811925376,
+      "upper": 0.060287826279861574
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} -1",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "European handicap {home} +2",
+   "market_id": "EUROPEAN_GOAL_HANDICAP",
+   "meaning": "Three-way result after adding the handicap to the home side's goals.",
+   "parameters": {
+    "home_handicap": 2
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.9397121737201385,
+      "upper": 0.9402645871880747
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} +2",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.043163920629256385,
+      "upper": 0.04438096172728021
+     },
+     "exact": false,
+     "key": "DRAW",
+     "label": "Handicap draw (+2)",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.01590686455258136,
+      "upper": 0.01712390565060519
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} -2",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "MATCH_RESULT",
+   "label": "European handicap {home} +3",
+   "market_id": "EUROPEAN_GOAL_HANDICAP",
+   "meaning": "Three-way result after adding the handicap to the home side's goals.",
+   "parameters": {
+    "home_handicap": 3
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.9828760943493948,
+      "upper": 0.9840931354474187
+     },
+     "exact": false,
+     "key": "HOME",
+     "label": "{home} +3",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.011639489439399431,
+      "upper": 0.01382248194327365
+     },
+     "exact": false,
+     "key": "DRAW",
+     "label": "Handicap draw (+3)",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.0033014237073315383,
+      "upper": 0.005484416211205757
+     },
+     "exact": false,
+     "key": "AWAY",
+     "label": "{away} -3",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Total goals 0.5",
+   "market_id": "TOTAL_GOALS",
+   "meaning": "Both teams' regulation goals added together, against the line.",
+   "parameters": {
+    "line": 0.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.9530375019818803,
+      "upper": 0.9530375019818803
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "Over 0.5",
+     "probability": 0.9530375019818803,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.04696249801811973,
+      "upper": 0.04696249801811973
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "Under 0.5",
+     "probability": 0.04696249801811973,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Total goals 1.5",
+   "market_id": "TOTAL_GOALS",
+   "meaning": "Both teams' regulation goals added together, against the line.",
+   "parameters": {
+    "line": 1.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.809407120481591,
+      "upper": 0.809407120481591
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "Over 1.5",
+     "probability": 0.809407120481591,
+     "settlement": "BINARY",
+     "source": "PUBLISHED_PROBABILITY"
+    },
+    {
+     "bounds": {
+      "lower": 0.19059287951840898,
+      "upper": 0.19059287951840898
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "Under 1.5",
+     "probability": 0.19059287951840898,
+     "settlement": "BINARY",
+     "source": "PUBLISHED_PROBABILITY"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Total goals 2.5",
+   "market_id": "TOTAL_GOALS",
+   "meaning": "Both teams' regulation goals added together, against the line.",
+   "parameters": {
+    "line": 2.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.5897671166432199,
+      "upper": 0.5897671166432199
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "Over 2.5",
+     "probability": 0.5897671166432199,
+     "settlement": "BINARY",
+     "source": "PUBLISHED_PROBABILITY"
+    },
+    {
+     "bounds": {
+      "lower": 0.4102328833567801,
+      "upper": 0.4102328833567801
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "Under 2.5",
+     "probability": 0.4102328833567801,
+     "settlement": "BINARY",
+     "source": "PUBLISHED_PROBABILITY"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Total goals 3.5",
+   "market_id": "TOTAL_GOALS",
+   "meaning": "Both teams' regulation goals added together, against the line.",
+   "parameters": {
+    "line": 3.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.3658510213519065,
+      "upper": 0.3658510213519065
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "Over 3.5",
+     "probability": 0.3658510213519065,
+     "settlement": "BINARY",
+     "source": "PUBLISHED_PROBABILITY"
+    },
+    {
+     "bounds": {
+      "lower": 0.6341489786480935,
+      "upper": 0.6341489786480935
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "Under 3.5",
+     "probability": 0.6341489786480935,
+     "settlement": "BINARY",
+     "source": "PUBLISHED_PROBABILITY"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Total goals 4.5",
+   "market_id": "TOTAL_GOALS",
+   "meaning": "Both teams' regulation goals added together, against the line.",
+   "parameters": {
+    "line": 4.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.19464444404027384,
+      "upper": 0.19464444404027384
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "Over 4.5",
+     "probability": 0.19464444404027384,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.8053555559597262,
+      "upper": 0.8053555559597262
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "Under 4.5",
+     "probability": 0.8053555559597262,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Total goals 5.5",
+   "market_id": "TOTAL_GOALS",
+   "meaning": "Both teams' regulation goals added together, against the line.",
+   "parameters": {
+    "line": 5.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.08282017926376219,
+      "upper": 0.10496614488343152
+     },
+     "exact": false,
+     "key": "OVER",
+     "label": "Over 5.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.8950338551165685,
+      "upper": 0.9171798207362378
+     },
+     "exact": false,
+     "key": "UNDER",
+     "label": "Under 5.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Total goals 6.5",
+   "market_id": "TOTAL_GOALS",
+   "meaning": "Both teams' regulation goals added together, against the line.",
+   "parameters": {
+    "line": 6.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.027409270582178312,
+      "upper": 0.07205878583440511
+     },
+     "exact": false,
+     "key": "OVER",
+     "label": "Over 6.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.9279412141655949,
+      "upper": 0.9725907294178218
+     },
+     "exact": false,
+     "key": "UNDER",
+     "label": "Under 6.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Asian total 1",
+   "market_id": "TOTAL_GOALS",
+   "meaning": "Both teams' regulation goals added together, against the line. Whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "line": 1.0
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.809407120481591,
+      "upper": 0.809407120481591
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "Over 1",
+     "probability": 0.809407120481591,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.04696249801811973,
+       "upper": 0.04696249801811973
+      },
+      "FULL_WIN": {
+       "lower": 0.809407120481591,
+       "upper": 0.809407120481591
+      },
+      "PUSH": {
+       "lower": 0.14363038150028923,
+       "upper": 0.14363038150028923
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.04696249801811973,
+      "upper": 0.04696249801811973
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "Under 1",
+     "probability": 0.04696249801811973,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.809407120481591,
+       "upper": 0.809407120481591
+      },
+      "FULL_WIN": {
+       "lower": 0.04696249801811973,
+       "upper": 0.04696249801811973
+      },
+      "PUSH": {
+       "lower": 0.14363038150028923,
+       "upper": 0.14363038150028923
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Asian total 1.25",
+   "market_id": "TOTAL_GOALS",
+   "meaning": "Both teams' regulation goals added together, against the line. Whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "line": 1.25
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.809407120481591,
+      "upper": 0.809407120481591
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "Over 1.25",
+     "probability": 0.809407120481591,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.04696249801811973,
+       "upper": 0.04696249801811973
+      },
+      "FULL_WIN": {
+       "lower": 0.809407120481591,
+       "upper": 0.809407120481591
+      },
+      "HALF_LOSS": {
+       "lower": 0.14363038150028923,
+       "upper": 0.14363038150028923
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.04696249801811973,
+      "upper": 0.04696249801811973
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "Under 1.25",
+     "probability": 0.04696249801811973,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.809407120481591,
+       "upper": 0.809407120481591
+      },
+      "FULL_WIN": {
+       "lower": 0.04696249801811973,
+       "upper": 0.04696249801811973
+      },
+      "HALF_WIN": {
+       "lower": 0.14363038150028923,
+       "upper": 0.14363038150028923
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Asian total 1.75",
+   "market_id": "TOTAL_GOALS",
+   "meaning": "Both teams' regulation goals added together, against the line. Whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "line": 1.75
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.5897671166432199,
+      "upper": 0.5897671166432199
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "Over 1.75",
+     "probability": 0.5897671166432199,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.19059287951840898,
+       "upper": 0.19059287951840898
+      },
+      "FULL_WIN": {
+       "lower": 0.5897671166432199,
+       "upper": 0.5897671166432199
+      },
+      "HALF_WIN": {
+       "lower": 0.21964000383837112,
+       "upper": 0.21964000383837112
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.19059287951840898,
+      "upper": 0.19059287951840898
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "Under 1.75",
+     "probability": 0.19059287951840898,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.5897671166432199,
+       "upper": 0.5897671166432199
+      },
+      "FULL_WIN": {
+       "lower": 0.19059287951840898,
+       "upper": 0.19059287951840898
+      },
+      "HALF_LOSS": {
+       "lower": 0.21964000383837112,
+       "upper": 0.21964000383837112
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Asian total 2",
+   "market_id": "TOTAL_GOALS",
+   "meaning": "Both teams' regulation goals added together, against the line. Whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "line": 2.0
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.5897671166432199,
+      "upper": 0.5897671166432199
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "Over 2",
+     "probability": 0.5897671166432199,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.19059287951840898,
+       "upper": 0.19059287951840898
+      },
+      "FULL_WIN": {
+       "lower": 0.5897671166432199,
+       "upper": 0.5897671166432199
+      },
+      "PUSH": {
+       "lower": 0.21964000383837112,
+       "upper": 0.21964000383837112
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.19059287951840898,
+      "upper": 0.19059287951840898
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "Under 2",
+     "probability": 0.19059287951840898,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.5897671166432199,
+       "upper": 0.5897671166432199
+      },
+      "FULL_WIN": {
+       "lower": 0.19059287951840898,
+       "upper": 0.19059287951840898
+      },
+      "PUSH": {
+       "lower": 0.21964000383837112,
+       "upper": 0.21964000383837112
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Asian total 2.25",
+   "market_id": "TOTAL_GOALS",
+   "meaning": "Both teams' regulation goals added together, against the line. Whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "line": 2.25
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.5897671166432199,
+      "upper": 0.5897671166432199
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "Over 2.25",
+     "probability": 0.5897671166432199,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.19059287951840898,
+       "upper": 0.19059287951840898
+      },
+      "FULL_WIN": {
+       "lower": 0.5897671166432199,
+       "upper": 0.5897671166432199
+      },
+      "HALF_LOSS": {
+       "lower": 0.21964000383837112,
+       "upper": 0.21964000383837112
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.19059287951840898,
+      "upper": 0.19059287951840898
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "Under 2.25",
+     "probability": 0.19059287951840898,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.5897671166432199,
+       "upper": 0.5897671166432199
+      },
+      "FULL_WIN": {
+       "lower": 0.19059287951840898,
+       "upper": 0.19059287951840898
+      },
+      "HALF_WIN": {
+       "lower": 0.21964000383837112,
+       "upper": 0.21964000383837112
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Asian total 2.75",
+   "market_id": "TOTAL_GOALS",
+   "meaning": "Both teams' regulation goals added together, against the line. Whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "line": 2.75
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.36585102135190656,
+      "upper": 0.36585102135190656
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "Over 2.75",
+     "probability": 0.36585102135190656,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.4102328833567801,
+       "upper": 0.4102328833567801
+      },
+      "FULL_WIN": {
+       "lower": 0.36585102135190656,
+       "upper": 0.36585102135190656
+      },
+      "HALF_WIN": {
+       "lower": 0.22391609529131337,
+       "upper": 0.22391609529131337
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.4102328833567801,
+      "upper": 0.4102328833567801
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "Under 2.75",
+     "probability": 0.4102328833567801,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.36585102135190656,
+       "upper": 0.36585102135190656
+      },
+      "FULL_WIN": {
+       "lower": 0.4102328833567801,
+       "upper": 0.4102328833567801
+      },
+      "HALF_LOSS": {
+       "lower": 0.22391609529131337,
+       "upper": 0.22391609529131337
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Asian total 3",
+   "market_id": "TOTAL_GOALS",
+   "meaning": "Both teams' regulation goals added together, against the line. Whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "line": 3.0
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.36585102135190656,
+      "upper": 0.36585102135190656
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "Over 3",
+     "probability": 0.36585102135190656,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.4102328833567801,
+       "upper": 0.4102328833567801
+      },
+      "FULL_WIN": {
+       "lower": 0.36585102135190656,
+       "upper": 0.36585102135190656
+      },
+      "PUSH": {
+       "lower": 0.22391609529131337,
+       "upper": 0.22391609529131337
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.4102328833567801,
+      "upper": 0.4102328833567801
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "Under 3",
+     "probability": 0.4102328833567801,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.36585102135190656,
+       "upper": 0.36585102135190656
+      },
+      "FULL_WIN": {
+       "lower": 0.4102328833567801,
+       "upper": 0.4102328833567801
+      },
+      "PUSH": {
+       "lower": 0.22391609529131337,
+       "upper": 0.22391609529131337
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Asian total 3.25",
+   "market_id": "TOTAL_GOALS",
+   "meaning": "Both teams' regulation goals added together, against the line. Whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "line": 3.25
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.36585102135190656,
+      "upper": 0.36585102135190656
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "Over 3.25",
+     "probability": 0.36585102135190656,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.4102328833567801,
+       "upper": 0.4102328833567801
+      },
+      "FULL_WIN": {
+       "lower": 0.36585102135190656,
+       "upper": 0.36585102135190656
+      },
+      "HALF_LOSS": {
+       "lower": 0.22391609529131337,
+       "upper": 0.22391609529131337
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.4102328833567801,
+      "upper": 0.4102328833567801
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "Under 3.25",
+     "probability": 0.4102328833567801,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.36585102135190656,
+       "upper": 0.36585102135190656
+      },
+      "FULL_WIN": {
+       "lower": 0.4102328833567801,
+       "upper": 0.4102328833567801
+      },
+      "HALF_WIN": {
+       "lower": 0.22391609529131337,
+       "upper": 0.22391609529131337
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Asian total 3.75",
+   "market_id": "TOTAL_GOALS",
+   "meaning": "Both teams' regulation goals added together, against the line. Whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "line": 3.75
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.19464444404027384,
+      "upper": 0.19464444404027384
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "Over 3.75",
+     "probability": 0.19464444404027384,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.6341489786480935,
+       "upper": 0.6341489786480935
+      },
+      "FULL_WIN": {
+       "lower": 0.19464444404027384,
+       "upper": 0.19464444404027384
+      },
+      "HALF_WIN": {
+       "lower": 0.17120657731163272,
+       "upper": 0.17120657731163272
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6341489786480935,
+      "upper": 0.6341489786480935
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "Under 3.75",
+     "probability": 0.6341489786480935,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.19464444404027384,
+       "upper": 0.19464444404027384
+      },
+      "FULL_WIN": {
+       "lower": 0.6341489786480935,
+       "upper": 0.6341489786480935
+      },
+      "HALF_LOSS": {
+       "lower": 0.17120657731163272,
+       "upper": 0.17120657731163272
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Asian total 4",
+   "market_id": "TOTAL_GOALS",
+   "meaning": "Both teams' regulation goals added together, against the line. Whole and quarter lines can refund or split the stake.",
+   "parameters": {
+    "line": 4.0
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.19464444404027384,
+      "upper": 0.19464444404027384
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "Over 4",
+     "probability": 0.19464444404027384,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.6341489786480935,
+       "upper": 0.6341489786480935
+      },
+      "FULL_WIN": {
+       "lower": 0.19464444404027384,
+       "upper": 0.19464444404027384
+      },
+      "PUSH": {
+       "lower": 0.17120657731163272,
+       "upper": 0.17120657731163272
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6341489786480935,
+      "upper": 0.6341489786480935
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "Under 4",
+     "probability": 0.6341489786480935,
+     "settlement": "SPLIT_STAKE",
+     "settlements": {
+      "FULL_LOSS": {
+       "lower": 0.19464444404027384,
+       "upper": 0.19464444404027384
+      },
+      "FULL_WIN": {
+       "lower": 0.6341489786480935,
+       "upper": 0.6341489786480935
+      },
+      "PUSH": {
+       "lower": 0.17120657731163272,
+       "upper": 0.17120657731163272
+      }
+     },
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{home} goals 0.5",
+   "market_id": "TEAM_GOALS",
+   "meaning": "Regulation goals scored by {home}, against the line.",
+   "parameters": {
+    "line": 0.5,
+    "team": "HOME"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.8730757465249775,
+      "upper": 0.8730757465249775
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "{home} over 0.5",
+     "probability": 0.8730757465249775,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.12692425347502242,
+      "upper": 0.12692425347502242
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "{home} under 0.5",
+     "probability": 0.12692425347502242,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{home} goals 1.5",
+   "market_id": "TEAM_GOALS",
+   "meaning": "Regulation goals scored by {home}, against the line.",
+   "parameters": {
+    "line": 1.5,
+    "team": "HOME"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.6110831702623644,
+      "upper": 0.6110831702623644
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "{home} over 1.5",
+     "probability": 0.6110831702623644,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.38891682973763564,
+      "upper": 0.38891682973763564
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "{home} under 1.5",
+     "probability": 0.38891682973763564,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{home} goals 2.5",
+   "market_id": "TEAM_GOALS",
+   "meaning": "Regulation goals scored by {home}, against the line.",
+   "parameters": {
+    "line": 2.5,
+    "team": "HOME"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.3406852433987294,
+      "upper": 0.3406852433987294
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "{home} over 2.5",
+     "probability": 0.3406852433987294,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6593147566012707,
+      "upper": 0.6593147566012707
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "{home} under 2.5",
+     "probability": 0.6593147566012707,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{home} goals 3.5",
+   "market_id": "TEAM_GOALS",
+   "meaning": "Regulation goals scored by {home}, against the line.",
+   "parameters": {
+    "line": 3.5,
+    "team": "HOME"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.15463661587613503,
+      "upper": 0.15463661587613503
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "{home} over 3.5",
+     "probability": 0.15463661587613503,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.845363384123865,
+      "upper": 0.845363384123865
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "{home} under 3.5",
+     "probability": 0.845363384123865,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{home} goals 4.5",
+   "market_id": "TEAM_GOALS",
+   "meaning": "Regulation goals scored by {home}, against the line.",
+   "parameters": {
+    "line": 4.5,
+    "team": "HOME"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.05862785888084554,
+      "upper": 0.05862785888084554
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "{home} over 4.5",
+     "probability": 0.05862785888084554,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.9413721411191545,
+      "upper": 0.9413721411191545
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "{home} under 4.5",
+     "probability": 0.9413721411191545,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{away} goals 0.5",
+   "market_id": "TEAM_GOALS",
+   "meaning": "Regulation goals scored by {away}, against the line.",
+   "parameters": {
+    "line": 0.5,
+    "team": "AWAY"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.6299958697227119,
+      "upper": 0.6299958697227119
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "{away} over 0.5",
+     "probability": 0.6299958697227119,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.37000413027728807,
+      "upper": 0.37000413027728807
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "{away} under 0.5",
+     "probability": 0.37000413027728807,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{away} goals 1.5",
+   "market_id": "TEAM_GOALS",
+   "meaning": "Regulation goals scored by {away}, against the line.",
+   "parameters": {
+    "line": 1.5,
+    "team": "AWAY"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.26212255234823895,
+      "upper": 0.26212255234823895
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "{away} over 1.5",
+     "probability": 0.26212255234823895,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.7378774476517611,
+      "upper": 0.7378774476517611
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "{away} under 1.5",
+     "probability": 0.7378774476517611,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{away} goals 2.5",
+   "market_id": "TEAM_GOALS",
+   "meaning": "Regulation goals scored by {away}, against the line.",
+   "parameters": {
+    "line": 2.5,
+    "team": "AWAY"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.07924516455437797,
+      "upper": 0.07924516455437797
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "{away} over 2.5",
+     "probability": 0.07924516455437797,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.9207548354456221,
+      "upper": 0.9207548354456221
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "{away} under 2.5",
+     "probability": 0.9207548354456221,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{away} goals 3.5",
+   "market_id": "TEAM_GOALS",
+   "meaning": "Regulation goals scored by {away}, against the line.",
+   "parameters": {
+    "line": 3.5,
+    "team": "AWAY"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.018637092179539055,
+      "upper": 0.018637092179539055
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "{away} over 3.5",
+     "probability": 0.018637092179539055,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.981362907820461,
+      "upper": 0.981362907820461
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "{away} under 3.5",
+     "probability": 0.981362907820461,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{away} goals 4.5",
+   "market_id": "TEAM_GOALS",
+   "meaning": "Regulation goals scored by {away}, against the line.",
+   "parameters": {
+    "line": 4.5,
+    "team": "AWAY"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.003572332883815088,
+      "upper": 0.003572332883815088
+     },
+     "exact": true,
+     "key": "OVER",
+     "label": "{away} over 4.5",
+     "probability": 0.003572332883815088,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.9964276671161849,
+      "upper": 0.9964276671161849
+     },
+     "exact": true,
+     "key": "UNDER",
+     "label": "{away} under 4.5",
+     "probability": 0.9964276671161849,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Exact total goals",
+   "market_id": "EXACT_TOTAL_GOALS",
+   "meaning": "The exact number of regulation goals in the match.",
+   "parameters": {},
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.04696249801811973,
+      "upper": 0.04696249801811973
+     },
+     "exact": true,
+     "key": "0",
+     "label": "0 goals",
+     "probability": 0.04696249801811973,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.14363038150028923,
+      "upper": 0.14363038150028923
+     },
+     "exact": true,
+     "key": "1",
+     "label": "1 goals",
+     "probability": 0.14363038150028923,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.21964000383837112,
+      "upper": 0.21964000383837112
+     },
+     "exact": true,
+     "key": "2",
+     "label": "2 goals",
+     "probability": 0.21964000383837112,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.22391609529131337,
+      "upper": 0.22391609529131337
+     },
+     "exact": true,
+     "key": "3",
+     "label": "3 goals",
+     "probability": 0.22391609529131337,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.17120657731163272,
+      "upper": 0.17120657731163272
+     },
+     "exact": true,
+     "key": "4",
+     "label": "4 goals",
+     "probability": 0.17120657731163272,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.08967829915684233,
+      "upper": 0.11182426477651167
+     },
+     "exact": false,
+     "key": "5",
+     "label": "5 goals",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.0329073590490264,
+      "upper": 0.0775568743012532
+     },
+     "exact": false,
+     "key": "6",
+     "label": "6 goals",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.027409270582178312,
+      "upper": 0.07205878583440511
+     },
+     "exact": false,
+     "key": "7_PLUS",
+     "label": "7+ goals",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Total goal range (multigoals)",
+   "market_id": "GOAL_RANGE",
+   "meaning": "Total regulation goals fall inside an inclusive range.",
+   "parameters": {},
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.19059287951840898,
+      "upper": 0.19059287951840898
+     },
+     "exact": true,
+     "key": "0_1",
+     "label": "0\u20131 goals",
+     "parameters": {
+      "maximum": 1,
+      "minimum": 0
+     },
+     "probability": 0.19059287951840898,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.36327038533866035,
+      "upper": 0.36327038533866035
+     },
+     "exact": true,
+     "key": "1_2",
+     "label": "1\u20132 goals",
+     "parameters": {
+      "maximum": 2,
+      "minimum": 1
+     },
+     "probability": 0.36327038533866035,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.5871864806299737,
+      "upper": 0.5871864806299737
+     },
+     "exact": true,
+     "key": "1_3",
+     "label": "1\u20133 goals",
+     "parameters": {
+      "maximum": 3,
+      "minimum": 1
+     },
+     "probability": 0.5871864806299737,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.7583930579416065,
+      "upper": 0.7583930579416065
+     },
+     "exact": true,
+     "key": "1_4",
+     "label": "1\u20134 goals",
+     "parameters": {
+      "maximum": 4,
+      "minimum": 1
+     },
+     "probability": 0.7583930579416065,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.8480713570984488,
+      "upper": 0.8702173227181181
+     },
+     "exact": false,
+     "key": "1_5",
+     "label": "1\u20135 goals",
+     "parameters": {
+      "maximum": 5,
+      "minimum": 1
+     },
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.8809787161474751,
+      "upper": 0.925628231399702
+     },
+     "exact": false,
+     "key": "1_6",
+     "label": "1\u20136 goals",
+     "parameters": {
+      "maximum": 6,
+      "minimum": 1
+     },
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.44355609912968447,
+      "upper": 0.44355609912968447
+     },
+     "exact": true,
+     "key": "2_3",
+     "label": "2\u20133 goals",
+     "parameters": {
+      "maximum": 3,
+      "minimum": 2
+     },
+     "probability": 0.44355609912968447,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6147626764413172,
+      "upper": 0.6147626764413172
+     },
+     "exact": true,
+     "key": "2_4",
+     "label": "2\u20134 goals",
+     "parameters": {
+      "maximum": 4,
+      "minimum": 2
+     },
+     "probability": 0.6147626764413172,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.7044409755981595,
+      "upper": 0.7265869412178289
+     },
+     "exact": false,
+     "key": "2_5",
+     "label": "2\u20135 goals",
+     "parameters": {
+      "maximum": 5,
+      "minimum": 2
+     },
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.737348334647186,
+      "upper": 0.7819978498994128
+     },
+     "exact": false,
+     "key": "2_6",
+     "label": "2\u20136 goals",
+     "parameters": {
+      "maximum": 6,
+      "minimum": 2
+     },
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.3951226726029461,
+      "upper": 0.3951226726029461
+     },
+     "exact": true,
+     "key": "3_4",
+     "label": "3\u20134 goals",
+     "parameters": {
+      "maximum": 4,
+      "minimum": 3
+     },
+     "probability": 0.3951226726029461,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.4848009717597884,
+      "upper": 0.5069469373794577
+     },
+     "exact": false,
+     "key": "3_5",
+     "label": "3\u20135 goals",
+     "parameters": {
+      "maximum": 5,
+      "minimum": 3
+     },
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.5177083308088148,
+      "upper": 0.5623578460610417
+     },
+     "exact": false,
+     "key": "3_6",
+     "label": "3\u20136 goals",
+     "parameters": {
+      "maximum": 6,
+      "minimum": 3
+     },
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.2608848764684751,
+      "upper": 0.2830308420881444
+     },
+     "exact": false,
+     "key": "4_5",
+     "label": "4\u20135 goals",
+     "parameters": {
+      "maximum": 5,
+      "minimum": 4
+     },
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.29379223551750144,
+      "upper": 0.33844175076972827
+     },
+     "exact": false,
+     "key": "4_6",
+     "label": "4\u20136 goals",
+     "parameters": {
+      "maximum": 6,
+      "minimum": 4
+     },
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.12258565820586872,
+      "upper": 0.16723517345809552
+     },
+     "exact": false,
+     "key": "5_6",
+     "label": "5\u20136 goals",
+     "parameters": {
+      "maximum": 6,
+      "minimum": 5
+     },
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{home} exact goals",
+   "market_id": "TEAM_EXACT_GOALS",
+   "meaning": "The exact number of regulation goals scored by {home}.",
+   "parameters": {
+    "team": "HOME"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.12692425347502242,
+      "upper": 0.12692425347502242
+     },
+     "exact": true,
+     "key": "0",
+     "label": "{home} 0",
+     "probability": 0.12692425347502242,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.2619925762626132,
+      "upper": 0.2619925762626132
+     },
+     "exact": true,
+     "key": "1",
+     "label": "{home} 1",
+     "probability": 0.2619925762626132,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.270397926863635,
+      "upper": 0.270397926863635
+     },
+     "exact": true,
+     "key": "2",
+     "label": "{home} 2",
+     "probability": 0.270397926863635,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.3406852433987294,
+      "upper": 0.3406852433987294
+     },
+     "exact": true,
+     "key": "3_PLUS",
+     "label": "{home} 3+",
+     "probability": 0.3406852433987294,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{home} goal range",
+   "market_id": "TEAM_GOAL_RANGE",
+   "meaning": "Regulation goals scored by {home} fall inside an inclusive range.",
+   "parameters": {
+    "team": "HOME"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.5323905031262482,
+      "upper": 0.5323905031262482
+     },
+     "exact": true,
+     "key": "1_2",
+     "label": "{home} 1\u20132",
+     "probability": 0.5323905031262482,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.7184391306488426,
+      "upper": 0.7184391306488426
+     },
+     "exact": true,
+     "key": "1_3",
+     "label": "{home} 1\u20133",
+     "probability": 0.7184391306488426,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.4564465543862294,
+      "upper": 0.4564465543862294
+     },
+     "exact": true,
+     "key": "2_3",
+     "label": "{home} 2\u20133",
+     "probability": 0.4564465543862294,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{away} exact goals",
+   "market_id": "TEAM_EXACT_GOALS",
+   "meaning": "The exact number of regulation goals scored by {away}.",
+   "parameters": {
+    "team": "AWAY"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.37000413027728807,
+      "upper": 0.37000413027728807
+     },
+     "exact": true,
+     "key": "0",
+     "label": "{away} 0",
+     "probability": 0.37000413027728807,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.367873317374473,
+      "upper": 0.367873317374473
+     },
+     "exact": true,
+     "key": "1",
+     "label": "{away} 1",
+     "probability": 0.367873317374473,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.182877387793861,
+      "upper": 0.182877387793861
+     },
+     "exact": true,
+     "key": "2",
+     "label": "{away} 2",
+     "probability": 0.182877387793861,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.07924516455437797,
+      "upper": 0.07924516455437797
+     },
+     "exact": true,
+     "key": "3_PLUS",
+     "label": "{away} 3+",
+     "probability": 0.07924516455437797,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{away} goal range",
+   "market_id": "TEAM_GOAL_RANGE",
+   "meaning": "Regulation goals scored by {away} fall inside an inclusive range.",
+   "parameters": {
+    "team": "AWAY"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.550750705168334,
+      "upper": 0.550750705168334
+     },
+     "exact": true,
+     "key": "1_2",
+     "label": "{away} 1\u20132",
+     "probability": 0.550750705168334,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6113587775431729,
+      "upper": 0.6113587775431729
+     },
+     "exact": true,
+     "key": "1_3",
+     "label": "{away} 1\u20133",
+     "probability": 0.6113587775431729,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.24348546016869993,
+      "upper": 0.24348546016869993
+     },
+     "exact": true,
+     "key": "2_3",
+     "label": "{away} 2\u20133",
+     "probability": 0.24348546016869993,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Odd or even total goals",
+   "market_id": "ODD_EVEN_GOALS",
+   "meaning": "Whether the regulation goal total is odd or even; 0\u20130 counts as even.",
+   "parameters": {},
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.46584645943196146,
+      "upper": 0.5278372129684343
+     },
+     "exact": false,
+     "key": "ODD",
+     "label": "Odd",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.47216278703156567,
+      "upper": 0.5341535405680385
+     },
+     "exact": false,
+     "key": "EVEN",
+     "label": "Even",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Both teams to score",
+   "market_id": "BTTS",
+   "meaning": "Each side scores at least once in regulation time.",
+   "parameters": {},
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.5500341142658092,
+      "upper": 0.5500341142658092
+     },
+     "exact": true,
+     "key": "YES",
+     "label": "Yes",
+     "probability": 0.5500341142658092,
+     "settlement": "BINARY",
+     "source": "PUBLISHED_PROBABILITY"
+    },
+    {
+     "bounds": {
+      "lower": 0.44996588573419083,
+      "upper": 0.44996588573419083
+     },
+     "exact": true,
+     "key": "NO",
+     "label": "No",
+     "probability": 0.44996588573419083,
+     "settlement": "BINARY",
+     "source": "PUBLISHED_PROBABILITY"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Which teams score",
+   "market_id": "SCORING_TEAMS",
+   "meaning": "Only one side, both sides, or neither side scores in regulation time.",
+   "parameters": {},
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.3230416322591683,
+      "upper": 0.3230416322591683
+     },
+     "exact": true,
+     "key": "ONLY_HOME",
+     "label": "Only {home}",
+     "probability": 0.3230416322591683,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.0799617554569027,
+      "upper": 0.0799617554569027
+     },
+     "exact": true,
+     "key": "ONLY_AWAY",
+     "label": "Only {away}",
+     "probability": 0.0799617554569027,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.5500341142658093,
+      "upper": 0.5500341142658093
+     },
+     "exact": true,
+     "key": "BOTH",
+     "label": "Both teams",
+     "probability": 0.5500341142658093,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.04696249801811973,
+      "upper": 0.04696249801811973
+     },
+     "exact": true,
+     "key": "NEITHER",
+     "label": "Neither team",
+     "probability": 0.04696249801811973,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{home} to score",
+   "market_id": "TEAM_TO_SCORE",
+   "meaning": "{home} scores at least once in regulation time.",
+   "parameters": {
+    "team": "HOME"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.8730757465249775,
+      "upper": 0.8730757465249775
+     },
+     "exact": true,
+     "key": "YES",
+     "label": "Yes",
+     "probability": 0.8730757465249775,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.12692425347502242,
+      "upper": 0.12692425347502242
+     },
+     "exact": true,
+     "key": "NO",
+     "label": "No",
+     "probability": 0.12692425347502242,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{home} clean sheet",
+   "market_id": "CLEAN_SHEET",
+   "meaning": "{away} does not score in regulation time.",
+   "parameters": {
+    "team": "HOME"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.37000413027728807,
+      "upper": 0.37000413027728807
+     },
+     "exact": true,
+     "key": "YES",
+     "label": "Yes",
+     "probability": 0.37000413027728807,
+     "settlement": "BINARY",
+     "source": "PUBLISHED_PROBABILITY"
+    },
+    {
+     "bounds": {
+      "lower": 0.6299958697227119,
+      "upper": 0.6299958697227119
+     },
+     "exact": true,
+     "key": "NO",
+     "label": "No",
+     "probability": 0.6299958697227119,
+     "settlement": "BINARY",
+     "source": "PUBLISHED_PROBABILITY"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{home} win to nil",
+   "market_id": "WIN_TO_NIL",
+   "meaning": "{home} wins and {away} does not score.",
+   "parameters": {
+    "team": "HOME"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.3230416322591683,
+      "upper": 0.3230416322591683
+     },
+     "exact": true,
+     "key": "YES",
+     "label": "Yes",
+     "probability": 0.3230416322591683,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6769583677408317,
+      "upper": 0.6769583677408317
+     },
+     "exact": true,
+     "key": "NO",
+     "label": "No",
+     "probability": 0.6769583677408317,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{away} to score",
+   "market_id": "TEAM_TO_SCORE",
+   "meaning": "{away} scores at least once in regulation time.",
+   "parameters": {
+    "team": "AWAY"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.6299958697227119,
+      "upper": 0.6299958697227119
+     },
+     "exact": true,
+     "key": "YES",
+     "label": "Yes",
+     "probability": 0.6299958697227119,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.37000413027728807,
+      "upper": 0.37000413027728807
+     },
+     "exact": true,
+     "key": "NO",
+     "label": "No",
+     "probability": 0.37000413027728807,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{away} clean sheet",
+   "market_id": "CLEAN_SHEET",
+   "meaning": "{home} does not score in regulation time.",
+   "parameters": {
+    "team": "AWAY"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.12692425347502242,
+      "upper": 0.12692425347502242
+     },
+     "exact": true,
+     "key": "YES",
+     "label": "Yes",
+     "probability": 0.12692425347502242,
+     "settlement": "BINARY",
+     "source": "PUBLISHED_PROBABILITY"
+    },
+    {
+     "bounds": {
+      "lower": 0.8730757465249775,
+      "upper": 0.8730757465249775
+     },
+     "exact": true,
+     "key": "NO",
+     "label": "No",
+     "probability": 0.8730757465249775,
+     "settlement": "BINARY",
+     "source": "PUBLISHED_PROBABILITY"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "{away} win to nil",
+   "market_id": "WIN_TO_NIL",
+   "meaning": "{away} wins and {home} does not score.",
+   "parameters": {
+    "team": "AWAY"
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.0799617554569027,
+      "upper": 0.0799617554569027
+     },
+     "exact": true,
+     "key": "YES",
+     "label": "Yes",
+     "probability": 0.0799617554569027,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.9200382445430973,
+      "upper": 0.9200382445430973
+     },
+     "exact": true,
+     "key": "NO",
+     "label": "No",
+     "probability": 0.9200382445430973,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "CORRECT_SCORE",
+   "label": "Correct score",
+   "market_id": "CORRECT_SCORE",
+   "meaning": "The exact regulation score; scores above 4 goals for either side are grouped by result.",
+   "parameters": {},
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.04696249801811973,
+      "upper": 0.04696249801811973
+     },
+     "exact": true,
+     "key": "0_0",
+     "label": "0\u20130",
+     "probability": 0.04696249801811973,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.04669204618113498,
+      "upper": 0.04669204618113498
+     },
+     "exact": true,
+     "key": "0_1",
+     "label": "0\u20131",
+     "probability": 0.04669204618113498,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.023211575923197985,
+      "upper": 0.023211575923197985
+     },
+     "exact": true,
+     "key": "0_2",
+     "label": "0\u20132",
+     "probability": 0.023211575923197985,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.007692634340736559,
+      "upper": 0.007692634340736559
+     },
+     "exact": true,
+     "key": "0_3",
+     "label": "0\u20133",
+     "probability": 0.007692634340736559,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.0019120833273906688,
+      "upper": 0.0019120833273906688
+     },
+     "exact": true,
+     "key": "0_4",
+     "label": "0\u20134",
+     "probability": 0.0019120833273906688,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.09693833531915426,
+      "upper": 0.09693833531915426
+     },
+     "exact": true,
+     "key": "1_0",
+     "label": "1\u20130",
+     "probability": 0.09693833531915426,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.09638007815721211,
+      "upper": 0.09638007815721211
+     },
+     "exact": true,
+     "key": "1_1",
+     "label": "1\u20131",
+     "probability": 0.09638007815721211,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.047912517968290616,
+      "upper": 0.047912517968290616
+     },
+     "exact": true,
+     "key": "1_2",
+     "label": "1\u20132",
+     "probability": 0.047912517968290616,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.015878865023794965,
+      "upper": 0.015878865023794965
+     },
+     "exact": true,
+     "key": "1_3",
+     "label": "1\u20133",
+     "probability": 0.015878865023794965,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.003946855098662872,
+      "upper": 0.003946855098662872
+     },
+     "exact": true,
+     "key": "1_4",
+     "label": "1\u20134",
+     "probability": 0.003946855098662872,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.10004834975796102,
+      "upper": 0.10004834975796102
+     },
+     "exact": true,
+     "key": "2_0",
+     "label": "2\u20130",
+     "probability": 0.10004834975796102,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.09947218236650554,
+      "upper": 0.09947218236650554
+     },
+     "exact": true,
+     "key": "2_1",
+     "label": "2\u20131",
+     "probability": 0.09947218236650554,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.049449666529697046,
+      "upper": 0.049449666529697046
+     },
+     "exact": true,
+     "key": "2_2",
+     "label": "2\u20132",
+     "probability": 0.049449666529697046,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.01638829712135759,
+      "upper": 0.01638829712135759
+     },
+     "exact": true,
+     "key": "2_3",
+     "label": "2\u20133",
+     "probability": 0.01638829712135759,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.004073479682263435,
+      "upper": 0.004073479682263435
+     },
+     "exact": true,
+     "key": "2_4",
+     "label": "2\u20134",
+     "probability": 0.004073479682263435,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.06883876061578065,
+      "upper": 0.06883876061578065
+     },
+     "exact": true,
+     "key": "3_0",
+     "label": "3\u20130",
+     "probability": 0.06883876061578065,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.06844232579970447,
+      "upper": 0.06844232579970447
+     },
+     "exact": true,
+     "key": "3_1",
+     "label": "3\u20131",
+     "probability": 0.06844232579970447,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.03402408700396509,
+      "upper": 0.03402408700396509
+     },
+     "exact": true,
+     "key": "3_2",
+     "label": "3\u20132",
+     "probability": 0.03402408700396509,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.011276048682128845,
+      "upper": 0.011276048682128845
+     },
+     "exact": true,
+     "key": "3_3",
+     "label": "3\u20133",
+     "probability": 0.011276048682128845,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.0028027777909276886,
+      "upper": 0.0028027777909276886
+     },
+     "exact": true,
+     "key": "3_4",
+     "label": "3\u20134",
+     "probability": 0.0028027777909276886,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.03552363663104558,
+      "upper": 0.03552363663104558
+     },
+     "exact": true,
+     "key": "4_0",
+     "label": "4\u20130",
+     "probability": 0.03552363663104558,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.03531905993285678,
+      "upper": 0.03531905993285678
+     },
+     "exact": true,
+     "key": "4_1",
+     "label": "4\u20131",
+     "probability": 0.03531905993285678,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.01755783068463412,
+      "upper": 0.01755783068463412
+     },
+     "exact": true,
+     "key": "4_2",
+     "label": "4\u20132",
+     "probability": 0.01755783068463412,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.005818905692588827,
+      "upper": 0.005818905692588827
+     },
+     "exact": true,
+     "key": "4_3",
+     "label": "4\u20133",
+     "probability": 0.005818905692588827,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.0014463488144156903,
+      "upper": 0.0014463488144156903
+     },
+     "exact": true,
+     "key": "4_4",
+     "label": "4\u20134",
+     "probability": 0.0014463488144156903,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.05841842065265782,
+      "upper": 0.05862785888084554
+     },
+     "exact": false,
+     "key": "OTHER_HOME",
+     "label": "Any other {home} win",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.0,
+      "upper": 0.00020943822818771498
+     },
+     "exact": false,
+     "key": "OTHER_DRAW",
+     "label": "Any other draw",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.003362894655627373,
+      "upper": 0.003572332883815088
+     },
+     "exact": false,
+     "key": "OTHER_AWAY",
+     "label": "Any other {away} win",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "combination": "AND",
+   "group": "COMBINED",
+   "label": "Result and total goals 1.5",
+   "market_id": "RESULT_GOALS",
+   "meaning": "Both the regulation result and the goal-total condition must happen.",
+   "parameters": {
+    "goal_line": 1.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.5234635591376999,
+      "upper": 0.5236729973658876
+     },
+     "exact": false,
+     "key": "HOME_OVER",
+     "label": "{home} win & Over 1.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.09693833531915426,
+      "upper": 0.09693833531915426
+     },
+     "exact": true,
+     "key": "HOME_UNDER",
+     "label": "{home} win & Under 1.5",
+     "probability": 0.09693833531915426,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.1585521421834537,
+      "upper": 0.1587615804116414
+     },
+     "exact": false,
+     "key": "DRAW_OVER",
+     "label": "Draw & Over 1.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.04696249801811973,
+      "upper": 0.04696249801811973
+     },
+     "exact": true,
+     "key": "DRAW_UNDER",
+     "label": "Draw & Under 1.5",
+     "probability": 0.04696249801811973,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.12718198093224975,
+      "upper": 0.12739141916043747
+     },
+     "exact": false,
+     "key": "AWAY_OVER",
+     "label": "{away} win & Over 1.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.04669204618113498,
+      "upper": 0.04669204618113498
+     },
+     "exact": true,
+     "key": "AWAY_UNDER",
+     "label": "{away} win & Under 1.5",
+     "probability": 0.04669204618113498,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "combination": "AND",
+   "group": "COMBINED",
+   "label": "Double chance and total goals 1.5",
+   "market_id": "DOUBLE_CHANCE_GOALS",
+   "meaning": "Both the double-chance result and the goal-total condition must happen.",
+   "parameters": {
+    "goal_line": 1.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.6820157013211536,
+      "upper": 0.6822251395493413
+     },
+     "exact": false,
+     "key": "HOME_OR_DRAW_OVER",
+     "label": "{home} or draw & Over 1.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.143900833337274,
+      "upper": 0.143900833337274
+     },
+     "exact": true,
+     "key": "HOME_OR_DRAW_UNDER",
+     "label": "{home} or draw & Under 1.5",
+     "probability": 0.143900833337274,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.28573412311570345,
+      "upper": 0.28594356134389115
+     },
+     "exact": false,
+     "key": "AWAY_OR_DRAW_OVER",
+     "label": "{away} or draw & Over 1.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.09365454419925472,
+      "upper": 0.09365454419925472
+     },
+     "exact": true,
+     "key": "AWAY_OR_DRAW_UNDER",
+     "label": "{away} or draw & Under 1.5",
+     "probability": 0.09365454419925472,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6506455400699497,
+      "upper": 0.6508549782981373
+     },
+     "exact": false,
+     "key": "HOME_OR_AWAY_OVER",
+     "label": "{home} or {away} & Over 1.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.14363038150028923,
+      "upper": 0.14363038150028923
+     },
+     "exact": true,
+     "key": "HOME_OR_AWAY_UNDER",
+     "label": "{home} or {away} & Under 1.5",
+     "probability": 0.14363038150028923,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "combination": "AND",
+   "group": "COMBINED",
+   "label": "Result and total goals 2.5",
+   "market_id": "RESULT_GOALS",
+   "meaning": "Both the regulation result and the goal-total condition must happen.",
+   "parameters": {
+    "goal_line": 2.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.42341520937973887,
+      "upper": 0.42362464760792656
+     },
+     "exact": false,
+     "key": "HOME_OVER",
+     "label": "{home} win & Over 2.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.19698668507711528,
+      "upper": 0.19698668507711528
+     },
+     "exact": true,
+     "key": "HOME_UNDER",
+     "label": "{home} win & Under 2.5",
+     "probability": 0.19698668507711528,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.062172064026241584,
+      "upper": 0.062381502254429295
+     },
+     "exact": false,
+     "key": "DRAW_OVER",
+     "label": "Draw & Over 2.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.14334257617533186,
+      "upper": 0.14334257617533186
+     },
+     "exact": true,
+     "key": "DRAW_UNDER",
+     "label": "Draw & Under 2.5",
+     "probability": 0.14334257617533186,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.10397040500905176,
+      "upper": 0.10417984323723949
+     },
+     "exact": false,
+     "key": "AWAY_OVER",
+     "label": "{away} win & Over 2.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.06990362210433297,
+      "upper": 0.06990362210433297
+     },
+     "exact": true,
+     "key": "AWAY_UNDER",
+     "label": "{away} win & Under 2.5",
+     "probability": 0.06990362210433297,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "combination": "AND",
+   "group": "COMBINED",
+   "label": "Double chance and total goals 2.5",
+   "market_id": "DOUBLE_CHANCE_GOALS",
+   "meaning": "Both the double-chance result and the goal-total condition must happen.",
+   "parameters": {
+    "goal_line": 2.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.48558727340598046,
+      "upper": 0.48579671163416815
+     },
+     "exact": false,
+     "key": "HOME_OR_DRAW_OVER",
+     "label": "{home} or draw & Over 2.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.3403292612524471,
+      "upper": 0.3403292612524471
+     },
+     "exact": true,
+     "key": "HOME_OR_DRAW_UNDER",
+     "label": "{home} or draw & Under 2.5",
+     "probability": 0.3403292612524471,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.16614246903529334,
+      "upper": 0.16635190726348106
+     },
+     "exact": false,
+     "key": "AWAY_OR_DRAW_OVER",
+     "label": "{away} or draw & Over 2.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.21324619827966482,
+      "upper": 0.21324619827966482
+     },
+     "exact": true,
+     "key": "AWAY_OR_DRAW_UNDER",
+     "label": "{away} or draw & Under 2.5",
+     "probability": 0.21324619827966482,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.5273856143887906,
+      "upper": 0.5275950526169784
+     },
+     "exact": false,
+     "key": "HOME_OR_AWAY_OVER",
+     "label": "{home} or {away} & Over 2.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.26689030718144824,
+      "upper": 0.26689030718144824
+     },
+     "exact": true,
+     "key": "HOME_OR_AWAY_UNDER",
+     "label": "{home} or {away} & Under 2.5",
+     "probability": 0.26689030718144824,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "combination": "AND",
+   "group": "COMBINED",
+   "label": "Result and total goals 3.5",
+   "market_id": "RESULT_GOALS",
+   "meaning": "Both the regulation result and the goal-total condition must happen.",
+   "parameters": {
+    "goal_line": 3.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.2551042663974527,
+      "upper": 0.2553137046256404
+     },
+     "exact": false,
+     "key": "HOME_OVER",
+     "label": "{home} win & Over 3.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.36529762805940147,
+      "upper": 0.36529762805940147
+     },
+     "exact": true,
+     "key": "HOME_UNDER",
+     "label": "{home} win & Under 3.5",
+     "probability": 0.36529762805940147,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.062172064026241584,
+      "upper": 0.062381502254429295
+     },
+     "exact": false,
+     "key": "DRAW_OVER",
+     "label": "Draw & Over 3.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.14334257617533186,
+      "upper": 0.14334257617533186
+     },
+     "exact": true,
+     "key": "DRAW_UNDER",
+     "label": "Draw & Under 3.5",
+     "probability": 0.14334257617533186,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.04836525270002459,
+      "upper": 0.04857469092821231
+     },
+     "exact": false,
+     "key": "AWAY_OVER",
+     "label": "{away} win & Over 3.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.12550877441336014,
+      "upper": 0.12550877441336014
+     },
+     "exact": true,
+     "key": "AWAY_UNDER",
+     "label": "{away} win & Under 3.5",
+     "probability": 0.12550877441336014,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "combination": "AND",
+   "group": "COMBINED",
+   "label": "Double chance and total goals 3.5",
+   "market_id": "DOUBLE_CHANCE_GOALS",
+   "meaning": "Both the double-chance result and the goal-total condition must happen.",
+   "parameters": {
+    "goal_line": 3.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.31727633042369424,
+      "upper": 0.317485768651882
+     },
+     "exact": false,
+     "key": "HOME_OR_DRAW_OVER",
+     "label": "{home} or draw & Over 3.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.5086402042347333,
+      "upper": 0.5086402042347333
+     },
+     "exact": true,
+     "key": "HOME_OR_DRAW_UNDER",
+     "label": "{home} or draw & Under 3.5",
+     "probability": 0.5086402042347333,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.11053731672626617,
+      "upper": 0.1107467549544539
+     },
+     "exact": false,
+     "key": "AWAY_OR_DRAW_OVER",
+     "label": "{away} or draw & Over 3.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.268851350588692,
+      "upper": 0.268851350588692
+     },
+     "exact": true,
+     "key": "AWAY_OR_DRAW_UNDER",
+     "label": "{away} or draw & Under 3.5",
+     "probability": 0.268851350588692,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.30346951909747727,
+      "upper": 0.30367895732566497
+     },
+     "exact": false,
+     "key": "HOME_OR_AWAY_OVER",
+     "label": "{home} or {away} & Over 3.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.49080640247276164,
+      "upper": 0.49080640247276164
+     },
+     "exact": true,
+     "key": "HOME_OR_AWAY_UNDER",
+     "label": "{home} or {away} & Under 3.5",
+     "probability": 0.49080640247276164,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "combination": "AND",
+   "group": "COMBINED",
+   "label": "Result and total goals 4.5",
+   "market_id": "RESULT_GOALS",
+   "meaning": "Both the regulation result and the goal-total condition must happen.",
+   "parameters": {
+    "goal_line": 4.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.15113830396670264,
+      "upper": 0.15134774219489036
+     },
+     "exact": false,
+     "key": "HOME_OVER",
+     "label": "{home} win & Over 4.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.46926359049015154,
+      "upper": 0.46926359049015154
+     },
+     "exact": true,
+     "key": "HOME_UNDER",
+     "label": "{home} win & Under 4.5",
+     "probability": 0.46926359049015154,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.012722397496544535,
+      "upper": 0.01293183572473225
+     },
+     "exact": false,
+     "key": "DRAW_OVER",
+     "label": "Draw & Over 4.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.1927922427050289,
+      "upper": 0.1927922427050289
+     },
+     "exact": true,
+     "key": "DRAW_UNDER",
+     "label": "Draw & Under 4.5",
+     "probability": 0.1927922427050289,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.030574304348838958,
+      "upper": 0.030783742577026672
+     },
+     "exact": false,
+     "key": "AWAY_OVER",
+     "label": "{away} win & Over 4.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.14329972276454578,
+      "upper": 0.14329972276454578
+     },
+     "exact": true,
+     "key": "AWAY_UNDER",
+     "label": "{away} win & Under 4.5",
+     "probability": 0.14329972276454578,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "combination": "AND",
+   "group": "COMBINED",
+   "label": "Double chance and total goals 4.5",
+   "market_id": "DOUBLE_CHANCE_GOALS",
+   "meaning": "Both the double-chance result and the goal-total condition must happen.",
+   "parameters": {
+    "goal_line": 4.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.16386070146324716,
+      "upper": 0.16407013969143489
+     },
+     "exact": false,
+     "key": "HOME_OR_DRAW_OVER",
+     "label": "{home} or draw & Over 4.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6620558331951805,
+      "upper": 0.6620558331951805
+     },
+     "exact": true,
+     "key": "HOME_OR_DRAW_UNDER",
+     "label": "{home} or draw & Under 4.5",
+     "probability": 0.6620558331951805,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.04329670184538349,
+      "upper": 0.04350614007357121
+     },
+     "exact": false,
+     "key": "AWAY_OR_DRAW_OVER",
+     "label": "{away} or draw & Over 4.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.33609196546957465,
+      "upper": 0.33609196546957465
+     },
+     "exact": true,
+     "key": "AWAY_OR_DRAW_UNDER",
+     "label": "{away} or draw & Under 4.5",
+     "probability": 0.33609196546957465,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.1817126083155416,
+      "upper": 0.18192204654372932
+     },
+     "exact": false,
+     "key": "HOME_OR_AWAY_OVER",
+     "label": "{home} or {away} & Over 4.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6125633132546973,
+      "upper": 0.6125633132546973
+     },
+     "exact": true,
+     "key": "HOME_OR_AWAY_UNDER",
+     "label": "{home} or {away} & Under 4.5",
+     "probability": 0.6125633132546973,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "combination": "AND",
+   "group": "COMBINED",
+   "label": "Result and both teams to score",
+   "market_id": "RESULT_BTTS",
+   "meaning": "Both the regulation result and the both-teams-to-score condition must happen.",
+   "parameters": {},
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.2973602621976858,
+      "upper": 0.29756970042587355
+     },
+     "exact": false,
+     "key": "HOME_YES",
+     "label": "{home} win & BTTS Yes",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.3230416322591683,
+      "upper": 0.3230416322591683
+     },
+     "exact": true,
+     "key": "HOME_NO",
+     "label": "{home} win & BTTS No",
+     "probability": 0.3230416322591683,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.1585521421834537,
+      "upper": 0.1587615804116414
+     },
+     "exact": false,
+     "key": "DRAW_YES",
+     "label": "Draw & BTTS Yes",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.04696249801811973,
+      "upper": 0.04696249801811973
+     },
+     "exact": true,
+     "key": "DRAW_NO",
+     "label": "Draw & BTTS No",
+     "probability": 0.04696249801811973,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.09391227165648204,
+      "upper": 0.09412170988466975
+     },
+     "exact": false,
+     "key": "AWAY_YES",
+     "label": "{away} win & BTTS Yes",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.0799617554569027,
+      "upper": 0.0799617554569027
+     },
+     "exact": true,
+     "key": "AWAY_NO",
+     "label": "{away} win & BTTS No",
+     "probability": 0.0799617554569027,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "combination": "AND",
+   "group": "COMBINED",
+   "label": "Double chance and both teams to score",
+   "market_id": "DOUBLE_CHANCE_BTTS",
+   "meaning": "Both the double-chance result and the both-teams-to-score condition must happen.",
+   "parameters": {},
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.4559124043811395,
+      "upper": 0.4561218426093272
+     },
+     "exact": false,
+     "key": "HOME_OR_DRAW_YES",
+     "label": "{home} or draw & BTTS Yes",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.37000413027728807,
+      "upper": 0.37000413027728807
+     },
+     "exact": true,
+     "key": "HOME_OR_DRAW_NO",
+     "label": "{home} or draw & BTTS No",
+     "probability": 0.37000413027728807,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.25246441383993573,
+      "upper": 0.25267385206812343
+     },
+     "exact": false,
+     "key": "AWAY_OR_DRAW_YES",
+     "label": "{away} or draw & BTTS Yes",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.12692425347502242,
+      "upper": 0.12692425347502242
+     },
+     "exact": true,
+     "key": "AWAY_OR_DRAW_NO",
+     "label": "{away} or draw & BTTS No",
+     "probability": 0.12692425347502242,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.3912725338541678,
+      "upper": 0.3914819720823556
+     },
+     "exact": false,
+     "key": "HOME_OR_AWAY_YES",
+     "label": "{home} or {away} & BTTS Yes",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.403003387716071,
+      "upper": 0.403003387716071
+     },
+     "exact": true,
+     "key": "HOME_OR_AWAY_NO",
+     "label": "{home} or {away} & BTTS No",
+     "probability": 0.403003387716071,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "combination": "AND",
+   "group": "COMBINED",
+   "label": "Total goals 1.5 and both teams to score",
+   "market_id": "GOALS_BTTS",
+   "meaning": "Both the goal-total and the both-teams-to-score conditions must happen.",
+   "parameters": {
+    "goal_line": 1.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.5500341142658093,
+      "upper": 0.5500341142658093
+     },
+     "exact": true,
+     "key": "OVER_YES",
+     "label": "Over 1.5 & BTTS Yes",
+     "probability": 0.5500341142658093,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.2593730062157818,
+      "upper": 0.2593730062157818
+     },
+     "exact": true,
+     "key": "OVER_NO",
+     "label": "Over 1.5 & BTTS No",
+     "probability": 0.2593730062157818,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.0,
+      "upper": 0.0
+     },
+     "exact": true,
+     "key": "UNDER_YES",
+     "label": "Under 1.5 & BTTS Yes",
+     "probability": 0.0,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.19059287951840898,
+      "upper": 0.19059287951840898
+     },
+     "exact": true,
+     "key": "UNDER_NO",
+     "label": "Under 1.5 & BTTS No",
+     "probability": 0.19059287951840898,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "combination": "AND",
+   "group": "COMBINED",
+   "label": "Total goals 2.5 and both teams to score",
+   "market_id": "GOALS_BTTS",
+   "meaning": "Both the goal-total and the both-teams-to-score conditions must happen.",
+   "parameters": {
+    "goal_line": 2.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.45365403610859717,
+      "upper": 0.45365403610859717
+     },
+     "exact": true,
+     "key": "OVER_YES",
+     "label": "Over 2.5 & BTTS Yes",
+     "probability": 0.45365403610859717,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.1361130805346228,
+      "upper": 0.1361130805346228
+     },
+     "exact": true,
+     "key": "OVER_NO",
+     "label": "Over 2.5 & BTTS No",
+     "probability": 0.1361130805346228,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.09638007815721211,
+      "upper": 0.09638007815721211
+     },
+     "exact": true,
+     "key": "UNDER_YES",
+     "label": "Under 2.5 & BTTS Yes",
+     "probability": 0.09638007815721211,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.313852805199568,
+      "upper": 0.313852805199568
+     },
+     "exact": true,
+     "key": "UNDER_NO",
+     "label": "Under 2.5 & BTTS No",
+     "probability": 0.313852805199568,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "combination": "AND",
+   "group": "COMBINED",
+   "label": "Total goals 3.5 and both teams to score",
+   "market_id": "GOALS_BTTS",
+   "meaning": "Both the goal-total and the both-teams-to-score conditions must happen.",
+   "parameters": {
+    "goal_line": 3.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.306269335773801,
+      "upper": 0.306269335773801
+     },
+     "exact": true,
+     "key": "OVER_YES",
+     "label": "Over 3.5 & BTTS Yes",
+     "probability": 0.306269335773801,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.059581685578105587,
+      "upper": 0.059581685578105587
+     },
+     "exact": true,
+     "key": "OVER_NO",
+     "label": "Over 3.5 & BTTS No",
+     "probability": 0.059581685578105587,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.24376477849200828,
+      "upper": 0.24376477849200828
+     },
+     "exact": true,
+     "key": "UNDER_YES",
+     "label": "Under 3.5 & BTTS Yes",
+     "probability": 0.24376477849200828,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.3903842001560852,
+      "upper": 0.3903842001560852
+     },
+     "exact": true,
+     "key": "UNDER_NO",
+     "label": "Under 3.5 & BTTS No",
+     "probability": 0.3903842001560852,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "combination": "OR",
+   "group": "COMBINED",
+   "label": "Result or total goals 2.5",
+   "market_id": "RESULT_OR_GOALS",
+   "meaning": "Succeeds when the result happens, the goal-total condition happens, or both.",
+   "parameters": {
+    "goal_line": 2.5
+   },
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.7867538017203353,
+      "upper": 0.7867538017203353
+     },
+     "exact": true,
+     "key": "HOME_OVER",
+     "label": "{home} win or Over 2.5",
+     "probability": 0.7867538017203353,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.833648092736519,
+      "upper": 0.8338575309647067
+     },
+     "exact": false,
+     "key": "HOME_UNDER",
+     "label": "{home} win or Under 2.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.7331096928185518,
+      "upper": 0.7331096928185518
+     },
+     "exact": true,
+     "key": "DRAW_OVER",
+     "label": "Draw or Over 2.5",
+     "probability": 0.7331096928185518,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.4724049473830217,
+      "upper": 0.4726143856112094
+     },
+     "exact": false,
+     "key": "DRAW_UNDER",
+     "label": "Draw or Under 2.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6596707387475529,
+      "upper": 0.6596707387475529
+     },
+     "exact": true,
+     "key": "AWAY_OVER",
+     "label": "{away} win or Over 2.5",
+     "probability": 0.6596707387475529,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.5142032883658318,
+      "upper": 0.5144127265940196
+     },
+     "exact": false,
+     "key": "AWAY_UNDER",
+     "label": "{away} win or Under 2.5",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "combination": "OR",
+   "group": "COMBINED",
+   "label": "Result or both teams to score",
+   "market_id": "RESULT_OR_BTTS",
+   "meaning": "Succeeds when the result happens, the both-teams-to-score condition happens, or both.",
+   "parameters": {},
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.8730757465249775,
+      "upper": 0.8730757465249775
+     },
+     "exact": true,
+     "key": "HOME_YES",
+     "label": "{home} win or BTTS Yes",
+     "probability": 0.8730757465249775,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.7473261479318766,
+      "upper": 0.7475355861600643
+     },
+     "exact": false,
+     "key": "HOME_NO",
+     "label": "{home} win or BTTS No",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.596996612283929,
+      "upper": 0.596996612283929
+     },
+     "exact": true,
+     "key": "DRAW_YES",
+     "label": "Draw or BTTS Yes",
+     "probability": 0.596996612283929,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6085180279176444,
+      "upper": 0.6087274661458322
+     },
+     "exact": false,
+     "key": "DRAW_NO",
+     "label": "Draw or BTTS No",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6299958697227119,
+      "upper": 0.6299958697227119
+     },
+     "exact": true,
+     "key": "AWAY_YES",
+     "label": "{away} win or BTTS Yes",
+     "probability": 0.6299958697227119,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.5438781573906728,
+      "upper": 0.5440875956188606
+     },
+     "exact": false,
+     "key": "AWAY_NO",
+     "label": "{away} win or BTTS No",
+     "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  }
+ ],
+ "model_algorithm_version": "transferable-rolling-goals-poisson-v1-rolling10-v2",
+ "model_artifact_sha256": "e856dedf1879135eea547ac00d7e6243621dd6ff5c59164c6697131e22e46eb4",
+ "model_evidence": {
+  "decomposition": {
+   "away": {
+    "baseline": 1.4434202448140168,
+    "expected_goals": 0.9942411104945824,
+    "opponent_defence": 0.8562240473830444,
+    "own_attack": 0.8044730568214334
+   },
+   "home": {
+    "baseline": 1.7781405650220816,
+    "expected_goals": 2.064164799788805,
+    "opponent_defence": 1.027386814612709,
+    "own_attack": 1.1299111396512473
+   }
+  },
+  "inputs": {
+   "away": {
+    "days_since_last_match": 7.1,
+    "first_match_at": "2026-09-11T12:00:00+00:00",
+    "goals_against_per_match": 1.9,
+    "goals_for_per_match": 1.0,
+    "last_match_at": "2026-11-13T12:00:00+00:00",
+    "matches": 10,
+    "window_days": 63.0
+   },
+   "home": {
+    "days_since_last_match": 7.0,
+    "first_match_at": "2026-09-11T15:00:00+00:00",
+    "goals_against_per_match": 0.5,
+    "goals_for_per_match": 2.0,
+    "last_match_at": "2026-11-13T15:00:00+00:00",
+    "matches": 10,
+    "window_days": 63.0
+   }
+  },
+  "not_used": [
+   "head-to-head results",
+   "league standings",
+   "injuries and suspensions",
+   "lineups",
+   "rest days and fixture congestion",
+   "bookmaker prices",
+   "expected-goals (xG) data"
+  ],
+  "population_goal_mean": 1.5588235294117647,
+  "status": "INPUTS_VERIFIED",
+  "structure_status": "ARITHMETIC_VERIFIED"
+ },
+ "projection_version": "score-market-projection-v1",
+ "publication_mode": "MVP_OWNER_AUTHORIZED",
+ "summary": {
+  "expected_goals": {
+   "away": 0.9942411104945824,
+   "home": 2.064164799788805,
+   "total": 3.0584059102833874
+  },
+  "gap_label": "CLEAR",
+  "gap_points": 41.5,
+  "high_scoring": {
+   "lower": 0.36585102135190656,
+   "upper": 0.36585102135190656
+  },
+  "leader_is_majority": true,
+  "leading_result": "HOME",
+  "low_scoring": {
+   "lower": 0.19059287951840898,
+   "upper": 0.19059287951840898
+  },
+  "probabilities": {
+   "away": 0.17389802242534108,
+   "draw": 0.20564043404606416,
+   "home": 0.6204615435285948
+  },
+  "top_scores": [
+   {
+    "away": 0,
+    "home": 2,
+    "probability": 0.10004834975796102
+   },
+   {
+    "away": 1,
+    "home": 2,
+    "probability": 0.09947218236650554
+   },
+   {
+    "away": 0,
+    "home": 1,
+    "probability": 0.09693833531915426
+   }
+  ]
+ },
+ "unavailable": [
+  {
+   "markets": [
+    {
+     "family": "Full-time result",
+     "key": "ONE_UP",
+     "label": "1UP (early payout at one-goal lead)"
+    },
+    {
+     "family": "Full-time result",
+     "key": "TWO_UP",
+     "label": "2UP (early payout at two-goal lead)"
+    },
+    {
+     "family": "Full-time result",
+     "key": "NEVER_DOWN",
+     "label": "Never behind"
+    },
+    {
+     "family": "Total and team goals",
+     "key": "FIRST_TEAM_TO_SCORE",
+     "label": "First team to score"
+    },
+    {
+     "family": "Total and team goals",
+     "key": "LAST_TEAM_TO_SCORE",
+     "label": "Last team to score"
+    },
+    {
+     "family": "Match periods",
+     "key": "INTERVAL_GOALS",
+     "label": "Goals in a time interval"
+    },
+    {
+     "family": "Goal timing and sequence",
+     "key": "FIRST_GOAL",
+     "label": "First goal / first team to score"
+    },
+    {
+     "family": "Goal timing and sequence",
+     "key": "NTH_GOAL",
+     "label": "Nth goal"
+    },
+    {
+     "family": "Goal timing and sequence",
+     "key": "GOAL_BEFORE_MINUTE",
+     "label": "Goal before/after minute"
+    },
+    {
+     "family": "Goal timing and sequence",
+     "key": "SCORE_FIRST_AND_WIN",
+     "label": "Team to score first and win"
+    },
+    {
+     "family": "Corners",
+     "key": "CORNER_ORDER",
+     "label": "First/last/Nth corner and race to X"
+    },
+    {
+     "family": "Cards and discipline",
+     "key": "FIRST_CARD",
+     "label": "First/last card"
+    }
+   ],
+   "reason": "This market depends on the order and timing of events. A final-score forecast cannot tell which goal came first or when.",
+   "reason_code": "SEQUENCE_MODEL",
+   "status": "RESEARCH_REQUIRED"
+  },
+  {
+   "markets": [
+    {
+     "family": "Full-time result",
+     "key": "TO_QUALIFY",
+     "label": "To qualify / advance"
+    },
+    {
+     "family": "Extra time, knockout and live",
+     "key": "EXTRA_TIME_RESULT",
+     "label": "Extra-time result"
+    },
+    {
+     "family": "Extra time, knockout and live",
+     "key": "PENALTY_SHOOTOUT",
+     "label": "Penalty shootout winner"
+    }
+   ],
+   "reason": "MatchForge forecasts regulation time only. Extra time, penalties and qualification need separate models.",
+   "reason_code": "KNOCKOUT_MODEL",
+   "status": "RESEARCH_REQUIRED"
+  },
+  {
+   "markets": [
+    {
+     "family": "Correct scores and goal differences",
+     "key": "MULTISCORES",
+     "label": "Multiscores"
+    },
+    {
+     "family": "Combined result and goal markets",
+     "key": "RESULT_EXACT_GOALS",
+     "label": "1X2 & exact goals"
+    }
+   ],
+   "reason": "The bookmaker's exact selection groups are not verified, so MatchForge cannot state which scores each selection contains.",
+   "reason_code": "GROUPING_UNVERIFIED",
+   "status": "SEMANTIC_MISMATCH"
+  },
+  {
+   "markets": [
+    {
+     "family": "Match periods",
+     "key": "HT_1X2",
+     "label": "First-half result"
+    },
+    {
+     "family": "Match periods",
+     "key": "SH_1X2",
+     "label": "Second-half result"
+    },
+    {
+     "family": "Match periods",
+     "key": "HT_FT",
+     "label": "Half-time/Full-time"
+    },
+    {
+     "family": "Match periods",
+     "key": "HT_DOUBLE_CHANCE",
+     "label": "First/second-half double chance"
+    },
+    {
+     "family": "Match periods",
+     "key": "HT_TOTALS",
+     "label": "First/second-half over/under"
+    },
+    {
+     "family": "Match periods",
+     "key": "HT_TEAM_GOALS",
+     "label": "First/second-half team goals"
+    },
+    {
+     "family": "Match periods",
+     "key": "HT_BTTS",
+     "label": "First/second-half GG/NG"
+    },
+    {
+     "family": "Match periods",
+     "key": "SCORE_BOTH_HALVES",
+     "label": "Team to score in both halves"
+    },
+    {
+     "family": "Match periods",
+     "key": "WIN_EITHER_HALF",
+     "label": "Team to win either/both halves"
+    },
+    {
+     "family": "Match periods",
+     "key": "BOTH_HALVES_TOTALS",
+     "label": "Both halves over/under"
+    },
+    {
+     "family": "Match periods",
+     "key": "HIGHEST_SCORING_HALF",
+     "label": "Highest scoring half"
+    },
+    {
+     "family": "Match periods",
+     "key": "HT_CORRECT_SCORE",
+     "label": "Half-time correct score"
+    }
+   ],
+   "reason": "This market needs verified half-time scores and a model of how goals split between halves. MatchForge does not divide full-time expected goals in half.",
+   "reason_code": "PERIOD_MODEL",
+   "status": "DATA_COLLECTION_REQUIRED"
+  },
+  {
+   "markets": [
+    {
+     "family": "Goal timing and sequence",
+     "key": "NEXT_GOAL",
+     "label": "Next goal"
+    },
+    {
+     "family": "Extra time, knockout and live",
+     "key": "REMAINING_RESULT",
+     "label": "Rest of match result"
+    },
+    {
+     "family": "Extra time, knockout and live",
+     "key": "LIVE_TOTALS",
+     "label": "In-play goals and handicaps"
+    },
+    {
+     "family": "Extra time, knockout and live",
+     "key": "NEXT_CORNER_CARD",
+     "label": "Next corner / next card"
+    }
+   ],
+   "reason": "In-play markets need a live match-state model. MatchForge publishes pre-match forecasts only.",
+   "reason_code": "LIVE_MODEL",
+   "status": "RESEARCH_REQUIRED"
+  },
+  {
+   "markets": [
+    {
+     "family": "Corners",
+     "key": "CORNERS_OU",
+     "label": "Total corners over/under"
+    },
+    {
+     "family": "Corners",
+     "key": "TEAM_CORNERS",
+     "label": "Team corners"
+    },
+    {
+     "family": "Corners",
+     "key": "CORNER_HANDICAP",
+     "label": "Corner handicap"
+    },
+    {
+     "family": "Corners",
+     "key": "CORNER_1X2",
+     "label": "Corner 1X2 / most corners"
+    },
+    {
+     "family": "Corners",
+     "key": "CORNER_RANGE",
+     "label": "Corner range / exact corners"
+    },
+    {
+     "family": "Corners",
+     "key": "CORNER_ODD_EVEN",
+     "label": "Odd/even corners"
+    },
+    {
+     "family": "Corners",
+     "key": "HALF_CORNERS",
+     "label": "First/second-half corners"
+    }
+   ],
+   "reason": "Corner predictions are not yet available: no corner model is approved.",
+   "reason_code": "CORNER_MODEL",
+   "status": "RESEARCH_REQUIRED"
+  },
+  {
+   "markets": [
+    {
+     "family": "Cards and discipline",
+     "key": "TOTAL_CARDS",
+     "label": "Total cards / bookings"
+    },
+    {
+     "family": "Cards and discipline",
+     "key": "TEAM_CARDS",
+     "label": "Team cards"
+    },
+    {
+     "family": "Cards and discipline",
+     "key": "BOOKING_POINTS",
+     "label": "Booking points"
+    },
+    {
+     "family": "Cards and discipline",
+     "key": "CARD_HANDICAP",
+     "label": "Card handicap"
+    },
+    {
+     "family": "Cards and discipline",
+     "key": "RED_CARD",
+     "label": "Red card in match"
+    }
+   ],
+   "reason": "Card predictions need verified card events and an agreed counting rule before any model can be approved.",
+   "reason_code": "CARD_MODEL",
+   "status": "DATA_COLLECTION_REQUIRED"
+  },
+  {
+   "markets": [
+    {
+     "family": "Cards and discipline",
+     "key": "PLAYER_CARDED",
+     "label": "Player to be carded"
+    },
+    {
+     "family": "Player markets",
+     "key": "ANYTIME_SCORER",
+     "label": "Anytime goalscorer"
+    },
+    {
+     "family": "Player markets",
+     "key": "FIRST_SCORER",
+     "label": "First/last goalscorer"
+    },
+    {
+     "family": "Player markets",
+     "key": "PLAYER_GOALS",
+     "label": "Player goals"
+    },
+    {
+     "family": "Player markets",
+     "key": "PLAYER_SHOTS",
+     "label": "Player shots"
+    },
+    {
+     "family": "Player markets",
+     "key": "PLAYER_SHOTS_ON_TARGET",
+     "label": "Player shots on target"
+    },
+    {
+     "family": "Player markets",
+     "key": "PLAYER_ASSISTS",
+     "label": "Player assists"
+    },
+    {
+     "family": "Player markets",
+     "key": "PLAYER_PASSES",
+     "label": "Player passes"
+    },
+    {
+     "family": "Player markets",
+     "key": "PLAYER_TACKLES",
+     "label": "Player tackles"
+    },
+    {
+     "family": "Player markets",
+     "key": "PLAYER_FOULS",
+     "label": "Player fouls"
+    },
+    {
+     "family": "Player markets",
+     "key": "PLAYER_OFFSIDES",
+     "label": "Player offsides"
+    },
+    {
+     "family": "Player markets",
+     "key": "GOALKEEPER_SAVES",
+     "label": "Goalkeeper saves"
+    }
+   ],
+   "reason": "Player markets need verified player identity, expected minutes and player-level history. Not enough qualified player data exists.",
+   "reason_code": "PLAYER_MODEL",
+   "status": "INSUFFICIENT_PLAYER_DATA"
+  },
+  {
+   "markets": [
+    {
+     "family": "Team match statistics",
+     "key": "TEAM_SHOTS",
+     "label": "Team shots"
+    },
+    {
+     "family": "Team match statistics",
+     "key": "TEAM_SHOTS_ON_TARGET",
+     "label": "Team shots on target"
+    },
+    {
+     "family": "Team match statistics",
+     "key": "TEAM_FOULS",
+     "label": "Team fouls"
+    },
+    {
+     "family": "Team match statistics",
+     "key": "TEAM_OFFSIDES",
+     "label": "Team offsides"
+    },
+    {
+     "family": "Team match statistics",
+     "key": "TEAM_SAVES",
+     "label": "Team goalkeeper saves"
+    },
+    {
+     "family": "Team match statistics",
+     "key": "TEAM_TACKLES",
+     "label": "Team tackles"
+    },
+    {
+     "family": "Team match statistics",
+     "key": "TEAM_THROW_INS",
+     "label": "Team throw-ins"
+    },
+    {
+     "family": "Team match statistics",
+     "key": "TEAM_GOAL_KICKS",
+     "label": "Team goal kicks"
+    },
+    {
+     "family": "Team match statistics",
+     "key": "TEAM_WOODWORK",
+     "label": "Team woodwork"
+    },
+    {
+     "family": "Team match statistics",
+     "key": "TEAM_PASSES",
+     "label": "Team passes"
+    },
+    {
+     "family": "Team match statistics",
+     "key": "PENALTY_AWARDED",
+     "label": "Penalty awarded"
+    }
+   ],
+   "reason": "This statistic needs qualified historical data and its own approved count model.",
+   "reason_code": "TEAM_STAT_MODEL",
+   "status": "DATA_COLLECTION_REQUIRED"
+  },
+  {
+   "markets": [
+    {
+     "family": "Same-game combinations",
+     "key": "GOALS_CORNERS",
+     "label": "Goals & corners"
+    },
+    {
+     "family": "Same-game combinations",
+     "key": "GOALS_CARDS",
+     "label": "Goals & cards"
+    },
+    {
+     "family": "Same-game combinations",
+     "key": "RESULT_SCORER",
+     "label": "Result & goalscorer"
+    },
+    {
+     "family": "Same-game combinations",
+     "key": "BET_BUILDER",
+     "label": "Bet Builder (any same-game combination)"
+    }
+   ],
+   "reason": "Combining goals with corners, cards or players needs a model of how they depend on each other. MatchForge will not multiply separate forecasts.",
+   "reason_code": "CROSS_FAMILY_JOINT",
+   "status": "RESEARCH_REQUIRED"
+  }
+ ]
+}

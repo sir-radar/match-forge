@@ -100,6 +100,17 @@ Preserve the existing approved forecast distribution and hash.
 
 Do not introduce a competing source of truth for probabilities.
 
+### Implemented interpretation extension
+
+`GET /v1/fixtures/{fixture_id}/forecasts/{forecast_id}/interpretation` returns
+`{fixture_id, forecast_id, status, interpretation}` with `status` one of
+`AVAILABLE`, `PENDING` or `NOT_GENERATED`; the last two are valid states with
+`interpretation: null`, not errors. The record (`forecast-interpretation-v1`)
+holds traced statements, score-derived market selections with probability bounds
+and the list of unavailable market families. The client substitutes team names
+for `{home}` and `{away}` and calculates nothing. See
+[forecast interpretation](../forecast-interpretation.md).
+
 ## 4. Public forecast metadata
 
 Requirement ID: FE-API-003

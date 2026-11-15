@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 import subprocess
@@ -20,9 +21,12 @@ from psycopg.rows import dict_row, tuple_row
 
 from football.contracts.source import canonical_json_bytes, sha256_bytes
 from football.forecasting.postmatch_storage import MONITORING_HORIZONS
+from football.product.domain import MODEL_ARTIFACT_PATH
+from football.product.forecast_interpretation import interpret_or_explain
 from football.product.public_analytics import (
     POLICY_VERSION,
     PerformanceObservation,
+    market_reliability,
     performance_report,
     selection_agreement,
 )
@@ -31,7 +35,18 @@ from football.storage.locks import LockClass, LockRequest, acquire_locks
 from football.work.contracts import RetryClassification, RetryPolicy, WorkRequest, WorkType
 from football.work.storage import WorkLeaseLost, WorkRegistry
 
-REPORT_KINDS = ("PERFORMANCE", "CONTEXT", "COMPARISON")
+REPORT_KINDS = (
+    "PERFORMANCE",
+    "CONTEXT",
+    "COMPARISON",
+    "INTERPRETATION",
+    "MARKET_RELIABILITY",
+)
+_SOURCE_FUNCTIONS = {
+    "CONTEXT": "public_context_source_v2",
+    "COMPARISON": "public_comparison_source",
+    "INTERPRETATION": "public_interpretation_source",
+}
 CONTEXT_REPORT_BATCH_LIMIT = 32
 
 
@@ -40,7 +55,7 @@ def _snapshot(connection: Connection[Any], kind: str, scope: UUID, horizon: str)
         cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         observed = cursor.execute("SELECT statement_timestamp() AS clock").fetchone()
         assert observed is not None
-        if kind == "PERFORMANCE":
+        if kind in ("PERFORMANCE", "MARKET_RELIABILITY"):
             row = cursor.execute(
                 "SELECT * FROM football.public_performance_source(%s,%s)",
                 (scope, MONITORING_HORIZONS[horizon]),
@@ -52,7 +67,11 @@ def _snapshot(connection: Connection[Any], kind: str, scope: UUID, horizon: str)
                 (scope, MONITORING_HORIZONS[horizon]),
             ).fetchall()
             records = tuple(PerformanceObservation.from_source(item) for item in source)
-            report = performance_report(str(scope), records, horizon=horizon)
+            report = (
+                performance_report(str(scope), records, horizon=horizon)
+                if kind == "PERFORMANCE"
+                else market_reliability(str(scope), records)
+            )
             manifest = [
                 {
                     key: _wire(value)
@@ -63,9 +82,7 @@ def _snapshot(connection: Connection[Any], kind: str, scope: UUID, horizon: str)
             ]
             fingerprint = row["source_fingerprint"]
         else:
-            function = (
-                "public_context_source_v2" if kind == "CONTEXT" else "public_comparison_source"
-            )
+            function = _SOURCE_FUNCTIONS[kind]
             row = cursor.execute(
                 f"SELECT source,encode(sha256(convert_to(source::text,'UTF8')),'hex') "
                 f"AS fingerprint FROM (SELECT football.{function}(%s) AS source) s",
@@ -75,7 +92,13 @@ def _snapshot(connection: Connection[Any], kind: str, scope: UUID, horizon: str)
                 raise ValueError("public report scope does not exist")
             manifest = row["source"]
             fingerprint = row["fingerprint"]
-            report = context_features(manifest) if kind == "CONTEXT" else _comparison(manifest)
+            report = (
+                context_features(manifest)
+                if kind == "CONTEXT"
+                else _interpretation(manifest)
+                if kind == "INTERPRETATION"
+                else _comparison(manifest)
+            )
         return {
             "source_observed_at": observed["clock"],
             "source_fingerprint": fingerprint,
@@ -88,6 +111,18 @@ def _wire(value: Any) -> Any:
     if isinstance(value, datetime):
         return value.astimezone(UTC).isoformat()
     return str(value) if isinstance(value, UUID) else value
+
+
+def _interpretation(source: dict[str, Any]) -> dict[str, Any]:
+    """Interpret one forecast with the model artifact it names, when that file matches."""
+    path = Path(__file__).resolve().parents[5] / MODEL_ARTIFACT_PATH
+    try:
+        artifact_bytes = path.read_bytes()
+    except OSError:
+        return interpret_or_explain(source)
+    return interpret_or_explain(
+        source, json.loads(artifact_bytes), hashlib.sha256(artifact_bytes).hexdigest()
+    )
 
 
 def _comparison(source: dict[str, Any]) -> dict[str, Any]:
@@ -450,7 +485,24 @@ def run_pending_public_reports(
     )
     with connection.transaction(), connection.cursor(row_factory=tuple_row) as cursor:
         selected = []
-        for kind in ("PERFORMANCE", "COMPARISON"):
+        selected.extend(
+            cursor.execute(
+                # Upcoming and recent fixtures first; the backfill of older ones follows.
+                """SELECT work.report_kind,work.scope_id,work.horizon,work.generation
+                FROM football.product_report_refresh_work work
+                JOIN football.product_forecasts forecast ON forecast.forecast_id=work.scope_id
+                JOIN football.product_fixtures fixture USING (fixture_id)
+                WHERE work.report_kind='INTERPRETATION'
+                  AND work.generation>work.completed_generation
+                  AND work.retry_at<=clock_timestamp()
+                ORDER BY work.last_attempt_at NULLS FIRST,
+                    fixture.kickoff_at<clock_timestamp()-interval '1 day',
+                    fixture.kickoff_at,work.scope_id
+                LIMIT %s""",
+                (limit,),
+            ).fetchall()
+        )
+        for kind in ("PERFORMANCE", "COMPARISON", "MARKET_RELIABILITY"):
             selected.extend(
                 cursor.execute(
                     """SELECT report_kind,scope_id,horizon,generation
@@ -539,15 +591,13 @@ def _finish_refresh(
         cursor.execute("SELECT football.authorize_worker_publication()")
         complete = False
         if error is None:
-            if kind == "PERFORMANCE":
+            if kind in ("PERFORMANCE", "MARKET_RELIABILITY"):
                 row = cursor.execute(
                     "SELECT source_fingerprint FROM football.public_performance_source(%s,%s)",
                     (scope, MONITORING_HORIZONS[horizon]),
                 ).fetchone()
             else:
-                function = (
-                    "public_context_source_v2" if kind == "CONTEXT" else "public_comparison_source"
-                )
+                function = _SOURCE_FUNCTIONS[kind]
                 row = cursor.execute(
                     sql.SQL(
                         "SELECT encode(sha256(convert_to(football.{}(%s)::text,'UTF8')),'hex')"

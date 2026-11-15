@@ -54,6 +54,7 @@ Every file marked *proposed* under `docs/` is a proposal, not an approval. A sta
 ## Simulation, delivery and operations
 
 - [Publication state machine](simulation/publication-state-machine.md), [failure runbook](operations/runbooks/simulation-failure.md), [P02 history re-qualification runbook](operations/runbooks/p02-history-requalification.md)
+- [Forecast interpretation and market coverage](forecast-interpretation.md): current-state audit, market inventory, projection and interpretation design
 - [OpenAPI for the MVP API](api/openapi.yaml), [compatibility/privacy](api/compatibility-policy.md), [frontend API requirements](frontend/api-requirements.md)
 - [Capabilities and enablement](operations/capability-registry.md), [rollback](operations/rollback-policy.md), [monitoring](operations/forecast-monitoring.md)
 - [P0 storage protection and recovery evidence](operations/storage-protection-2026-11-11.md)

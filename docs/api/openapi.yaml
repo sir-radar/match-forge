@@ -68,6 +68,33 @@ paths:
       responses:
         '200': { description: Immutable pre-kickoff MVP forecast, content: { application/json: { schema: { $ref: '#/components/schemas/Forecast' } } } }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/fixtures/{fixture_id}/forecasts/{forecast_id}/interpretation:
+    get:
+      operationId: getForecastInterpretation
+      description: >-
+        Read-only interpretation of one immutable forecast, built once by the Python
+        public-report worker. PENDING and NOT_GENERATED are valid states, not errors.
+      parameters:
+        - { $ref: '#/components/parameters/FixtureId' }
+        - { name: forecast_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Interpretation state and stored record, content: { application/json: { schema: { $ref: '#/components/schemas/ForecastInterpretationResponse' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { description: The forecast does not belong to the fixture or does not exist }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/competitions/{competition_id}/market-reliability:
+    get:
+      operationId: getMarketReliability
+      description: >-
+        Descriptive history of headline score-derived selections for one competition,
+        built from the settled forecasts behind the LATEST performance report. Rows share
+        matches and are correlated; small samples are flagged, not hidden.
+      parameters: [ { $ref: '#/components/parameters/CompetitionId' } ]
+      responses:
+        '200': { description: Reliability state and stored record, content: { application/json: { schema: { $ref: '#/components/schemas/MarketReliabilityResponse' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { description: Unknown competition }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /v1/competitions/{competition_id}/standings:
     get:
       operationId: getStandings
@@ -983,6 +1010,121 @@ components:
             score_matrix:
               type: array
               items: { $ref: '#/components/schemas/ScoreBucket' }
+    ForecastInterpretationResponse:
+      type: object
+      required: [fixture_id, forecast_id, status, interpretation]
+      properties:
+        fixture_id: { type: string, format: uuid }
+        forecast_id: { type: string, format: uuid }
+        status: { type: string, enum: [AVAILABLE, PENDING, NOT_GENERATED] }
+        interpretation:
+          oneOf: [ { type: 'null' }, { $ref: '#/components/schemas/ForecastInterpretation' } ]
+    ForecastInterpretation:
+      type: object
+      description: >-
+        Contract forecast-interpretation-v1. Text uses {home} and {away} placeholders for
+        team names. Every claim names its basis; probabilities are model estimates, not
+        betting value or historical accuracy.
+      required: [interpretation_version, projection_version, coverage_version, distribution_status, forecast_id, fixture_id, model_algorithm_version, model_artifact_sha256, forecast_payload_sha256, football_cutoff, knowledge_cutoff, issued_at, publication_mode, summary, claims, model_evidence, markets, market_publication, unavailable]
+      properties:
+        interpretation_version: { type: string, const: forecast-interpretation-v1 }
+        projection_version: { type: string, const: score-market-projection-v1 }
+        coverage_version: { type: string, const: market-coverage-v1 }
+        distribution_status: { type: string, enum: [VALID, INVALID], description: INVALID records an incomplete or inconsistent stored forecast once; it has no markets. }
+        forecast_id: { type: string, format: uuid }
+        fixture_id: { type: string, format: uuid }
+        model_algorithm_version: { type: string }
+        model_artifact_sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        forecast_payload_sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        football_cutoff: { type: string, format: date-time }
+        knowledge_cutoff: { type: string, format: date-time }
+        issued_at: { type: string, format: date-time }
+        publication_mode: { type: string }
+        summary: { type: object }
+        claims:
+          type: array
+          items:
+            type: object
+            required: [id, level, basis, text, values]
+            properties:
+              id: { type: string }
+              level: { type: string, enum: [SUMMARY, MARKET, EVIDENCE, COUNTER, UNCERTAINTY] }
+              basis: { type: string, enum: [PUBLISHED_PROBABILITY, SCORE_DISTRIBUTION, MODEL_INPUT, MODEL_STRUCTURE, DATA_COVERAGE] }
+              text: { type: string }
+              values: { type: object }
+        model_evidence:
+          type: object
+          required: [status]
+          properties:
+            status: { type: string, enum: [INPUTS_VERIFIED, INPUTS_NOT_REPRODUCIBLE, NOT_ASSESSED] }
+            structure_status: { type: string, enum: [ARITHMETIC_VERIFIED, ARITHMETIC_MISMATCH, ARTIFACT_UNAVAILABLE] }
+        markets:
+          type: array
+          items:
+            type: object
+            required: [market_id, group, label, meaning, parameters, selections]
+            properties:
+              market_id: { type: string }
+              group: { type: string, enum: [MATCH_RESULT, GOALS, CORRECT_SCORE, COMBINED] }
+              label: { type: string }
+              meaning: { type: string }
+              parameters: { type: object }
+              combination: { type: string, enum: [AND, OR] }
+              selections:
+                type: array
+                items:
+                  type: object
+                  required: [key, label, settlement, probability, bounds, exact, source]
+                  properties:
+                    key: { type: string }
+                    label: { type: string }
+                    settlement: { type: string, enum: [BINARY, VOID_ON_CONDITION, SPLIT_STAKE] }
+                    probability: { type: [number, 'null'], minimum: 0, maximum: 1 }
+                    bounds: { $ref: '#/components/schemas/ProbabilityBounds' }
+                    settlements: { type: object, description: Present for void and split-stake selections; a binary selection loses exactly when it does not win., additionalProperties: { $ref: '#/components/schemas/ProbabilityBounds' } }
+                    exact: { type: boolean }
+                    source: { type: string, enum: [PUBLISHED_PROBABILITY, SCORE_DISTRIBUTION] }
+        market_publication: { type: object }
+        unavailable: { type: array, items: { type: object } }
+    MarketReliabilityResponse:
+      type: object
+      required: [competition_id, status, reliability]
+      properties:
+        competition_id: { type: string, format: uuid }
+        status: { type: string, enum: [AVAILABLE, PENDING, NOT_GENERATED] }
+        reliability:
+          oneOf:
+            - { type: 'null' }
+            - type: object
+              required: [competition_id, analytics_policy_version, matches, inconsistent_forecasts, dependence, selections]
+              properties:
+                competition_id: { type: string, format: uuid }
+                analytics_policy_version: { type: string, const: pre-match-revisions-v2 }
+                matches: { type: integer, minimum: 0 }
+                inconsistent_forecasts: { type: integer, minimum: 0 }
+                dependence: { type: string }
+                selections:
+                  type: array
+                  items:
+                    type: object
+                    required: [market_id, parameters, selection, matches, excluded_ranges, sample, mean_probability, observed_rate, brier, bins]
+                    properties:
+                      market_id: { type: string }
+                      parameters: { type: object }
+                      selection: { type: string }
+                      matches: { type: integer, minimum: 0 }
+                      excluded_ranges: { type: integer, minimum: 0 }
+                      sample: { type: string, enum: [INSUFFICIENT, SMALL, ADEQUATE] }
+                      mean_probability: { type: [number, 'null'] }
+                      observed_rate: { type: [number, 'null'] }
+                      brier: { type: [number, 'null'] }
+                      bins: { type: array, items: { type: object } }
+    ProbabilityBounds:
+      type: object
+      required: [lower, upper]
+      properties:
+        lower: { type: number, minimum: 0, maximum: 1 }
+        upper: { type: number, minimum: 0, maximum: 1 }
     ForecastRevision:
       type: object
       required: [forecast_id, fixture_id, issued_at, football_cutoff, knowledge_cutoff, forecast_horizon, supersedes_forecast_id, model_id, artifact_sha256, predictive_input_snapshot_sha256, context_snapshot_sha256, revision_reason_codes, new_information_ids, probability_payload, payload_sha256]

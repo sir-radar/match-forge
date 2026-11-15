@@ -9,6 +9,11 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, cast
 
+from football.forecasting.market_projection import (
+    ScoreGrid,
+    project_score_markets,
+    score_markets,
+)
 from football.forecasting.model_contracts import PROBABILITY_TOLERANCE
 from football.product.domain import league_rating
 
@@ -262,6 +267,118 @@ def performance_report(
         recent_baseline_log_loss=latest["baseline_log_loss"],
     ).value
     return result
+
+
+# Headline binary selections whose history is summarised. Each settled match
+# contributes once to every row, so the rows are correlated, not independent.
+RELIABILITY_SELECTIONS: tuple[tuple[str, tuple[tuple[str, Any], ...], str], ...] = (
+    ("RESULT_1X2", (), "HOME"),
+    ("RESULT_1X2", (), "DRAW"),
+    ("RESULT_1X2", (), "AWAY"),
+    ("DOUBLE_CHANCE", (), "HOME_OR_DRAW"),
+    ("DOUBLE_CHANCE", (), "AWAY_OR_DRAW"),
+    ("DOUBLE_CHANCE", (), "HOME_OR_AWAY"),
+    ("BTTS", (), "YES"),
+    ("TOTAL_GOALS", (("line", 1.5),), "OVER"),
+    ("TOTAL_GOALS", (("line", 2.5),), "OVER"),
+    ("TOTAL_GOALS", (("line", 3.5),), "OVER"),
+    ("CLEAN_SHEET", (("team", "HOME"),), "YES"),
+    ("CLEAN_SHEET", (("team", "AWAY"),), "YES"),
+)
+RELIABILITY_BINS = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+MINIMUM_RELIABILITY_SAMPLE = 50
+SMALL_RELIABILITY_SAMPLE = 200
+
+
+def _wanted_markets() -> list[Any]:
+    keys = {(market_id, parameters) for market_id, parameters, _ in RELIABILITY_SELECTIONS}
+    return [m for m in score_markets() if (m.market_id, m.parameters) in keys]
+
+
+def market_reliability(
+    competition_id: str, records: tuple[PerformanceObservation, ...]
+) -> dict[str, Any]:
+    """How often headline selections happened against what the forecasts said.
+
+    Only selections with an exact probability are scored; a selection shown as
+    a range is excluded and counted rather than replaced by a midpoint.
+    """
+    markets = _wanted_markets()
+    wanted = {(m, p, k) for m, p, k in RELIABILITY_SELECTIONS}
+    observations: dict[tuple[Any, ...], list[tuple[float, float]]] = {key: [] for key in wanted}
+    excluded = dict.fromkeys(wanted, 0)
+    inconsistent = 0
+    for row in records:
+        settled = ScoreGrid.from_buckets(((row.home_goals, "EXACT", row.away_goals, "EXACT", 1.0),))
+        try:
+            grid = ScoreGrid.from_buckets(
+                (c.home_goals, c.home_kind, c.away_goals, c.away_kind, c.probability)
+                for c in row.scores
+            )
+            projected = project_score_markets(grid, row.probabilities, markets)
+        except ValueError:
+            # A stored grid that does not sum to one or contradicts its published
+            # probabilities is reported, never scored with a repaired value.
+            inconsistent += 1
+            continue
+        outcomes = project_score_markets(settled, None, markets)
+        for market, actual in zip(projected, outcomes, strict=True):
+            parameters = tuple(market["parameters"].items())
+            for selection, result in zip(market["selections"], actual["selections"], strict=True):
+                key = (market["market_id"], parameters, selection["key"])
+                if key not in wanted:
+                    continue
+                if not selection["exact"]:
+                    excluded[key] += 1
+                    continue
+                observations[key].append((selection["probability"], result["probability"]))
+    rows = []
+    for market_id, parameters, selection_key in RELIABILITY_SELECTIONS:
+        values = observations[(market_id, parameters, selection_key)]
+        count = len(values)
+        rows.append(
+            {
+                "market_id": market_id,
+                "parameters": dict(parameters),
+                "selection": selection_key,
+                "matches": count,
+                "excluded_ranges": excluded[(market_id, parameters, selection_key)],
+                "sample": "INSUFFICIENT"
+                if count < MINIMUM_RELIABILITY_SAMPLE
+                else "SMALL"
+                if count < SMALL_RELIABILITY_SAMPLE
+                else "ADEQUATE",
+                "mean_probability": math.fsum(p for p, _ in values) / count if count else None,
+                "observed_rate": math.fsum(o for _, o in values) / count if count else None,
+                "brier": math.fsum((p - o) ** 2 for p, o in values) / count if count else None,
+                "bins": [
+                    {
+                        "lower": low,
+                        "upper": high,
+                        "matches": len(inside),
+                        "mean_probability": math.fsum(p for p, _ in inside) / len(inside),
+                        "observed_rate": math.fsum(o for _, o in inside) / len(inside),
+                    }
+                    for low, high in zip(RELIABILITY_BINS, RELIABILITY_BINS[1:], strict=False)
+                    if (
+                        inside := [
+                            (p, o)
+                            for p, o in values
+                            if low <= p < high or (high == 1.0 and p == 1.0)
+                        ]
+                    )
+                ],
+            }
+        )
+    return {
+        "competition_id": competition_id,
+        "analytics_policy_version": POLICY_VERSION,
+        "matches": len(records),
+        "inconsistent_forecasts": inconsistent,
+        "dependence": "Each settled match counts once in every row. Rows are correlated "
+        "and are not independent evidence.",
+        "selections": rows,
+    }
 
 
 _SELECTIONS = {

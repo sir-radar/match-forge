@@ -152,9 +152,11 @@ def test_normal_application_scheduler_reaches_real_browser(report_database, tmp_
         )
         assert result.returncode == 0, result.stdout + result.stderr
         with psycopg.connect(report_database) as connection:
+            # Performance, context, comparison, plus the forecast interpretation
+            # and per-competition market reliability built from the same run.
             assert connection.execute(
                 "SELECT count(DISTINCT report_kind) FROM football.product_read_reports"
-            ).fetchone() == (3,)
+            ).fetchone() == (5,)
             rows = connection.execute(
                 "SELECT report_kind,scope_id::text,horizon,record_sha256,source_fingerprint "
                 "FROM football.product_read_reports ORDER BY report_kind,horizon,scope_id"

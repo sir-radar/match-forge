@@ -9,6 +9,8 @@ import { percent, ProbabilityBar } from "@/components/probability-bar";
 import { ForecastHistory } from "@/components/forecast-history";
 import { Icon } from "@/components/icon";
 import { TableScroll } from "@/components/table-scroll";
+import { ForecastReading, MarketExplorer } from "@/components/market-explorer";
+import type { InterpretationResponse } from "@/lib/interpretation";
 
 const tabs = ["Live Match", "Overview", "Markets", "Score matrix", "H2H context", "Team statistics", "Simulation evidence", "Diagnostics", "Forecast history"] as const;
 type Tab = (typeof tabs)[number];
@@ -26,7 +28,7 @@ export function ExpandedFixture({ fixture, competition }: { fixture: Fixture; co
       <ProbabilityBar values={fixture.forecast.probabilities} />
       <div className="expected-goals"><span><small>{fixture.home.name} expected goals</small><b>{fixture.forecast.expected_home_goals.toFixed(2)}</b></span><span><small>{fixture.away.name} expected goals</small><b>{fixture.forecast.expected_away_goals.toFixed(2)}</b></span></div>
     </section>}
-    <MatchAnalysisTabs fixture={fixture} resources={resources} />
+    <MatchAnalysisTabs fixture={fixture} resources={resources} competitionId={competition.id} />
     <div className="integrity-note"><Icon name="verified" /><b>Model boundary</b><span>H2H, form, standings, and external selections are context only. They do not change this stored forecast.</span></div>
   </div>;
 }
@@ -35,6 +37,7 @@ type Resource<T> = { data: T | null; loading: boolean; error: string | null; err
 type AnalysisResources = {
   context: Resource<MatchContext>;
   forecast: Resource<Forecast>;
+  interpretation: Resource<InterpretationResponse>;
   live: Resource<LiveMatch>;
 };
 
@@ -63,6 +66,9 @@ function useMatchAnalysisResources(fixture: Fixture): AnalysisResources {
   const forecastId = fixture.forecast?.id ?? null;
   const forecastLoad = useCallback((signal: AbortSignal) => forecastId ? api.forecast(fixture.id, forecastId, signal) : Promise.reject(new Error("Forecast unavailable")), [fixture.id, forecastId]);
   const forecast = useResource(`forecast-${fixture.id}-${forecastId ?? "none"}`, forecastLoad);
+  // Interpretations belong to one immutable forecast; a new forecast id is a new resource.
+  const interpretationLoad = useCallback((signal: AbortSignal) => forecastId ? api.interpretation(fixture.id, forecastId, signal) : Promise.reject(new Error("Forecast unavailable")), [fixture.id, forecastId]);
+  const interpretation = useResource(`interpretation-${fixture.id}-${forecastId ?? "none"}`, interpretationLoad);
   const liveLoad = useCallback((signal: AbortSignal) => api.live(fixture.id, signal), [fixture.id]);
   const live = useResource(`live-${fixture.id}`, liveLoad);
   const retryLive = live.retry;
@@ -75,11 +81,11 @@ function useMatchAnalysisResources(fixture: Fixture): AnalysisResources {
     document.addEventListener("visibilitychange", visible);
     return () => { window.clearTimeout(timer); document.removeEventListener("visibilitychange", visible); };
   }, [fixture.status, retryLive]);
-  return { context, forecast, live };
+  return { context, forecast, interpretation, live };
 
 }
 
-function MatchAnalysisTabs({ fixture, resources }: { fixture: Fixture; resources: AnalysisResources }) {
+function MatchAnalysisTabs({ fixture, resources, competitionId }: { fixture: Fixture; resources: AnalysisResources; competitionId: string }) {
   const [tab, setTab] = useState<Tab>(["LIVE", "HALF_TIME", "INTERRUPTED", "SUSPENDED"].includes(fixture.status) ? "Live Match" : "Overview");
   const tabsId = useId();
   const tabButtons = useRef<(HTMLButtonElement | null)[]>([]);
@@ -94,7 +100,7 @@ function MatchAnalysisTabs({ fixture, resources }: { fixture: Fixture; resources
     </div>
     {tabs.map((name, index) => <div key={name} id={`${tabsId}-panel-${index}`} role="tabpanel" aria-labelledby={`${tabsId}-tab-${index}`} tabIndex={0} hidden={tab !== name} className="tab-panel">
       {tab === name && <>
-      <TabContent tab={tab} fixture={fixture} resources={resources} />
+      <TabContent tab={tab} fixture={fixture} resources={resources} competitionId={competitionId} />
       {tab === "Live Match" && live.error && <ResourceError message={live.error} retry={live.retry} />}
       <AnalysisStatus tab={tab} hasForecast={fixture.forecast !== null} context={context} forecast={forecast} />
       </>}
@@ -102,11 +108,11 @@ function MatchAnalysisTabs({ fixture, resources }: { fixture: Fixture; resources
   </>;
 }
 
-function TabContent({ tab, fixture, resources }: { tab: Tab; fixture: Fixture; resources: AnalysisResources }) {
+function TabContent({ tab, fixture, resources, competitionId }: { tab: Tab; fixture: Fixture; resources: AnalysisResources; competitionId: string }) {
   const content: Record<Tab, ReactNode> = {
     "Live Match": resources.live.error && resources.live.data === null ? null : <LiveMatchPanel fixture={fixture} live={resources.live.data} />,
-    "Overview": <Overview fixture={fixture} forecast={resources.forecast.data} context={resources.context} />,
-    "Markets": <Markets forecast={resources.forecast.data} />,
+    "Overview": <Overview fixture={fixture} forecast={resources.forecast.data} context={resources.context} interpretation={resources.interpretation} />,
+    "Markets": <MarketsTab fixture={fixture} forecast={resources.forecast.data} interpretation={resources.interpretation} competitionId={competitionId} />,
     "Score matrix": <ScoreMatrix forecast={resources.forecast.data} />,
     "H2H context": <H2H fixture={fixture} context={resources.context.data} />,
     "Team statistics": <TeamStatistics fixture={fixture} context={resources.context.data} />,
@@ -166,11 +172,11 @@ function eventOrder(left: LiveMatch["events"][number], right: LiveMatch["events"
 function eventLabel(value: string) { return value.replaceAll("_", " ").toLocaleLowerCase(); }
 function sourceLabel(source: LiveMatch["score_source"]) { return source ? `${source.provider} · ${source.freshness === "FRESH" ? "fetch fresh" : source.stale || source.freshness === "STALE" ? "fetch stale" : "fetch freshness unknown"} · fetched ${formatDateTime(source.last_fetched_at)} · ${source.ordering_basis === "MATCH_CLOCK" ? "match clock available" : source.ordering_basis === "PROVIDER_TIMESTAMP" ? "provider update time available" : "football update order unknown"}${source.source_updated_at ? ` · source updated ${formatDateTime(source.source_updated_at)}` : ""}` : "Unavailable"; }
 
-function Overview({ fixture, forecast, context }: { fixture: Fixture; forecast: Forecast | null; context: Resource<MatchContext> }) {
+function Overview({ fixture, forecast, context, interpretation }: { fixture: Fixture; forecast: Forecast | null; context: Resource<MatchContext>; interpretation: Resource<InterpretationResponse> }) {
   const likely = forecast ? [...forecast.score_matrix].sort((a, b) => b.probability - a.probability).slice(0, 3) : [];
   return <div className="overview-grid">
     {forecast ? <>
-      <MatchInterpretation fixture={fixture} forecast={forecast} />
+      <InterpretationState fixture={fixture} interpretation={interpretation} render={(value) => <ForecastReading interpretation={value} teams={{ home: fixture.home.name, away: fixture.away.name }} />} />
       <section className="panel"><header><h4>Top scoreline densities</h4><small>Exact scores and aggregate categories</small></header><div className="score-cards">{likely.map((cell, index) => <div key={scoreLabel(cell)} className={index === 0 ? "modal" : ""}><b>{scoreLabel(cell)}</b><strong>{percent(cell.probability)}</strong><small>{isExactScore(cell) ? index === 0 ? "Modal score" : "Supporting outcome" : "Aggregate score category"}</small></div>)}</div></section>
       <section className="panel provenance"><header><h4>Forecast record</h4><small>Immutable pre-match snapshot</small></header><dl><div><dt>Model</dt><dd>MatchForge Forecast</dd></div><div><dt>Algorithm</dt><dd>{forecast.model_algorithm_version}</dd></div><div><dt>Knowledge cutoff</dt><dd>{formatDateTime(forecast.knowledge_cutoff)}</dd></div><div><dt>Publication</dt><dd>Owner-authorized MVP</dd></div></dl></section>
     </> : <EmptyState title={availabilityCopy(fixture.forecast_availability)} detail="Fixture remains visible. MatchForge does not fabricate probabilities when history or source data is insufficient." />}
@@ -183,6 +189,22 @@ function contextPlaceholder(context: Resource<MatchContext>) {
   if (context.errorStatus === 503) return "Recent form is refreshing";
   if (context.error) return "Recent form unavailable";
   return "No qualified match history";
+}
+
+function MarketsTab({ fixture, forecast, interpretation, competitionId }: { fixture: Fixture; forecast: Forecast | null; interpretation: Resource<InterpretationResponse>; competitionId: string }) {
+  if (!forecast) return <Markets forecast={forecast} />;
+  return <InterpretationState fixture={fixture} interpretation={interpretation} fallback={<Markets forecast={forecast} />} render={(value) => <MarketExplorer interpretation={value} teams={{ home: fixture.home.name, away: fixture.away.name }} competitionId={competitionId} />} />;
+}
+
+/** Valid empty states stay calm; only transport failures show an error with retry. */
+function InterpretationState({ fixture, interpretation, render, fallback = null }: { fixture: Fixture; interpretation: Resource<InterpretationResponse>; render: (value: NonNullable<InterpretationResponse["interpretation"]>) => ReactNode; fallback?: ReactNode }) {
+  if (!fixture.forecast) return null;
+  if (interpretation.loading) return <ResourceLoading label="Loading forecast interpretation" />;
+  if (interpretation.error) return <><ResourceError message={`Forecast interpretation could not be loaded: ${interpretation.error}`} retry={interpretation.retry} />{fallback}</>;
+  const value = interpretation.data;
+  if (value?.interpretation?.distribution_status === "INVALID") return <><section className="panel" role="status"><header><h4>No reading for this forecast</h4><span className="status-badge muted">Incomplete distribution</span></header><p>{value.interpretation.claims[0]?.text ?? "This forecast's stored probabilities cannot be interpreted."}</p></section>{fallback}</>;
+  if (value?.interpretation) return <>{render(value.interpretation)}</>;
+  return <><section className="panel" role="status"><header><h4>Interpretation not ready</h4><span className="status-badge muted">{value?.status === "PENDING" ? "Being prepared" : "Not generated"}</span></header><p>{value?.status === "PENDING" ? "MatchForge is preparing the full reading and market list for this forecast. The published probabilities above are final; check back shortly or retry." : "No interpretation was generated for this forecast revision. The published probabilities above remain valid."}</p><button type="button" className="mt-2 underline" onClick={interpretation.retry}>Retry</button></section>{fallback}</>;
 }
 
 function Markets({ forecast }: { forecast: Forecast | null }) {
@@ -213,50 +235,6 @@ function isExactScore(cell: ScoreCell): boolean {
 
 function scoreLabel(cell: ScoreCell): string {
   return `${cell.home_label}–${cell.away_label}`;
-}
-
-function MatchInterpretation({ fixture, forecast }: { fixture: Fixture; forecast: Forecast }) {
-  const outcomes = [
-    { label: `${fixture.home.name} win`, probability: forecast.probabilities.home },
-    { label: "Draw", probability: forecast.probabilities.draw },
-    { label: `${fixture.away.name} win`, probability: forecast.probabilities.away },
-  ].sort((left, right) => right.probability - left.probability);
-  const favorite = outcomes[0];
-  const runnerUp = outcomes[1];
-  const lead = favorite.probability - runnerUp.probability;
-  const edge = edgeLabel(lead);
-  const totalExpectedGoals = forecast.expected_home_goals + forecast.expected_away_goals;
-  const over = forecast.probabilities.total_over_2_5;
-  const btts = forecast.probabilities.btts_yes;
-  const modalScore = [...forecast.score_matrix].sort((left, right) => right.probability - left.probability)[0];
-  const goalReading = goalTotalReading(over);
-  return <section className="panel interpretation-panel">
-    <header><h4>MatchForge interpretation</h4><small>Plain-language model reading</small></header>
-    <div className="interpretation-copy">
-      <p><b>{favorite.label} is the single most likely result at {percent(favorite.probability)}.</b> It leads {runnerUp.label.toLowerCase()} by {(lead * 100).toFixed(1)} percentage points, a {edge} edge rather than a certain result.</p>
-      <p>Combined expected goals are <b>{totalExpectedGoals.toFixed(2)}</b>. {goalReading}{Number.isFinite(btts) ? ` Both teams scoring is ${btts >= 0.5 ? "more" : "less"} likely than not at ${percent(btts)}.` : ""}</p>
-      {modalScore && <p>Most likely {isExactScore(modalScore) ? "exact score" : "score category"} is <b>{scoreLabel(modalScore)}</b> at {percent(modalScore.probability)}. {isExactScore(modalScore) ? "Exact scores remain low-probability outcomes even when ranked first." : "A category with + combines several possible final scores."}</p>}
-    </div>
-    <dl className="stat-glossary">
-      <div><dt>Win %</dt><dd>Share of the model distribution assigned to each full-time result.</dd></div>
-      <div><dt>Expected goals (λ)</dt><dd>Average goals under this fitted model, not a predicted final score.</dd></div>
-      <div><dt>Score matrix</dt><dd>Probability of each exact home–away score combination; all cells form one distribution.</dd></div>
-    </dl>
-  </section>;
-}
-
-function edgeLabel(lead: number) {
-  if (lead < 0.05) return "very narrow";
-  if (lead < 0.1) return "narrow";
-  if (lead < 0.2) return "moderate";
-  return "clear";
-}
-
-function goalTotalReading(over: number) {
-  if (!Number.isFinite(over)) return "The published forecast does not include an over/under split.";
-  if (over >= 0.6) return `Over 2.5 goals is favored at ${percent(over)}, pointing to a higher-scoring game.`;
-  if (over <= 0.4) return `Under 2.5 goals is favored at ${percent(1 - over)}, pointing to a lower-scoring game.`;
-  return `Over 2.5 goals is ${percent(over)}, so there is no strong high- or low-scoring lean.`;
 }
 
 function H2H({ fixture, context }: { fixture: Fixture; context: MatchContext | null }) {
