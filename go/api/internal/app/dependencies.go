@@ -123,3 +123,15 @@ func redisReady(ctx context.Context, address string) error {
 	}
 	return nil
 }
+
+// NewDatabasePool opens the API's pool, sized by MATCHFORGE_API_DB_MAX_CONNS when set.
+func NewDatabasePool(ctx context.Context, config Config) (*pgxpool.Pool, error) {
+	poolConfig, err := pgxpool.ParseConfig(config.DatabaseURL)
+	if err != nil {
+		return nil, err
+	}
+	if config.DatabaseMaxConns > 0 {
+		poolConfig.MaxConns = config.DatabaseMaxConns
+	}
+	return pgxpool.NewWithConfig(ctx, poolConfig)
+}

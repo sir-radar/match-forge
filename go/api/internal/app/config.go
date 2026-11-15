@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 )
 
@@ -48,6 +49,9 @@ type Config struct {
 	EventStreamsEnabled bool
 	// EventRetention is the replay window kept in football.product_events.
 	EventRetention time.Duration
+	// DatabaseMaxConns sizes the API's own connection pool; zero keeps the pgx
+	// default. It is separate from DATABASE_URL, which workers also read.
+	DatabaseMaxConns int32
 }
 
 // ConfigFromEnv loads and validates process configuration.
@@ -121,6 +125,11 @@ func validateRuntimeConfig(config *Config) error {
 		return err
 	}
 	config.EventRetention = retention
+	maxConns, err := databaseMaxConnsFromEnv()
+	if err != nil {
+		return err
+	}
+	config.DatabaseMaxConns = maxConns
 	addresses := []struct {
 		name  string
 		value string
@@ -171,6 +180,21 @@ func optionalScheduleIntervals() (time.Duration, time.Duration, time.Duration, e
 	// The live sync run deadline is zero (off) unless configured.
 	liveDeadline, err := optionalDurationFromEnv("MATCHFORGE_LIVE_SYNC_MAX_RUNTIME")
 	return resultRecovery, rivalry, liveDeadline, err
+}
+
+// databaseMaxConnsFromEnv reads MATCHFORGE_API_DB_MAX_CONNS, a positive pool size
+// for the API process only. libpq rejects pgx's pool_max_conns URL parameter, so
+// it cannot be set in DATABASE_URL, which Python workers inherit.
+func databaseMaxConnsFromEnv() (int32, error) {
+	value := os.Getenv("MATCHFORGE_API_DB_MAX_CONNS")
+	if value == "" {
+		return 0, nil
+	}
+	parsed, err := strconv.ParseInt(value, 10, 32)
+	if err != nil || parsed < 4 || parsed > 200 {
+		return 0, fmt.Errorf("MATCHFORGE_API_DB_MAX_CONNS must be an integer from 4 to 200")
+	}
+	return int32(parsed), nil
 }
 
 func eventRetentionFromEnv() (time.Duration, error) {

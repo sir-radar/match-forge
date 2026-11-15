@@ -1362,7 +1362,8 @@ session wakes them, they replay with short indexed queries, and a 10 s backend
 catch-up covers missed notifications. Streams are capped at 64, end after 30
 minutes so the client is authorized again, and close on shutdown.
 `MATCHFORGE_EVENT_STREAMS=off` disables delivery only and
-`MATCHFORGE_EVENT_RETENTION` (default 48 h) sets the replay window. Rollout and
+`MATCHFORGE_EVENT_RETENTION` (default 48 h) sets the replay window. `MATCHFORGE_API_DB_MAX_CONNS` sizes the API's connection pool, so a burst of
+page reloads cannot hold a stream's start query past its 5 s limit. Rollout and
 rollback: [runbook](operations/runbooks/p04-event-delivery-rollout.md);
 measurements: [evidence](evidence/p04-event-delivery-2026-11-15.json).
 

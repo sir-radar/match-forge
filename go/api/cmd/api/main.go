@@ -8,7 +8,6 @@ import (
 	"syscall"
 
 	"football-forecasting/go/api/internal/app"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var version = "dev"
@@ -22,7 +21,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	pool, err := pgxpool.New(ctx, config.DatabaseURL)
+	pool, err := app.NewDatabasePool(ctx, config)
 	if err != nil {
 		logger.Error("open database", "error", err)
 		os.Exit(1)
