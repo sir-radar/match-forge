@@ -1,18 +1,27 @@
 package app
 
-import "context"
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type productQuerier interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
 
 // SQL permits a V2 route only during an approved isolated, currently leased trial.
-func (store *PostgresProductStore) fixtureServingRelation(ctx context.Context) (string, error) {
+func fixtureServingRelation(ctx context.Context, querier productQuerier) (string, error) {
 	var installed bool
-	if err := store.pool.QueryRow(ctx, `SELECT to_regprocedure('football.resolution_fixture_route()') IS NOT NULL`).Scan(&installed); err != nil {
+	if err := querier.QueryRow(ctx, `SELECT to_regprocedure('football.resolution_fixture_route()') IS NOT NULL`).Scan(&installed); err != nil {
 		return "", err
 	}
 	if !installed {
 		return fixtureRouteRelation("LEGACY")
 	}
 	var route string
-	if err := store.pool.QueryRow(ctx, `SELECT football.resolution_fixture_route()`).Scan(&route); err != nil {
+	if err := querier.QueryRow(ctx, `SELECT football.resolution_fixture_route()`).Scan(&route); err != nil {
 		return "", err
 	}
 	return fixtureRouteRelation(route)
@@ -28,14 +37,14 @@ func fixtureRouteRelation(route string) (string, error) {
 	}
 }
 
-func (store *PostgresProductStore) validateFixtureRoute(ctx context.Context, relation string, queryErr error) error {
+func validateFixtureRoute(ctx context.Context, querier productQuerier, relation string, queryErr error) error {
 	if queryErr != nil {
 		return queryErr
 	}
 	if relation != "football.fixture_read_model" {
 		return nil
 	}
-	current, err := store.fixtureServingRelation(ctx)
+	current, err := fixtureServingRelation(ctx, querier)
 	if err != nil {
 		return err
 	}

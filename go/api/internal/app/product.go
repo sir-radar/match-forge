@@ -32,6 +32,8 @@ type FixtureFilters struct {
 	Continent            string
 	ForecastAvailability string
 	Rivalry              string
+	// FixtureIDs narrows a day to the fixtures a change named.
+	FixtureIDs []string
 }
 
 type ExternalPredictionFilters struct {
@@ -188,6 +190,10 @@ type Fixture struct {
 	ScoreAvailability string          `json:"score_availability,omitempty"`
 	GoalScorers       []LiveEvent     `json:"goal_scorers"`
 	Rivalry           *FixtureRivalry `json:"rivalry"`
+	// Version is the committed event version of this fixture; 0 before any event.
+	Version int64 `json:"version"`
+	// StaleAfter is the served observation's freshness deadline, when known.
+	StaleAfter *time.Time `json:"stale_after"`
 }
 
 // FixtureRivalry is display-only registry membership. It is never read by

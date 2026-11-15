@@ -83,7 +83,34 @@ func (store *PostgresProductStore) Competitions(ctx context.Context, filters Com
 }
 
 func (store *PostgresProductStore) Fixtures(ctx context.Context, filters FixtureFilters) ([]FixtureGroup, error) {
-	relation, err := store.fixtureServingRelation(ctx)
+	groups, _, err := store.FixtureSnapshot(ctx, filters, nil)
+	return groups, err
+}
+
+// FixtureSnapshot reads fixtures and the committed event checkpoint for scopes
+// in one repeatable-read snapshot. A client that subscribes from the checkpoint
+// receives every change committed after the data it was given.
+func (store *PostgresProductStore) FixtureSnapshot(ctx context.Context, filters FixtureFilters, scopes []string) ([]FixtureGroup, string, error) {
+	tx, err := store.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	checkpoint := ""
+	if len(scopes) > 0 {
+		if checkpoint, err = readEventCheckpoint(ctx, tx, scopes); err != nil {
+			return nil, "", err
+		}
+	}
+	groups, err := store.fixturesOn(ctx, tx, filters)
+	if err != nil {
+		return nil, "", err
+	}
+	return groups, checkpoint, tx.Commit(ctx)
+}
+
+func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier productQuerier, filters FixtureFilters) ([]FixtureGroup, error) {
+	relation, err := fixtureServingRelation(ctx, querier)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +140,8 @@ func (store *PostgresProductStore) Fixtures(ctx context.Context, filters Fixture
 		       COALESCE(recovery.routed, false), COALESCE(recovery.checks, 0),
 		       COALESCE(recovery.active, 0), COALESCE(recovery.conflict, false),
 		       COALESCE(recovery.identity, false), COALESCE(recovery.window_expired, false),
-		       coverage.identity_status, coverage.live_provider_bound
+		       coverage.identity_status, coverage.live_provider_bound,
+		       COALESCE(event_version.version, 0), observation.stale_after
 		FROM football.product_serving_fixtures pf
 		JOIN football.product_competitions pc ON pc.competition_id = pf.competition_id
 		JOIN football.product_teams ht ON ht.team_id = pf.home_team_id
@@ -162,6 +190,8 @@ func (store *PostgresProductStore) Fixtures(ctx context.Context, filters Fixture
 			  AND COALESCE(observation.home_score, pf.home_score) IS NULL
 			  AND COALESCE(observation.canonical_status, pf.status) IN ('LIVE','HALF_TIME','SUSPENDED','INTERRUPTED')
 		) coverage ON true
+		LEFT JOIN football.product_event_entities event_version
+		  ON event_version.entity_type = 'fixture' AND event_version.entity_id = pf.fixture_id
 		WHERE pf.kickoff_at >= $1 AND pf.kickoff_at < $2
 		  AND NULLIF(lower(btrim(pc.season_label)), '') <> 'unknown'
 `
@@ -171,13 +201,17 @@ func (store *PostgresProductStore) Fixtures(ctx context.Context, filters Fixture
 	query = addFilter(query, &args, "COALESCE(pc.geographic_scope, pc.country)", filters.Country)
 	query = addFilter(query, &args, "pc.continent", filters.Continent)
 	query = addFilter(query, &args, "availability.forecast_availability", filters.ForecastAvailability)
+	if len(filters.FixtureIDs) > 0 {
+		args = append(args, filters.FixtureIDs)
+		query += fmt.Sprintf(" AND pf.fixture_id = ANY($%d::uuid[])", len(args))
+	}
 	rivalryFilter, err := rivalryFilterSQL(filters.Rivalry)
 	if err != nil {
 		return nil, err
 	}
 	query += rivalryFilter
 	query += " ORDER BY pc.continent, COALESCE(pc.geographic_scope, pc.country), pc.name, pf.kickoff_at, pf.fixture_id"
-	rows, err := store.pool.Query(ctx, query, args...)
+	rows, err := querier.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +234,7 @@ func (store *PostgresProductStore) Fixtures(ctx context.Context, filters Fixture
 		}
 		groups[index].Fixtures = append(groups[index].Fixtures, fixture)
 	}
-	return groups, store.validateFixtureRoute(ctx, relation, rows.Err())
+	return groups, validateFixtureRoute(ctx, querier, relation, rows.Err())
 }
 
 func (store *PostgresProductStore) LiveFixture(ctx context.Context, fixtureID string) (LiveMatch, error) {
@@ -816,6 +850,7 @@ func scanFixture(row pgx.Row) (Competition, Fixture, fixtureSignals, error) {
 		&overdue, &recovery.Verified, &recovery.Routed, &recovery.Checks, &recovery.Active,
 		&recovery.Conflict, &recovery.Identity, &recovery.Window,
 		&signals.identityStatus, &signals.liveProviderBound,
+		&fixture.Version, &fixture.StaleAfter,
 	)
 	if err == nil {
 		err = decodeFixture(&competition, &fixture, sourceJSON, forecastID, homeMean, awayMean, probabilities, eventJSON, eventProvider)
