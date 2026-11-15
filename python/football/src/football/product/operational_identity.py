@@ -1153,6 +1153,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 occurrence,
                 row.kickoff_at,
                 row.round_name if isinstance(row, FotmobLiveScore) else None,
+                native=(self.provider_code, row.provider_match_id),
             )
             if candidate[1] != row.kickoff_at
         ]

@@ -248,7 +248,10 @@ def committed_product_fixture() -> Iterator[tuple[Connection[Any], Any, Any]]:
                     "DELETE FROM football.product_competitions WHERE competition_id=%s",
                     (competition,),
                 )
-                owner.execute("DELETE FROM football.seasons WHERE id=%s", (season,))
+                owner.execute(
+                    "DELETE FROM football.seasons WHERE id=%s OR competition_id=%s",
+                    (season, competition),
+                )
                 owner.execute("DELETE FROM football.competitions WHERE id=%s", (competition,))
 
 
@@ -434,6 +437,13 @@ def test_bulk_fixture_ingestion_waits_for_identity_before_team_updates(tmp_path:
         ]
         provider = stable_id("provider", "api_football")
         with owner.transaction():
+            # The writer verifies a native binding against its derived season.
+            season = stable_id("season", competition, 2026)
+            owner.execute(
+                "INSERT INTO football.seasons(id,competition_id) VALUES (%s,%s)",
+                (season, competition),
+            )
+            owner.execute("UPDATE football.matches SET season_id=%s WHERE id=%s", (season, fixture))
             owner.execute(
                 """INSERT INTO football.competition_provider_mappings
                 (competition_id,provider_id,provider_competition_id,first_seen_at,last_seen_at,

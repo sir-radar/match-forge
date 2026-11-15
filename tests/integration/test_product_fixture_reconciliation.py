@@ -527,3 +527,77 @@ def test_fallback_history_keeps_native_fixture_id_after_kickoff_revision(tmp_pat
                WHERE h.source_snapshot_id=%s""",
             (result_snapshot,),
         ).fetchall() == [(fixture, revised)]
+
+
+def test_same_provider_native_ids_separate_meetings_but_hold_a_round_reissue(
+    tmp_path: Path,
+) -> None:
+    with (
+        psycopg.connect(os.environ["TEST_DATABASE_URL"]) as connection,
+        connection.transaction(force_rollback=True),
+    ):
+        acquired = datetime(2026, 11, 1, tzinfo=UTC)
+        kickoff = datetime(2026, 11, 15, 15, 0, tzinfo=UTC)
+        sync = ProductSync(connection, ApiFootballClient("test"), tmp_path, tmp_path / "models")
+        snapshot = sync._record_response(
+            "same-provider-native-ids", ApiResponse("/fixtures", acquired, b"{}", (), None)
+        )
+
+        def row(native: int, at: datetime, round_name: str | None) -> dict[str, Any]:
+            league: dict[str, Any] = {
+                "id": 1880090100,
+                "name": "Native lane",
+                "country": "England",
+                "season": 2026,
+            }
+            if round_name is not None:
+                league["round"] = round_name
+            return {
+                "fixture": {
+                    "id": native,
+                    "date": at.isoformat(),
+                    "status": {"short": "NS"},
+                    "venue": {},
+                },
+                "league": league,
+                "teams": {
+                    "home": {"id": 1880090101, "name": "Native home"},
+                    "away": {"id": 1880090102, "name": "Native away"},
+                },
+                "goals": {"home": None, "away": None},
+            }
+
+        def fixtures() -> set[Any]:
+            return {
+                found[0]
+                for found in connection.execute(
+                    """SELECT m.match_id FROM football.match_provider_mappings m
+                       JOIN football.providers p ON p.id=m.provider_id AND p.code='api_football'
+                       WHERE m.provider_match_id::bigint BETWEEN 1880090110 AND 1880090119
+                         AND m.valid_to IS NULL""",
+                ).fetchall()
+            }
+
+        # A distinct native ID one day later without round evidence is another meeting.
+        sync._store_fixtures([row(1880090110, kickoff, None)], snapshot, acquired)
+        sync._store_fixtures(
+            [row(1880090111, kickoff + timedelta(days=1), None)], snapshot, acquired
+        )
+        assert len(fixtures()) == 2
+
+        # A new native ID in the same league round at a moved kickoff is held for review.
+        sync._store_fixtures(
+            [row(1880090112, kickoff + timedelta(days=7), "Regular Season - 12")],
+            snapshot,
+            acquired,
+        )
+        sync._store_fixtures(
+            [row(1880090113, kickoff + timedelta(days=7, hours=3), "Regular Season - 12")],
+            snapshot,
+            acquired,
+        )
+        assert len(fixtures()) == 3
+        assert connection.execute(
+            """SELECT disposition FROM football.product_provider_mapping_decisions
+               WHERE provider_code='api_football' AND provider_match_id='1880090113'""",
+        ).fetchall() == [("REVIEW_REQUIRED",)]

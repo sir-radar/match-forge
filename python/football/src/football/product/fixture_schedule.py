@@ -148,8 +148,13 @@ def fixture_schedule_candidates(
     occurrence: tuple[UUID, UUID, UUID, UUID],
     kickoff: datetime,
     round_name: str | None = None,
+    *,
+    native: tuple[str, str] | None = None,
 ) -> list[tuple[UUID, datetime, str | None]]:
-    """Find nearby or same-round occurrences while holding the identity admission lock."""
+    """Find nearby or same-round occurrences while holding the identity admission lock.
+
+    ``native`` is the incoming (provider code, native match ID) for an unmapped row.
+    """
     competition, season, home, away = occurrence
     number = regular_round(round_name)
     round_labels = [number, f"Regular Season - {number}"] if number else []
@@ -186,10 +191,46 @@ def fixture_schedule_candidates(
             ),
         ).fetchall(),
     )
-    return [
+    candidates = [
         row
         for row in rows
         if row[1] == kickoff or number is None or regular_round(row[2]) in {None, number}
+    ]
+    if native is None or not candidates:
+        return candidates
+    return _without_distinct_provider_occurrences(connection, candidates, native, kickoff, number)
+
+
+def _without_distinct_provider_occurrences(
+    connection: Connection[Any],
+    candidates: list[tuple[UUID, datetime, str | None]],
+    native: tuple[str, str],
+    kickoff: datetime,
+    number: str | None,
+) -> list[tuple[UUID, datetime, str | None]]:
+    """Drop fixtures the same provider already identifies under another native ID.
+
+    One provider does not publish two native IDs for one occurrence at different
+    kickoffs, so such a fixture is a separate meeting. A same-round match keeps the
+    candidate, because a reissued native ID in one league round is the same occurrence.
+    """
+    provider, match = native
+    bound = {
+        row[0]
+        for row in connection.execute(
+            """SELECT DISTINCT mp.match_id FROM football.match_provider_mappings mp
+               JOIN football.providers p ON p.id=mp.provider_id AND p.code=%s
+               WHERE mp.match_id=ANY(%s) AND mp.valid_to IS NULL
+                 AND mp.provider_match_id<>%s""",
+            (provider, [candidate[0] for candidate in candidates], match),
+        ).fetchall()
+    }
+    return [
+        candidate
+        for candidate in candidates
+        if candidate[0] not in bound
+        or candidate[1] == kickoff
+        or (number is not None and regular_round(candidate[2]) == number)
     ]
 
 

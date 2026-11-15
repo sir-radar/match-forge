@@ -469,7 +469,9 @@ class ProductStorageMixin(ProductIdentityMixin):
                 provider, native, snapshot, observed, occurrence, mapped, kickoff, round_name
             )
         generated = fixture_identity(competition, str(season), kickoff, home, away)
-        candidates = fixture_schedule_candidates(self.connection, occurrence, kickoff, round_name)
+        candidates = fixture_schedule_candidates(
+            self.connection, occurrence, kickoff, round_name, native=(provider, native)
+        )
         if not candidates or (len(candidates) == 1 and candidates[0][:2] == (generated, kickoff)):
             return generated
         if len(candidates) == 1 and candidates[0][1] == kickoff:
