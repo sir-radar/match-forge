@@ -1,0 +1,42 @@
+{
+  "contract": "OwnerDecisionRecordV1",
+  "decision_id": "AUTHORIZE_UNIFIED_P03_BACKEND_SYNCHRONIZATION_IMPLEMENTATION_V1",
+  "recorded_at": "2026-11-15T06:00:00Z",
+  "title": "Authorize completion of the current P03-01 and P03-02 implementation scope and its review PR",
+  "status": "APPROVED",
+  "owner": "repository owner / sir-radar",
+  "map": "unified-architecture-redesign",
+  "ticket": "P03-01, P03-02",
+  "source": {
+    "execution_instruction": "Owner instruction of 15 November 2026 explicitly approving this decision for the current P03 implementation scope on branch ft/p03-backend-synchronization, after the earlier P03 task, its critical addendum V2 and the multi-provider live-score addendum",
+    "roadmap_reference": "docs/architecture/unified-redesign-2026-11-10/roadmap.md",
+    "gate": "unified_architecture_pre_p03_result_recovery.status = PRE_P03_READY"
+  },
+  "scope": [
+    "Roadmap tickets P03-01 and P03-02 on branch ft/p03-backend-synchronization, continuing its existing commits",
+    "The live-score items already implemented on that branch: first verified live-score publication, the PitchAPI live-snapshot client (unscheduled) and score_availability diagnostics"
+  ],
+  "authorizes": [
+    "completing the existing P03 implementation and fixing implementation and test failures",
+    "writing implementation evidence and documentation",
+    "updating docs/project-status.json and current-state records",
+    "running the full test and integration suites on disposable databases",
+    "committing and pushing the existing branch and opening a pull request for review"
+  ],
+  "requires": [
+    "extend the existing Work Orchestrator, sync lanes and providers; no second scheduler, queue, identity registry or live-score store",
+    "keep new scheduling policy disabled by default and PitchAPI live polling unscheduled",
+    "preserve P02 history, form policy, immutable forecasts and external-prediction independence",
+    "never fabricate scores, infer 0-0 from null or weaken identity or result-qualification rules",
+    "track P08/P09 identity and stuck-LIVE work as follow-up without blocking the P03 PR"
+  ],
+  "explicitly_not_authorized": [
+    "operating-database writes, including applying migration 202611170100",
+    "production migrations, deployment or service restarts",
+    "enabling live jobs, MATCHFORGE_LIVE_SYNC_MAX_RUNTIME or PitchAPI live fetching in production",
+    "production rollout of any P03 functionality",
+    "identity admissions, provider acquisition permissions, model training or promotion",
+    "P04 event delivery"
+  ],
+  "supersession": "Adds P03-01 and P03-02 to the authorized unified-architecture tickets for implementation and review only. Operating adoption needs a separate owner decision."
+}

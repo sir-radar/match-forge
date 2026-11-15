@@ -154,6 +154,12 @@ API-Football chunk commits separately, so concurrent syncs share the identity
 admission lock instead of waiting for a whole day's batch. A scheduled run that
 takes longer than the interval keeps that provider's lane busy, so a short
 interval leaves little room for manual runs.
+`MATCHFORGE_LIVE_SYNC_MAX_RUNTIME` (unset by default, minimum 30 seconds)
+stops a FotMob or PitchAPI run that holds its lane longer, recorded as FAILED
+and safe to retry. A run interrupted by an API restart is recorded as
+CANCELLED "interrupted by API shutdown"; only an Admin stop reads "stopped by
+operator". Missed schedule ticks, for example across machine sleep, start one
+run, not one per tick.
 Scheduled history is separately opt-in via `MATCHFORGE_HISTORY_SYNC_ENABLED`
 and uses the positive `MATCHFORGE_HISTORY_SYNC_INTERVAL`. History defers to
 live work and respects provider quotas and the configured per-run budgets.

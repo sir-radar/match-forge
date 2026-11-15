@@ -1,0 +1,115 @@
+{
+  "contract": "P03BackendSynchronizationEvidenceV1",
+  "recorded_at": "2026-11-15T06:00:00Z",
+  "decision_id": "AUTHORIZE_UNIFIED_P03_BACKEND_SYNCHRONIZATION_IMPLEMENTATION_V1",
+  "branch": "ft/p03-backend-synchronization",
+  "baseline_git_sha": "abcccc3",
+  "operating_mutations_by_this_task": 0,
+  "operating_access": "read-only sessions (default_transaction_read_only=on); no migration, deployment, restart or job change",
+  "operating_state_observed": {
+    "observed_at": "2026-11-15T04:07:00Z",
+    "latest_applied_migration": "202611160200",
+    "note": "Another session applied 202611160100 and 202611160200 and restarted the API at 04:06 UTC during this task; 202611170100 (this branch) is not applied.",
+    "running_api_version": "dev build, code_commit_sha unknown",
+    "intervals": {"operational_sync": "2m", "result_recovery": "30m", "history_sync_enabled": false}
+  },
+  "p03_01_baseline_48h": {
+    "window": "2026-11-13T04:00Z..2026-11-15T04:00Z",
+    "stopped_by_operator_rows": 113,
+    "stopped_by_operator_rows_written_with_other_runs_in_the_same_minute": 99,
+    "failures_recorded_as_caret_only": 82,
+    "failures_recorded_as_postgres_context_frame": 24,
+    "live_success_duration_seconds": {"fotmob_p99": 349, "pitchapi_p99": 344, "fotmob_max": 4639, "pitchapi_max": 3870},
+    "live_successes_over_15_minutes": {"total": 6, "of": 1879},
+    "live_unfinished_run_max_seconds": {"fotmob": 11232, "pitchapi": 11140},
+    "live_freshness_gap_between_successes_seconds_24h": {
+      "fotmob": {"p50": 107, "p95": 379, "p99": 1670, "max": 11762},
+      "pitchapi": {"p50": 122, "p95": 359, "p99": 1200, "max": 11288}
+    },
+    "queue_wait": "enqueue happens only when the lane is free, so run queue wait is ~0 s (p99 <= 1.2 s); freshness gaps are the relevant fairness measure",
+    "longest_failure_streak_7d": {"fotmob": 862, "cause": "3 identity-conflict rows per run marked the whole run FAILED between 2026-11-10 21:37Z and 2026-11-12 00:25Z; not recurring after identity remediation"}
+  },
+  "p03_02_baseline": {
+    "table_row_updates_since_stats_reset": {
+      "product_report_refresh_work": {"rows": 12091, "updates": 12052379},
+      "external_prediction_refresh_work": {"rows": 1695, "updates": 7304176},
+      "product_fixtures": {"inserts": 20528, "updates": 38944}
+    },
+    "wal_since_2026-11-12T06:49Z_gb": 163,
+    "database_size_gb": 16,
+    "unmatched_external_predictions_requeued_per_fixture_insert": {"min": 44, "max": 127, "days": "2026-11-10..2026-11-16"},
+    "public_report_attempts_with_unchanged_inputs": "about half of selected reports per hour since 2026-11-14 (busy_or_complete)",
+    "fr_013_context_report_backlog": {"pending": 0},
+    "history_decisions_identical_to_previous": 0,
+    "fr_006_history_to_forecast_trigger": "fires only on changed decisions; not changed"
+  },
+  "p03_02_expected_effect": {
+    "external_context_requeue": "one expansion per pending kickoff day per settlement run instead of one per fixture insert statement",
+    "performance_reports": "queued only when a finished, regulation-time, verified fixture changes a column the report reads",
+    "comparison_reports_from_fixture_writes": "queued only on kickoff or identity-status change",
+    "measured_after": "NOT_MEASURED_ON_OPERATING; migration 202611170100 is not applied. Integration tests prove the per-day coalescing (5 inserts -> 1 refresh) and the performance gating."
+  },
+  "live_score_census": {
+    "observed_at": "2026-11-15T04:30:00Z",
+    "in_play_window_fixtures": 3,
+    "in_play_with_verified_score": 3,
+    "stale_live_rows": {
+      "total": 86,
+      "verified_null_score_api_football_only_no_live_observation": 52,
+      "provisional_with_score": 33,
+      "verified_with_score": 1
+    },
+    "future_kickoff_marked_live": 1,
+    "fixtures_played_last_7d": {
+      "verified": 3024,
+      "verified_with_fotmob_or_pitchapi_mapping": 137,
+      "verified_api_football_only": 2881,
+      "verified_live_state_observed": 47,
+      "provisional": 102
+    },
+    "fotmob_per_run_last_6h": {"fetched": 552, "matched": 81, "unmatched": 472},
+    "pitchapi_per_run_last_6h": {"fetched": 71, "matched": 0, "requests": 84},
+    "unmatched_reasons_last_6h": {
+      "fotmob": {
+        "provider season label unavailable": 19985,
+        "no exact canonical candidate": 16660,
+        "explicit cross-provider evidence required": 2554,
+        "existing match mapping conflicts with exact fixture candidate": 958,
+        "verified team_provider_mappings contradicts exact-name candidate": 383,
+        "ambiguous exact candidates": 61
+      },
+      "pitchapi": {
+        "provider season label unavailable": 269,
+        "no exact canonical candidate": 174,
+        "explicit cross-provider evidence required": 91,
+        "verified team_provider_mappings contradicts exact-name candidate": 25
+      }
+    },
+    "unbound_observations_7d": {"fotmob": 19680, "pitchapi": 525},
+    "replay_7d": {
+      "fixtures_with_live_observations": 69,
+      "observations": 2407,
+      "live_score_published_during_play_current_rule": 69,
+      "live_score_published_during_play_first_score_rule": 69,
+      "publication_delay_seconds_p50": 0,
+      "publication_delay_seconds_p95": 0,
+      "note": "Replay of retained observations through live_update_order; no historical first score was lost. The store integration test reproduces the unclocked first-score gap."
+    },
+    "classification": "Most missing live scores come from provider-to-canonical identity linking (P08/P09), not from scheduling or publication."
+  },
+  "implemented": [
+    "Run-interruption causes: operator stop CANCELLED; API shutdown CANCELLED 'interrupted by API shutdown; safe to retry'; lease loss and live deadline FAILED; owner-guarded writes",
+    "Failure-cause extraction skips PostgreSQL CONTEXT/LINE/HINT/caret lines and traceback frames",
+    "MATCHFORGE_LIVE_SYNC_MAX_RUNTIME, disabled by default",
+    "Migration 202611170100: pending kickoff days for contextual external refresh; change-gated fixture report trigger; reversible with replay",
+    "First verified live score publishes when no clock orders the states",
+    "PitchAPI live-snapshot client, parser and pacing budget (unscheduled)",
+    "score_availability on fixture rows and the fixture-list explanation"
+  ],
+  "not_implemented_evidence_blocked": [
+    "PitchAPI live polling: PitchAPI binds 0 of about 71 fetched matches per run",
+    "Rate-limit and provider-outage score_availability codes: need per-provider state in the fixture read (P05 diagnostics)",
+    "Provider-outage cooldown at schedule level: no recurring outage streak in the last 7 days",
+    "Identity linking and stuck-LIVE resolution: P08/P09 follow-up"
+  ]
+}

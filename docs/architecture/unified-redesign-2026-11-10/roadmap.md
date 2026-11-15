@@ -225,6 +225,10 @@ running under their prior authority. P01 before operating schedule changes.
 | P03-01 | Extend `app.go` schedule submission, `admin_sync.go`, `providers/worker.py`, `work/storage.py` and existing SQL work adapters for scoped due-resource policy/fairness/recovery. Reuse LIVE_FOTMOB/LIVE_PITCHAPI lanes and real quota; no second scheduler | Extend work orchestration/publication-fencing and Go schedule tests: browser closed, manual/live same and distinct scopes, quota exhaustion, provider outage, lease loss, cancellation, midnight, sleep/wake/reboot/network/clock jumps. DoD: current lease-based status, bounded catch-up, measured no starvation and no unrelated cancellation. Disable new scheduling policy while retaining durable completed work |
 | P03-02 | Bound dependency-specific reconciliation, forecast/context/report and post-match enqueue in `product/history_work.py`, `forecast_work.py`, existing report workers and dependency owners. Diagnose FR-006/010/013 current generations before optimization | Populated fanout/lock/query profile and exact descendant/input-generation parity; old worker cannot complete newer input, current pending/oldest counts audited. DoD: affected-only refresh meets frozen workload budget; no full-history storm. Rollback enqueue policy, preserve immutable outputs and unfinished durable jobs |
 
+Implementation status: `AUTHORIZE_UNIFIED_P03_BACKEND_SYNCHRONIZATION_IMPLEMENTATION_V1` covers P03-01 and
+P03-02 on `ft/p03-backend-synchronization`; see the [evidence](../../evidence/p03-backend-synchronization-2026-11-15.json)
+and the proposed [follow-up and rollout gate](p03-follow-up.md).
+
 Gate: available provider capacity/freshness policy and manual/live conflict matrix
 proven. New acquisition scope still follows source policy; no unlimited requests.
 
