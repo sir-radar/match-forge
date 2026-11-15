@@ -1,0 +1,126 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var externalSourceStreamPath = regexp.MustCompile(`^/v1/admin/external-sources/runs/[0-9a-f-]{36}/events$`)
+
+func (application *App) externalSourceRunEvents(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "private, no-store")
+	runner, ok := application.syncRunner.(*CommandSyncRunner)
+	if !ok {
+		application.respondProduct(response, nil, errProductUnavailable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(request.Context(), 15*time.Second)
+	defer cancel()
+	connection, err := runner.pool.Acquire(ctx)
+	if err != nil {
+		application.respondProduct(response, nil, err)
+		return
+	}
+	defer releaseSourceSubscription(connection)
+	if _, err = connection.Exec(ctx, "LISTEN matchforge_external_source_sync"); err != nil {
+		application.respondProduct(response, nil, err)
+		return
+	}
+	id := request.PathValue("run_id")
+	run, err := readExternalRun(ctx, connection, id)
+	if err != nil {
+		application.publicError(response, http.StatusNotFound, "External source job not found")
+		return
+	}
+	response.Header().Set("Content-Type", "text/event-stream")
+	response.Header().Set("X-Accel-Buffering", "no")
+	streamExternalRun(ctx, connection, response, run)
+}
+
+func (application *App) controlExternalSourceRun(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "private, no-store")
+	if !validAdminToken(application.config.AdminCLIToken, request.Header.Get("Authorization")) {
+		application.publicError(response, http.StatusForbidden, "Owner approval is required")
+		return
+	}
+	id, action := request.PathValue("run_id"), request.PathValue("action")
+	run, err := application.syncRunner.Get(request.Context(), id)
+	if err != nil || run.Type != SyncExternalPredictions {
+		application.publicError(response, http.StatusNotFound, "External source job not found")
+		return
+	}
+	switch action {
+	case "stop":
+		run, err = application.syncRunner.Stop(request.Context(), id)
+	case "retry":
+		run, err = application.syncRunner.Retry(request.Context(), id)
+	default:
+		application.publicError(response, http.StatusBadRequest, "Invalid external source job action")
+		return
+	}
+	if err != nil {
+		application.writeSyncError(response, err)
+		return
+	}
+	application.writeJSON(response, http.StatusAccepted, run)
+}
+
+func releaseSourceSubscription(connection *pgxpool.Conn) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := connection.Exec(ctx, "UNLISTEN matchforge_external_source_sync"); err != nil {
+		_ = connection.Hijack().Close(ctx)
+		return
+	}
+	connection.Release()
+}
+
+func readExternalRun(ctx context.Context, connection *pgxpool.Conn, id string) (SyncRun, error) {
+	return scanSyncRun(connection.QueryRow(ctx, syncRunSelect+
+		" WHERE run_id=$1 AND sync_type='EXTERNAL_PREDICTIONS'", id))
+}
+
+func streamExternalRun(ctx context.Context, connection *pgxpool.Conn, response http.ResponseWriter, run SyncRun) {
+	for {
+		if !writeSourceEvent(response, run) || (run.Status != "RUNNING" && run.Status != "QUEUED") {
+			return
+		}
+		if !waitSourceEvent(ctx, connection, run.ID) {
+			return
+		}
+		next, err := readExternalRun(ctx, connection, run.ID)
+		if err != nil {
+			return
+		}
+		run = next
+	}
+}
+
+func writeSourceEvent(response http.ResponseWriter, run SyncRun) bool {
+	value, err := json.Marshal(map[string]string{"status": run.Status})
+	if err != nil {
+		return false
+	}
+	if _, err = fmt.Fprintf(response, "data: %s\n\n", value); err != nil {
+		return false
+	}
+	return http.NewResponseController(response).Flush() == nil
+}
+
+func waitSourceEvent(ctx context.Context, connection *pgxpool.Conn, id string) bool {
+	for {
+		event, err := connection.Conn().WaitForNotification(ctx)
+		if err != nil {
+			return false
+		}
+		if event.Payload == id {
+			return true
+		}
+	}
+}

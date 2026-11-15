@@ -38,6 +38,11 @@ func (config Config) servingDefaults() Config {
 func (application *App) requestDeadline(handler http.Handler) http.Handler {
 	timeout := http.TimeoutHandler(handler, application.config.HandlerTimeout, `{"error":"request timed out"}`)
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		// Streaming has its own shorter deadline and must write before it ends.
+		if request.Method == http.MethodGet && externalSourceStreamPath.MatchString(request.URL.Path) {
+			handler.ServeHTTP(response, request)
+			return
+		}
 		ctx, cancel := context.WithTimeout(request.Context(), application.config.HandlerTimeout)
 		defer cancel()
 		writer := &timeoutResponseWriter{ResponseWriter: response, ctx: ctx}

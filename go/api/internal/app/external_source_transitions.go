@@ -28,6 +28,8 @@ func changeExternalSettings(ctx context.Context, tx pgx.Tx, code string, input e
 		return changeExternalLifecycle(ctx, tx, code, state, input)
 	case "restore":
 		return restoreExternalConfiguration(ctx, tx, code, state, input)
+	case "schedule":
+		return scheduleExternalSource(ctx, tx, code, state, input)
 	case "remove_draft":
 		return removeExternalDraft(ctx, tx, code, state)
 	default:
@@ -183,19 +185,32 @@ func removeExternalDraft(ctx context.Context, tx pgx.Tx, code string, state exte
 	return err
 }
 
+func scheduleExternalSource(ctx context.Context, tx pgx.Tx, code string, state externalSourceSettings, input externalSourceInput) error {
+	if state.Lifecycle == "RETIRED" || state.Engine != "DECLARATIVE" && state.Engine != "CUSTOM" {
+		return errSourceTransition
+	}
+	if input.ScheduleHour != nil && (*input.ScheduleHour < 0 || *input.ScheduleHour > 23) {
+		return errSourceRequest
+	}
+	_, err := tx.Exec(ctx, `UPDATE football.external_source_settings SET schedule_hour=$2 WHERE source_code=$1`, code, input.ScheduleHour)
+	if err != nil {
+		return err
+	}
+	return recordExternalAction(ctx, tx, code, input)
+}
+
 func (application *App) startExternalSourceJob(
 	response http.ResponseWriter, request *http.Request, store *PostgresProductStore, code string, input externalSourceInput,
 ) {
-	details, err := store.externalSourceDetails(request.Context(), code)
+	var lifecycle string
+	err := store.pool.QueryRow(request.Context(), `SELECT lifecycle FROM football.external_source_settings
+		WHERE source_code=$1 AND ($2='test' OR lifecycle<>'RETIRED')
+		AND ($2<>'collect' OR lifecycle='ACTIVE')`, code, input.Action).Scan(&lifecycle)
 	if err != nil {
+		if err == pgx.ErrNoRows {
+			err = errSourceTransition
+		}
 		application.writeExternalSourceError(response, err)
-		return
-	}
-	var state struct {
-		Lifecycle string `json:"lifecycle"`
-	}
-	if json.Unmarshal(details, &state) != nil || (state.Lifecycle == "RETIRED" && input.Action != "test") {
-		application.writeExternalSourceError(response, errSourceTransition)
 		return
 	}
 	timezone := input.Timezone
@@ -206,9 +221,13 @@ func (application *App) startExternalSourceJob(
 		application.writeExternalSourceError(response, errSourceRequest)
 		return
 	}
+	operation := input.Action
+	if operation == "collect" {
+		operation = ""
+	}
 	run, err := application.syncRunner.Start(request.Context(), SyncRequest{
 		Type: SyncExternalPredictions, Date: input.Date, ExternalSource: code,
-		ExternalOperation: input.Action, ExternalTimezone: timezone,
+		ExternalOperation: operation, ExternalTimezone: timezone,
 	})
 	if err != nil {
 		application.writeSyncError(response, err)

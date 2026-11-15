@@ -239,13 +239,14 @@ paths:
               additionalProperties: false
               required: [action]
               properties:
-                action: { enum: [configure, inspect, test, review_access, activate, pause, resume, retire, restore, remove_draft] }
+                action: { enum: [configure, inspect, test, review_access, activate, pause, resume, retire, restore, remove_draft, schedule, collect] }
                 version: { type: [integer, 'null'], minimum: 1 }
                 configuration: { type: object }
                 date: { type: string, format: date }
                 timezone: { type: string }
                 confirmed: { type: boolean }
                 reason: { type: string, maxLength: 1000 }
+                schedule_hour: { type: [integer, 'null'], minimum: 0, maximum: 23 }
       responses:
         '200': { description: Source updated }
         '202': { description: Existing sync runner job accepted }
@@ -266,6 +267,27 @@ paths:
       responses:
         '200': { description: Current selection counts by source and market, with totals and dated buckets }
         '400': { description: Invalid date range }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+  /v1/admin/external-sources/runs/{run_id}/events:
+    parameters:
+      - { name: run_id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: streamExternalSourceRun
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      responses:
+        '200':
+          description: Bounded live job status stream with an initial durable snapshot
+          content: { text/event-stream: { schema: { type: string } } }
+        '404': { description: External source job not found }
+  /v1/admin/external-sources/runs/{run_id}/{action}:
+    parameters:
+      - { name: run_id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: action, in: path, required: true, schema: { enum: [stop, retry] } }
+    post:
+      operationId: controlExternalSourceRun
+      security: [ { AdminCLI: [] } ]
+      responses:
+        '202': { description: Owner job control accepted }
         '403': { $ref: '#/components/responses/AdminDenied' }
   /v1/admin/external-sources/activity:
     get:

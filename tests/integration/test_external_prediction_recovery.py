@@ -327,8 +327,10 @@ def test_native_mapping_failure_never_falls_back_to_team_names(report_database):
 
 
 def test_collection_records_failure_and_disabled_health_separately(report_database):
-    from football.product.cli import _collection_status, _persist_collections
+    from football.product.cli import _collection_status
     from football.product.external_prediction_sources import SourceCollection
+    from football.product.external_source_collection import _record_attempt
+    from football.product.external_source_jobs import read_source
 
     results = [
         SourceCollection(
@@ -342,8 +344,10 @@ def test_collection_records_failure_and_disabled_health_separately(report_databa
         ),
     ]
     with psycopg.connect(report_database) as c:
-        updated, count = _persist_collections(c, results, KICKOFF.date())
-        assert count == 0 and _collection_status(updated) == "FAILED"
+        for result in results:
+            source = read_source(c, result.source_code, approved=True)
+            _record_attempt(c, result, source, None, KICKOFF.date(), None, 0)
+        assert _collection_status(results) == "FAILED"
         assert c.execute(
             "SELECT source_code,attempted,status FROM "
             "football.external_prediction_collection_attempts ORDER BY source_code"
@@ -1229,3 +1233,63 @@ def test_result_recovery_settles_without_internal_forecast():
             """SELECT settlement_state FROM football.external_prediction_result_revisions
                ORDER BY revision_sequence"""
         ).fetchall() == [("WON",), ("LOST",)]
+
+
+def test_managed_collection_respects_lifecycle_and_retries(
+    report_database,
+    monkeypatch,
+):
+    from football.product.external_source_collection import collect_registry
+    from football.product.external_source_jobs import Sample
+
+    code = "test_site"
+    with psycopg.connect(report_database) as c:
+        c.execute(
+            """INSERT INTO football.external_prediction_sources
+            (source_code,name,base_url,public_predictions,prediction_date_available,login_required,
+             paid_content,automated_access_status,adapter_status,checked_at)
+            VALUES (%s,'Test source','https://example.com',true,true,false,false,
+                    'ALLOWED','ENABLED',clock_timestamp())""",
+            (code,),
+        )
+        c.execute(
+            """INSERT INTO football.external_source_settings
+            (source_code,lifecycle,engine,rights_review)
+            VALUES (%s,'CONFIGURING','DECLARATIVE','reviewed')""",
+            (code,),
+        )
+        c.execute(
+            """INSERT INTO football.external_source_versions
+            (source_code,version,configuration,origin)
+            VALUES (%s,1,'{}','OWNER')""",
+            (code,),
+        )
+        c.execute(
+            """UPDATE football.external_source_settings SET lifecycle='ACTIVE',approved_version=1
+               WHERE source_code=%s""",
+            (code,),
+        )
+    row = selection(
+        source_page="https://example.com/", original_date_text=KICKOFF.date().isoformat()
+    )
+    reads = []
+
+    def sample(source, day, today):
+        reads.append(source.code)
+        return Sample((row,), 1, {}, 0, 0, False, 1, 1, 500)
+
+    monkeypatch.setattr("football.product.external_source_collection.sample_source", sample)
+    monkeypatch.setenv("MATCHFORGE_SYNC_RUN_ID", "98d13040-ca19-4a1c-a465-3e0bbe293441")
+    day = KICKOFF.date()
+    results, count = collect_registry(report_database, day, day, code)
+    assert count == 1 and results[0].status == "ENABLED"
+    assert collect_registry(report_database, day, day, code)[1] == 0
+    with psycopg.connect(report_database) as c:
+        c.execute(
+            "UPDATE football.external_source_settings SET lifecycle='PAUSED' WHERE source_code=%s",
+            (code,),
+        )
+    monkeypatch.setenv("MATCHFORGE_SYNC_RUN_ID", "82ccefb1-2073-4c6b-b786-a2790b5aff8b")
+    results, count = collect_registry(report_database, day, day, code)
+    assert count == 0 and results[0].status == "SOURCE_DISABLED"
+    assert reads == [code]

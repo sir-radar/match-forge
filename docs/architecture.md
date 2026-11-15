@@ -1392,12 +1392,10 @@ fixture. These reviewed bindings receive no retroactive prospective credit.
 
 #### Collector and registry
 
-The current Python collector selects from four deployed parsers. The source
-registry stores access and adapter status independently. The collector
-selects parsers before opening its database connection, so changing a
-registry row alone cannot activate or pause collection. Manual imports use
-the same prediction store without making a web request. Forebet records a
-disabled observation without fetching the site.
+The Python collector reads active source settings before requesting a page.
+Each active source uses its approved declarative revision or a deployed custom
+parser. Manual imports use the same prediction store without making a web
+request. Forebet remains disabled under its recorded access restrictions.
 
 R2Bet uses a date query and can supply a native fixture reference. 1960Tips
 and MatchOutlook expose yesterday, today and tomorrow pages. SlyBet checks
@@ -1407,13 +1405,18 @@ can use contextual association with verified date and fixture evidence.
 These provider-specific capabilities do not need to become prerequisites
 for every source.
 
-Source management needs to resolve collection eligibility from PostgreSQL
-before making requests and again before publishing a run. A deployed parser
-or supported declarative engine must execute the approved configuration.
-Each attempt should record the revision used and preserve the distinction
-between a skipped run, a failed run and a valid empty page. Collection should
-continue through the existing Go sync runner and Python importer, with
-association and settlement consuming the same stored prediction evidence.
+Collection continues through the existing Go sync runner and Python importer.
+A source row lock serializes a run with source changes and another collection
+of the same source. Pick revisions, captures, and the attempt record commit
+together. Run IDs deduplicate already-published work. Verified dates from a
+declarative parser enter the existing date review store.
+
+The operational Go schedule enqueues one due source per tick in the existing
+bulk lane. An approved schedule uses the source timezone. The schedule waits
+30 minutes after an unsuccessful attempt and stops after three attempted runs
+for one prediction date. Access denials require a renewed review before
+automated retries. The Admin job view streams committed run status by reading
+the durable sync row and listening for PostgreSQL notifications.
 
 #### External source configuration and approval
 

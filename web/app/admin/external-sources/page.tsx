@@ -23,6 +23,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const performance = query.view === "performance";
   const scope = readPerformanceScope(query, day);
   const activity = query.view === "activity";
+  const run = typeof query.run === "string" && /^[0-9a-f-]{36}$/.test(query.run) ? query.run : undefined;
   const manage = typeof query.manage === "string" && /^[a-z][a-z0-9_]{0,62}$/.test(query.manage) ? query.manage : "";
   return <div className="page sync-admin resolution-center">
     <header className="page-heading"><div><h1>External Prediction Sources</h1></div></header>
@@ -48,7 +49,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     </Suspense> : <>
       <AddExternalSource day={day} />
       {manage && <Suspense fallback={<SectionLoading label="Loading source details…" />}>
-        <ManagedSource code={manage} day={day} />
+        <ManagedSource code={manage} day={day} run={run} />
       </Suspense>}
       <Suspense fallback={<SectionLoading label="Loading source registry…" />}>
         <SourceRegistry day={day} search={search} page={page} />

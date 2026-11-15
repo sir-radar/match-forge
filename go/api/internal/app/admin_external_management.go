@@ -25,6 +25,7 @@ var (
 type externalSourceInput struct {
 	Name          string          `json:"name"`
 	URL           string          `json:"url"`
+	ScheduleHour  *int            `json:"schedule_hour"`
 	Action        string          `json:"action"`
 	Version       *int            `json:"version"`
 	Configuration json.RawMessage `json:"configuration"`
@@ -150,7 +151,7 @@ func (application *App) applyExternalSourceAction(response http.ResponseWriter, 
 		application.respondProduct(response, nil, errProductUnavailable)
 		return
 	}
-	if input.Action == "inspect" || input.Action == "test" {
+	if input.Action == "inspect" || input.Action == "test" || input.Action == "collect" {
 		application.startExternalSourceJob(response, request, store, code, input)
 		return
 	}

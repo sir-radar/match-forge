@@ -43,8 +43,8 @@ function response(value: unknown): ManagedSourceData {
   return value as ManagedSourceData;
 }
 
-export async function ManagedSource({ code, day }: { code: string; day: string }) {
+export async function ManagedSource({ code, day, run }: { code: string; day: string; run?: string }) {
   const result = await adminGet(`/v1/admin/external-sources/${encodeURIComponent(code)}/management`, response);
   if (!result.ok) return <SectionFailure what="Source management" failure={result.error} />;
-  return <ManageExternalSource key={`${code}:${result.data.candidate_version}`} source={result.data} day={day} />;
+  return <ManageExternalSource key={`${code}:${result.data.candidate_version}`} source={result.data} day={day} initialRun={run} />;
 }

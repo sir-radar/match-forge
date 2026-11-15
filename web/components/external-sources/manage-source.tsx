@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import type { ManagedSourceData, SourceReview } from "./source-management";
 
@@ -32,10 +32,13 @@ export function AddExternalSource({ day }: { day: string }) {
     try {
       const { source } = await submit("", { action: "create", name: fields.get("name"), url: fields.get("url") });
       if (!source) throw new Error("The API did not return a source");
+      let run = "";
       try {
-        await submit(source, { action: "inspect", timezone: "UTC" });
+        const response = await submit(source, { action: "inspect", timezone: "UTC" });
+        run = response.run_id ?? "";
       } finally {
-        router.push(`?date=${day}&manage=${encodeURIComponent(source)}#manage-source`);
+        const query = new URLSearchParams({ date: day, manage: source, ...(run ? { run } : {}) });
+        router.push(`?${query}#manage-source`);
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Source request failed");
@@ -54,7 +57,7 @@ export function AddExternalSource({ day }: { day: string }) {
   </details>;
 }
 
-export function ManageExternalSource({ source, day }: { source: ManagedSourceData; day: string }) {
+export function ManageExternalSource({ source, day, initialRun }: { source: ManagedSourceData; day: string; initialRun?: string }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -65,6 +68,24 @@ export function ManageExternalSource({ source, day }: { source: ManagedSourceDat
   const [credential, setCredential] = useState("");
   const [reason, setReason] = useState("");
   const [confirmed, setConfirmed] = useState(false);
+  const [schedule, setSchedule] = useState(source.schedule_hour?.toString() ?? "");
+  const [job, setJob] = useState<{ id: string; status: string } | null>(initialRun ? { id: initialRun, status: "QUEUED" } : null);
+  const runID = job?.id;
+
+  useEffect(() => {
+    if (!runID) return;
+    const stream = new EventSource(`/admin/api/external-sources/runs/${encodeURIComponent(runID)}/events`);
+    stream.onmessage = (event) => {
+      const status = readRunStatus(event.data);
+      if (!status) return;
+      setJob({ id: runID, status });
+      if (["SUCCEEDED", "FAILED", "CANCELLED"].includes(status)) {
+        stream.close();
+        router.refresh();
+      }
+    };
+    return () => stream.close();
+  }, [router, runID]);
 
   async function apply(action: string, extras: object = {}, owner = false) {
     if (busy) return;
@@ -80,7 +101,8 @@ export function ManageExternalSource({ source, day }: { source: ManagedSourceDat
         router.push(`/admin/external-sources?date=${day}`);
         return;
       }
-      setNotice(result.run_id ? "Job queued. Refresh when the run finishes." : "Source updated.");
+      if (result.run_id) setJob({ id: result.run_id, status: "QUEUED" });
+      else setNotice("Source updated.");
       if (owner) {
         setCredential("");
         setConfirmed(false);
@@ -88,6 +110,27 @@ export function ManageExternalSource({ source, day }: { source: ManagedSourceDat
       router.refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Source request failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function control(action: "stop" | "retry") {
+    if (!job || busy) return;
+    setError("");
+    setBusy(true);
+    try {
+      const response = await fetch(`/admin/api/external-sources/runs/${encodeURIComponent(job.id)}/${action}`, {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${credential}` },
+        body: "{}",
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? "Job request failed");
+      if (payload.run_id && action === "retry") setJob({ id: payload.run_id, status: "QUEUED" });
+      setCredential("");
+      setConfirmed(false);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Job request failed");
     } finally {
       setBusy(false);
     }
@@ -124,6 +167,18 @@ export function ManageExternalSource({ source, day }: { source: ManagedSourceDat
         <label>Reason<input className={input} value={reason} maxLength={1000} onChange={(event) => setReason(event.target.value)} /></label>
         <label className="flex-row"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />Confirm this action</label>
       </div>
+      {!retired && <div className={controls}>
+        <label>Daily collection hour (source local time)<input type="number" min={0} max={23} value={schedule} onChange={(event) => setSchedule(event.target.value)} /></label>
+        <button type="button" className={button} disabled={ownerDisabled} onClick={() => void apply("schedule", { schedule_hour: schedule === "" ? null : Number(schedule) }, true)}>Save schedule</button>
+      </div>}
+      {source.lifecycle === "ACTIVE" && <div className={controls}>
+        <label>Collection day<input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
+        <button type="button" className={button} disabled={ownerDisabled || !date} onClick={() => void apply("collect", { date }, true)}>Run collection</button>
+      </div>}
+      {job && ["QUEUED", "RUNNING"].includes(job.status) &&
+        <button type="button" className={button} disabled={ownerDisabled} onClick={() => void control("stop")}>Cancel job</button>}
+      {job && ["FAILED", "CANCELLED"].includes(job.status) &&
+        <button type="button" className={button} disabled={ownerDisabled} onClick={() => void control("retry")}>Retry job</button>}
       <p className="mf-muted">Record the access terms and restrictions. Activation requires passing tests on two dates, including a populated sample, after this review.</p>
       <div className={controls}>
         <button type="button" className={button} disabled={ownerDisabled} onClick={() => void apply("review_access", {}, true)}>Record access review</button>
@@ -146,9 +201,19 @@ export function ManageExternalSource({ source, day }: { source: ManagedSourceDat
     {source.events.length > 0 && <details><summary className="cursor-pointer">Action history</summary>
       <ul>{source.events.map((item) => <li key={item.event_id}>{item.action.replaceAll("_", " ")} · {item.reason} · {item.recorded_at}</li>)}</ul>
     </details>}
+    {job && <p role="status">Source job · {job.status.toLowerCase()}</p>}
     {notice && <p role="status">{notice} <button className={button} type="button" onClick={() => router.refresh()}>Refresh</button></p>}
     {error && <p role="alert">{error}</p>}
   </section>;
+}
+
+function readRunStatus(value: string) {
+  try {
+    const status = JSON.parse(value).status;
+    return typeof status === "string" ? status : null;
+  } catch {
+    return null;
+  }
 }
 
 function MappingEditor({ configuration, onChange, save, busy }: {

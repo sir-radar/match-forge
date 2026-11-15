@@ -104,6 +104,8 @@ func NewWithSyncRunner(
 	mux.HandleFunc("GET /v1/admin/external-sources/performance", application.externalSourcePerformance)
 	mux.HandleFunc("GET /v1/admin/external-sources/activity", application.externalCollectionActivity)
 	mux.HandleFunc("GET /v1/admin/external-sources/{code}/management", application.externalSourceDetails)
+	mux.HandleFunc("GET /v1/admin/external-sources/runs/{run_id}/events", application.externalSourceRunEvents)
+	mux.HandleFunc("POST /v1/admin/external-sources/runs/{run_id}/{action}", application.controlExternalSourceRun)
 	mux.HandleFunc("POST /v1/admin/external-sources/actions", application.externalSourceAction)
 	mux.HandleFunc("POST /v1/admin/external-sources/{code}/actions", application.externalSourceAction)
 	mux.HandleFunc("POST /v1/admin/sync/external-predictions", application.startSync(SyncExternalPredictions))
@@ -189,26 +191,31 @@ func (application *App) runOperationalSyncSchedule(ctx context.Context) {
 	if application.config.FotMobEnabled {
 		types = append(types, SyncFotMob)
 	}
-	if len(types) == 0 {
+	if _, hasRegistry := application.syncRunner.(*CommandSyncRunner); len(types) == 0 && !hasRegistry {
 		return
 	}
 	for {
 		for _, syncType := range types {
-			lagos := time.FixedZone("Africa/Lagos", 60*60)
-			now := time.Now().In(lagos)
-			_, err := application.syncRunner.Start(ctx, SyncRequest{
-				Type: syncType, Date: now.Format("2006-01-02"),
-				FromDate: now.AddDate(0, 0, -1).Format("2006-01-02"),
-			})
-			if err != nil && !errors.Is(err, errSyncAlreadyRunning) {
-				application.logger.Warn("scheduled provider sync failed to start", "sync_type", syncType, "error", err)
-			}
+			application.enqueueOperationalProvider(ctx, syncType)
 		}
+		application.enqueueExternalSourceSchedule(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+func (application *App) enqueueOperationalProvider(ctx context.Context, syncType SyncType) {
+	lagos := time.FixedZone("Africa/Lagos", 60*60)
+	now := time.Now().In(lagos)
+	_, err := application.syncRunner.Start(ctx, SyncRequest{
+		Type: syncType, Date: now.Format("2006-01-02"),
+		FromDate: now.AddDate(0, 0, -1).Format("2006-01-02"),
+	})
+	if err != nil && !errors.Is(err, errSyncAlreadyRunning) {
+		application.logger.Warn("scheduled provider sync failed to start", "sync_type", syncType, "error", err)
 	}
 }
 
