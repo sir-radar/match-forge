@@ -83,7 +83,10 @@ owner decision and must:
 
 ## 4. Production rollout gate for this branch
 
-Not authorized. Before asking for deployment approval, provide:
+Applied on 15 November under `AUTHORIZE_UNIFIED_P03_OPERATING_ROLLOUT_V1`;
+the [rollout evidence](../../evidence/p03-operating-rollout-2026-11-15.json)
+records each item below and the 24-hour monitoring still open. The gate as
+written before approval:
 
 - CI and `make check integration` results for the merged commit.
 - A fresh backup and isolated restore check for the operating database.

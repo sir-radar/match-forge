@@ -1,0 +1,143 @@
+{
+  "date": "2026-11-15",
+  "scope": "Operating rollout of the P03 backend synchronization release (PR #260) and migration 202611170200",
+  "status": "APPLIED_MONITORING",
+  "owner_decision": "AUTHORIZE_UNIFIED_P03_OPERATING_ROLLOUT_V1",
+  "merged_git_sha": "77fbbad",
+  "pre_merge_verification": {
+    "pr": "https://github.com/sir-radar/match-forge/pull/260",
+    "rebased_on": "eb6711b (PRs #256, #257, #261, #263)",
+    "local": "make check integration exit 0 at 05a7f16; new database test TestServingDatabaseFixtureLifecycleAndScoreAvailability passed on a fresh test database",
+    "ci": "all 7 checks passed on 05a7f16"
+  },
+  "timeline_utc": {
+    "operating_checkout_fast_forwarded_and_api_restarted": "2026-11-15T15:35:20Z",
+    "first_workers_on_release": "2026-11-15T15:35:27Z",
+    "baseline_captured": "2026-11-15T15:37:18Z",
+    "dump_started": "2026-11-15T15:37:34Z",
+    "dump_finished": "2026-11-15T15:48:17Z",
+    "restore_started": "2026-11-15T15:48:47Z",
+    "restore_finished": "2026-11-15T15:59:51Z",
+    "migration_applied": "2026-11-15T16:00:22Z",
+    "measurement_window": [
+      "2026-11-15T16:01:01Z",
+      "2026-11-15T16:16:03Z"
+    ]
+  },
+  "deployment": {
+    "method": "git pull --ff-only of main in the operating checkout; the dev_watch API process restarted on the Go change and every later worker spawned from the merge",
+    "live_sync_max_runtime": "UNSET",
+    "pitchapi_live_polling": "NOT_SCHEDULED"
+  },
+  "backup": {
+    "logical_dump": {
+      "location": "protected local evidence root (.local/p03-rollout/operating-before.dump)",
+      "format": "pg_dump custom",
+      "sha256": "02a86f46cf5ca3010fe737caf45b0b1158a5216d6934323eb791e5e497df53c9",
+      "bytes": 3058587270,
+      "consistency": "pg_dump single snapshot, writers running",
+      "schema_version": "202611170100"
+    },
+    "restore_check": {
+      "cluster": "disposable networkless postgres:18.6-bookworm container, same image digest as operating",
+      "operating_cluster_identifier": "7679328148388241450",
+      "restore_cluster_identifier": "7708425722343866415",
+      "pg_restore": "--exit-on-error, no errors",
+      "compared_with_operating": {
+        "schema_version": "202611170100",
+        "source_snapshots_before_dump": 97376,
+        "sync_runs_before_dump": 32426,
+        "product_fixtures": 309303,
+        "external_predictions": 1721,
+        "forecasts_before_dump": 23155,
+        "football_tables": 185,
+        "user_triggers": 330,
+        "result": "identical"
+      }
+    },
+    "migration_rehearsal_on_restore": {
+      "result": "PASS",
+      "duration_ms": 13,
+      "pending_days_after": 0
+    },
+    "full_recovery": false
+  },
+  "migration": {
+    "version": "202611170200_affected_only_dependency_enqueue",
+    "applied_at": "2026-11-15T16:00:22Z",
+    "duration_ms": 32,
+    "pending_after": 0,
+    "verified": [
+      "external_context_pending_days table and expand_external_context_pending_days(integer) exist",
+      "external_context_pending_publication trigger and the 10 product_fixtures triggers are enabled",
+      "/healthz and /readyz return 200",
+      "GET /v1/fixtures serves lifecycle_state and score_availability (15 November: 831 fixtures, 8 LIVE all AVAILABLE)"
+    ]
+  },
+  "baseline_before_migration": {
+    "captured_at": "2026-11-15T15:37:18Z",
+    "product_report_refresh_work_n_tup_upd": 12309384,
+    "external_prediction_refresh_work_n_tup_upd": 7338114,
+    "product_fixtures_n_tup_ins": 20528,
+    "product_fixtures_n_tup_upd": 41812,
+    "external_prediction_work_pending": 0,
+    "product_report_work_pending": 3187,
+    "database_size": "17 GB"
+  },
+  "measurement_window_after_migration": {
+    "start": {
+      "at": "2026-11-15 16:01:01.987884",
+      "pending_days": "0",
+      "report_n_tup_upd": "12328938",
+      "external_n_tup_upd": "7339256",
+      "fixture_writes": "63871",
+      "external_pending": "0",
+      "report_pending": "2718",
+      "wal_lsn": "106/22583640"
+    },
+    "end": {
+      "at": "2026-11-15 16:16:03.930737",
+      "pending_days": "0",
+      "report_n_tup_upd": "12341283",
+      "external_n_tup_upd": "7341013",
+      "fixture_writes": "64188",
+      "external_pending": "28",
+      "report_pending": "2323",
+      "wal_lsn": "106/294B1C08"
+    },
+    "sync_runs": "FOTMOB 4, PITCHAPI 6, PUBLIC_REPORTS 16, RESULT_RECOVERY 1 succeeded; none failed or cancelled",
+    "external_prediction_work": "57 refresh requests for 8 fixtures whose results changed; oldest pending under one minute old",
+    "finding": "No fixture inserts occurred in the window (n_tup_ins unchanged at 20528), so the insert-driven re-queue reduction is not yet measured on operating data"
+  },
+  "settlement": {
+    "audit_only_after_migration": {
+      "status": "COMPLETED",
+      "total": 1721,
+      "ALREADY_SETTLED": 1396,
+      "FIXTURE_IDENTITY": 154,
+      "CONTEXTUAL_FIXTURE_PROVISIONAL": 63,
+      "MATCH_NOT_FINISHED": 59,
+      "QUALIFIED_SCORE_UNAVAILABLE": 28,
+      "UNSUPPORTED_MARKET": 13,
+      "IDENTITY_CONFLICT": 4,
+      "ALREADY_VOIDED": 3,
+      "AMBIGUOUS_IDENTITY": 1
+    },
+    "writes": 0
+  },
+  "incident": {
+    "window_utc": "2026-11-15T14:42:38Z to 15:23:43Z",
+    "summary": "While rebasing PR #260, the operating checkout had ft/p03-backend-synchronization checked out, so the operating API (dev_watch) and its workers ran pre-merge P03 code; for part of the window Go files held conflict markers and API restarts cancelled runs",
+    "effect": "Runs in the window recorded P03 cancellation causes ('interrupted by API shutdown; safe to retry'); 7 FOTMOB, 6 PITCHAPI, 7 RESULT_RECOVERY, 2 PUBLIC_REPORTS and 1 RIVALRY_MAINTENANCE runs were cancelled and later runs succeeded. The code probes for the migration's objects, so it ran against schema 202611170100 as designed, and its content is the merged release.",
+    "rule": "Repeats the 15 November rule: operating work must not switch branches in the operating checkout; use a separate worktree"
+  },
+  "remaining_monitoring": [
+    "24 hours of n_tup_upd on product_report_refresh_work and external_prediction_refresh_work across a day with fixture inserts",
+    "pending-day count and expansion during settlement",
+    "external_prediction_refresh_work backlog and oldest age",
+    "PUBLIC_REPORTS busy_or_complete share",
+    "WAL rate",
+    "external settlement outcomes on the next Admin settlement run"
+  ],
+  "rollback": "One goose down step to 202611170100 replays pending days through the restored trigger; not run"
+}

@@ -1,0 +1,34 @@
+{
+  "contract": "OwnerDecisionRecordV1",
+  "decision_id": "AUTHORIZE_UNIFIED_P03_OPERATING_ROLLOUT_V1",
+  "recorded_at": "2026-11-15T15:35:00Z",
+  "title": "Roll out the merged P03 backend synchronization release and migration 202611170200 on the operating database",
+  "status": "APPROVED",
+  "owner": "repository owner / sir-radar",
+  "map": "unified-architecture-redesign",
+  "ticket": "P03-01, P03-02",
+  "source": {
+    "execution_instruction": "Owner message in this session after merging PR #260: 'merged, now help me with all the necessary migration and script runs and complete rollout'",
+    "rollout_gate": "docs/architecture/unified-redesign-2026-11-10/p03-follow-up.md#4-production-rollout-gate-for-this-branch",
+    "code_git_sha": "77fbbade852c70f83e2ceb0381f85c7d5e54fcb8"
+  },
+  "authorizes": [
+    "running the API and workers from the PR #260 merge 77fbbad",
+    "a logical dump of the operating database and a restore check in an isolated, networkless cluster before the migration",
+    "rehearsing the migration Up on the restored copy",
+    "migration 202611170200_affected_only_dependency_enqueue on the operating database with make migrate",
+    "read-only verification queries, a read-only settlement audit and a post-migration measurement window",
+    "recording this decision, the rollout evidence and the resulting status"
+  ],
+  "requires": [
+    "the rollout gate's order: code release before or with the migration",
+    "external prediction settlement keeps receiving result changes and stays independent of internal forecasts",
+    "no change to published forecasts, artifacts, prediction selections or history decisions"
+  ],
+  "explicitly_not_authorized": [
+    "setting MATCHFORGE_LIVE_SYNC_MAX_RUNTIME",
+    "scheduling PitchAPI live polling",
+    "running the migration's down operation unless a stop condition is met and the owner approves it",
+    "new background jobs, bulk data changes or deleting databases"
+  ]
+}
