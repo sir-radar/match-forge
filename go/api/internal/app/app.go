@@ -200,10 +200,7 @@ func (application *App) runOperationalSyncSchedule(ctx context.Context) {
 	}
 	for {
 		for _, syncType := range types {
-			_, err := application.syncRunner.Start(ctx, scheduledOperationalSyncRequest(syncType, time.Now()))
-			if err != nil && !errors.Is(err, errSyncAlreadyRunning) {
-				application.logger.Warn("scheduled provider sync failed to start", "sync_type", syncType, "error", err)
-			}
+			application.enqueueOperationalProvider(ctx, syncType)
 		}
 		application.enqueueExternalSourceSchedule(ctx)
 		select {
@@ -211,6 +208,13 @@ func (application *App) runOperationalSyncSchedule(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+func (application *App) enqueueOperationalProvider(ctx context.Context, syncType SyncType) {
+	_, err := application.syncRunner.Start(ctx, scheduledOperationalSyncRequest(syncType, time.Now()))
+	if err != nil && !errors.Is(err, errSyncAlreadyRunning) {
+		application.logger.Warn("scheduled provider sync failed to start", "sync_type", syncType, "error", err)
 	}
 }
 
