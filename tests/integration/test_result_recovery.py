@@ -25,6 +25,7 @@ from football.product.result_recovery import (
     RecoveryRequest,
     _explain_declined_replay,
     discover_unmapped_fixtures,
+    due_fixtures,
     recover_api_football_results,
     recover_provider_results,
     summarize_recovery,
@@ -274,12 +275,17 @@ def test_a_later_run_during_the_reserve_hold_defers_without_failing(
     recovery_connection.commit()
     first = world.run(reserve=50)
     assert first["failed"] == 0 and first["failure_reasons"] == {"API_FOOTBALL_LIVE_RESERVE": 1}
-    # The next scheduled run finds the recorded hold and still owes the other date.
+    assert first["deferred_until"] is not None
+    # Both dates record the hold in the same run, so the next scheduled run owes
+    # nothing until the hold ends and neither fails nor requests.
+    tomorrow = datetime.now(UTC).date() + timedelta(days=1)
+    for number in (841, 842):
+        outcome, _purpose, _attempts, _checked, following, _never = world.state(number)
+        assert outcome == "PROVIDER_RATE_LIMITED" and following.date() == tomorrow
     second = world.run(reserve=50)
     assert world.calls == [] and second["attempted_requests"] == 0
     assert second["failed"] == 0 and second["status"] == "COMPLETED"
-    assert second["failure_reasons"] == {"API_FOOTBALL_LIVE_RESERVE": 1}
-    assert second["deferred_until"] is not None
+    assert second["selected_dates"] == 0
 
 
 def test_a_provider_cooldown_still_fails_the_run(
@@ -303,6 +309,153 @@ def test_a_provider_cooldown_still_fails_the_run(
     report = world.run()
     assert world.calls == [] and report["failed"] == 1
     assert report["failure_reasons"] == {"PROVIDER_COOLDOWN": 1}
+
+
+def test_a_held_provider_still_replays_evidence_and_classifies_every_date(
+    recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hold suppresses requests only (15 November: a held API-Football reselected the
+    same eight dates every run, and 90 verified fixtures were never checked)."""
+    recent = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(hours=5)
+    retained = OLD + timedelta(days=1)
+    world = ApiFootballWorld(
+        recovery_connection,
+        tmp_path,
+        monkeypatch,
+        {861: (recent, "NS"), 862: (OLD, "NS"), 863: (retained, "NS")},
+    )
+    world.finish(863, 2, 2)
+    world.sync._record_response(
+        f"fixtures-{retained.date()}",
+        world._response(retained.date(), retained + timedelta(hours=3)),
+    )
+    recovery_connection.execute(
+        """INSERT INTO football.provider_request_budgets
+           (provider_code,window_date,requests_used,remaining_requests)
+           VALUES('api_football',(statement_timestamp() AT TIME ZONE 'UTC')::date,50,50)
+           ON CONFLICT (provider_code,window_date) DO UPDATE SET remaining_requests=50"""
+    )
+    recovery_connection.commit()
+
+    first = world.run(reserve=50, window_days=1)
+    assert world.calls == [] and first["failed"] == 0
+    assert first["failure_reasons"] == {"API_FOOTBALL_LIVE_RESERVE": 1}
+    assert world.state(861)[0] == "PROVIDER_RATE_LIMITED"
+    assert world.state(862)[0] == "PROVIDER_UNAVAILABLE"  # outside the window, no request
+    assert world.state(863)[0] == "RECOVERED"  # retained evidence needs no request
+
+    # A later run during the same hold finds the recorded hold and owes nothing new.
+    world.due_now(862)
+    second = world.run(reserve=50, window_days=1)
+    assert world.calls == [] and second["failed"] == 0 and second["selected_dates"] == 1
+    assert world.state(862)[0] == "PROVIDER_UNAVAILABLE"
+    assert world.state(861)[0] == "PROVIDER_RATE_LIMITED"
+
+
+def test_a_provider_cooldown_holds_requests_but_not_retained_evidence(
+    recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    later = OLD + timedelta(days=1)
+    world = ApiFootballWorld(
+        recovery_connection, tmp_path, monkeypatch, {871: (OLD, "NS"), 872: (later, "NS")}
+    )
+    world.finish(872, 0, 1)
+    world.sync._record_response(
+        f"fixtures-{later.date()}", world._response(later.date(), later + timedelta(hours=3))
+    )
+    recovery_connection.execute(
+        """INSERT INTO football.product_result_recovery_state
+           (fixture_id,provider_code,purpose,outcome,attempts,first_checked_at,
+            last_checked_at,next_check_at,detail)
+           VALUES(%s,'api_football','RECOVERY','PROVIDER_RATE_LIMITED',1,
+                  clock_timestamp(),clock_timestamp(),clock_timestamp()+interval '1 hour',
+                  'PROVIDER_COOLDOWN')""",
+        (world.fixture(871),),
+    )
+    recovery_connection.commit()
+    report = world.run()
+    assert world.calls == [] and report["failed"] == 1 and report["recovered"] == 1
+    assert report["failure_reasons"] == {"PROVIDER_COOLDOWN": 1}
+    assert world.state(872)[0] == "RECOVERED"
+
+
+def test_an_expiring_date_gets_one_request_from_the_reserve(
+    recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """15 November: bulk work spent the day's quota and yesterday's late results
+    expired unread. The last in-window chance may use the reserve once."""
+    import football.product.result_recovery as recovery
+
+    monkeypatch.setattr(recovery, "LAST_CHANCE", timedelta(hours=25))  # always the final hours
+    yesterday = datetime.combine(
+        datetime.now(UTC).date() - timedelta(days=1), datetime.min.time(), UTC
+    )
+    today = yesterday + timedelta(days=1)
+    world = ApiFootballWorld(
+        recovery_connection,
+        tmp_path,
+        monkeypatch,
+        {891: (yesterday + timedelta(hours=1), "NS"), 892: (today, "NS")},
+    )
+    world.finish(891, 3, 1)
+    recovery_connection.execute(
+        """INSERT INTO football.provider_request_budgets
+           (provider_code,window_date,requests_used,remaining_requests)
+           VALUES('api_football',(statement_timestamp() AT TIME ZONE 'UTC')::date,50,50)
+           ON CONFLICT (provider_code,window_date) DO UPDATE SET remaining_requests=50"""
+    )
+    recovery_connection.commit()
+    first = world.run(reserve=50, window_days=1)
+    # Only the expiring date is requested; today's date stays within the reserve hold.
+    assert world.calls == [yesterday.date()] and world.state(891)[0] == "RECOVERED"
+    assert first["failed"] == 0
+    # One request per date: a later run in the same final hours is held again.
+    world.due_now(892)
+    world.rows[892]["fixture"]["date"] = (yesterday + timedelta(hours=2)).isoformat()
+    recovery_connection.execute(
+        "UPDATE football.product_fixtures SET kickoff_at=%s WHERE fixture_id=%s",
+        (yesterday + timedelta(hours=2), world.fixture(892)),
+    )
+    recovery_connection.commit()
+    world.run(reserve=50, window_days=1)
+    assert world.calls == [yesterday.date()]
+    assert world.state(892)[0] == "PROVIDER_RATE_LIMITED"
+
+
+def test_a_new_identity_decision_wakes_an_identity_blocked_fixture(
+    recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = ApiFootballWorld(recovery_connection, tmp_path, monkeypatch, {881: (OLD, "NS")})
+    fixture = world.fixture(881)
+    recovery_connection.execute(
+        """INSERT INTO football.product_result_recovery_state
+           (fixture_id,provider_code,purpose,outcome,attempts,first_checked_at,
+            last_checked_at,next_check_at)
+           VALUES(%s,'api_football','RECOVERY','IDENTITY_UNRESOLVED',1,
+                  clock_timestamp(),clock_timestamp(),clock_timestamp()+interval '7 days')""",
+        (fixture,),
+    )
+    recovery_connection.commit()
+
+    def due() -> list[UUID]:
+        return [
+            item.fixture_id
+            for item in due_fixtures(recovery_connection, "api_football", RecoveryRequest(4))
+        ]
+
+    assert due() == []
+    # A duplicate resolution naming the fixture as representative, recorded after
+    # the last check, makes it due without waiting out the 7-day recheck.
+    recovery_connection.execute(
+        """INSERT INTO football.fixture_identity_resolutions
+           (canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
+            resolution_status,resolution_reason,evidence_json,evidence_sha256,
+            resolution_version,created_at)
+           VALUES(%s,%s,%s,'UNIQUE','test','{}',repeat('0',64),'test',clock_timestamp())""",
+        (fixture, fixture, fixture),
+    )
+    recovery_connection.commit()
+    assert due() == [fixture]
 
 
 def _unmapped_retained_final(

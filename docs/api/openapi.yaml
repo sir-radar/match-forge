@@ -1336,7 +1336,8 @@ components:
         last_successful_update: { type: [string, 'null'], format: date-time }
         freshness: {type: string, enum: [UNKNOWN, FRESH, STALE]}
         stale: { type: boolean }
-        lifecycle_state: { type: string, enum: [RESULT_OVERDUE], description: 'Present when the stored status still says the match has not ended more than four hours after kickoff. The status is kept as stored; the fixture must not be shown as an ordinary upcoming match.' }
+        lifecycle_state: { type: string, enum: [UPCOMING, LIVE, AWAITING_RESULT, RECOVERY_IN_PROGRESS, RECOVERY_BLOCKED, FINISHED, NOT_PLAYED], description: 'Presentation state derived on the server for display and filtering. `status` stays the authoritative football status and elapsed time never produces a result. UPCOMING is before kickoff only. AWAITING_RESULT is a past kickoff with no newer status, a suspended or interrupted match, or a result not yet checked; more than four hours after kickoff, RECOVERY_IN_PROGRESS means result recovery is still checking a provider and RECOVERY_BLOCKED means it cannot proceed without a change named by recovery_blocker. NOT_PLAYED covers POSTPONED, CANCELLED and ABANDONED; FINISHED covers FINISHED and AWARDED.' }
+        recovery_blocker: { type: string, enum: [IDENTITY_BLOCKED, SOURCE_UNAVAILABLE, CONFLICTING_EVIDENCE, PROVIDER_RESTRICTED, EVIDENCE_UNQUALIFIED], description: 'Present with RECOVERY_BLOCKED. IDENTITY_BLOCKED needs identity review; SOURCE_UNAVAILABLE has no recovery provider mapping; CONFLICTING_EVIDENCE has providers disagreeing; PROVIDER_RESTRICTED is a date outside the provider plan window; EVIDENCE_UNQUALIFIED is a returned result that did not qualify.' }
         goal_scorers: { type: array, items: { $ref: '#/components/schemas/LiveEvent' } }
         rivalry: { anyOf: [ { $ref: '#/components/schemas/FixtureRivalry' }, { type: 'null' } ] }
     FixtureRivalry:

@@ -1,4 +1,4 @@
-"""Read-only duplicate worklist for verified fixtures that still lack a qualified result.
+"""Read-only duplicate worklist for fixtures that still lack a qualified result.
 
 A *twin* is another canonical fixture within two hours of a verified recovery candidate
 whose teams are the same canonical teams or carry the same normalized names. Names only
@@ -8,6 +8,13 @@ discover twins; they never decide a tier. The tier is decided by identity:
   rows or through the twin's provider IDs whose current mappings are trusted;
 * tier 2: same teams and exact kickoff, different competition;
 * tier 3: anything else.
+
+The exact kickoff may also be the one the candidate's own provider now reports (a
+kickoff revision): a fixture moved by its provider keeps its twin at the new kickoff.
+A *provisional* overdue fixture whose verified twin already finished is the same
+problem seen from the other side: the case is built for the verified twin, so binding
+the provisional fixture's provider match resolves the duplicate that is still served
+as an unplayed match.
 
 Every case names the provider match that the Resolution Center would bind with
 ``RESOLVE_DUPLICATE``; this module never applies it.
@@ -44,6 +51,8 @@ class FixtureRow:
     identity_status: str
     providers: tuple[str, ...]
     history: bool
+    # The kickoff the fixture's own provider mapping now reports, when it differs.
+    revised_kickoff: datetime | None = None
 
     def score(self) -> str | None:
         if self.home_score is None or self.away_score is None:
@@ -114,7 +123,8 @@ def build_case(
 ) -> dict[str, Any]:
     fixture_teams = (candidate.home, candidate.away) == (twin.home, twin.away)
     fixture_competition = candidate.competition_id == twin.competition_id
-    same_kickoff = candidate.kickoff_at == twin.kickoff_at
+    revised = candidate.revised_kickoff == twin.kickoff_at
+    same_kickoff = candidate.kickoff_at == twin.kickoff_at or revised
     fixture_tier = tier_of(fixture_teams, fixture_competition, same_kickoff)
     best: tuple[int, ProviderMatch | None, bool, bool] = (4, None, False, False)
     for item in matches:
@@ -122,7 +132,7 @@ def build_case(
         tier = tier_of(
             fixture_teams or teams,
             fixture_competition or competition,
-            same_kickoff and item.kickoff_at == candidate.kickoff_at,
+            same_kickoff and item.kickoff_at in (candidate.kickoff_at, candidate.revised_kickoff),
         )
         if tier < best[0]:
             best = (tier, item, teams, competition)
@@ -143,6 +153,7 @@ def build_case(
         "same_competition": fixture_competition,
         "same_competition_mapped": mapped_competition,
         "same_kickoff": same_kickoff,
+        "kickoff_revised": revised,
         "kickoff_delta_minutes": int(
             (twin.kickoff_at - candidate.kickoff_at).total_seconds() // 60
         ),
@@ -185,9 +196,21 @@ def build_worklist(
     for key, reason in candidates.items():
         candidate = fixtures[key]
         for twin in _near(candidate, by_hour):
-            if twin.fixture_id != key and names_match(candidate, twin):
+            if twin.fixture_id == key or not names_match(candidate, twin):
+                continue
+            if candidate.identity_status == "VERIFIED":
                 cases.append(
                     build_case(candidate, reason, twin, matches.get(twin.fixture_id, []), trusted)
+                )
+            elif twin.identity_status == "VERIFIED" and twin.score() is not None:
+                cases.append(
+                    build_case(
+                        twin,
+                        f"PROVISIONAL_TWIN_{reason}",
+                        candidate,
+                        matches.get(key, []),
+                        trusted,
+                    )
                 )
     return sorted(cases, key=lambda item: (item["tier"], item["candidate"], item["twin"]))
 
@@ -200,6 +223,10 @@ def _near(candidate: FixtureRow, by_hour: Mapping[datetime, list[FixtureRow]]) -
         for row in by_hour.get(hour + timedelta(hours=offset), []):
             if abs((row.kickoff_at - candidate.kickoff_at).total_seconds()) <= window:
                 rows.append(row)
+    revised = candidate.revised_kickoff
+    if revised is not None and abs(revised - candidate.kickoff_at).total_seconds() > window:
+        hour = revised.replace(minute=0, second=0, microsecond=0)
+        rows.extend(row for row in by_hour.get(hour, []) if row.kickoff_at == revised)
     return rows
 
 
@@ -224,12 +251,24 @@ def summarize(cases: Iterable[dict[str, Any]]) -> dict[str, Any]:
 
 _FIXTURES = """
 WITH candidate AS (
-    SELECT fixture_id, recovery_reason, kickoff_at
-    FROM football.product_result_recovery_candidates WHERE identity_status = 'VERIFIED'
+    SELECT c.fixture_id, c.recovery_reason, c.kickoff_at, revised.kickoff_at AS revised
+    FROM football.product_result_recovery_candidates c
+    -- The newest validated observation of the fixture's own current exact mapping.
+    LEFT JOIN LATERAL (
+        SELECT o.kickoff_at FROM football.match_provider_mappings m
+        JOIN football.providers p ON p.id = m.provider_id
+        JOIN football.product_provider_fixture_observations o
+          ON o.provider_code = p.code AND o.provider_match_id = m.provider_match_id
+        JOIN football.source_snapshots s ON s.id = o.source_snapshot_id AND s.status = 'validated'
+        WHERE m.match_id = c.fixture_id AND m.valid_to IS NULL AND m.mapping_confidence = 1
+        ORDER BY o.observed_at DESC, o.observation_id DESC LIMIT 1
+    ) revised ON true
+    WHERE c.identity_status = 'VERIFIED' OR c.recovery_reason = 'OVERDUE_UNFINISHED'
 ), nearby AS (
     SELECT DISTINCT f.fixture_id FROM football.product_fixtures f
     JOIN candidate c ON f.kickoff_at BETWEEN c.kickoff_at - make_interval(hours => %(hours)s)
                                          AND c.kickoff_at + make_interval(hours => %(hours)s)
+                     OR f.kickoff_at = c.revised
     WHERE NOT EXISTS (
         SELECT 1 FROM football.fixture_identity_resolutions r
         WHERE r.member_fixture_id = f.fixture_id AND r.active
@@ -243,8 +282,9 @@ SELECT f.fixture_id, f.competition_id, e.home, e.away, home.name, away.name, f.k
              WHERE m.match_id = f.fixture_id AND m.valid_to IS NULL ORDER BY p.code),
        EXISTS (SELECT 1 FROM football.product_team_match_history h
                WHERE h.fixture_id = f.fixture_id),
-       (SELECT recovery_reason FROM candidate c WHERE c.fixture_id = f.fixture_id)
+       c.recovery_reason, NULLIF(c.revised, f.kickoff_at)
 FROM nearby n JOIN football.product_fixtures f ON f.fixture_id = n.fixture_id
+LEFT JOIN candidate c ON c.fixture_id = f.fixture_id
 CROSS JOIN LATERAL (SELECT
     football.product_fixture_team_at(f.fixture_id, f.home_team_id, statement_timestamp()) home,
     football.product_fixture_team_at(f.fixture_id, f.away_team_id, statement_timestamp()) away
@@ -296,8 +336,9 @@ def load_worklist_inputs(
             row[10],
             tuple(row[11]),
             row[12],
+            row[14],
         )
-        if row[13] is not None and row[10] == "VERIFIED":
+        if row[13] is not None:
             candidates[row[0]] = row[13]
     matches: dict[UUID, list[ProviderMatch]] = defaultdict(list)
     for match_row in connection.execute(_PROVIDER_MATCHES, (list(fixtures),)):

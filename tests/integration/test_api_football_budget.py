@@ -174,3 +174,25 @@ def test_suppressed_quota_failure_exposes_the_proven_next_window(
             "SELECT requests_used FROM football.provider_request_budgets "
             "WHERE provider_code='api_football'"
         ).fetchone() == (0,)
+
+
+def test_a_floor_leaves_the_last_requests_for_other_work(
+    budget: PostgresApiFootballBudget,
+) -> None:
+    with psycopg.connect(budget.database_url, autocommit=True) as connection:
+        connection.execute(
+            """INSERT INTO football.provider_request_budgets (
+                   provider_code,window_date,remaining_requests)
+               VALUES ('api_football',(clock_timestamp() AT TIME ZONE 'UTC')::date,3)"""
+        )
+    bulk = PostgresApiFootballBudget(budget.database_url, floor=2)
+    bulk.before_request()
+    with pytest.raises(ApiFootballError) as refused:
+        bulk.before_request()
+    tomorrow = datetime.now(UTC).date() + timedelta(days=1)
+    assert refused.value.retry_after == datetime.combine(tomorrow, datetime.min.time(), UTC)
+    # Work without a floor can still use the reserved requests.
+    budget.before_request()
+    budget.before_request()
+    with pytest.raises(ApiFootballError):
+        budget.before_request()

@@ -1,4 +1,4 @@
-import type { Competition, Fixture, FixtureGroup } from "@/lib/contracts";
+import type { Competition, Fixture, FixtureGroup, FixtureLifecycle } from "@/lib/contracts";
 import { matchesRivalryFilter, type RivalryFilter } from "@/lib/rivalry-filter";
 
 export type PredictedOutcome = "either" | "home" | "draw" | "away";
@@ -34,11 +34,21 @@ function matchesFixture(fixture: Fixture, filters: FixtureFilters) {
     && matchesRivalryFilter(fixture.rivalry, filters.rivalry);
 }
 
-function matchesStatus(fixture: Fixture, status: string) {
-  if (status === "ALL") return true;
-  if (status === "UPCOMING") return fixture.status === "SCHEDULED";
-  if (status === "LIVE") return ["LIVE", "HALF_TIME"].includes(fixture.status);
-  return fixture.status === status;
+// Status filters use the server-derived lifecycle, never the stored status: a past
+// fixture still stored as SCHEDULED is awaiting a result, not upcoming.
+export const STATUS_FILTERS = [
+  ["ALL", "All", []],
+  ["UPCOMING", "Upcoming", ["UPCOMING"]],
+  ["LIVE", "Live", ["LIVE"]],
+  ["AWAITING_RESULT", "Awaiting result", ["AWAITING_RESULT", "RECOVERY_IN_PROGRESS", "RECOVERY_BLOCKED"]],
+  ["FINISHED", "Finished", ["FINISHED"]],
+  ["NOT_PLAYED", "Not played", ["NOT_PLAYED"]],
+] as const satisfies readonly (readonly [string, string, readonly FixtureLifecycle[]])[];
+
+export function matchesStatus(fixture: Fixture, status: string) {
+  const filter = STATUS_FILTERS.find(([key]) => key === status);
+  if (!filter || filter[0] === "ALL") return true;
+  return (filter[2] as readonly FixtureLifecycle[]).includes(fixture.lifecycle_state);
 }
 
 function validProbability(value: number) {

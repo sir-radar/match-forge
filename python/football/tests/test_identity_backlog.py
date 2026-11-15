@@ -122,6 +122,67 @@ def test_trusted_provider_mappings_lift_a_twin_to_tier_one() -> None:
     assert "trusted mappings" in requests[0]["reason"]
 
 
+def test_provisional_overdue_twin_is_reviewed_from_its_finished_verified_fixture() -> None:
+    """8 November: FotMob provisional copies of finished API-Football fixtures were
+    served as unplayed matches and never reached the duplicate worklist."""
+    verified = row("v", "Celta Vigo", "Levante")  # 1-0, as the provider match reports
+    provisional = row(
+        "p",
+        "Celta Vigo",
+        "Levante",
+        status="SCHEDULED",
+        home_score=None,
+        away_score=None,
+        identity_status="PROVISIONAL",
+        providers=("fotmob",),
+    )
+    trusted = TrustedIdentities(
+        {("fotmob", "1787233"): verified.home, ("fotmob", "582739"): verified.away},
+        {("fotmob", "536"): verified.competition_id},
+    )
+    cases = build_worklist(
+        {provisional.fixture_id: "OVERDUE_UNFINISHED"},
+        {r.fixture_id: r for r in (verified, provisional)},
+        {provisional.fixture_id: [match("p")]},
+        trusted,
+    )
+    assert len(cases) == 1
+    case = cases[0]
+    assert case["candidate"] == str(verified.fixture_id)
+    assert case["case_key"] == f"fixture_record:{provisional.fixture_id}"
+    assert case["reason"] == "PROVISIONAL_TWIN_OVERDUE_UNFINISHED" and case["tier"] == 1
+    assert tier1_requests(cases)[0]["case_key"] == "fixture:fotmob:5970163"
+    # An unfinished verified twin gives the provisional fixture nothing to resolve to.
+    unfinished = dataclasses.replace(verified, status="SCHEDULED", home_score=None, away_score=None)
+    assert (
+        build_worklist(
+            {provisional.fixture_id: "OVERDUE_UNFINISHED"},
+            {r.fixture_id: r for r in (unfinished, provisional)},
+            {},
+            trusted,
+        )
+        == []
+    )
+
+
+def test_a_provider_kickoff_revision_finds_the_twin_at_the_new_kickoff() -> None:
+    moved = KICKOFF - timedelta(days=1)
+    candidate = row("c", "Spaeri", "Dinamo", status="SCHEDULED", home_score=None, away_score=None)
+    twin = row("t", "Spaeri", "Dinamo", kickoff_at=moved)
+    fixtures = {r.fixture_id: r for r in (candidate, twin)}
+    assert build_worklist({candidate.fixture_id: "X"}, fixtures, {}, NO_TRUST) == []
+    fixtures[candidate.fixture_id] = dataclasses.replace(candidate, revised_kickoff=moved)
+    cases = build_worklist({candidate.fixture_id: "X"}, fixtures, {}, NO_TRUST)
+    assert [(c["twin"], c["kickoff_revised"], c["tier"]) for c in cases] == [
+        (str(twin.fixture_id), True, 1)
+    ]
+    # A revision to another time is not a twin.
+    fixtures[candidate.fixture_id] = dataclasses.replace(
+        candidate, revised_kickoff=moved + timedelta(hours=1)
+    )
+    assert build_worklist({candidate.fixture_id: "X"}, fixtures, {}, NO_TRUST) == []
+
+
 def test_twin_window_and_score_contradiction() -> None:
     candidate = row("c", "A", "B")
     far = row("far", "A", "B", kickoff_at=KICKOFF + timedelta(hours=3))

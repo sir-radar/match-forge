@@ -23,6 +23,7 @@ CLASSIFICATION = """CASE
     WHEN 'QUALIFICATION_FAILED'=ANY(s.outcomes) THEN 'EVIDENCE_UNQUALIFIED'
     WHEN 'IDENTITY_UNRESOLVED'=ANY(s.outcomes) THEN 'IDENTITY_NOT_VERIFIED'
     WHEN 'SCORE_BASIS_UNAVAILABLE'=ANY(s.outcomes) THEN 'GENUINELY_UNAVAILABLE'
+    WHEN s.window_expired THEN 'PROVIDER_WINDOW_EXPIRED'
     WHEN 'PROVIDER_RATE_LIMITED'=ANY(s.outcomes) AND s.next_check_at>statement_timestamp()
         THEN 'RATE_LIMITED'
     WHEN 'PROVIDER_UNAVAILABLE'=ANY(s.outcomes) AND s.next_check_at>statement_timestamp()
@@ -54,6 +55,9 @@ cases AS (
     LEFT JOIN LATERAL (
         SELECT array_agg(outcome ORDER BY provider_code) AS outcomes,
                max(last_checked_at) AS last_checked_at,min(next_check_at) AS next_check_at,
+               -- Every provider refused the date under its plan: no retry will help.
+               bool_and(outcome='PROVIDER_UNAVAILABLE'
+                        AND detail LIKE 'OUTSIDE_PROVIDER_DATE_WINDOW%%') AS window_expired,
                jsonb_object_agg(provider_code,jsonb_build_object('outcome',outcome,
                    'attempts',attempts,'detail',detail,'next_check_at',next_check_at))
                    AS detail
