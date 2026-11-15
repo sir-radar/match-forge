@@ -413,6 +413,28 @@ describe("FixtureExplorer", () => {
     expect(screen.getByText("Score unavailable")).toBeInTheDocument();
   });
 
+  it("classifies live, missing-score, overdue, finished and recovered fixtures by the served lifecycle", async () => {
+    const live = { ...fixture, id: "fx-live", status: "LIVE", home_score: 2, away_score: 1, match_minute: 30, lifecycle_state: "LIVE", score_availability: "AVAILABLE" };
+    const missing = { ...fixture, id: "fx-missing", status: "HALF_TIME", home_score: null, away_score: null, lifecycle_state: "LIVE", score_availability: "AWAITING_PROVIDER_UPDATE" };
+    // A score diagnosis beside an overdue lifecycle is ignored: the lifecycle explains the missing result.
+    const overdue = { ...fixture, id: "fx-overdue", status: "LIVE", home_score: null, away_score: null, lifecycle_state: "RECOVERY_IN_PROGRESS", score_availability: "SOURCE_NOT_COVERED" };
+    const finished = { ...fixture, id: "fx-finished", status: "FINISHED", home_score: 3, away_score: 0, lifecycle_state: "FINISHED" };
+    const recovered = { ...fixture, id: "fx-recovered", kickoff_at: "2026-09-28T15:00:00Z", status: "FINISHED", home_score: 4, away_score: 4, lifecycle_state: "FINISHED" };
+    const fixtures = [live, missing, overdue, finished, recovered];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(String(input).includes("/fixtures?") ? { groups: [{ competition, fixtures }] } : liveMatch), { status: 200 })));
+    render(<FixtureExplorer initialDate="2026-09-29" />);
+    expect(await screen.findByText("2–1")).toBeInTheDocument();
+    expect(screen.getByText("Awaiting score from provider")).toBeInTheDocument();
+    expect(screen.queryByText("No live score source for this match")).not.toBeInTheDocument();
+    expect(screen.getByText(/LIVE · checking for result/)).toBeInTheDocument();
+    expect(screen.getByText("3–0")).toBeInTheDocument();
+    expect(screen.getByText("4–4")).toBeInTheDocument();
+    expect(screen.getAllByText("LIVE", { selector: ".live-indicator" })).toHaveLength(2);
+    for (const [name, count] of [["All", 5], ["Upcoming", 0], ["Live", 2], ["Awaiting result", 1], ["Finished", 2], ["Not played", 0]] as const) {
+      expect(screen.getByRole("button", { name: `${name} ${count}` })).toBeInTheDocument();
+    }
+  });
+
   it("marks a fixture whose result is overdue instead of showing it as upcoming", async () => {
     const overdue = { ...fixture, lifecycle_state: "RECOVERY_BLOCKED", recovery_blocker: "PROVIDER_RESTRICTED" };
     const stuck = { ...fixture, id: "fixture-2", status: "LIVE", home_score: 1, away_score: 0, lifecycle_state: "RECOVERY_IN_PROGRESS" };

@@ -395,3 +395,50 @@ func TestServingDatabaseRequiresFixtureServingView(t *testing.T) {
 		t.Fatal("missing fixture-serving view accepted as ready")
 	}
 }
+
+// TestServingDatabaseFixtureLifecycleAndScoreAvailability runs the fixture-list
+// query with both the result-recovery and the live-score coverage joins: live,
+// missing-score, overdue, finished and recovered fixtures each get one consistent
+// explanation, and nothing past the in-play window carries score_availability.
+func TestServingDatabaseFixtureLifecycleAndScoreAvailability(t *testing.T) {
+	pool := servingDatabasePool(t)
+	competition, home, away, season := seedServingFixtureIdentities(t, pool, "Lifecycle and score")
+	now := time.Now().UTC().Truncate(time.Minute)
+	cases := []struct {
+		name      string
+		after     time.Duration
+		update    string
+		state     string
+		blocker   string
+		available string
+	}{
+		{"live with a score", 30 * time.Minute, `status='LIVE',home_score=1,away_score=0`, "LIVE", "", ScoreAvailable},
+		{"live missing its score", 40 * time.Minute, `status='HALF_TIME'`, "LIVE", "", ScoreSourceNotCovered},
+		{"suspended missing its score", time.Hour, `status='SUSPENDED'`, "AWAITING_RESULT", "", ScoreSourceNotCovered},
+		{"overdue LIVE", 6 * time.Hour, `status='LIVE'`, "RECOVERY_BLOCKED", "SOURCE_UNAVAILABLE", ""},
+		{"finished", 2 * time.Hour, `status='FINISHED',home_score=2,away_score=2,result_score_basis='REGULATION_90'`, "FINISHED", "", ""},
+		{"recovered", 30 * time.Hour, `status='FINISHED',home_score=3,away_score=1,result_score_basis='REGULATION_90'`, "FINISHED", "", ""},
+		{"upcoming", -2 * time.Hour, `status='SCHEDULED'`, "UPCOMING", "", ""},
+	}
+	ids := map[string]int{}
+	for index, item := range cases {
+		fixtureID := seedFixtureForSeason(t, pool, competition, home, away, season, now.Add(-item.after))
+		mustExec(t, pool, `UPDATE football.product_fixtures SET identity_status='VERIFIED',`+item.update+` WHERE fixture_id=$1`, fixtureID)
+		ids[fixtureID] = index
+	}
+	store := NewPostgresProductStore(pool)
+	groups, err := store.Fixtures(context.Background(), FixtureFilters{Start: now.Add(-31 * time.Hour), End: now.Add(3 * time.Hour), CompetitionID: competition})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 1 || len(groups[0].Fixtures) != len(cases) {
+		t.Fatalf("unexpected fixtures: %+v", groups)
+	}
+	for _, fixture := range groups[0].Fixtures {
+		item := cases[ids[fixture.ID]]
+		if fixture.LifecycleState != item.state || fixture.RecoveryBlocker != item.blocker || fixture.ScoreAvailability != item.available {
+			t.Errorf("%s: got %q/%q/%q want %q/%q/%q", item.name, fixture.LifecycleState, fixture.RecoveryBlocker,
+				fixture.ScoreAvailability, item.state, item.blocker, item.available)
+		}
+	}
+}
