@@ -1274,7 +1274,7 @@ export type AdminRivalry = {
   id: string; name: string; kind: FixtureRivalry["kind"]; types: FixtureRivalry["types"]; geographic_scope: string;
   competition_scope: string[]; valid_from: string; valid_to: string | null; status: RivalryStatus; origin: string;
   summary: string; clubs: RivalryClub[]; reviewed_by: string | null; reviewed_at: string | null; updated_at: string; revision: number;
-  review_hint: string | null;
+  review_hint: string | null; dedicated_source: boolean;
 };
 export type RivalryReference = { kind: string; url: string | null; detail: string | null; retrieved_at: string | null };
 export type RivalryBinding = { club_key: string; team_id: string; team_name: string; country: string | null; status: "ACTIVE" | "REJECTED"; method: string; decided_by: string; decided_at: string };
@@ -1302,6 +1302,7 @@ function parseAdminRivalry(value: unknown): AdminRivalry {
     updated_at: timestamp(item.updated_at, "updated_at"),
     revision: integer(item.revision, "revision", 1),
     review_hint: item.review_hint === undefined ? null : nullableText(item.review_hint, "review_hint"),
+    dedicated_source: item.dedicated_source === true,
   };
 }
 

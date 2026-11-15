@@ -57,6 +57,10 @@ type RivalrySummary struct {
 	UpdatedAt        time.Time     `json:"updated_at"`
 	Revision         int           `json:"revision"`
 	ReviewHint       *string       `json:"review_hint"`
+	// DedicatedSource is true when a reference is about this rivalry itself:
+	// a press or federation report, an owner-added link, or a Wikipedia
+	// article that is not a list page.
+	DedicatedSource bool `json:"dedicated_source"`
 }
 
 type RivalryPage struct {
@@ -126,6 +130,8 @@ type rivalryBindingInput struct {
 const rivalrySummarySelect = `SELECT d.rivalry_id,d.name,d.display_kind,d.rivalry_types,d.geographic_scope,
        d.competition_scope,d.valid_from::text,d.valid_to::text,d.review_status,d.origin,d.summary,
        d.reviewed_by,d.reviewed_at,d.updated_at,d.revision,d.review_hint,
+       jsonb_path_exists(d.source_references, '$[*] ? (@.kind == "PRESS" || @.kind == "FEDERATION"
+         || @.kind == "ADMIN_REFERENCE" || (@.kind == "WIKIPEDIA" && !(@.url like_regex "/List_of_")))'),
        ca.club_key,ca.name,ca.country,
        (SELECT count(*) FROM football.rivalry_team_bindings b WHERE b.club_key=ca.club_key AND b.status='ACTIVE'),
        cb.club_key,cb.name,cb.country,
@@ -139,7 +145,7 @@ func scanRivalrySummary(row pgx.Row) (RivalrySummary, error) {
 	item.Clubs = make([]RivalryClub, 2)
 	err := row.Scan(&item.ID, &item.Name, &item.Kind, &item.Types, &item.GeographicScope,
 		&item.CompetitionScope, &item.ValidFrom, &item.ValidTo, &item.Status, &item.Origin, &item.Summary,
-		&item.ReviewedBy, &item.ReviewedAt, &item.UpdatedAt, &item.Revision, &item.ReviewHint,
+		&item.ReviewedBy, &item.ReviewedAt, &item.UpdatedAt, &item.Revision, &item.ReviewHint, &item.DedicatedSource,
 		&item.Clubs[0].Key, &item.Clubs[0].Name, &item.Clubs[0].Country, &item.Clubs[0].BoundTeams,
 		&item.Clubs[1].Key, &item.Clubs[1].Name, &item.Clubs[1].Country, &item.Clubs[1].BoundTeams)
 	return item, err

@@ -51,7 +51,12 @@ function clubs(item: AdminRivalry) {
   return item.clubs.map((club) => `${club.name}${club.bound_teams === 0 ? " (no team linked yet)" : ""}`).join(" v ");
 }
 
-const cited = (item: AdminRivalry) => item.review_hint === null;
+const cited = (item: AdminRivalry) => item.dedicated_source;
+
+function reviewReason(item: AdminRivalry) {
+  if (item.dedicated_source) return "A dedicated source is on file. Approve if it describes this rivalry.";
+  return item.review_hint ?? "Waiting for the weekly source check, which verifies it automatically if a dedicated article exists.";
+}
 
 export async function ReviewQueue({ page, search }: { page: string; search: string }) {
   const query = new URLSearchParams({ status: "CANDIDATE", page, ...(search ? { q: search } : {}) });
@@ -68,7 +73,7 @@ export async function ReviewQueue({ page, search }: { page: string; search: stri
         <div className="space-y-1">
           <strong>{item.name}</strong>
           <p>{clubs(item)} · {item.kind === "DERBY" ? "Derby" : "Rivalry"}</p>
-          <p className="mf-muted">{item.review_hint ?? "A cited source is on file. Approve if it describes this rivalry."}</p>
+          <p className="mf-muted">{reviewReason(item)}</p>
           <Link prefetch={false} className="underline" href={`${basePath}?view=review&rivalry=${item.id}`}>Evidence and history</Link>
         </div>
         <ReviewButtons id={item.id} name={item.name} />
