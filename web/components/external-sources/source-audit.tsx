@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { EmptyMessage, SectionFailure } from "@/components/resolution/section-state";
 import { ContractError } from "@/lib/admin-errors";
 import { adminGet } from "@/lib/admin-server";
@@ -31,7 +32,15 @@ export async function SourceAudit({ day, source }: { day: string; source: string
         </tr></thead>
         <tbody>{sources.map((source) => <tr key={source.code}>
           <th scope="row">{source.name}</th>
-          <td>{readable(source.automated_access_status)}</td>
+          <td><details><summary className="cursor-pointer">{readable(source.automated_access_status)}</summary>
+            <ul>
+              <li>Last access review <time dateTime={source.checked_at}>{source.checked_at}</time></li>
+              <li>Login required · {source.login_required ? "Yes" : "No recorded requirement"}</li>
+              <li>Paid content · {source.paid_content ? "Present" : "None recorded"}</li>
+              <li>Published source date · {source.prediction_date_available ? "Available" : "Unavailable"}</li>
+            </ul>
+            <Link prefetch={false} className="underline" href={`?date=${day}&manage=${encodeURIComponent(source.code)}#manage-source`}>Review source access</Link>
+          </details></td>
           <td>{readable(source.adapter_status)}</td>
           <td>{source.last_collection_status ? readable(source.last_collection_status) : "Unobserved"}
             {source.last_collection_at && <div><time dateTime={source.last_collection_at}>{source.last_collection_at}</time></div>}

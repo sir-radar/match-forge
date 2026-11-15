@@ -766,6 +766,11 @@ export function parseExternalCollectionActivity(value: unknown) {
       status: text(attempt.status, "status"), attempted: boolean(attempt.attempted, "attempted"),
       parsed: integer(attempt.parsed, "parsed", 0),
       error: nullableText(attempt.error, "error"),
+      telemetry: Object.fromEntries(
+        ["configuration_version", "elapsed_ms", "requests", "response_bytes", "pages", "detected", "accepted", "duplicates", "conflicts"]
+          .map((key) => [key, attempt[key] == null ? null : integer(attempt[key], key, 0)]),
+      ),
+      rejected: attempt.rejected == null ? null : object(attempt.rejected, "rejected"),
     };
   });
   if (attempts.length > pagination.page_size) throw new Error("collection page exceeds row bound");
@@ -775,6 +780,8 @@ export function parseExternalCollectionActivity(value: unknown) {
     successful: integer(data.successful, "successful", 0), partial: integer(data.partial, "partial", 0),
     failed: integer(data.failed, "failed", 0), skipped: integer(data.skipped, "skipped", 0),
     last_success: nullableTimestamp(data.last_success, "last_success"),
+    median_elapsed_ms: data.median_elapsed_ms == null ? null : numeric(data.median_elapsed_ms, "median_elapsed_ms"),
+    measured_elapsed: data.measured_elapsed == null ? 0 : integer(data.measured_elapsed, "measured_elapsed", 0),
   };
 }
 

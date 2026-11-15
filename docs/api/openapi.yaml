@@ -247,6 +247,21 @@ paths:
         '400': { description: Invalid action }
         '403': { $ref: '#/components/responses/AdminDenied' }
         '409': { description: Revision changed or action is blocked }
+  /v1/admin/external-sources/performance:
+    get:
+      operationId: readExternalSourcePerformance
+      summary: Prediction-date performance and trends for each source and market
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: date_from, in: query, schema: { type: string, format: date } }
+        - { name: date_to, in: query, schema: { type: string, format: date } }
+        - { name: source, in: query, schema: { type: string } }
+        - { name: market, in: query, schema: { type: string } }
+        - { name: competition, in: query, schema: { type: string } }
+      responses:
+        '200': { description: Current selection counts by source and market, with totals and dated buckets }
+        '400': { description: Invalid date range }
+        '403': { $ref: '#/components/responses/AdminDenied' }
   /v1/admin/external-sources/activity:
     get:
       operationId: listAdminExternalCollectionActivity
@@ -274,6 +289,8 @@ paths:
                   failed: { type: integer, minimum: 0 }
                   skipped: { type: integer, minimum: 0 }
                   last_success: { type: [string, 'null'], format: date-time }
+                  median_elapsed_ms: { type: [number, 'null'], minimum: 0 }
+                  measured_elapsed: { type: integer, minimum: 0 }
                   attempts:
                     type: array
                     items:
@@ -289,6 +306,16 @@ paths:
                         attempted: { type: boolean }
                         parsed: { type: integer, minimum: 0 }
                         error: { type: [string, 'null'] }
+                        configuration_version: { type: [integer, 'null'], minimum: 1 }
+                        elapsed_ms: { type: [integer, 'null'], minimum: 0 }
+                        requests: { type: [integer, 'null'], minimum: 0 }
+                        response_bytes: { type: [integer, 'null'], minimum: 0 }
+                        pages: { type: [integer, 'null'], minimum: 0 }
+                        detected: { type: [integer, 'null'], minimum: 0 }
+                        accepted: { type: [integer, 'null'], minimum: 0 }
+                        duplicates: { type: [integer, 'null'], minimum: 0 }
+                        conflicts: { type: [integer, 'null'], minimum: 0 }
+                        rejected: { type: [object, 'null'], additionalProperties: { type: integer, minimum: 0 } }
         '400': { description: Invalid pagination }
         '403': { $ref: '#/components/responses/AdminDenied' }
         '503': { $ref: '#/components/responses/Unavailable' }

@@ -18,6 +18,7 @@ func TestExternalPredictionReadersDatabase(t *testing.T) {
 	verifyExternalSourceMetrics(t, store, counter)
 	verifyExternalRegistry(t, store)
 	verifyExternalCollectionActivity(t, store)
+	verifyExternalPerformanceCohorts(t, store)
 	verifyExternalPendingCorrection(t, store)
 }
 
@@ -124,6 +125,33 @@ func verifyExternalCollectionActivity(t *testing.T, store *PostgresProductStore)
 	if len(activity.Attempts) != 5 || activity.LastSuccess == nil ||
 		!activity.Attempts[0].RecordedAt.Equal(*activity.LastSuccess) {
 		t.Fatalf("unexpected activity ordering: %+v", activity)
+	}
+}
+
+func verifyExternalPerformanceCohorts(t *testing.T, store *PostgresProductStore) {
+	t.Helper()
+	value, err := store.externalSourcePerformance(context.Background(), ExternalPredictionFilters{Source: "r2bet", Market: "RESULT_1X2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Cohorts []struct {
+			Market  string
+			Won     int
+			Lost    int
+			Tracked int
+		}
+	}
+	if err := json.Unmarshal(value, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Cohorts) != 2 {
+		t.Fatalf("expected a market total and one trend bucket, got %s", value)
+	}
+	for _, cohort := range result.Cohorts {
+		if cohort.Market != "RESULT_1X2" || cohort.Won != 1 || cohort.Lost != 0 || cohort.Tracked != 1 {
+			t.Fatalf("unexpected market cohort: %+v", cohort)
+		}
 	}
 }
 

@@ -1443,6 +1443,13 @@ attempts in record-time order and shows the source's prediction day
 separately. Older attempt records contain the parsed row count but cannot
 establish accepted row counts or elapsed collection time.
 
+Prediction performance uses the prediction date and the current selection
+revision. Each cohort is one source and one market. The hit-rate denominator is
+conclusively settled prospective picks, and the comparison denominator is
+eligible picks with a compatible MatchForge comparison. The audit shows
+retrospective, void, unsupported and pending selections separately. Source
+selections alone cannot supply a calibrated probability or a return estimate.
+
 #### Contextual association
 
 `EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2` links a pick without a verified

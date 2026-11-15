@@ -101,6 +101,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/sync/forecast-refresh", application.startSync(SyncForecastRefresh))
 	mux.HandleFunc("GET /v1/admin/external-sources", application.externalPredictionSources)
 	mux.HandleFunc("GET /v1/admin/external-sources/registry", application.externalSourceRegistry)
+	mux.HandleFunc("GET /v1/admin/external-sources/performance", application.externalSourcePerformance)
 	mux.HandleFunc("GET /v1/admin/external-sources/activity", application.externalCollectionActivity)
 	mux.HandleFunc("GET /v1/admin/external-sources/{code}/management", application.externalSourceDetails)
 	mux.HandleFunc("POST /v1/admin/external-sources/actions", application.externalSourceAction)

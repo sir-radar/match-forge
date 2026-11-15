@@ -9,26 +9,38 @@ import (
 )
 
 type ExternalCollectionAttempt struct {
-	ID             string    `json:"id"`
-	Source         string    `json:"source"`
-	PredictionDate string    `json:"prediction_date"`
-	RecordedAt     time.Time `json:"recorded_at"`
-	Status         string    `json:"status"`
-	Attempted      bool      `json:"attempted"`
-	Parsed         int       `json:"parsed"`
-	Error          *string   `json:"error"`
+	ID             string         `json:"id"`
+	Source         string         `json:"source"`
+	PredictionDate string         `json:"prediction_date"`
+	RecordedAt     time.Time      `json:"recorded_at"`
+	Status         string         `json:"status"`
+	Attempted      bool           `json:"attempted"`
+	Parsed         int            `json:"parsed"`
+	Version        *int           `json:"configuration_version"`
+	Elapsed        *int           `json:"elapsed_ms"`
+	Requests       *int           `json:"requests"`
+	ResponseBytes  *int64         `json:"response_bytes"`
+	Pages          *int           `json:"pages"`
+	Detected       *int           `json:"detected"`
+	Accepted       *int           `json:"accepted"`
+	Duplicates     *int           `json:"duplicates"`
+	Conflicts      *int           `json:"conflicts"`
+	Rejected       map[string]int `json:"rejected"`
+	Error          *string        `json:"error"`
 }
 
 type ExternalCollectionActivity struct {
-	Attempts    []ExternalCollectionAttempt `json:"attempts"`
-	Pagination  Pagination                  `json:"pagination"`
-	ReadAt      time.Time                   `json:"read_at"`
-	Since       time.Time                   `json:"since"`
-	Successful  int                         `json:"successful"`
-	Partial     int                         `json:"partial"`
-	Failed      int                         `json:"failed"`
-	Skipped     int                         `json:"skipped"`
-	LastSuccess *time.Time                  `json:"last_success"`
+	Attempts        []ExternalCollectionAttempt `json:"attempts"`
+	Pagination      Pagination                  `json:"pagination"`
+	ReadAt          time.Time                   `json:"read_at"`
+	Since           time.Time                   `json:"since"`
+	Successful      int                         `json:"successful"`
+	Partial         int                         `json:"partial"`
+	Failed          int                         `json:"failed"`
+	Skipped         int                         `json:"skipped"`
+	MedianElapsed   *float64                    `json:"median_elapsed_ms"`
+	MeasuredElapsed int                         `json:"measured_elapsed"`
+	LastSuccess     *time.Time                  `json:"last_success"`
 }
 
 const externalActivityFrom = ` FROM football.external_prediction_collection_attempts attempt
@@ -62,15 +74,19 @@ func readExternalCollectionSummary(ctx context.Context, tx pgx.Tx, source string
 		count(*) FILTER (WHERE `+recent+` AND attempt.attempted AND attempt.status='PARTIAL'),
 		count(*) FILTER (WHERE `+recent+` AND attempt.attempted AND attempt.status NOT IN ('ENABLED','NO_PREDICTIONS','PARTIAL')),
 		count(*) FILTER (WHERE `+recent+` AND NOT attempt.attempted),
-		max(attempt.collected_at) FILTER (WHERE `+success+`)`+externalActivityFrom, source).
-		Scan(&total, &activity.ReadAt, &activity.Since, &activity.Successful, &activity.Partial, &activity.Failed, &activity.Skipped, &activity.LastSuccess)
+		max(attempt.collected_at) FILTER (WHERE `+success+`),
+		percentile_cont(0.5) WITHIN GROUP (ORDER BY elapsed_ms) FILTER (WHERE `+recent+` AND attempt.attempted),
+		count(elapsed_ms) FILTER (WHERE `+recent+` AND attempt.attempted)`+externalActivityFrom, source).
+		Scan(&total, &activity.ReadAt, &activity.Since, &activity.Successful, &activity.Partial, &activity.Failed, &activity.Skipped, &activity.LastSuccess, &activity.MedianElapsed, &activity.MeasuredElapsed)
 	activity.Pagination = externalPagination(total, page, size)
 	return activity, err
 }
 
 func readExternalCollectionAttempts(ctx context.Context, tx pgx.Tx, source string, pagination Pagination) ([]ExternalCollectionAttempt, error) {
 	rows, err := tx.Query(ctx, `SELECT attempt.attempt_id::text,source.name, to_char(attempt.prediction_date,'YYYY-MM-DD'),
-		attempt.collected_at,attempt.status,attempt.attempted,attempt.parsed,attempt.error_message`+
+		attempt.collected_at,attempt.status,attempt.attempted,attempt.parsed,nullif(attempt.error_message,''),
+		attempt.configuration_version,attempt.elapsed_ms,attempt.requests,attempt.response_bytes,
+		attempt.pages,attempt.detected,attempt.accepted,attempt.duplicates,attempt.conflicts,attempt.rejected`+
 		externalActivityFrom+` ORDER BY attempt.collected_at DESC,attempt.attempt_id DESC LIMIT $2 OFFSET $3`,
 		source, pagination.PageSize, (pagination.Page-1)*pagination.PageSize)
 	if err != nil {
@@ -78,7 +94,8 @@ func readExternalCollectionAttempts(ctx context.Context, tx pgx.Tx, source strin
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ExternalCollectionAttempt, error) {
 		var item ExternalCollectionAttempt
-		err := row.Scan(&item.ID, &item.Source, &item.PredictionDate, &item.RecordedAt, &item.Status, &item.Attempted, &item.Parsed, &item.Error)
+		err := row.Scan(&item.ID, &item.Source, &item.PredictionDate, &item.RecordedAt, &item.Status, &item.Attempted, &item.Parsed, &item.Error, &item.Version, &item.Elapsed, &item.Requests,
+			&item.ResponseBytes, &item.Pages, &item.Detected, &item.Accepted, &item.Duplicates, &item.Conflicts, &item.Rejected)
 		return item, err
 	})
 }

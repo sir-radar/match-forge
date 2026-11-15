@@ -31,6 +31,7 @@ export async function CollectionActivity({ day, source, page }: { day: string; s
       <div><dt>Failed</dt><dd>{activity.failed}</dd></div>
       <div><dt>Skipped</dt><dd>{activity.skipped}</dd></div>
       <div><dt>Success rate</dt><dd>{total ? `${percent.format(activity.successful / total)} (${activity.successful}/${total})` : "No runs attempted"}</dd></div>
+      <div><dt>Median recorded duration</dt><dd>{activity.median_elapsed_ms === null ? "Unavailable" : `${activity.median_elapsed_ms} ms (${activity.measured_elapsed} attempts measured)`}</dd></div>
       <div><dt>Latest successful record</dt><dd>{activity.last_success ? <time dateTime={activity.last_success}>{activity.last_success}</time> : "Unobserved"}</dd></div>
     </dl>
     <p className="mf-muted">Successful runs include confirmed empty pages. Partial runs count as attempted. Skipped runs are excluded from the rate.</p>
@@ -38,13 +39,17 @@ export async function CollectionActivity({ day, source, page }: { day: string; s
       <div role="region" aria-label="Collection history table" tabIndex={0} className="overflow-x-auto">
         <table className="w-full min-w-max text-left text-sm [&_td]:p-2 [&_th]:p-2 [&_tr]:border-b">
           <caption className="sr-only">Retained collection history</caption>
-          <thead><tr>{["Source", "Prediction day", "Recorded at", "Outcome", "Parsed picks", "Issue"].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
+          <thead><tr>{["Source", "Prediction day", "Recorded at", "Outcome", "Parsed picks", "Extraction evidence", "Issue"].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
           <tbody>{activity.attempts.map((attempt) => <tr key={attempt.id} className="align-top">
             <th scope="row">{attempt.source}</th>
             <td>{attempt.prediction_date}</td>
             <td><time dateTime={attempt.recorded_at}>{attempt.recorded_at}</time></td>
             <td>{attempt.attempted ? attempt.status.toLowerCase().replaceAll("_", " ") : "Skipped"}</td>
             <td className="tabular-nums">{attempt.attempted ? attempt.parsed : "Not applicable"}</td>
+            <td><details><summary className="cursor-pointer">Extraction evidence</summary>
+              <dl>{Object.entries(attempt.telemetry).map(([key, value]) => <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd>{value ?? "Unavailable"}</dd></div>)}</dl>
+              {attempt.rejected && Object.entries(attempt.rejected).map(([issue, total]) => <p key={issue}>{issue} · {String(total)}</p>)}
+            </details></td>
             <td className="max-w-md whitespace-normal">{attempt.error ? <details><summary className="min-h-11 cursor-pointer py-2">View issue</summary><p>{attempt.error}</p></details> : "None recorded"}</td>
           </tr>)}</tbody>
         </table>
