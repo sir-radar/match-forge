@@ -1531,6 +1531,17 @@ collecting until the owner approves the new one. A page that needs scripts,
 login or navigation reports **Custom adapter required**, which still needs
 a reviewed deployed adapter.
 
+New sources default to the `Africa/Lagos` timezone and a 09:00 collection
+hour; both are editable before approval and under Advanced settings. On a
+page that lists several prediction days, rows for other days belong to their
+own day's collection and are not counted as rejected rows. Accepted rows
+must still match the target date.
+
+These actions need no migration. Deploy matching Go, Python and web builds
+together, because the web client sends the new actions and the runner passes
+the new worker operations. An older worker rejects `preview`, `repair` and
+`qualify`, so those jobs fail visibly rather than run partly.
+
 #### Admin collection history
 
 The External Prediction Sources Admin page separates prediction-day
