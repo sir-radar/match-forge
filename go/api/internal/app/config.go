@@ -38,8 +38,10 @@ type Config struct {
 	ResultRecoveryInterval  time.Duration
 	// RivalryMaintenanceInterval is zero (off) unless configured.
 	RivalryMaintenanceInterval time.Duration
-	FotMobEnabled              bool
-	PitchAPIEnabled            bool
+	// LiveSyncMaxRuntime bounds one FotMob or PitchAPI run; zero disables it.
+	LiveSyncMaxRuntime time.Duration
+	FotMobEnabled      bool
+	PitchAPIEnabled    bool
 }
 
 // ConfigFromEnv loads and validates process configuration.
@@ -68,7 +70,7 @@ func ConfigFromEnv(version string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	resultRecoveryInterval, rivalryInterval, err := optionalScheduleIntervals()
+	resultRecoveryInterval, rivalryInterval, liveSyncMaxRuntime, err := optionalScheduleIntervals()
 	if err != nil {
 		return Config{}, err
 	}
@@ -93,6 +95,7 @@ func ConfigFromEnv(version string) (Config, error) {
 		HistorySyncInterval:        historySyncInterval,
 		ResultRecoveryInterval:     resultRecoveryInterval,
 		RivalryMaintenanceInterval: rivalryInterval,
+		LiveSyncMaxRuntime:         liveSyncMaxRuntime,
 		FotMobEnabled:              fotMobEnabled,
 		PitchAPIEnabled:            pitchAPIEnabled,
 	}
@@ -144,13 +147,18 @@ func operationalConfigFromEnv() (time.Duration, bool, bool, error) {
 }
 
 // optionalScheduleIntervals reads the schedules that stay off unless configured.
-func optionalScheduleIntervals() (time.Duration, time.Duration, error) {
+func optionalScheduleIntervals() (time.Duration, time.Duration, time.Duration, error) {
 	resultRecovery, err := optionalDurationFromEnv("MATCHFORGE_RESULT_RECOVERY_INTERVAL")
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	rivalry, err := optionalDurationFromEnv("MATCHFORGE_RIVALRY_MAINTENANCE_INTERVAL")
-	return resultRecovery, rivalry, err
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	// The live sync run deadline is zero (off) unless configured.
+	liveDeadline, err := optionalDurationFromEnv("MATCHFORGE_LIVE_SYNC_MAX_RUNTIME")
+	return resultRecovery, rivalry, liveDeadline, err
 }
 
 func optionalDurationFromEnv(name string) (time.Duration, error) {
