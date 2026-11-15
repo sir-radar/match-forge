@@ -370,6 +370,13 @@ backup in isolation and use the operating recovery approval before switching
 traffic. A code rollback may restore the writer that created the split, so it
 requires the same paused-lane checks. [Git delivery](git-delivery.md)
 
+The 15 November rehearsal applied and replayed six reviewed repairs in a
+restored database, including a cross-date move in Poland. The five seeded
+Portugal and Ghana fixtures each rendered once on the home page. The rerun
+found zero confirmed clusters and kept 924 unproven clusters open for review.
+The operating rollout awaits owner approval.
+[Fixture repair rehearsal evidence](evidence/fixture-schedule-repair-2026-11-15.json)
+
 ### Historical source checksum meanings
 
 Legacy historical snapshots may store a hash of their pathname as

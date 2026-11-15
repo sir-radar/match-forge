@@ -1,0 +1,357 @@
+{
+  "audit": {
+    "operating_before": {
+      "candidate_edges": 18274,
+      "counts": {
+        "CONFIRMED_DUPLICATE": 6,
+        "LEGITIMATE_DISTINCT": 0,
+        "RESOLVED": 17002,
+        "UNRESOLVED": 924,
+        "fixture_rows": 309303,
+        "ordered_team_pairs": 179729
+      },
+      "cross_competition_window_days": 1,
+      "first_registered_snapshot_acquired_at": "2026-01-01 00:00:00+00:00",
+      "gaps": [
+        "Rows outside product fixtures",
+        "Unlinked identities without shared effective team IDs or a shared native match ID",
+        "Long moves without round or native links"
+      ],
+      "last_registered_snapshot_acquired_at": "2026-11-15 09:14:39.862479+00:00",
+      "registered_provider_count": 42,
+      "registered_snapshot_count": 96836,
+      "report_sha256": "d0de47b3b3e1d90d475b298215b31cd095f13e86dca7f3dcbde3e6c2c7e1681d",
+      "same_competition_window_days": 7,
+      "unresolved_by_reason": {
+        "MULTIPLE_MEMBERS_REQUIRE_INDEPENDENT_LINKS": 78,
+        "NO_RETAINED_NATIVE_SCHEDULE_LINK": 722,
+        "retained member fixture contradicts scheduled teams, season or results": 37,
+        "reviewed target must be a verified canonical fixture": 87
+      }
+    },
+    "restored_after_replay": {
+      "candidate_edges": 18274,
+      "counts": {
+        "CONFIRMED_DUPLICATE": 0,
+        "LEGITIMATE_DISTINCT": 0,
+        "RESOLVED": 17008,
+        "UNRESOLVED": 924,
+        "fixture_rows": 309303,
+        "ordered_team_pairs": 179729
+      },
+      "cross_competition_window_days": 1,
+      "first_registered_snapshot_acquired_at": "2026-01-01 00:00:00+00:00",
+      "gaps": [
+        "Rows outside product fixtures",
+        "Unlinked identities without shared effective team IDs or a shared native match ID",
+        "Long moves without round or native links"
+      ],
+      "last_registered_snapshot_acquired_at": "2026-11-15 08:45:22.098054+00:00",
+      "registered_provider_count": 42,
+      "registered_snapshot_count": 96823,
+      "report_sha256": "2c308622a911865294bd69e7a4a81844f5383e5857688767b406661c6b32e113",
+      "same_competition_window_days": 7,
+      "unresolved_by_reason": {
+        "MULTIPLE_MEMBERS_REQUIRE_INDEPENDENT_LINKS": 78,
+        "NO_RETAINED_NATIVE_SCHEDULE_LINK": 722,
+        "retained member fixture contradicts scheduled teams, season or results": 37,
+        "reviewed target must be a verified canonical fixture": 87
+      }
+    },
+    "restored_fixture_range": {
+      "competition_count": 1045,
+      "first_kickoff": "2010-08-14T11:45:00+00:00",
+      "history_only_rows_outside_fixture_scan": 243474,
+      "last_kickoff": "2027-06-05T12:00:00+00:00",
+      "season_count": 2233
+    }
+  },
+  "cases": [
+    {
+      "api_football": {
+        "provider_match_id": "1561730",
+        "sha256": "5650a5a6a506fa7d346825651df71b2c247f24360fbb574cad10baeaae8a25fd",
+        "snapshot_id": "e2a56257-2613-549f-b1e9-fc0022f66f44"
+      },
+      "fotmob_match_id": "5862758",
+      "fotmob_origin": {
+        "sha256": "94cc975642a113560d8825e89a424f67fcde7d7caefda5c1700a2fc675bb7684",
+        "snapshot_id": "5e6b381d-402a-5665-9e88-9c8f04e48943"
+      },
+      "fotmob_revision": {
+        "sha256": "15ea072915ff53532a006217b4e125cf62a9a3cbf16922c92602170ddf1e66d3",
+        "snapshot_id": "1547e49e-795e-5f4d-a246-87ba364e066f"
+      },
+      "member_fixture_id": "ddef4849-69f5-52da-bd2c-a04df32d4106",
+      "preview_fingerprint": "b82b1c2910477dbb045371f2b6a06efa5495217a2e364f2dc85865edb25bfe34",
+      "previous_kickoff_at": "2026-11-14T16:00:00+00:00",
+      "representative_fixture_id": "8ca77a0a-eb28-5ab4-98da-4f63e8e7fa76",
+      "request_id": "63b16424-63be-4ea6-98ca-ffecc5e6b16c",
+      "review_event_id": "01a1de85-d3cb-7fca-82ba-9ea9e1676643",
+      "revised_kickoff_at": "2026-11-15T18:30:00+00:00",
+      "round_name": "16",
+      "season_id": "73d49b22-2e63-5139-a13c-7078f0e62663"
+    },
+    {
+      "api_football": {
+        "provider_match_id": "1576534",
+        "sha256": "5650a5a6a506fa7d346825651df71b2c247f24360fbb574cad10baeaae8a25fd",
+        "snapshot_id": "e2a56257-2613-549f-b1e9-fc0022f66f44"
+      },
+      "fotmob_match_id": "5888110",
+      "fotmob_origin": {
+        "sha256": "e501bfbb13b811dd97e970d7e8deb13bf36576a1448996ef8f1609c9f085952b",
+        "snapshot_id": "87ff1a0d-816a-54ff-92d7-a511acb0ec44"
+      },
+      "fotmob_revision": {
+        "sha256": "15ea072915ff53532a006217b4e125cf62a9a3cbf16922c92602170ddf1e66d3",
+        "snapshot_id": "1547e49e-795e-5f4d-a246-87ba364e066f"
+      },
+      "member_fixture_id": "7c7e6363-237e-5da0-bad7-d03927b859dd",
+      "preview_fingerprint": "b8d057f64a79d35fdf69ae4387040718313db0dd2a22d3e7ad29bbac05e4cb82",
+      "previous_kickoff_at": "2026-11-15T15:30:00+00:00",
+      "representative_fixture_id": "1f8082ab-2fb3-5991-a931-86d2541b6b0c",
+      "request_id": "569b578e-3f7f-49c7-a612-cdd2bbf0f283",
+      "review_event_id": "01a1de85-a8f9-72fb-a4f4-78974577dc7a",
+      "revised_kickoff_at": "2026-11-15T18:00:00+00:00",
+      "round_name": "11",
+      "season_id": "79254975-201f-5d50-9413-19b2d3850c7a"
+    },
+    {
+      "api_football": {
+        "provider_match_id": "1576537",
+        "sha256": "5650a5a6a506fa7d346825651df71b2c247f24360fbb574cad10baeaae8a25fd",
+        "snapshot_id": "e2a56257-2613-549f-b1e9-fc0022f66f44"
+      },
+      "fotmob_match_id": "5888114",
+      "fotmob_origin": {
+        "sha256": "e501bfbb13b811dd97e970d7e8deb13bf36576a1448996ef8f1609c9f085952b",
+        "snapshot_id": "87ff1a0d-816a-54ff-92d7-a511acb0ec44"
+      },
+      "fotmob_revision": {
+        "sha256": "15ea072915ff53532a006217b4e125cf62a9a3cbf16922c92602170ddf1e66d3",
+        "snapshot_id": "1547e49e-795e-5f4d-a246-87ba364e066f"
+      },
+      "member_fixture_id": "d5d46a9e-c937-563f-ba25-25ac79f76a91",
+      "preview_fingerprint": "11550e4ac7b4f994cfd86101f12edd66a84d4dc078a18ed7e003b989dfb5f90c",
+      "previous_kickoff_at": "2026-11-15T15:30:00+00:00",
+      "representative_fixture_id": "5ae272af-e89f-56f5-8ff0-91c183a4dc0b",
+      "request_id": "fd75ab12-8a14-4dbb-ac68-e93193b9d334",
+      "review_event_id": "01a1de85-c400-74c8-a3d2-477bee0813eb",
+      "revised_kickoff_at": "2026-11-15T11:00:00+00:00",
+      "round_name": "11",
+      "season_id": "79254975-201f-5d50-9413-19b2d3850c7a"
+    },
+    {
+      "api_football": {
+        "provider_match_id": "1602192",
+        "sha256": "5650a5a6a506fa7d346825651df71b2c247f24360fbb574cad10baeaae8a25fd",
+        "snapshot_id": "e2a56257-2613-549f-b1e9-fc0022f66f44"
+      },
+      "fotmob_match_id": "5975095",
+      "fotmob_origin": {
+        "sha256": "a479d081381ace833469d95b7449ad4abd27d5913a00912448a6aad29fd064df",
+        "snapshot_id": "eb5ddd51-6554-52c3-a716-b9002db77653"
+      },
+      "fotmob_revision": {
+        "sha256": "15ea072915ff53532a006217b4e125cf62a9a3cbf16922c92602170ddf1e66d3",
+        "snapshot_id": "1547e49e-795e-5f4d-a246-87ba364e066f"
+      },
+      "member_fixture_id": "1680b398-3dab-50bc-a788-96292b55152f",
+      "preview_fingerprint": "5d7fd919560844dd03708d323d483c2d8eef13f79324c9e8236d6a589010d7c1",
+      "previous_kickoff_at": "2026-11-15T15:30:00+00:00",
+      "representative_fixture_id": "5375b97a-54e3-5119-8b29-076eb338c8ed",
+      "request_id": "6654645a-1ae9-4979-8095-4f9d29846f40",
+      "review_event_id": "01a1de85-7856-740d-84db-af7ee361639a",
+      "revised_kickoff_at": "2026-11-15T15:00:00+00:00",
+      "round_name": "11",
+      "season_id": "c153fe10-c40b-585c-b6b8-eb6816199ab9"
+    },
+    {
+      "api_football": {
+        "provider_match_id": "1602198",
+        "sha256": "5650a5a6a506fa7d346825651df71b2c247f24360fbb574cad10baeaae8a25fd",
+        "snapshot_id": "e2a56257-2613-549f-b1e9-fc0022f66f44"
+      },
+      "fotmob_match_id": "5975101",
+      "fotmob_origin": {
+        "sha256": "a479d081381ace833469d95b7449ad4abd27d5913a00912448a6aad29fd064df",
+        "snapshot_id": "eb5ddd51-6554-52c3-a716-b9002db77653"
+      },
+      "fotmob_revision": {
+        "sha256": "15ea072915ff53532a006217b4e125cf62a9a3cbf16922c92602170ddf1e66d3",
+        "snapshot_id": "1547e49e-795e-5f4d-a246-87ba364e066f"
+      },
+      "member_fixture_id": "e59be3d4-a187-54b1-8c43-11bbd807701f",
+      "preview_fingerprint": "44cbb9b5a67b3faf13ce8493d52d308c05037fbcc9cb1a6394a677acf91e87e4",
+      "previous_kickoff_at": "2026-11-15T15:30:00+00:00",
+      "representative_fixture_id": "fd37b27e-563a-5582-a942-96e917d76fc7",
+      "request_id": "ee5f44a2-34ac-48ed-92da-33a56fc1500e",
+      "review_event_id": "01a1de85-eb39-704a-9425-46e0e51e8e3b",
+      "revised_kickoff_at": "2026-11-15T15:00:00+00:00",
+      "round_name": "11",
+      "season_id": "c153fe10-c40b-585c-b6b8-eb6816199ab9"
+    },
+    {
+      "api_football": {
+        "provider_match_id": "1602200",
+        "sha256": "5650a5a6a506fa7d346825651df71b2c247f24360fbb574cad10baeaae8a25fd",
+        "snapshot_id": "e2a56257-2613-549f-b1e9-fc0022f66f44"
+      },
+      "fotmob_match_id": "5975103",
+      "fotmob_origin": {
+        "sha256": "a479d081381ace833469d95b7449ad4abd27d5913a00912448a6aad29fd064df",
+        "snapshot_id": "eb5ddd51-6554-52c3-a716-b9002db77653"
+      },
+      "fotmob_revision": {
+        "sha256": "15ea072915ff53532a006217b4e125cf62a9a3cbf16922c92602170ddf1e66d3",
+        "snapshot_id": "1547e49e-795e-5f4d-a246-87ba364e066f"
+      },
+      "member_fixture_id": "a49bcd54-0272-53e6-86e7-287dc385c65c",
+      "preview_fingerprint": "f717ac4c4966ae779b6f565b92ef67c712aebe9d00803896b87406b871bb350c",
+      "previous_kickoff_at": "2026-11-15T15:30:00+00:00",
+      "representative_fixture_id": "05646953-8cd4-5fa3-8108-113686da068f",
+      "request_id": "1e74b7e5-c88a-4d63-920d-dbf648ac12da",
+      "review_event_id": "01a1de85-16f7-7349-8313-3bfe87b91994",
+      "revised_kickoff_at": "2026-11-15T15:00:00+00:00",
+      "round_name": "11",
+      "season_id": "c153fe10-c40b-585c-b6b8-eb6816199ab9"
+    }
+  ],
+  "date": "2026-11-15",
+  "disposable_backup": {
+    "archive_sha256": "ffbb78bc0411d05f48b54069ac1be898a13f74e604caf1b582d0e532790e90bd",
+    "database_identity_checked_against_operating_source": true,
+    "restore": "pg_restore --exit-on-error"
+  },
+  "implemented_git_sha": "4b4d0ecf5ee5c9a37d8e850c5252fddece37fbd1",
+  "migration": 202611160400,
+  "operating_base_git_sha": "eec8beb",
+  "operating_rollout": "AWAITING_OWNER_APPROVAL",
+  "rehearsal": {
+    "archived_forecast_urls_returned_forecasts": {
+      "1680b398-3dab-50bc-a788-96292b55152f": 8,
+      "d5d46a9e-c937-563f-ba25-25ac79f76a91": 5
+    },
+    "identical_review_results_on_repeat": true,
+    "lagos_2026_11_14_and_15_serving": {
+      "after": 1901,
+      "before": 1907,
+      "other_rows_unchanged": true,
+      "removed_members": [
+        "1680b398-3dab-50bc-a788-96292b55152f",
+        "7c7e6363-237e-5da0-bad7-d03927b859dd",
+        "a49bcd54-0272-53e6-86e7-287dc385c65c",
+        "d5d46a9e-c937-563f-ba25-25ac79f76a91",
+        "ddef4849-69f5-52da-bd2c-a04df32d4106",
+        "e59be3d4-a187-54b1-8c43-11bbd807701f"
+      ]
+    },
+    "lagos_2026_11_15_go_api": {
+      "after": 833,
+      "before": 838,
+      "ghana_premier_league": [
+        17,
+        14
+      ],
+      "other_fixture_uuids_and_kickoffs_unchanged": true,
+      "portugal_segunda_liga": [
+        11,
+        9
+      ]
+    },
+    "lagos_home_page": {
+      "kickoffs": [
+        "12:00",
+        "19:00",
+        "16:00",
+        "16:00",
+        "16:00"
+      ],
+      "portugal_segunda_liga_rows": 9,
+      "seed_cases_rendered_once": 5
+    },
+    "prior_mapping_and_recovery_work_checks": {
+      "cases": [
+        {
+          "member": "a49bcd54-0272-53e6-86e7-287dc385c65c",
+          "recovery_work_items": 1,
+          "representative": "05646953-8cd4-5fa3-8108-113686da068f"
+        },
+        {
+          "member": "1680b398-3dab-50bc-a788-96292b55152f",
+          "recovery_work_items": 1,
+          "representative": "5375b97a-54e3-5119-8b29-076eb338c8ed"
+        },
+        {
+          "member": "7c7e6363-237e-5da0-bad7-d03927b859dd",
+          "recovery_work_items": 1,
+          "representative": "1f8082ab-2fb3-5991-a931-86d2541b6b0c"
+        },
+        {
+          "member": "d5d46a9e-c937-563f-ba25-25ac79f76a91",
+          "recovery_work_items": 1,
+          "representative": "5ae272af-e89f-56f5-8ff0-91c183a4dc0b"
+        },
+        {
+          "member": "ddef4849-69f5-52da-bd2c-a04df32d4106",
+          "recovery_work_items": 1,
+          "representative": "8ca77a0a-eb28-5ab4-98da-4f63e8e7fa76"
+        },
+        {
+          "member": "e59be3d4-a187-54b1-8c43-11bbd807701f",
+          "recovery_work_items": 1,
+          "representative": "fd37b27e-563a-5582-a942-96e917d76fc7"
+        }
+      ],
+      "earlier_eligible_history_rows": 0,
+      "known_time": "2026-11-15T09:22:46.551620+00:00",
+      "prior_bindings_verified": 6
+    },
+    "replay": {
+      "bindings_preserved": 6,
+      "observation_counts": {
+        "attempted_requests": 0,
+        "canonical_fixtures_created": 0,
+        "failed": 0,
+        "failure_reasons": {},
+        "fetched": 0,
+        "history_inserted": 0,
+        "inserted": 6,
+        "matched": 9,
+        "resources": 0,
+        "skipped": 6,
+        "stored_observations_reconciled": 0,
+        "successful_requests": 0,
+        "unmatched": 3,
+        "updated": 0
+      }
+    },
+    "unchanged_dependants": {
+      "external_prediction_bindings": {
+        "rows": 0,
+        "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "product_forecasts": {
+        "rows": 44,
+        "sha256": "8daf14cc2c70e34eba5935102d47c29d1974e564cb63a91bf78f812c77fec762"
+      },
+      "product_provider_resource_observations": {
+        "rows": 15,
+        "sha256": "944cd1f55b06f1011c95a343b270004551325c8e12125acd3eb3b58a2eab09b9"
+      },
+      "product_team_match_history": {
+        "rows": 0,
+        "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    }
+  },
+  "scope": "Disposable PostgreSQL restore, reviewed fixture repair and retained sequence replay",
+  "serving_route": "LEGACY",
+  "status": "PASS",
+  "supplied_snapshots_verified": {
+    "3e80719b-a5ef-5422-bfa6-929a0ca791e9": "31b7138f7fecbdaecf295a5d380f1afef0884305229a58d1e70413dc58395b75",
+    "87ff1a0d-816a-54ff-92d7-a511acb0ec44": "e501bfbb13b811dd97e970d7e8deb13bf36576a1448996ef8f1609c9f085952b",
+    "e2a56257-2613-549f-b1e9-fc0022f66f44": "5650a5a6a506fa7d346825651df71b2c247f24360fbb574cad10baeaae8a25fd"
+  }
+}
