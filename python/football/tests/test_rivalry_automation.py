@@ -6,11 +6,13 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
+import football.rivalries.linking as linking
+import football.rivalries.maintenance as maintenance
+import football.rivalries.study as study
 import pytest
-from football.rivalries import linking, maintenance, study
 from football.rivalries.linking import (
     Candidate,
     TargetClub,
@@ -20,6 +22,7 @@ from football.rivalries.linking import (
     words,
 )
 from football.rivalries.study import Row, bootstrap, calibration, summarize, verdict
+from psycopg import Connection
 
 SPARTA, SLAVIA, PODGORICA, BUDUCNOST, SUTJESKA = (UUID(int=n) for n in range(1, 6))
 
@@ -57,6 +60,9 @@ class FakeConnection:
     @contextmanager
     def transaction(self) -> Iterator[None]:
         yield
+
+    def typed(self) -> Connection[Any]:
+        return cast(Connection[Any], self)
 
 
 def _club(key: str, name: str, country: str, rivals: set[str]) -> tuple[Any, ...]:
@@ -120,7 +126,7 @@ def _linking_connection(bound: list[tuple[UUID, str]]) -> FakeConnection:
 
 def test_name_variants_need_a_meeting_and_never_rely_on_a_city() -> None:
     connection = _linking_connection([(SUTJESKA, "sutjeska")])
-    summary = link_by_meetings(connection, "test")
+    summary = link_by_meetings(connection.typed(), "test")
     links = {
         (params[0], params[1])
         for sql, params in connection.writes
@@ -213,9 +219,9 @@ def test_study_reruns_after_growth(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(study, "load_rows", lambda connection: _rows(30, 3, 0.1))
     last: list[tuple[Any, ...]] = []
     connection = FakeConnection([("subject_type='STUDY'", lambda: last)])
-    assert study.run_if_due(connection, "test")["status"] == "RECORDED"
+    assert study.run_if_due(connection.typed(), "test")["status"] == "RECORDED"
     last.append((10,))
-    assert study.run_if_due(connection, "test") == {
+    assert study.run_if_due(connection.typed(), "test") == {
         "status": "SKIPPED",
         "rivalry_fixtures": 10,
         "next_run_at": 35,
@@ -256,12 +262,12 @@ def test_maintenance_order_and_discovery_schedule(
     last = [(now - timedelta(days=8),)]
     connection = FakeConnection([("subject_type='DISCOVERY' AND action='COMPLETED'", lambda: last)])
     request = maintenance.MaintenanceRequest(tmp_path / "r.json", tmp_path)
-    result = maintenance.run_maintenance(connection, request, now)
+    result = maintenance.run_maintenance(connection.typed(), request, now)
     assert calls == ["load", "import", "fetch", "verify", "bind", "link", "study"]
     assert result["status"] == "COMPLETED" and result["discovery"]["verified"] == ["x"]
     last[0] = (now - timedelta(days=1),)
     calls.clear()
-    maintenance.run_maintenance(connection, request, now)
+    maintenance.run_maintenance(connection.typed(), request, now)
     assert "fetch" not in calls
 
 
@@ -287,7 +293,7 @@ def test_binding_refresh_links_retires_and_respects_decisions() -> None:
             ),
         ]
     )
-    summary = refresh_bindings(connection, "test")
+    summary = refresh_bindings(connection.typed(), "test")
     inserted = [
         p for sql, p in connection.writes if "INSERT INTO football.rivalry_team_bindings" in sql
     ]
@@ -332,7 +338,7 @@ def test_auto_verification_rule_and_hints() -> None:
             )
         ]
     )
-    assert auto_verify(connection, [article], datetime(2026, 11, 15).date()) == ["derby"]
+    assert auto_verify(connection.typed(), [article], datetime(2026, 11, 15).date()) == ["derby"]
     hints = [p[1] for sql, p in connection.writes if "review_hint=%s" in sql]
     assert hints == ["other", "listed"]
     assert any("AUTO_VERIFIED" in sql for sql, _ in connection.writes)
