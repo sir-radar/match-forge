@@ -18,6 +18,7 @@ from football.product.operational_identity import OperationalIdentityMixin
 from football.product.operational_support import (
     FixtureObservation,
 )
+from football.product.reviewed_schedule import ReviewedScheduleMove, reviewed_schedule_move
 from football.providers.pitchapi import (
     PitchApiFixture,
 )
@@ -36,7 +37,7 @@ class OperationalReviewedMappingMixin(OperationalIdentityMixin):
         verifier: RetainedIdentityVerifier | None = None,
     ) -> dict[str, Any]:
         """Qualify the exact same retained inputs as apply without publishing a decision."""
-        source, candidate, _, verifier = self._prepare_reviewed_mapping(
+        source, candidate, _, verifier, move = self._prepare_reviewed_mapping(
             provider_match_id, fixture_id, source_snapshot_id, verifier=verifier
         )
         return {
@@ -46,6 +47,7 @@ class OperationalReviewedMappingMixin(OperationalIdentityMixin):
             "source_snapshot_id": str(source[16]),
             "input_sha256": sha256_json([list(map(str, source)), list(map(str, candidate))]),
             "source_bytes_verified": verifier.source_bytes_verified,
+            **({"schedule_move": move.evidence} if move is not None else {}),
         }
 
     def _prepare_reviewed_mapping(
@@ -55,7 +57,13 @@ class OperationalReviewedMappingMixin(OperationalIdentityMixin):
         source_snapshot_id: UUID | None,
         *,
         verifier: RetainedIdentityVerifier | None = None,
-    ) -> tuple[tuple[Any, ...], tuple[Any, ...], PitchApiFixture, RetainedIdentityVerifier]:
+    ) -> tuple[
+        tuple[Any, ...],
+        tuple[Any, ...],
+        PitchApiFixture,
+        RetainedIdentityVerifier,
+        ReviewedScheduleMove | None,
+    ]:
         source, candidate = self._reviewed_mapping_inputs(
             provider_match_id, fixture_id, source_snapshot_id
         )
@@ -101,7 +109,8 @@ class OperationalReviewedMappingMixin(OperationalIdentityMixin):
                 is None
             ):
                 raise ValueError("reviewed mapping requires verified retained provider identifiers")
-        return source, candidate, row, verifier
+        move = self._reviewed_schedule_move(row, snapshot_id, candidate, verifier)
+        return source, candidate, row, verifier, move
 
     def apply_reviewed_mapping(
         self,
@@ -113,7 +122,7 @@ class OperationalReviewedMappingMixin(OperationalIdentityMixin):
         verifier: RetainedIdentityVerifier | None = None,
     ) -> None:
         """Apply an explicit operator-reviewed fixture mapping using stored evidence."""
-        source, candidate, row, verifier = self._prepare_reviewed_mapping(
+        source, candidate, row, verifier, move = self._prepare_reviewed_mapping(
             provider_match_id, fixture_id, source_snapshot_id, verifier=verifier
         )
         verifier.seal()
@@ -124,6 +133,8 @@ class OperationalReviewedMappingMixin(OperationalIdentityMixin):
             candidate,
         ):
             raise ValueError("reviewed mapping inputs changed; prepare again before locking")
+        if self._reviewed_schedule_move(row, snapshot_id, candidate, verifier) != move:
+            raise ValueError("reviewed schedule evidence changed; prepare again before locking")
         members = self._retained_fixture_members(row)
         self._persist_deterministic_mapping(
             row,
@@ -131,6 +142,7 @@ class OperationalReviewedMappingMixin(OperationalIdentityMixin):
             candidate,
             mapping_method="manual",
             competition_only=competition_only,
+            preserve_observations=move is not None or self._has_reviewed_schedule(row, fixture_id),
         )
         review = self._record_mapping_decision(
             row,
@@ -153,10 +165,60 @@ class OperationalReviewedMappingMixin(OperationalIdentityMixin):
         )
         if competition_only:
             return
-        for member in members:
-            self._resolve_reviewed_member(member, candidate, row, snapshot_id, review)
+        self._apply_reviewed_members(row, candidate, snapshot_id, review, members, move)
         self._update_canonical_fixture(row, fixture_id, snapshot_id)
         self._insert_qualified_history(row, fixture_id, snapshot_id)
+
+    def _has_reviewed_schedule(self, row: FixtureObservation, fixture: UUID) -> bool:
+        return (
+            self.connection.execute(
+                """SELECT 1 FROM football.fixture_identity_resolutions
+               WHERE representative_fixture_id=%s AND active
+                 AND resolution_status='DUPLICATE_RESOLVED'
+                 AND evidence_json ? 'schedule_move'
+                 AND evidence_json->>'provider'=%s AND evidence_json->>'provider_match_id'=%s
+               LIMIT 1""",
+                (fixture, self.provider_code, row.provider_match_id),
+            ).fetchone()
+            is not None
+        )
+
+    def _reviewed_schedule_move(
+        self,
+        row: FixtureObservation,
+        snapshot: UUID,
+        candidate: tuple[Any, ...],
+        verifier: RetainedIdentityVerifier,
+    ) -> ReviewedScheduleMove | None:
+        if self.provider_code != "fotmob":
+            return None
+        move = reviewed_schedule_move(self.connection, verifier, row, snapshot, candidate[0])
+        if move is None:
+            return None
+        if (
+            not self._verified_provider_entities(row)
+            or self._candidate_mapping_conflict(row, candidate) is not None
+            or set(self._retained_fixture_members(row)) - {move.member, candidate[0]}
+        ):
+            raise ValueError(
+                "schedule move has conflicting provider mappings or additional members"
+            )
+        return move
+
+    def _apply_reviewed_members(
+        self,
+        row: FixtureObservation,
+        target: tuple[Any, ...],
+        snapshot: UUID,
+        review: UUID,
+        members: list[UUID],
+        move: ReviewedScheduleMove | None,
+    ) -> None:
+        if move is not None:
+            self._resolve_reviewed_member(move.member, target, row, snapshot, review, move=move)
+            return
+        for member in members:
+            self._resolve_reviewed_member(member, target, row, snapshot, review)
 
     def _reviewed_mapping_inputs(
         self, provider_match_id: str, fixture_id: UUID, source_snapshot_id: UUID | None

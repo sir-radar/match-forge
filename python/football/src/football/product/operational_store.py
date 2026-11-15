@@ -19,6 +19,7 @@ from football.product.domain import (
     sha256_json,
     stable_id,
 )
+from football.product.fixture_schedule import record_fixture_mapping_decision
 from football.product.live_resources import (
     LiveUpdate,
     live_update_order,
@@ -111,46 +112,17 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
         reason: str,
         evidence: Mapping[str, Any],
     ) -> UUID:
-        semantic = sha256_json(
-            {
-                "provider": self.provider_code,
-                "match": row.provider_match_id,
-                "fixture": str(fixture_id) if fixture_id else None,
-                "disposition": disposition,
-                "reason": reason,
-                "evidence": evidence,
-                "snapshot": str(snapshot_id),
-            }
+        return record_fixture_mapping_decision(
+            self.connection,
+            self.provider_code,
+            row.provider_match_id,
+            row.observed_at,
+            snapshot_id,
+            fixture_id,
+            disposition,
+            reason,
+            evidence,
         )
-        with self.connection.cursor() as cursor:
-            cursor.execute(
-                """INSERT INTO football.product_provider_mapping_decisions (
-                       semantic_sha256, provider_code, provider_match_id,
-                       candidate_fixture_id, disposition, reason, evidence,
-                       source_snapshot_id, observed_at
-                   ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-                   ON CONFLICT (semantic_sha256) DO NOTHING RETURNING decision_id""",
-                (
-                    semantic,
-                    self.provider_code,
-                    row.provider_match_id,
-                    fixture_id,
-                    disposition,
-                    reason,
-                    json.dumps(dict(evidence), sort_keys=True),
-                    snapshot_id,
-                    row.observed_at,
-                ),
-            )
-            inserted = cursor.fetchone()
-            if inserted is None:
-                inserted = cursor.execute(
-                    """SELECT decision_id FROM football.product_provider_mapping_decisions
-                       WHERE semantic_sha256 = %s""",
-                    (semantic,),
-                ).fetchone()
-            assert inserted is not None
-            return cast(UUID, inserted[0])
 
     def _store_observation(
         self, row: FixtureObservation, snapshot_id: UUID, fixture_id: UUID | None

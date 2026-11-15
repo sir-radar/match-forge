@@ -278,12 +278,104 @@ so matches still awaiting a final status continue receiving provider updates
 after midnight, and tomorrow's fixtures are available a day ahead. A final
 status requires provider evidence.
 
-Operational duplicate fixtures are resolved using explicit provider team-ID
-crosswalks plus identical canonical competition, season, and kickoff. Conflicting
-scores, ambiguous candidates, and historical rows remain outside this display
-reconciliation. Source fixtures and mappings are retained; the fixture API shows
-the selected representative from active duplicate resolutions. Historical audits
-preserve operational resolutions outside their own history scope.
+Existing exact-kickoff reconciliation uses explicit provider ID crosswalks and
+compatible teams, competition, season and result context. The verified fixture
+writers also check nearby occurrences before allocating a fixture UUID. A shared
+round can surface a candidate beyond the nearby window. When the source does
+not establish which occurrence it describes, the writer records a decision for
+review and continues the rest of the feed.
+
+A supported FotMob kickoff revision can reuse a trusted native binding. The
+league snapshot supplies the season and round when the daily response omits
+season. The retained observations must agree on ordered teams, competition and
+occurrence. An older retained schedule cannot reverse an accepted revision.
+For an already split pair, Resolution Center can resolve the early scheduled
+row when a trusted API-Football row independently corroborates the revised
+kickoff and round. The dated mapping and resolution keep the original fixture,
+observations and forecast references. Serving uses the existing representative
+view.
+
+### Inventory and reviewed rollout
+
+Run the fixture inventory with the application database configuration and the
+configured retained data root. It reads a repeatable database snapshot and
+writes one JSON object per candidate cluster followed by a coverage summary.
+The inventory includes all product fixture statuses, effective team
+corrections, season mismatches near kickoff, same-round candidates across dates
+and reused native mappings. The summary records discovery windows and gaps. A
+candidate without corroborated links stays open for review.
+
+```sh
+set -a
+. ./.env
+set +a
+. scripts/toolchain.sh
+uv run --locked python -m football.product.fixture_duplicate_audit \
+  --output .local/tmp/fixture-duplicate-before.jsonl
+```
+
+1. Record the release and migration, serving route, all serving fixture UUIDs for
+   the affected dates, current and historical provider bindings, and dependant
+   rows. Verify the raw sources against their registered digests. Prepare a
+   verified backup and restore it into a disposable database before approving
+   operating changes. [Operating backup and restore](#complete-snapshot-bound-recovery-capture)
+2. Select each representative using the verified schedule and existing history,
+   forecast and settlement references. For the November 15 Portugal and Ghana
+   cases, the API-Football UUIDs already carry the corroborated kickoff. The
+   earlier FotMob UUIDs and their forecast references are retained. Hold a
+   cluster with unproven links, additional members or conflicting results.
+3. Preview each independent `RESOLVE_DUPLICATE` case using the native case key,
+   representative `fixture_id` and verified `source_snapshot_id`. Start with
+   the five seeded cases. Preview any further confirmed cases in independent
+   batches of at most 20. The API body is `{"requests":[…]}`. Save each returned
+   `evidence_version` with the proposed binding changes.
+
+   ```sh
+   curl --fail-with-body --json @fixture-preview-requests.json \
+     "$MATCHFORGE_API_URL/v1/admin/resolution/batch-preview"
+   ```
+
+4. After the owner approves the release and repair together, let active ingest
+   and result recovery runs finish. Pause those lanes while deploying the fix
+   and applying the freshly previewed cases. This change uses the existing
+   schema. For each approved request, submit its preview `evidence_version`,
+   a persistent `request_id`, and `approved: true`. Repeat the same request IDs
+   when checking an interrupted batch. Review any stale evidence response
+   against a new preview before approving it again.
+
+   ```sh
+   curl --fail-with-body --json @fixture-approved-requests.json \
+     -H "Authorization: Bearer $MATCHFORGE_ADMIN_CLI_TOKEN" \
+     "$MATCHFORGE_API_URL/v1/admin/resolution/batch-apply"
+   ```
+
+5. Verify that the two native IDs each point to the representative and that
+   earlier validity intervals, retained observations and published forecasts
+   remain queryable. Drain the existing Resolution Center follow-up and
+   dependant refresh queues. Refresh the fixture read model only when the
+   active route uses it. On `LEGACY`, the serving view reads committed
+   resolutions directly.
+6. Replay the bounded original inputs and rerun the audit. Compare the full
+   fixture UUID set against the baseline for the affected Lagos dates. Confirm
+   the only removals are reviewed members. On November 15, the two Portugal
+   matches should render at 12:00 and 19:00 Lagos time and the three Ghana
+   matches at 16:00. The original 11-row Portugal group should have nine rows.
+   Verify the operating API and home page before resuming the paused lanes.
+
+If a batch fails, keep its request IDs and recheck the committed decisions.
+Uncommitted case changes roll back together. For an incorrect applied decision,
+keep the affected lanes paused and prepare a reviewed correction from the
+retained evidence. If database recovery is required, validate the captured
+backup in isolation and use the operating recovery approval before switching
+traffic. A code rollback may restore the writer that created the split, so it
+requires the same paused-lane checks. [Git delivery](git-delivery.md)
+
+The 15 November rehearsal applied and replayed six reviewed repairs in a
+restored database, including a cross-date move in Poland. The five seeded
+Portugal and Ghana fixtures each rendered once on the home page. The rerun
+found zero confirmed clusters and kept 924 unproven clusters open for review.
+The operating rollout awaits owner approval.
+[Fixture repair rehearsal evidence](evidence/fixture-schedule-repair-2026-11-15.json)
 
 ### Historical source checksum meanings
 

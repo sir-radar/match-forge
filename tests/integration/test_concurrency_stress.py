@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from football.product.api_football import ApiFootballClient
+from football.product.api_football import ApiFootballClient, ApiResponse
 from football.product.domain import MODEL_ARTIFACT_PATH
 from football.product.football_data_uk import parse_csv_resource
 from football.product.historical_backfill import HistoricalBackfillStore
@@ -572,3 +572,74 @@ def test_six_independent_provider_scopes_execute_in_parallel(
         assert observer.execute(
             "SELECT count(*) FROM football.work_items WHERE state='SUCCEEDED'"
         ).fetchone() == (6,)
+
+
+def test_fixture_creation_serializes_candidate_lookup(stress_database: str, tmp_path: Path) -> None:
+    kickoff = datetime(2026, 11, 15, 15, 30, tzinfo=UTC)
+    acquired = kickoff - timedelta(days=2)
+    original = _round_fixture(914550001, kickoff, 11)
+    moved = _round_fixture(914550002, kickoff + timedelta(days=3), 11)
+    distinct = _round_fixture(914550003, kickoff + timedelta(hours=20), 12)
+    with psycopg.connect(stress_database) as setup:
+        product = _product(setup, tmp_path)
+        source = ApiResponse(
+            "/fixtures",
+            acquired,
+            json.dumps({"response": [original, moved, distinct]}).encode(),
+            (original, moved, distinct),
+            None,
+        )
+        snapshot = product._record_response("isolated-concurrent-schedule", source)
+    worker_ready = Event()
+    worker_ids: list[int] = []
+
+    def ingest_move() -> bool:
+        with psycopg.connect(stress_database) as worker:
+            worker_ids.append(worker.info.backend_pid)
+            worker_ready.set()
+            return bool(_product(worker, tmp_path)._store_fixtures([moved], snapshot, acquired))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with psycopg.connect(stress_database) as owner:
+            assert _product(owner, tmp_path)._store_fixtures([original], snapshot, acquired)
+            contender = pool.submit(ingest_move)
+            assert worker_ready.wait(timeout=5)
+            _wait_for_lock(stress_database, worker_ids[0])
+        assert not contender.result(timeout=8)
+    with psycopg.connect(stress_database) as database:
+        product = _product(database, tmp_path)
+        assert product._store_fixtures([distinct], snapshot, acquired) == [distinct]
+        first = product._mapped_match_id("api_football", "914550001")
+        second = product._mapped_match_id("api_football", "914550003")
+        assert first is not None and second is not None and first != second
+        assert product._mapped_match_id("api_football", "914550002") is None
+        assert database.execute(
+            """SELECT disposition FROM football.product_provider_mapping_decisions
+               WHERE provider_code='api_football' AND provider_match_id='914550002'"""
+        ).fetchone() == ("REVIEW_REQUIRED",)
+        assert database.execute(
+            "SELECT count(*) FROM football.product_serving_fixtures"
+        ).fetchone() == (2,)
+
+
+def _round_fixture(native: int, kickoff: datetime, round_number: int) -> dict[str, Any]:
+    return {
+        "league": {
+            "id": 914550,
+            "season": 2026,
+            "name": "Concurrent League",
+            "country": "Ghana",
+            "round": f"Regular Season - {round_number}",
+        },
+        "fixture": {
+            "id": native,
+            "date": kickoff.isoformat(),
+            "status": {"short": "NS"},
+            "venue": {},
+        },
+        "teams": {
+            "home": {"id": 914551, "name": "Schedule home"},
+            "away": {"id": 914552, "name": "Schedule away"},
+        },
+        "goals": {"home": None, "away": None},
+    }

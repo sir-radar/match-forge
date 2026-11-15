@@ -73,9 +73,11 @@ class FotmobLiveScore:
     observed_at: datetime
     provider_competition_name: str | None = None
     result_score_basis: str = "UNKNOWN"
+    round_name: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
+        result.pop("round_name")
         for key in (
             "kickoff_at",
             "source_updated_at",
@@ -289,8 +291,10 @@ def _normalize_match(
         provider_clock = None
     source_updated_at = _optional_datetime(status.get("updatedAt"))
     home_score, away_score = _match_scores(home, away, status)
+    round_name = row.get("round", row.get("tournamentStage"))
     return FotmobLiveScore(
         provider_match_id=_provider_id(row.get("id")),
+        round_name=str(round_name).strip() if type(round_name) in {str, int} else None,
         provider_competition_id=league_id,
         provider_home_team_id=_provider_id(home.get("id")),
         provider_away_team_id=_provider_id(away.get("id")),
