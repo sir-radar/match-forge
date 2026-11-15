@@ -17,7 +17,11 @@ from football.product.domain import (
     forecast_history_window,
     forecast_input_sha,
 )
-from football.product.forecast_interpretation import forecast_interpretation, pct
+from football.product.forecast_interpretation import (
+    forecast_interpretation,
+    interpret_or_explain,
+    pct,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 ARTIFACT_BYTES = (ROOT / MODEL_ARTIFACT_PATH).read_bytes()
@@ -236,6 +240,20 @@ def test_markets_reuse_the_published_values(record: dict[Any, Any]) -> None:
     assert double["probability"] == pytest.approx(
         record["summary"]["probabilities"]["home"] + record["summary"]["probabilities"]["draw"]
     )
+
+
+def test_incomplete_stored_forecast_is_explained_not_retried() -> None:
+    source = _source(_history())
+    source["forecast"]["score_matrix"] = []
+    record = interpret_or_explain(source, ARTIFACT, ARTIFACT_SHA)
+    assert record["distribution_status"] == "INVALID"
+    assert record["markets"] == [] and record["summary"] == {}
+    assert [claim["id"] for claim in record["claims"]] == ["distribution_invalid"]
+    contradictory = _source(_history())
+    contradictory["forecast"]["probabilities"]["btts_yes"] += 0.2
+    assert interpret_or_explain(contradictory, ARTIFACT, ARTIFACT_SHA)["markets"] == []
+    valid = interpret_or_explain(_source(_history()), ARTIFACT, ARTIFACT_SHA)
+    assert valid["distribution_status"] == "VALID"
 
 
 WEB_FIXTURE = ROOT / "web/lib/fixtures/forecast-interpretation-v1.json"

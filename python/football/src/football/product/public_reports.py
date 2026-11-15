@@ -22,7 +22,7 @@ from psycopg.rows import dict_row, tuple_row
 from football.contracts.source import canonical_json_bytes, sha256_bytes
 from football.forecasting.postmatch_storage import MONITORING_HORIZONS
 from football.product.domain import MODEL_ARTIFACT_PATH
-from football.product.forecast_interpretation import forecast_interpretation
+from football.product.forecast_interpretation import interpret_or_explain
 from football.product.public_analytics import (
     POLICY_VERSION,
     PerformanceObservation,
@@ -119,8 +119,8 @@ def _interpretation(source: dict[str, Any]) -> dict[str, Any]:
     try:
         artifact_bytes = path.read_bytes()
     except OSError:
-        return forecast_interpretation(source)
-    return forecast_interpretation(
+        return interpret_or_explain(source)
+    return interpret_or_explain(
         source, json.loads(artifact_bytes), hashlib.sha256(artifact_bytes).hexdigest()
     )
 

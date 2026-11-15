@@ -26,6 +26,13 @@ describe("interpretation contract", () => {
     expect(() => parseInterpretationResponse({ fixture_id: record.fixture_id, forecast_id: record.forecast_id, status: "AVAILABLE", interpretation: broken })).toThrow();
   });
 
+  it("accepts an invalid-distribution record without markets", () => {
+    const invalid = { ...structuredClone(record), distribution_status: "INVALID", markets: [], summary: {}, model_evidence: { status: "NOT_ASSESSED" } };
+    const parsed = parseInterpretationResponse({ fixture_id: record.fixture_id, forecast_id: record.forecast_id, status: "AVAILABLE", interpretation: invalid });
+    expect(parsed.interpretation?.distribution_status).toBe("INVALID");
+    expect(parsed.interpretation?.markets).toEqual([]);
+  });
+
   it("only substitutes team names and shows ranges when a selection is not exact", () => {
     expect(withTeams("{home} or {away}", "A", "B")).toBe("A or B");
     expect(formatBounds({ lower: 0.123, upper: 0.123 })).toBe("12.3%");
@@ -123,7 +130,7 @@ describe("historical reliability", () => {
   const payload = { competition_id: "competition-1", status: "AVAILABLE", reliability: { competition_id: "competition-1", analytics_policy_version: "pre-match-revisions-v2", matches: 43, inconsistent_forecasts: 0, dependence: "Each settled match counts once in every row. Rows are correlated and are not independent evidence.", selections: [row] } };
 
   it("loads only when opened and flags small samples instead of hiding them", async () => {
-    const fetch = vi.fn(async () => new Response(JSON.stringify(payload), { status: 200 }));
+    const fetch = vi.fn<(input: RequestInfo | URL) => Promise<Response>>(async () => new Response(JSON.stringify(payload), { status: 200 }));
     vi.stubGlobal("fetch", fetch);
     render(<MarketExplorer interpretation={interpretation} teams={teams} competitionId="competition-1" />);
     expect(fetch).not.toHaveBeenCalled();

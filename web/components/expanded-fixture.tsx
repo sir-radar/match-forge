@@ -202,6 +202,7 @@ function InterpretationState({ fixture, interpretation, render, fallback = null 
   if (interpretation.loading) return <ResourceLoading label="Loading forecast interpretation" />;
   if (interpretation.error) return <><ResourceError message={`Forecast interpretation could not be loaded: ${interpretation.error}`} retry={interpretation.retry} />{fallback}</>;
   const value = interpretation.data;
+  if (value?.interpretation?.distribution_status === "INVALID") return <><section className="panel" role="status"><header><h4>No reading for this forecast</h4><span className="status-badge muted">Incomplete distribution</span></header><p>{value.interpretation.claims[0]?.text ?? "This forecast's stored probabilities cannot be interpreted."}</p></section>{fallback}</>;
   if (value?.interpretation) return <>{render(value.interpretation)}</>;
   return <><section className="panel" role="status"><header><h4>Interpretation not ready</h4><span className="status-badge muted">{value?.status === "PENDING" ? "Being prepared" : "Not generated"}</span></header><p>{value?.status === "PENDING" ? "MatchForge is preparing the full reading and market list for this forecast. The published probabilities above are final; check back shortly or retry." : "No interpretation was generated for this forecast revision. The published probabilities above remain valid."}</p><button type="button" className="mt-2 underline" onClick={interpretation.retry}>Retry</button></section>{fallback}</>;
 }

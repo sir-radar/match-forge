@@ -1025,11 +1025,12 @@ components:
         Contract forecast-interpretation-v1. Text uses {home} and {away} placeholders for
         team names. Every claim names its basis; probabilities are model estimates, not
         betting value or historical accuracy.
-      required: [interpretation_version, projection_version, coverage_version, forecast_id, fixture_id, model_algorithm_version, model_artifact_sha256, forecast_payload_sha256, football_cutoff, knowledge_cutoff, issued_at, publication_mode, summary, claims, model_evidence, markets, market_publication, unavailable]
+      required: [interpretation_version, projection_version, coverage_version, distribution_status, forecast_id, fixture_id, model_algorithm_version, model_artifact_sha256, forecast_payload_sha256, football_cutoff, knowledge_cutoff, issued_at, publication_mode, summary, claims, model_evidence, markets, market_publication, unavailable]
       properties:
         interpretation_version: { type: string, const: forecast-interpretation-v1 }
         projection_version: { type: string, const: score-market-projection-v1 }
         coverage_version: { type: string, const: market-coverage-v1 }
+        distribution_status: { type: string, enum: [VALID, INVALID], description: INVALID records an incomplete or inconsistent stored forecast once; it has no markets. }
         forecast_id: { type: string, format: uuid }
         fixture_id: { type: string, format: uuid }
         model_algorithm_version: { type: string }
@@ -1055,7 +1056,7 @@ components:
           type: object
           required: [status]
           properties:
-            status: { type: string, enum: [INPUTS_VERIFIED, INPUTS_NOT_REPRODUCIBLE] }
+            status: { type: string, enum: [INPUTS_VERIFIED, INPUTS_NOT_REPRODUCIBLE, NOT_ASSESSED] }
             structure_status: { type: string, enum: [ARITHMETIC_VERIFIED, ARITHMETIC_MISMATCH, ARTIFACT_UNAVAILABLE] }
         markets:
           type: array

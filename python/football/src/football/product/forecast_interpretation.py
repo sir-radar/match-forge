@@ -471,6 +471,58 @@ def _uncertainty(grid: ScoreGrid) -> list[dict[str, Any]]:
     return claims
 
 
+def _identity(forecast: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "interpretation_version": INTERPRETATION_VERSION,
+        "projection_version": PROJECTION_VERSION,
+        "coverage_version": TAXONOMY_VERSION,
+        "forecast_id": str(forecast["forecast_id"]),
+        "fixture_id": str(forecast["fixture_id"]),
+        "model_algorithm_version": forecast["model_algorithm_version"],
+        "model_artifact_sha256": forecast["model_artifact_sha256"],
+        "forecast_payload_sha256": forecast["payload_sha256"],
+        "football_cutoff": forecast["football_cutoff"],
+        "knowledge_cutoff": forecast["knowledge_cutoff"],
+        "issued_at": forecast["created_at"],
+        "publication_mode": forecast["publication_mode"],
+    }
+
+
+def interpret_or_explain(
+    source: Mapping[str, Any],
+    artifact: Mapping[str, Any] | None = None,
+    artifact_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Interpret a forecast, or record once that its stored distribution cannot be used.
+
+    An incomplete or self-contradictory stored forecast is a final state for that
+    immutable record, so it is reported instead of retried or repaired.
+    """
+    try:
+        return forecast_interpretation(source, artifact, artifact_sha256)
+    except (KeyError, TypeError, ValueError):
+        return {
+            **_identity(source["forecast"]),
+            "distribution_status": "INVALID",
+            "summary": {},
+            "claims": [
+                _claim(
+                    "distribution_invalid",
+                    "UNCERTAINTY",
+                    "SCORE_DISTRIBUTION",
+                    "This forecast's stored probabilities are incomplete or inconsistent, so "
+                    "MatchForge shows no reading or derived markets for it.",
+                    {},
+                )
+            ],
+            "model_evidence": {"status": "NOT_ASSESSED"},
+            "markets": [],
+            "market_publication": {"basis": "NONE"},
+            "unavailable": unavailable_families(),
+            "aliases": {},
+        }
+
+
 def forecast_interpretation(
     source: Mapping[str, Any],
     artifact: Mapping[str, Any] | None = None,
@@ -499,18 +551,8 @@ def forecast_interpretation(
     claims.extend(_uncertainty(grid))
     markets = project_score_markets(grid, probabilities)
     return {
-        "interpretation_version": INTERPRETATION_VERSION,
-        "projection_version": PROJECTION_VERSION,
-        "coverage_version": TAXONOMY_VERSION,
-        "forecast_id": str(forecast["forecast_id"]),
-        "fixture_id": str(forecast["fixture_id"]),
-        "model_algorithm_version": forecast["model_algorithm_version"],
-        "model_artifact_sha256": forecast["model_artifact_sha256"],
-        "forecast_payload_sha256": forecast["payload_sha256"],
-        "football_cutoff": forecast["football_cutoff"],
-        "knowledge_cutoff": forecast["knowledge_cutoff"],
-        "issued_at": forecast["created_at"],
-        "publication_mode": forecast["publication_mode"],
+        **_identity(forecast),
+        "distribution_status": "VALID",
         "summary": summary,
         "claims": claims,
         "model_evidence": evidence,

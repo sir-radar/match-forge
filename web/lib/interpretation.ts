@@ -30,9 +30,10 @@ export type Market = {
 
 export type Claim = { id: string; level: ClaimLevel; basis: ClaimBasis; text: string };
 export type UnavailableGroup = { reason_code: string; reason: string; status: string; markets: { key: string; label: string; family: string }[] };
-export type ModelEvidence = { status: "INPUTS_VERIFIED" | "INPUTS_NOT_REPRODUCIBLE"; structure_status: string | null; not_used: string[] };
+export type ModelEvidence = { status: "INPUTS_VERIFIED" | "INPUTS_NOT_REPRODUCIBLE" | "NOT_ASSESSED"; structure_status: string | null; not_used: string[] };
 
 export type Interpretation = {
+  distribution_status: "VALID" | "INVALID";
   forecast_id: string;
   fixture_id: string;
   issued_at: string;
@@ -124,6 +125,7 @@ function parseInterpretation(value: unknown): Interpretation {
   const aliases: Record<string, string[]> = {};
   for (const [key, names] of Object.entries(object(item.aliases ?? {}, "aliases"))) aliases[key] = array(names, "aliases").map((name) => text(name, "alias"));
   return {
+    distribution_status: choice(item.distribution_status, ["VALID", "INVALID"] as const, "distribution_status"),
     forecast_id: text(item.forecast_id, "forecast_id"),
     fixture_id: text(item.fixture_id, "fixture_id"),
     issued_at: text(item.issued_at, "issued_at"),
@@ -134,7 +136,7 @@ function parseInterpretation(value: unknown): Interpretation {
       return { id: text(claim.id, "claim id"), level: choice(claim.level, LEVELS, "claim level"), basis: choice(claim.basis, BASES, "claim basis"), text: text(claim.text, "claim text") };
     }),
     model_evidence: {
-      status: choice(evidence.status, ["INPUTS_VERIFIED", "INPUTS_NOT_REPRODUCIBLE"] as const, "evidence status"),
+      status: choice(evidence.status, ["INPUTS_VERIFIED", "INPUTS_NOT_REPRODUCIBLE", "NOT_ASSESSED"] as const, "evidence status"),
       structure_status: typeof evidence.structure_status === "string" ? evidence.structure_status : null,
       not_used: evidence.not_used === undefined ? [] : array(evidence.not_used, "not_used").map((name) => text(name, "not_used")),
     },
