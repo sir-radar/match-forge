@@ -26,6 +26,7 @@ from football.product.operational_support import (
     FixtureObservation,
     _normalize_competition_name,
 )
+from football.product.reviewed_schedule import ReviewedScheduleMove
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
 
@@ -193,9 +194,23 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         candidates = fixture_schedule_candidates(
             self.connection, (competition, season, home, away), row.kickoff_at
         )
-        if any(
-            candidate[0] != fixture and candidate[1] == row.kickoff_at for candidate in candidates
-        ):
+        split_members = [
+            candidate[0]
+            for candidate in candidates
+            if candidate[0] != fixture and candidate[1] == row.kickoff_at
+        ]
+        if split_members:
+            self._record_mapping_decision(
+                row,
+                snapshot,
+                split_members[0],
+                "CONTRADICTORY",
+                "trusted schedule revision already has a separate fixture",
+                {
+                    "existing_fixture_id": str(fixture),
+                    "candidate_fixture_ids": [str(member) for member in split_members],
+                },
+            )
             return None
         self.connection.execute(
             """UPDATE football.product_fixtures
@@ -279,11 +294,25 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         candidate = self.connection.execute(
             """SELECT fixture_id, competition_id, home_team_id, away_team_id
                FROM football.product_fixtures WHERE fixture_id = %s
-                 AND kickoff_at BETWEEN %s AND %s""",
+                 AND kickoff_at BETWEEN %s AND %s
+                 AND NOT (%s='fotmob' AND %s='SCHEDULED' AND kickoff_at<>%s
+                          AND EXISTS (
+                    SELECT 1 FROM football.product_provider_mapping_decisions d
+                    WHERE d.provider_code='fotmob' AND d.provider_match_id=%s
+                      AND d.disposition='CONTRADICTORY'
+                      AND d.reason='trusted schedule revision already has a separate fixture'
+                      AND d.evidence->>'existing_fixture_id'=fixture_id::text
+                      AND d.observed_at=%s
+                 ))""",
             (
                 fixture_id,
                 row.kickoff_at - self.kickoff_tolerance,
                 row.kickoff_at + self.kickoff_tolerance,
+                self.provider_code,
+                row.status,
+                row.kickoff_at,
+                row.provider_match_id,
+                row.observed_at,
             ),
         ).fetchone()
         return candidate is not None and self._candidate_mapping_conflict(row, candidate) is None
@@ -1123,6 +1152,8 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         row: FixtureObservation,
         snapshot: UUID,
         review: UUID,
+        *,
+        move: ReviewedScheduleMove | None = None,
     ) -> None:
         if original is None or original == target[0]:
             return
@@ -1133,6 +1164,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             "source_snapshot_id": str(snapshot),
             "original_fixture_id": str(original),
             "reviewed_fixture_id": str(target[0]),
+            **({"schedule_move": move.evidence} if move is not None else {}),
         }
         acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
         provisional = self.connection.execute(
@@ -1143,7 +1175,8 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         ).fetchone()
         if provisional is None or provisional[0] not in {"PROVISIONAL", "VERIFIED"}:
             return
-        if provisional[1] != row.kickoff_at or (
+        expected_kickoff = move.old_kickoff if move is not None else row.kickoff_at
+        if provisional[1] != expected_kickoff or (
             provisional[2] == row.status == "FINISHED"
             and (provisional[3], provisional[4]) != (row.home_score, row.away_score)
         ):

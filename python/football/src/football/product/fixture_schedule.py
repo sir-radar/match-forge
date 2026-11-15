@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 from uuid import UUID
@@ -29,30 +29,83 @@ class FotmobSchedule:
 
 
 def retained_fotmob_schedule(
-    connection: Connection[Any], root: Path, snapshot: UUID, native: str
+    connection: Connection[Any],
+    root: Path,
+    snapshot: UUID,
+    native: str,
+    *,
+    verifier: RetainedIdentityVerifier | None = None,
 ) -> FotmobSchedule | None:
+    retained = _retained_schedule_resource(
+        connection, verifier or RetainedIdentityVerifier(root), "fotmob", snapshot
+    )
+    if retained is None:
+        return None
+    record, raw = retained
+    try:
+        response = FotmobResponse(record[6], record[9], record[7], raw, json.loads(raw))
+        return _fotmob_schedule(response, record[2], native)
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def _retained_schedule_resource(
+    connection: Connection[Any], verifier: RetainedIdentityVerifier, provider: str, snapshot: UUID
+) -> tuple[tuple[Any, ...], bytes] | None:
     records = connection.execute(
         """SELECT s.manifest_path,s.manifest_sha256,s.source_identity,s.source_revision,
                   s.git_sha,r.id,r.provider_path,r.sha256,r.size_bytes,r.acquired_at
            FROM football.source_snapshots s
-           JOIN football.providers p ON p.id=s.provider_id AND p.code='fotmob'
+           JOIN football.providers p ON p.id=s.provider_id AND p.code=%s
            JOIN football.source_resources r ON r.source_snapshot_id=s.id
            WHERE s.id=%s AND s.status='validated' AND r.parse_status='parsed'
              AND r.validation_status IN ('valid','warnings')
              AND r.acquired_at <= statement_timestamp() LIMIT 2""",
-        (snapshot,),
+        (provider, snapshot),
     ).fetchall()
     if len(records) != 1:
         return None
     record = records[0]
     try:
-        raw = RetainedIdentityVerifier(root).payload("fotmob", record)
-        if raw is None:
-            return None
-        payload = json.loads(raw)
-        response = FotmobResponse(record[6], record[9], record[7], raw, payload)
-        return _fotmob_schedule(response, record[2], native)
+        raw = verifier.payload(provider, record)
     except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return (record, raw) if raw is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class ApiFootballSchedule:
+    native_context: tuple[str, str, str, str]
+    kickoff: datetime
+    season: str
+    round_name: str
+    sha256: str
+
+
+def retained_api_football_schedule(
+    connection: Connection[Any], verifier: RetainedIdentityVerifier, snapshot: UUID, native: str
+) -> ApiFootballSchedule | None:
+    retained = _retained_schedule_resource(connection, verifier, "api_football", snapshot)
+    if retained is None:
+        return None
+    record, raw = retained
+    try:
+        rows = [row for row in json.loads(raw)["response"] if str(row["fixture"]["id"]) == native]
+        if len(rows) != 1:
+            return None
+        row = rows[0]
+        fixture, league, teams = row["fixture"], row["league"], row["teams"]
+        kickoff = datetime.fromisoformat(fixture["date"])
+        if fixture["status"]["short"] != "NS" or kickoff.utcoffset() is None:
+            return None
+        return ApiFootballSchedule(
+            (native, str(league["id"]), str(teams["home"]["id"]), str(teams["away"]["id"])),
+            kickoff.astimezone(UTC),
+            str(league["season"]),
+            str(league["round"]).removeprefix("Regular Season - "),
+            record[7],
+        )
+    except (ValueError, TypeError, KeyError):
         return None
 
 
