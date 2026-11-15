@@ -101,6 +101,11 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/sync/history", application.startSync(SyncHistoryBackfill))
 	mux.HandleFunc("POST /v1/admin/sync/result-recovery", application.startSync(SyncResultRecovery))
 	mux.HandleFunc("POST /v1/admin/sync/forecast-refresh", application.startSync(SyncForecastRefresh))
+	mux.HandleFunc("POST /v1/admin/sync/rivalry-maintenance", application.startSync(SyncRivalryMaintenance))
+	mux.HandleFunc("GET /v1/admin/rivalries", application.listRivalries)
+	mux.HandleFunc("GET /v1/admin/rivalries/{rivalry_id}", application.rivalryDetail)
+	mux.HandleFunc("POST /v1/admin/rivalries/{rivalry_id}/actions", application.rivalryAction)
+	mux.HandleFunc("POST /v1/admin/rivalry-bindings", application.rivalryBindingAction)
 	mux.HandleFunc("GET /v1/admin/external-sources", application.externalPredictionSources)
 	mux.HandleFunc("GET /v1/admin/external-sources/registry", application.externalSourceRegistry)
 	mux.HandleFunc("GET /v1/admin/external-sources/performance", application.externalSourcePerformance)
@@ -147,6 +152,9 @@ func (application *App) Run(ctx context.Context) error {
 	}
 	if application.config.ResultRecoveryInterval > 0 {
 		go application.runResultRecoverySchedule(ctx)
+	}
+	if application.config.RivalryMaintenanceInterval > 0 {
+		go application.runRivalryMaintenanceSchedule(ctx)
 	}
 	if _, ok := application.syncRunner.(pendingForecastRefreshRunner); ok {
 		go application.runForecastRefreshSchedule(ctx)
@@ -282,6 +290,24 @@ func (application *App) runResultRecoverySchedule(ctx context.Context) {
 			return
 		case <-ticker.C:
 		case <-retry:
+		}
+	}
+}
+
+// runRivalryMaintenanceSchedule imports the registry, refreshes team bindings
+// and, weekly, discovers candidates. A busy RIVALRIES lane waits for the next tick.
+func (application *App) runRivalryMaintenanceSchedule(ctx context.Context) {
+	ticker := time.NewTicker(application.config.RivalryMaintenanceInterval)
+	defer ticker.Stop()
+	for {
+		_, err := application.syncRunner.Start(ctx, SyncRequest{Type: SyncRivalryMaintenance})
+		if err != nil && !errors.Is(err, errSyncAlreadyRunning) && ctx.Err() == nil {
+			application.logger.Warn("scheduled rivalry maintenance failed to start", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
 }

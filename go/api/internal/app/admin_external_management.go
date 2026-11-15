@@ -126,15 +126,7 @@ func (input externalSourceInput) requiresApproval() bool {
 }
 
 func (application *App) authorizeExternalAction(response http.ResponseWriter, request *http.Request, input externalSourceInput) bool {
-	if !validAdminToken(application.config.AdminCLIToken, request.Header.Get("Authorization")) {
-		application.resolutionError(response, http.StatusForbidden, "owner_approval_required", "Owner approval is required", false, "")
-		return false
-	}
-	if !input.Confirmed || strings.TrimSpace(input.Reason) == "" || len(input.Reason) > 1000 {
-		application.publicError(response, http.StatusBadRequest, "Confirm the action and give a reason of at most 1000 bytes")
-		return false
-	}
-	return true
+	return application.authorizeOwnerChange(response, request, input.Confirmed, input.Reason)
 }
 
 func externalCodeForURL(raw string) string {
