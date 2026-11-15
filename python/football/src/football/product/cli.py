@@ -26,6 +26,7 @@ from football.product.api_football import (
     PostgresApiFootballBudget,
 )
 from football.product.competition_geography import refresh_competition_geography
+from football.product.context_sync import ContextSyncConfig
 from football.product.development_provider_preview import development_provider_preview
 from football.product.domain import MODEL_ARTIFACT_PATH
 from football.product.external_prediction_recovery import reconcile_external_predictions
@@ -1130,13 +1131,19 @@ def _history_worker_factory(
     data_root: Path,
     sync_run_id: UUID | None,
 ) -> HistoryWorkerFactory:
+    # History backfill is bulk work: it leaves the configured daily reserve for live
+    # sync and for the last in-window result request of each date.
+    floor = ContextSyncConfig.from_environ(os.environ).daily_reserve
+
     @contextmanager
     def create_worker() -> Iterator[HistorySyncWorker]:
         fallback = FootballDataOrgClient(fallback_token) if fallback_token else None
         with psycopg.connect(database_url) as connection:
             yield HistorySyncWorker(
                 connection,
-                ApiFootballClient(api_key, request_budget=PostgresApiFootballBudget(database_url)),
+                ApiFootballClient(
+                    api_key, request_budget=PostgresApiFootballBudget(database_url, floor)
+                ),
                 data_root,
                 MODEL_ARTIFACT_PATH,
                 fallback,

@@ -173,7 +173,7 @@ class RecoveryRoute:
     requestable: Callable[[date], bool] | None = None
     # Returns a deadline while the provider's remaining capacity is reserved for other
     # work (live synchronization); recovery then holds its requests without failing.
-    held_until: Callable[[], datetime | None] | None = None
+    held_until: Callable[[date], datetime | None] | None = None
     # Why requests are held: the live-sync reserve unless a provider deadline applies.
     hold_reason: str | None = None
     # Operational providers whose retained observations can be offered to the identity
@@ -617,7 +617,7 @@ def _acquire_date(
             if fixture.purpose == "CORRECTION"
             or (fixture.fixture_id in current and current[fixture.fixture_id].candidate)
         )
-        held = route.held_until() if needed and route.held_until is not None else None
+        held = route.held_until(day) if needed and route.held_until is not None else None
         if needed and route.requestable is not None and not route.requestable(day):
             result.outside_window = True
         elif held is not None:
@@ -754,11 +754,13 @@ def run_recovery(route: RecoveryRoute, request: RecoveryRequest) -> dict[str, ob
         # nor makes the next run select the same dates again.
         until, reason = cooldown
         report.deferred_until = until
+        # The reserve itself is rechecked per date by the route (an expiring date may
+        # still use its last-chance request); a provider deadline holds every date.
         if reason != API_FOOTBALL_LIVE_RESERVE:
             reason = "PROVIDER_COOLDOWN"
             report.counts.failed += 1
+            route = replace(route, held_until=lambda _day: until, hold_reason=reason)
         report.counts.failure_reasons[reason] = 1
-        route = replace(route, held_until=lambda: until, hold_reason=reason)
     for day, fixtures in selected:
         if not _process_date(route, day, fixtures, report):
             break
@@ -1065,6 +1067,51 @@ def _replay_api_football(
             counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1
 
 
+# In the final hours before a date leaves API-Football's plan window, recovery may use
+# one request of the live-sync reserve for that date: it is the last chance to read
+# late kickoffs of that date, and a single request is all a date needs.
+LAST_CHANCE = timedelta(hours=6)
+
+
+def _last_chance(
+    connection: Connection[Any], day: date, window_days: int | None, window_end: datetime
+) -> bool:
+    """Claim the one reserve request of a date in its window's final hours."""
+    if window_days is None or day != window_end.date() - timedelta(days=window_days + 1):
+        return False
+    if datetime.now(UTC) < window_end - LAST_CHANCE:
+        return False
+    row = connection.execute(
+        """INSERT INTO football.product_provider_refresh_state
+               (provider_code,resource_name,last_attempt_at,next_attempt_at)
+           VALUES ('api_football',%s,clock_timestamp(),'infinity')
+           ON CONFLICT (provider_code,resource_name) DO NOTHING RETURNING 1""",
+        (f"result-recovery-last-chance-{day.isoformat()}",),
+    ).fetchone()
+    connection.commit()
+    return row is not None
+
+
+def _reserve_hold(
+    sync: ProductSync, reserve: int, window_days: int | None, day: date
+) -> datetime | None:
+    """The end of the UTC day while remaining requests are within the live-sync reserve."""
+    row = sync.connection.execute(
+        """SELECT remaining_requests FROM football.provider_request_budgets
+           WHERE provider_code='api_football'
+             AND window_date=(statement_timestamp() AT TIME ZONE 'UTC')::date"""
+    ).fetchone()
+    sync.connection.commit()
+    remaining = None if row is None else row[0]
+    if remaining is None or remaining > reserve:
+        return None
+    tomorrow = datetime.now(UTC).date() + timedelta(days=1)
+    end_of_day = datetime.combine(tomorrow, datetime.min.time(), UTC)
+    if remaining > 0 and _last_chance(sync.connection, day, window_days, end_of_day):
+        return None
+    return end_of_day
+
+
 def api_football_route(
     sync: ProductSync,
     refresh: OperationalProviderSync,
@@ -1076,23 +1123,12 @@ def api_football_route(
     ``window_days`` bounds requests to UTC dates no older than that many days before
     today; ``None`` requests any date. ``reserve`` keeps that many of the provider's
     reported remaining daily requests for live synchronization: recovery defers
-    until the next UTC day once remaining requests reach it.
+    until the next UTC day once remaining requests reach it, except for one request of
+    a date in the last hours before it leaves the window.
     """
 
-    def held_until() -> datetime | None:
-        if reserve is None:
-            return None
-        row = sync.connection.execute(
-            """SELECT remaining_requests FROM football.provider_request_budgets
-               WHERE provider_code='api_football'
-                 AND window_date=(statement_timestamp() AT TIME ZONE 'UTC')::date"""
-        ).fetchone()
-        sync.connection.commit()
-        remaining = None if row is None else row[0]
-        if remaining is None or remaining > reserve:
-            return None
-        tomorrow = datetime.now(UTC).date() + timedelta(days=1)
-        return datetime.combine(tomorrow, datetime.min.time(), UTC)
+    def held_until(day: date) -> datetime | None:
+        return None if reserve is None else _reserve_hold(sync, reserve, window_days, day)
 
     def requestable(day: date) -> bool:
         assert window_days is not None

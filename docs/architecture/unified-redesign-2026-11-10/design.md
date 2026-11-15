@@ -215,7 +215,11 @@ the API-Football budget, and the latest provider deadline also gates the next
 pass. A deadline or the live-sync reserve holds requests only: every selected
 date still replays retained evidence, is classified against the provider's
 date window and records its outcome and next check, so a held provider never
-makes later runs select the same dates again. A new exact mapping makes a
+makes later runs select the same dates again. In the last six hours before a
+date leaves API-Football's plan window, recovery may spend one request of the
+live-sync reserve on that date, claimed once per date. History backfill leaves
+`MATCHFORGE_API_FOOTBALL_DAILY_RESERVE` requests unused, so bulk work cannot
+spend the day's quota before late kickoffs are published. A new exact mapping makes a
 blocked fixture due at once, and so does a newer identity admission for its
 teams or competition or a duplicate resolution naming it as representative.
 The duplicate worklist (`identity-backlog`) also reviews provisional overdue

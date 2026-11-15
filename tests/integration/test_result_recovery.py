@@ -379,6 +379,49 @@ def test_a_provider_cooldown_holds_requests_but_not_retained_evidence(
     assert world.state(872)[0] == "RECOVERED"
 
 
+def test_an_expiring_date_gets_one_request_from_the_reserve(
+    recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """15 November: bulk work spent the day's quota and yesterday's late results
+    expired unread. The last in-window chance may use the reserve once."""
+    import football.product.result_recovery as recovery
+
+    monkeypatch.setattr(recovery, "LAST_CHANCE", timedelta(hours=25))  # always the final hours
+    yesterday = datetime.combine(
+        datetime.now(UTC).date() - timedelta(days=1), datetime.min.time(), UTC
+    )
+    today = yesterday + timedelta(days=1)
+    world = ApiFootballWorld(
+        recovery_connection,
+        tmp_path,
+        monkeypatch,
+        {891: (yesterday + timedelta(hours=1), "NS"), 892: (today, "NS")},
+    )
+    world.finish(891, 3, 1)
+    recovery_connection.execute(
+        """INSERT INTO football.provider_request_budgets
+           (provider_code,window_date,requests_used,remaining_requests)
+           VALUES('api_football',(statement_timestamp() AT TIME ZONE 'UTC')::date,50,50)
+           ON CONFLICT (provider_code,window_date) DO UPDATE SET remaining_requests=50"""
+    )
+    recovery_connection.commit()
+    first = world.run(reserve=50, window_days=1)
+    # Only the expiring date is requested; today's date stays within the reserve hold.
+    assert world.calls == [yesterday.date()] and world.state(891)[0] == "RECOVERED"
+    assert first["failed"] == 0
+    # One request per date: a later run in the same final hours is held again.
+    world.due_now(892)
+    world.rows[892]["fixture"]["date"] = (yesterday + timedelta(hours=2)).isoformat()
+    recovery_connection.execute(
+        "UPDATE football.product_fixtures SET kickoff_at=%s WHERE fixture_id=%s",
+        (yesterday + timedelta(hours=2), world.fixture(892)),
+    )
+    recovery_connection.commit()
+    world.run(reserve=50, window_days=1)
+    assert world.calls == [yesterday.date()]
+    assert world.state(892)[0] == "PROVIDER_RATE_LIMITED"
+
+
 def test_a_new_identity_decision_wakes_an_identity_blocked_fixture(
     recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
