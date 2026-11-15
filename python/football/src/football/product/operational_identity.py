@@ -15,6 +15,12 @@ from football.product.domain import (
     sha256_json,
     stable_id,
 )
+from football.product.fixture_schedule import (
+    SCHEDULE_REVISION,
+    fixture_schedule_candidates,
+    retained_fotmob_schedule,
+    schedule_context,
+)
 from football.product.operational_seasons import OperationalSeasonMixin
 from football.product.operational_support import (
     FixtureObservation,
@@ -149,6 +155,123 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 ):
                     return f"verified {table} contradicts exact-name candidate"
         return None
+
+    def _revise_trusted_schedule(
+        self, row: FixtureObservation, snapshot: UUID | None, fixture: UUID
+    ) -> UUID | None:
+        if snapshot is None or self.provider_code != "fotmob" or row.status != "SCHEDULED":
+            return None
+        context = self._schedule_revision_context(row, fixture)
+        if context is None:
+            return None
+        competition, season, home, away, current_kickoff, updated, origin = context
+        previous = retained_fotmob_schedule(
+            self.connection, self.data_root, origin, row.provider_match_id
+        )
+        incoming = retained_fotmob_schedule(
+            self.connection, self.data_root, snapshot, row.provider_match_id
+        )
+        if (
+            previous is None
+            or incoming is None
+            or previous.season is None
+            or previous.round_name != incoming.round_name
+            or incoming.season not in {None, previous.season}
+            or schedule_context(previous.row) != schedule_context(row)
+            or schedule_context(incoming.row) != schedule_context(row)
+            or incoming.row.kickoff_at != row.kickoff_at
+            or previous.row.status != incoming.row.status
+            or incoming.row.status != "SCHEDULED"
+        ):
+            return None
+        label = self._canonical_crosswalk_season_label(row, (None, "VERIFIED"), previous.season)
+        if stable_id("season", competition, label) != season:
+            return None
+        if incoming.row.observed_at <= updated:
+            # An observed older kickoff still belongs to this fixture.
+            return fixture if snapshot == origin else None
+        candidates = fixture_schedule_candidates(
+            self.connection, (competition, season, home, away), row.kickoff_at
+        )
+        if any(
+            candidate[0] != fixture and candidate[1] == row.kickoff_at for candidate in candidates
+        ):
+            return None
+        self.connection.execute(
+            """UPDATE football.product_fixtures
+               SET kickoff_at=%s,round_name=COALESCE(round_name,%s),updated_at=%s
+               WHERE fixture_id=%s AND kickoff_at=%s""",
+            (
+                row.kickoff_at,
+                incoming.round_name,
+                incoming.row.observed_at,
+                fixture,
+                current_kickoff,
+            ),
+        )
+        self._record_mapping_decision(
+            row,
+            snapshot,
+            fixture,
+            "AUTO_ACCEPTED",
+            SCHEDULE_REVISION,
+            {
+                "prior_kickoff_at": current_kickoff.isoformat(),
+                "kickoff_at": row.kickoff_at.isoformat(),
+                "origin_snapshot_id": str(origin),
+                "origin_sha256": previous.sha256,
+                "snapshot_sha256": incoming.sha256,
+                "round_name": incoming.round_name,
+                "season_id": str(season),
+            },
+        )
+        return fixture
+
+    def _schedule_revision_context(
+        self, row: FixtureObservation, fixture: UUID
+    ) -> tuple[UUID, UUID, UUID, UUID, datetime, datetime, UUID] | None:
+        candidate = self.connection.execute(
+            """SELECT f.fixture_id,f.competition_id,f.home_team_id,f.away_team_id,
+                      m.season_id,f.kickoff_at,f.updated_at,d.source_snapshot_id
+               FROM football.product_effective_fixtures f
+               JOIN football.matches m ON m.id=f.fixture_id AND m.competition_id=f.competition_id
+               JOIN football.seasons s ON s.id=m.season_id
+               JOIN LATERAL (
+                   SELECT source_snapshot_id FROM football.product_provider_mapping_decisions
+                   WHERE provider_code='fotmob' AND provider_match_id=%s
+                     AND candidate_fixture_id=f.fixture_id AND disposition='AUTO_ACCEPTED'
+                     AND evidence->>'identity_scope'='verified_provider_ids'
+                   ORDER BY observed_at,decision_id LIMIT 1
+               ) d ON true
+               WHERE f.fixture_id=%s AND f.kickoff_at<>%s
+                 AND f.status='SCHEDULED' AND f.identity_status='VERIFIED'
+                 AND (s.start_date IS NULL OR s.start_date<=%s)
+                 AND (s.end_date IS NULL OR s.end_date>=%s)
+                 AND NOT EXISTS (
+                   SELECT 1 FROM football.product_team_match_history h
+                   WHERE h.fixture_id=f.fixture_id
+                 )
+                 AND NOT EXISTS (
+                   SELECT 1 FROM football.fixture_identity_resolutions r
+                   WHERE r.member_fixture_id=f.fixture_id AND r.active
+                     AND r.resolution_status IN ('DUPLICATE_RESOLVED','AMBIGUOUS_QUARANTINED')
+                 )""",
+            (
+                row.provider_match_id,
+                fixture,
+                row.kickoff_at,
+                row.kickoff_at.date(),
+                row.kickoff_at.date(),
+            ),
+        ).fetchone()
+        if (
+            candidate is None
+            or not self._verified_provider_entities(row)
+            or self._candidate_mapping_conflict(row, candidate[:4]) is not None
+        ):
+            return None
+        _, competition, home, away, season, kickoff, updated, origin = candidate
+        return competition, season, home, away, kickoff, updated, origin
 
     def _trusted_direct_fixture(self, fixture_id: UUID, row: FixtureObservation) -> bool:
         if not self._verified_provider_entities(row):
@@ -361,9 +484,18 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 (observed_at, fixture_id),
             )
 
+    def _direct_schedule_representative(
+        self, fixture: UUID, row: FixtureObservation, snapshot: UUID | None
+    ) -> UUID | None:
+        return self._trusted_duplicate_representative(
+            fixture, row
+        ) or self._revise_trusted_schedule(row, snapshot, fixture)
+
     def _resolve_fixture(
         self, row: FixtureObservation, snapshot_id: UUID | None = None
     ) -> UUID | None:
+        if snapshot_id is not None:
+            acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
         with self.connection.cursor() as cursor:
             cursor.execute(
                 """
@@ -379,7 +511,9 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             )
             direct = cursor.fetchall()
             if len(direct) == 1:
-                representative = self._trusted_duplicate_representative(direct[0][0], row)
+                representative = self._direct_schedule_representative(
+                    direct[0][0], row, snapshot_id
+                )
                 if representative is not None:
                     return representative
             if (
@@ -673,7 +807,8 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
     def _create_provider_scoped_fixture(
         self, row: FixtureObservation, snapshot_id: UUID, *, season_label: str | None = None
     ) -> UUID | None:
-        """Create a provisional fixture only when its competition season is known."""
+        """Create a fixture only when its competition season is known."""
+        acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
         season_label = self._usable_provider_season_label(row, snapshot_id, season_label)
         if season_label is None:
             return None
@@ -745,6 +880,10 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         verified = self._fixture_identity_is_verified(
             row, competition_id, metadata, season_label, home_id, away_id
         )
+        if verified and self._unresolved_schedule_candidate(
+            row, snapshot_id, (competition_id, season_id, home_id, away_id)
+        ):
+            return None
         fixture_id = (
             fixture_identity(competition_id, season_label, row.kickoff_at, home_id, away_id)
             if verified
@@ -871,6 +1010,31 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             },
         )
         return fixture_id if created else fixture_id
+
+    def _unresolved_schedule_candidate(
+        self, row: FixtureObservation, snapshot: UUID, occurrence: tuple[UUID, UUID, UUID, UUID]
+    ) -> bool:
+        candidates = [
+            candidate
+            for candidate in fixture_schedule_candidates(
+                self.connection, occurrence, row.kickoff_at
+            )
+            if candidate[1] != row.kickoff_at
+        ]
+        if not candidates:
+            return False
+        self._record_mapping_decision(
+            row,
+            snapshot,
+            candidates[0][0],
+            "REVIEW_REQUIRED",
+            "nearby verified fixture requires occurrence evidence",
+            {
+                "candidate_fixture_ids": [str(candidate[0]) for candidate in candidates],
+                "kickoff_at": row.kickoff_at.isoformat(),
+            },
+        )
+        return True
 
     def _insert_qualified_history(
         self, row: FixtureObservation, fixture_id: UUID, snapshot_id: UUID

@@ -21,6 +21,11 @@ from football.product.domain import (
     fixture_identity,
     stable_id,
 )
+from football.product.fixture_schedule import (
+    SCHEDULE_REVISION,
+    fixture_schedule_candidates,
+    record_fixture_mapping_decision,
+)
 from football.product.identity_crosswalks import FOOTBALL_DATA_COMPETITIONS
 from football.product.sync_identity import ProductIdentityMixin
 from football.product.sync_support import (
@@ -265,9 +270,18 @@ class ProductStorageMixin(ProductIdentityMixin):
             away_id = self._team_id(away, country, snapshot_id, observed_at)
             kickoff = datetime.fromisoformat(str(fixture["date"])).astimezone(UTC)
             provider_fixture_id = str(_integer(fixture, "id"))
-            match_id = self._mapped_match_id(
-                PROVIDER_CODE, provider_fixture_id
-            ) or fixture_identity(competition_id, str(season), kickoff, home_id, away_id)
+            match_id = self._product_fixture_id(
+                PROVIDER_CODE,
+                provider_fixture_id,
+                snapshot_id,
+                observed_at,
+                (competition_id, season_id, home_id, away_id),
+                season,
+                kickoff,
+                league.get("round"),
+            )
+            if match_id is None:
+                continue
             provider_status = str(_mapping(fixture, "status")["short"])
             status = fixture_status(provider_status)
             score_basis = _api_football_score_basis(provider_status)
@@ -304,6 +318,7 @@ class ProductStorageMixin(ProductIdentityMixin):
                         away_score = EXCLUDED.away_score, venue = EXCLUDED.venue,
                         round_name = EXCLUDED.round_name, updated_at = EXCLUDED.updated_at,
                         result_score_basis = EXCLUDED.result_score_basis
+                    WHERE football.product_fixtures.updated_at <= EXCLUDED.updated_at
                     """,
                     (
                         match_id,
@@ -355,19 +370,19 @@ class ProductStorageMixin(ProductIdentityMixin):
                 UTC
             )
             provider_fixture_id = str(_integer(row, "id"))
-            mapped = self._mapped_match_id(FALLBACK_PROVIDER_CODE, provider_fixture_id)
-            if mapped is not None:
-                registered = self.connection.execute(
-                    "SELECT competition_id,season_id FROM football.matches WHERE id=%s",
-                    (mapped,),
-                ).fetchone()
-                if registered != (competition_id, season_id):
-                    raise ValueError(
-                        "football-data.org fixture season contradicts registered match"
-                    )
-            match_id = mapped or fixture_identity(
-                competition_id, str(season), kickoff, home_id, away_id
+            round_name = str(row.get("matchday") or row.get("stage") or "")
+            match_id = self._product_fixture_id(
+                FALLBACK_PROVIDER_CODE,
+                provider_fixture_id,
+                snapshot_id,
+                observed_at,
+                (competition_id, season_id, home_id, away_id),
+                season,
+                kickoff,
+                round_name,
             )
+            if match_id is None:
+                continue
             status = _football_data_status(str(row.get("status")))
             score_basis = _football_data_score_basis(row)
             score = _mapping(_mapping(row, "score"), "fullTime")
@@ -403,6 +418,7 @@ class ProductStorageMixin(ProductIdentityMixin):
                         away_score = EXCLUDED.away_score, venue = EXCLUDED.venue,
                         round_name = EXCLUDED.round_name, updated_at = EXCLUDED.updated_at,
                         result_score_basis = EXCLUDED.result_score_basis
+                    WHERE football.product_fixtures.updated_at <= EXCLUDED.updated_at
                     """,
                     (
                         match_id,
@@ -414,7 +430,7 @@ class ProductStorageMixin(ProductIdentityMixin):
                         home_score,
                         away_score,
                         row.get("venue"),
-                        str(row.get("matchday") or row.get("stage") or ""),
+                        round_name,
                         observed_at,
                         score_basis,
                     ),
@@ -433,6 +449,103 @@ class ProductStorageMixin(ProductIdentityMixin):
             count += 1
             league_seasons.add((league_id, season))
         return count, sorted(league_seasons)
+
+    def _product_fixture_id(
+        self,
+        provider: str,
+        native: str,
+        snapshot: UUID,
+        observed: datetime,
+        occurrence: tuple[UUID, UUID, UUID, UUID],
+        season: int,
+        kickoff: datetime,
+        round_name: str | None,
+    ) -> UUID | None:
+        mapped = self._mapped_match_id(provider, native)
+        competition, season_id, home, away = occurrence
+        if mapped is not None:
+            return self._validate_product_fixture_binding(
+                provider, native, snapshot, observed, occurrence, mapped
+            )
+        generated = fixture_identity(competition, str(season), kickoff, home, away)
+        candidates = fixture_schedule_candidates(self.connection, occurrence, kickoff)
+        if not candidates or (len(candidates) == 1 and candidates[0][0] == generated):
+            return generated
+        if len(candidates) == 1 and candidates[0][1] == kickoff:
+            candidate = candidates[0][0]
+            if self._corroborates_schedule_revision(candidate, kickoff, round_name):
+                return candidate
+        record_fixture_mapping_decision(
+            self.connection,
+            provider,
+            native,
+            observed,
+            snapshot,
+            candidates[0][0],
+            "REVIEW_REQUIRED",
+            "nearby verified fixture requires occurrence evidence",
+            {
+                "candidate_fixture_ids": [str(candidate[0]) for candidate in candidates],
+                "kickoff_at": kickoff.isoformat(),
+                "round_name": round_name,
+            },
+        )
+        return None
+
+    def _validate_product_fixture_binding(
+        self,
+        provider: str,
+        native: str,
+        snapshot: UUID,
+        observed: datetime,
+        occurrence: tuple[UUID, UUID, UUID, UUID],
+        mapped: UUID,
+    ) -> UUID | None:
+        registered = self.connection.execute(
+            """SELECT m.competition_id,m.season_id,f.home_team_id,f.away_team_id
+               FROM football.matches m LEFT JOIN football.product_effective_fixtures f
+                 ON f.fixture_id=m.id WHERE m.id=%s""",
+            (mapped,),
+        ).fetchone()
+        if registered == occurrence or (
+            registered is not None
+            and registered[:2] == occurrence[:2]
+            and registered[2:] == (None, None)
+        ):
+            return mapped
+        if (
+            provider == FALLBACK_PROVIDER_CODE
+            and registered is not None
+            and registered[:2] != occurrence[:2]
+        ):
+            raise ValueError("football-data.org fixture season contradicts registered match")
+        record_fixture_mapping_decision(
+            self.connection,
+            provider,
+            native,
+            observed,
+            snapshot,
+            None,
+            "CONTRADICTORY",
+            "native fixture binding contradicts competition, season or ordered teams",
+            {"existing_fixture_id": str(mapped)},
+        )
+        return None
+
+    def _corroborates_schedule_revision(
+        self, fixture: UUID, kickoff: datetime, round_name: str | None
+    ) -> bool:
+        round_number = (round_name or "").removeprefix("Regular Season - ")
+        return (
+            self.connection.execute(
+                """SELECT 1 FROM football.product_provider_mapping_decisions
+               WHERE candidate_fixture_id=%s AND disposition='AUTO_ACCEPTED' AND reason=%s
+                 AND (evidence->>'kickoff_at')::timestamptz=%s
+                 AND evidence->>'round_name'=%s LIMIT 1""",
+                (fixture, SCHEDULE_REVISION, kickoff, round_number),
+            ).fetchone()
+            is not None
+        )
 
     def _store_history(
         self, rows: Sequence[Mapping[str, Any]], snapshot_id: UUID, observed_at: datetime
