@@ -1,32 +1,39 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, ApiError } from "@/lib/api";
-import { parseSyncRun, parseSyncRuns } from "@/lib/contracts";
-import { mergeSyncRuns, syncLanes, useSyncAdminState } from "@/hooks/use-sync-admin";
+import { committedChange, FakeEventSource } from "@/test-utils/fake-event-source";
+vi.stubGlobal("EventSource", FakeEventSource);
+const { api, ApiError } = await import("@/lib/api");
+const { parseSyncRun, parseSyncRuns } = await import("@/lib/contracts");
+const { mergeSyncRuns, syncLanes, useSyncAdminState } = await import("@/hooks/use-sync-admin");
 
 const active = parseSyncRun({ run_id: "active", sync_type: "MVP_SYNC", status: "RUNNING", requested_at: "2026-10-13T10:00:00Z", started_at: "2026-10-13T10:00:01Z", finished_at: null, requested_date: "2026-10-13", parameters: {}, summary: {}, error_message: null, log_path: null });
 const completed = { ...active, status: "CANCELLED" as const, finished_at: "2026-10-13T10:01:00Z" };
-const response = parseSyncRuns({ runs: [active], coverage: {
+const response = parseSyncRuns({ checkpoint: "v1;admin:sync=1", runs: [active], coverage: {
   eligible_history: 0, excluded_history: 0, provisional_fixtures: 0, verified_provider_matches: 0, identity_conflicts: 0,
   historical_matches: 0, competitions_with_history: 0, teams_with_10_matches: 0, teams_below_10_matches: 0, scheduled_fixtures: 0, forecast_available: 0, not_enough_history: 0, mapping_failures: 0, source_conflicts: 0, missing_live_scores: 0, fotmob_mapped: 0, fotmob_unmapped: 0, pitchapi_mapped: 0, pitchapi_unmapped: 0, fotmob_history: 0, pitchapi_history: 0, api_football_requests_used: 0, api_football_remaining: -1, api_football_exhausted: false,
 } });
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((done) => { resolve = done; }); return { promise, resolve }; }
 
-describe("admin polling", () => {
-  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
-  it("discovers scheduled work after opening idle and refreshes on visibility", async () => {
+const settle = async (ms = 1) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+const runChange = (offset: number, runId: string, status: string) => committedChange("admin:sync", offset, { entity_type: "sync_run", entity_id: runId, changes: ["run_status"], invalidates: ["sync_run"], payload: { status, sync_type: "MVP_SYNC" } });
+
+describe("admin sync status", () => {
+  // The tab's manager is shared: unmount and let its pending reconnect run.
+  afterEach(async () => { cleanup(); if (vi.isFakeTimers()) await vi.runOnlyPendingTimersAsync(); vi.restoreAllMocks(); vi.useRealTimers(); });
+  it("discovers scheduled work from committed changes without polling", async () => {
     vi.useFakeTimers();
     const status = vi.spyOn(api, "syncRuns").mockResolvedValue({ ...response, runs: [] });
     const state = renderHook(() => useSyncAdminState("2026-10-13"));
-    await act(async () => { await Promise.resolve(); });
+    await settle(); await settle();
     expect(state.result.current.active).toHaveLength(0);
+    expect(decodeURIComponent(FakeEventSource.latest().url)).toBe("/api/events?scopes=admin:sync&checkpoint=v1;admin:sync=1");
+    await settle(10 * 60_000);
+    expect(status).toHaveBeenCalledTimes(1);
     status.mockResolvedValue(response);
-    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    FakeEventSource.latest().emit("change", runChange(2, "active", "RUNNING"));
+    await settle(600);
     expect(state.result.current.active).toHaveLength(1);
     expect(status).toHaveBeenCalledTimes(2);
-    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
-    expect(status).toHaveBeenCalledTimes(3);
-    state.unmount();
   });
   it("preserves terminal status against delayed RUNNING or QUEUED snapshots", () => {
     for (const status of ["SUCCEEDED", "FAILED", "CANCELLED"] as const) {
@@ -35,29 +42,27 @@ describe("admin polling", () => {
       expect(mergeSyncRuns([terminal], [{ ...active, status: "QUEUED" }])[0]).toEqual(terminal);
     }
   });
-  it("polls sequentially, aborts superseded requests and cannot regress a stopped run", async () => {
+  it("reloads only the changed run and cannot regress a stopped run", async () => {
     vi.useFakeTimers();
-    const delayed = deferred<typeof response>();
-    let signal: AbortSignal | undefined;
+    const delayed = deferred<typeof active>();
     const status = vi.spyOn(api, "syncRuns").mockResolvedValue(response);
+    const run = vi.spyOn(api, "syncRun").mockReturnValue(delayed.promise);
     vi.spyOn(api, "stopSyncRun").mockResolvedValue(completed);
     const state = renderHook(() => useSyncAdminState("2026-10-13"));
-    await act(async () => { await Promise.resolve(); });
+    await settle(); await settle();
     expect(state.result.current.active).toHaveLength(1);
-    status.mockImplementationOnce((value) => { signal = value; return delayed.promise; });
-    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
-    expect(status).toHaveBeenCalledTimes(2);
-    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
-    expect(status).toHaveBeenCalledTimes(2); // pending poll never overlaps
+    FakeEventSource.latest().emit("change", { ...runChange(2, "active", "RUNNING"), changes: ["progress"] });
+    FakeEventSource.latest().emit("change", { ...runChange(3, "active", "RUNNING"), changes: ["progress"] });
+    await settle(1100);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(status).toHaveBeenCalledTimes(1);
     await act(async () => { await state.result.current.stop(active); });
-    expect(signal?.aborted).toBe(true);
     expect(state.result.current.active).toHaveLength(0);
-    await act(async () => delayed.resolve(response));
+    await act(async () => delayed.resolve(active));
     expect(state.result.current.runs[0].status).toBe("CANCELLED");
     const count = status.mock.calls.length;
-    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    await settle(10 * 60_000);
     expect(status).toHaveBeenCalledTimes(count);
-    state.unmount();
   });
   it("keeps independent lanes usable and blocks duplicate pending submissions", async () => {
     const posted = deferred<typeof active>();
@@ -129,20 +134,21 @@ describe("admin polling", () => {
     expect(syncLanes("MANUAL_BACKUP")).toEqual(["BULK", "EXTERNAL_PREDICTIONS", "FORECASTS", "RESULT_RECOVERY"]);
     state.unmount();
   });
-  it("keeps the last status through one failed background poll", async () => {
+  it("keeps the last status through one failed background reload", async () => {
     vi.useFakeTimers();
     const status = vi.spyOn(api, "syncRuns").mockResolvedValue(response);
     const state = renderHook(() => useSyncAdminState("2026-10-13"));
-    await act(async () => { await Promise.resolve(); });
+    await settle(); await settle();
     status.mockRejectedValue(new TypeError("Failed to fetch"));
-    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    FakeEventSource.latest().emit("reset", { scope: "admin:sync", reason: "retention_gap", checkpoint: "v1;admin:sync=9" });
+    await settle(600);
     expect(state.result.current.error).toBeNull();
     expect(state.result.current.active).toHaveLength(1);
-    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    FakeEventSource.latest().emit("reset", { scope: "admin:sync", reason: "retention_gap", checkpoint: "v1;admin:sync=9" });
+    await settle(600);
     expect(state.result.current.error).toBe("Could not reach the MatchForge API. It may be restarting; retry in a moment.");
     status.mockResolvedValue(response);
     await act(async () => { await state.result.current.reload(); });
     expect(state.result.current.error).toBeNull();
-    state.unmount();
   });
 });

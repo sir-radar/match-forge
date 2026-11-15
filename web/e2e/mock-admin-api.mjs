@@ -106,10 +106,14 @@ const pausable = { lifecycle: "ACTIVE" };
 const ownerActions = [];
 const owner = (request) => request.headers["x-matchforge-owner-session"] === ownerToken || request.headers.authorization === "Bearer mock-owner";
 const conflict = (response) => fail(response, 409, "conflict", "The source changed since this page loaded, so the action was not applied.");
-function sse(response, events) {
+// Committed-event stream: ready at once, then held open like the real API.
+function liveEvents(request, response) {
   response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "private, no-store" });
-  response.end(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""));
+  response.write(`event: ready\ndata: ${JSON.stringify({ checkpoint: "v1", scopes: [] })}\n\n`);
+  request.on("close", () => response.end());
 }
+const sourceRun = (id, status) => ({ run_id: id, sync_type: "EXTERNAL_PREDICTIONS", status, requested_at: "2026-11-14T10:00:00Z", started_at: "2026-11-14T10:00:01Z",
+  finished_at: status === "SUCCEEDED" ? "2026-11-14T10:01:00Z" : null, requested_date: null, parameters: {}, summary: {}, error_message: null, log_path: null });
 
 function exampleAction(response, input) {
   if (input.action === "collect") {
@@ -160,13 +164,13 @@ function sourceRoutes(request, response, url) {
     });
   }
   if (request.method === "GET" && url.pathname === `/v1/admin/external-sources/${onboarding.code}/management`) return send(response, 200, onboarding);
-  if (request.method === "GET" && url.pathname === `/v1/admin/external-sources/runs/${onboardingRun}/events`) return sse(response, [{ status: "SUCCEEDED" }]);
-  if (request.method === "GET" && url.pathname === `/v1/admin/external-sources/runs/${retryRun}/events`) return sse(response, [{ status: "RUNNING" }, { status: "SUCCEEDED" }]);
-  if (request.method === "GET" && url.pathname === `/v1/admin/external-sources/runs/${qualifyRun}/events`) {
+  if (request.method === "GET" && (url.pathname === "/v1/events" || url.pathname === "/v1/admin/events")) return liveEvents(request, response);
+  if (request.method === "GET" && [onboardingRun, retryRun].some((id) => url.pathname === `/v1/admin/sync-runs/${id}`)) return send(response, 200, sourceRun(url.pathname.split("/").at(-1), "SUCCEEDED"));
+  if (request.method === "GET" && url.pathname === `/v1/admin/sync-runs/${qualifyRun}`) {
     onboarding.lifecycle = "ACTIVE";
     onboarding.approved_version = 1;
     onboarding.events = [{ event_id: "fixture-activate", action: "activate", reason: "Owner approved with Approve & Activate", recorded_at: "2026-11-14T09:00:00Z", configuration_version: 1 }];
-    return sse(response, [{ status: "RUNNING" }, { status: "SUCCEEDED" }]);
+    return send(response, 200, sourceRun(qualifyRun, "SUCCEEDED"));
   }
   if (request.method === "GET" && url.pathname === "/v1/admin/external-sources/performance") {
     const cohort = (bucket, won, lost) => ({ name: "Example Predictions", source_code: "example", market: "RESULT_1X2", bucket,

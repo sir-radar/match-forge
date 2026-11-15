@@ -12,12 +12,13 @@ import { TableScroll } from "@/components/table-scroll";
 import { ForecastReading, MarketExplorer } from "@/components/market-explorer";
 import type { InterpretationResponse } from "@/lib/interpretation";
 import { RivalryNote } from "@/components/rivalry-badge";
+import type { FixtureChanges } from "@/components/fixture-explorer";
 
 const tabs = ["Live Match", "Overview", "Markets", "Score matrix", "H2H context", "Team statistics", "Simulation evidence", "Diagnostics", "Forecast history"] as const;
 type Tab = (typeof tabs)[number];
 
-export function ExpandedFixture({ fixture, competition }: { fixture: Fixture; competition: Competition }) {
-  const resources = useMatchAnalysisResources(fixture);
+export function ExpandedFixture({ fixture, competition, changes }: { fixture: Fixture; competition: Competition; changes?: FixtureChanges }) {
+  const resources = useMatchAnalysisResources(fixture, changes);
 
   return <div className="expanded-panel">
     <div className="match-identity">
@@ -42,7 +43,11 @@ type AnalysisResources = {
   live: Resource<LiveMatch>;
 };
 
-function useMatchAnalysisResources(fixture: Fixture): AnalysisResources {
+// Bounded retries for a context report that is still being built (503).
+const CONTEXT_RETRIES = 5;
+
+// Detail resources load once and reload only when a committed change names them.
+function useMatchAnalysisResources(fixture: Fixture, changes: FixtureChanges = {}): AnalysisResources {
   const contextLoad = useCallback((signal: AbortSignal) => api.context(fixture.id, signal), [fixture.id]);
   const context = useResource(`context-${fixture.id}`, contextLoad);
   const contextRetryCount = useRef(0);
@@ -53,17 +58,11 @@ function useMatchAnalysisResources(fixture: Fixture): AnalysisResources {
       if (!contextLoading && !context.refreshing && contextErrorStatus === null && contextData !== null) contextRetryCount.current = 0;
       return;
     }
-    const contextRetryDelay = Math.min(5_000 * 2 ** Math.min(contextRetryCount.current, 4), 60_000);
+    if (contextRetryCount.current >= CONTEXT_RETRIES) return;
+    const contextRetryDelay = Math.min(5_000 * 2 ** contextRetryCount.current, 60_000);
     const timer = window.setTimeout(() => { contextRetryCount.current += 1; retryContext(); }, contextRetryDelay);
     return () => window.clearTimeout(timer);
   }, [contextData, contextErrorStatus, contextLoading, context.refreshing, context.completedRequest, retryContext]);
-  useEffect(() => {
-    if (contextLoading || context.refreshing || contextErrorStatus === 503) return;
-    const timer = window.setTimeout(retryContext, document.hidden ? 120_000 : 60_000);
-    const visible = () => { if (!document.hidden) retryContext(); };
-    document.addEventListener("visibilitychange", visible);
-    return () => { window.clearTimeout(timer); document.removeEventListener("visibilitychange", visible); };
-  }, [fixture.id, contextLoading, context.refreshing, contextErrorStatus, retryContext]);
   const forecastId = fixture.forecast?.id ?? null;
   const forecastLoad = useCallback((signal: AbortSignal) => forecastId ? api.forecast(fixture.id, forecastId, signal) : Promise.reject(new Error("Forecast unavailable")), [fixture.id, forecastId]);
   const forecast = useResource(`forecast-${fixture.id}-${forecastId ?? "none"}`, forecastLoad);
@@ -72,18 +71,22 @@ function useMatchAnalysisResources(fixture: Fixture): AnalysisResources {
   const interpretation = useResource(`interpretation-${fixture.id}-${forecastId ?? "none"}`, interpretationLoad);
   const liveLoad = useCallback((signal: AbortSignal) => api.live(fixture.id, signal), [fixture.id]);
   const live = useResource(`live-${fixture.id}`, liveLoad);
-  const retryLive = live.retry;
-  useEffect(() => {
-    if (!["SCHEDULED", "LIVE", "HALF_TIME", "INTERRUPTED", "SUSPENDED"].includes(fixture.status)) return;
-    let timer = 0;
-    const schedule = () => { timer = window.setTimeout(() => { retryLive(); schedule(); }, document.hidden ? 120_000 : 45_000); };
-    const visible = () => { window.clearTimeout(timer); if (!document.hidden) retryLive(); schedule(); };
-    schedule();
-    document.addEventListener("visibilitychange", visible);
-    return () => { window.clearTimeout(timer); document.removeEventListener("visibilitychange", visible); };
-  }, [fixture.status, retryLive]);
+  useReloadOnChange(changes.live, live.retry);
+  useReloadOnChange(changes.context, () => { contextRetryCount.current = 0; retryContext(); });
+  useReloadOnChange(changes.interpretation, interpretation.retry);
   return { context, forecast, interpretation, live };
+}
 
+// Reloads when the change counter moves past the value seen at mount.
+function useReloadOnChange(count: number | undefined, reload: () => void) {
+  const seen = useRef(count ?? 0);
+  const latest = useRef(reload);
+  useEffect(() => { latest.current = reload; });
+  useEffect(() => {
+    if ((count ?? 0) <= seen.current) return;
+    seen.current = count ?? 0;
+    latest.current();
+  }, [count]);
 }
 
 function MatchAnalysisTabs({ fixture, resources, competitionId }: { fixture: Fixture; resources: AnalysisResources; competitionId: string }) {
@@ -119,7 +122,7 @@ function TabContent({ tab, fixture, resources, competitionId }: { tab: Tab; fixt
     "Team statistics": <TeamStatistics fixture={fixture} context={resources.context.data} />,
     "Simulation evidence": <UnavailablePanel title="Simulation validation unavailable" detail="The public MVP forecast API does not expose a linked simulation-validation artifact. No validation result is inferred from forecast availability." />,
     "Diagnostics": <UnavailablePanel title="Research diagnostics restricted" detail="Diagnostics remain research-only and are not exposed by the public MVP API." />,
-    "Forecast history": <ForecastHistory key={fixture.id} fixtureId={fixture.id} currentId={fixture.forecast?.id ?? null} />,
+    "Forecast history": <ForecastHistory key={`${fixture.id}-${fixture.forecast?.id ?? "none"}`} fixtureId={fixture.id} currentId={fixture.forecast?.id ?? null} />,
   };
   return content[tab];
 }

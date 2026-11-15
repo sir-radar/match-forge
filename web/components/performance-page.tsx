@@ -1,9 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import type { Competition, Performance, PerformancePage as PerformancePageData } from "@/lib/contracts";
 import { useResource } from "@/hooks/use-resource";
+import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
+import { LiveUpdateStatus } from "@/components/live-update-status";
 import { EmptyState, ResourceError, ResourceLoading } from "@/components/resource-state";
 
 type Filters = { continent: string; country: string; competition: string; rating: string; horizon: string; minimum_forecasts: string };
@@ -21,17 +23,20 @@ export function PerformancePage() {
     return data;
   }, [query, page]);
   const performance = useResource(`performance-${query}`, performanceLoad);
-  const retryPerformance = performance.retry;
-  useEffect(() => {
-    const timer = window.setInterval(() => { if (!document.hidden) retryPerformance(); }, 60_000);
-    return () => window.clearInterval(timer);
-  }, [retryPerformance]);
+  // Published report changes reload the current page once per burst.
+  const reload = useCoalesced(performance.retry, 1000);
+  const checkpoint = performance.data?.checkpoint ?? null;
+  useLiveScope("reports", checkpoint, {
+    onChange: (event) => { if (event.invalidates.includes("performance")) reload(); },
+    onReset: reload,
+  });
   const updateFilters = (value: Filters) => { setPage(1); setFilters(value); };
   const updatePageSize = (value: 20 | 50 | 100) => { setPage(1); setPageSize(value); };
 
   return <div className="page">
     <header className="page-heading"><div><small>Model monitoring</small><h1>League-level performance</h1><p>Chronological results from settled, immutable pre-kickoff MatchForge Forecast records. A minimum of 50 settled forecasts is required for a rating.</p></div></header>
     <PerformanceFilters filters={filters} setFilters={updateFilters} competitions={competitions.data ?? []} />
+    {performance.data && <p className="fixture-count"><LiveUpdateStatus available={checkpoint !== null} onRefresh={performance.retry} /></p>}
     {competitions.error && <ResourceError message={competitions.error} retry={competitions.retry} />}
     {performance.loading && <ResourceLoading label="Calculating league performance" />}
     {performance.error && <ResourceError message={performance.error} retry={performance.retry} />}

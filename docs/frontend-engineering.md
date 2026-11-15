@@ -74,9 +74,15 @@ page drifts from it.
 - **Mutations.** Preview first; apply needs owner approval where governance requires it,
   then refresh the server-rendered view. Never infer eligibility in the browser; render
   the backend's action guidance.
-- **Updates.** There is no committed-event stream yet (unified roadmap phase 4), so
-  pages refresh on navigation, retry or after a mutation. Existing timers in Data Sync
-  and Storage Management run only while work is active and stay until SSE replaces them.
+- **Updates.** Committed backend changes arrive over the tab's single event connection
+  (`lib/live-events.ts`, `hooks/use-live-events.ts`, the `/api/events` bridge; see
+  [committed events](frontend/api-requirements.md#implemented-committed-events-p04)).
+  Subscribe from the server-rendered checkpoint, reload only what a change names, and
+  reload one snapshot on `reset`. Never add an HTTP refresh timer for data the stream
+  covers. Show `LiveUpdateStatus` with a manual Refresh when the stream is off or
+  reconnecting. Local clocks may re-render elapsed times but never request data.
+  Backup & Recovery (2.5 s/60 s) and Storage Management (4 s) still poll; they are
+  outside P04 and keep their timers until their work is published as events.
 
 Current exceptions: Storage Management loads its resource inventory in the browser
 after the server-rendered status, and Market Readiness loads inside Data Sync on demand.

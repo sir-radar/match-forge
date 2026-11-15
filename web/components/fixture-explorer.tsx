@@ -2,12 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
-import type { Competition, Fixture, FixtureGroup, FixtureLifecycle, RecoveryBlocker } from "@/lib/contracts";
+import type { Competition, Fixture, FixtureGroup, FixtureLifecycle, ProductEvent, ProductEventInvalidation, RecoveryBlocker } from "@/lib/contracts";
 import { useResource } from "@/hooks/use-resource";
 import { EmptyState, ResourceError, ResourceLoading } from "@/components/resource-state";
 import { ProbabilityBar } from "@/components/probability-bar";
 import { ExpandedFixture } from "@/components/expanded-fixture";
 import { DISPLAY_TIME_ZONE, dayLabel, validDay } from "@/lib/display-date";
+import { useFixtureDay } from "@/hooks/use-fixture-day";
+import { LiveUpdateStatus } from "@/components/live-update-status";
 import { Icon } from "@/components/icon";
 import { DEFAULT_FIXTURE_FILTERS, STATUS_FILTERS, filterFixtureGroups, matchesStatus } from "@/lib/fixture-filters";
 import { FixtureFilters } from "@/components/fixture-filters";
@@ -25,9 +27,13 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const competitionLoad = useCallback((signal: AbortSignal) => api.competitions(new URLSearchParams(), signal), []);
   const competitions = useResource("competitions", competitionLoad);
-  const fixtureLoad = useCallback((signal: AbortSignal) => api.fixtures(new URLSearchParams({ date, timezone: DISPLAY_TIME_ZONE }), signal), [date]);
-  const fixtures = useResource(date, fixtureLoad);
-  useLiveRefresh(fixtures.data, fixtures.retry);
+  // Per-fixture counters of invalidated detail resources; the expanded panel reloads on change.
+  const [changes, setChanges] = useState<Record<string, FixtureChanges>>({});
+  const onFixtureChange = useCallback((event: ProductEvent) => {
+    setChanges((current) => ({ ...current, [event.entity_id]: countChanges(current[event.entity_id], event.invalidates) }));
+  }, []);
+  const fixtures = useFixtureDay(date, onFixtureChange);
+  const now = useMinuteClock();
   const groups = useMemo(() => filterFixtureGroups(fixtures.data ?? [], filters), [fixtures.data, filters]);
   const statusGroups = useMemo(() => filterFixtureGroups(fixtures.data ?? [], { ...filters, status: "ALL" }), [fixtures.data, filters]);
   const reset = () => { setFilters(DEFAULT_FIXTURE_FILTERS); selectDate(initialDate); };
@@ -50,16 +56,36 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
         {competitions.error && <ResourceError message={`Competition filters unavailable: ${competitions.error}`} retry={competitions.retry} />}
         <FixtureCount groups={groups} state={fixtures} />
         <div className="engine-strip"><Icon name="monitoring" /><b>Probability engine</b><i>Real published MatchForge forecast data · no bookmaker odds</i></div>
-        <FixtureResults state={fixtures} expanded={expanded} setExpanded={setExpanded} groups={groups} />
+        <FixtureResults state={fixtures} expanded={expanded} setExpanded={setExpanded} groups={groups} changes={changes} now={now} />
       </section>
     </div>
   );
 }
 
-function FixtureCount({ groups, state }: { groups: FixtureGroup[]; state: ReturnType<typeof useResource<FixtureGroup[]>> }) {
+type FixtureDayState = ReturnType<typeof useFixtureDay>;
+export type FixtureChanges = Partial<Record<ProductEventInvalidation, number>>;
+
+function countChanges(current: FixtureChanges | undefined, invalidates: ProductEventInvalidation[]): FixtureChanges {
+  const next = { ...current };
+  for (const name of invalidates) next[name] = (next[name] ?? 0) + 1;
+  return next;
+}
+
+// A local clock that only re-renders, so a passed freshness deadline shows as
+// delayed. It never requests data.
+function useMinuteClock() {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return now;
+}
+
+function FixtureCount({ groups, state }: { groups: FixtureGroup[]; state: FixtureDayState }) {
   const count = fixtureCount(groups);
   const label = state.data === null ? "Loading fixture count…" : `${count} matching ${count === 1 ? "fixture" : "fixtures"} of ${fixtureCount(state.data)}`;
-  return <p className="fixture-count" role="status">{label}{state.refreshing && " · Refreshing…"}</p>;
+  return <p className="fixture-count"><span role="status">{label}{state.refreshing && " · Refreshing…"}</span>{state.data !== null && <LiveUpdateStatus available={state.live} onRefresh={state.retry} />}</p>;
 }
 
 function FixtureToolbar({ date, count, moveDate, setDate }: { date: string; count: number | string; moveDate: (days: number) => void; setDate: (value: string) => void }) {
@@ -78,56 +104,39 @@ function StatusFilters({ groups, value, onChange }: { groups: FixtureGroup[]; va
   return <div className="status-filters" aria-label="Fixture status">{STATUS_FILTERS.map(([key, label]) => <button key={key} aria-pressed={value === key} onClick={() => onChange(key)}>{label} <b>{fixtures.filter((item) => matchesStatus(item, key)).length}</b></button>)}</div>;
 }
 
-function FixtureResults({ state, expanded, setExpanded, groups }: { state: ReturnType<typeof useResource<FixtureGroup[]>>; expanded: string | null; setExpanded: (id: string | null) => void; groups: FixtureGroup[] }) {
+function FixtureResults({ state, expanded, setExpanded, groups, changes, now }: { state: FixtureDayState; expanded: string | null; setExpanded: (id: string | null) => void; groups: FixtureGroup[]; changes: Record<string, FixtureChanges>; now: number }) {
   if (state.loading) return <ResourceLoading label="Loading fixtures" />;
   if (state.error && state.data === null) return <ResourceError message={state.error} retry={state.retry} />;
   const refreshError = state.error && <ResourceError message={`Showing previously loaded fixtures. Refresh failed: ${state.error}`} retry={state.retry} />;
   if (!groups.length) return <>{refreshError}<EmptyState title="No fixtures found" detail="No fixtures match the selected date and filters. Lower the minimum probability, change the result or use Reset Filters." /></>;
   return <>
     {refreshError}
-    {groups.map((group) => <FixtureGroupView key={group.competition.id} group={group} expanded={expanded} setExpanded={setExpanded} />)}
+    {groups.map((group) => <FixtureGroupView key={group.competition.id} group={group} expanded={expanded} setExpanded={setExpanded} changes={changes} now={now} />)}
   </>;
 }
 
-function FixtureGroupView({ group, expanded, setExpanded }: { group: FixtureGroup; expanded: string | null; setExpanded: (id: string | null) => void }) {
+function FixtureGroupView({ group, expanded, setExpanded, changes, now }: { group: FixtureGroup; expanded: string | null; setExpanded: (id: string | null) => void; changes: Record<string, FixtureChanges>; now: number }) {
   return <section className="fixture-group" aria-labelledby={`competition-${group.competition.id}`}>
     <header><div><span className="competition-mark" aria-hidden="true" /><h2 id={`competition-${group.competition.id}`}>{metadataLabel(group.competition.country, "Country")} — {group.competition.name}</h2><small>{group.competition.season}</small></div><span>{group.fixtures.length} {group.fixtures.length === 1 ? "match" : "matches"}</span></header>
     <div className="fixture-columns" aria-hidden="true"><span>Status / time</span><span>Fixture identity</span><span>Score</span><span>Probabilistic 3-way</span><span>Poisson model xG</span><span>Inspect</span></div>
-    {group.fixtures.map((fixture) => <FixtureRow key={fixture.id} fixture={fixture} competition={group.competition} expanded={expanded === fixture.id} toggle={() => setExpanded(expanded === fixture.id ? null : fixture.id)} />)}
+    {group.fixtures.map((fixture) => <FixtureRow key={fixture.id} fixture={fixture} competition={group.competition} expanded={expanded === fixture.id} toggle={() => setExpanded(expanded === fixture.id ? null : fixture.id)} changes={changes[fixture.id]} now={now} />)}
   </section>;
 }
 
-function FixtureRow({ fixture, competition, expanded, toggle }: { fixture: Fixture; competition: Competition; expanded: boolean; toggle: () => void }) {
+function FixtureRow({ fixture, competition, expanded, toggle, changes, now }: { fixture: Fixture; competition: Competition; expanded: boolean; toggle: () => void; changes?: FixtureChanges; now: number }) {
   const forecast = fixture.forecast;
   const active = isActive(fixture);
   return <article className={`fixture ${expanded ? "expanded" : ""}`}>
     <button className="fixture-summary" aria-expanded={expanded} aria-controls={`fixture-panel-${fixture.id}`} onClick={toggle}>
-      <span className="kickoff"><b>{active ? <span className="live-indicator">LIVE</span> : timeLabel(fixture.kickoff_at)}</b><small>{fixtureStateLabel(fixture)}</small>{!fixture.stale && fixture.freshness !== "FRESH" && <small>Freshness unknown</small>}</span>
+      <span className="kickoff"><b>{active ? <span className="live-indicator">LIVE</span> : timeLabel(fixture.kickoff_at)}</b><small>{fixtureStateLabel(fixture, now)}</small>{!fixture.stale && fixture.freshness !== "FRESH" && <small>Freshness unknown</small>}</span>
       <span className={`teams${fixture.rivalry ? " has-rivalry" : ""}`}><strong>{fixture.home.name}<Scorers fixture={fixture} side="HOME" /></strong><i>vs</i><strong>{fixture.away.name}<Scorers fixture={fixture} side="AWAY" /></strong>{fixture.rivalry && <RivalryBadge rivalry={fixture.rivalry} />}</span>
       <span className="score">{fixtureScore(fixture)}</span>
       <span className="forecast-cell">{forecast ? <ProbabilityBar values={forecast.probabilities} /> : <span className="availability">{availabilityLabel(fixture.forecast_availability)}</span>}</span>
       <span className="xg">{forecast ? `λ ${forecast.expected_home_goals.toFixed(2)} · ${forecast.expected_away_goals.toFixed(2)}` : "—"}</span>
       <Icon name={expanded ? "chevron-up" : "chevron-down"} className="chevron" />
     </button>
-    {expanded && <div id={`fixture-panel-${fixture.id}`}><ExpandedFixture fixture={fixture} competition={competition} /></div>}
+    {expanded && <div id={`fixture-panel-${fixture.id}`}><ExpandedFixture fixture={fixture} competition={competition} changes={changes} /></div>}
   </article>;
-}
-
-function useLiveRefresh(groups: FixtureGroup[] | null, retry: () => void) {
-  // Fixtures whose result recovery runs server-side, or that were not played, never
-  // change on a browser refresh; only upcoming, live and just-ended matches do.
-  const shouldPoll = Boolean(groups?.some((group) => group.fixtures.some((fixture) =>
-    ["UPCOMING", "LIVE", "AWAITING_RESULT"].includes(fixture.lifecycle_state)
-  )));
-  useEffect(() => {
-    if (!shouldPoll) return;
-    let timer = 0;
-    const schedule = () => { timer = window.setTimeout(() => { retry(); schedule(); }, document.hidden ? 120_000 : 45_000); };
-    const visible = () => { window.clearTimeout(timer); if (!document.hidden) retry(); schedule(); };
-    schedule();
-    document.addEventListener("visibilitychange", visible);
-    return () => { window.clearTimeout(timer); document.removeEventListener("visibilitychange", visible); };
-  }, [shouldPoll, retry]);
 }
 
 // Only a match the server still considers in play is shown as live; a stored LIVE
@@ -149,7 +158,7 @@ const blockerNotes: Record<RecoveryBlocker, string> = {
   EVIDENCE_UNQUALIFIED: "result not verified",
 };
 
-function fixtureStateLabel(fixture: Fixture) {
+function fixtureStateLabel(fixture: Fixture, now: number) {
   let label: string = fixture.status;
   if (fixture.status === "HALF_TIME") label = "HT";
   else if (fixture.status === "FINISHED") label = "FT";
@@ -160,7 +169,14 @@ function fixtureStateLabel(fixture: Fixture) {
   const paused = fixture.lifecycle_state === "AWAITING_RESULT" && ["SUSPENDED", "INTERRUPTED"].includes(fixture.status);
   const note = paused ? undefined : lifecycleNotes[fixture.lifecycle_state];
   if (note) label = `${label} · ${note}${fixture.recovery_blocker ? ` (${blockerNotes[fixture.recovery_blocker]})` : ""}`;
-  return `${label}${fixture.stale || fixture.freshness === "STALE" ? " · stale" : ""}`;
+  return `${label}${delayed(fixture, now) ? " · update delayed" : ""}`;
+}
+
+// The served observation passed its freshness deadline: the last verified score
+// stays visible but is not presented as current.
+function delayed(fixture: Fixture, now: number) {
+  if (fixture.stale || fixture.freshness === "STALE") return true;
+  return isActive(fixture) && fixture.stale_after !== null && Date.parse(fixture.stale_after) < now;
 }
 
 const MISSING_SCORE_TEXT: Record<string, string> = {

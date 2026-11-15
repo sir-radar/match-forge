@@ -8,7 +8,7 @@ import { percent, ProbabilityBar } from "@/components/probability-bar";
 
 export function ForecastHistory({ fixtureId, currentId }: { fixtureId: string; currentId: string | null }) {
   const load = useCallback((signal: AbortSignal) => api.forecastHistory(fixtureId, signal), [fixtureId]);
-  const history = useResource(`forecast-history-${fixtureId}`, load);
+  const history = useResource(`forecast-history-${fixtureId}-${currentId ?? "none"}`, load);
   const [selectedId, setSelectedId] = useState(currentId);
   if (history.loading) return <ResourceLoading label="Loading forecast history" />;
   if (history.error) return <ResourceError message={history.error} retry={history.retry} />;

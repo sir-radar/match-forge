@@ -3,10 +3,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Input } from "@/components/ui/input";
+import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
+import { parseSyncRun } from "@/lib/contracts";
 
 // Shared client behaviour for External Sources actions: one owner unlock per
 // session, one click per action, duplicate-click protection, plain-language
-// results and live job progress over the existing source-job event stream.
+// results and live job progress from the tab's committed-event connection.
 
 export type ActionResult = { source?: string; run_id?: string; status?: string; error?: string };
 type OwnerSession = { expiresAt: string | null; unlock: (credential: string) => Promise<void>; lock: () => Promise<void>; expire: () => void };
@@ -193,35 +195,37 @@ const RUN_STATES: Record<string, string> = {
 };
 const TERMINAL = new Set(["SUCCEEDED", "FAILED", "CANCELLED"]);
 
-export function readRunEvent(value: string): { status: string; error?: string } | null {
-  try {
-    const event = JSON.parse(value);
-    if (typeof event?.status !== "string") return null;
-    return { status: event.status, ...(typeof event.error === "string" ? { error: event.error } : {}) };
-  } catch {
-    return null;
-  }
+// Follows one source job through admin:sync changes on the tab's shared
+// connection. It reads the run once on mount and once per change, and
+// refreshes the server-rendered sections when the job finishes.
+type JobProgressProps = { runId: string; label?: string; cancellable?: boolean };
+
+export function JobProgress(props: JobProgressProps) {
+  // A new job is a new progress record, never the previous job's final state.
+  return <RunProgress key={props.runId} {...props} />;
 }
 
-// Streams one source job and refreshes the affected server-rendered sections
-// when it finishes.
-export function JobProgress({ runId, label = "Source job", cancellable }: { runId: string; label?: string; cancellable?: boolean }) {
+function RunProgress({ runId, label = "Source job", cancellable }: JobProgressProps) {
   const router = useRouter();
   const [state, setState] = useState<{ status: string; error?: string }>({ status: "QUEUED" });
-  useEffect(() => {
-    const stream = new EventSource(`/admin/api/external-sources/runs/${encodeURIComponent(runId)}/events`);
-    stream.onmessage = (event) => {
-      const next = readRunEvent(event.data);
-      if (!next) return;
-      setState(next);
-      if (TERMINAL.has(next.status)) {
-        stream.close();
-        router.refresh();
-      }
-    };
-    stream.onerror = () => stream.close();
-    return () => stream.close();
+  const finished = useRef(false);
+  const fetchRun = useCallback(() => {
+    void fetch(`/admin/api/sync-runs/${encodeURIComponent(runId)}`, { cache: "no-store" })
+      .then(async (response) => response.ok ? parseSyncRun(await response.json()) : null)
+      .then((run) => {
+        if (!run || finished.current) return;
+        setState({ status: run.status, ...(run.error_message ? { error: run.error_message } : {}) });
+        if (TERMINAL.has(run.status)) { finished.current = true; router.refresh(); }
+      })
+      .catch(() => undefined);
   }, [router, runId]);
+  // Read at once on mount, then once per burst of changes to this run.
+  useEffect(() => { fetchRun(); }, [fetchRun]);
+  const read = useCoalesced(fetchRun, 250);
+  useLiveScope("admin:sync", "", {
+    onChange: (event) => { if (event.entity_id === runId) read(); },
+    onReset: read,
+  });
   const active = !TERMINAL.has(state.status);
   return <span role="status" aria-live="polite" className="inline-flex flex-wrap items-center gap-2 text-sm">
     <span className="mf-badge" data-priority={state.status === "FAILED" ? "1" : state.status === "SUCCEEDED" ? "2" : undefined}>
