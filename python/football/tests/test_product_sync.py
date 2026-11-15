@@ -699,10 +699,12 @@ def test_dated_fixture_write_commits_each_chunk_to_release_identity_lock(
         events.append(f"store:{len(chunk)}")
         return list(chunk)
 
+    def qualify(_fixtures: Any, _snapshot: UUID, _observed: datetime) -> int:
+        events.append("qualify")
+        return 0
+
     monkeypatch.setattr(sync, "_store_fixtures", store)
-    monkeypatch.setattr(
-        sync, "_qualify_finished_history", lambda fixtures, *_args: events.append("qualify") or 0
-    )
+    monkeypatch.setattr(sync, "_qualify_finished_history", qualify)
 
     count, leagues = sync._store_requested_fixtures(date(2026, 11, 16))
 
