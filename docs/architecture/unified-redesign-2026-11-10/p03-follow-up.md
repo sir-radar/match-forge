@@ -48,7 +48,9 @@ Owner: P09, reusing the pre-P03 result-recovery state machine
 deadlines and outcome classes). Required behaviour:
 
 - Treat LIVE beyond a match-duration threshold as a recovery candidate; the
-  API already marks such rows `lifecycle_state=RESULT_OVERDUE`.
+  API already serves such rows with `lifecycle_state` `AWAITING_RESULT`,
+  `RECOVERY_IN_PROGRESS` or `RECOVERY_BLOCKED` (with `recovery_blocker`), and
+  result recovery (#256) already selects stuck LIVE fixtures as candidates.
 - Recheck qualified providers for a verified result or corrected status;
   use a fallback provider only when its binding qualifies.
 - Correct the status only from authoritative evidence; never invent a score,
