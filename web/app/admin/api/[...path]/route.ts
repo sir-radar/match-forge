@@ -23,7 +23,6 @@ const POSTS = new Map<string, string>([
 const APPROVALS = new Set(["resolution/apply", "resolution/batch-apply", "rivalry-bindings", "rivalries/bulk"]);
 const RIVALRY_ACTION = /^rivalries\/[a-z0-9][a-z0-9-]{0,159}\/actions$/;
 const SOURCE_ACTION = /^external-sources\/(?:[a-z][a-z0-9_]{0,62}\/)?actions$/;
-const SOURCE_STREAM = new RegExp(`^external-sources/runs/${UUID}/events$`);
 const SOURCE_CONTROL = new RegExp(`^external-sources/runs/${UUID}/(stop|retry)$`);
 const MAX_BODY = 128 * 1024;
 
@@ -52,16 +51,9 @@ function unreachable(error: unknown) {
 export async function GET(request: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
   const path = (await params).path.join("/");
   if (!sameOrigin(request, false)) return denied(403, "forbidden", "Same-origin Admin requests only");
-  const stream = SOURCE_STREAM.test(path);
-  if (!stream && !GETS.some((pattern) => pattern.test(path))) return denied(404, "not_found", "Unsupported Admin request");
+  if (!GETS.some((pattern) => pattern.test(path))) return denied(404, "not_found", "Unsupported Admin request");
   try {
-    const response = await adminRequest(`/v1/admin/${path}${request.nextUrl.search}`, { signal: request.signal });
-    if (stream && response.ok) {
-      return new Response(response.body, { headers: {
-        "Content-Type": "text/event-stream", "Cache-Control": "private, no-store", "X-Accel-Buffering": "no",
-      } });
-    }
-    return await forward(response);
+    return await forward(await adminRequest(`/v1/admin/${path}${request.nextUrl.search}`, { signal: request.signal }));
   } catch (error) {
     return unreachable(error);
   }

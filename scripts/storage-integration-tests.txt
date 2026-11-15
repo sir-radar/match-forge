@@ -74,6 +74,7 @@ storage tests/integration/test_public_reports.py
 storage tests/integration/test_external_prediction_recovery.py
 storage tests/integration/test_external_contextual_matching.py
 browser tests/integration/test_remediation_browser.py
+browser tests/integration/test_live_events_browser.py
 storage tests/integration/test_serving_limits.py
 storage tests/integration/test_result_recovery.py
 storage tests/integration/test_identity_backlog.py

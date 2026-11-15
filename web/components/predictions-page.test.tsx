@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EXTERNAL_SETTLEMENT_CHANGED } from "@/lib/external-settlement";
+import { committedChange, FakeEventSource } from "@/test-utils/fake-event-source";
 import { PredictionsPage } from "@/components/predictions-page";
 
 const source = {
@@ -43,11 +43,12 @@ const prediction = {
 
 describe("PredictionsPage", () => {
   beforeEach(() => {
+    vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       const payload = url.includes("external-prediction-sources")
         ? { sources: [source] }
-        : predictionPage([prediction]);
+        : { ...predictionPage([prediction]), checkpoint: "v1;predictions=3" };
       return new Response(JSON.stringify(payload), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -148,7 +149,7 @@ describe("PredictionsPage", () => {
     expect(screen.queryByRole("button", { name: "Next page" })).toBeNull();
   });
 
-  it("refreshes the selected day and source statistics with the same filters on settlement", async () => {
+  it("refreshes the selected day and source statistics with the same filters on a committed settlement", async () => {
     render(<PredictionsPage initialDate="2026-09-28" />);
     await screen.findByRole("cell", { name: "Arsenal vs Chelsea" });
     fireEvent.change(screen.getByLabelText("Search predictions"), { target: { value: "Arsenal" } });
@@ -157,11 +158,12 @@ describe("PredictionsPage", () => {
       expect.stringMatching(/archive\?date=2026-09-28&settlement=WON&search=Arsenal$/), expect.any(Object),
     ));
     vi.mocked(fetch).mockClear();
-    fireEvent(window, new StorageEvent("storage", { key: EXTERNAL_SETTLEMENT_CHANGED }));
+    await waitFor(() => expect(FakeEventSource.latest()?.url).toContain("scopes=predictions"));
+    FakeEventSource.latest().emit("change", committedChange("predictions", 4, { entity_type: "prediction", changes: ["settlement"], invalidates: ["predictions"], payload: { settlement_state: "WON" } }));
     await waitFor(() => {
       expect(fetch).toHaveBeenCalledWith(expect.stringContaining("external-prediction-sources?"), expect.any(Object));
       expect(fetch).toHaveBeenCalledWith(expect.stringContaining("external-predictions/archive?"), expect.any(Object));
-    });
+    }, { timeout: 3000 });
     expect(screen.getByLabelText("Settlement")).toHaveValue("WON");
     expect(screen.getByLabelText("Prediction day")).toHaveValue("2026-09-28");
     expect(screen.queryByLabelText("All dates")).toBeNull();

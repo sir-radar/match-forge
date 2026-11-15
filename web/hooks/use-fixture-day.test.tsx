@@ -1,0 +1,116 @@
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Fixture, FixtureDay, FixtureGroup } from "@/lib/contracts";
+
+const fixtureDay = vi.fn<(query: URLSearchParams, signal?: AbortSignal) => Promise<FixtureDay>>();
+vi.mock("@/lib/api", () => ({ api: { fixtureDay: (query: URLSearchParams, signal?: AbortSignal) => fixtureDay(query, signal) } }));
+
+class FakeSource {
+  static instances: FakeSource[] = [];
+  closed = false;
+  readyState = 0;
+  handlers = new Map<string, ((event: Event) => void)[]>();
+  constructor(readonly url: string) { FakeSource.instances.push(this); }
+  addEventListener(name: string, handler: (event: Event) => void) { this.handlers.set(name, [...(this.handlers.get(name) ?? []), handler]); }
+  close() { this.closed = true; }
+  emit(name: string, data: unknown) { for (const handler of this.handlers.get(name) ?? []) handler(new MessageEvent(name, { data: JSON.stringify(data) })); }
+}
+vi.stubGlobal("EventSource", FakeSource);
+
+const { useFixtureDay, mergeFixtures } = await import("@/hooks/use-fixture-day");
+
+const competition = { id: "c1", name: "League", country: "England", continent: "Europe" } as FixtureGroup["competition"];
+const fixture = (id: string, version: number, extra: Partial<Fixture> = {}) => ({ id, version, kickoff_at: "2026-11-15T15:00:00Z", status: "LIVE", home_score: 0, away_score: 0, stale_after: null, ...extra }) as Fixture;
+const day = (fixtures: Fixture[], checkpoint: string | null = "v1;fixtures:2026-11-15=4"): FixtureDay => ({ groups: [{ competition, fixtures }], checkpoint });
+let changeCounter = 0;
+const change = (offset: number, version: number, changes = ["score"], payload: Record<string, unknown> = {}, invalidates = ["fixture", "live"]) => ({
+  schema_version: 1, change_id: `change-${offset}-${version}-${++changeCounter}`, scope: "fixtures:2026-11-15", offset, entity_type: "fixture", entity_id: "f1",
+  version, previous_version: version - 1, changes, invalidates, payload, published_at: "2026-11-15T15:30:00Z",
+});
+
+async function flush(ms = 0) { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); }
+// Resolves the snapshot, renders, then opens the coalesced connection.
+async function settle() { await flush(1); await flush(1); }
+
+describe("useFixtureDay", () => {
+  beforeEach(() => { vi.useFakeTimers(); fixtureDay.mockReset(); FakeSource.instances = []; });
+  // The tab's manager is shared: unmount and let its pending reconnect run.
+  afterEach(async () => { cleanup(); await vi.runOnlyPendingTimersAsync(); vi.useRealTimers(); });
+
+  it("subscribes from the snapshot checkpoint and reloads only the changed fixture", async () => {
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 1), fixture("f2", 1)]));
+    const { result, unmount } = renderHook(() => useFixtureDay("2026-11-15"));
+    await settle();
+    expect(fixtureDay).toHaveBeenCalledTimes(1);
+    const source = FakeSource.instances.at(-1)!;
+    expect(decodeURIComponent(source.url)).toBe("/api/events?scopes=fixtures:2026-11-15&checkpoint=v1;fixtures:2026-11-15=4");
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 2, { home_score: 1 })]));
+    const duplicate = change(5, 2);
+    source.emit("change", duplicate);
+    source.emit("change", duplicate);
+    await flush(300);
+    expect(fixtureDay).toHaveBeenCalledTimes(2);
+    expect(fixtureDay.mock.calls[1][0].get("fixtures")).toBe("f1");
+    expect(result.current.data![0].fixtures.map((item) => [item.id, item.home_score])).toEqual([["f1", 1], ["f2", 0]]);
+    // No timer requests data while nothing changes.
+    await flush(10 * 60_000);
+    expect(fixtureDay).toHaveBeenCalledTimes(2);
+    unmount();
+    expect(source.closed).toBe(true);
+  });
+
+  it("never lets an older response replace a newer event version", async () => {
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 1)]));
+    const { result } = renderHook(() => useFixtureDay("2026-11-15"));
+    await settle();
+    const source = FakeSource.instances.at(-1)!;
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 2, { home_score: 1 })]));
+    source.emit("change", change(5, 3));
+    await flush(300);
+    expect(result.current.data![0].fixtures[0].home_score).toBe(1);
+    // The response lagged the event, so exactly one more targeted reload follows.
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 3, { status: "FINISHED", home_score: 2 })]));
+    await flush(1000);
+    expect(fixtureDay).toHaveBeenCalledTimes(3);
+    expect(result.current.data![0].fixtures[0]).toMatchObject({ version: 3, status: "FINISHED" });
+    expect(mergeFixtures(result.current.data!, day([fixture("f1", 2)]).groups, new Set(["f1"]))[0].fixtures[0].version).toBe(3);
+  });
+
+  it("patches freshness in place, removes a fixture that left the day and reloads once on reset", async () => {
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 1), fixture("f2", 1)]));
+    const { result } = renderHook(() => useFixtureDay("2026-11-15"));
+    await settle();
+    const source = FakeSource.instances.at(-1)!;
+    source.emit("change", change(5, 2, ["freshness"], { stale_after: "2026-11-15T15:40:00Z", last_fetched_at: "2026-11-15T15:39:00Z" }, []));
+    await flush(300);
+    expect(fixtureDay).toHaveBeenCalledTimes(1);
+    expect(result.current.data![0].fixtures[0]).toMatchObject({ stale_after: "2026-11-15T15:40:00Z", freshness: "FRESH" });
+    fixtureDay.mockResolvedValueOnce(day([]));
+    source.emit("change", change(6, 3, ["kickoff"]));
+    await flush(300);
+    expect(result.current.data![0].fixtures.map((item) => item.id)).toEqual(["f2"]);
+    fixtureDay.mockResolvedValueOnce(day([fixture("f2", 4)]));
+    source.emit("reset", { scope: "fixtures:2026-11-15", reason: "retention_gap", checkpoint: "v1;fixtures:2026-11-15=90" });
+    await flush(1);
+    expect(fixtureDay).toHaveBeenCalledTimes(3);
+    expect(fixtureDay.mock.calls[2][0].get("fixtures")).toBeNull();
+    expect(result.current.data![0].fixtures[0].version).toBe(4);
+  });
+
+  it("switches scope on a date change without receiving the old day", async () => {
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 1)]));
+    const { result, rerender } = renderHook(({ date }) => useFixtureDay(date), { initialProps: { date: "2026-11-15" } });
+    await settle();
+    const first = FakeSource.instances.at(-1)!;
+    fixtureDay.mockResolvedValueOnce(day([fixture("f9", 1)], "v1;fixtures:2026-11-16=2"));
+    rerender({ date: "2026-11-16" });
+    await settle();
+    const second = FakeSource.instances.at(-1)!;
+    expect(first.closed).toBe(true);
+    expect(decodeURIComponent(second.url)).toBe("/api/events?scopes=fixtures:2026-11-16&checkpoint=v1;fixtures:2026-11-16=2");
+    first.emit("change", change(5, 2));
+    await flush(300);
+    expect(fixtureDay).toHaveBeenCalledTimes(2);
+    expect(result.current.data![0].fixtures[0].id).toBe("f9");
+  });
+});

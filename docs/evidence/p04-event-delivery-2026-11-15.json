@@ -1,0 +1,73 @@
+{
+  "contract": "P04EventDeliveryEvidenceV1",
+  "recorded_at": "2026-11-15T20:45:00Z",
+  "branch": "ft/p04-event-delivery",
+  "baseline_git_sha": "318948c",
+  "measured_git_sha": "e4bdd5f",
+  "scope": "P04-01 committed events and P04-02 shared frontend subscription; implementation evidence only",
+  "operating_mutations_by_this_task": 0,
+  "operating_access": "none; all measurements used disposable databases on the local PostgreSQL 18 container",
+  "migration": {
+    "id": "202611180100_committed_product_events",
+    "applied_to_operating_database": false,
+    "up_down_up_verified_on_disposable_database": true,
+    "additive": "three new tables, functions and statement triggers; no existing column, row or constraint changes"
+  },
+  "browser_requests": {
+    "method": "web/e2e/live-delivery-requests.spec.ts, same mocked workload, visible tab, ten simulated minutes, desktop Chromium",
+    "unit": "recurring browser data requests per minute after the initial load",
+    "before": {"fixtures_live_match_expanded": 3.0, "data_sync_one_running_job": 21.4, "performance": 0.9},
+    "after": {"fixtures_live_match_expanded": 0, "data_sync_one_running_job": 0, "performance": 0},
+    "note": "After P04 a change costs one targeted request. Event stream reconnections are counted separately; under the fake clock a stalled-stream watchdog reconnects, which a real heartbeat prevents."
+  },
+  "commit_to_browser_latency_ms": {
+    "method": "tests/integration/test_live_events_browser.py with MATCHFORGE_LIVE_EVENTS_ROUNDS=30: PostgreSQL commit -> Go SSE -> Next /api/events -> React DOM, measured from client commit return to Playwright observing the new score",
+    "samples": 30, "p50": 405.2, "p95": 426.2, "p99": 439.3, "max": 443.6,
+    "composition": "includes the 250 ms coalescing delay before the targeted fixture reload and Playwright's polling of the DOM"
+  },
+  "database": {
+    "method": "disposable database, 400 fixtures on one day, .local measurement script; events toggled with matchforge.product_events",
+    "single_writer_fixture_update": {
+      "events_off": {"p50_ms": 1.753, "p95_ms": 7.667, "wal_bytes_per_commit": 13766},
+      "events_on": {"p50_ms": 1.779, "p95_ms": 8.235, "wal_bytes_per_commit": 14171}
+    },
+    "eight_concurrent_writers": {
+      "events_off": {"commits_per_s": 90, "p95_ms": 274.62, "p99_ms": 975.41, "errors": 0},
+      "events_on": {"commits_per_s": 141, "p95_ms": 159.17, "p99_ms": 514.65, "errors": 0},
+      "note": "Fixture writers already serialize on the existing identity lock; the difference is run order and cache noise, not an improvement. No added contention or deadlock was observed."
+    },
+    "large_transaction": {"events": 20000, "commit_seconds_before_fix": 60.9, "commit_seconds_after_fix": 0.73},
+    "storage": {"events": 102400, "table_and_index_bytes_per_event": 814, "avg_row_bytes": 258, "approx_wire_bytes_per_change": 225},
+    "replay_500_events_from_middle_ms": 23.557,
+    "prune_100000_events_seconds": 0.082
+  },
+  "go_api": {
+    "method": "built API on a disposable database, 60 open curl streams",
+    "rss_kb_before": 14176, "rss_kb_with_60_streams": 24464, "rss_kb_per_stream": 171,
+    "cpu_percent_with_60_idle_streams": 3.0,
+    "connection_limit": 64, "status_over_limit": 503,
+    "database_client_sessions_with_60_streams": 9,
+    "note": "Streams do not hold database connections; one LISTEN session plus short replay queries."
+  },
+  "retention": {
+    "default": "48h (MATCHFORGE_EVENT_RETENTION, minimum 1h)",
+    "reason": "Clients resume within seconds to minutes; a tab closed longer reloads one snapshot after a reset. 48 h at the measured 814 bytes per event keeps the log small even at tens of thousands of events per day.",
+    "never_deleted": ["source evidence", "identity decisions", "observations", "forecasts", "settlement revisions", "entity versions"]
+  },
+  "verification": {
+    "go_database_tests": "TestProductEventsDatabase* (9) and TestProductEventStreamDatabaseDeliversCommittedChanges pass on a disposable database",
+    "go_unit_tests": "go test ./... passes; golangci-lint 0 issues",
+    "web_unit_tests": "vitest 33 files pass",
+    "web_browser_tests": "full Playwright suite 101 passed, 33 skipped by existing environment gates",
+    "full_path_browser_test": "tests/integration/test_live_events_browser.py passes",
+    "make_check_and_integration": "see the pull request"
+  },
+  "remaining_browser_timers": {
+    "data_sync_elapsed_clock": "1 s local re-render while a run is active; no request",
+    "fixture_freshness_clock": "30 s local re-render so a passed stale_after shows as delayed; no request",
+    "expanded_context_report_retry": "bounded: five retries with backoff after a 503, then manual Retry",
+    "backup_and_recovery": "2.5 s / 60 s status poll; outside P04",
+    "storage_management": "4 s poll while a batch is active; outside P04",
+    "owner_session_expiry_timers": "local timers; no request"
+  }
+}

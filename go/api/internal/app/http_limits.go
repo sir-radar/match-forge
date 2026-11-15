@@ -17,6 +17,9 @@ func (config Config) servingDefaults() Config {
 	if config.ReadHeaderTimeout == 0 {
 		config.ReadHeaderTimeout = defaultReadHeaderWait
 	}
+	if config.EventRetention == 0 {
+		config.EventRetention = defaultEventRetention
+	}
 	if config.ShutdownTimeout == 0 {
 		config.ShutdownTimeout = defaultShutdownDeadline
 	}
@@ -39,7 +42,8 @@ func (application *App) requestDeadline(handler http.Handler) http.Handler {
 	timeout := http.TimeoutHandler(handler, application.config.HandlerTimeout, `{"error":"request timed out"}`)
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		// Streaming has its own shorter deadline and must write before it ends.
-		if request.Method == http.MethodGet && externalSourceStreamPath.MatchString(request.URL.Path) {
+		if request.Method == http.MethodGet && (externalSourceStreamPath.MatchString(request.URL.Path) ||
+			eventStreamPath(request.URL.Path)) {
 			handler.ServeHTTP(response, request)
 			return
 		}

@@ -7,6 +7,7 @@ import { MarketReadinessAdmin } from "@/components/market-readiness-admin";
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import type { HistoricalCoverage, ProviderConfiguration, SyncRun, SyncRunsResponse, SyncType } from "@/lib/contracts";
+import { LiveUpdateStatus } from "@/components/live-update-status";
 import { laneLabel, syncLane, useSyncAdminState, type HistoryProvider, type SyncFilters as Filters } from "@/hooks/use-sync-admin";
 
 type Action = {
@@ -37,7 +38,7 @@ const LIVE_ACTIONS: Action[] = [
 
 export function DataSyncAdmin({ initialDate, initial }: { initialDate: string; initial?: SyncRunsResponse }) {
   const state = useSyncAdminState(initialDate, initial);
-  const { accessDenied, active, clock, coverage, error, filters, laneErrors, laneBusy, loading, providerConfiguration, recover, refreshHistory, retry, runs, setFilters, start, stop, submitting, reload } = state;
+  const { accessDenied, active, checkpoint, clock, coverage, error, filters, laneErrors, laneBusy, loading, providerConfiguration, recover, refreshHistory, retry, runs, setFilters, start, stop, submitting, reload } = state;
   const settlement = runs.find((run) => run.sync_type === "EXTERNAL_PREDICTION_SETTLEMENT");
   // Settlement stays visible while status is loading or temporarily failing;
   // only a denied admin request hides it. A disabled button says why.
@@ -58,7 +59,7 @@ export function DataSyncAdmin({ initialDate, initial }: { initialDate: string; i
   });
 
   return <div className="page sync-admin">
-    <header className="page-heading"><div><small>Local operations</small><h1>Data Sync</h1><p>Manual control of MatchForge provider ingestion and forecast refresh.</p></div></header>
+    <header className="page-heading"><div><small>Local operations</small><h1>Data Sync</h1><p>Manual control of MatchForge provider ingestion and forecast refresh.</p>{!loading && <LiveUpdateStatus available={checkpoint !== null} onRefresh={() => void reload()} />}</div></header>
     <SyncControls filters={filters} setFilters={setFilters} />
     {active.length ? active.map((run) => <SyncStatus key={run.run_id} active={run} clock={clock} disabled={submitting[syncLane(run.sync_type)] !== undefined} stopping={submitting[syncLane(run.sync_type)] === `STOP:${run.run_id}`} stopLabel={active.length > 1 ? `Stop ${runLabel(run)}` : "Stop sync"} onStop={() => void stop(run)} />) : <SyncStatus active={null} clock={clock} disabled={false} stopping={false} stopLabel="Stop sync" onStop={() => {}} />}
     {Object.entries(laneErrors).filter(([, message]) => message).map(([lane, message]) => <div key={lane} className="sync-error" role="alert"><strong>{laneLabel(lane)} sync failed</strong><span>{message}</span></div>)}
@@ -323,7 +324,7 @@ function runLabel(run: SyncRun) {
   return label(run.sync_type);
 }
 
-function label(type: SyncType) { const labels: Record<SyncType, string> = { MVP_SYNC: "MVP Sync", OPENFOOTBALL: "OpenFootball", FOOTBALL_DATA_UK: "Football-Data.co.uk", HISTORY_BACKFILL: "Historical Backfill", FORECAST_REFRESH: "Forecast Refresh", CONTEXT_REPORTS: "Context Reports", PUBLIC_REPORTS: "Public Reports", EXTERNAL_PREDICTIONS: "External Predictions", EXTERNAL_PREDICTION_SETTLEMENT: "External Prediction Settlement", ALL_DATA: "Full Data Sync", FOTMOB_SYNC: "FotMob", PITCHAPI_SYNC: "PitchAPI", MANUAL_BACKUP: "Manual Backup", STORAGE_LIFECYCLE: "Storage Lifecycle", RESULT_RECOVERY: "Result Recovery" }; return labels[type]; }
+function label(type: SyncType) { const labels: Record<SyncType, string> = { MVP_SYNC: "MVP Sync", OPENFOOTBALL: "OpenFootball", FOOTBALL_DATA_UK: "Football-Data.co.uk", HISTORY_BACKFILL: "Historical Backfill", FORECAST_REFRESH: "Forecast Refresh", CONTEXT_REPORTS: "Context Reports", PUBLIC_REPORTS: "Public Reports", EXTERNAL_PREDICTIONS: "External Predictions", EXTERNAL_PREDICTION_SETTLEMENT: "External Prediction Settlement", ALL_DATA: "Full Data Sync", FOTMOB_SYNC: "FotMob", PITCHAPI_SYNC: "PitchAPI", MANUAL_BACKUP: "Manual Backup", STORAGE_LIFECYCLE: "Storage Lifecycle", RESULT_RECOVERY: "Result Recovery", RIVALRY_MAINTENANCE: "Rivalry Maintenance" }; return labels[type]; }
 function formatOptionalTime(value: string | null) { return value ? formatTime(value) : "—"; }
 function formatTime(value: string | null) { return value ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "—"; }
 function elapsed(value: string, now: number) { return `${Math.max(0, Math.floor((now - new Date(value).getTime()) / 1000))}s elapsed`; }

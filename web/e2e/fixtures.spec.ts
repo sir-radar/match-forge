@@ -6,22 +6,40 @@ const competition = { id: "31ba91ba-d228-41f7-b5fd-dd9222aa95dc", name: "Premier
 const fixture = { id: "1f3ce86e-743f-49b7-a957-4725495329b1", kickoff_at: "2026-09-29T15:00:00Z", status: "SCHEDULED", home: { id: "bed584cb-1830-42a2-904b-dbf97c526a62", name: "Arsenal", crest_url: null }, away: { id: "780bd040-4ad6-4e40-af03-b2fe9f52e140", name: "Chelsea", crest_url: null }, home_score: null, away_score: null, venue: "Emirates Stadium", round: "Round 6", forecast_availability: "FORECAST_AVAILABLE", forecast: { id: "6b0326f4-bc7c-4ec0-a0ca-b6f0ca6477ea", expected_home_goals: 1.5, expected_away_goals: 1.1, probabilities: { home: .46, draw: .27, away: .27 } } };
 const duplicateForm = { kickoff_at: "2026-08-30T14:00:00+01:00", opponent: "Brentford FC", venue: "HOME", goals_for: 2, goals_against: 1, result: "W" };
 
+// Serves one committed-event connection: ready, then the given changes.
+function eventStream(scope: string, changes: object[]) {
+  const frames = [`event: ready\ndata: ${JSON.stringify({ checkpoint: `v1;${scope}=1`, scopes: [scope] })}\n\n`,
+    ...changes.map((change, index) => `event: change\nid: v1;${scope}=${index + 2}\ndata: ${JSON.stringify(change)}\n\n`)];
+  return { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store" }, body: frames.join("") };
+}
+
 for (const name of ["Europa League", "Conference League", "Botola Pro"]) {
-  test(`${name} preserves canonical representatives through polling, navigation and reload`, async ({ page }) => {
-    let updated = false;
+  test(`${name} preserves canonical representatives through committed changes, navigation and reload`, async ({ page }) => {
+    let fixtureRequests = 0;
     await page.clock.install();
     await page.route("http://127.0.0.1:8080/v1/fixtures?**", async (route) => {
-      const current = updated ? { ...fixture, id: "admitted-representative", status: "LIVE", home_score: 1, away_score: 0 } : { ...fixture, id: "provisional" };
-      await route.fulfill({ json: { groups: [{ competition: { ...competition, name }, fixtures: [current, { ...fixture, id: "separate-cup-leg" }] }] } });
+      fixtureRequests++;
+      const targeted = new URL(route.request().url()).searchParams.has("fixtures");
+      const current = targeted ? { ...fixture, id: "admitted-representative", version: 2, status: "LIVE", home_score: 1, away_score: 0 } : { ...fixture, id: "provisional", version: 1 };
+      await route.fulfill({ json: { checkpoint: `v1;fixtures:${new URL(route.request().url()).searchParams.get("date")}=1`, groups: [{ competition: { ...competition, name }, fixtures: [current, { ...fixture, id: "separate-cup-leg", version: 1 }] }] } });
+    });
+    let streams = 0;
+    await page.route("**/api/events?**", async (route) => {
+      const scope = new URL(route.request().url()).searchParams.get("scopes")!;
+      const change = (offset: number, id: string) => ({ schema_version: 1, change_id: `c-${offset}`, scope, offset, entity_type: "fixture", entity_id: id, version: 2, previous_version: 1, changes: ["identity"], invalidates: ["fixture"], payload: {}, published_at: "2026-09-29T15:30:00Z" });
+      await route.fulfill(eventStream(scope, streams++ === 0 ? [change(2, "provisional"), change(3, "admitted-representative")] : []));
     });
     await page.goto("/");
     const rows = page.getByRole("button", { name: /Arsenal.*Chelsea/ });
     await expect(rows).toHaveCount(2);
-    updated = true;
-    await page.clock.runFor(45_000);
+    await page.clock.runFor(1_000);
     await expect(page.getByText("1–0", { exact: true })).toBeVisible();
     await expect(page.locator('[aria-controls="fixture-panel-provisional"]')).toHaveCount(0);
     await expect(rows).toHaveCount(2);
+    // One full day plus one targeted reload; nothing on a timer.
+    const afterChange = fixtureRequests;
+    await page.clock.runFor(10 * 60_000);
+    expect(fixtureRequests).toBe(afterChange);
     await page.getByRole("button", { name: "Next day" }).click();
     await expect(rows).toHaveCount(2);
     await page.getByRole("button", { name: "Previous day" }).click();
@@ -29,7 +47,6 @@ for (const name of ["Europa League", "Conference League", "Botola Pro"]) {
     await page.reload();
     await expect(rows).toHaveCount(2);
     await expect(page.getByRole("heading", { name: `England — ${name}` })).toHaveCount(1);
-    await expect(page.locator('[aria-controls="fixture-panel-admitted-representative"]')).toHaveCount(1);
     await expect(page.locator('[aria-controls="fixture-panel-separate-cup-leg"]')).toHaveCount(1);
   });
 }

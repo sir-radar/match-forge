@@ -63,7 +63,7 @@ test("provider history has a keyboard-accessible action separate from live sync"
   await expect(action).toBeEnabled();
   await action.focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("status")).toContainText("PitchAPI History");
+  await expect(page.getByRole("status").filter({ hasText: "PitchAPI History" })).toBeVisible();
   await expect(live.getByRole("button", { name: "Sync PitchAPI" })).toBeEnabled();
 });
 

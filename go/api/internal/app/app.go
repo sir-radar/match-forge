@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"football-forecasting/go/api/internal/storage"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // App owns the operational HTTP surface and lifecycle.
@@ -21,6 +22,8 @@ type App struct {
 	syncRunner SyncRunner
 	handler    http.Handler
 	storage    *storage.Manager
+	events     *eventHub
+	eventPool  *pgxpool.Pool
 }
 
 // New constructs the operational API without starting network listeners.
@@ -46,7 +49,14 @@ func NewWithSyncRunner(
 		product: product, syncRunner: syncRunner,
 	}
 	application.storage = storageManagerFor(syncRunner, logger)
+	if store, ok := product.(*PostgresProductStore); ok && config.EventStreamsEnabled {
+		application.eventPool = store.pool
+		application.events = newEventHub(postgresEventLog{pool: store.pool})
+		application.events.retention = config.EventRetention
+	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/events", application.productEvents(false))
+	mux.HandleFunc("GET /v1/admin/events", application.productEvents(true))
 	mux.HandleFunc("GET /healthz", application.health)
 	mux.HandleFunc("GET /readyz", application.ready)
 	mux.HandleFunc("GET /version", application.version)
@@ -168,6 +178,11 @@ func (application *App) Run(ctx context.Context) error {
 	}
 	application.recoverStorage(ctx)
 	go application.runStorageSchedule(ctx)
+	if application.events != nil {
+		go application.events.listen(ctx, application.eventPool, application.logger)
+		// Open streams never go idle; end them so Shutdown can finish.
+		server.RegisterOnShutdown(application.events.close)
+	}
 	stopRecovery := application.startResolutionRecovery(ctx)
 	defer stopRecovery()
 

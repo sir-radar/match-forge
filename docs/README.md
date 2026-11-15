@@ -54,7 +54,7 @@ Every file marked *proposed* under `docs/` is a proposal, not an approval. A sta
 
 ## Simulation, delivery and operations
 
-- [Publication state machine](simulation/publication-state-machine.md), [failure runbook](operations/runbooks/simulation-failure.md), [P02 history re-qualification runbook](operations/runbooks/p02-history-requalification.md)
+- [Publication state machine](simulation/publication-state-machine.md), [failure runbook](operations/runbooks/simulation-failure.md), [P02 history re-qualification runbook](operations/runbooks/p02-history-requalification.md), [P04 event delivery rollout runbook](operations/runbooks/p04-event-delivery-rollout.md)
 - [Forecast interpretation and market coverage](forecast-interpretation.md): current-state audit, market inventory, projection and interpretation design
 - [OpenAPI for the MVP API](api/openapi.yaml), [compatibility/privacy](api/compatibility-policy.md), [frontend API requirements](frontend/api-requirements.md)
 - [Capabilities and enablement](operations/capability-registry.md), [rollback](operations/rollback-policy.md), [monitoring](operations/forecast-monitoring.md)
@@ -75,6 +75,7 @@ Every file marked *proposed* under `docs/` is a proposal, not an approval. A sta
 
 - [Pre-P03 acquisition audit](evidence/pre-p03-acquisition-audit-2026-11-13.md), [recovery verification](evidence/pre-p03-recovery-verification-2026-11-14.md), [PR #230 integration](evidence/pre-p03-pr230-integration-2026-11-14.md), [operating rollout](evidence/pre-p03-operating-rollout-2026-11-14.json), [recovery batches and identity](evidence/pre-p03-recovery-batches-and-identity-2026-11-14.json), [identity remediation](evidence/pre-p03-identity-remediation-2026-11-14.json), [identity-mapping evidence rehearsal](evidence/identity-mapping-evidence-rehearsal-2026-11-14.md), [scheduled recovery](evidence/pre-p03-scheduled-recovery-2026-11-14.json), [identity-mapping admission decision](evidence/owner-decision-authorize-pre-p03-identity-mapping-admission-2026-11-14.json), [historical result recovery investigation](evidence/historical-result-recovery-investigation-2026-11-15.md) with its [before-state](evidence/historical-result-recovery-before-2026-11-15.json), [rollout plan](evidence/historical-result-recovery-rollout-plan-2026-11-15.md) and [result recovery handoff](architecture/unified-redesign-2026-11-10/PRE_P03_PROVIDER_AND_RESULT_RECOVERY_HANDOFF.md)
 - [P03 backend synchronization evidence](evidence/p03-backend-synchronization-2026-11-15.json) and [owner decision](evidence/owner-decision-authorize-p03-backend-synchronization-2026-11-15.json), and the [operating rollout](evidence/p03-operating-rollout-2026-11-15.json) with its [owner decision](evidence/owner-decision-authorize-p03-operating-rollout-2026-11-15.json)
+- [P04 committed events and browser delivery evidence](evidence/p04-event-delivery-2026-11-15.json) (disposable databases only) and the [operating rollout runbook](operations/runbooks/p04-event-delivery-rollout.md) (not authorized)
 
 ## Engineering standards
 

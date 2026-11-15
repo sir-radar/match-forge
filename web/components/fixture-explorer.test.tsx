@@ -4,6 +4,7 @@ import { FixtureExplorer } from "@/components/fixture-explorer";
 import { parseFixtureGroups, parseForecast } from "@/lib/contracts";
 import { ExpandedFixture } from "@/components/expanded-fixture";
 import record from "@/lib/fixtures/forecast-interpretation-v1.json";
+import { committedChange, FakeEventSource } from "@/test-utils/fake-event-source";
 
 const competition = {
   id: "league-1", name: "Premier League", country: "England", continent: "Europe", division: 1,
@@ -42,6 +43,7 @@ describe("FixtureExplorer rivalries", () => {
   const plain = { ...fixture, id: "fixture-2", away: { id: "away-2", name: "Brentford", crest_url: null }, rivalry: null };
   const derbyFixture = { ...fixture, away: { id: "spurs", name: "Tottenham Hotspur", crest_url: null }, forecast: null, forecast_availability: "NOT_ENOUGH_HISTORY", rivalry: derby };
   beforeEach(() => {
+    vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("localStorage", memoryStorage());
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -96,6 +98,7 @@ describe("FixtureExplorer", () => {
   });
 
   beforeEach(() => {
+    vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       const responses = [
@@ -153,7 +156,7 @@ describe("FixtureExplorer", () => {
     expect(screen.queryByText("14.0%")).not.toBeInTheDocument();
   });
 
-  it("retains fixtures on polling failure, retries locally, and clears them on date change", async () => {
+  it("retains fixtures when a reload fails, retries locally, and clears them on date change", async () => {
     const original = fetch;
     let fail = false;
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, options?: RequestInit) => fail && String(input).includes("/v1/fixtures?")
@@ -163,7 +166,8 @@ describe("FixtureExplorer", () => {
       render(<FixtureExplorer initialDate="2026-09-29" />);
       await vi.waitFor(() => expect(screen.getByText("Arsenal")).toBeInTheDocument());
       fail = true;
-      await act(async () => vi.advanceTimersByTimeAsync(45_000));
+      // Live updates are off for this API, so the operator refreshes manually.
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
       await vi.waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Showing previously loaded fixtures"));
       expect(screen.getByText("Arsenal")).toBeInTheDocument();
       fail = false;
@@ -315,7 +319,7 @@ describe("FixtureExplorer", () => {
     expect(screen.getByText(/at Liverpool.*\(not yet qualified\)/)).toBeInTheDocument();
   });
 
-  it("refreshes successful context while open without refetching its immutable forecast", async () => {
+  it("reloads context only when a committed change names it, never its immutable forecast", async () => {
     vi.useFakeTimers();
     let contextRequests = 0;
     const original = fetch;
@@ -333,17 +337,21 @@ describe("FixtureExplorer", () => {
       const view = render(<ExpandedFixture fixture={group.fixtures[0]} competition={group.competition} />);
       await act(async () => { await Promise.resolve(); });
       expect(contextRequests).toBe(1);
-      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000); });
+      expect(contextRequests).toBe(1);
+      view.rerender(<ExpandedFixture fixture={group.fixtures[0]} competition={group.competition} changes={{ live: 1 }} />);
+      await act(async () => { await Promise.resolve(); });
+      expect(contextRequests).toBe(1);
+      view.rerender(<ExpandedFixture fixture={group.fixtures[0]} competition={group.competition} changes={{ live: 1, context: 1 }} />);
+      await act(async () => { await Promise.resolve(); });
       expect(contextRequests).toBe(2);
       expect(screen.getByText("W")).toBeInTheDocument();
       expect(forecastRequests()).toBe(1);
       view.unmount();
-      await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
-      expect(contextRequests).toBe(2);
     } finally { vi.useRealTimers(); }
   });
 
-  it("backs off repeated report misses after successful context instead of restarting at five seconds", async () => {
+  it("backs off and bounds repeated report misses after a context change", async () => {
     vi.useFakeTimers();
     let calls = 0;
     const original = fetch;
@@ -356,7 +364,8 @@ describe("FixtureExplorer", () => {
       const group = parseFixtureGroups({ groups: [{ competition, fixtures: [fixture] }] })[0];
       const view = render(<ExpandedFixture fixture={group.fixtures[0]} competition={group.competition} />);
       await act(async () => { await Promise.resolve(); });
-      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      view.rerender(<ExpandedFixture fixture={group.fixtures[0]} competition={group.competition} changes={{ context: 1 }} />);
+      await act(async () => { await Promise.resolve(); });
       expect(calls).toBe(2);
       await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
       expect(calls).toBe(3);
@@ -364,6 +373,9 @@ describe("FixtureExplorer", () => {
       expect(calls).toBe(3);
       await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
       expect(calls).toBe(4);
+      // Retries for a missing report are bounded; they never become polling.
+      for (let step = 0; step < 60; step++) await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(calls).toBe(7);
       view.unmount();
     } finally { vi.useRealTimers(); }
   });
@@ -465,7 +477,7 @@ describe("FixtureExplorer", () => {
     expect(screen.queryByText(/pitchapi · fetch fresh ·/)).not.toBeInTheDocument();
   });
 
-  it("renders live score, clock, stale state, and live-only filter", async () => {
+  it("renders live score, clock, delayed state, and live-only filter", async () => {
     const live = {
       ...fixture,
       status: "LIVE",
@@ -489,7 +501,7 @@ describe("FixtureExplorer", () => {
     render(<FixtureExplorer initialDate="2026-09-29" />);
 
     expect(await screen.findByText("LIVE", { selector: ".live-indicator" })).toBeInTheDocument();
-    expect(screen.getByText("72+2′ · stale")).toBeInTheDocument();
+    expect(screen.getByText("72+2′ · update delayed")).toBeInTheDocument();
     expect(screen.getByText("2–1")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Live 1/ }));
     expect(screen.getByText("Arsenal")).toBeInTheDocument();
@@ -609,7 +621,7 @@ describe("FixtureExplorer", () => {
     expect(screen.getByText("55%", { selector: ".live-stat b" })).toBeInTheDocument();
   });
 
-  it("polls scheduled fixtures and sends the selected display timezone", async () => {
+  it("sends the selected display timezone and never polls fixtures", async () => {
     vi.useFakeTimers();
     try {
       render(<FixtureExplorer initialDate="2026-09-29" />);
@@ -617,8 +629,8 @@ describe("FixtureExplorer", () => {
       const fixtureCalls = () => vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes("/v1/fixtures?")).length;
       expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes("timezone=Africa%2FLagos"))).toBe(true);
       const before = fixtureCalls();
-      await vi.advanceTimersByTimeAsync(45_000);
-      await vi.waitFor(() => expect(fixtureCalls()).toBeGreaterThan(before));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30 * 60_000); });
+      expect(fixtureCalls()).toBe(before);
     } finally {
       vi.useRealTimers();
     }
@@ -628,20 +640,24 @@ describe("FixtureExplorer", () => {
     ["Europa League", "2026-10-15"],
     ["Conference League", "2026-10-15"],
     ["Botola Pro", "2026-10-14"],
-  ])("replaces %s representatives across polling and date navigation", async (name, date) => {
+  ])("replaces %s representatives from committed changes and across date navigation", async (name, date) => {
     const league = { ...competition, name };
-    let current = { ...fixture, id: "provisional", forecast: null, home_score: null as number | null, away_score: null as number | null };
+    let current = { ...fixture, id: "provisional", version: 1, forecast: null, home_score: null as number | null, away_score: null as number | null };
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
       String(input).includes("/competitions?") ? { competitions: [league] }
-        : { groups: [{ competition: league, fixtures: [current, { ...fixture, id: "separate-cup-leg" }] }] },
+        : { checkpoint: `v1;fixtures:${date}=1`, groups: [{ competition: league, fixtures: [current, { ...fixture, id: "separate-cup-leg", version: 1 }] }] },
     ))));
     vi.useFakeTimers();
     try {
       let view!: ReturnType<typeof render>;
       await act(async () => { view = render(<FixtureExplorer initialDate={date} />); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
       expect(screen.getAllByRole("button", { name: /Arsenal.*Chelsea/s })).toHaveLength(2);
-      current = { ...current, id: "admitted-representative", status: "LIVE", home_score: 1, away_score: 0 };
-      await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
+      current = { ...current, id: "admitted-representative", version: 2, status: "LIVE", home_score: 1, away_score: 0 };
+      for (const [offset, id] of [[2, "provisional"], [3, "admitted-representative"]] as const) {
+        FakeEventSource.latest().emit("change", committedChange(`fixtures:${date}`, offset, { entity_id: id, version: 2, changes: ["identity"], invalidates: ["fixture"] }));
+      }
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
       expect(screen.getByText("1–0")).toBeInTheDocument();
       view.rerender(<FixtureExplorer initialDate={date} />);
       expect(screen.getAllByRole("button", { name: /Arsenal.*Chelsea/s })).toHaveLength(2);

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { RivalryBadge } from "@/components/rivalry-badge";
 import { useRivalryFilter } from "@/hooks/use-rivalry-filter";
 import { parseRivalryFilter, RIVALRY_FILTER_OPTIONS, type RivalryFilter } from "@/lib/rivalry-filter";
@@ -10,7 +10,7 @@ import { Logo } from "@/components/logo";
 import { useResource } from "@/hooks/use-resource";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { api } from "@/lib/api";
-import { EXTERNAL_SETTLEMENT_CHANGED } from "@/lib/external-settlement";
+import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
 import type { ExternalPrediction, ExternalSource, ExternalConsensus } from "@/lib/contracts";
 import { AssociationSummary } from "@/components/external-association";
 
@@ -80,20 +80,11 @@ export function PredictionsPage({ initialDate }: { initialDate: string }) {
     retryPredictions();
   }, [retrySources, retryPredictions]);
 
-  useEffect(() => {
-    function settlementChanged(event: StorageEvent) {
-      if (event.key === EXTERNAL_SETTLEMENT_CHANGED) refresh();
-    }
-    function visible() {
-      if (!document.hidden) refresh();
-    }
-    window.addEventListener("storage", settlementChanged);
-    document.addEventListener("visibilitychange", visible);
-    return () => {
-      window.removeEventListener("storage", settlementChanged);
-      document.removeEventListener("visibilitychange", visible);
-    };
-  }, [refresh]);
+  // Captures, settlement revisions and comparison reports arrive as committed
+  // changes; a burst reloads the archive and sources once. Settlement does not
+  // depend on any MatchForge forecast.
+  const reload = useCoalesced(refresh, 1000);
+  useLiveScope("predictions", predictions.data?.checkpoint ?? null, { onChange: reload, onReset: reload });
 
   const sourceItems = sources.data ?? [];
   const predictionItems = useMemo(

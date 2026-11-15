@@ -237,7 +237,7 @@ describe("DataSyncAdmin", () => {
       fireEvent.click(button);
 
       expect(await screen.findByText("Queued")).toBeInTheDocument();
-      expect(screen.getByRole("status")).toHaveTextContent(`${name} History`);
+      expect(screen.getAllByRole("status").some((element) => element.textContent?.includes(`${name} History`))).toBe(true);
       expect(screen.getByRole("button", { name: `Sync ${name}` })).toBeEnabled();
       expect(fetchMock).toHaveBeenCalledWith(
         expect.stringContaining("/v1/admin/sync/history"),

@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
-import { EXTERNAL_SETTLEMENT_CHANGED } from "@/lib/external-settlement";
-import type { HistoricalCoverage, ProviderConfiguration, SyncRun, SyncRunsResponse, SyncType } from "@/lib/contracts";
+import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
+import type { HistoricalCoverage, ProductEvent, ProviderConfiguration, SyncRun, SyncRunsResponse, SyncType } from "@/lib/contracts";
 
 export type HistoryProvider = "fotmob" | "pitchapi";
 export type SyncFilters = { date: string; from_date: string; season: string; competition: string; country: string };
@@ -12,7 +12,7 @@ export type SyncFilters = { date: string; from_date: string; season: string; com
 const LANES: Partial<Record<SyncType, string[]>> = {
   FOTMOB_SYNC: ["LIVE_FOTMOB"], PITCHAPI_SYNC: ["LIVE_PITCHAPI"],
   CONTEXT_REPORTS: ["PUBLIC_REPORTS"], PUBLIC_REPORTS: ["PUBLIC_REPORTS"],
-  RESULT_RECOVERY: ["RESULT_RECOVERY"], FORECAST_REFRESH: ["FORECASTS"],
+  RESULT_RECOVERY: ["RESULT_RECOVERY"], FORECAST_REFRESH: ["FORECASTS"], RIVALRY_MAINTENANCE: ["RIVALRIES"],
   EXTERNAL_PREDICTIONS: ["EXTERNAL_PREDICTIONS"], EXTERNAL_PREDICTION_SETTLEMENT: ["EXTERNAL_PREDICTIONS"],
   HISTORY_BACKFILL: ["BULK"], MVP_SYNC: ["BULK", "FORECASTS"], OPENFOOTBALL: ["BULK", "FORECASTS"],
   FOOTBALL_DATA_UK: ["BULK", "FORECASTS"], ALL_DATA: ["BULK", "EXTERNAL_PREDICTIONS", "FORECASTS"],
@@ -20,7 +20,7 @@ const LANES: Partial<Record<SyncType, string[]>> = {
 export function syncLanes(type: SyncType): string[] { return LANES[type] ?? ["BULK", "EXTERNAL_PREDICTIONS", "FORECASTS", "RESULT_RECOVERY"]; }
 export function syncLane(type: SyncType): string { return syncLanes(type)[0]; }
 function lanesOverlap(left: SyncType, right: SyncType): boolean { const lanes = syncLanes(right); return syncLanes(left).some((lane) => lanes.includes(lane)); }
-const LANE_LABELS: Record<string, string> = { LIVE_FOTMOB: "FotMob", LIVE_PITCHAPI: "PitchAPI", PUBLIC_REPORTS: "Report", RESULT_RECOVERY: "Result recovery", FORECASTS: "Forecast", EXTERNAL_PREDICTIONS: "External prediction" };
+const LANE_LABELS: Record<string, string> = { LIVE_FOTMOB: "FotMob", LIVE_PITCHAPI: "PitchAPI", PUBLIC_REPORTS: "Report", RESULT_RECOVERY: "Result recovery", RIVALRIES: "Rivalry", FORECASTS: "Forecast", EXTERNAL_PREDICTIONS: "External prediction" };
 export function laneLabel(lane: string): string { return LANE_LABELS[lane] ?? "Bulk"; }
 function runActive(run: SyncRun): boolean { return run.status === "QUEUED" || run.status === "RUNNING"; }
 
@@ -32,6 +32,39 @@ export function mergeSyncRuns(current: SyncRun[], incoming: SyncRun[]): SyncRun[
   });
   const received = new Set(incoming.map((run) => run.run_id));
   return [...current.filter((run) => !received.has(run.run_id) && runActive(run)), ...merged];
+}
+
+// Committed admin:sync changes replace polling. A change to a known active run
+// reloads that run; a new or finished run reloads the list once, which also
+// refreshes coverage. Bursts are coalesced; nothing runs on a timer.
+function useSyncRunEvents(
+  checkpoint: string | null,
+  latestRuns: { current: SyncRun[] },
+  publish: (runs: SyncRun[]) => void,
+  reload: (background?: boolean) => Promise<void>,
+  mounted: { current: boolean },
+) {
+  const changed = useRef(new Set<string>());
+  const reloadList = useCoalesced(() => { void reload(true); }, 500);
+  const reloadRuns = useCoalesced(() => {
+    const ids = [...changed.current];
+    changed.current = new Set();
+    void Promise.all(ids.map((id) => api.syncRun(id).catch(() => null))).then((loaded) => {
+      const found = loaded.filter((run): run is SyncRun => run !== null);
+      if (mounted.current && found.length) publish(found);
+    });
+  }, 1000);
+  useLiveScope("admin:sync", checkpoint, {
+    onChange: (event: ProductEvent) => {
+      if (event.entity_type !== "sync_run") return;
+      const known = latestRuns.current.find((run) => run.run_id === event.entity_id);
+      const status = typeof event.payload.status === "string" ? event.payload.status : "";
+      if (!known || !["QUEUED", "RUNNING"].includes(status)) { reloadList(); return; }
+      changed.current.add(event.entity_id);
+      reloadRuns();
+    },
+    onReset: reloadList,
+  });
 }
 
 // initial is the server-rendered status; without it the island loads on mount.
@@ -48,24 +81,13 @@ function useSyncStatus(initial?: SyncRunsResponse) {
   const request = useRef<{ generation: number; controller: AbortController | null }>({ generation: 0, controller: null });
   const invalidate = useCallback(() => { request.current.generation++; request.current.controller?.abort(); }, []);
   const currentRequest = useCallback((generation: number, signal: AbortSignal) => mounted.current && !signal.aborted && generation === request.current.generation, []);
+  const [checkpoint, setCheckpoint] = useState<string | null>(initial?.checkpoint ?? null);
   const publish = useCallback((incoming: SyncRun[]) => {
-    const previous = latestRuns.current;
-    const completed = incoming.find((run) =>
-      run.sync_type === "EXTERNAL_PREDICTION_SETTLEMENT" && !runActive(run)
-      && !previous.some((prior) => prior.run_id === run.run_id && !runActive(prior)),
-    );
-    if (completed) {
-      try {
-        window.localStorage.setItem(EXTERNAL_SETTLEMENT_CHANGED, completed.run_id);
-      } catch {
-        // The archive also revalidates when the tab becomes visible.
-      }
-    }
-    latestRuns.current = mergeSyncRuns(previous, incoming);
+    latestRuns.current = mergeSyncRuns(latestRuns.current, incoming);
     setRuns(latestRuns.current);
   }, []);
-  // One failed background poll (an API restart or a slow status query) keeps the
-  // last good status; the error shows when the next poll also fails.
+  // One failed background reload (an API restart or a slow status query) keeps the
+  // last good status; the error shows when the next reload also fails.
   const pollFailures = useRef(0);
   const reload = useCallback(async (background = false) => {
     invalidate();
@@ -81,6 +103,7 @@ function useSyncStatus(initial?: SyncRunsResponse) {
       }
       if (!currentRequest(generation, controller.signal)) return;
       publish(incoming); setCoverage(response.coverage); setProviderConfiguration(response.provider_configuration); setError(null); setAccessDenied(false);
+      if (response.checkpoint) setCheckpoint((current) => current ?? response.checkpoint!);
       pollFailures.current = 0;
     } catch (cause) {
       if (!currentRequest(generation, controller.signal)) return;
@@ -101,30 +124,19 @@ function useSyncStatus(initial?: SyncRunsResponse) {
   }, [invalidate, reload]);
   const active = runs.filter(runActive);
   const hasActive = active.length > 0;
+  useSyncRunEvents(checkpoint, latestRuns, publish, reload, mounted);
+  // A local elapsed-time clock for active runs; it never requests data.
   useEffect(() => {
-    if (loading) return;
-    let stopped = false;
-    let polling = false;
-    const delay = () => document.hidden ? 120_000 : hasActive ? 2500 : 60_000;
-    let timer = window.setTimeout(poll, delay());
-    async function poll() {
-      if (stopped || polling) return;
-      polling = true;
-      await reload(true);
-      polling = false;
-      if (!stopped) timer = window.setTimeout(poll, delay());
-    }
-    const visible = () => { if (!document.hidden) { window.clearTimeout(timer); void poll(); } };
-    document.addEventListener("visibilitychange", visible);
-    const clockTimer = hasActive ? window.setInterval(() => setClock(Date.now()), 1000) : undefined;
-    return () => { stopped = true; window.clearTimeout(timer); window.clearInterval(clockTimer); document.removeEventListener("visibilitychange", visible); invalidate(); };
-  }, [hasActive, loading, invalidate, reload]);
+    if (!hasActive) return;
+    const clockTimer = window.setInterval(() => setClock(Date.now()), 1000);
+    return () => window.clearInterval(clockTimer);
+  }, [hasActive]);
 
-  return { accessDenied, active, clock, coverage, error, loading, providerConfiguration, runs, latestRuns, mounted, publish, reload, invalidate, setClock };
+  return { accessDenied, active, checkpoint, clock, coverage, error, loading, providerConfiguration, runs, latestRuns, mounted, publish, reload, invalidate, setClock };
 }
 
 export function useSyncAdminState(initialDate: string, initial?: SyncRunsResponse) {
-  const { accessDenied, active, clock, coverage, error, loading, providerConfiguration, runs, latestRuns, mounted, publish, reload, invalidate, setClock } = useSyncStatus(initial);
+  const { accessDenied, active, checkpoint, clock, coverage, error, loading, providerConfiguration, runs, latestRuns, mounted, publish, reload, invalidate, setClock } = useSyncStatus(initial);
   const [filters, setFilters] = useState<SyncFilters>({ date: initialDate, from_date: "", season: "", competition: "", country: "" });
   const [submitting, setSubmitting] = useState<Record<string, string | undefined>>({});
   const [laneErrors, setLaneErrors] = useState<Record<string, string | undefined>>({});
@@ -167,7 +179,7 @@ export function useSyncAdminState(initialDate: string, initial?: SyncRunsRespons
     }));
   const stop = (run: SyncRun) => mutate(run.sync_type, `STOP:${run.run_id}`, () => api.stopSyncRun(run.run_id), true);
   const retry = (run: SyncRun) => mutate(run.sync_type, `RETRY:${run.run_id}`, () => api.retrySyncRun(run.run_id));
-  return { accessDenied, active, clock, coverage, error, laneErrors, filters, loading, providerConfiguration, recover, refreshHistory, retry, runs, setFilters, start, stop, submitting, reload, laneBusy };
+  return { accessDenied, active, checkpoint, clock, coverage, error, laneErrors, filters, loading, providerConfiguration, recover, refreshHistory, retry, runs, setFilters, start, stop, submitting, reload, laneBusy };
 }
 
 function errorMessage(cause: unknown): string {

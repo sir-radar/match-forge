@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +33,15 @@ type FixtureFilters struct {
 	Continent            string
 	ForecastAvailability string
 	Rivalry              string
+	// FixtureIDs narrows a day to the fixtures a change named.
+	FixtureIDs []string
+}
+
+const maxFixtureRefetch = 100
+
+// fixtureSnapshotStore returns fixtures with the event checkpoint read in the same snapshot.
+type fixtureSnapshotStore interface {
+	FixtureSnapshot(context.Context, FixtureFilters, []string) ([]FixtureGroup, string, error)
 }
 
 type ExternalPredictionFilters struct {
@@ -188,6 +198,10 @@ type Fixture struct {
 	ScoreAvailability string          `json:"score_availability,omitempty"`
 	GoalScorers       []LiveEvent     `json:"goal_scorers"`
 	Rivalry           *FixtureRivalry `json:"rivalry"`
+	// Version is the committed event version of this fixture; 0 before any event.
+	Version int64 `json:"version"`
+	// StaleAfter is the served observation's freshness deadline, when known.
+	StaleAfter *time.Time `json:"stale_after"`
 }
 
 // FixtureRivalry is display-only registry membership. It is never read by
@@ -668,6 +682,7 @@ type Pagination struct {
 type PerformancePage struct {
 	Performance []Performance `json:"performance"`
 	Pagination  Pagination    `json:"pagination"`
+	Checkpoint  string        `json:"checkpoint,omitempty"`
 }
 
 type ExternalPredictionPage struct {
@@ -812,8 +827,24 @@ func (application *App) listFixtures(response http.ResponseWriter, request *http
 		application.publicError(response, http.StatusBadRequest, err.Error())
 		return
 	}
-	items, err := application.product.Fixtures(request.Context(), filters)
-	application.respondProduct(response, map[string]any{"date": value, "groups": items}, err)
+	if ids := request.URL.Query().Get("fixtures"); ids != "" {
+		filters.FixtureIDs = strings.Split(ids, ",")
+		if len(filters.FixtureIDs) > maxFixtureRefetch || slices.ContainsFunc(filters.FixtureIDs, func(id string) bool {
+			return !canonicalIDPattern.MatchString(id)
+		}) {
+			application.publicError(response, http.StatusBadRequest, "fixtures must list at most 100 fixture ids")
+			return
+		}
+	}
+	store, ok := application.product.(fixtureSnapshotStore)
+	// Event day scopes follow the product's Africa/Lagos day only.
+	if !ok || location.String() != "Africa/Lagos" {
+		items, err := application.product.Fixtures(request.Context(), filters)
+		application.respondProduct(response, map[string]any{"date": value, "groups": items}, err)
+		return
+	}
+	items, checkpoint, err := store.FixtureSnapshot(request.Context(), filters, []string{"fixtures:" + value})
+	application.respondProduct(response, map[string]any{"date": value, "groups": items, "checkpoint": checkpoint}, err)
 }
 
 var canonicalIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
@@ -920,6 +951,7 @@ func (application *App) listPerformance(response http.ResponseWriter, request *h
 		application.publicError(response, http.StatusBadRequest, err.Error())
 		return
 	}
+	checkpoint := application.eventCheckpoint(request.Context(), "reports")
 	items, err := application.product.Performances(request.Context(), PerformanceFilters{
 		Continent:     request.URL.Query().Get("continent"),
 		Country:       request.URL.Query().Get("country"),
@@ -927,6 +959,7 @@ func (application *App) listPerformance(response http.ResponseWriter, request *h
 		Rating: request.URL.Query().Get("rating"), MinimumForecasts: minimum,
 		Page: page, PageSize: pageSize,
 	})
+	items.Checkpoint = checkpoint
 	application.respondProduct(response, items, err)
 }
 
@@ -978,10 +1011,11 @@ func (application *App) externalPredictionArchive(response http.ResponseWriter, 
 		return
 	}
 	filters.Archive = true
+	checkpoint := application.eventCheckpoint(request.Context(), "predictions")
 	page, err := application.product.ExternalPredictions(request.Context(), filters)
 	response.Header().Set("Cache-Control", "no-store")
 	application.respondProduct(response, map[string]any{
-		"predictions": page.Predictions, "consensus": page.Consensus,
+		"predictions": page.Predictions, "consensus": page.Consensus, "checkpoint": checkpoint,
 	}, err)
 }
 
