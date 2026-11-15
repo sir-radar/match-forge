@@ -335,3 +335,24 @@ func requireSnapshot(t *testing.T, pool *pgxpool.Pool, filters FixtureFilters, s
 	}
 	return checkpoint
 }
+
+func TestProductEventsDatabaseLargeTransactionPublishesEveryEvent(t *testing.T) {
+	pool := servingDatabasePool(t)
+	scope := "fixtures:2033-03-11"
+	// 20,000 events in one transaction, staged through the function and
+	// inserted directly, must all be published at commit in linear time.
+	started := time.Now()
+	runTx(t, pool, true,
+		sqlStep{`SELECT football.stage_product_events(jsonb_agg(jsonb_build_object('scope',$1::text,
+			'entity_type','fixture','entity_id',gen_random_uuid(),'changes',jsonb_build_array('score'))))
+			FROM generate_series(1,10000)`, []any{scope}},
+		sqlStep{`INSERT INTO football.product_events(scope,entity_type,entity_id,changes,invalidates)
+			SELECT $1,'fixture',gen_random_uuid(),ARRAY['score'],'{}' FROM generate_series(1,10000)`, []any{scope}})
+	if elapsed := time.Since(started); elapsed > 10*time.Second {
+		t.Fatalf("large commit took %s", elapsed)
+	}
+	if pending := queryInt(t, pool, `SELECT count(*) FROM football.product_events WHERE stream_offset IS NULL`); pending != 0 {
+		t.Fatalf("%d events committed without an offset", pending)
+	}
+	requireGaplessScope(t, pool, scope)
+}

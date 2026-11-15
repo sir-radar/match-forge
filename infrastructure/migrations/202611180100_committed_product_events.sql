@@ -113,6 +113,12 @@ DECLARE
     current_xact xid8 := pg_current_xact_id();
     scopes text[];
 BEGIN
+    -- The trigger fires once per staged row; the first firing publishes them
+    -- all, so later firings return without rescanning the staged rows.
+    IF current_setting('matchforge.product_events_staged', true) IS DISTINCT FROM 'on' THEN
+        RETURN NULL;
+    END IF;
+    PERFORM set_config('matchforge.product_events_staged', 'off', true);
     SELECT array_agg(DISTINCT scope ORDER BY scope) INTO scopes
     FROM football.product_events WHERE xact = current_xact AND stream_offset IS NULL;
     IF scopes IS NULL THEN
@@ -124,34 +130,30 @@ BEGIN
     PERFORM 1 FROM football.product_event_streams
     WHERE scope = ANY (scopes) ORDER BY scope FOR UPDATE;
 
-    WITH pending AS (
-        SELECT event_id, scope, entity_type, entity_id FROM football.product_events
-        WHERE xact = current_xact AND stream_offset IS NULL
-    ), versions AS (
-        INSERT INTO football.product_event_entities AS v (entity_type, entity_id, version)
-        SELECT DISTINCT entity_type, entity_id, 1 FROM pending ORDER BY entity_type, entity_id
-        ON CONFLICT (entity_type, entity_id) DO UPDATE SET version = v.version + 1
-        RETURNING v.entity_type, v.entity_id, v.version
-    ), numbered AS (
-        SELECT event_id, scope, entity_type, entity_id,
-               row_number() OVER (PARTITION BY scope ORDER BY event_id) AS position
-        FROM pending
-    ), heads AS (
-        UPDATE football.product_event_streams stream
-        SET head_offset = stream.head_offset + added.count, updated_at = clock_timestamp()
-        FROM (SELECT scope, count(*) AS count FROM pending GROUP BY scope) added
-        WHERE stream.scope = added.scope
-        RETURNING stream.scope, stream.head_offset - added.count AS base
-    )
+    INSERT INTO football.product_event_entities AS version (entity_type, entity_id, version)
+    SELECT DISTINCT entity_type, entity_id, 1 FROM football.product_events
+    WHERE xact = current_xact AND stream_offset IS NULL
+    ORDER BY entity_type, entity_id
+    ON CONFLICT (entity_type, entity_id) DO UPDATE SET version = version.version + 1;
+
+    -- Offsets continue from each locked head in staging order.
     UPDATE football.product_events event
-    SET stream_offset = heads.base + numbered.position,
-        entity_version = versions.version,
-        previous_version = NULLIF(versions.version - 1, 0),
+    SET stream_offset = stream.head_offset + staged.position,
+        entity_version = version.version,
+        previous_version = NULLIF(version.version - 1, 0),
         published_at = clock_timestamp()
-    FROM numbered
-    JOIN heads USING (scope)
-    JOIN versions USING (entity_type, entity_id)
-    WHERE event.event_id = numbered.event_id;
+    FROM (
+        SELECT event_id, row_number() OVER (PARTITION BY scope ORDER BY event_id) AS position
+        FROM football.product_events WHERE xact = current_xact AND stream_offset IS NULL
+    ) staged, football.product_event_streams stream, football.product_event_entities version
+    WHERE event.event_id = staged.event_id
+      AND stream.scope = event.scope
+      AND version.entity_type = event.entity_type AND version.entity_id = event.entity_id;
+
+    UPDATE football.product_event_streams stream
+    SET head_offset = (SELECT max(stream_offset) FROM football.product_events WHERE scope = stream.scope),
+        updated_at = clock_timestamp()
+    WHERE stream.scope = ANY (scopes);
 
     -- A wake-up hint only; readers replay from the table.
     PERFORM pg_notify('matchforge_product_events',
@@ -160,6 +162,19 @@ BEGIN
 END;
 $$;
 -- +goose StatementEnd
+-- Marks the transaction as having staged events, once per statement.
+-- +goose StatementBegin
+CREATE FUNCTION football.mark_product_events_staged()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM set_config('matchforge.product_events_staged', 'on', true);
+    RETURN NULL;
+END;
+$$;
+-- +goose StatementEnd
+CREATE TRIGGER mark_product_events_staged
+    AFTER INSERT ON football.product_events
+    FOR EACH STATEMENT EXECUTE FUNCTION football.mark_product_events_staged();
 CREATE CONSTRAINT TRIGGER publish_product_events
     AFTER INSERT ON football.product_events
     DEFERRABLE INITIALLY DEFERRED
@@ -581,6 +596,8 @@ DROP TRIGGER stage_fixture_insert_events ON football.product_fixtures;
 DROP FUNCTION football.stage_fixture_insert_events();
 DROP TRIGGER publish_product_events ON football.product_events;
 DROP FUNCTION football.publish_product_events();
+DROP TRIGGER mark_product_events_staged ON football.product_events;
+DROP FUNCTION football.mark_product_events_staged();
 DROP FUNCTION football.stage_product_events(jsonb);
 DROP FUNCTION football.product_event_day_scope(timestamptz);
 DROP AGGREGATE football.product_event_payload(jsonb);
