@@ -241,8 +241,10 @@ def _path(data: object, path: str) -> object:
     return data
 
 
-def _structured_rows(body: str, config: Config) -> list[dict[str, str]]:
+def _structured_rows(body: str, config: Config) -> tuple[list[dict[str, str]], bool, str]:
     engine = config["engine"]
+    empty = False
+    next_page = ""
     if engine == "csv":
         values: object = list(csv.DictReader(io.StringIO(body)))
     elif engine == "xml":
@@ -258,13 +260,22 @@ def _structured_rows(body: str, config: Config) -> list[dict[str, str]]:
             if len(scripts) != 1 or scripts[0].tag != "script":
                 raise ValueError("Embedded JSON element is missing or ambiguous")
             body = _own_text(scripts[0])
-        values = _path(json.loads(body), config["rows"])
+        document = json.loads(body)
+        values = _path(document, config["rows"])
+        if config["empty"]:
+            empty = _path(document, config["empty"]) is True
+        if config["next_page"]:
+            link = _path(document, config["next_page"])
+            if link is not None and not isinstance(link, str):
+                raise ValueError("Configured next-page link is not text")
+            next_page = link or ""
     if not isinstance(values, list):
         raise ValueError("Configured row list was not found")
-    return [
+    records = [
         {field: _scalar(_path(item, path)) for field, path in config["fields"].items()}
         for item in values
     ]
+    return records, empty, next_page
 
 
 def _scalar(value: object) -> str:
@@ -344,7 +355,12 @@ def _kickoff(value: str, timezone: str) -> datetime | None:
         raise ValueError("invalid kickoff") from error
     if "T" not in value:
         raise ValueError("invalid kickoff")
-    return kickoff if kickoff.tzinfo else kickoff.replace(tzinfo=ZoneInfo(timezone))
+    if kickoff.tzinfo is not None:
+        return kickoff
+    local = kickoff.replace(tzinfo=ZoneInfo(timezone))
+    if local.utcoffset() != local.replace(fold=1).utcoffset():
+        raise ValueError("Ambiguous or nonexistent local kickoff requires an explicit offset")
+    return local
 
 
 def extract(body: str, config: Config, target: date, page: str) -> Extraction:
@@ -354,7 +370,7 @@ def extract(body: str, config: Config, target: date, page: str) -> Extraction:
         if config["engine"] == "html":
             values, empty, next_page = _html_rows(body, config, target)
         else:
-            values, empty, next_page = _structured_rows(body, config), False, ""
+            values, empty, next_page = _structured_rows(body, config)
     except (ElementTree.ParseError, RecursionError, csv.Error) as error:
         raise ValueError("Malformed source document") from error
     if len(values) > MAX_ROWS:

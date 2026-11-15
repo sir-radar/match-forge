@@ -751,6 +751,14 @@ export function parseExternalSourceRegistry(value: unknown) {
     sources, pagination,
     registered: integer(envelope.registered, "registered", 0),
     enabled: integer(envelope.enabled, "enabled", 0),
+    runtime: Object.fromEntries(Object.entries(envelope.runtime === undefined ? {} : object(envelope.runtime, "runtime"))
+      .map(([code, value]) => {
+        const state = object(value, "source runtime");
+        return [code, { engine: text(state.engine, "engine"), lifecycle: text(state.lifecycle, "lifecycle"),
+          version: state.version === null ? null : integer(state.version, "version", 1),
+          last_success: nullableTimestamp(state.last_success, "last_success"),
+          associated: integer(state.associated, "associated", 0), settlement_eligible: integer(state.settlement_eligible, "settlement_eligible", 0) }] as const;
+      })),
     active: envelope.active === undefined ? null : integer(envelope.active, "active", 0),
     paused: envelope.paused === undefined ? null : integer(envelope.paused, "paused", 0),
     retired: envelope.retired === undefined ? null : integer(envelope.retired, "retired", 0),
@@ -785,6 +793,12 @@ export function parseExternalCollectionActivity(value: unknown) {
     successful: integer(data.successful, "successful", 0), partial: integer(data.partial, "partial", 0),
     failed: integer(data.failed, "failed", 0), skipped: integer(data.skipped, "skipped", 0),
     last_success: nullableTimestamp(data.last_success, "last_success"),
+    daily: (data.daily === undefined ? [] : array(data.daily, "daily")).map((value) => {
+      const day = object(value, "collection day");
+      return { day: text(day.day, "day"), attempted: integer(day.attempted, "attempted", 0),
+        succeeded: integer(day.succeeded, "succeeded", 0), partial: integer(day.partial, "partial", 0),
+        failed: integer(day.failed, "failed", 0), skipped: integer(day.skipped, "skipped", 0) };
+    }),
     median_elapsed_ms: data.median_elapsed_ms == null ? null : numeric(data.median_elapsed_ms, "median_elapsed_ms"),
     measured_elapsed: data.measured_elapsed == null ? 0 : integer(data.measured_elapsed, "measured_elapsed", 0),
   };

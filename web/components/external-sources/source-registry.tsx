@@ -50,7 +50,7 @@ export async function SourceRegistry({ day, search, page }: { day: string; searc
   const query = new URLSearchParams({ date: day, page, q: search });
   const result = await adminGet(`/v1/admin/external-sources/registry?${query}`, parseRegistry);
   if (!result.ok) return <SectionFailure what="Source registry" failure={result.error} />;
-  const { sources, registered, enabled, pagination, active, paused, retired, pending, attention } = result.data;
+  const { sources, registered, enabled, pagination, active, paused, retired, pending, attention, runtime } = result.data;
   const pageHref = (number: number) => `${basePath}?${new URLSearchParams({ date: day, q: search, page: String(number) })}`;
   return <section className="space-y-3" aria-labelledby="source-registry-heading">
     <h2 id="source-registry-heading">Source Management</h2>
@@ -70,16 +70,26 @@ export async function SourceRegistry({ day, search, page }: { day: string; searc
     </EmptyMessage> : <>
       <div role="region" aria-label="Source registry table" tabIndex={0} className="overflow-x-auto">
         <table className="w-full min-w-max text-left text-sm [&_td]:p-2 [&_th]:p-2 [&_tr]:border-b">
-          <thead><tr>{["Source", "Website", "Access", "Adapter", "Latest collection attempt", "Tracked picks", "Prospective hit rate", "Source details"].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
+          <thead><tr>{["Source", "Website", "Access", "Adapter", "Lifecycle", "Latest success", "Latest collection attempt", "Tracked picks", "Verified associations", "Eligible to settle", "Prospective hit rate", "Source details"].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
           <tbody>{sources.map((source) => <tr className="align-top" key={source.code}>
             <th scope="row">{source.name}</th>
             <td>{website(source.url)?.hostname ?? "Not applicable"}</td>
             <td>{label(source.automated_access_status)}</td>
-            <td>{label(source.adapter_status)}</td>
+            <td>{runtime[source.code] ? label(runtime[source.code].engine) : "Unavailable"}
+              {runtime[source.code]?.version != null && <div>Version {runtime[source.code].version}</div>}
+              <div>{label(source.adapter_status)}</div></td>
+            <td>{runtime[source.code] ? label(runtime[source.code].lifecycle) : "Unavailable"}</td>
+            <td>{runtime[source.code]?.last_success
+              ? <time dateTime={runtime[source.code].last_success ?? undefined}>{runtime[source.code].last_success}</time>
+              : "Unobserved"}</td>
             <td>{source.last_collection_status ? label(source.last_collection_status) : "Unobserved"}
               {source.last_collection_at && <div><time dateTime={source.last_collection_at}>{source.last_collection_at}</time></div>}
             </td>
             <td className="tabular-nums">{source.tracked_selections}</td>
+            <td>{!runtime[source.code] ? "Unavailable" : source.tracked_selections
+              ? `${percent.format(runtime[source.code].associated / source.tracked_selections)} (${runtime[source.code].associated}/${source.tracked_selections})`
+              : "No picks"}</td>
+            <td>{runtime[source.code]?.settlement_eligible ?? "Unavailable"}</td>
             <td>{source.settled_hit_rate === null ? "No eligible sample" :
               `${percent.format(source.settled_hit_rate)} (${source.correct_selections}/${source.settled_selections})`}</td>
             <td><SourceDetails source={source} day={day} /></td>

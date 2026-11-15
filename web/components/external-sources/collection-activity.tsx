@@ -35,6 +35,16 @@ export async function CollectionActivity({ day, source, page }: { day: string; s
       <div><dt>Latest successful record</dt><dd>{activity.last_success ? <time dateTime={activity.last_success}>{activity.last_success}</time> : "Unobserved"}</dd></div>
     </dl>
     <p className="mf-muted">Successful runs include confirmed empty pages. Partial runs count as attempted. Skipped runs are excluded from the rate.</p>
+    {activity.daily.length > 0 && <details>
+      <summary className="cursor-pointer">Daily collection reliability (UTC)</summary>
+      <ul className="grid gap-2">
+        {activity.daily.map((item) => <li key={item.day} className="flex flex-wrap items-center gap-2">
+          <time dateTime={item.day}>{item.day}</time>
+          {item.attempted > 0 && <meter aria-label={`Successful attempts on ${item.day}`} max={item.attempted} value={item.succeeded} />}
+          <span>{item.succeeded}/{item.attempted} successful · {item.partial} partial · {item.failed} failed · {item.skipped} skipped</span>
+        </li>)}
+      </ul>
+    </details>}
     {!activity.attempts.length ? <EmptyMessage title="No collection attempts recorded" /> : <>
       <div role="region" aria-label="Collection history table" tabIndex={0} className="overflow-x-auto">
         <table className="w-full min-w-max text-left text-sm [&_td]:p-2 [&_th]:p-2 [&_tr]:border-b">

@@ -190,6 +190,18 @@ paths:
                   retired: { type: integer, minimum: 0 }
                   pending: { type: integer, minimum: 0 }
                   attention: { type: integer, minimum: 0 }
+                  runtime:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      required: [engine, lifecycle, version, last_success, associated, settlement_eligible]
+                      properties:
+                        engine: { type: string }
+                        lifecycle: { type: string }
+                        version: { type: [integer, 'null'] }
+                        last_success: { type: [string, 'null'], format: date-time }
+                        associated: { type: integer, minimum: 0 }
+                        settlement_eligible: { type: integer, minimum: 0 }
         '400': { description: Invalid date, search or pagination }
         '403': { $ref: '#/components/responses/AdminDenied' }
         '503': { $ref: '#/components/responses/Unavailable' }
@@ -318,6 +330,18 @@ paths:
                   last_success: { type: [string, 'null'], format: date-time }
                   median_elapsed_ms: { type: [number, 'null'], minimum: 0 }
                   measured_elapsed: { type: integer, minimum: 0 }
+                  daily:
+                    type: array
+                    items:
+                      type: object
+                      required: [day, attempted, succeeded, partial, failed, skipped]
+                      properties:
+                        day: { type: string, format: date }
+                        attempted: { type: integer, minimum: 0 }
+                        succeeded: { type: integer, minimum: 0 }
+                        partial: { type: integer, minimum: 0 }
+                        failed: { type: integer, minimum: 0 }
+                        skipped: { type: integer, minimum: 0 }
                   attempts:
                     type: array
                     items:

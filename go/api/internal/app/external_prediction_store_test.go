@@ -90,7 +90,8 @@ func verifyExternalRegistry(t *testing.T, store *PostgresProductStore) {
 		t.Fatal(err)
 	}
 	if registry.Pagination != (Pagination{Page: 1, PageSize: 20, TotalItems: 1, TotalPages: 1}) ||
-		len(registry.Sources) != 1 || registry.Sources[0].Code != "r2bet" || registry.Sources[0].TrackedSelections != 2 {
+		len(registry.Sources) != 1 || registry.Sources[0].TrackedSelections != 2 ||
+		!slices.Equal([]string{registry.Sources[0].Code, registry.Runtime["r2bet"].Engine}, []string{"r2bet", "CUSTOM"}) {
 		t.Fatalf("unexpected filtered registry: %+v", registry)
 	}
 	empty, err := store.ExternalSourceRegistry(ctx, "no such source", ExternalPredictionFilters{})
@@ -121,6 +122,9 @@ func verifyExternalCollectionActivity(t *testing.T, store *PostgresProductStore)
 	got := []int{activity.Successful, activity.Partial, activity.Failed, activity.Skipped, activity.Pagination.TotalItems}
 	if want := []int{1, 1, 1, 1, 5}; !slices.Equal(got, want) {
 		t.Fatalf("activity counts %v, want %v", got, want)
+	}
+	if len(activity.Daily) == 0 {
+		t.Fatal("recent attempts were missing from the trend")
 	}
 	if len(activity.Attempts) != 5 || activity.LastSuccess == nil ||
 		!activity.Attempts[0].RecordedAt.Equal(*activity.LastSuccess) {

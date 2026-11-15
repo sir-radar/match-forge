@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
+import re
 import sys
 from dataclasses import asdict
 from datetime import date
 from pathlib import Path
+from xml.etree import ElementTree
 
-from football.product.external_prediction_sources import _elements, _tree
+from football.product.external_prediction_sources import _elements, _own_text, _tree
 from football.product.external_source_config import Config, Engine, extract, validate_config
 from football.product.external_source_http import SourceReader, source_url
 
@@ -57,10 +61,12 @@ def inspect(body: str, content_type: str, timezone: str) -> tuple[Config | None,
     if content_type == "application/json":
         return _inspect_json(body, timezone)
     if content_type == "text/csv":
-        first = body.partition("\n")[0].strip()
-        if set(_FIELDS.values()) <= set(first.split(",")):
+        headers = csv.DictReader(io.StringIO(body)).fieldnames or []
+        if set(_FIELDS.values()) <= set(headers):
             return candidate("csv", "", _FIELDS, timezone=timezone), "CSV header fields match"
         return None, "CSV headers require field mapping"
+    if content_type in {"application/xml", "text/xml", "application/rss+xml"}:
+        return _inspect_xml(body, timezone)
     if content_type in {"text/html", "application/xhtml+xml"}:
         return _inspect_html(body, timezone)
     return None, "Choose a structured mapping or use a reviewed custom adapter"
@@ -68,7 +74,7 @@ def inspect(body: str, content_type: str, timezone: str) -> tuple[Config | None,
 
 def _inspect_json(body: str, timezone: str) -> tuple[Config | None, str]:
     data = json.loads(body)
-    for key in ("", "predictions", "data", "items"):
+    for key in ("", "predictions", "picks", "data", "items"):
         rows = data.get(key) if key and isinstance(data, dict) else data
         if (
             isinstance(rows, list)
@@ -78,6 +84,19 @@ def _inspect_json(body: str, timezone: str) -> tuple[Config | None, str]:
         ):
             return candidate("json", key, _FIELDS, timezone=timezone), "JSON field names match"
     return None, "JSON keys require field mapping"
+
+
+def _inspect_xml(body: str, timezone: str) -> tuple[Config | None, str]:
+    if re.search(r"<!\s*(DOCTYPE|ENTITY)\b", body, re.IGNORECASE):
+        return None, "XML with external declarations requires review"
+    try:
+        root = ElementTree.fromstring(body)
+    except ElementTree.ParseError:
+        return None, "Source returned malformed XML"
+    for row in root:
+        if set(_FIELDS.values()) <= {child.tag for child in row}:
+            return candidate("xml", row.tag, _FIELDS, timezone=timezone), "XML child fields match"
+    return None, "XML child fields require mapping"
 
 
 def _inspect_html(body: str, timezone: str) -> tuple[Config | None, str]:
@@ -114,7 +133,25 @@ def _inspect_html(body: str, timezone: str) -> tuple[Config | None, str]:
             date_prefix="Date ",
             selection_format="match_cell",
         ), "Dated table with grouped selections and separate price spans"
+    for script in _elements(root, tag="script"):
+        if result := _embedded_candidate(script.attrs, _own_text(script), timezone):
+            return result, "Embedded JSON field names match"
     return None, "No known table structure. Supply a mapping or use a reviewed custom adapter"
+
+
+def _embedded_candidate(attrs: dict[str, str], text: str, timezone: str) -> Config | None:
+    script_id = attrs.get("id", "")
+    if attrs.get("type") not in {"application/json", "application/ld+json"} or not re.fullmatch(
+        r"[a-zA-Z0-9_-]{1,100}", script_id
+    ):
+        return None
+    try:
+        result, _ = _inspect_json(text, timezone)
+    except ValueError:
+        return None
+    if result is None:
+        return None
+    return validate_config({**result, "engine": "embedded_json", "section": f"script#{script_id}"})
 
 
 def main() -> int:

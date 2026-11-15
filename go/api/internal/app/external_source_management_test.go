@@ -34,7 +34,9 @@ func TestExternalSourceApprovalDatabase(t *testing.T) {
 	if err := manage(config); err != nil {
 		t.Fatal(err)
 	}
+	verifyExternalManagementReady(t, store, code, false)
 	verifyExternalApprovalEvidence(t, store, code, manage)
+	verifyExternalManagementReady(t, store, code, true)
 	verifyExternalRetirement(t, store, code, manage)
 }
 
@@ -82,5 +84,19 @@ func verifyExternalRetirement(t *testing.T, store *PostgresProductStore, code st
 		(SELECT count(*) FROM football.external_source_versions WHERE source_code=$1)`, code).Scan(&reviews, &versions)
 	if err != nil || reviews != 2 || versions != 1 {
 		t.Fatalf("retirement affected retained evidence: reviews=%d versions=%d error=%v", reviews, versions, err)
+	}
+}
+
+func verifyExternalManagementReady(t *testing.T, store *PostgresProductStore, code string, ready bool) {
+	t.Helper()
+	details, err := store.externalSourceDetails(context.Background(), code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state struct {
+		Ready bool `json:"activation_ready"`
+	}
+	if err := json.Unmarshal(details, &state); err != nil || state.Ready != ready {
+		t.Fatalf("activation eligibility: got %v want %v (parse error %v)", state.Ready, ready, err)
 	}
 }

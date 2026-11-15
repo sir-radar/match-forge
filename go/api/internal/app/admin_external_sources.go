@@ -5,21 +5,32 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 )
 
+type ExternalSourceRuntime struct {
+	Engine             string     `json:"engine"`
+	Lifecycle          string     `json:"lifecycle"`
+	Version            *int       `json:"version"`
+	LastSuccess        *time.Time `json:"last_success"`
+	Associated         int        `json:"associated"`
+	SettlementEligible int        `json:"settlement_eligible"`
+}
+
 type ExternalSourceRegistry struct {
-	Sources    []ExternalPredictionSource `json:"sources"`
-	Pagination Pagination                 `json:"pagination"`
-	Registered int                        `json:"registered"`
-	Active     int                        `json:"active"`
-	Paused     int                        `json:"paused"`
-	Retired    int                        `json:"retired"`
-	Pending    int                        `json:"pending"`
-	Attention  int                        `json:"attention"`
-	Enabled    int                        `json:"enabled"`
+	Sources    []ExternalPredictionSource       `json:"sources"`
+	Pagination Pagination                       `json:"pagination"`
+	Runtime    map[string]ExternalSourceRuntime `json:"runtime"`
+	Registered int                              `json:"registered"`
+	Active     int                              `json:"active"`
+	Paused     int                              `json:"paused"`
+	Retired    int                              `json:"retired"`
+	Pending    int                              `json:"pending"`
+	Attention  int                              `json:"attention"`
+	Enabled    int                              `json:"enabled"`
 }
 
 type externalSourceReader interface {
@@ -47,7 +58,7 @@ func (store *PostgresProductStore) ExternalSourceRegistry(ctx context.Context, s
 }
 
 func readExternalSourceRegistry(ctx context.Context, tx pgx.Tx, search string, filters ExternalPredictionFilters) (ExternalSourceRegistry, error) {
-	registry := ExternalSourceRegistry{Sources: []ExternalPredictionSource{}}
+	registry := ExternalSourceRegistry{Sources: []ExternalPredictionSource{}, Runtime: map[string]ExternalSourceRuntime{}}
 	var total int
 	err := tx.QueryRow(ctx, `SELECT count(*),count(*) FILTER (WHERE adapter_status='ENABLED'),
 		count(*) FILTER (WHERE `+externalSourceRegistryMatches+`),
@@ -73,6 +84,10 @@ func readExternalSourceRegistry(ctx context.Context, tx pgx.Tx, search string, f
 		return registry, err
 	}
 	registry.Sources, err = readExternalSourceMetrics(ctx, tx, filters, codes)
+	if err != nil {
+		return registry, err
+	}
+	registry.Runtime, err = sourceRuntime(ctx, tx, codes, filters.Date)
 	return registry, err
 }
 
@@ -84,6 +99,52 @@ func externalSourceCodes(ctx context.Context, tx pgx.Tx, search string, paginati
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func sourceRuntime(ctx context.Context, tx pgx.Tx, codes []string, day time.Time) (map[string]ExternalSourceRuntime, error) {
+	rows, err := tx.Query(ctx, `SELECT source.source_code,coalesce(settings.engine,'UNKNOWN'),
+	    coalesce(settings.lifecycle,'UNKNOWN'),settings.approved_version,latest.collected_at,assessment.associated,assessment.eligible
+		FROM football.external_prediction_sources source
+		LEFT JOIN football.external_source_settings settings USING(source_code)
+		LEFT JOIN LATERAL (
+		    SELECT collected_at FROM football.external_prediction_collection_attempts
+		    WHERE source_code=source.source_code AND attempted AND status IN ('ENABLED','NO_PREDICTIONS')
+		    ORDER BY collected_at DESC,attempt_id DESC LIMIT 1
+		) latest ON true
+		LEFT JOIN LATERAL (
+		    SELECT count(*) FILTER (WHERE fixture.identity_status='VERIFIED'
+		        OR result.evidence->>'fixture_association'='VERIFIED_PROVIDER_ONLY') AS associated,
+		        count(*) FILTER (WHERE result.evidence->>'fixture_association' IN
+		            ('VERIFIED_CANONICAL','VERIFIED_PROVIDER_ONLY','CONTEXTUAL_MATCH')
+		            AND prediction.market<>'UNMAPPED'
+		            AND result.evidence->>'blocker' IS DISTINCT FROM 'UNSUPPORTED_MARKET') AS eligible
+		    FROM football.external_prediction_current prediction
+		    LEFT JOIN football.product_fixtures fixture ON fixture.fixture_id=prediction.effective_fixture_id
+		    LEFT JOIN football.external_prediction_current_results result USING(prediction_id)
+		    WHERE prediction.source_code=source.source_code
+		      AND ($2::date IS NULL OR prediction.prediction_date=$2)
+		) assessment ON true WHERE source.source_code=ANY($1)`, codes, nullableExternalDay(day))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make(map[string]ExternalSourceRuntime, len(codes))
+	for rows.Next() {
+		var code string
+		var item ExternalSourceRuntime
+		if err := rows.Scan(&code, &item.Engine, &item.Lifecycle, &item.Version, &item.LastSuccess, &item.Associated, &item.SettlementEligible); err != nil {
+			return nil, err
+		}
+		result[code] = item
+	}
+	return result, rows.Err()
+}
+
+func nullableExternalDay(day time.Time) *time.Time {
+	if day.IsZero() {
+		return nil
+	}
+	return &day
 }
 
 func (application *App) externalSourceRegistry(response http.ResponseWriter, request *http.Request) {

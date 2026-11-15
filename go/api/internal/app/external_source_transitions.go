@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -102,15 +103,20 @@ func approveExternalSource(ctx context.Context, tx pgx.Tx, code string, state ex
 	return recordExternalAction(ctx, tx, code, input)
 }
 
-func externalTestsPass(ctx context.Context, tx pgx.Tx, code string, state externalSourceSettings) (bool, error) {
-	var ready bool
-	err := tx.QueryRow(ctx, `SELECT count(*)>=2 AND bool_and(status='PASSED')
+func qualifiedExternalTests(source, version, review string) string {
+	return fmt.Sprintf(`SELECT count(*)>=2 AND bool_and(status='PASSED')
 		AND bool_or((evidence->>'accepted')::integer>0) FROM (
 		    SELECT DISTINCT ON (prediction_date) status,evidence FROM football.external_source_reviews
-		    WHERE source_code=$1 AND configuration_version IS NOT DISTINCT FROM $2::integer
-		      AND (evidence->>'access_reviewed_at')::timestamptz=$3 AND operation='TEST'
+		    WHERE source_code=%s AND configuration_version IS NOT DISTINCT FROM %s::integer
+		      AND (evidence->>'access_reviewed_at')::timestamptz=%s AND operation='TEST'
 		    ORDER BY prediction_date,recorded_at DESC,review_id DESC
-		) current_tests`, code, state.Candidate, state.ReviewedAt).Scan(&ready)
+		) current_tests`, source, version, review)
+}
+
+func externalTestsPass(ctx context.Context, tx pgx.Tx, code string, state externalSourceSettings) (bool, error) {
+	var ready bool
+	err := tx.QueryRow(ctx, qualifiedExternalTests("$1", "$2", "$3"),
+		code, state.Candidate, state.ReviewedAt).Scan(&ready)
 	return ready, err
 }
 

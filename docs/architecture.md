@@ -1431,7 +1431,10 @@ Selectors and paths are interpreted data. The HTML detector recognizes the
 two sample sites' dated table layouts. It excludes price elements and uses the
 existing market normalizer. Test previews store only normalized fields plus
 counts and issue codes. Site HTML is held in memory. Pages that require scripts,
-credentials or unsupported navigation need a reviewed deployed adapter.
+credentials or unsupported navigation need a reviewed deployed adapter. To
+register a custom adapter, deploy the reviewed `SourceAdapter`, register
+its exact source code in the database with engine `CUSTOM`, and leave it
+inactive until the owner records fresh tests and approves it in Admin.
 
 Managed public-page reads use HTTPS with certificate verification for the
 approved hostname. DNS answers must all be public. Connections use the
@@ -1447,6 +1450,21 @@ requires a new access review and new passing tests. Restoring an approved
 version selects it as a candidate so the owner can review the change. Removal
 is available for unused drafts, with database references preventing deletion
 when historical records exist.
+
+#### Source manager rollout and rollback
+
+Take a verified database backup, apply migrations `202611150300` and
+`202611150400`, then start matching Go, Python and web builds. Verify Admin
+access, approval, a private sample and the first collection attempt on the
+target host before enabling schedules there. Source schedules use the
+existing operational sync interval. Use the test preview to confirm the
+selectors and date partition before approving a revision.
+
+To stop managed reads, pause a source in Admin or set
+`EXTERNAL_PREDICTION_USAGE_MODE=DISABLED` and restart the worker. Keep collection
+disabled when reverting to a worker that predates registry enforcement.
+Preserve the migration tables and use a forward fix for retained revisions and
+attempts. A database restore follows the existing backup and recovery policy.
 
 #### Admin collection history
 

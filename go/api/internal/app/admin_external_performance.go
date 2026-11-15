@@ -47,7 +47,8 @@ func (store *PostgresProductStore) externalSourcePerformance(ctx context.Context
 			` + externalAgreementSQL + ` AS comparison,
 			result.settlement_state,COALESCE(result.evidence->>'blocker','') AS blocker,
 			COALESCE(pf.identity_status='VERIFIED' AND ep.effective_match_status IN ('MATCHED','CONTEXTUAL'),false) AS associated,
-			COALESCE(result.evidence->>'fixture_association' IN ('VERIFIED_CANONICAL','VERIFIED_PROVIDER_ONLY','CONTEXTUAL_MATCH'),false) AS eligible,
+			COALESCE(result.evidence->>'fixture_association' IN ('VERIFIED_CANONICAL','VERIFIED_PROVIDER_ONLY','CONTEXTUAL_MATCH')
+				AND ep.market<>'UNMAPPED' AND result.evidence->>'blocker' IS DISTINCT FROM 'UNSUPPORTED_MARKET',false) AS eligible,
 			COALESCE(result.evidence->>'evaluation'='RETROSPECTIVE'
 				OR ep.collected_at>=pf.kickoff_at OR ep.revision_started_at>=pf.kickoff_at,false) AS retrospective
 		` + query + `

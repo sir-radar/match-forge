@@ -24,6 +24,7 @@ test("searches the registry and opens source details without leaving the table",
   await page.goto("/admin/external-sources?date=2026-11-14");
   const source = page.getByRole("row").filter({ hasText: "Example Predictions" });
   await expect(source).toBeVisible();
+  await expect(source.getByRole("cell", { name: "75% (3/4)" })).toBeVisible();
   const details = source.locator("summary");
   await details.focus();
   await page.keyboard.press("Enter");
@@ -46,9 +47,42 @@ test("searches the registry and opens source details without leaving the table",
 test("shows collection failures and excludes skipped records from success rate", async ({ page }) => {
   await page.goto("/admin/external-sources?view=activity");
   await expect(page.getByText("50% (2/4)", { exact: true })).toBeVisible();
+  await page.getByText("Daily collection reliability (UTC)").click();
+  await expect(page.getByText("2/4 successful · 1 partial · 1 failed · 3 skipped")).toBeVisible();
   const issue = page.getByText("The prediction table disappeared.");
   await expect(issue).toBeHidden();
   await page.locator("summary").filter({ hasText: "View issue" }).click();
   await expect(issue).toBeVisible();
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+});
+
+test("adds a source, streams inspection and retains the tested preview after retirement", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "shared deterministic mock state uses one project");
+  await page.goto("/admin/external-sources?date=2026-11-14");
+  await page.getByText("Add Source", { exact: true }).click();
+  await page.getByLabel("Prediction page URL").fill("https://fixture-source.example.com/");
+  await page.getByLabel("Source name (optional)").fill("Fixture Source");
+  await page.getByRole("button", { name: "Create source draft" }).click();
+
+  const manager = page.getByRole("region", { name: "Fixture Source" });
+  await expect(manager).toBeVisible();
+  await expect(manager.getByText("Source job · succeeded")).toBeVisible();
+  await manager.getByText("test · passed 2026-11-14").click();
+  await expect(manager.getByRole("cell", { name: "Sample Home" })).toBeVisible();
+
+  await manager.getByText("Access review and approval").click();
+  const activate = manager.getByRole("button", { name: "Approve and activate" });
+  await expect(activate).toBeDisabled();
+  await manager.getByLabel("Owner credential").fill("mock-owner");
+  await manager.getByLabel("Reason", { exact: true }).fill("Reviewed access and test evidence");
+  await manager.getByLabel("Confirm this action").check();
+  await activate.click();
+  await expect(manager.getByText("active · declarative", { exact: true })).toBeVisible();
+
+  await manager.getByLabel("Owner credential").fill("mock-owner");
+  await manager.getByLabel("Confirm this action").check();
+  await manager.getByRole("button", { name: "Retire source" }).click();
+  await expect(manager.getByText("retired · declarative", { exact: true })).toBeVisible();
+  await expect(manager.getByRole("cell", { name: "Sample Home" })).toBeVisible();
+  await expect(manager.getByRole("button", { name: "Run collection" })).toHaveCount(0);
 });

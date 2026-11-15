@@ -21,6 +21,7 @@ export type ManagedSourceData = {
   rights_review: string | null;
   candidate_version: number | null;
   approved_version: number | null;
+  activation_ready: boolean;
   configuration: Record<string, unknown> | null;
   schedule_hour: number | null;
   versions: { version: number; origin: string; created_at: string }[];
@@ -35,7 +36,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function response(value: unknown): ManagedSourceData {
   if (!isRecord(value) || typeof value.name !== "string" || typeof value.code !== "string" ||
       typeof value.url !== "string" || typeof value.lifecycle !== "string" ||
-      typeof value.engine !== "string" || !Array.isArray(value.versions) ||
+      typeof value.engine !== "string" || typeof value.activation_ready !== "boolean" || !Array.isArray(value.versions) ||
       !Array.isArray(value.reviews) || !Array.isArray(value.events) ||
       (value.configuration !== null && !isRecord(value.configuration))) {
     throw new ContractError("Invalid source management record");

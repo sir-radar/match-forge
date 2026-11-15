@@ -29,7 +29,16 @@ type ExternalCollectionAttempt struct {
 	Error          *string        `json:"error"`
 }
 
+type ExternalCollectionDay struct {
+	Day       string `json:"day"`
+	Attempted int    `json:"attempted"`
+	Succeeded int    `json:"succeeded"`
+	Partial   int    `json:"partial"`
+	Failed    int    `json:"failed"`
+	Skipped   int    `json:"skipped"`
+}
 type ExternalCollectionActivity struct {
+	Daily           []ExternalCollectionDay     `json:"daily"`
 	Attempts        []ExternalCollectionAttempt `json:"attempts"`
 	Pagination      Pagination                  `json:"pagination"`
 	ReadAt          time.Time                   `json:"read_at"`
@@ -58,6 +67,10 @@ func (store *PostgresProductStore) ExternalCollectionActivity(ctx context.Contex
 		return activity, err
 	}
 	activity.Attempts, err = readExternalCollectionAttempts(ctx, tx, source, activity.Pagination)
+	if err != nil {
+		return activity, err
+	}
+	activity.Daily, err = readExternalCollectionDays(ctx, tx, source, activity.Since, activity.ReadAt)
 	if err != nil {
 		return activity, err
 	}
@@ -97,6 +110,24 @@ func readExternalCollectionAttempts(ctx context.Context, tx pgx.Tx, source strin
 		err := row.Scan(&item.ID, &item.Source, &item.PredictionDate, &item.RecordedAt, &item.Status, &item.Attempted, &item.Parsed, &item.Error, &item.Version, &item.Elapsed, &item.Requests,
 			&item.ResponseBytes, &item.Pages, &item.Detected, &item.Accepted, &item.Duplicates, &item.Conflicts, &item.Rejected)
 		return item, err
+	})
+}
+
+func readExternalCollectionDays(ctx context.Context, tx pgx.Tx, source string, since, end time.Time) ([]ExternalCollectionDay, error) {
+	rows, err := tx.Query(ctx, `SELECT to_char(collected_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS day,
+	    count(*) FILTER (WHERE attempted),
+	    count(*) FILTER (WHERE attempted AND status IN ('ENABLED','NO_PREDICTIONS')),
+	    count(*) FILTER (WHERE attempted AND status='PARTIAL'),
+	    count(*) FILTER (WHERE attempted AND status NOT IN ('ENABLED','NO_PREDICTIONS','PARTIAL')),
+	    count(*) FILTER (WHERE NOT attempted)`+externalActivityFrom+
+		` AND collected_at BETWEEN $2 AND $3 GROUP BY day ORDER BY day`, source, since, end)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ExternalCollectionDay, error) {
+		var day ExternalCollectionDay
+		err := row.Scan(&day.Day, &day.Attempted, &day.Succeeded, &day.Partial, &day.Failed, &day.Skipped)
+		return day, err
 	})
 }
 

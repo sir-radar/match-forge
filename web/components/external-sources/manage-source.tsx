@@ -188,7 +188,7 @@ export function ManageExternalSource({ source, day, initialRun }: { source: Mana
         {!retired && <button type="button" className={button} disabled={ownerDisabled} onClick={() => void apply("retire", {}, true)}>Retire source</button>}
         {source.lifecycle === "DRAFT" && !source.configuration && !source.events.length && !source.reviews.length &&
           <button type="button" className={button} disabled={ownerDisabled} onClick={() => void apply("remove_draft", {}, true)}>Remove unused draft</button>}
-        {canTest && source.rights_review && <button type="button" className={button} disabled={ownerDisabled} onClick={() => void apply("activate", {}, true)}>Approve and activate</button>}
+        {source.activation_ready && <button type="button" className={button} disabled={ownerDisabled} onClick={() => void apply("activate", {}, true)}>Approve and activate</button>}
       </div>
     </details>}
     {source.reviews.length > 0 && <SourceReviews reviews={source.reviews}
