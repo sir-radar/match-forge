@@ -1,0 +1,213 @@
+"""Bounded HTTPS reads for owner-supplied external source URLs."""
+
+from __future__ import annotations
+
+import http.client
+import ipaddress
+import re
+import socket
+import ssl
+from dataclasses import dataclass
+from urllib.parse import SplitResult, urljoin, urlsplit
+from urllib.robotparser import RobotFileParser
+
+from football.product.external_source_config import MAX_SAMPLE_BYTES
+
+USER_AGENT = "MatchForgeExternalSources"
+_TIMEOUT = 5
+_MAX_REDIRECTS = 2
+_MAX_REQUESTS = 18
+_HOST = re.compile(
+    r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+    r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?"
+)
+_REDIRECTS = {301, 302, 303, 307, 308}
+_ALLOWED_TYPES = {
+    "text/html",
+    "application/xhtml+xml",
+    "application/json",
+    "text/csv",
+    "text/xml",
+    "application/xml",
+    "application/rss+xml",
+    "text/plain",
+}
+
+
+class SourceAccessError(OSError):
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(message)
+
+
+@dataclass(frozen=True)
+class Page:
+    url: str
+    content_type: str
+    body: str
+    size: int
+    requests: int
+
+
+def source_url(value: str) -> SplitResult:
+    if len(value) > 1024 or "\\" in value or any(ord(c) <= 32 or ord(c) == 127 for c in value):
+        raise ValueError("Invalid website URL")
+    url = urlsplit(value)
+    if url.scheme != "https" or url.port not in {None, 443}:
+        raise ValueError("Use an HTTPS URL on the default port")
+    if not url.hostname or url.username or url.password or url.fragment:
+        raise ValueError("Website URL must exclude credentials and fragments")
+    if not _HOST.fullmatch(url.hostname):
+        raise ValueError("Use a public DNS hostname")
+    if url.hostname.endswith((".local", ".localhost", ".internal", ".test", ".invalid")):
+        raise ValueError("Use a public DNS hostname")
+    return url
+
+
+def _addresses(host: str) -> tuple[str, ...]:
+    # Resolve a single DNS answer set and reject mixed public and private answers.
+    addresses = dict.fromkeys(
+        str(item[4][0])
+        for item in socket.getaddrinfo(
+            host,
+            443,
+            type=socket.SOCK_STREAM,
+        )
+    )
+    if not addresses or any(not _public(address) for address in addresses):
+        raise SourceAccessError(
+            "RESTRICTED_DESTINATION", "Website resolves outside the public internet"
+        )
+    return tuple(addresses)
+
+
+def _public(value: str) -> bool:
+    address = ipaddress.ip_address(value)
+    return (
+        address.is_global
+        and not address.is_multicast
+        and not address.is_reserved
+        and not (isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped)
+    )
+
+
+class _PinnedHTTPS(http.client.HTTPSConnection):
+    def __init__(self, host: str, address: str) -> None:
+        super().__init__(host, timeout=_TIMEOUT)
+        self.address = address
+
+    def connect(self) -> None:
+        with socket.create_connection((self.address, 443), self.timeout) as connection:
+            context = ssl.create_default_context()
+            self.sock = context.wrap_socket(connection, server_hostname=self.host)
+
+
+def _request(url: SplitResult) -> tuple[int, str, str, bytes]:
+    host = url.hostname
+    assert host is not None
+    addresses = _addresses(host)
+    target = url.path or "/"
+    if url.query:
+        target += "?" + url.query
+    connection = _PinnedHTTPS(host, addresses[0])
+    try:
+        connection.request(
+            "GET",
+            target,
+            headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
+        )
+        response = connection.getresponse()
+        content_type = response.headers.get_content_type()
+        if response.status != 200:
+            return response.status, response.getheader("Location", ""), content_type, b""
+        if content_type not in _ALLOWED_TYPES:
+            raise SourceAccessError(
+                "UNSUPPORTED_CONTENT", "Source returned an unsupported content type"
+            )
+        body = response.read(MAX_SAMPLE_BYTES + 1)
+        if len(body) > MAX_SAMPLE_BYTES:
+            raise SourceAccessError("RESPONSE_LIMIT", "Source response exceeds 2 MB")
+        return response.status, "", content_type, body
+    finally:
+        connection.close()
+
+
+def _read(
+    value: str,
+    *,
+    robots: bool = False,
+    policy: RobotFileParser | None = None,
+    request_limit: int = _MAX_REQUESTS,
+) -> Page:
+    origin = source_url(value)
+    url = origin
+    for count in range(1, _MAX_REDIRECTS + 2):
+        if count > request_limit:
+            raise SourceAccessError("REQUEST_LIMIT", "The source exceeded the request budget")
+        if policy and not policy.can_fetch(USER_AGENT, url.geturl()):
+            raise SourceAccessError("ROBOTS_DENIED", "Source robots policy excludes this page")
+        status, location, content_type, body = _request(url)
+        if status in _REDIRECTS and location:
+            redirected = source_url(urljoin(url.geturl(), location))
+            if redirected.hostname != origin.hostname:
+                raise SourceAccessError(
+                    "REDIRECT_REVIEW",
+                    "Another hostname requires a separate source review",
+                )
+            url = redirected
+            continue
+        if status == 200 or (robots and status == 404):
+            return Page(
+                url.geturl(), content_type, body.decode("utf-8", errors="replace"), len(body), count
+            )
+        raise _status_error(status)
+    raise SourceAccessError("REDIRECT_LIMIT", "Source exceeded the redirect limit")
+
+
+def _status_error(status: int) -> SourceAccessError:
+    codes = {401: "AUTH_REQUIRED", 403: "ACCESS_DENIED", 429: "RATE_LIMITED", 402: "PAID_ONLY"}
+    return SourceAccessError(codes.get(status, "HTTP_ERROR"), f"Source returned HTTP {status}")
+
+
+class SourceReader:
+    """Reuse the robots review within a bounded inspection or collection run."""
+
+    def __init__(self, base: str) -> None:
+        self.origin = source_url(base)
+        self.requests = 0
+        self.bytes_read = 0
+        self.policy: RobotFileParser | None = None
+
+    def __call__(self, value: str) -> Page:
+        dest = source_url(value)
+        if dest.hostname != self.origin.hostname:
+            raise SourceAccessError(
+                "RESTRICTED_DESTINATION", "Page is outside the approved hostname"
+            )
+        try:
+            policy = self._robots()
+            return self._record(
+                _read(value, policy=policy, request_limit=_MAX_REQUESTS - self.requests)
+            )
+        except (ssl.SSLError, socket.gaierror, http.client.HTTPException, TimeoutError) as error:
+            raise SourceAccessError(
+                "TRANSPORT_FAILED", "Source did not return a valid HTTPS response"
+            ) from error
+
+    def _robots(self) -> RobotFileParser:
+        if self.policy is None:
+            url = self.origin._replace(path="/robots.txt", query="").geturl()
+            response = self._record(_read(url, robots=True))
+            if response.body and response.content_type != "text/plain":
+                raise SourceAccessError(
+                    "ROBOTS_UNAVAILABLE", "Source robots policy could not be read"
+                )
+            policy = RobotFileParser()
+            policy.parse(response.body.splitlines())
+            self.policy = policy
+        return self.policy
+
+    def _record(self, page: Page) -> Page:
+        self.requests += page.requests
+        self.bytes_read += page.size
+        return page

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PerformancePage } from "@/components/performance-page";
 
 const competition = {
@@ -23,7 +23,13 @@ const performance = {
 };
 
 describe("PerformancePage", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  // These tests drive navigation explicitly. Leave the background refresh
+  // timer under test control so a loaded CI worker cannot introduce a poll.
+  beforeEach(() => vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] }));
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
 
   it("loads performance and sends selected filters", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {

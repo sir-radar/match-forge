@@ -176,6 +176,227 @@ paths:
       responses:
         '200': { description: Access audit, adapter state, and settled tracking metrics, content: { application/json: { schema: { $ref: '#/components/schemas/ExternalPredictionSourcePage' } } } }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/admin/external-sources:
+    get:
+      operationId: auditExternalPredictionSources
+      summary: Source access, collection status and prediction performance by prediction day
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: date, in: query, schema: { type: string, format: date } }
+      responses:
+        '200': { description: Private source audit, content: { application/json: { schema: { $ref: '#/components/schemas/ExternalPredictionSourcePage' } } } }
+        '400': { description: Invalid prediction date }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/admin/external-sources/registry:
+    get:
+      operationId: listAdminExternalSourceRegistry
+      summary: Search source names, website addresses and source codes with backend pagination
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: date, in: query, schema: { type: string, format: date } }
+        - { name: q, in: query, schema: { type: string, maxLength: 120 } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, enum: [20, 50, 100], default: 20 } }
+      responses:
+        '200':
+          description: One registry page and global counts
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [sources, pagination, registered, enabled]
+                properties:
+                  sources: { type: array, items: { $ref: '#/components/schemas/ExternalPredictionSource' } }
+                  pagination: { $ref: '#/components/schemas/Pagination' }
+                  registered: { type: integer, minimum: 0 }
+                  enabled: { type: integer, minimum: 0 }
+                  active: { type: integer, minimum: 0 }
+                  paused: { type: integer, minimum: 0 }
+                  retired: { type: integer, minimum: 0 }
+                  pending: { type: integer, minimum: 0 }
+                  attention: { type: integer, minimum: 0 }
+                  runtime:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      required: [engine, lifecycle, version, last_success, associated, settlement_eligible]
+                      properties:
+                        engine: { type: string }
+                        lifecycle: { type: string }
+                        version: { type: [integer, 'null'] }
+                        last_success: { type: [string, 'null'], format: date-time }
+                        associated: { type: integer, minimum: 0 }
+                        settlement_eligible: { type: integer, minimum: 0 }
+        '400': { description: Invalid date, search or pagination }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/admin/external-sources/actions:
+    post:
+      operationId: createExternalSourceDraft
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, url]
+              properties:
+                action: { const: create }
+                url: { type: string, format: uri, maxLength: 1024 }
+                name: { type: string, maxLength: 120 }
+      responses:
+        '200': { description: Draft source code }
+        '400': { description: Invalid source URL or name }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '409': { description: Source already exists }
+  /v1/admin/external-sources/{code}/management:
+    parameters:
+      - { name: code, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: readExternalSourceManagement
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      responses:
+        '200': { description: Lifecycle, version pointers, saved mapping, recent reviews and history }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '404': { description: Source not registered for management }
+  /v1/admin/external-sources/{code}/actions:
+    parameters:
+      - { name: code, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: changeExternalSource
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action]
+              properties:
+                action: { enum: [configure, inspect, test, review_access, activate, pause, resume, retire, restore, remove_draft, schedule, collect] }
+                version: { type: [integer, 'null'], minimum: 1 }
+                configuration: { type: object }
+                date: { type: string, format: date }
+                timezone: { type: string }
+                confirmed: { type: boolean }
+                reason: { type: string, maxLength: 1000 }
+                schedule_hour: { type: [integer, 'null'], minimum: 0, maximum: 23 }
+      responses:
+        '200': { description: Source updated }
+        '202': { description: Existing sync runner job accepted }
+        '400': { description: Invalid action }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '409': { description: Revision changed or action is blocked }
+  /v1/admin/external-sources/performance:
+    get:
+      operationId: readExternalSourcePerformance
+      summary: Prediction-date performance and trends for each source and market
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: date_from, in: query, schema: { type: string, format: date } }
+        - { name: date_to, in: query, schema: { type: string, format: date } }
+        - { name: source, in: query, schema: { type: string } }
+        - { name: market, in: query, schema: { type: string } }
+        - { name: competition, in: query, schema: { type: string } }
+      responses:
+        '200': { description: Current selection counts by source and market, with totals and dated buckets }
+        '400': { description: Invalid date range }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+  /v1/admin/external-sources/runs/{run_id}/events:
+    parameters:
+      - { name: run_id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: streamExternalSourceRun
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      responses:
+        '200':
+          description: Bounded live job status stream with an initial durable snapshot
+          content: { text/event-stream: { schema: { type: string } } }
+        '404': { description: External source job not found }
+  /v1/admin/external-sources/runs/{run_id}/{action}:
+    parameters:
+      - { name: run_id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: action, in: path, required: true, schema: { enum: [stop, retry] } }
+    post:
+      operationId: controlExternalSourceRun
+      security: [ { AdminCLI: [] } ]
+      responses:
+        '202': { description: Owner job control accepted }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+  /v1/admin/external-sources/activity:
+    get:
+      operationId: listAdminExternalCollectionActivity
+      summary: Paginated retained attempts and a seven-day reliability summary by record time
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: source, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, enum: [20, 50, 100], default: 20 } }
+      responses:
+        '200':
+          description: Audit snapshot and retained attempts
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [attempts, pagination, read_at, since, successful, partial, failed, skipped, last_success]
+                properties:
+                  pagination: { $ref: '#/components/schemas/Pagination' }
+                  read_at: { type: string, format: date-time }
+                  since: { type: string, format: date-time }
+                  successful: { type: integer, minimum: 0 }
+                  partial: { type: integer, minimum: 0 }
+                  failed: { type: integer, minimum: 0 }
+                  skipped: { type: integer, minimum: 0 }
+                  last_success: { type: [string, 'null'], format: date-time }
+                  median_elapsed_ms: { type: [number, 'null'], minimum: 0 }
+                  measured_elapsed: { type: integer, minimum: 0 }
+                  daily:
+                    type: array
+                    items:
+                      type: object
+                      required: [day, attempted, succeeded, partial, failed, skipped]
+                      properties:
+                        day: { type: string, format: date }
+                        attempted: { type: integer, minimum: 0 }
+                        succeeded: { type: integer, minimum: 0 }
+                        partial: { type: integer, minimum: 0 }
+                        failed: { type: integer, minimum: 0 }
+                        skipped: { type: integer, minimum: 0 }
+                  attempts:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, source, prediction_date, recorded_at, status, attempted, parsed, error]
+                      properties:
+                        id: { type: string, format: uuid }
+                        source: { type: string }
+                        prediction_date: { type: string, format: date }
+                        recorded_at: { type: string, format: date-time }
+                        status: { type: string }
+                        attempted: { type: boolean }
+                        parsed: { type: integer, minimum: 0 }
+                        error: { type: [string, 'null'] }
+                        configuration_version: { type: [integer, 'null'], minimum: 1 }
+                        elapsed_ms: { type: [integer, 'null'], minimum: 0 }
+                        requests: { type: [integer, 'null'], minimum: 0 }
+                        response_bytes: { type: [integer, 'null'], minimum: 0 }
+                        pages: { type: [integer, 'null'], minimum: 0 }
+                        detected: { type: [integer, 'null'], minimum: 0 }
+                        accepted: { type: [integer, 'null'], minimum: 0 }
+                        duplicates: { type: [integer, 'null'], minimum: 0 }
+                        conflicts: { type: [integer, 'null'], minimum: 0 }
+                        rejected: { type: [object, 'null'], additionalProperties: { type: integer, minimum: 0 } }
+        '400': { description: Invalid pagination }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /v1/admin/storage:
     get:
       operationId: storageStatus

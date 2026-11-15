@@ -135,6 +135,8 @@ def import_predictions(
     *,
     source_code: str = "manual_import",
     collected_at: datetime | None = None,
+    commit: bool = True,
+    date_validated: bool = False,
 ) -> int:
     observed_at = collected_at or datetime.now(UTC)
     if observed_at.tzinfo is None or observed_at.utcoffset() is None:
@@ -159,11 +161,20 @@ def import_predictions(
             VALUES(%s,%s) ON CONFLICT(prediction_id,observed_at) DO NOTHING""",
             (prediction_id, observed_at),
         )
+        if date_validated:
+            connection.execute(
+                """INSERT INTO football.external_prediction_date_reviews
+                (prediction_id,source_date,date_status,reason)
+                VALUES (%s,%s,'VERIFIED','approved declarative source date')
+                ON CONFLICT(prediction_id) DO NOTHING""",
+                (prediction_id, row.prediction_date),
+            )
         enriched = record_fixture_evidence(connection, prediction_id, source_code, row, observed_at)
         if inserted or capture.rowcount or enriched:
             refresh_prediction_binding(connection, prediction_id)
         count += inserted
-    connection.commit()
+    if commit:
+        connection.commit()
     return count
 
 

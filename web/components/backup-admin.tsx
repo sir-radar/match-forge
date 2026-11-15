@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AdminNavigation } from "@/components/admin-navigation";
 import { TableScroll } from "@/components/table-scroll";
 import type { SyncRun } from "@/lib/contracts";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
@@ -109,7 +108,6 @@ export function BackupAdmin({ initial, initialError = null }: { initial: BackupV
   const state = useBackupState(initial, initialError);
   const { view, statusError, actionError, busy, notice, notification } = state;
   return <div className="page sync-admin space-y-6">
-    <AdminNavigation />
     <header className="page-heading"><div><small>Local operations</small><h1>Backup &amp; Recovery</h1><p>Encrypted recovery points on your external drive. Every backup starts with your confirmation.</p></div></header>
     {statusError && <div className={panel}><p role="alert">{statusError}</p>{view && <p>Showing the last successful check. Refresh status before starting a backup or ejecting the drive.</p>}</div>}
     {actionError && <p role="alert" className={panel}>{actionError}</p>}

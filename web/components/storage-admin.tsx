@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { AdminNavigation } from "@/components/admin-navigation";
 import { TableScroll } from "@/components/table-scroll";
 import {
   formatStorageBytes, formatStorageTime, startStorageReview, storageStatus,
@@ -48,7 +47,6 @@ export function StorageAdmin({ initial, initialError = null, children }: {
   }
 
   return <main className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-8">
-    <AdminNavigation />
     <header className="space-y-3">
       <p className="text-xs font-semibold uppercase tracking-widest">Operations</p>
       <h1 className="text-3xl font-semibold">Storage Management</h1>

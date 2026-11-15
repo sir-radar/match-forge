@@ -84,12 +84,89 @@ async function body(request) {
   return text ? JSON.parse(text) : {};
 }
 
+const onboardingRun = "00000000-0000-4000-8000-000000000071";
+const onboarding = {
+  code: "fixture_source", name: "Fixture Source", url: "https://fixture-source.example.com/",
+  engine: "DECLARATIVE", lifecycle: "CONFIGURING", rights_review: "Owner reviewed public access.",
+  candidate_version: 1, approved_version: null, activation_ready: true, schedule_hour: null,
+  configuration: { engine: "html", version: 1, timezone: "UTC", rows: "tr", fields: { home: ".home", away: ".away", date: ".day", selection: ".pick" }, date_format: "iso", fixture_separator: " - ", selection_format: "plain", max_pages: 1, aliases: {} },
+  versions: [{ version: 1, origin: "DETECTED", created_at: "2026-11-14T08:00:00Z" }],
+  reviews: [{ review_id: "fixture-test", operation: "TEST", prediction_date: "2026-11-14", status: "PASSED", configuration_version: 1, evidence: {
+    detected: 1, accepted: 1,
+    rows: [{ prediction_date: "2026-11-14", home_team: "Sample Home", away_team: "Sample Away", market: "RESULT_1X2", selection: "HOME_WIN" }],
+  } }],
+  events: [],
+};
+
 createServer(async (request, response) => {
   const url = new URL(request.url, `http://127.0.0.1:${port}`);
   if (url.pathname === "/__log") { const entries = [...log]; if (url.searchParams.has("reset")) log.length = 0; return send(response, 200, entries); }
   if (url.pathname === "/healthz") return send(response, 200, { status: "ok" });
   log.push(`${request.method} ${url.pathname}${url.search}`);
   if (request.headers.origin !== origin) return send(response, 403, { error: "administrative access denied" });
+  if (request.method === "POST" && url.pathname === "/v1/admin/external-sources/actions") {
+    const draft = await body(request);
+    if (draft.action !== "create" || draft.name !== onboarding.name) return fail(response, 400, "invalid_request", "Invalid fixture draft");
+    onboarding.lifecycle = "CONFIGURING";
+    onboarding.approved_version = null;
+    return send(response, 200, { source: onboarding.code });
+  }
+  if (request.method === "GET" && url.pathname === `/v1/admin/external-sources/${onboarding.code}/management`) {
+    return send(response, 200, onboarding);
+  }
+  if (request.method === "GET" && url.pathname === `/v1/admin/external-sources/runs/${onboardingRun}/events`) {
+    response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "private, no-store" });
+    response.end('data: {"status":"SUCCEEDED"}\n\n');
+    return;
+  }
+  if (request.method === "POST" && url.pathname === `/v1/admin/external-sources/${onboarding.code}/actions`) {
+    const input = await body(request);
+    if (input.action === "inspect" || input.action === "test") return send(response, 202, { run_id: onboardingRun });
+    if (!input.confirmed || request.headers.authorization !== "Bearer mock-owner") return fail(response, 403, "owner_approval_required", "Owner approval required");
+    if (input.action === "activate" && input.version === 1) {
+      onboarding.lifecycle = "ACTIVE";
+      onboarding.approved_version = 1;
+    } else if (input.action === "retire") {
+      onboarding.lifecycle = "RETIRED";
+    } else {
+      return fail(response, 409, "stale_decision", "Source revision changed");
+    }
+    return send(response, 200, { source: onboarding.code });
+  }
+  if (request.method === "GET" && /^\/v1\/admin\/external-sources(?:\/registry)?$/.test(url.pathname)) {
+    const source = {
+      code: "example", name: "Example Predictions", url: "https://example.com/predictions",
+      public_predictions: true, prediction_date_available: true, login_required: false,
+      paid_content: false, automated_access_status: "ALLOWED", adapter_status: "ENABLED",
+      known_issues: "", checked_at: "2026-11-14T08:00:00Z", tracked_selections: 4,
+      prospectively_captured_selections: 3, retrospectively_captured_selections: 1,
+      settled_selections: 2, correct_selections: 1, settled_hit_rate: 0.5,
+      matchforge_agreement_rate: null,
+    };
+    if (url.pathname.endsWith("/registry")) {
+      const q = url.searchParams.get("q") ?? "";
+      const sources = source.name.toLowerCase().includes(q.toLowerCase()) ? [source] : [];
+      return send(response, 200, {
+        sources, registered: 1, enabled: 1,
+        runtime: sources.length ? { example: { engine: "CUSTOM", lifecycle: "ACTIVE", version: null, last_success: null, associated: 3, settlement_eligible: 2 } } : {},
+        pagination: { page: 1, page_size: 20, total_items: sources.length, total_pages: sources.length },
+      });
+    }
+    return send(response, 200, { sources: [source] });
+  }
+  if (request.method === "GET" && url.pathname === "/v1/admin/external-sources/activity") {
+    return send(response, 200, {
+      attempts: [{
+        id: "00000000-0000-4000-8000-000000000001", source: "Example Predictions", prediction_date: "2026-11-14",
+        recorded_at: "2026-11-14T08:00:00Z", status: "PARSER_BROKEN", attempted: true, parsed: 0,
+        error: "The prediction table disappeared.",
+      }],
+      pagination: { page: 1, page_size: 20, total_items: 1, total_pages: 1 },
+      read_at: "2026-11-14T10:00:00Z", since: "2026-11-07T10:00:00Z",
+      daily: [{ day: "2026-11-14", attempted: 4, succeeded: 2, partial: 1, failed: 1, skipped: 3 }],
+      successful: 2, partial: 1, failed: 1, skipped: 3, last_success: "2026-11-13T08:00:00Z",
+    });
+  }
   const match = url.pathname.match(/^\/v1\/admin\/resolution\/([a-z-]+)$/);
   if (request.method === "GET" && match) {
     const view = match[1], q = url.searchParams.get("q") ?? "";
