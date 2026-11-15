@@ -122,28 +122,13 @@ func TestExternalSourceApproveAndActivateDatabase(t *testing.T) {
 	if err := runner.activateQualifiedSource(ctx, "00000000-0000-4000-8000-000000000001", qualify); !errors.Is(err, errExternalNotQualified) {
 		t.Fatalf("untested source activation returned %v", err)
 	}
-	_, err := store.pool.Exec(ctx, `INSERT INTO football.external_source_reviews
-		(source_code,configuration_version,operation,prediction_date,status,evidence)
-		SELECT $1,1,'TEST',day,'PASSED',jsonb_build_object('accepted',1,'access_reviewed_at',reviewed_at)
-		FROM (VALUES (DATE '2026-11-14'), (DATE '2026-11-15')) AS dates(day)
-		CROSS JOIN football.external_source_settings WHERE source_code=$1`, code)
-	if err != nil {
-		t.Fatal(err)
-	}
+	seedExternalPassingTests(t, store, code)
 	for range 2 { // A retried job finds the revision already active.
 		if err := runner.activateQualifiedSource(ctx, "00000000-0000-4000-8000-000000000001", qualify); err != nil {
 			t.Fatal(err)
 		}
 	}
-	var lifecycle string
-	var approved, schedule *int
-	var activations int
-	err = store.pool.QueryRow(ctx, `SELECT lifecycle,approved_version,schedule_hour,
-		(SELECT count(*) FROM football.external_source_lifecycle_events WHERE source_code=$1 AND action='activate')
-		FROM football.external_source_settings WHERE source_code=$1`, code).Scan(&lifecycle, &approved, &schedule, &activations)
-	if err != nil || lifecycle != "ACTIVE" || approved == nil || *approved != 1 || schedule == nil || *schedule != 9 || activations != 1 {
-		t.Fatalf("activation state %s approved=%v schedule=%v activations=%d err=%v", lifecycle, approved, schedule, activations, err)
-	}
+	verifyExternalActivatedOnce(t, store, code)
 	verifyExternalSaveKeepsApproved(t, store, code, manage)
 }
 
@@ -164,5 +149,30 @@ func verifyExternalSaveKeepsApproved(t *testing.T, store *PostgresProductStore, 
 	}
 	if err := manage(save); !errors.Is(err, errSourceTransition) {
 		t.Fatalf("stale save returned %v", err)
+	}
+}
+
+func seedExternalPassingTests(t *testing.T, store *PostgresProductStore, code string) {
+	t.Helper()
+	_, err := store.pool.Exec(context.Background(), `INSERT INTO football.external_source_reviews
+		(source_code,configuration_version,operation,prediction_date,status,evidence)
+		SELECT $1,1,'TEST',day,'PASSED',jsonb_build_object('accepted',1,'access_reviewed_at',reviewed_at)
+		FROM (VALUES (DATE '2026-11-14'), (DATE '2026-11-15')) AS dates(day)
+		CROSS JOIN football.external_source_settings WHERE source_code=$1`, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func verifyExternalActivatedOnce(t *testing.T, store *PostgresProductStore, code string) {
+	t.Helper()
+	var lifecycle string
+	var approved, schedule *int
+	var activations int
+	err := store.pool.QueryRow(context.Background(), `SELECT lifecycle,approved_version,schedule_hour,
+		(SELECT count(*) FROM football.external_source_lifecycle_events WHERE source_code=$1 AND action='activate')
+		FROM football.external_source_settings WHERE source_code=$1`, code).Scan(&lifecycle, &approved, &schedule, &activations)
+	if err != nil || lifecycle != "ACTIVE" || approved == nil || *approved != 1 || schedule == nil || *schedule != 9 || activations != 1 {
+		t.Fatalf("activation state %s approved=%v schedule=%v activations=%d err=%v", lifecycle, approved, schedule, activations, err)
 	}
 }
