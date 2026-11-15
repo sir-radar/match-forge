@@ -66,7 +66,7 @@ describe("PredictionsPage", () => {
     expect(screen.queryByRole("button", { name: /Empty State|Ingestion Skeleton/ })).not.toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "2026-09-28 09:15" })).toBeInTheDocument();
   });
-  it("renders API-backed metrics, consensus, selections, and source audit", async () => {
+  it("renders API-backed metrics, consensus, and selections without operational diagnostics", async () => {
     render(<PredictionsPage initialDate="2026-09-28" />);
 
     expect(screen.getByRole("heading", { name: "External predictions" })).toBeInTheDocument();
@@ -74,8 +74,7 @@ describe("PredictionsPage", () => {
     expect(screen.queryByRole("heading", { name: "Multi-Source External Consensus" })).not.toBeInTheDocument();
     expect(screen.getByText("43.9%")).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: /TacticalQuant Lab/ })[0]).toHaveAttribute("href", source.url);
-    expect(screen.getByRole("heading", { name: "Source Access & Adapter Performance Audit" })).toBeInTheDocument();
-    expect(screen.getByText("64.2%")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Source Access & Adapter Performance Audit" })).not.toBeInTheDocument();
     expect(screen.getByText("0.0%", { selector: "strong" })).toBeInTheDocument();
     expect(screen.getByLabelText("Prediction day")).toHaveValue("2026-09-28");
     expect(screen.getByRole("option", { name: "Unmapped Provider Market" })).toBeInTheDocument();

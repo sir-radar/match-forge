@@ -16,6 +16,9 @@ func TestExternalPredictionReadersDatabase(t *testing.T) {
 	verifyExternalPageIdentities(t, first, second)
 	verifyExternalConsensus(t, first)
 	verifyExternalSourceMetrics(t, store, counter)
+	verifyExternalRegistry(t, store)
+	verifyExternalCollectionActivity(t, store)
+	verifyExternalPerformanceCohorts(t, store)
 	verifyExternalPendingCorrection(t, store)
 }
 
@@ -76,6 +79,83 @@ func verifyExternalSourceMetrics(t *testing.T, store *PostgresProductStore, coun
 	verifyUnobservedCollection(t, source)
 	if source.TrackedSelections != 2 || source.SettledSelections != 1 || source.CorrectSelections != 1 || source.RetrospectiveSelections != 1 {
 		t.Fatalf("incorrect current/prospective denominators: %+v", source)
+	}
+}
+
+func verifyExternalRegistry(t *testing.T, store *PostgresProductStore) {
+	t.Helper()
+	ctx := context.Background()
+	registry, err := store.ExternalSourceRegistry(ctx, "R2Bet.COM", ExternalPredictionFilters{Page: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if registry.Pagination != (Pagination{Page: 1, PageSize: 20, TotalItems: 1, TotalPages: 1}) ||
+		len(registry.Sources) != 1 || registry.Sources[0].TrackedSelections != 2 ||
+		!slices.Equal([]string{registry.Sources[0].Code, registry.Runtime["r2bet"].Engine}, []string{"r2bet", "CUSTOM"}) {
+		t.Fatalf("unexpected filtered registry: %+v", registry)
+	}
+	empty, err := store.ExternalSourceRegistry(ctx, "no such source", ExternalPredictionFilters{})
+	if err != nil || empty.Registered != registry.Registered || empty.Pagination.TotalItems != 0 ||
+		len(empty.Sources) != 0 {
+		t.Fatalf("unexpected empty registry: %+v %v", empty, err)
+	}
+}
+
+func verifyExternalCollectionActivity(t *testing.T, store *PostgresProductStore) {
+	t.Helper()
+	ctx := context.Background()
+	_, err := store.pool.Exec(ctx, `INSERT INTO football.external_prediction_collection_attempts
+		(source_code,prediction_date,source_page,status,attempted,parsed,collected_at)
+		SELECT 'r2bet',DATE '2026-09-30','https://r2bet.com',status,attempted,parsed,
+			statement_timestamp()-age
+		FROM (VALUES ('ENABLED',true,2,interval '8 days'),
+		    ('NO_PREDICTIONS',true,0,interval '1 hour'),('PARTIAL',true,1,interval '2 hours'),
+		    ('PARSER_BROKEN',true,0,interval '3 hours'),('NO_DATE_PAGE',false,0,interval '4 hours'))
+		AS test(status,attempted,parsed,age)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	activity, err := store.ExternalCollectionActivity(ctx, "r2bet", 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := []int{activity.Successful, activity.Partial, activity.Failed, activity.Skipped, activity.Pagination.TotalItems}
+	if want := []int{1, 1, 1, 1, 5}; !slices.Equal(got, want) {
+		t.Fatalf("activity counts %v, want %v", got, want)
+	}
+	if len(activity.Daily) == 0 {
+		t.Fatal("recent attempts were missing from the trend")
+	}
+	if len(activity.Attempts) != 5 || activity.LastSuccess == nil ||
+		!activity.Attempts[0].RecordedAt.Equal(*activity.LastSuccess) {
+		t.Fatalf("unexpected activity ordering: %+v", activity)
+	}
+}
+
+func verifyExternalPerformanceCohorts(t *testing.T, store *PostgresProductStore) {
+	t.Helper()
+	value, err := store.externalSourcePerformance(context.Background(), ExternalPredictionFilters{Source: "r2bet", Market: "RESULT_1X2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Cohorts []struct {
+			Market  string
+			Won     int
+			Lost    int
+			Tracked int
+		}
+	}
+	if err := json.Unmarshal(value, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Cohorts) != 2 {
+		t.Fatalf("expected a market total and one trend bucket, got %s", value)
+	}
+	for _, cohort := range result.Cohorts {
+		if cohort.Market != "RESULT_1X2" || cohort.Won != 1 || cohort.Lost != 0 || cohort.Tracked != 1 {
+			t.Fatalf("unexpected market cohort: %+v", cohort)
+		}
 	}
 }
 

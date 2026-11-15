@@ -34,21 +34,22 @@ type FixtureFilters struct {
 }
 
 type ExternalPredictionFilters struct {
-	Archive     bool
-	Search      string
-	Settlement  string
-	Page        int
-	PageSize    int
-	Date        time.Time
-	DateFrom    time.Time
-	DateTo      time.Time
-	Source      string
-	Continent   string
-	Country     string
-	Competition string
-	Market      string
-	Agreement   string
-	FixtureID   string
+	PublicRegistry bool
+	Archive        bool
+	Search         string
+	Settlement     string
+	Page           int
+	PageSize       int
+	Date           time.Time
+	DateFrom       time.Time
+	DateTo         time.Time
+	Source         string
+	Continent      string
+	Country        string
+	Competition    string
+	Market         string
+	Agreement      string
+	FixtureID      string
 }
 
 type PerformanceFilters struct {
@@ -76,6 +77,8 @@ type ProductStore interface {
 	Performances(context.Context, PerformanceFilters) (PerformancePage, error)
 	ExternalPredictions(context.Context, ExternalPredictionFilters) (ExternalPredictionPage, error)
 	ExternalPredictionSources(context.Context, ExternalPredictionFilters) ([]ExternalPredictionSource, error)
+	ExternalSourceRegistry(context.Context, string, ExternalPredictionFilters) (ExternalSourceRegistry, error)
+	ExternalCollectionActivity(context.Context, string, int, int) (ExternalCollectionActivity, error)
 }
 
 type unavailableProductStore struct{}
@@ -118,6 +121,14 @@ func (unavailableProductStore) ExternalPredictions(context.Context, ExternalPred
 }
 func (unavailableProductStore) ExternalPredictionSources(context.Context, ExternalPredictionFilters) ([]ExternalPredictionSource, error) {
 	return nil, errProductUnavailable
+}
+
+func (unavailableProductStore) ExternalSourceRegistry(context.Context, string, ExternalPredictionFilters) (ExternalSourceRegistry, error) {
+	return ExternalSourceRegistry{}, errProductUnavailable
+}
+
+func (unavailableProductStore) ExternalCollectionActivity(context.Context, string, int, int) (ExternalCollectionActivity, error) {
+	return ExternalCollectionActivity{}, errProductUnavailable
 }
 
 type Competition struct {
@@ -910,8 +921,9 @@ func (application *App) externalPredictionSources(response http.ResponseWriter, 
 		application.publicError(response, http.StatusBadRequest, err.Error())
 		return
 	}
+	filters.PublicRegistry = request.URL.Path == "/v1/external-prediction-sources"
 	items, err := application.product.ExternalPredictionSources(request.Context(), filters)
-	response.Header().Set("Cache-Control", "no-store")
+	response.Header().Set("Cache-Control", "private, no-store")
 	application.respondProduct(response, map[string]any{"sources": items}, err)
 }
 

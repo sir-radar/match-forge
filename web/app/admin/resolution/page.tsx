@@ -1,6 +1,5 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { AdminNavigation } from "@/components/admin-navigation";
 import { CasesSection } from "@/components/resolution/cases-section";
 import { OverviewPanel } from "@/components/resolution/overview-panel";
 import { SectionLoading } from "@/components/resolution/section-state";
@@ -15,7 +14,6 @@ export const metadata = { title: "Resolution Center | MatchForge" };
 export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const query = readQuery(await searchParams);
   return <div className="page sync-admin resolution-center">
-    <AdminNavigation />
     <header className="page-heading">
       <div><small>Local operations</small><h1>Resolution Center</h1>
         <p>Find what is wrong, why, and the safest fix. Corrections run through their owning workflows and stay pending until verified.</p></div>

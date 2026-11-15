@@ -101,6 +101,15 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/sync/history", application.startSync(SyncHistoryBackfill))
 	mux.HandleFunc("POST /v1/admin/sync/result-recovery", application.startSync(SyncResultRecovery))
 	mux.HandleFunc("POST /v1/admin/sync/forecast-refresh", application.startSync(SyncForecastRefresh))
+	mux.HandleFunc("GET /v1/admin/external-sources", application.externalPredictionSources)
+	mux.HandleFunc("GET /v1/admin/external-sources/registry", application.externalSourceRegistry)
+	mux.HandleFunc("GET /v1/admin/external-sources/performance", application.externalSourcePerformance)
+	mux.HandleFunc("GET /v1/admin/external-sources/activity", application.externalCollectionActivity)
+	mux.HandleFunc("GET /v1/admin/external-sources/{code}/management", application.externalSourceDetails)
+	mux.HandleFunc("GET /v1/admin/external-sources/runs/{run_id}/events", application.externalSourceRunEvents)
+	mux.HandleFunc("POST /v1/admin/external-sources/runs/{run_id}/{action}", application.controlExternalSourceRun)
+	mux.HandleFunc("POST /v1/admin/external-sources/actions", application.externalSourceAction)
+	mux.HandleFunc("POST /v1/admin/external-sources/{code}/actions", application.externalSourceAction)
 	mux.HandleFunc("POST /v1/admin/sync/external-predictions", application.startSync(SyncExternalPredictions))
 	mux.HandleFunc("POST /v1/admin/sync/settle-external-predictions", application.startExternalSettlement)
 	mux.HandleFunc("POST /v1/admin/sync/fotmob", application.startSync(SyncFotMob))
@@ -186,21 +195,26 @@ func (application *App) runOperationalSyncSchedule(ctx context.Context) {
 	if application.config.FotMobEnabled {
 		types = append(types, SyncFotMob)
 	}
-	if len(types) == 0 {
+	if _, hasRegistry := application.syncRunner.(*CommandSyncRunner); len(types) == 0 && !hasRegistry {
 		return
 	}
 	for {
 		for _, syncType := range types {
-			_, err := application.syncRunner.Start(ctx, scheduledOperationalSyncRequest(syncType, time.Now()))
-			if err != nil && !errors.Is(err, errSyncAlreadyRunning) {
-				application.logger.Warn("scheduled provider sync failed to start", "sync_type", syncType, "error", err)
-			}
+			application.enqueueOperationalProvider(ctx, syncType)
 		}
+		application.enqueueExternalSourceSchedule(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+func (application *App) enqueueOperationalProvider(ctx context.Context, syncType SyncType) {
+	_, err := application.syncRunner.Start(ctx, scheduledOperationalSyncRequest(syncType, time.Now()))
+	if err != nil && !errors.Is(err, errSyncAlreadyRunning) {
+		application.logger.Warn("scheduled provider sync failed to start", "sync_type", syncType, "error", err)
 	}
 }
 

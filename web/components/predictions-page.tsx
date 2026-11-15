@@ -95,7 +95,6 @@ export function PredictionsPage({ initialDate }: { initialDate: string }) {
   const consensus = predictions.data?.consensus ?? [];
   const totalSelections = predictionItems.length;
   const reviewed = sourceItems.length;
-  const approved = sourceItems.filter((item) => item.adapter_status === "ENABLED").length;
   const tracked = sourceItems.reduce((sum, item) => sum + item.tracked_selections, 0);
 
   const updateFilter = (key: keyof FacetFilters, value: string) => {
@@ -110,7 +109,7 @@ export function PredictionsPage({ initialDate }: { initialDate: string }) {
       <PredictionsHeader status={requestState(predictions)} />
       <main id="main" tabIndex={-1} className="min-h-[calc(100vh-3.5rem)] pt-14">
         <Intro day={day} />
-        <MetricStrip reviewed={reviewed} approved={approved} tracked={tracked} count={totalSelections} />
+        <MetricStrip reviewed={reviewed} tracked={tracked} count={totalSelections} />
         <FiltersBar
           day={day}
           today={initialDate}
@@ -138,7 +137,6 @@ export function PredictionsPage({ initialDate }: { initialDate: string }) {
           reset={resetFilters}
         />
 
-        <SourceAudit sources={sourceItems} />
       </main>
       <PredictionsFooter />
     </div>
@@ -255,12 +253,11 @@ function Intro({ day }: { day: string }) {
   );
 }
 
-function MetricStrip({ reviewed, approved, tracked, count }: { reviewed: number; approved: number; tracked: number; count: number }) {
+function MetricStrip({ reviewed, tracked, count }: { reviewed: number; tracked: number; count: number }) {
   return (
     <section className="w-full border-b border-[#262a34] bg-[#0f131c] px-4 py-3" aria-label="External prediction summary">
-      <div className="mx-auto grid max-w-[1720px] grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Metric icon="monitoring" label="Sources reviewed" value={fmt(reviewed)} detail="Active registries" footerLabel="Daily registry scope" footerValue={`${fmt(reviewed)} sources`} />
-        <Metric icon="verified" label="Approved adapters" value={fmt(approved)} detail="Enabled" footerLabel="Adapter status" footerValue={`${fmt(approved)} operational`} />
+      <div className="mx-auto grid max-w-[1720px] grid-cols-1 gap-3 sm:grid-cols-3">
+        <Metric icon="monitoring" label="Prediction sources" value={fmt(reviewed)} detail="Available filters" footerLabel="Source directory" footerValue={`${fmt(reviewed)} sources`} />
         <Metric icon="table" label="Stored selections" value={fmt(tracked)} detail="Recorded records" footerLabel="Current filters" footerValue={`${fmt(count)} selections`} />
         <Metric icon="verified" label="Model influence" value="0.0%" detail="Immutable isolation" footerLabel="Feedback prevention" footerValue="Zero weight" accent />
       </div>
@@ -424,43 +421,6 @@ function Results({ items, refreshing }: { items: ExternalPrediction[]; refreshin
   );
 }
 
-function SourceAudit({ sources }: { sources: ExternalSource[] }) {
-  if (!sources.length) return null;
-  const settled = sources.reduce((sum, item) => sum + item.settled_selections, 0);
-  const correct = sources.reduce((sum, item) => sum + item.correct_selections, 0);
-
-  return (
-    <section id="source-audit" className="mt-3 w-full border-t border-[#262a34] bg-[#0a0e17] px-4 py-8" aria-labelledby="audit-title">
-      <div className="mx-auto max-w-[1720px]">
-        <header className="mb-1.5 flex flex-col justify-between gap-2 border-b border-[#262a34] pb-1 md:flex-row md:items-end">
-          <div><h2 id="audit-title" className="flex items-center gap-2 text-lg font-semibold"><Icon name="verified" className="h-5 w-5 text-[#7bd0ff]" />Source Access &amp; Adapter Performance Audit</h2><p className="mt-1 max-w-4xl text-[12px] text-[#bbcabf]">Metrics reflect the active source, competition, market, country, continent, and selected-day filters.</p></div>
-          <span className={`flex items-center gap-2 text-[9px] text-[#86948a] ${mono}`}>Selected day audit <span className="h-1.5 w-1.5 rounded-full bg-[#4edea3]" /></span>
-        </header>
-
-        <div className="overflow-hidden rounded-sm border border-[#262a34] bg-[#181b25]">
-          <div className="overflow-x-auto" tabIndex={0} aria-label="Source adapter performance table">
-            <table className={`w-full min-w-[1100px] border-collapse text-[10px] ${mono}`}>
-              <thead><tr className="h-9 border-b border-[#262a34] bg-[#1c1f29] text-[9px] font-semibold uppercase tracking-wider text-[#bbcabf]"><TH>Source Provider</TH><TH>Access Status</TH><TH>Latest collection</TH><TH className="text-right">Tracked</TH><TH className="text-right">Pre-kickoff capture</TH><TH className="text-right">Retrospective</TH><TH className="text-right">Prospective settled</TH><TH className="text-right">Correct</TH><TH className="text-right">Hit Rate</TH><TH className="text-right">MF Agreement</TH><TH>Known Issue / Advisory</TH></tr></thead>
-              <tbody>
-                {sources.map((item, index) => (
-                  <tr key={item.code} className={`h-10 border-b border-[#262a34]/50 hover:bg-[#262a34]/50 ${index % 2 ? "bg-[#0a0e17]" : "bg-[#181b25]"}`}>
-                    <TD>{item.url ? <a href={item.url} target="_blank" rel="noreferrer" className="font-['Space_Grotesk',system-ui,sans-serif] font-semibold hover:text-[#7bd0ff]">{item.name}<span className="sr-only"> (opens in new tab)</span></a> : item.name}</TD>
-                    <TD className="text-[#7bd0ff]">{status(item.automated_access_status)}</TD>
-                    <TD title={item.last_collection_at ? `Captured ${collected(item.last_collection_at)}` : "No collection attempt recorded"}>{item.last_collection_status ? status(item.last_collection_status) : "Not observed"}</TD>
-                    <TD className="text-right">{fmt(item.tracked_selections)}</TD><TD className="text-right">{item.prospectively_captured_selections ?? "—"}</TD><TD className="text-right">{item.retrospectively_captured_selections ?? "—"}</TD><TD className="text-right">{fmt(item.settled_selections)}</TD><TD className="text-right">{fmt(item.correct_selections)}</TD>
-                    <TD className="text-right font-bold text-[#4edea3]">{probability(item.settled_hit_rate)}</TD><TD className="text-right font-bold text-[#7bd0ff]">{probability(item.matchforge_agreement_rate)}</TD><TD className="max-w-72 whitespace-normal text-[#86948a]">{item.known_issues}{item.collection_error && <p>Latest collection: {item.collection_error}</p>}</TD>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className={`flex flex-col items-center justify-between gap-2 border-t border-[#262a34] bg-[#1c1f29] px-4 py-1.5 text-[9px] text-[#86948a] sm:flex-row ${mono}`}><span>Prospective source records: <strong>{settled ? probability(correct / settled) : "—"} Mean Hit Rate</strong> across {fmt(settled)} settled records. Late or unverified captures are excluded.</span><span className="font-semibold text-[#4edea3]">CURRENT API RESPONSE</span></div>
-        </div>
-      </div>
-    </section>
-  );
-}
-
 function PredictionsFooter() {
   return <footer className={`flex w-full flex-col items-center justify-between gap-1 border-t border-[#262a34] bg-[#0a0e17] px-4 py-2 text-[9px] text-[#86948a] sm:flex-row ${mono}`}><span>MatchForge Quantitative Football Engine. Institutional Analytical Terminal.</span><span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-[#4edea3]" />External evidence isolated</span></footer>;
 }
@@ -487,7 +447,7 @@ function Loading() {
 }
 
 function EmptyState({ day, reset }: { day: string; reset: () => void }) {
-  return <div className="flex min-h-80 flex-col items-center justify-center rounded-sm border border-[#262a34] bg-[#0a0e17] p-12 text-center"><span className="grid h-12 w-12 place-items-center rounded-full bg-[#262a34]"><Icon name="search" className="h-7 w-7 text-[#86948a]" /></span><h2 className="mt-3 text-lg font-semibold">No approved external selections</h2><p className="mt-1 max-w-lg text-[#bbcabf]">No external selections match the filters for {day}.</p><div className="mt-4 flex items-center gap-1.5"><button type="button" onClick={reset} className="rounded-sm bg-[#4edea3] px-3 py-1.5 font-semibold text-[#003824]">Reset All Filters</button><a href="#source-audit" className="rounded-sm bg-[#262a34] px-3 py-1.5 hover:bg-[#353943]">Review Source Registry</a></div></div>;
+  return <div className="flex min-h-80 flex-col items-center justify-center rounded-sm border border-[#262a34] bg-[#0a0e17] p-12 text-center"><span className="grid h-12 w-12 place-items-center rounded-full bg-[#262a34]"><Icon name="search" className="h-7 w-7 text-[#86948a]" /></span><h2 className="mt-3 text-lg font-semibold">No approved external selections</h2><p className="mt-1 max-w-lg text-[#bbcabf]">No external selections match the filters for {day}.</p><div className="mt-4 flex items-center gap-1.5"><button type="button" onClick={reset} className="rounded-sm bg-[#4edea3] px-3 py-1.5 font-semibold text-[#003824]">Reset All Filters</button></div></div>;
 }
 
 function buildPredictionQuery(day: string, filters: FacetFilters) {

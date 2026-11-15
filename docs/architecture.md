@@ -1414,6 +1414,102 @@ replacement mapping recorded after kickoff can settle a capture when an active
 duplicate resolution and retained provider decision corroborate the same native
 fixture. These reviewed bindings receive no retroactive prospective credit.
 
+#### Collector and registry
+
+The Python collector reads active source settings before requesting a page.
+Each active source uses its approved declarative revision or a deployed custom
+parser. Manual imports use the same prediction store without making a web
+request. Forebet remains disabled under its recorded access restrictions.
+
+R2Bet uses a date query and can supply a native fixture reference. 1960Tips
+and MatchOutlook expose yesterday, today and tomorrow pages. SlyBet checks
+two URLs for dated sections. Historical recovery can look up a missing
+R2Bet or 1960Tips binding where retained evidence warrants it. Other sources
+can use contextual association with verified date and fixture evidence.
+These provider-specific capabilities do not need to become prerequisites
+for every source.
+
+Collection continues through the existing Go sync runner and Python importer.
+A source row lock serializes a run with source changes and another collection
+of the same source. Pick revisions, captures, and the attempt record commit
+together. Run IDs deduplicate already-published work. Verified dates from a
+declarative parser enter the existing date review store.
+
+The operational Go schedule enqueues one due source per tick in the
+`EXTERNAL_PREDICTIONS` lane. An approved schedule uses the source timezone.
+The schedule waits 30 minutes after an unsuccessful attempt and stops after
+three attempted runs for one prediction date. Access denials require a renewed
+review before automated retries. The Admin job view streams committed run status by reading
+the durable sync row and listening for PostgreSQL notifications.
+
+#### External source configuration and approval
+
+The source manager keeps the existing source identity and stores candidate and
+approved configuration pointers separately. Each configuration, inspection,
+isolated test and owner transition has a retained record. The owner records the
+source's access terms and approves an exact revision. The latest tests on two
+dates must pass after that access review, and at least one must contain picks.
+
+The Python worker can read static HTML, JSON, embedded JSON, CSV and XML.
+Selectors and paths are interpreted data. The HTML detector recognizes the
+two sample sites' dated table layouts. It excludes price elements and uses the
+existing market normalizer. Test previews store only normalized fields plus
+counts and issue codes. Site HTML is held in memory. Pages that require scripts,
+credentials or unsupported navigation need a reviewed deployed adapter. To
+register a custom adapter, deploy the reviewed `SourceAdapter`, register
+its exact source code in the database with engine `CUSTOM`, and leave it
+inactive until the owner records fresh tests and approves it in Admin.
+
+Managed public-page reads use HTTPS with certificate verification for the
+approved hostname. DNS answers must all be public. Connections use the
+validated address, and each redirect must stay on that hostname and obey
+robots policy. Each review or collection checks access again. The request
+and response limits bound a source sample, and the sync runner stops an
+external job after three minutes. Approval binds the access-review timestamp
+that the test actually used.
+
+Retirement stops new collection and keeps the original source identity,
+versions, picks, associations, settlements and recorded attempts. Reactivation
+requires a new access review and new passing tests. Restoring an approved
+version selects it as a candidate so the owner can review the change. Removal
+is available for unused drafts, with database references preventing deletion
+when historical records exist.
+
+#### Source manager rollout and rollback
+
+Take a verified database backup, apply migrations `202611160300` and
+`202611160400`, then start matching Go, Python and web builds. Verify Admin
+access, approval, a private sample and the first collection attempt on the
+target host before enabling schedules there. Source schedules use the
+existing operational sync interval. Use the test preview to confirm the
+selectors and date partition before approving a revision.
+
+To stop managed reads, pause a source in Admin or set
+`EXTERNAL_PREDICTION_USAGE_MODE=DISABLED` and restart the worker. Keep collection
+disabled when reverting to a worker that predates registry enforcement.
+Preserve the migration tables and use a forward fix for retained revisions and
+attempts. A database restore follows the existing backup and recovery policy.
+
+#### Admin collection history
+
+The External Prediction Sources Admin page separates prediction-day
+performance from collection reliability. Its collection summary uses the
+last 168 hours of attempt record time. A successful attempt recorded a
+collection or a confirmed empty page. The denominator includes successful,
+partial and failed attempts. Rows marked unattempted, including disabled
+sources and out-of-window requests, are reported as skipped. An absent
+denominator leaves the rate unavailable. The history lists all retained
+attempts in record-time order and shows the source's prediction day
+separately. Older attempt records contain the parsed row count but cannot
+establish accepted row counts or elapsed collection time.
+
+Prediction performance uses the prediction date and the current selection
+revision. Each cohort is one source and one market. The hit-rate denominator is
+conclusively settled prospective picks, and the comparison denominator is
+eligible picks with a compatible MatchForge comparison. The audit shows
+retrospective, void, unsupported and pending selections separately. Source
+selections alone cannot supply a calibrated probability or a return estimate.
+
 #### Contextual association
 
 `EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2` links a pick without a verified

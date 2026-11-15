@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import json
 import os
 import subprocess
@@ -30,8 +29,10 @@ from football.product.context_sync import ContextSyncConfig
 from football.product.development_provider_preview import development_provider_preview
 from football.product.domain import MODEL_ARTIFACT_PATH
 from football.product.external_prediction_recovery import reconcile_external_predictions
-from football.product.external_prediction_sources import SourceCollection, collect_sources
+from football.product.external_prediction_sources import SourceCollection
 from football.product.external_predictions import import_predictions, parse_import
+from football.product.external_source_collection import attempted as _collection_attempted
+from football.product.external_source_collection import collect_registry
 from football.product.football_data_org import FootballDataOrgClient, FootballDataOrgError
 from football.product.football_data_uk import run_backfill as run_football_data_uk_backfill
 from football.product.history_coverage import history_coverage
@@ -214,6 +215,8 @@ def build_parser() -> argparse.ArgumentParser:
     external = commands.add_parser("external-predictions")
     external.add_argument("--date", type=date.fromisoformat, default=_lagos_today())
     external.add_argument("--source")
+    external.add_argument("--source-operation", choices=("inspect", "test"))
+    external.add_argument("--source-timezone", default="UTC")
     external.add_argument(
         "--import-file",
         type=Path,
@@ -1211,6 +1214,8 @@ def _run_external_contextual_backfill(args: argparse.Namespace) -> int:
 
 
 def _run_external_predictions(args: argparse.Namespace) -> int:
+    if getattr(args, "source_operation", None):
+        return _run_external_source_review(args)
     if args.import_file is not None:
         return _run_external_import(args)
     usage_mode = os.environ.get("EXTERNAL_PREDICTION_USAGE_MODE", "PRIVATE_LOCAL")
@@ -1230,19 +1235,15 @@ def _run_external_predictions(args: argparse.Namespace) -> int:
         )
         return 0
     try:
-        results = list(
-            collect_sources(
-                args.date,
-                requested_source=args.source,
-                today=_lagos_today(),
-            )
+        results, collected = collect_registry(
+            args.database_url, args.date, _lagos_today(), args.source
         )
-        with psycopg.connect(args.database_url) as connection:
-            results, collected = _persist_collections(connection, results, args.date)
     except (psycopg.Error, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    enabled = sum(result.source_code != "forebet" for result in results)
+    enabled = sum(
+        _collection_attempted(result) or result.status == "NO_DATE_PAGE" for result in results
+    )
     status = _collection_status(results)
     attempted = [result for result in results if _collection_attempted(result)]
     print(
@@ -1272,10 +1273,31 @@ def _run_external_predictions(args: argparse.Namespace) -> int:
     return 1 if status in {"FAILED", "COMPLETED_WITH_ERRORS"} else 0
 
 
+def _run_external_source_review(args: argparse.Namespace) -> int:
+    from football.product.external_source_jobs import run_review
+
+    if not args.source:
+        print("error: --source is required for source review", file=sys.stderr)
+        return 2
+    try:
+        with psycopg.connect(args.database_url) as connection:
+            result = run_review(
+                connection,
+                args.source,
+                args.source_operation.upper(),
+                args.date,
+                args.source_timezone,
+                _lagos_today(),
+            )
+    except (psycopg.Error, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result))
+    return 1 if result["status"] == "FAILED" else 0
+
+
 def _collection_status(results: list[SourceCollection]) -> str:
-    attempted = [
-        item for item in results if item.source_code != "forebet" and item.status != "NO_DATE_PAGE"
-    ]
+    attempted = [item for item in results if _collection_attempted(item)]
     if not attempted:
         return (
             "OUTSIDE_WINDOW"
@@ -1287,47 +1309,6 @@ def _collection_status(results: list[SourceCollection]) -> str:
     if successful == len(attempted):
         return "COMPLETED"
     return "COMPLETED_WITH_ERRORS" if successful or partial else "FAILED"
-
-
-def _persist_collections(
-    connection: psycopg.Connection[Any], results: list[SourceCollection], prediction_date: date
-) -> tuple[list[SourceCollection], int]:
-    collected = 0
-    updated: list[SourceCollection] = []
-    for result in results:
-        try:
-            if result.rows:
-                collected += import_predictions(
-                    connection, result.rows, source_code=result.source_code
-                )
-            with connection.transaction(), connection.cursor() as cursor:
-                cursor.execute(
-                    """INSERT INTO football.external_prediction_collection_attempts
-                    (source_code,prediction_date,source_page,status,attempted,parsed,error_message)
-                    VALUES(%s,%s,%s,%s,%s,%s,%s)""",
-                    (
-                        result.source_code,
-                        result.rows[0].prediction_date if result.rows else prediction_date,
-                        result.source_page,
-                        result.status,
-                        _collection_attempted(result),
-                        len(result.rows),
-                        result.error[:1000] if result.error else None,
-                    ),
-                )
-        except (psycopg.Error, ValueError) as error:
-            connection.rollback()
-            updated.append(
-                dataclasses.replace(result, status="PERSISTENCE_FAILED", error=str(error))
-            )
-            continue
-        updated.append(result)
-
-    return updated, collected
-
-
-def _collection_attempted(result: SourceCollection) -> bool:
-    return result.source_code != "forebet" and result.status != "NO_DATE_PAGE"
 
 
 def _collection_payload(result: SourceCollection) -> dict[str, object]:
@@ -1373,6 +1354,14 @@ def _run_external_binding_review(args: argparse.Namespace) -> int:
 def _run_external_import(args: argparse.Namespace) -> int:
     try:
         with psycopg.connect(args.database_url) as connection:
+            if args.source and args.source != "manual_import":
+                active = connection.execute(
+                    """SELECT lifecycle='ACTIVE' FROM football.external_source_settings
+                       WHERE source_code=%s FOR UPDATE""",
+                    (args.source,),
+                ).fetchone()
+                if not active or not active[0]:
+                    raise ValueError("Use an active source for imports")
             collected = import_predictions(
                 connection,
                 parse_import(args.import_file),

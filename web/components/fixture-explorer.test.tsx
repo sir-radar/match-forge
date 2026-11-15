@@ -57,12 +57,12 @@ describe("FixtureExplorer", () => {
     const original = fetch;
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, options?: RequestInit) => /\/(context|live)$/.test(String(input))
       ? Promise.resolve(new Response(JSON.stringify({ error: "Resource unavailable" }), { status: 503 })) : original(input, options)));
-    render(<FixtureExplorer initialDate="2026-09-29" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Arsenal.*Chelsea/s }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Resource unavailable");
-    expect(await screen.findByText("Forecast record")).toBeInTheDocument();
+    await act(async () => { render(<FixtureExplorer initialDate="2026-09-29" />); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Arsenal.*Chelsea/s })); });
+    expect(screen.getByRole("alert")).toHaveTextContent("Resource unavailable");
+    expect(screen.getByText("Forecast record")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Score matrix" }));
-    await waitFor(() => expect(screen.getAllByText("14.0%")).toHaveLength(2));
+    expect(screen.getAllByText("14.0%")).toHaveLength(2);
     fireEvent.click(screen.getByRole("tab", { name: "Live Match" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Resource unavailable");
     expect(screen.queryByText("Loading live match")).not.toBeInTheDocument();
@@ -549,20 +549,21 @@ describe("FixtureExplorer", () => {
     ))));
     vi.useFakeTimers();
     try {
-      const view = render(<FixtureExplorer initialDate={date} />);
-      await vi.waitFor(() => expect(screen.getAllByRole("button", { name: /Arsenal.*Chelsea/s })).toHaveLength(2));
+      let view!: ReturnType<typeof render>;
+      await act(async () => { view = render(<FixtureExplorer initialDate={date} />); });
+      expect(screen.getAllByRole("button", { name: /Arsenal.*Chelsea/s })).toHaveLength(2);
       current = { ...current, id: "admitted-representative", status: "LIVE", home_score: 1, away_score: 0 };
-      await vi.advanceTimersByTimeAsync(45_000);
-      await vi.waitFor(() => expect(screen.getByText("1–0")).toBeInTheDocument());
+      await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
+      expect(screen.getByText("1–0")).toBeInTheDocument();
       view.rerender(<FixtureExplorer initialDate={date} />);
       expect(screen.getAllByRole("button", { name: /Arsenal.*Chelsea/s })).toHaveLength(2);
       expect(screen.getAllByRole("heading", { name: `England — ${name}` })).toHaveLength(1);
       expect(screen.getByRole("button", { name: "All 2" })).toBeInTheDocument();
       expect(document.querySelector('[aria-controls="fixture-panel-provisional"]')).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Next day" }));
-      await vi.waitFor(() => expect(screen.getAllByRole("button", { name: /Arsenal.*Chelsea/s })).toHaveLength(2));
-      fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
-      await vi.waitFor(() => expect(screen.getAllByRole("button", { name: /Arsenal.*Chelsea/s })).toHaveLength(2));
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Next day" })); });
+      expect(screen.getAllByRole("button", { name: /Arsenal.*Chelsea/s })).toHaveLength(2);
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Previous day" })); });
+      expect(screen.getAllByRole("button", { name: /Arsenal.*Chelsea/s })).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }
