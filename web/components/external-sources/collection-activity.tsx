@@ -3,6 +3,9 @@ import { EmptyMessage, SectionFailure } from "@/components/resolution/section-st
 import { ContractError } from "@/lib/admin-errors";
 import { adminGet } from "@/lib/admin-server";
 import { parseExternalCollectionActivity } from "@/lib/contracts";
+import { attemptAction, describeIssue } from "@/lib/external-source-actions";
+import { JobProgress } from "./owner-actions";
+import { AttemptAction } from "./registry-actions";
 
 function parseActivity(value: unknown) {
   try { return parseExternalCollectionActivity(value); }
@@ -11,6 +14,22 @@ function parseActivity(value: unknown) {
 
 const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
 const basePath = "/admin/external-sources";
+const OPERATIONS: Record<string, string> = {
+  collect: "Collection", inspect: "Website check", repair: "Mapping repair", preview: "Preview",
+  test: "Test", qualify: "Approval tests",
+};
+
+type Attempt = ReturnType<typeof parseExternalCollectionActivity>["attempts"][number];
+
+// A successful empty page, a skipped run and a failure read differently.
+function outcome(attempt: Attempt) {
+  if (!attempt.attempted) return { label: "Skipped", detail: attempt.status === "SOURCE_DISABLED" ? "The source was paused." : attempt.status === "NO_DATE_PAGE" ? "No page exists for this day yet." : "Not attempted." };
+  if (attempt.status === "ENABLED") return { label: "Completed", detail: `${attempt.parsed} predictions collected.` };
+  if (attempt.status === "NO_PREDICTIONS") return { label: "Completed", detail: "The page had no predictions for this day." };
+  const issue = describeIssue(attempt.status);
+  if (attempt.status === "PARTIAL") return { label: "Completed with issues", detail: `${attempt.parsed} predictions collected; some rows could not be read.` };
+  return { label: "Failed", detail: issue ? `${issue.title}. ${issue.explanation}` : "The collection did not complete." };
+}
 
 export async function CollectionActivity({ day, source, page }: { day: string; source: string; page: string }) {
   const query = new URLSearchParams({ page });
@@ -20,58 +39,65 @@ export async function CollectionActivity({ day, source, page }: { day: string; s
   const activity = result.data;
   const total = activity.successful + activity.partial + activity.failed;
   const pagination = activity.pagination;
-  const href = (number: number) => `${basePath}?${new URLSearchParams({ view: "activity", date: day, source, page: String(number) })}`;
+  const href = (number: number) => `${basePath}?${new URLSearchParams({ view: "activity", date: day, ...(source ? { source } : {}), page: String(number) })}`;
   return <section aria-labelledby="collection-heading" className="space-y-3">
     <h2 id="collection-heading">Collection Activity &amp; Issue Resolution</h2>
-    {source && <Link prefetch={false} href={`${basePath}?view=activity&date=${day}`} className="underline">Show all sources</Link>}
-    <p className="mf-muted">Seven-day summary by attempt record time, from <time dateTime={activity.since}>{activity.since}</time> to <time dateTime={activity.read_at}>{activity.read_at}</time>.</p>
+    {source && <Link href={`${basePath}?view=activity&date=${day}`} className="underline">Show all sources</Link>}
+    {activity.active_runs.length > 0 && <div className="grid gap-2" aria-label="Jobs in progress" role="group">
+      {activity.active_runs.map((run) => <JobProgress key={run.run_id} runId={run.run_id} cancellable
+        label={`${OPERATIONS[run.operation] ?? "Source job"} · ${run.source_code}${run.prediction_date ? ` · ${run.prediction_date}` : ""}`} />)}
+    </div>}
     <dl className="flex flex-wrap gap-x-8 gap-y-2 tabular-nums">
-      <div><dt>Successful</dt><dd>{activity.successful}</dd></div>
-      <div><dt>Partial</dt><dd>{activity.partial}</dd></div>
+      <div><dt>Success rate (7 days)</dt><dd className="text-xl font-semibold">{total ? `${percent.format(activity.successful / total)} (${activity.successful}/${total})` : "No runs attempted"}</dd></div>
+      <div><dt>Completed with issues</dt><dd>{activity.partial}</dd></div>
       <div><dt>Failed</dt><dd>{activity.failed}</dd></div>
       <div><dt>Skipped</dt><dd>{activity.skipped}</dd></div>
-      <div><dt>Success rate</dt><dd>{total ? `${percent.format(activity.successful / total)} (${activity.successful}/${total})` : "No runs attempted"}</dd></div>
-      <div><dt>Median recorded duration</dt><dd>{activity.median_elapsed_ms === null ? "Unavailable" : `${activity.median_elapsed_ms} ms (${activity.measured_elapsed} attempts measured)`}</dd></div>
-      <div><dt>Latest successful record</dt><dd>{activity.last_success ? <time dateTime={activity.last_success}>{activity.last_success}</time> : "Unobserved"}</dd></div>
+      <div><dt>Latest success</dt><dd>{activity.last_success ? <time dateTime={activity.last_success}>{activity.last_success}</time> : "Unobserved"}</dd></div>
     </dl>
-    <p className="mf-muted">Successful runs include confirmed empty pages. Partial runs count as attempted. Skipped runs are excluded from the rate.</p>
-    {activity.daily.length > 0 && <details>
-      <summary className="cursor-pointer">Daily collection reliability (UTC)</summary>
-      <ul className="grid gap-2">
-        {activity.daily.map((item) => <li key={item.day} className="flex flex-wrap items-center gap-2">
-          <time dateTime={item.day}>{item.day}</time>
-          {item.attempted > 0 && <meter aria-label={`Successful attempts on ${item.day}`} max={item.attempted} value={item.succeeded} />}
-          <span>{item.succeeded}/{item.attempted} successful · {item.partial} partial · {item.failed} failed · {item.skipped} skipped</span>
-        </li>)}
-      </ul>
-    </details>}
-    {!activity.attempts.length ? <EmptyMessage title="No collection attempts recorded" /> : <>
+    <details>
+      <summary className="cursor-pointer">Reliability details</summary>
+      <p className="mf-muted">Seven-day summary by attempt record time, from <time dateTime={activity.since}>{activity.since}</time> to <time dateTime={activity.read_at}>{activity.read_at}</time>. Successful runs include confirmed empty pages. Partial runs count as attempted. Skipped runs are excluded from the rate. Median recorded duration: {activity.median_elapsed_ms === null ? "unavailable" : `${activity.median_elapsed_ms} ms (${activity.measured_elapsed} attempts measured)`}.</p>
+      {activity.daily.length > 0 && <>
+        <h3>Daily collection reliability (UTC)</h3>
+        <ul className="grid gap-2">
+          {activity.daily.map((item) => <li key={item.day} className="flex flex-wrap items-center gap-2">
+            <time dateTime={item.day}>{item.day}</time>
+            {item.attempted > 0 && <meter aria-label={`Successful attempts on ${item.day}`} max={item.attempted} value={item.succeeded} />}
+            <span>{item.succeeded}/{item.attempted} successful · {item.partial} partial · {item.failed} failed · {item.skipped} skipped</span>
+          </li>)}
+        </ul>
+      </>}
+    </details>
+    {!activity.attempts.length ? <EmptyMessage title="No collection attempts recorded" detail="Attempts appear here after a scheduled or manual collection runs." /> : <>
       <div role="region" aria-label="Collection history table" tabIndex={0} className="overflow-x-auto">
         <table className="w-full min-w-max text-left text-sm [&_td]:p-2 [&_th]:p-2 [&_tr]:border-b">
           <caption className="sr-only">Retained collection history</caption>
-          <thead><tr>{["Source", "Prediction day", "Recorded at", "Outcome", "Parsed picks", "Extraction evidence", "Issue"].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
-          <tbody>{activity.attempts.map((attempt) => <tr key={attempt.id} className="align-top">
-            <th scope="row">{attempt.source}</th>
-            <td>{attempt.prediction_date}</td>
-            <td><time dateTime={attempt.recorded_at}>{attempt.recorded_at}</time></td>
-            <td>{attempt.attempted ? attempt.status.toLowerCase().replaceAll("_", " ") : "Skipped"}</td>
-            <td className="tabular-nums">{attempt.attempted ? attempt.parsed : "Not applicable"}</td>
-            <td><details><summary className="cursor-pointer">Extraction evidence</summary>
-              <dl>{Object.entries(attempt.telemetry).map(([key, value]) => <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd>{value ?? "Unavailable"}</dd></div>)}</dl>
-              {attempt.rejected && Object.entries(attempt.rejected).map(([issue, total]) => <p key={issue}>{issue} · {String(total)}</p>)}
-            </details></td>
-            <td className="max-w-md whitespace-normal">{attempt.error ? <details><summary className="min-h-11 cursor-pointer py-2">View issue</summary><p>{attempt.error}</p>
-              {source && <Link prefetch={false} className="underline" href={`${basePath}?date=${attempt.prediction_date}&manage=${encodeURIComponent(source)}#manage-source`}>Inspect source and review extraction</Link>}
-            </details> : "None recorded"}</td>
-          </tr>)}</tbody>
+          <thead><tr>{["Source", "Prediction day", "Outcome", "What happened", "Next step", "Details"].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
+          <tbody>{activity.attempts.map((attempt) => {
+            const result = outcome(attempt);
+            const action = attempt.source_code ? attemptAction(attempt) : null;
+            return <tr key={attempt.id} className="align-top">
+              <th scope="row">{attempt.source}</th>
+              <td>{attempt.prediction_date}</td>
+              <td><span className="mf-badge" data-priority={result.label === "Failed" ? "1" : result.label === "Completed" ? "2" : undefined}>{result.label}</span></td>
+              <td className="max-w-md whitespace-normal">{result.detail}</td>
+              <td>{action ? <AttemptAction action={action} code={attempt.source_code} day={attempt.prediction_date} name={attempt.source} /> : "None needed"}</td>
+              <td><details><summary className="min-h-11 cursor-pointer py-2">View details</summary>
+                <p>Recorded <time dateTime={attempt.recorded_at}>{attempt.recorded_at}</time>{attempt.telemetry.configuration_version != null && ` · revision ${attempt.telemetry.configuration_version}`}</p>
+                {attempt.error && <p>{attempt.error}</p>}
+                <dl>{Object.entries(attempt.telemetry).map(([key, value]) => <div key={key}><dt className="inline">{key.replaceAll("_", " ")} </dt><dd className="inline">{value ?? "Unavailable"}</dd></div>)}</dl>
+                {attempt.rejected && Object.entries(attempt.rejected).map(([issue, total]) => <p key={issue}>{issue} · {String(total)}</p>)}
+              </details></td>
+            </tr>;
+          })}</tbody>
         </table>
       </div>
       <nav className="flex flex-wrap items-center gap-3" aria-label="Collection history pages">
-        {pagination.page > 1 && <Link className="mf-button" prefetch={false} href={href(pagination.page - 1)}>Previous</Link>}
+        {pagination.page > 1 && <Link className="mf-button" href={href(pagination.page - 1)}>Previous</Link>}
         <span>Page {pagination.page} of {pagination.total_pages} · {pagination.total_items} records</span>
-        {pagination.page < pagination.total_pages && <Link className="mf-button" prefetch={false} href={href(pagination.page + 1)}>Next</Link>}
+        {pagination.page < pagination.total_pages && <Link className="mf-button" href={href(pagination.page + 1)}>Next</Link>}
       </nav>
     </>}
-    <Link prefetch={false} className="inline-flex min-h-11 items-center underline" href="/admin/resolution?tab=external">Review prediction association issues</Link>
+    <Link className="inline-flex min-h-11 items-center underline" href="/admin/resolution?tab=external">Review prediction association issues</Link>
   </section>;
 }

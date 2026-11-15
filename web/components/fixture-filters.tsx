@@ -4,6 +4,7 @@ import type { Competition } from "@/lib/contracts";
 import type { FixtureFilters as Filters, MatchResult, PredictedOutcome } from "@/lib/fixture-filters";
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
+import { RIVALRY_FILTER_OPTIONS, parseRivalryFilter } from "@/lib/rivalry-filter";
 
 export function FixtureFilters({ filters, setFilters, competitions, reset }: {
   filters: Filters; setFilters: (filters: Filters) => void; competitions: Competition[]; reset: () => void;
@@ -17,6 +18,7 @@ export function FixtureFilters({ filters, setFilters, competitions, reset }: {
       <label>Country<select value={filters.country} onChange={(event) => setFilters({ ...filters, country: event.target.value, competition: "" })}><option value="">All</option>{countries.map((value) => <option key={value} value={value}>{metadataLabel(value, "Country")}</option>)}</select></label>
       <label>Competition<select value={filters.competition} onChange={(event) => setFilters({ ...filters, competition: event.target.value })}><option value="">All competitions</option>{leagues.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
       <label>Forecast<select value={filters.forecast} onChange={(event) => setFilters({ ...filters, forecast: event.target.value })}><option value="">All fixtures</option><option value="FORECAST_AVAILABLE">Available</option><option value="NOT_ENOUGH_HISTORY">Not enough history</option><option value="SOURCE_DATA_INCOMPLETE">Source incomplete</option></select></label>
+      <label>Derbies & rivalries<select value={filters.rivalry} onChange={(event) => setFilters({ ...filters, rivalry: parseRivalryFilter(event.target.value) })}>{RIVALRY_FILTER_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
       <label>Team<Input type="search" value={filters.team} onChange={(event) => setFilters({ ...filters, team: event.target.value })} placeholder="Filter clubs…" /></label>
       <label>Predicted outcome<select value={filters.outcome} onChange={(event) => setFilters({ ...filters, outcome: event.target.value as PredictedOutcome })}><option value="either">Either Team</option><option value="home">Home Win</option><option value="draw">Draw</option><option value="away">Away Win</option></select></label>
       <label>Actual match result<select value={filters.result} aria-describedby="result-basis-note" onChange={(event) => setFilters({ ...filters, result: event.target.value as MatchResult })}><option value="ALL">All Results</option><option value="HOME_WON">Home Won</option><option value="AWAY_WON">Away Won</option><option value="DRAW">Draw</option></select></label>

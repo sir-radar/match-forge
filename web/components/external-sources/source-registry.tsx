@@ -4,6 +4,8 @@ import { EmptyMessage, SectionFailure } from "@/components/resolution/section-st
 import { ContractError } from "@/lib/admin-errors";
 import { adminGet } from "@/lib/admin-server";
 import { parseExternalSourceRegistry, type ExternalSource } from "@/lib/contracts";
+import { describeIssue, primaryAction, secondaryActions } from "@/lib/external-source-actions";
+import { SourceRowActions } from "./registry-actions";
 
 const basePath = "/admin/external-sources";
 const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
@@ -27,11 +29,12 @@ function website(value: string) {
 function SourceDetails({ source, day }: { source: ExternalSource; day: string }) {
   const url = website(source.url);
   const auditQuery = new URLSearchParams({ view: "audit", date: day, source: source.code });
-  const manageQuery = new URLSearchParams({ date: day, manage: source.code });
   const activityQuery = new URLSearchParams({ view: "activity", date: day, source: source.code });
   return <details>
     <summary className="min-h-11 cursor-pointer py-3">Details<span className="sr-only"> for {source.name}</span></summary>
     <dl className="grid gap-1 whitespace-normal">
+      <div><dt className="inline font-semibold">Access </dt><dd className="inline">{label(source.automated_access_status)}</dd></div>
+      <div><dt className="inline font-semibold">Adapter </dt><dd className="inline">{label(source.adapter_status)}</dd></div>
       <div><dt className="inline font-semibold">Website </dt><dd className="inline">{url ? <a href={url.href} rel="noreferrer">{url.hostname}</a> : "Not applicable"}</dd></div>
       <div><dt className="inline font-semibold">Access checked </dt><dd className="inline"><time dateTime={source.checked_at}>{source.checked_at}</time></dd></div>
       <div><dt className="inline font-semibold">Public predictions </dt><dd className="inline">{source.public_predictions ? "Yes" : "No"}</dd></div>
@@ -40,10 +43,35 @@ function SourceDetails({ source, day }: { source: ExternalSource; day: string })
     </dl>
     {source.known_issues && <p className="mt-2 max-w-md whitespace-normal">{source.known_issues}</p>}
     {source.collection_error && <p className="mt-2 max-w-md whitespace-normal">{source.collection_error}</p>}
-    <Link prefetch={false} className="mt-2 inline-flex min-h-11 items-center underline" href={`${basePath}?${auditQuery}`}>View audit<span className="sr-only"> for {source.name}</span></Link>
-    <Link prefetch={false} className="ml-3 inline-flex min-h-11 items-center underline" href={`${basePath}?${activityQuery}`}>Collection history<span className="sr-only"> for {source.name}</span></Link>
-    <Link prefetch={false} className="ml-3 inline-flex min-h-11 items-center underline" href={`${basePath}?${manageQuery}#manage-source`}>Manage<span className="sr-only"> {source.name}</span></Link>
+    <Link className="mt-2 inline-flex min-h-11 items-center underline" href={`${basePath}?${auditQuery}`}>View audit<span className="sr-only"> for {source.name}</span></Link>
+    <Link className="ml-3 inline-flex min-h-11 items-center underline" href={`${basePath}?${activityQuery}`}>Collection history<span className="sr-only"> for {source.name}</span></Link>
   </details>;
+}
+
+type Runtime = ReturnType<typeof parseExternalSourceRegistry>["runtime"][string];
+
+function sourceState(source: ExternalSource, runtime: Runtime) {
+  return {
+    engine: runtime.engine, lifecycle: runtime.lifecycle, approved_version: runtime.version,
+    candidate_version: runtime.candidate_version, activation_ready: runtime.activation_ready,
+    removable: runtime.removable, last_collection_status: source.last_collection_status,
+  };
+}
+
+const LIFECYCLE: Record<string, string> = {
+  ACTIVE: "Active", PAUSED: "Paused", RETIRED: "Retired", DRAFT: "Setup incomplete",
+  CONFIGURING: "Awaiting approval", CUSTOM_ADAPTER_REQUIRED: "Needs a custom adapter",
+};
+
+function SourceStatus({ source, runtime }: { source: ExternalSource; runtime?: Runtime }) {
+  if (!runtime) return <>Unavailable</>;
+  const issue = runtime.lifecycle === "ACTIVE" ? describeIssue(source.last_collection_status) : null;
+  return <>
+    <span className="mf-badge" data-priority={issue ? "1" : runtime.lifecycle === "ACTIVE" ? "2" : undefined}>{LIFECYCLE[runtime.lifecycle] ?? label(runtime.lifecycle)}</span>
+    {runtime.activation_ready && <div className="text-sm">Tests passed; ready to activate.</div>}
+    {issue && <div className="text-sm"><strong>{issue.title}.</strong> {issue.explanation}</div>}
+    <div className="mf-muted text-xs">{runtime.last_success ? <>Last success <time dateTime={runtime.last_success}>{runtime.last_success}</time></> : "No successful collection yet"}</div>
+  </>;
 }
 
 export async function SourceRegistry({ day, search, page }: { day: string; search: string; page: string }) {
@@ -70,18 +98,14 @@ export async function SourceRegistry({ day, search, page }: { day: string; searc
     </EmptyMessage> : <>
       <div role="region" aria-label="Source registry table" tabIndex={0} className="overflow-x-auto">
         <table className="w-full min-w-max text-left text-sm [&_td]:p-2 [&_th]:p-2 [&_tr]:border-b">
-          <thead><tr>{["Source", "Website", "Access", "Adapter", "Lifecycle", "Latest success", "Latest collection attempt", "Tracked picks", "Verified associations", "Eligible to settle", "Prospective hit rate", "Source details"].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
+          <thead><tr>{["Source", "Status", "Next action", "Latest collection attempt", "Tracked picks", "Verified associations", "Eligible to settle", "Prospective hit rate", "Source details"].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
           <tbody>{sources.map((source) => <tr className="align-top" key={source.code}>
-            <th scope="row">{source.name}</th>
-            <td>{website(source.url)?.hostname ?? "Not applicable"}</td>
-            <td>{label(source.automated_access_status)}</td>
-            <td>{runtime[source.code] ? label(runtime[source.code].engine) : "Unavailable"}
-              {runtime[source.code]?.version != null && <div>Version {runtime[source.code].version}</div>}
-              <div>{label(source.adapter_status)}</div></td>
-            <td>{runtime[source.code] ? label(runtime[source.code].lifecycle) : "Unavailable"}</td>
-            <td>{runtime[source.code]?.last_success
-              ? <time dateTime={runtime[source.code].last_success ?? undefined}>{runtime[source.code].last_success}</time>
-              : "Unobserved"}</td>
+            <th scope="row">{source.name}<div className="mf-muted text-xs font-normal">{website(source.url)?.hostname ?? "Not applicable"}</div></th>
+            <td className="max-w-64 whitespace-normal"><SourceStatus source={source} runtime={runtime[source.code]} /></td>
+            <td>{runtime[source.code] ? <SourceRowActions code={source.code} name={source.name} day={day}
+              version={runtime[source.code].candidate_version}
+              primary={primaryAction(sourceState(source, runtime[source.code]))}
+              secondary={secondaryActions(sourceState(source, runtime[source.code]))} /> : "Unavailable"}</td>
             <td>{source.last_collection_status ? label(source.last_collection_status) : "Unobserved"}
               {source.last_collection_at && <div><time dateTime={source.last_collection_at}>{source.last_collection_at}</time></div>}
             </td>

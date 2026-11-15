@@ -395,6 +395,9 @@ def _normalize(
             prediction = _prediction(value, config, target, page)
         except ValueError as error:
             message = str(error)
+            if message == "date mismatch":
+                # A page listing several days: the row belongs to another day's collection.
+                continue
             rejected[message] = rejected.get(message, 0) + 1
             continue
         key = (

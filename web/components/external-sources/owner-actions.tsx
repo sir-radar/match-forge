@@ -1,0 +1,233 @@
+"use client";
+
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { Input } from "@/components/ui/input";
+
+// Shared client behaviour for External Sources actions: one owner unlock per
+// session, one click per action, duplicate-click protection, plain-language
+// results and live job progress over the existing source-job event stream.
+
+export type ActionResult = { source?: string; run_id?: string; status?: string; error?: string };
+type OwnerSession = { expiresAt: string | null; unlock: (credential: string) => Promise<void>; lock: () => Promise<void>; expire: () => void };
+
+const OwnerContext = createContext<OwnerSession | null>(null);
+
+export class SourceActionError extends Error {
+  constructor(message: string, readonly code?: string, readonly activeRun?: string, readonly retryAt?: string) {
+    super(message);
+  }
+}
+
+export function OwnerSessionProvider({ initialExpiry, children }: { initialExpiry: string | null; children: ReactNode }) {
+  const [expiresAt, setExpiresAt] = useState(initialExpiry);
+  useEffect(() => {
+    if (!expiresAt) return;
+    const timer = window.setTimeout(() => setExpiresAt(null), Math.max(0, Date.parse(expiresAt) - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [expiresAt]);
+  const unlock = useCallback(async (credential: string) => {
+    const response = await fetch("/admin/api/owner-session", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ credential }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || typeof body.expires_at !== "string") throw new SourceActionError(typeof body.error === "string" ? body.error : "Owner actions could not be unlocked");
+    setExpiresAt(body.expires_at);
+  }, []);
+  const lock = useCallback(async () => {
+    await fetch("/admin/api/owner-session", { method: "DELETE", headers: { "Content-Type": "application/json" } }).catch(() => null);
+    setExpiresAt(null);
+  }, []);
+  const expire = useCallback(() => setExpiresAt(null), []);
+  const value = useMemo(() => ({ expiresAt, unlock, lock, expire }), [expiresAt, unlock, lock, expire]);
+  return <OwnerContext.Provider value={value}>{children}</OwnerContext.Provider>;
+}
+
+export function useOwnerSession(): OwnerSession {
+  const value = useContext(OwnerContext);
+  if (!value) throw new Error("OwnerSessionProvider is missing");
+  return value;
+}
+
+const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+export function OwnerSessionStatus() {
+  const { expiresAt, lock } = useOwnerSession();
+  return <p className="mf-muted flex flex-wrap items-center gap-2 text-sm" aria-live="polite">
+    {expiresAt ? <>Owner actions unlocked until <time dateTime={expiresAt}>{clock.format(new Date(expiresAt))}</time>
+      <button type="button" className="underline" onClick={() => void lock()}>Lock now</button></>
+      : "Owner actions are locked. The first owner action asks for your credential once."}
+  </p>;
+}
+
+export async function postSourceAction(code: string, body: object): Promise<ActionResult> {
+  const endpoint = code ? `${encodeURIComponent(code)}/actions` : "actions";
+  const response = await fetch(`/admin/api/external-sources/${endpoint}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new SourceActionError(
+      typeof result.error === "string" ? result.error : "The request failed. Try again.",
+      response.status === 403 ? "owner_locked" : typeof result.code === "string" ? result.code : undefined,
+      typeof result.active_run?.run_id === "string" ? result.active_run.run_id : undefined,
+      typeof result.retry_at === "string" ? result.retry_at : undefined,
+    );
+  }
+  return result as ActionResult;
+}
+
+export async function controlSourceRun(runId: string, action: "stop" | "retry"): Promise<ActionResult> {
+  const response = await fetch(`/admin/api/external-sources/runs/${encodeURIComponent(runId)}/${action}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new SourceActionError(typeof result.error === "string" ? result.error : "The job request failed", response.status === 403 ? "owner_locked" : undefined);
+  return result as ActionResult;
+}
+
+type Perform = () => Promise<ActionResult | void>;
+
+// Runs one action at a time. When the owner session is locked, the same
+// submission unlocks it and then performs the action.
+export function useOwnerAction(owner: boolean) {
+  const session = useOwnerSession();
+  const router = useRouter();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [needsUnlock, setNeedsUnlock] = useState(false);
+  const [retryAt, setRetryAt] = useState<string | null>(null);
+  const [activeRun, setActiveRun] = useState<string | null>(null);
+  const busy = useRef(false);
+  const locked = owner && !session.expiresAt;
+  useEffect(() => {
+    if (!retryAt) return;
+    const timer = window.setTimeout(() => setRetryAt(null), Math.max(0, Date.parse(retryAt) - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [retryAt]);
+
+  const run = useCallback(async (perform: Perform, credential?: string) => {
+    if (busy.current) return undefined;
+    busy.current = true;
+    setPending(true);
+    setError("");
+    try {
+      if (credential) await session.unlock(credential);
+      const result = await perform();
+      setNeedsUnlock(false);
+      router.refresh();
+      return result ?? undefined;
+    } catch (cause) {
+      const failure = cause instanceof SourceActionError ? cause : new SourceActionError("The request failed. Try again.");
+      if (failure.code === "owner_locked") {
+        session.expire();
+        setNeedsUnlock(true);
+      }
+      if (failure.activeRun) setActiveRun(failure.activeRun);
+      if (failure.retryAt) setRetryAt(failure.retryAt);
+      if (failure.code === undefined && failure.message.startsWith("The source changed")) router.refresh();
+      setError(failure.message);
+      return undefined;
+    } finally {
+      busy.current = false;
+      setPending(false);
+    }
+  }, [router, session]);
+
+  return { run, pending, error, locked, needsUnlock: needsUnlock || locked, retryAt, activeRun };
+}
+
+export function ActionButton({ label, owner, perform, confirm, primary, onResult, pendingLabel, progressLabel, disabled }: {
+  label: string;
+  owner: boolean;
+  perform: Perform;
+  confirm?: string;
+  primary?: boolean;
+  pendingLabel?: string;
+  progressLabel?: string;
+  disabled?: boolean;
+  onResult?: (result: ActionResult) => void;
+}) {
+  const action = useOwnerAction(owner);
+  const [unlocking, setUnlocking] = useState(false);
+  const [credential, setCredential] = useState("");
+  const [job, setJob] = useState<string | null>(null);
+  const className = primary ? "mf-button mf-button-primary" : "mf-button";
+  const allowedAt = action.retryAt;
+
+  async function execute(secret?: string) {
+    if (confirm && !window.confirm(confirm)) return;
+    const result = await action.run(perform, secret);
+    if (!result) return;
+    setUnlocking(false);
+    setCredential("");
+    if (result.run_id) setJob(result.run_id);
+    onResult?.(result);
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void execute(credential);
+  }
+
+  return <span className="inline-flex flex-col gap-1">
+    {unlocking && action.needsUnlock ? <form className="flex flex-wrap items-end gap-2" onSubmit={submit}>
+      <label className="grid gap-1 text-sm">Owner credential
+        <Input type="password" autoComplete="current-password" required value={credential} onChange={(event) => setCredential(event.target.value)} className="w-48" autoFocus />
+      </label>
+      <button className={className} disabled={action.pending || !credential || disabled}>{action.pending ? pendingLabel ?? "Working…" : `Unlock & ${label}`}</button>
+      <button type="button" className="underline" onClick={() => setUnlocking(false)}>Cancel</button>
+    </form> : <button type="button" className={className} disabled={action.pending || !!allowedAt || disabled}
+      aria-busy={action.pending || undefined}
+      onClick={() => action.needsUnlock ? setUnlocking(true) : void execute()}>
+      {action.pending ? pendingLabel ?? "Working…" : allowedAt ? `Retry after ${clock.format(new Date(allowedAt))}` : label}
+    </button>}
+    {action.error && <span role="alert" className="text-sm text-[var(--error)]">{action.error}</span>}
+    {job && <JobProgress runId={job} label={progressLabel} cancellable />}
+    {!job && action.activeRun && <JobProgress runId={action.activeRun} label="Another source job" />}
+  </span>;
+}
+
+const RUN_STATES: Record<string, string> = {
+  QUEUED: "Queued", RUNNING: "Running", SUCCEEDED: "Completed", FAILED: "Failed", CANCELLED: "Cancelled",
+};
+const TERMINAL = new Set(["SUCCEEDED", "FAILED", "CANCELLED"]);
+
+export function readRunEvent(value: string): { status: string; error?: string } | null {
+  try {
+    const event = JSON.parse(value);
+    if (typeof event?.status !== "string") return null;
+    return { status: event.status, ...(typeof event.error === "string" ? { error: event.error } : {}) };
+  } catch {
+    return null;
+  }
+}
+
+// Streams one source job and refreshes the affected server-rendered sections
+// when it finishes.
+export function JobProgress({ runId, label = "Source job", cancellable }: { runId: string; label?: string; cancellable?: boolean }) {
+  const router = useRouter();
+  const [state, setState] = useState<{ status: string; error?: string }>({ status: "QUEUED" });
+  useEffect(() => {
+    const stream = new EventSource(`/admin/api/external-sources/runs/${encodeURIComponent(runId)}/events`);
+    stream.onmessage = (event) => {
+      const next = readRunEvent(event.data);
+      if (!next) return;
+      setState(next);
+      if (TERMINAL.has(next.status)) {
+        stream.close();
+        router.refresh();
+      }
+    };
+    stream.onerror = () => stream.close();
+    return () => stream.close();
+  }, [router, runId]);
+  const active = !TERMINAL.has(state.status);
+  return <span role="status" aria-live="polite" className="inline-flex flex-wrap items-center gap-2 text-sm">
+    <span className="mf-badge" data-priority={state.status === "FAILED" ? "1" : state.status === "SUCCEEDED" ? "2" : undefined}>
+      {label} · {RUN_STATES[state.status] ?? state.status.toLowerCase()}
+    </span>
+    {state.error && <span>{state.error}</span>}
+    {active && cancellable && <ActionButton label="Cancel" owner perform={() => controlSourceRun(runId, "stop")} />}
+  </span>;
+}
