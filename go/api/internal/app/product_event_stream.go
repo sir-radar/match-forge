@@ -41,6 +41,9 @@ type eventHub struct {
 	waiters       map[chan struct{}]struct{}
 	closed        chan struct{}
 	closeOnce     sync.Once
+	retention     time.Duration
+	lastPrune     atomic.Int64
+	logger        interface{ Warn(string, ...any) }
 }
 
 func newEventHub(log productEventLog) *eventHub {
@@ -82,6 +85,7 @@ func (hub *eventHub) close() { hub.closeOnce.Do(func() { close(hub.closed) }) }
 func (hub *eventHub) listen(ctx context.Context, pool *pgxpool.Pool, logger interface {
 	Warn(string, ...any)
 }) {
+	hub.logger = logger
 	delay := time.Second
 	for ctx.Err() == nil {
 		err := hub.listenOnce(ctx, pool)
@@ -115,26 +119,26 @@ func (hub *eventHub) listenOnce(ctx context.Context, pool *pgxpool.Pool) error {
 			return err
 		}
 		hub.wake()
+		hub.maybePrune(ctx, pool)
 	}
 }
 
-func (hub *eventHub) prune(ctx context.Context, pool *pgxpool.Pool, retain time.Duration, logger interface {
-	Warn(string, ...any)
-}) {
-	ticker := time.NewTicker(eventPruneInterval)
-	defer ticker.Stop()
-	for {
-		queryCtx, cancel := context.WithTimeout(ctx, time.Minute)
-		if _, err := pruneProductEvents(queryCtx, pool, retain, eventPruneBatch); err != nil && ctx.Err() == nil {
-			logger.Warn("prune product events", "error", err)
-		}
-		cancel()
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
+// maybePrune bounds the log from publishing activity: after a notification it
+// prunes at most once per eventPruneInterval. With nothing published the log
+// does not grow, so no timer is needed.
+func (hub *eventHub) maybePrune(ctx context.Context, pool *pgxpool.Pool) {
+	now := time.Now().UnixNano()
+	last := hub.lastPrune.Load()
+	if hub.retention <= 0 || now-last < int64(eventPruneInterval) || !hub.lastPrune.CompareAndSwap(last, now) {
+		return
 	}
+	go func() {
+		queryCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		if _, err := pruneProductEvents(queryCtx, pool, hub.retention, eventPruneBatch); err != nil && ctx.Err() == nil {
+			hub.logger.Warn("prune product events", "error", err)
+		}
+	}()
 }
 
 func (application *App) productEvents(admin bool) http.HandlerFunc {
@@ -181,6 +185,7 @@ type eventStream struct {
 	controller *http.ResponseController
 	scopes     []string
 	cursors    map[string]int64
+	lastWrite  time.Time
 }
 
 func (stream *eventStream) run(ctx context.Context, token string) {
@@ -239,46 +244,38 @@ func (stream *eventStream) start(ctx context.Context, token string) ([][2]string
 }
 
 func (stream *eventStream) loop(ctx context.Context, wake chan struct{}) {
-	timers := streamTimers{
-		heartbeat: time.NewTicker(stream.hub.heartbeat), catchUp: time.NewTicker(stream.hub.catchUp),
-		lifetime: time.NewTimer(stream.hub.lifetime),
-	}
-	defer timers.stop()
+	lifetime := time.NewTimer(stream.hub.lifetime)
+	defer lifetime.Stop()
 	for {
 		more, ok := stream.deliver(ctx)
-		if !ok || (!more && !stream.wait(ctx, wake, timers)) {
+		if !ok || (!more && !stream.wait(ctx, wake, lifetime)) {
 			return
 		}
 	}
 }
 
-type streamTimers struct {
-	heartbeat, catchUp *time.Ticker
-	lifetime           *time.Timer
-}
-
-func (timers streamTimers) stop() {
-	timers.heartbeat.Stop()
-	timers.catchUp.Stop()
-	timers.lifetime.Stop()
-}
-
 // wait returns false when the stream must end. The lifetime bound makes the
-// client reconnect, which authorizes it again.
-func (stream *eventStream) wait(ctx context.Context, wake chan struct{}, timers streamTimers) bool {
+// client reconnect, which authorizes it again. A heartbeat is sent only after
+// the stream has been silent for the heartbeat interval; the catch-up deadline
+// rereads the log in case a notification was missed.
+func (stream *eventStream) wait(ctx context.Context, wake chan struct{}, lifetime *time.Timer) bool {
+	untilHeartbeat := stream.hub.heartbeat - time.Since(stream.lastWrite)
+	deadline := time.NewTimer(max(0, min(stream.hub.catchUp, untilHeartbeat)))
+	defer deadline.Stop()
 	select {
 	case <-ctx.Done():
 		return false
 	case <-stream.hub.closed:
 		return false
-	case <-timers.lifetime.C:
+	case <-lifetime.C:
 		return false
-	case <-timers.heartbeat.C:
-		return stream.send("heartbeat", stream.checkpoint(), map[string]any{"at": time.Now().UTC(), "checkpoint": stream.checkpoint()})
 	case <-wake:
 		return true
-	case <-timers.catchUp.C:
-		return true
+	case <-deadline.C:
+		if time.Since(stream.lastWrite) < stream.hub.heartbeat {
+			return true
+		}
+		return stream.send("heartbeat", stream.checkpoint(), map[string]any{"at": time.Now().UTC(), "checkpoint": stream.checkpoint()})
 	}
 }
 
@@ -330,6 +327,7 @@ func (stream *eventStream) write(frame string) bool {
 	if _, err := fmt.Fprint(stream.response, frame); err != nil {
 		return false
 	}
+	stream.lastWrite = time.Now()
 	return stream.controller.Flush() == nil
 }
 

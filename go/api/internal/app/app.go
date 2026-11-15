@@ -52,6 +52,7 @@ func NewWithSyncRunner(
 	if store, ok := product.(*PostgresProductStore); ok && config.EventStreamsEnabled {
 		application.eventPool = store.pool
 		application.events = newEventHub(postgresEventLog{pool: store.pool})
+		application.events.retention = config.EventRetention
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/events", application.productEvents(false))
@@ -179,7 +180,6 @@ func (application *App) Run(ctx context.Context) error {
 	go application.runStorageSchedule(ctx)
 	if application.events != nil {
 		go application.events.listen(ctx, application.eventPool, application.logger)
-		go application.events.prune(ctx, application.eventPool, application.config.EventRetention, application.logger)
 		// Open streams never go idle; end them so Shutdown can finish.
 		server.RegisterOnShutdown(application.events.close)
 	}

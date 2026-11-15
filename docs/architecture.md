@@ -1345,7 +1345,9 @@ snapshot, so a client never applies a response older than an event it has seen.
 `LISTEN/NOTIFY` only wakes the Go reader. The table is the replay source, and the
 reader also catches up on a short backend timer, so a missed notification or an
 API restart loses nothing. `football.prune_product_events` deletes events older
-than the retention window and advances `retained_after`; a client resuming from
+than the retention window and advances `retained_after`. The API's listener runs
+it at most hourly after a publish notification, so the log is bounded by
+publishing activity without another background schedule; a client resuming from
 before it receives `reset` and reloads one snapshot. Pruning touches only this
 log, never source evidence, observations, forecasts or settlement revisions.
 Setting `matchforge.product_events = 'off'` on the database stops staging
