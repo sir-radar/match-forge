@@ -178,6 +178,15 @@ retried no sooner than every 15 minutes, and API-Football's daily quota, not
 the interval, limits backlog progress
 ([measurements](evidence/pre-p03-pr230-integration-2026-11-14.md#capacity)).
 
+`result-recovery-audit` is read-only. It gives every fixture whose result is
+missing after kickoff one recovery path (for example
+`PROVIDER_WINDOW_EXPIRED`, `DUPLICATE_OF_FINISHED_FIXTURE`,
+`ALTERNATE_PROVIDER_EVIDENCE`) with its category and next action, and groups the
+counts by local date, provider, competition and status. `--from-date` and
+`--to-date` are calendar dates in `--time-zone` (default UTC); `--output`
+writes the per-fixture JSON. `--all-reasons` adds finished fixtures that lack a
+score basis or history.
+
 The summary counts outcomes, not fetched resources: `recovered`, `corrected`,
 `verified_unchanged`, `unresolved` and `coordinated` (covered by a concurrent
 request), with per-provider `outcomes` and `deferred_until`. A fixture request

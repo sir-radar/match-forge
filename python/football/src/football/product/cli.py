@@ -54,6 +54,7 @@ from football.product.result_recovery import (
     recover_provider_results,
     summarize_recovery,
 )
+from football.product.result_recovery_audit import add_audit_arguments, run_audit
 from football.product.sync import HistoryWorkerFactory, ProductSync
 from football.product.sync_progress import sync_run_progress
 from football.providers.base import ProviderFetchError, UrllibHttpTransport
@@ -250,6 +251,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Read-only evidence scores, duplicate worklist and Resolution Center plan",
     )
     add_backlog_arguments(backlog)
+    recovery_audit = commands.add_parser(
+        "result-recovery-audit",
+        help="Read-only recovery path for every fixture whose result is missing after kickoff",
+    )
+    add_audit_arguments(recovery_audit)
     preview = commands.add_parser("development-provider-preview")
     preview.add_argument("--fixture-id", type=UUID, required=True)
     preview.add_argument("--knowledge-cutoff", type=datetime.fromisoformat, required=True)
@@ -285,9 +291,11 @@ def main(argv: list[str] | None = None) -> int:
         "external-binding-review",
         "recover-external-bindings",
         "identity-backlog",
+        "result-recovery-audit",
     }:
         return {
             "identity-backlog": run_backlog,
+            "result-recovery-audit": run_audit,
             "provider-mapping-review": _run_provider_mapping_review,
             "external-binding-review": _run_external_binding_review,
             "recover-external-bindings": _run_external_binding_recovery,
