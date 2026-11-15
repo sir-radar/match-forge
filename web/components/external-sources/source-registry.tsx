@@ -6,6 +6,7 @@ import { adminGet } from "@/lib/admin-server";
 import { parseExternalSourceRegistry, type ExternalSource } from "@/lib/contracts";
 
 const basePath = "/admin/external-sources";
+const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
 
 function parseRegistry(value: unknown) {
   try { return parseExternalSourceRegistry(value); }
@@ -69,15 +70,18 @@ export async function SourceRegistry({ day, search, page }: { day: string; searc
     </EmptyMessage> : <>
       <div role="region" aria-label="Source registry table" tabIndex={0} className="overflow-x-auto">
         <table className="w-full min-w-max text-left text-sm [&_td]:p-2 [&_th]:p-2 [&_tr]:border-b">
-          <thead><tr>{["Source", "Access", "Adapter", "Latest collection attempt", "Tracked picks", "Source details"].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
+          <thead><tr>{["Source", "Website", "Access", "Adapter", "Latest collection attempt", "Tracked picks", "Prospective hit rate", "Source details"].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
           <tbody>{sources.map((source) => <tr className="align-top" key={source.code}>
             <th scope="row">{source.name}</th>
+            <td>{website(source.url)?.hostname ?? "Not applicable"}</td>
             <td>{label(source.automated_access_status)}</td>
             <td>{label(source.adapter_status)}</td>
             <td>{source.last_collection_status ? label(source.last_collection_status) : "Unobserved"}
               {source.last_collection_at && <div><time dateTime={source.last_collection_at}>{source.last_collection_at}</time></div>}
             </td>
             <td className="tabular-nums">{source.tracked_selections}</td>
+            <td>{source.settled_hit_rate === null ? "No eligible sample" :
+              `${percent.format(source.settled_hit_rate)} (${source.correct_selections}/${source.settled_selections})`}</td>
             <td><SourceDetails source={source} day={day} /></td>
           </tr>)}</tbody>
         </table>

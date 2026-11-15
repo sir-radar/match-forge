@@ -223,15 +223,24 @@ function MappingEditor({ configuration, onChange, save, busy }: {
   busy: boolean;
 }) {
   const fields = configuration.fields as Record<string, string> | undefined;
+  const aliases = (configuration.aliases ?? {}) as Record<string, string>;
+  const [aliasText, setAliasText] = useState(() => Object.entries(aliases).map(([from, to]) => `${from} = ${to}`).join("\n"));
+  const [mappingError, setMappingError] = useState("");
   function saveMapping() {
     const mapped = Object.fromEntries(Object.entries(fields ?? {}).filter(([, value]) => value));
-    save({ ...configuration, fields: mapped });
+    const pairs = aliasText.split("\n").filter((line) => line.trim()).map((line) => line.split("=").map((part) => part.trim()));
+    if (pairs.some((pair) => pair.length !== 2 || !pair[0] || !pair[1])) {
+      setMappingError("Enter one source label = normalized selection per line.");
+      return;
+    }
+    setMappingError("");
+    save({ ...configuration, fields: mapped, aliases: Object.fromEntries(pairs) });
   }
   return <details>
     <summary className="cursor-pointer">Edit extraction mapping</summary>
     <div className={controls}>
-      {Object.entries(fields ?? {}).map(([name, value]) => <label key={name}>{name}
-        <input className={input} value={value} maxLength={160}
+      {["home", "away", "fixture", "competition", "selection", "date", "reference", "kickoff"].map((name) => <label key={name}>{name}
+        <input className={input} value={fields?.[name] ?? ""} maxLength={160}
           onChange={(event) => onChange({ ...configuration, fields: { ...fields, [name]: event.target.value } })} />
       </label>)}
       <label>Engine<select value={String(configuration.engine)} onChange={(event) => onChange({ ...configuration, engine: event.target.value })}>
@@ -239,11 +248,25 @@ function MappingEditor({ configuration, onChange, save, busy }: {
       </select></label>
       <label>Page limit<input type="number" min={1} max={5} value={Number(configuration.max_pages)}
         onChange={(event) => onChange({ ...configuration, max_pages: Number(event.target.value) })} /></label>
-      {["rows", "section", "date_format", "date_prefix", "timezone", "page_path", "next_page", "empty"].map((name) => <label key={name}>{name.replaceAll("_", " ")}
+      {["rows", "section", "date_prefix", "timezone", "page_path", "next_page", "empty"].map((name) => <label key={name}>{name.replaceAll("_", " ")}
         <input className={input} value={String(configuration[name] ?? "")}
           onChange={(event) => onChange({ ...configuration, [name]: event.target.value })} />
       </label>)}
     </div>
+    <div className={controls}>
+      <label>Date format<select value={String(configuration.date_format)} onChange={(event) => onChange({ ...configuration, date_format: event.target.value })}>
+        <option value="iso">YYYY-MM-DD</option><option value="day_month_year">DD.MM.YYYY</option><option value="day_month_short_year">DD.MM.YY</option>
+      </select></label>
+      <label>Fixture separator<select value={String(configuration.fixture_separator)} onChange={(event) => onChange({ ...configuration, fixture_separator: event.target.value })}>
+        <option value=" - ">Hyphen</option><option value=" – ">En dash</option><option value=" vs ">vs</option>
+      </select></label>
+      <label>Selection format<select value={String(configuration.selection_format)} onChange={(event) => onChange({ ...configuration, selection_format: event.target.value })}>
+        <option value="plain">Selection only</option><option value="score_suffix">Selection with score suffix</option><option value="match_cell">Grouped match cell</option>
+      </select></label>
+    </div>
+    <label>Market labels (optional)<textarea className={input} value={aliasText}
+      onChange={(event) => setAliasText(event.target.value)} placeholder="Local label = Home" maxLength={2048} /></label>
+    {mappingError && <p role="alert">{mappingError}</p>}
     <button type="button" className={button} disabled={busy} onClick={saveMapping}>Save new revision</button>
   </details>;
 }
@@ -297,9 +320,9 @@ function PredictionPreview({ rows }: { rows: unknown }) {
   const fields = ["prediction_date", "competition", "home_team", "away_team", "market", "selection", "fixture_reference_url"];
   return <div className="overflow-x-auto" role="region" aria-label="Prediction preview" tabIndex={0}>
     <table className="w-full min-w-max">
-      <thead><tr>{fields.map((field) => <th key={field} scope="col">{field.replaceAll("_", " ")}</th>)}</tr></thead>
+      <thead><tr>{fields.map((field) => <th key={field} scope="col">{field.replaceAll("_", " ")}</th>)}<th scope="col">Validation</th></tr></thead>
       <tbody>{rows.map((row: Record<string, unknown>, index) => <tr key={index}>
-        {fields.map((field) => <td key={field}>{typeof row[field] === "string" && row[field] ? String(row[field]) : "Unavailable"}</td>)}
+        {fields.map((field) => <td key={field}>{typeof row[field] === "string" && row[field] ? String(row[field]) : "Unavailable"}</td>)}<td>Normalized</td>
       </tr>)}</tbody>
     </table>
   </div>;
