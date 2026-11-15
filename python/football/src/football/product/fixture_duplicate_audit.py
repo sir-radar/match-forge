@@ -5,10 +5,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
 from datetime import timedelta
-from itertools import groupby
+from itertools import batched, groupby
 from pathlib import Path
 from typing import Any, TextIO
 from uuid import UUID
@@ -224,12 +224,13 @@ def _distinct_league_occurrences(
     }
 
 
-def _cluster(
+def _cluster_page(
     connection: Connection[Any],
     verifier: RetainedIdentityVerifier,
-    fixtures: list[UUID],
+    clusters: tuple[list[UUID], ...],
     references: dict[UUID, dict[str, int]],
-) -> dict[str, Any]:
+) -> Iterator[dict[str, Any]]:
+    fixtures = [fixture for cluster in clusters for fixture in cluster]
     with connection.cursor(row_factory=dict_row) as cursor:
         rows = cursor.execute(
             """SELECT f.*,m.season_id,raw.competition_id AS stored_competition_id,
@@ -249,6 +250,34 @@ def _cluster(
                WHERE member_fixture_id=ANY(%s) ORDER BY member_fixture_id,created_at""",
             (fixtures,),
         ).fetchall()
+    fixture_rows = {row["fixture_id"]: row for row in rows}
+    resolutions_by_member: dict[UUID, list[dict[str, Any]]] = defaultdict(list)
+    for resolution in resolutions:
+        resolutions_by_member[resolution["member_fixture_id"]].append(resolution)
+    mappings_by_fixture: dict[UUID, list[dict[str, Any]]] = defaultdict(list)
+    for mapping in _registrations(connection, fixtures):
+        mappings_by_fixture[mapping["fixture_id"]].append(mapping)
+    for cluster in clusters:
+        yield _cluster(
+            connection,
+            verifier,
+            cluster,
+            [fixture_rows[fixture] for fixture in cluster],
+            [row for fixture in cluster for row in resolutions_by_member[fixture]],
+            [row for fixture in cluster for row in mappings_by_fixture[fixture]],
+            {str(fixture): references.get(fixture, {}) for fixture in cluster},
+        )
+
+
+def _cluster(
+    connection: Connection[Any],
+    verifier: RetainedIdentityVerifier,
+    fixtures: list[UUID],
+    rows: list[dict[str, Any]],
+    resolutions: list[dict[str, Any]],
+    mappings: list[dict[str, Any]],
+    references: dict[str, dict[str, int]],
+) -> dict[str, Any]:
     active_members = {
         row["member_fixture_id"]
         for row in resolutions
@@ -271,9 +300,9 @@ def _cluster(
         "classification": classification,
         "blocker": blocker,
         "fixtures": rows,
-        "mappings": _registrations(connection, fixtures),
+        "mappings": mappings,
         "resolutions": resolutions,
-        "references": {str(fixture): references.get(fixture, {}) for fixture in fixtures},
+        "references": references,
         "proof": proof,
     }
 
@@ -287,10 +316,10 @@ def audit_fixture_duplicates(
     edges.update(_native_pairs(connection, page_size))
     verifier = RetainedIdentityVerifier(root)
     references = _references(connection, sorted({fixture for edge in edges for fixture in edge}))
-    for fixtures in _clusters(edges):
-        item = _cluster(connection, verifier, fixtures, references)
-        counts[item["classification"]] += 1
-        print(json.dumps(item, default=str, sort_keys=True), file=output)
+    for page in batched(_clusters(edges), page_size, strict=False):
+        for item in _cluster_page(connection, verifier, page, references):
+            counts[item["classification"]] += 1
+            print(json.dumps(item, default=str, sort_keys=True), file=output)
     sources = connection.execute(
         """SELECT p.code,count(s.id),min(s.acquired_at),max(s.acquired_at)
            FROM football.providers p LEFT JOIN football.source_snapshots s ON s.provider_id=p.id
