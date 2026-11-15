@@ -38,7 +38,7 @@ _COUNTRY_SYNONYMS = {
 }
 # Women's, youth and reserve sides share club names in provider aliases. They are
 # never bound automatically; an Admin can bind them to a dedicated club.
-_SQUAD_MARKER = re.compile(
+SQUAD_MARKER = re.compile(
     r"(\b(W|U-?\d{2}|II|III|B|Res|Reserves?|Women|Ladies|Fem|Feminin[oa]?|Femenil|Frauen|Vrouwen)\b|\(W\))",
     re.IGNORECASE,
 )
@@ -166,7 +166,7 @@ def load_candidate_teams(connection: Connection[Any], aliases: frozenset[str]) -
     teams: dict[UUID, Team] = {}
     squad_sides: set[UUID] = set()
     for team_id, name in connection.execute("SELECT team_id,name FROM football.product_teams"):
-        if _SQUAD_MARKER.search(name):
+        if SQUAD_MARKER.search(name):
             squad_sides.add(team_id)
         normalized = normalize_team_name(name)
         if normalized in aliases:

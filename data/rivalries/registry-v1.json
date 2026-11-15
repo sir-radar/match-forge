@@ -1,7 +1,7 @@
 {
  "schema_version": "rivalry-registry-v1",
- "registry_version": "2026-11-15.2",
- "curated_at": "2026-11-15T12:00:00Z",
+ "registry_version": "2026-11-15.3",
+ "curated_at": "2026-11-15T14:00:00Z",
  "curated_by": "matchforge-rivalry-registry-v1",
  "verification_policy": "VERIFIED entries cite a dedicated English Wikipedia rivalry article or a cited independent press report; other entries are CANDIDATE and need Admin review.",
  "clubs": [
@@ -349,17 +349,6 @@
     "SC Telstar"
    ],
    "founded": "1963-01-01",
-   "dissolved": null
-  },
-  {
-   "club_key": "wikidata:Q108938713",
-   "name": "Club Alianza Lima",
-   "country": "Peru",
-   "aliases": [
-    "Club Alianza Lima",
-    "Club Alianza Lima (women)"
-   ],
-   "founded": null,
    "dissolved": null
   },
   {
@@ -5419,17 +5408,6 @@
    "dissolved": null
   },
   {
-   "club_key": "wikidata:Q43310",
-   "name": "Germany men's national association football team",
-   "country": "Germany",
-   "aliases": [
-    "Germany men's national association football team",
-    "Germany national football team"
-   ],
-   "founded": "1908-04-05",
-   "dissolved": null
-  },
-  {
    "club_key": "wikidata:Q4430270",
    "name": "PS Barito Putera",
    "country": "Indonesia",
@@ -5561,17 +5539,6 @@
     "Al-Arabi SC (Saudi Arabia)"
    ],
    "founded": "1958-01-01",
-   "dissolved": null
-  },
-  {
-   "club_key": "wikidata:Q47050",
-   "name": "Netherlands national association football team",
-   "country": "Netherlands",
-   "aliases": [
-    "Netherlands national association football team",
-    "Netherlands national football team"
-   ],
-   "founded": "1889-01-01",
    "dissolved": null
   },
   {
@@ -8536,11 +8503,11 @@
   {
    "rivalry_id": "aekpanathinaikos-rivalry",
    "name": "AEK–Panathinaikos rivalry",
-   "display_kind": "RIVALRY",
+   "display_kind": "DERBY",
    "rivalry_types": [
-    "HISTORIC"
+    "SAME_CITY"
    ],
-   "geographic_scope": "NATIONAL",
+   "geographic_scope": "CITY",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -8551,7 +8518,7 @@
     "wikidata:Q201584",
     "wikidata:Q4122219"
    ],
-   "summary": "Long-standing rivalry between AEK Athens F.C. and Panathinaikos F.C.",
+   "summary": "Same-city derby between AEK Athens F.C. and Panathinaikos F.C.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -8566,7 +8533,7 @@
     }
    ],
    "review_status": "VERIFIED",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "ahlyismaily-rivalry",
@@ -8700,11 +8667,11 @@
   {
    "rivalry_id": "al-araqa-derby",
    "name": "Al-Araqa derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -8715,7 +8682,7 @@
     "wikidata:Q75407",
     "wikidata:Q285510"
    ],
-   "summary": "Regional derby between Al-Mina'a SC and Al-Quwa Al-Jawiya.",
+   "summary": "Long-standing rivalry between Al-Mina'a SC and Al-Quwa Al-Jawiya.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -8730,7 +8697,7 @@
     }
    ],
    "review_status": "VERIFIED",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "al-classico",
@@ -8938,11 +8905,11 @@
   {
    "rivalry_id": "andalas-derby",
    "name": "Andalas derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -8953,7 +8920,7 @@
     "wikidata:Q767073",
     "wikidata:Q1152000"
    ],
-   "summary": "Regional derby between Semen Padang F.C. and Sriwijaya F.C.",
+   "summary": "Long-standing rivalry between Semen Padang F.C. and Sriwijaya F.C.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -8968,7 +8935,7 @@
     }
    ],
    "review_status": "VERIFIED",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "angus-derby",
@@ -9308,11 +9275,11 @@
   {
    "rivalry_id": "azerbaijan-derby",
    "name": "Azerbaijan derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "SAME_CITY"
+    "HISTORIC"
    ],
-   "geographic_scope": "CITY",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -9323,7 +9290,7 @@
     "wikidata:Q218074",
     "wikidata:Q723476"
    ],
-   "summary": "Same-city derby between Neftchi Baku PFC and Qarabağ FK.",
+   "summary": "Long-standing rivalry between Neftchi Baku PFC and Qarabağ FK.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -9338,7 +9305,7 @@
     }
    ],
    "review_status": "VERIFIED",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "bamako-derby",
@@ -10504,9 +10471,9 @@
   {
    "rivalry_id": "central-asia-derby",
    "name": "Central Asia Derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
    "geographic_scope": "INTERNATIONAL",
    "competition_scope": [
@@ -10519,7 +10486,7 @@
     "wikidata:Q420594",
     "wikidata:Q732106"
    ],
-   "summary": "Regional derby between FC Kairat and Pakhtakor Tashkent FK.",
+   "summary": "Long-standing rivalry between FC Kairat and Pakhtakor Tashkent FK.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -10529,7 +10496,7 @@
     }
    ],
    "review_status": "CANDIDATE",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "central-coast-mariners-fcwestern-sydney-wanderers-fc-rivalry",
@@ -11364,11 +11331,11 @@
   {
    "rivalry_id": "clasico-laferrere-liniers",
    "name": "Clásico Laferrere-Liniers",
-   "display_kind": "RIVALRY",
+   "display_kind": "DERBY",
    "rivalry_types": [
-    "HISTORIC"
+    "SAME_CITY"
    ],
-   "geographic_scope": "NATIONAL",
+   "geographic_scope": "CITY",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -11379,7 +11346,7 @@
     "wikidata:Q921923",
     "wikidata:Q5136378"
    ],
-   "summary": "Long-standing rivalry between Deportivo Laferrere and Club Social y Deportivo Liniers.",
+   "summary": "Same-city derby between Deportivo Laferrere and Club Social y Deportivo Liniers.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -11389,7 +11356,7 @@
     }
    ],
    "review_status": "CANDIDATE",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "clasico-mendocino",
@@ -11544,11 +11511,11 @@
   {
    "rivalry_id": "clasico-regiomontano",
    "name": "Clásico Regiomontano",
-   "display_kind": "RIVALRY",
+   "display_kind": "DERBY",
    "rivalry_types": [
-    "HISTORIC"
+    "SAME_CITY"
    ],
-   "geographic_scope": "NATIONAL",
+   "geographic_scope": "CITY",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -11559,7 +11526,7 @@
     "wikidata:Q768253",
     "wikidata:Q849823"
    ],
-   "summary": "Long-standing rivalry between Club de Fútbol Monterrey and Tigres UANL.",
+   "summary": "Same-city derby between Club de Fútbol Monterrey and Tigres UANL.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -11574,7 +11541,7 @@
     }
    ],
    "review_status": "VERIFIED",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "clasico-tamaulipeco",
@@ -12792,11 +12759,11 @@
   {
    "rivalry_id": "derby-delle-isole",
    "name": "Derby delle Isole",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -12807,7 +12774,7 @@
     "wikidata:Q1900",
     "wikidata:Q2674"
    ],
-   "summary": "Regional derby between Cagliari Calcio and Palermo F.C.",
+   "summary": "Long-standing rivalry between Cagliari Calcio and Palermo F.C.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -12822,7 +12789,7 @@
     }
    ],
    "review_status": "VERIFIED",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "derby-di-sicilia",
@@ -14480,9 +14447,9 @@
    "name": "Fukuoka Derby",
    "display_kind": "DERBY",
    "rivalry_types": [
-    "SAME_CITY"
+    "REGIONAL"
    ],
-   "geographic_scope": "CITY",
+   "geographic_scope": "REGION",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -14493,7 +14460,7 @@
     "wikidata:Q791164",
     "wikidata:Q1151182"
    ],
-   "summary": "Same-city derby between Avispa Fukuoka and Giravanz Kitakyushu.",
+   "summary": "Regional derby between Avispa Fukuoka and Giravanz Kitakyushu.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -14503,16 +14470,16 @@
     }
    ],
    "review_status": "CANDIDATE",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "fukushima-derby",
    "name": "Fukushima Derby",
    "display_kind": "DERBY",
    "rivalry_types": [
-    "SAME_CITY"
+    "REGIONAL"
    ],
-   "geographic_scope": "CITY",
+   "geographic_scope": "REGION",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -14523,7 +14490,7 @@
     "wikidata:Q3916541",
     "wikidata:Q21652498"
    ],
-   "summary": "Same-city derby between Fukushima United FC and Iwaki FC.",
+   "summary": "Regional derby between Fukushima United FC and Iwaki FC.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -14533,7 +14500,7 @@
     }
    ],
    "review_status": "CANDIDATE",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "fylde-coast-derby",
@@ -14767,41 +14734,6 @@
     }
    ],
    "review_status": "CANDIDATE",
-   "notes": null
-  },
-  {
-   "rivalry_id": "germanynetherlands-football-rivalry",
-   "name": "Germany–Netherlands football rivalry",
-   "display_kind": "RIVALRY",
-   "rivalry_types": [
-    "HISTORIC"
-   ],
-   "geographic_scope": "INTERNATIONAL",
-   "competition_scope": [
-    "LEAGUE",
-    "CUP"
-   ],
-   "valid_from": "1908-04-05",
-   "valid_to": null,
-   "club_keys": [
-    "wikidata:Q43310",
-    "wikidata:Q47050"
-   ],
-   "summary": "Long-standing rivalry between Germany men's national association football team and Netherlands national association football team.",
-   "source_references": [
-    {
-     "kind": "WIKIDATA",
-     "id": "Q322808",
-     "url": "https://www.wikidata.org/wiki/Q322808",
-     "retrieved_at": "2026-11-15"
-    },
-    {
-     "kind": "WIKIPEDIA",
-     "url": "https://en.wikipedia.org/wiki/Germany%E2%80%93Netherlands_football_rivalry",
-     "retrieved_at": "2026-11-15"
-    }
-   ],
-   "review_status": "VERIFIED",
    "notes": null
   },
   {
@@ -15830,11 +15762,11 @@
   {
    "rivalry_id": "indonesian-classic-derby",
    "name": "Indonesian Classic Derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -15845,7 +15777,7 @@
     "wikidata:Q1348584",
     "wikidata:Q1630834"
    ],
-   "summary": "Regional derby between PSMS Medan and Persib Bandung.",
+   "summary": "Long-standing rivalry between PSMS Medan and Persib Bandung.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -15855,7 +15787,7 @@
     }
    ],
    "review_status": "CANDIDATE",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "inter-miami-cforlando-city-sc-rivalry",
@@ -17284,11 +17216,11 @@
   {
    "rivalry_id": "love-live-derby",
    "name": "Love Live! derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -17299,7 +17231,7 @@
     "wikidata:Q8075651",
     "wikidata:Q11283587"
    ],
-   "summary": "Regional derby between Zweigen Kanazawa and Azul Claro Numazu.",
+   "summary": "Long-standing rivalry between Zweigen Kanazawa and Azul Claro Numazu.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -17309,7 +17241,7 @@
     }
    ],
    "review_status": "CANDIDATE",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "lower-saxony-derby",
@@ -17490,9 +17422,9 @@
    "name": "Maha Derby",
    "display_kind": "DERBY",
    "rivalry_types": [
-    "SAME_CITY"
+    "REGIONAL"
    ],
-   "geographic_scope": "CITY",
+   "geographic_scope": "REGION",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -17503,7 +17435,7 @@
     "wikidata:Q1339576",
     "wikidata:Q1525331"
    ],
-   "summary": "Same-city derby between Mumbai F.C. and Pune FC.",
+   "summary": "Regional derby between Mumbai F.C. and Pune FC.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -17513,7 +17445,7 @@
     }
    ],
    "review_status": "CANDIDATE",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "main-moscow-derby",
@@ -18285,9 +18217,9 @@
    "name": "Naruto Strait derby",
    "display_kind": "DERBY",
    "rivalry_types": [
-    "SAME_CITY"
+    "REGIONAL"
    ],
-   "geographic_scope": "CITY",
+   "geographic_scope": "REGION",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -18298,7 +18230,7 @@
     "wikidata:Q513145",
     "wikidata:Q844271"
    ],
-   "summary": "Same-city derby between Tokushima Vortis and Vissel Kobe.",
+   "summary": "Regional derby between Tokushima Vortis and Vissel Kobe.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -18308,7 +18240,7 @@
     }
    ],
    "review_status": "CANDIDATE",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "nene-derby",
@@ -19288,11 +19220,11 @@
   {
    "rivalry_id": "osijek-rijeka-derby",
    "name": "Osijek Rijeka derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "SAME_CITY"
+    "HISTORIC"
    ],
-   "geographic_scope": "CITY",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -19303,7 +19235,7 @@
     "wikidata:Q318969",
     "wikidata:Q738876"
    ],
-   "summary": "Same-city derby between HNK Rijeka and NK Osijek.",
+   "summary": "Long-standing rivalry between HNK Rijeka and NK Osijek.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -19318,7 +19250,7 @@
     }
    ],
    "review_status": "VERIFIED",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "ostgotaderbyt",
@@ -19423,11 +19355,11 @@
   {
    "rivalry_id": "papadaan-derby",
    "name": "Papadaan derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -19438,7 +19370,7 @@
     "wikidata:Q4430270",
     "wikidata:Q16007952"
    ],
-   "summary": "Regional derby between PS Barito Putera and Borneo F.C. Samarinda.",
+   "summary": "Long-standing rivalry between PS Barito Putera and Borneo F.C. Samarinda.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -19453,7 +19385,7 @@
     }
    ],
    "review_status": "VERIFIED",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "paratiba",
@@ -19649,36 +19581,6 @@
    ],
    "review_status": "CANDIDATE",
    "notes": null
-  },
-  {
-   "rivalry_id": "peruvian-women-s-classic",
-   "name": "Peruvian Women's Classic",
-   "display_kind": "RIVALRY",
-   "rivalry_types": [
-    "HISTORIC"
-   ],
-   "geographic_scope": "NATIONAL",
-   "competition_scope": [
-    "LEAGUE",
-    "CUP"
-   ],
-   "valid_from": "1863-10-26",
-   "valid_to": null,
-   "club_keys": [
-    "wikidata:Q19066",
-    "wikidata:Q108938713"
-   ],
-   "summary": "Long-standing rivalry between Club Universitario de Deportes and Club Alianza Lima.",
-   "source_references": [
-    {
-     "kind": "WIKIDATA",
-     "id": "Q134987088",
-     "url": "https://www.wikidata.org/wiki/Q134987088",
-     "retrieved_at": "2026-11-15"
-    }
-   ],
-   "review_status": "CANDIDATE",
-   "notes": "valid_from defaults to the 1863 codification of association football because a founding date is missing from Wikidata."
   },
   {
    "rivalry_id": "petah-tikva-derby",
@@ -19922,7 +19824,7 @@
   },
   {
    "rivalry_id": "q106849374",
-   "name": "Q106849374",
+   "name": "1. Kaiserslautern–SV Waldhof Mannheim rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -19952,7 +19854,7 @@
   },
   {
    "rivalry_id": "q110755912",
-   "name": "Q110755912",
+   "name": "Roda JC Kerkrade–Fortuna Sittard rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -19982,7 +19884,7 @@
   },
   {
    "rivalry_id": "q111158903",
-   "name": "Q111158903",
+   "name": "Zenit Saint Petersburg–Lokomotiv Moscow rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -20012,7 +19914,7 @@
   },
   {
    "rivalry_id": "q11693941",
-   "name": "Q11693941",
+   "name": "Lech Poznań–Warta Poznań rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -20042,7 +19944,7 @@
   },
   {
    "rivalry_id": "q11693942",
-   "name": "Q11693942",
+   "name": "Legia Warsaw–Polonia Warsaw rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -20072,7 +19974,7 @@
   },
   {
    "rivalry_id": "q121065112",
-   "name": "Q121065112",
+   "name": "Catania–A.C.R. Messina rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -20102,7 +20004,7 @@
   },
   {
    "rivalry_id": "q121261332",
-   "name": "Q121261332",
+   "name": "Katowice–Rozwój Katowice rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -20132,7 +20034,7 @@
   },
   {
    "rivalry_id": "q123532205",
-   "name": "Q123532205",
+   "name": "Club Universitario de Deportes–Club Alianza Lima rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -20162,7 +20064,7 @@
   },
   {
    "rivalry_id": "q13014356",
-   "name": "Q13014356",
+   "name": "Sriracha–Chonburi rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -20192,7 +20094,7 @@
   },
   {
    "rivalry_id": "q134276310",
-   "name": "Q134276310",
+   "name": "Ajax–AZ Alkmaar rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -20222,7 +20124,7 @@
   },
   {
    "rivalry_id": "q137195793",
-   "name": "Q137195793",
+   "name": "Atlético Nacional–Independiente Santa Fe rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -20252,7 +20154,7 @@
   },
   {
    "rivalry_id": "q139596780",
-   "name": "Q139596780",
+   "name": "Real Madrid Club de Fútbol–Rayo Vallecano rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -20282,7 +20184,7 @@
   },
   {
    "rivalry_id": "q15401474",
-   "name": "Q15401474",
+   "name": "Neftchi Baku PFC–Ararat Yerevan rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -20312,7 +20214,7 @@
   },
   {
    "rivalry_id": "q18401098",
-   "name": "Q18401098",
+   "name": "Spartak Moscow–Lokomotiv Moscow rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -20342,7 +20244,7 @@
   },
   {
    "rivalry_id": "q18469597",
-   "name": "Q18469597",
+   "name": "Esporte Clube Primeiro Passo Vitória da Conquista–Serrano Sport Club rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -20372,7 +20274,7 @@
   },
   {
    "rivalry_id": "q18469656",
-   "name": "Q18469656",
+   "name": "Esporte Clube Bahia–Botafogo Sport Club rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -20402,7 +20304,7 @@
   },
   {
    "rivalry_id": "q18469667",
-   "name": "Q18469667",
+   "name": "Esporte Clube Bahia–Esporte Clube Ypiranga rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -20432,7 +20334,7 @@
   },
   {
    "rivalry_id": "q18469681",
-   "name": "Q18469681",
+   "name": "Alagoinhas Atlético Clube–Fluminense de Feira Futebol Clube rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -20462,7 +20364,7 @@
   },
   {
    "rivalry_id": "q18479706",
-   "name": "Q18479706",
+   "name": "Fluminense de Feira Futebol Clube–Associação Desportiva Bahia de Feira rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -20492,7 +20394,7 @@
   },
   {
    "rivalry_id": "q19608809",
-   "name": "Q19608809",
+   "name": "Esporte Clube Bahia–Galícia Esporte Clube rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -20522,7 +20424,7 @@
   },
   {
    "rivalry_id": "q19609211",
-   "name": "Q19609211",
+   "name": "Corinthians Paulista–Esporte Clube Bahia rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -20552,7 +20454,7 @@
   },
   {
    "rivalry_id": "q20857034",
-   "name": "Q20857034",
+   "name": "Estudiantes de Mérida–Portuguesa rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -20582,7 +20484,7 @@
   },
   {
    "rivalry_id": "q24943293",
-   "name": "Q24943293",
+   "name": "Olimpia Elbląg–Concordia Elbląg rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -20612,7 +20514,7 @@
   },
   {
    "rivalry_id": "q27157920",
-   "name": "Q27157920",
+   "name": "Keio University Soccer Team–Waseda University Association Football Club rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -20642,7 +20544,7 @@
   },
   {
    "rivalry_id": "q2841196",
-   "name": "Q2841196",
+   "name": "Quilmes Atlético Club–Argentino de Quilmes rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -20672,7 +20574,7 @@
   },
   {
    "rivalry_id": "q28501795",
-   "name": "Q28501795",
+   "name": "C.D. Guadalajara–Nacional de Guadalajara rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -20702,7 +20604,7 @@
   },
   {
    "rivalry_id": "q30933827",
-   "name": "Q30933827",
+   "name": "Fluminense–Esporte Clube Bahia rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -20732,7 +20634,7 @@
   },
   {
    "rivalry_id": "q3433415",
-   "name": "Q3433415",
+   "name": "JS Kabylie–ES Sétif rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -20762,7 +20664,7 @@
   },
   {
    "rivalry_id": "q48843006",
-   "name": "Q48843006",
+   "name": "Arka Gdynia–Bałtyk Gdynia rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -20792,7 +20694,7 @@
   },
   {
    "rivalry_id": "q48843294",
-   "name": "Q48843294",
+   "name": "Czarni Lwów–Pogoń Lwów rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -20822,7 +20724,7 @@
   },
   {
    "rivalry_id": "q48844654",
-   "name": "Q48844654",
+   "name": "Szombierki Bytom–Polonia Bytom rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -20852,7 +20754,7 @@
   },
   {
    "rivalry_id": "q48873280",
-   "name": "Q48873280",
+   "name": "Esporte Clube Bahia–CR Vasco da Gama rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -20882,7 +20784,7 @@
   },
   {
    "rivalry_id": "q5573945",
-   "name": "Q5573945",
+   "name": "Asociación Deportiva Ramonense–Municipal Grecia / Heredia rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -20912,7 +20814,7 @@
   },
   {
    "rivalry_id": "q55832475",
-   "name": "Q55832475",
+   "name": "U.S. Salernitana 1919–A.S.D. Casertana Calcio rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -20942,7 +20844,7 @@
   },
   {
    "rivalry_id": "q56173901",
-   "name": "Q56173901",
+   "name": "Hilversum–'t Gooi rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -20972,7 +20874,7 @@
   },
   {
    "rivalry_id": "q56174907",
-   "name": "Q56174907",
+   "name": "RKVV Wilhelmina–Den Bosch rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -21002,7 +20904,7 @@
   },
   {
    "rivalry_id": "q56197267",
-   "name": "Q56197267",
+   "name": "KFC–ZFC rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -21032,7 +20934,7 @@
   },
   {
    "rivalry_id": "q56256048",
-   "name": "Q56256048",
+   "name": "TSV NOAD–TSV LONGA rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -21062,7 +20964,7 @@
   },
   {
    "rivalry_id": "q56314960",
-   "name": "Q56314960",
+   "name": "Dinamo Moscow–PFC CSKA Moscow rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -21092,7 +20994,7 @@
   },
   {
    "rivalry_id": "q56435165",
-   "name": "Q56435165",
+   "name": "VSV–IJ.V.V. Stormvogels rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -21122,7 +21024,7 @@
   },
   {
    "rivalry_id": "q56683101",
-   "name": "Q56683101",
+   "name": "Roda JC Kerkrade–SV Limburgia rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -21152,7 +21054,7 @@
   },
   {
    "rivalry_id": "q5775305",
-   "name": "Q5775305",
+   "name": "FBC Melgar–FBC Aurora rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -21182,7 +21084,7 @@
   },
   {
    "rivalry_id": "q5775368",
-   "name": "Q5775368",
+   "name": "C.D. Jorge Wilstermann–Club Aurora rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -21212,7 +21114,7 @@
   },
   {
    "rivalry_id": "q60576535",
-   "name": "Q60576535",
+   "name": "Étoile Sportive du Sahel–CS Sfaxien rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -21242,7 +21144,7 @@
   },
   {
    "rivalry_id": "q60839348",
-   "name": "Q60839348",
+   "name": "Frosinone Calcio–Latina Calcio 1932 rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -21272,7 +21174,7 @@
   },
   {
    "rivalry_id": "q65166105",
-   "name": "Q65166105",
+   "name": "Botafogo F.R.–Esporte Clube Bahia rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -21302,7 +21204,7 @@
   },
   {
    "rivalry_id": "q8347260",
-   "name": "Q8347260",
+   "name": "Club Atlético Vélez Sarsfield–Ferro Carril Oeste rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -21332,7 +21234,7 @@
   },
   {
    "rivalry_id": "q9206240",
-   "name": "Q9206240",
+   "name": "Ruch Chorzów–AKS Chorzów rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -21362,7 +21264,7 @@
   },
   {
    "rivalry_id": "q9206244",
-   "name": "Q9206244",
+   "name": "Górnik Zabrze–Ruch Chorzów rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -21392,7 +21294,7 @@
   },
   {
    "rivalry_id": "q9206247",
-   "name": "Q9206247",
+   "name": "Motor Lublin–Lublinianka rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -21422,7 +21324,7 @@
   },
   {
    "rivalry_id": "q9206256",
-   "name": "Q9206256",
+   "name": "Radomiak Radom–Broń Radom rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -21452,7 +21354,7 @@
   },
   {
    "rivalry_id": "q9206258",
-   "name": "Q9206258",
+   "name": "Stal Rzeszów–Resovia rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -21482,7 +21384,7 @@
   },
   {
    "rivalry_id": "q9206267",
-   "name": "Q9206267",
+   "name": "Lech Poznań–Dyskobolia Grodzisk Wielkopolski rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -21512,7 +21414,7 @@
   },
   {
    "rivalry_id": "q9206270",
-   "name": "Q9206270",
+   "name": "RTS Widzew Łódź–ŁKS Łódź rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -21542,7 +21444,7 @@
   },
   {
    "rivalry_id": "q9206273",
-   "name": "Q9206273",
+   "name": "Korona Kielce–KSZO Ostrowiec Świętokrzyski rivalry",
    "display_kind": "RIVALRY",
    "rivalry_types": [
     "HISTORIC"
@@ -21572,7 +21474,7 @@
   },
   {
    "rivalry_id": "q9593294",
-   "name": "Q9593294",
+   "name": "E.C. Vitória–Clube de Natação e Regatas São Salvador rivalry",
    "display_kind": "DERBY",
    "rivalry_types": [
     "SAME_CITY"
@@ -21669,9 +21571,9 @@
    "name": "Racing de Ferrol–Pontevedra CF derby",
    "display_kind": "DERBY",
    "rivalry_types": [
-    "SAME_CITY"
+    "REGIONAL"
    ],
-   "geographic_scope": "CITY",
+   "geographic_scope": "REGION",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -21682,7 +21584,7 @@
     "wikidata:Q843396",
     "wikidata:Q849271"
    ],
-   "summary": "Same-city derby between Racing Club de Ferrol and Pontevedra CF.",
+   "summary": "Regional derby between Racing Club de Ferrol and Pontevedra CF.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -21692,7 +21594,7 @@
     }
    ],
    "review_status": "CANDIDATE",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "railroaders-derby",
@@ -21904,9 +21806,9 @@
    "name": "Rijeka–Pula derby",
    "display_kind": "DERBY",
    "rivalry_types": [
-    "SAME_CITY"
+    "REGIONAL"
    ],
-   "geographic_scope": "CITY",
+   "geographic_scope": "REGION",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -21917,7 +21819,7 @@
     "wikidata:Q318969",
     "wikidata:Q725916"
    ],
-   "summary": "Same-city derby between HNK Rijeka and NK Istra 1961.",
+   "summary": "Regional derby between HNK Rijeka and NK Istra 1961.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -21932,7 +21834,7 @@
     }
    ],
    "review_status": "VERIFIED",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "riyadh-derby",
@@ -22311,11 +22213,11 @@
   {
    "rivalry_id": "satcho-derby",
    "name": "Satchō Derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -22326,7 +22228,7 @@
     "wikidata:Q7313421",
     "wikidata:Q17208878"
    ],
-   "summary": "Regional derby between Renofa Yamaguchi FC and Kagoshima United FC.",
+   "summary": "Long-standing rivalry between Renofa Yamaguchi FC and Kagoshima United FC.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -22336,16 +22238,16 @@
     }
    ],
    "review_status": "CANDIDATE",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "saudi-derby",
    "name": "Saudi Derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -22356,7 +22258,7 @@
     "wikidata:Q44441",
     "wikidata:Q73965"
    ],
-   "summary": "Regional derby between Al Ahli FC and Al Hilal SFC.",
+   "summary": "Long-standing rivalry between Al Ahli FC and Al Hilal SFC.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -22366,7 +22268,7 @@
     }
    ],
    "review_status": "CANDIDATE",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "saudi-el-clasico",
@@ -22913,11 +22815,11 @@
   {
    "rivalry_id": "south-indian-derby",
    "name": "South Indian Derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
-   "geographic_scope": "REGION",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -22928,7 +22830,7 @@
     "wikidata:Q16243716",
     "wikidata:Q16842784"
    ],
-   "summary": "Regional derby between Bengaluru FC and Kerala Blasters FC.",
+   "summary": "Long-standing rivalry between Bengaluru FC and Kerala Blasters FC.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -22938,16 +22840,16 @@
     }
    ],
    "review_status": "CANDIDATE",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "south-texas-derby",
    "name": "South Texas Derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "SAME_CITY"
+    "HISTORIC"
    ],
-   "geographic_scope": "CITY",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -22958,7 +22860,7 @@
     "wikidata:Q20720736",
     "wikidata:Q22025437"
    ],
-   "summary": "Same-city derby between Rio Grande Valley FC Toros and San Antonio FC.",
+   "summary": "Long-standing rivalry between Rio Grande Valley FC Toros and San Antonio FC.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -22973,16 +22875,16 @@
     }
    ],
    "review_status": "VERIFIED",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "south-wales-derby",
    "name": "South Wales derby",
    "display_kind": "DERBY",
    "rivalry_types": [
-    "SAME_CITY"
+    "REGIONAL"
    ],
-   "geographic_scope": "CITY",
+   "geographic_scope": "REGION",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -22993,7 +22895,7 @@
     "wikidata:Q18659",
     "wikidata:Q18662"
    ],
-   "summary": "Same-city derby between Swansea City A.F.C. and Cardiff City F.C.",
+   "summary": "Regional derby between Swansea City A.F.C. and Cardiff City F.C.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -23008,7 +22910,7 @@
     }
    ],
    "review_status": "VERIFIED",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "southwest-derby",
@@ -23902,11 +23804,11 @@
   {
    "rivalry_id": "texas-derby",
    "name": "Texas Derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "SAME_CITY"
+    "HISTORIC"
    ],
-   "geographic_scope": "CITY",
+   "geographic_scope": "NATIONAL",
    "competition_scope": [
     "LEAGUE",
     "CUP"
@@ -23917,7 +23819,7 @@
     "wikidata:Q328313",
     "wikidata:Q642291"
    ],
-   "summary": "Same-city derby between Houston Dynamo FC and FC Dallas.",
+   "summary": "Long-standing rivalry between Houston Dynamo FC and FC Dallas.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -23932,7 +23834,7 @@
     }
    ],
    "review_status": "VERIFIED",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "the-big-blue",
@@ -24002,9 +23904,9 @@
   {
    "rivalry_id": "the-distance-derby",
    "name": "The Distance Derby",
-   "display_kind": "DERBY",
+   "display_kind": "RIVALRY",
    "rivalry_types": [
-    "REGIONAL"
+    "HISTORIC"
    ],
    "geographic_scope": "INTERNATIONAL",
    "competition_scope": [
@@ -24017,7 +23919,7 @@
     "wikidata:Q815890",
     "wikidata:Q852033"
    ],
-   "summary": "Regional derby between Wellington Phoenix FC and Perth Glory FC.",
+   "summary": "Long-standing rivalry between Wellington Phoenix FC and Perth Glory FC.",
    "source_references": [
     {
      "kind": "WIKIDATA",
@@ -24027,7 +23929,7 @@
     }
    ],
    "review_status": "CANDIDATE",
-   "notes": null
+   "notes": "Type checked against club locations (Wikidata coordinates) in registry 2026-11-15.3."
   },
   {
    "rivalry_id": "the-f3-derby",

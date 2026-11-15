@@ -62,6 +62,7 @@ class ImportSummary:
     updated: int = 0
     unchanged: int = 0
     kept_admin_decision: list[str] = field(default_factory=list)
+    retired: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -72,6 +73,7 @@ class ImportSummary:
             "updated": self.updated,
             "unchanged": self.unchanged,
             "kept_admin_decision": sorted(self.kept_admin_decision),
+            "retired": sorted(self.retired),
         }
 
 
@@ -146,6 +148,7 @@ def import_registry(connection: Connection[Any], registry: Registry) -> ImportSu
         summary.clubs_written += 1
     for rivalry in registry.rivalries:
         _import_rivalry(connection, registry, actor, rivalry, summary)
+    summary.retired = _retire_dropped(connection, registry, actor)
     with connection.cursor() as cursor:
         cursor.execute(
             "INSERT INTO football.rivalry_registry_imports "
@@ -339,3 +342,24 @@ def _event(
 
 def _jsonable(row: Mapping[str, Any]) -> dict[str, Any]:
     return {key: str(value) if hasattr(value, "isoformat") else value for key, value in row.items()}
+
+
+def _retire_dropped(connection: Connection[Any], registry: Registry, actor: str) -> list[str]:
+    """Disable registry entries a newer file no longer contains, unless someone decided them."""
+    rows = connection.execute(
+        """UPDATE football.rivalry_definitions SET review_status='DISABLED', reviewed_by=%s,
+               reviewed_at=statement_timestamp(), revision=revision+1,
+               updated_at=statement_timestamp()
+           WHERE origin='REGISTRY' AND review_status IN ('VERIFIED','CANDIDATE')
+             AND (reviewed_by IS NULL OR reviewed_by LIKE 'registry:%%')
+             AND NOT (rivalry_id = ANY(%s))
+           RETURNING rivalry_id""",
+        (actor, [item["rivalry_id"] for item in registry.rivalries]),
+    ).fetchall()
+    for (rivalry_id,) in rows:
+        connection.execute(
+            "INSERT INTO football.rivalry_events (subject_type,subject_id,action,actor,after) "
+            "VALUES ('RIVALRY',%s,'REGISTRY_RETIRED',%s,%s)",
+            (rivalry_id, actor, Jsonb({"registry_version": registry.version})),
+        )
+    return sorted(rivalry_id for (rivalry_id,) in rows)

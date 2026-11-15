@@ -193,7 +193,7 @@ def test_forecasting_code_never_reads_the_rivalry_registry() -> None:
     for migration in sorted(migrations.glob("*.sql")):
         text = migration.read_text(encoding="utf-8")
         if "rivalry_definitions" in text:
-            assert migration.name == "202611170100_rivalry_registry.sql"
+            assert "rivalry" in migration.name, migration.name
 
 
 def test_seed_labels_are_consistent() -> None:

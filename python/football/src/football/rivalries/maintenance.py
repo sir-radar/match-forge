@@ -1,7 +1,10 @@
-"""One maintenance pass: import the registry file, refresh bindings, discover.
+"""One maintenance pass, run daily as the RIVALRY_MAINTENANCE sync.
 
-Runs as the RIVALRY_MAINTENANCE sync. Each step commits on its own so a
-discovery outage never undoes an import or a binding refresh.
+Order: import the registry file; weekly, discover candidates and verify those
+that meet the verification rule; link teams (exact names, then name variants
+proven by a recorded meeting) and rebuild review suggestions; rerun the
+forecast-error study when enough new evidence exists. Each step commits on its
+own so an outage in one never undoes another. Every step is idempotent.
 """
 
 from __future__ import annotations
@@ -18,13 +21,16 @@ from psycopg.types.json import Jsonb
 from football.rivalries.bindings import refresh_bindings
 from football.rivalries.discovery import (
     DiscoverySummary,
+    auto_verify,
     fetch_wikidata,
     parse_wikidata,
     retain_wikidata,
     store_candidates,
     venue_candidates,
 )
+from football.rivalries.linking import link_by_meetings
 from football.rivalries.registry import import_registry, load_registry
+from football.rivalries.study import run_if_due
 
 ACTOR = "system:rivalry-maintenance"
 DISCOVERY_INTERVAL = timedelta(days=7)
@@ -46,13 +52,17 @@ def run_maintenance(
         result["import"] = import_registry(
             connection, load_registry(request.registry_path)
         ).as_dict()
-    with connection.transaction():
-        result["bindings"] = refresh_bindings(connection, ACTOR).as_dict()
     if _discovery_due(connection, request.discover, now):
         summary = _discover(connection, request.data_root, now)
         result["discovery"] = summary.as_dict()
         if summary.errors:
             result["status"] = "COMPLETED_WITH_ERRORS"
+    with connection.transaction():
+        result["bindings"] = refresh_bindings(connection, ACTOR).as_dict()
+    with connection.transaction():
+        result["linking"] = link_by_meetings(connection, ACTOR).as_dict()
+    with connection.transaction():
+        result["study"] = run_if_due(connection, ACTOR)
     return result
 
 
@@ -81,6 +91,8 @@ def _discover(connection: Connection[Any], data_root: Path, now: datetime) -> Di
         venue = venue_candidates(connection, now.date())
         summary.venue_pairs = len(venue)
         summary.inserted = store_candidates(connection, candidates + venue, ACTOR)
+        if not summary.errors:
+            summary.verified = auto_verify(connection, candidates, now.date())
         connection.execute(
             "INSERT INTO football.rivalry_events (subject_type,subject_id,action,actor,after) "
             "VALUES ('DISCOVERY',%s,%s,%s,%s)",
