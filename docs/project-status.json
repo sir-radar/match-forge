@@ -1,6 +1,6 @@
 {
   "contract": "ProjectStatusV2",
-  "updated_at": "2026-11-15T16:30:00Z",
+  "updated_at": "2026-11-15T21:30:00Z",
   "unified_architecture_investigation": {
     "status": "PASS_WITH_WARNINGS",
     "scope": "CURRENT_TASK.md revision 3; architecture investigation/planning only",
@@ -101,7 +101,8 @@
     "AUTHORIZE_PRE_P03_TIER1_DUPLICATE_RESOLUTION_V1",
     "AUTHORIZE_PRE_P03_IDENTITY_MAPPING_ADMISSION_V1",
     "AUTHORIZE_UNIFIED_P03_BACKEND_SYNCHRONIZATION_IMPLEMENTATION_V1",
-    "AUTHORIZE_UNIFIED_P03_OPERATING_ROLLOUT_V1"
+    "AUTHORIZE_UNIFIED_P03_OPERATING_ROLLOUT_V1",
+    "AUTHORIZE_UNIFIED_P04_OPERATING_ROLLOUT_V1"
   ],
   "closed_routes": [
     {
@@ -4172,6 +4173,43 @@
       "external_settlement": "AUDIT_ONLY_COMPLETED",
       "queue_reduction": "NOT_YET_MEASURED_NO_FIXTURE_INSERTS",
       "monitoring": "24H_PENDING"
+    }
+  },
+  "unified_architecture_p04": {
+    "status": "OPERATING_ROLLOUT_APPLIED",
+    "tickets": [
+      "P04-01",
+      "P04-02"
+    ],
+    "implementation_instruction": "owner task instruction (CURRENT_TASK P04), merged after review",
+    "branch": "main",
+    "merged_git_sha": "4cab554",
+    "pr": "https://github.com/sir-radar/match-forge/pull/265",
+    "baseline_git_sha": "318948c",
+    "evidence_ref": "docs/evidence/p04-event-delivery-2026-11-15.json",
+    "runbook_ref": "docs/operations/runbooks/p04-event-delivery-rollout.md",
+    "migration": "202611180100_committed_product_events",
+    "migration_status": "APPLIED",
+    "operating_rollout_status": "APPLIED_MONITORING",
+    "browser_polling_removed": [
+      "fixtures",
+      "expanded fixture live and context",
+      "data sync",
+      "performance",
+      "predictions"
+    ],
+    "browser_polling_remaining_outside_p04": [
+      "backup and recovery",
+      "storage management"
+    ],
+    "operating_rollout": {
+      "decision_id": "AUTHORIZE_UNIFIED_P04_OPERATING_ROLLOUT_V1",
+      "decision_ref": "docs/evidence/owner-decision-authorize-p04-operating-rollout-2026-11-15.json",
+      "evidence_ref": "docs/evidence/p04-operating-rollout-2026-11-15.json",
+      "release_git_sha": "4cab554",
+      "migration_applied_at": "2026-11-15T21:23:23Z",
+      "backup": "LOGICAL_DUMP_ISOLATED_RESTORE_VERIFIED",
+      "monitoring": "MATCH_DAY_OBSERVATION_PENDING"
     }
   },
   "storage_lifecycle": {

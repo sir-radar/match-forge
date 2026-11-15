@@ -1,10 +1,13 @@
 # Runbook: roll out P04 committed events and browser delivery
 
-**Status: NOT AUTHORIZED.** This runbook prepares the operating rollout of
-[committed product events](../../architecture.md#committed-product-events). The
-implementation and its [evidence](../../evidence/p04-event-delivery-2026-11-15.json)
-come from disposable databases only. Nothing here has run against the operating
-database. Every step marked **OWNER** needs a recorded owner decision first.
+**Status: STEPS 2–4 APPLIED on 15 November 2026** under owner decision
+`AUTHORIZE_UNIFIED_P04_OPERATING_ROLLOUT_V1`
+([record](../../evidence/owner-decision-authorize-p04-operating-rollout-2026-11-15.json),
+[rollout evidence](../../evidence/p04-operating-rollout-2026-11-15.json)).
+Step 5, the match-day observation, is open and closed by the owner. The
+implementation [evidence](../../evidence/p04-event-delivery-2026-11-15.json)
+comes from disposable databases. Every step marked **OWNER** needs a recorded
+owner decision first.
 
 **Scope:** migration `202611180100_committed_product_events.sql`, the Go API
 build with `/v1/events` and `/v1/admin/events`, and the web build with the

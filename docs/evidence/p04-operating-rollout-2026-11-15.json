@@ -1,0 +1,89 @@
+{
+  "contract": "P04OperatingRolloutEvidenceV1",
+  "recorded_at": "2026-11-15T21:30:00Z",
+  "decision_id": "AUTHORIZE_UNIFIED_P04_OPERATING_ROLLOUT_V1",
+  "release": {
+    "pull_request": "sir-radar/match-forge#265",
+    "merge_commit": "4cab554a408ee3c503a1dbe6417941041d95c579",
+    "ci": "all 7 checks passed; one standalone browser rerun after an existing 5001-row WebKit render timeout that is equally slow on main",
+    "local": "make check integration exit 0 on d053ea4, the merged tree"
+  },
+  "timeline_utc": {
+    "operating_api_stopped_by_owner": "2026-11-15T21:02:05Z",
+    "pr_merged": "2026-11-15T21:04:40Z",
+    "dump_started": "2026-11-15T21:05:13Z",
+    "dump_finished": "2026-11-15T21:09:12Z",
+    "restore_finished": "2026-11-15T21:22:38Z",
+    "migration_applied": "2026-11-15T21:23:23Z",
+    "api_listening": "2026-11-15T21:23:43Z",
+    "verification": "2026-11-15T21:26:56Z"
+  },
+  "starting_point": {
+    "operating_checkout": "main at 4cab554 (already fast-forwarded)",
+    "applied_migrations_before": "through 202611170300; 202611180100 not applied",
+    "operating_cluster_identifier": "7679328148388241450",
+    "p03_last_24h": "schedules healthy: 355 PitchAPI, 240 FotMob, 40 result recovery and 739 public report runs succeeded; two live-sync lease failures at 19:19-19:20Z were retried"
+  },
+  "backup": {
+    "logical_dump": {
+      "location": "protected local evidence root (.local/p04/rollout/operating-before.dump)",
+      "format": "pg_dump custom, -Z 1, read-only session",
+      "sha256": "d228c3a14b531a9f1c241cc92696ded6761944f38c81243153ed1aa0cdea1a35",
+      "bytes": "3.8 GiB",
+      "consistency": "single snapshot taken while the API and workers were stopped",
+      "schema_version": "202611170300"
+    },
+    "restore_check": {
+      "cluster": "disposable networkless container from the operating postgres image sha256:1c59e2c3c818",
+      "restore_cluster_identifier": "7708508379967983663",
+      "pg_restore": "--exit-on-error --no-owner --no-acl, no errors",
+      "compared_with_operating": {
+        "schema_version": "202611170300",
+        "source_snapshots": 98083,
+        "sync_runs": 32736,
+        "product_fixtures": 309303,
+        "external_predictions": 1721,
+        "product_forecasts": 23318,
+        "football_tables": 165,
+        "user_triggers": 331,
+        "result": "identical"
+      }
+    },
+    "migration_rehearsal_on_restore": {
+      "result": "PASS",
+      "up_ms": 107,
+      "down_then_up": "PASS",
+      "one_real_fixture_update": "1 event, offset assigned",
+      "bulk_update_5000_real_fixtures": {"commit_ms": 630, "events": 5000, "day_scopes": 144, "unassigned": 0}
+    },
+    "full_recovery": false
+  },
+  "migration": {
+    "version": "202611180100_committed_product_events",
+    "method": "make migrate with the API stopped and no client sessions",
+    "duration_ms": 122,
+    "verified": [
+      "18 event triggers present",
+      "matchforge.product_events unset, so publication is on"
+    ]
+  },
+  "deployment": {
+    "method": "make dev in the operating checkout (dev_watch go run API and next dev web), as for P03",
+    "build_identity": "API /version reports code_commit_sha unknown because make dev runs go run; the checkout is at 4cab554",
+    "event_streams": "MATCHFORGE_EVENT_STREAMS unset (on), retention default 48h"
+  },
+  "verification_at_2026-11-15T21:26:56Z": {
+    "readyz": 200,
+    "public_stream": "GET /v1/events?scopes=reports returned ready",
+    "admin_stream": "admin:sync through /api/events and directly returned ready at offset 15",
+    "fixture_day": "GET /v1/fixtures for 2026-11-15 returned 833 fixtures and a checkpoint",
+    "events": {"committed": 562, "without_offset": 0, "scopes": 12, "gapless": true, "table_size": "552 kB"},
+    "browser": "fixture page and Data Sync both show Live updates connected; Data Sync hydrated after the dev server's first compile",
+    "syncs_after_restart": "PitchAPI, public reports, result recovery and rivalry maintenance succeeded; one FotMob run ended FAILED with UNRESOLVED_FIXTURE_NOT_IN_PROVIDER_RESPONSE on 2 fixtures, a provider outcome seen in 882 runs over 7 days and unrelated to the event tables"
+  },
+  "stop_conditions_met": false,
+  "remaining": [
+    "runbook step 5: owner observation for at least one match day",
+    "rollback switches unchanged and documented in the runbook"
+  ]
+}
