@@ -5,8 +5,9 @@ import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 import { MarketReadinessAdmin } from "@/components/market-readiness-admin";
 import { TableScroll } from "@/components/table-scroll";
+import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import type { HistoricalCoverage, ProviderConfiguration, SyncRun, SyncRunsResponse, SyncType } from "@/lib/contracts";
-import { syncLane, useSyncAdminState, type HistoryProvider, type SyncFilters as Filters } from "@/hooks/use-sync-admin";
+import { laneLabel, syncLane, useSyncAdminState, type HistoryProvider, type SyncFilters as Filters } from "@/hooks/use-sync-admin";
 
 type Action = {
   type: SyncType; title: string; kind: string; description: string; button: string;
@@ -42,7 +43,7 @@ export function DataSyncAdmin({ initialDate, initial }: { initialDate: string; i
   // only a denied admin request hides it. A disabled button says why.
   const settlementBlocked = loading ? "Checking sync status…"
     : error !== null ? "Sync status is unavailable. Use Retry status before settling."
-    : laneBusy("EXTERNAL_PREDICTION_SETTLEMENT") ? "Another bulk job (result recovery, history backfill or settlement) is running."
+    : laneBusy("EXTERNAL_PREDICTION_SETTLEMENT") ? "An external prediction job (collection, settlement or All Data) is running."
     : undefined;
   const renderActions = (actions: Action[]) => actions
     .filter((action) => action.type !== "EXTERNAL_PREDICTION_SETTLEMENT" || !accessDenied)
@@ -60,7 +61,7 @@ export function DataSyncAdmin({ initialDate, initial }: { initialDate: string; i
     <header className="page-heading"><div><small>Local operations</small><h1>Data Sync</h1><p>Manual control of MatchForge provider ingestion and forecast refresh.</p></div></header>
     <SyncControls filters={filters} setFilters={setFilters} />
     {active.length ? active.map((run) => <SyncStatus key={run.run_id} active={run} clock={clock} disabled={submitting[syncLane(run.sync_type)] !== undefined} stopping={submitting[syncLane(run.sync_type)] === `STOP:${run.run_id}`} stopLabel={active.length > 1 ? `Stop ${runLabel(run)}` : "Stop sync"} onStop={() => void stop(run)} />) : <SyncStatus active={null} clock={clock} disabled={false} stopping={false} stopLabel="Stop sync" onStop={() => {}} />}
-    {Object.entries(laneErrors).filter(([, message]) => message).map(([lane, message]) => <div key={lane} className="sync-error" role="alert"><strong>{lane === "LIVE_FOTMOB" ? "FotMob" : lane === "LIVE_PITCHAPI" ? "PitchAPI" : "Bulk"} sync failed</strong><span>{message}</span></div>)}
+    {Object.entries(laneErrors).filter(([, message]) => message).map(([lane, message]) => <div key={lane} className="sync-error" role="alert"><strong>{laneLabel(lane)} sync failed</strong><span>{message}</span></div>)}
     {error && <div className="sync-error" role="alert"><strong>Sync request failed</strong><span>{error}</span><button onClick={() => void reload()}>Retry status</button></div>}
     <section className="sync-actions" aria-label="Data synchronization actions">{renderActions(ACTIONS)}</section>
     {settlement && <SettlementSummary run={settlement} />}
@@ -160,10 +161,10 @@ function SettlementSummary({ run }: { run: SyncRun }) {
     <p role="status">{active ? "Settlement in progress" : run.status === "SUCCEEDED" ? "Settlement completed" : run.status === "CANCELLED" ? "Settlement stopped" : "Settlement finished with errors"} · Examined {shortMetric(run, "examined")} of {shortMetric(run, "total")}</p>
     {run.error_message && <p role="alert">{run.error_message}</p>}
     {metrics.length > 0 && <details><summary>View outcome counts</summary><dl>
-      {metrics.map(([key, value]) => typeof value === "number" && <Metric key={key} term={settlementLabels[key] ?? key} value={value.toLocaleString()} />)}
+      {metrics.map(([key, value]) => typeof value === "number" && <Metric key={key} term={settlementLabels[key] ?? key} value={value.toLocaleString("en-GB")} />)}
     </dl></details>}
     {associationMetrics.length > 0 && <details><summary>View fixture associations</summary><dl>
-      {associationMetrics.map(([key, value]) => typeof value === "number" && <Metric key={key} term={settlementLabels[key] ?? key} value={value.toLocaleString()} />)}
+      {associationMetrics.map(([key, value]) => typeof value === "number" && <Metric key={key} term={settlementLabels[key] ?? key} value={value.toLocaleString("en-GB")} />)}
     </dl></details>}
   </section>;
 }
@@ -178,7 +179,7 @@ function ProviderConfigurationMetric({ action, configuration }: { action: Action
 function ActionMetrics({ action, latest }: { action: Action; latest?: SyncRun }) {
   if (action.type === "OPENFOOTBALL") return <><Metric term="Latest source revision" value={shortMetric(latest, "source_revision")} /><Metric term="Resources cached" value={shortMetric(latest, "resources_cached")} /><Metric term="Matches stored" value={shortMetric(latest, "matches_inserted")} /><Metric term="Competitions mapped" value={shortMetric(latest, "competition_mappings_created")} /></>;
   if (action.type === "FOOTBALL_DATA_UK") return <><Metric term="Files cached" value={shortMetric(latest, "resources_cached")} /><Metric term="Matches stored" value={shortMetric(latest, "matches_inserted")} /><Metric term="Competitions mapped" value={shortMetric(latest, "competition_mappings_created")} /></>;
-  if ((action.type === "MVP_SYNC" || action.type === "ALL_DATA") && latest?.history_queue) return <><Metric term="History queue total" value={latest.history_queue.total.toLocaleString()} /><Metric term="History queue succeeded" value={latest.history_queue.succeeded.toLocaleString()} /><Metric term="History queue pending" value={latest.history_queue.pending.toLocaleString()} /><Metric term="History queue failed" value={latest.history_queue.failed.toLocaleString()} /></>;
+  if ((action.type === "MVP_SYNC" || action.type === "ALL_DATA") && latest?.history_queue) return <><Metric term="History queue total" value={latest.history_queue.total.toLocaleString("en-GB")} /><Metric term="History queue succeeded" value={latest.history_queue.succeeded.toLocaleString("en-GB")} /><Metric term="History queue pending" value={latest.history_queue.pending.toLocaleString("en-GB")} /><Metric term="History queue failed" value={latest.history_queue.failed.toLocaleString("en-GB")} /></>;
   if (action.type === "FOTMOB_SYNC" || action.type === "PITCHAPI_SYNC") return <><Metric term="Requests attempted / successful" value={`${shortMetric(latest, "attempted_requests")} / ${shortMetric(latest, "successful_requests")}`} /><Metric term="Fixtures fetched / matched" value={`${shortMetric(latest, "fetched")} / ${shortMetric(latest, "matched")}`} /><Metric term="Resources fetched" value={shortMetric(latest, "resources")} /><Metric term="Inserted / skipped" value={`${shortMetric(latest, "inserted")} / ${shortMetric(latest, "skipped")}`} /><Metric term="Canonical fixtures updated" value={shortMetric(latest, "updated")} /><Metric term="Unmatched fixtures" value={shortMetric(latest, "unmatched")} /><Metric term="Latest observation" value={shortMetric(latest, "latest_observed_at")} /><Metric term="Provider failures" value={shortMetric(latest, "failed")} /></>;
   return null;
 }
@@ -253,7 +254,7 @@ function ProviderParticipation({ summary }: { summary: Record<string, unknown> }
 }
 
 function recordOf(value: unknown): Record<string, unknown> { return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {}; }
-function numberLabel(value: unknown) { return typeof value === "number" ? value.toLocaleString() : "—"; }
+function numberLabel(value: unknown) { return typeof value === "number" ? value.toLocaleString("en-GB") : "—"; }
 function configurationLabel(config: Record<string, unknown>) {
   if (!Object.keys(config).length) return "Not reported";
   const parts = [config.enabled === true ? "Enabled" : "Disabled"];
@@ -270,16 +271,16 @@ function CoveragePanel({ coverage, loading }: { coverage: HistoricalCoverage | n
     ["Not enough history", coverage.not_enough_history], ["Mapping failures", coverage.mapping_failures], ["Source conflicts", coverage.source_conflicts],
     ...(coverage.forecast_refresh_pending === undefined ? [] : [["Forecast refresh pending", coverage.forecast_refresh_pending]]),
     ...(coverage.forecast_refresh_complete === undefined ? [] : [["Forecast refresh complete", coverage.forecast_refresh_complete]]),
-    ["Eligible / excluded history", `${coverage.eligible_history.toLocaleString()} / ${coverage.excluded_history.toLocaleString()}`],
+    ["Eligible / excluded history", `${coverage.eligible_history.toLocaleString("en-GB")} / ${coverage.excluded_history.toLocaleString("en-GB")}`],
     ["Verified provider matches", coverage.verified_provider_matches],
     ["Provisional fixtures", coverage.provisional_fixtures],
     ["Quarantined identity rows", coverage.identity_conflicts],
-    ["Missing live scores", coverage.missing_live_scores], ["FotMob linked / unmatched observations", `${coverage.fotmob_mapped.toLocaleString()} / ${coverage.fotmob_unmapped.toLocaleString()}`],
-    ["PitchAPI linked / unmatched observations", `${coverage.pitchapi_mapped.toLocaleString()} / ${coverage.pitchapi_unmapped.toLocaleString()}`],
-    ["FotMob / PitchAPI history", `${coverage.fotmob_history.toLocaleString()} / ${coverage.pitchapi_history.toLocaleString()}`],
-    ["API-Football quota", coverage.api_football_exhausted ? "Exhausted — requests suppressed" : coverage.api_football_remaining < 0 ? `${coverage.api_football_requests_used.toLocaleString()} requests; remaining unknown` : `${coverage.api_football_remaining.toLocaleString()} remaining`],
+    ["Missing live scores", coverage.missing_live_scores], ["FotMob linked / unmatched observations", `${coverage.fotmob_mapped.toLocaleString("en-GB")} / ${coverage.fotmob_unmapped.toLocaleString("en-GB")}`],
+    ["PitchAPI linked / unmatched observations", `${coverage.pitchapi_mapped.toLocaleString("en-GB")} / ${coverage.pitchapi_unmapped.toLocaleString("en-GB")}`],
+    ["FotMob / PitchAPI history", `${coverage.fotmob_history.toLocaleString("en-GB")} / ${coverage.pitchapi_history.toLocaleString("en-GB")}`],
+    ["API-Football quota", coverage.api_football_exhausted ? "Exhausted — requests suppressed" : coverage.api_football_remaining < 0 ? `${coverage.api_football_requests_used.toLocaleString("en-GB")} requests; remaining unknown` : `${coverage.api_football_remaining.toLocaleString("en-GB")} remaining`],
   ] : [];
-  return <section className="coverage-panel" aria-labelledby="coverage-title"><header><div><small>Canonical store</small><h2 id="coverage-title">Historical Coverage</h2></div><span>{loading ? "Loading…" : "Current"}</span></header><p>Linked observations are not necessarily verified identities. Provisional, duplicate, quarantined, and not-yet-known history does not satisfy the ten-match forecast requirement.</p><dl>{metrics.map(([term, value]) => <Metric key={term} term={String(term)} value={typeof value === "number" ? value.toLocaleString() : value} />)}</dl>{!loading && !coverage && <p>Coverage is unavailable.</p>}</section>;
+  return <section className="coverage-panel" aria-labelledby="coverage-title"><header><div><small>Canonical store</small><h2 id="coverage-title">Historical Coverage</h2></div><span>{loading ? "Loading…" : "Current"}</span></header><p>Linked observations are not necessarily verified identities. Provisional, duplicate, quarantined, and not-yet-known history does not satisfy the ten-match forecast requirement.</p><dl>{metrics.map(([term, value]) => <Metric key={term} term={String(term)} value={typeof value === "number" ? value.toLocaleString("en-GB") : value} />)}</dl>{!loading && !coverage && <p>Coverage is unavailable.</p>}</section>;
 }
 
 function HistoryAcquisitionPanel({ coverage, configuration, loading }: { coverage: HistoricalCoverage | null; configuration: ProviderConfiguration; loading: boolean }) {
@@ -311,7 +312,7 @@ function RunHistory({ runs, loading, clock, canRetry, onRetry }: { runs: SyncRun
 }
 
 function Metric({ term, value }: { term: string; value: string }) { return <div><dt>{term}</dt><dd>{value}</dd></div>; }
-function shortMetric(run: SyncRun | undefined, key: string) { const value = run ? deepMetric(run.summary, key) : undefined; return typeof value === "number" ? value.toLocaleString() : typeof value === "string" ? value : "—"; }
+function shortMetric(run: SyncRun | undefined, key: string) { const value = run ? deepMetric(run.summary, key) : undefined; return typeof value === "number" ? value.toLocaleString("en-GB") : typeof value === "string" ? value : "—"; }
 function stringMetric(value: Record<string, unknown>, key: string) { const found = deepMetric(value, key); return typeof found === "string" ? found : null; }
 function deepMetric(value: unknown, key: string): unknown { if (!value || typeof value !== "object") return undefined; const record = value as Record<string, unknown>; if (key in record) return record[key]; for (const child of Object.values(record)) { const found = deepMetric(child, key); if (found !== undefined) return found; } return undefined; }
 function runLabel(run: SyncRun) {
@@ -324,7 +325,7 @@ function runLabel(run: SyncRun) {
 
 function label(type: SyncType) { const labels: Record<SyncType, string> = { MVP_SYNC: "MVP Sync", OPENFOOTBALL: "OpenFootball", FOOTBALL_DATA_UK: "Football-Data.co.uk", HISTORY_BACKFILL: "Historical Backfill", FORECAST_REFRESH: "Forecast Refresh", CONTEXT_REPORTS: "Context Reports", PUBLIC_REPORTS: "Public Reports", EXTERNAL_PREDICTIONS: "External Predictions", EXTERNAL_PREDICTION_SETTLEMENT: "External Prediction Settlement", ALL_DATA: "Full Data Sync", FOTMOB_SYNC: "FotMob", PITCHAPI_SYNC: "PitchAPI", MANUAL_BACKUP: "Manual Backup", STORAGE_LIFECYCLE: "Storage Lifecycle", RESULT_RECOVERY: "Result Recovery" }; return labels[type]; }
 function formatOptionalTime(value: string | null) { return value ? formatTime(value) : "—"; }
-function formatTime(value: string | null) { return value ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : "—"; }
+function formatTime(value: string | null) { return value ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "—"; }
 function elapsed(value: string, now: number) { return `${Math.max(0, Math.floor((now - new Date(value).getTime()) / 1000))}s elapsed`; }
 function duration(run: SyncRun, clock: number) { if (!run.started_at) return "—"; const end = run.finished_at ? new Date(run.finished_at).getTime() : clock; return `${Math.max(0, Math.round((end - new Date(run.started_at).getTime()) / 1000))}s`; }
 function queueProgress(run: SyncRun) { const queue = run.history_queue; return queue ? `History queue: ${queue.succeeded}/${queue.total} succeeded, ${queue.running} running, ${queue.pending} pending, ${queue.failed} failed` : ""; }

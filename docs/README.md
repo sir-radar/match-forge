@@ -54,6 +54,7 @@ Every file marked *proposed* under `docs/` is a proposal, not an approval. A sta
 ## Simulation, delivery and operations
 
 - [Publication state machine](simulation/publication-state-machine.md), [failure runbook](operations/runbooks/simulation-failure.md), [P02 history re-qualification runbook](operations/runbooks/p02-history-requalification.md)
+- [Forecast interpretation and market coverage](forecast-interpretation.md): current-state audit, market inventory, projection and interpretation design
 - [OpenAPI for the MVP API](api/openapi.yaml), [compatibility/privacy](api/compatibility-policy.md), [frontend API requirements](frontend/api-requirements.md)
 - [Capabilities and enablement](operations/capability-registry.md), [rollback](operations/rollback-policy.md), [monitoring](operations/forecast-monitoring.md)
 - [P0 storage protection and recovery evidence](operations/storage-protection-2026-11-11.md)
@@ -70,7 +71,7 @@ Every file marked *proposed* under `docs/` is a proposal, not an approval. A sta
 - Recovery-scope disposition rehearsal on a restored copy, 12 November 2026 (not an owner decision): [evidence](evidence/recovery-disposition-rehearsal-2026-11-12.json)
 - Football-Data.co.uk raw-file binding and path-digest guard rehearsal on a restored copy, 12 November 2026 (not an owner decision): [evidence](evidence/fduk-binding-rehearsal-2026-11-12.json)
 
-- [Pre-P03 acquisition audit](evidence/pre-p03-acquisition-audit-2026-11-13.md), [recovery verification](evidence/pre-p03-recovery-verification-2026-11-14.md), [PR #230 integration](evidence/pre-p03-pr230-integration-2026-11-14.md), [operating rollout](evidence/pre-p03-operating-rollout-2026-11-14.json), [recovery batches and identity](evidence/pre-p03-recovery-batches-and-identity-2026-11-14.json), [identity remediation](evidence/pre-p03-identity-remediation-2026-11-14.json), [identity-mapping evidence rehearsal](evidence/identity-mapping-evidence-rehearsal-2026-11-14.md) and [result recovery handoff](architecture/unified-redesign-2026-11-10/PRE_P03_PROVIDER_AND_RESULT_RECOVERY_HANDOFF.md)
+- [Pre-P03 acquisition audit](evidence/pre-p03-acquisition-audit-2026-11-13.md), [recovery verification](evidence/pre-p03-recovery-verification-2026-11-14.md), [PR #230 integration](evidence/pre-p03-pr230-integration-2026-11-14.md), [operating rollout](evidence/pre-p03-operating-rollout-2026-11-14.json), [recovery batches and identity](evidence/pre-p03-recovery-batches-and-identity-2026-11-14.json), [identity remediation](evidence/pre-p03-identity-remediation-2026-11-14.json), [identity-mapping evidence rehearsal](evidence/identity-mapping-evidence-rehearsal-2026-11-14.md), [scheduled recovery](evidence/pre-p03-scheduled-recovery-2026-11-14.json), [identity-mapping admission decision](evidence/owner-decision-authorize-pre-p03-identity-mapping-admission-2026-11-14.json) and [result recovery handoff](architecture/unified-redesign-2026-11-10/PRE_P03_PROVIDER_AND_RESULT_RECOVERY_HANDOFF.md)
 
 ## Engineering standards
 

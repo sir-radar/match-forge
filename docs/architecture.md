@@ -1265,6 +1265,30 @@ only an empty object/body. No new administration service, security boundary,
 provider request, scheduler or model calculation is introduced. The versioned
 OpenAPI contract documents the routes, metadata, nulls and failure statuses.
 
+### Sync run lanes
+
+Each active sync run claims the lanes that `football.sync_run_lanes` assigns to
+its type, in `football.product_sync_run_lane_claims`. A lane holds one active
+run; a run whose lanes overlap an active run is rejected with HTTP 409 naming
+the blocking run, and syncs on different data run side by side. A trigger
+claims lanes when a run becomes `QUEUED` or `RUNNING` and releases them when it
+leaves those states, including stale-lease failure and worker replacement.
+
+| Lane | Protects | Claimed by |
+| --- | --- | --- |
+| `BULK` | Canonical fixtures and match history from bulk imports | `HISTORY_BACKFILL`, `MVP_SYNC`, `OPENFOOTBALL`, `FOOTBALL_DATA_UK`, `ALL_DATA` |
+| `FORECASTS` | Forecast rows from full forecast refreshes | `FORECAST_REFRESH` and the imports above that refresh forecasts on completion |
+| `EXTERNAL_PREDICTIONS` | External prediction collection and settlement | `EXTERNAL_PREDICTIONS`, `EXTERNAL_PREDICTION_SETTLEMENT`, `ALL_DATA` |
+| `RESULT_RECOVERY` | Result recovery state and its recovery request reserve | `RESULT_RECOVERY` |
+| `LIVE_FOTMOB`, `LIVE_PITCHAPI`, `PUBLIC_REPORTS` | Unchanged live and report lanes | Their provider and report syncs |
+
+`MANUAL_BACKUP`, `STORAGE_LIFECYCLE` and any unlisted type claim `BULK`,
+`FORECASTS`, `EXTERNAL_PREDICTIONS` and `RESULT_RECOVERY`, the same exclusion
+they had when those syncs shared one bulk lane. Row-level publication safety
+remains with the existing advisory locks and work fences; lanes only decide
+which runs may be active together. The Admin page mirrors the mapping to
+disable only conflicting actions.
+
 ## API Boundary
 
 The Go API exposes only capabilities supported by executed data and evaluation gates.
@@ -1411,11 +1435,11 @@ of the same source. Pick revisions, captures, and the attempt record commit
 together. Run IDs deduplicate already-published work. Verified dates from a
 declarative parser enter the existing date review store.
 
-The operational Go schedule enqueues one due source per tick in the existing
-bulk lane. An approved schedule uses the source timezone. The schedule waits
-30 minutes after an unsuccessful attempt and stops after three attempted runs
-for one prediction date. Access denials require a renewed review before
-automated retries. The Admin job view streams committed run status by reading
+The operational Go schedule enqueues one due source per tick in the
+`EXTERNAL_PREDICTIONS` lane. An approved schedule uses the source timezone.
+The schedule waits 30 minutes after an unsuccessful attempt and stops after
+three attempted runs for one prediction date. Access denials require a renewed
+review before automated retries. The Admin job view streams committed run status by reading
 the durable sync row and listening for PostgreSQL notifications.
 
 #### External source configuration and approval
@@ -1453,8 +1477,8 @@ when historical records exist.
 
 #### Source manager rollout and rollback
 
-Take a verified database backup, apply migrations `202611150300` and
-`202611150400`, then start matching Go, Python and web builds. Verify Admin
+Take a verified database backup, apply migrations `202611160300` and
+`202611160400`, then start matching Go, Python and web builds. Verify Admin
 access, approval, a private sample and the first collection attempt on the
 target host before enabling schedules there. Source schedules use the
 existing operational sync interval. Use the test preview to confirm the

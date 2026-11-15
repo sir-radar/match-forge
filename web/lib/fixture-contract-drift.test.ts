@@ -23,4 +23,14 @@ describe("public fixture status contract", () => {
       expect(status.split(", ").sort()).toEqual(canonical);
     }
   });
+  it("binds interpretation states to OpenAPI, the Go store and the client parser", () => {
+    const specification = readFileSync(new URL("../../docs/api/openapi.yaml", import.meta.url), "utf8");
+    const store = readFileSync(new URL("../../go/api/internal/app/interpretation_store.go", import.meta.url), "utf8");
+    const parser = readFileSync(new URL("./interpretation.ts", import.meta.url), "utf8");
+    expect(specification).toContain("status: { type: string, enum: [AVAILABLE, PENDING, NOT_GENERATED] }");
+    for (const state of ["AVAILABLE", "PENDING", "NOT_GENERATED"]) {
+      expect(store).toContain(`"${state}"`);
+      expect(parser).toContain(`"${state}"`);
+    }
+  });
 });

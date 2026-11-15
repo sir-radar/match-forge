@@ -16,6 +16,7 @@ import {
 } from "@/lib/contracts";
 import type { MarketScope, SyncRun } from "@/lib/contracts";
 import { parseBackupView, type BackupScope, type BackupView } from "@/lib/backup";
+import { parseInterpretationResponse, parseMarketReliability } from "@/lib/interpretation";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8080";
 
@@ -123,6 +124,16 @@ export const api = {
     const forecast = parseForecast(value);
     if (forecast.fixture_id !== fixtureId || forecast.id !== forecastId) throw new Error("forecast identity mismatch");
     return forecast;
+  }, { signal }),
+  interpretation: (fixtureId: string, forecastId: string, signal?: AbortSignal) => request(`/v1/fixtures/${encodeURIComponent(fixtureId)}/forecasts/${encodeURIComponent(forecastId)}/interpretation`, (value) => {
+    const response = parseInterpretationResponse(value);
+    if (response.fixture_id !== fixtureId || response.forecast_id !== forecastId) throw new Error("interpretation identity mismatch");
+    return response;
+  }, { signal }),
+  marketReliability: (competitionId: string, signal?: AbortSignal) => request(`/v1/competitions/${encodeURIComponent(competitionId)}/market-reliability`, (value) => {
+    const response = parseMarketReliability(value);
+    if (response.competition_id !== competitionId) throw new Error("reliability competition mismatch");
+    return response;
   }, { signal }),
   forecastHistory: (fixtureId: string, signal?: AbortSignal) => request(`/v1/fixtures/${encodeURIComponent(fixtureId)}/forecasts`, (value) => { const rows = parseForecastHistory(value); if (rows.some((row) => row.fixture_id !== fixtureId)) throw new Error("forecast history fixture mismatch"); return rows; }, { signal }),
   performance: (competitionId: string, signal?: AbortSignal) => request(`/v1/competitions/${encodeURIComponent(competitionId)}/performance`, (value) => {

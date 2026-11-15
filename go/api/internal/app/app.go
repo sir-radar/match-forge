@@ -56,6 +56,8 @@ func NewWithSyncRunner(
 	mux.HandleFunc("GET /v1/fixtures/{fixture_id}/context", application.fixtureContext)
 	mux.HandleFunc("GET /v1/fixtures/{fixture_id}/forecasts", application.forecastHistory)
 	mux.HandleFunc("GET /v1/fixtures/{fixture_id}/forecasts/{forecast_id}", application.forecast)
+	mux.HandleFunc("GET /v1/fixtures/{fixture_id}/forecasts/{forecast_id}/interpretation", application.forecastInterpretation)
+	mux.HandleFunc("GET /v1/competitions/{competition_id}/market-reliability", application.marketReliability)
 	mux.HandleFunc("GET /v1/competitions/{competition_id}/standings", application.standings)
 	mux.HandleFunc("GET /v1/competitions/{competition_id}/performance", application.performance)
 	mux.HandleFunc("GET /v1/performance", application.listPerformance)
@@ -113,7 +115,9 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/sync/fotmob", application.startSync(SyncFotMob))
 	mux.HandleFunc("POST /v1/admin/sync/pitchapi", application.startSync(SyncPitchAPI))
 	mux.HandleFunc("POST /v1/admin/sync/all", application.startSync(SyncAllData))
-	application.handler = application.requestDeadline(application.cors(application.adminAccess(mux)))
+	// CORS wraps the deadline so a timed-out response stays readable by the browser;
+	// otherwise the timeout body lacks CORS headers and fetch reports "Failed to fetch".
+	application.handler = application.cors(application.requestDeadline(application.adminAccess(mux)))
 	return application
 }
 
@@ -196,7 +200,10 @@ func (application *App) runOperationalSyncSchedule(ctx context.Context) {
 	}
 	for {
 		for _, syncType := range types {
-			application.enqueueOperationalProvider(ctx, syncType)
+			_, err := application.syncRunner.Start(ctx, scheduledOperationalSyncRequest(syncType, time.Now()))
+			if err != nil && !errors.Is(err, errSyncAlreadyRunning) {
+				application.logger.Warn("scheduled provider sync failed to start", "sync_type", syncType, "error", err)
+			}
 		}
 		application.enqueueExternalSourceSchedule(ctx)
 		select {
@@ -207,15 +214,18 @@ func (application *App) runOperationalSyncSchedule(ctx context.Context) {
 	}
 }
 
-func (application *App) enqueueOperationalProvider(ctx context.Context, syncType SyncType) {
-	lagos := time.FixedZone("Africa/Lagos", 60*60)
-	now := time.Now().In(lagos)
-	_, err := application.syncRunner.Start(ctx, SyncRequest{
-		Type: syncType, Date: now.Format("2006-01-02"),
-		FromDate: now.AddDate(0, 0, -1).Format("2006-01-02"),
-	})
-	if err != nil && !errors.Is(err, errSyncAlreadyRunning) {
-		application.logger.Warn("scheduled provider sync failed to start", "sync_type", syncType, "error", err)
+// operationalSyncLookaheadDays is how many Lagos days after today a scheduled
+// FotMob or PitchAPI sync fetches, so tomorrow's fixtures are available today.
+const operationalSyncLookaheadDays = 1
+
+// scheduledOperationalSyncRequest covers yesterday (late results) through the
+// lookahead day (upcoming fixtures) in the Africa/Lagos product day.
+func scheduledOperationalSyncRequest(syncType SyncType, now time.Time) SyncRequest {
+	lagosNow := now.In(time.FixedZone("Africa/Lagos", 60*60))
+	return SyncRequest{
+		Type:     syncType,
+		Date:     lagosNow.AddDate(0, 0, operationalSyncLookaheadDays).Format("2006-01-02"),
+		FromDate: lagosNow.AddDate(0, 0, -1).Format("2006-01-02"),
 	}
 }
 

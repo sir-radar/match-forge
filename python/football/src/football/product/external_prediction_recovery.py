@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
@@ -12,7 +13,7 @@ from typing import Any
 from uuid import UUID
 
 from psycopg import Connection, Cursor, Error
-from psycopg.errors import ObjectNotInPrerequisiteState
+from psycopg.errors import LockNotAvailable, ObjectNotInPrerequisiteState
 from psycopg.rows import dict_row
 
 from football.product.domain import (
@@ -343,11 +344,8 @@ def reconcile_external_predictions(
             if audit_only:
                 category, association = _inspect_prediction(connection, prediction_id)
             else:
-                category, appended, association = _process_prediction(
-                    connection,
-                    prediction_id,
-                    requested_at,
-                    manual=True,
+                category, appended, association = _process_with_lock_retry(
+                    connection, prediction_id, requested_at
                 )
             associations[association] += 1
         except Error as error:
@@ -437,6 +435,27 @@ def backfill_contextual_associations(
         "counts": dict(counts),
         "associations": dict(associations),
     }
+
+
+# Waits between attempts when manual settlement cannot take a prediction's row
+# lock within lock_timeout (55P03). Report and provider workers hold those locks
+# only briefly, so a transient conflict should not fail the whole run.
+LOCK_RETRY_DELAYS: tuple[float, ...] = (0.5, 1.0, 2.0)
+
+
+def _process_with_lock_retry(
+    connection: Connection[Any], prediction_id: UUID, requested_at: datetime
+) -> tuple[str, int, str]:
+    """Settle one prediction manually, retrying a transient lock timeout."""
+    for delay in (*LOCK_RETRY_DELAYS, None):
+        try:
+            return _process_prediction(connection, prediction_id, requested_at, manual=True)
+        except LockNotAvailable:
+            if delay is None or connection.closed:
+                raise
+            LOGGER.warning("External settlement lock busy for %s; retrying", prediction_id)
+            time.sleep(delay)
+    raise AssertionError("unreachable")
 
 
 def _unrecoverable_settlement_error(connection: Connection[Any], error: Error) -> bool:

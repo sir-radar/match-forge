@@ -194,7 +194,8 @@ repeated requests and avoid all-history refresh fanout.
 ## Pre-P03 result recovery
 
 Go submits `RESULT_RECOVERY` through the existing Admin sync runner. The run
-has the existing bulk-lane lease and publication fence. Python selects
+has its own `RESULT_RECOVERY` sync lane, the sync-run lease and the publication
+fence; see [sync run lanes](../../architecture.md#sync-run-lanes). Python selects
 unresolved canonical fixtures from `football.product_result_recovery_candidates`,
 including past dates outside the live polling window. The four-hour P02 overdue
 threshold selects work without assigning a lifecycle state. A finished score

@@ -1,0 +1,131 @@
+{
+  "contract": "PreP03ScheduledRecoveryEvidenceV1",
+  "decision_id": "AUTHORIZE_PRE_P03_OPERATING_ROLLOUT_V1",
+  "recorded_at": "2026-11-14T23:45:00Z",
+  "verdict": "PRE_P03_READY",
+  "release": {
+    "git_sha": "378f809",
+    "includes": ["#241", "#243", "#245", "#247", "#248", "#242", "#244", "#246"],
+    "migration": "202611150200",
+    "pending_migrations": 0,
+    "result_recovery_interval": {
+      "configured": "30m",
+      "final_observation": "15m",
+      "note": "The owner set 15m for the final observation only and will restore 30m; the interval takes effect at the next full make dev restart."
+    },
+    "api_football_recovery_reserve": 50,
+    "api_football_recovery_window_days": 1
+  },
+  "migrations": [
+    {
+      "version": "202611150100_external_contextual_associations",
+      "applied_at": "2026-11-14T10:40:22Z",
+      "duration_ms": 542,
+      "backup": "pg_dump custom format, 2.7 GB, sha256 1c4596a8e51528ab..., restored in an isolated cluster with P02 identical; migration rehearsed on the restore (443 ms)",
+      "owner_approval": "chat, 14 November: back up and apply"
+    },
+    {
+      "version": "202611150200_external_context_noop_trigger",
+      "applied_at": "2026-11-14T17:21:56Z",
+      "duration_ms": 30,
+      "backup": "schema-only dump sha256 5cee48ad36d160f7... plus the prior function definition; function replacement only, no data change",
+      "owner_approval": "chat, 14 November: cancel and hotfix"
+    }
+  ],
+  "incidents": [
+    {
+      "id": "external-context-alias-trigger",
+      "found": "2026-11-14T13:27Z",
+      "symptom": "Recovery run 9ea4ca76 held one transaction for about an hour; FotMob, PitchAPI and public reports waited on its locks.",
+      "cause": "enqueue_external_context_names (202611150100) widened an empty date range with GREATEST/LEAST, so every no-op team-alias upsert re-queued all 1,604 unmatched predictions (about 3.3M refresh-work and 7.4M report-work updates).",
+      "action": "Run 9ea4ca76 cancelled with owner approval at 13:32Z; fixed by #243 (migration 202611150200).",
+      "verified": "0 refresh-work updates in the 60 s after the fix; alias statements under 1 s."
+    },
+    {
+      "id": "recovery-bulk-lane-race",
+      "found": "2026-11-14T17:23Z",
+      "symptom": "After a restart no recovery run started; the scheduler skipped a whole interval when the bulk lane was busy.",
+      "cause": "RESULT_RECOVERY and the per-minute FORECAST_REFRESH share the BULK lane and their tickers start together; a lane-busy start was ignored.",
+      "action": "Fixed by #245: a lane-busy start retries every minute.",
+      "verified": "19:13:47Z restart: run b83d2a5e cancelled, one new run 504a67fe at 19:14:13Z. 23:29:33Z: cycle 4 started 39 s after a manual history backfill was stopped."
+    },
+    {
+      "id": "reserve-hold-counted-as-failure",
+      "found": "2026-11-14T18:43Z",
+      "symptom": "After API-Football reached the 50-request reserve, every later cycle ended FAILED with PROVIDER_COOLDOWN and 0 requests.",
+      "cause": "The run pre-check read the reserve hold recorded by the previous run as a provider cooldown.",
+      "action": "Fixed by #247.",
+      "verified": "Final cycles report API_FOOTBALL_LIVE_RESERVE without a failure."
+    },
+    {
+      "id": "identity-guard-refusal-counted-as-failure",
+      "found": "2026-11-14T19:45Z",
+      "symptom": "3 of 4 cycles ended FAILED with 1-5 FotMob refusals each by guard_product_history_fixture_identity on duplicates from 22 October to 4 November.",
+      "cause": "The shared operational ingestion counts each guard refusal as a failure.",
+      "action": "Fixed by #248: recovery reports IDENTITY_CONFLICT_BLOCKED without failing; live syncs unchanged.",
+      "verified": "Unit tests fail without the fix; no refusal occurred in the final cycles."
+    }
+  ],
+  "scheduled_cycles": {
+    "final_build": {
+      "git_sha": "378f809",
+      "interval": "15m",
+      "runs": [
+        {"run_id": "1df6f211-403c-4127-88f9-ce485a862c27", "requested_at": "2026-11-14T22:36:30Z", "status": "SUCCEEDED", "requests": {"fotmob": 1, "pitchapi": 0, "api_football": 0}, "errors": {}},
+        {"run_id": "24c2772e-f933-4251-a369-a31c1e4ccceb", "requested_at": "2026-11-14T22:51:30Z", "status": "SUCCEEDED", "requests": {"fotmob": 1, "pitchapi": 0, "api_football": 0}, "errors": {}},
+        {"run_id": "03706645-ad34-443e-9a05-29c9b6ed9610", "requested_at": "2026-11-14T23:06:31Z", "status": "SUCCEEDED", "requests": {"fotmob": 0, "pitchapi": 0, "api_football": 0}, "errors": {}},
+        {"run_id": "26863bc9-34f6-467d-91e9-d5e1b74077a1", "requested_at": "2026-11-14T23:29:33Z", "status": "SUCCEEDED", "requests": {"fotmob": 8, "pitchapi": 0, "api_football": 0}, "errors": {}, "note": "due 23:21:30Z; waited for the bulk lane held by a manual MVP_SYNC and HISTORY_BACKFILL, then started 39 s after the backfill was stopped"}
+      ],
+      "bulk_lane_overlap": 0,
+      "api_football_holds": "API_FOOTBALL_LIVE_RESERVE in every run, none counted as a failure"
+    },
+    "earlier_clean_cycles_30m": [
+      {"window": "08:21-09:21Z", "runs": 3, "build": "before #241"},
+      {"window": "10:47-11:47Z", "runs": 3, "build": "after 202611150100"},
+      {"window": "17:41-18:11Z", "runs": 2, "build": "after #243 and #245", "recovered_same_day": 4}
+    ],
+    "same_day_recovery": {
+      "run_id": "f788c8c6-68ff-4f2e-bd76-1a45d2c13f30",
+      "recovered": 4,
+      "kickoffs": "2026-11-14 11:00-13:00Z",
+      "provider": "api_football",
+      "history_qualified": 4
+    }
+  },
+  "restart": {
+    "controlled_at": "2026-11-14T17:23:18Z",
+    "method": "touch go/api/cmd/api/main.go (mtime only); dev_watch restarted the API",
+    "result": "4 running runs CANCELLED at 17:23:19Z with finish times; no transaction from before the restart remained; readiness returned within seconds. No recovery started, which found the bulk-lane race fixed by #245.",
+    "after_fix": "19:13:47Z deploy restart cancelled recovery b83d2a5e mid-run and exactly one new recovery run started at 19:14:13Z."
+  },
+  "settlement": {
+    "runs": ["9992645d-41f5-40c7-93c2-8ff49d9bfea0", "d6dbe0c8-e803-4ce0-bef3-224cae8faa04"],
+    "examined": 1686,
+    "first_run": "FAILED: 2 predictions hit lock timeouts (55P03) against concurrent syncs; both were already settled",
+    "second_run": "SUCCEEDED",
+    "revisions": {"before": 3513, "after_first_run": 3513, "after_second_run": 3513},
+    "results": {"before": 1121, "after_second_run": 1121},
+    "conclusion": "idempotent; a transient lock timeout fails the whole run (follow-up)"
+  },
+  "identity_apply": {
+    "decision_id_cited": "AUTHORIZE_PRE_P03_IDENTITY_MAPPING_ADMISSION_V1",
+    "applied": "2026-11-14T19:27-19:38Z, owner-run through the Resolution Center using the #244 plan",
+    "requests": {"TEAM_ADMISSION": 40, "COMPETITION_ADMISSION": 8, "TIER1_DUPLICATE": 23},
+    "status": "all 71 APPLIED",
+    "decision_ref": "docs/evidence/owner-decision-authorize-pre-p03-identity-mapping-admission-2026-11-14.json"
+  },
+  "preservation": {
+    "baseline": "rows-before (rollout start, 14 November 04:01Z)",
+    "captured_at": "2026-11-14T23:38:13Z",
+    "p02": "UNCHANGED",
+    "rows_removed": 0,
+    "changes": "additions and normal sync updates only; identity rows match the owner-run identity apply"
+  },
+  "api_football": {"used": 52, "limit": 100, "recovery_stopped_at_reserve": true},
+  "recovered_today": 144,
+  "follow_ups": [
+    "External settlement fails the whole run on a transient lock timeout (55P03); retry or count it per prediction.",
+    "Restore MATCHFORGE_RESULT_RECOVERY_INTERVAL=30m after testing.",
+    "The remaining identity backlog (tier 2/3 REVIEW cases, PitchAPI provisional fixtures) stays with P09."
+  ]
+}

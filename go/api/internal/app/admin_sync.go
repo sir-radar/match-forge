@@ -38,7 +38,13 @@ type syncConflictError struct {
 	ActiveRun SyncRun
 }
 
-func (conflict syncConflictError) Error() string { return errSyncAlreadyRunning.Error() }
+func (conflict syncConflictError) Error() string {
+	if conflict.ActiveRun.Type == "" {
+		return errSyncAlreadyRunning.Error()
+	}
+	return fmt.Sprintf("%s: %s is %s and uses the same data; wait for it to finish or stop it",
+		errSyncAlreadyRunning, conflict.ActiveRun.Type, strings.ToLower(conflict.ActiveRun.Status))
+}
 func (conflict syncConflictError) Unwrap() error { return errSyncAlreadyRunning }
 
 type SyncType string
@@ -321,7 +327,7 @@ func (runner *CommandSyncRunner) enqueueOrJoin(ctx context.Context, request Sync
 	if previous, err := runner.existingBackup(ctx, request, runID); err != nil || previous != nil {
 		return previous, err
 	}
-	return nil, runner.activeRunConflict(ctx)
+	return nil, runner.activeRunConflict(ctx, request.Type)
 }
 
 func (runner *CommandSyncRunner) PendingForecastRefresh(ctx context.Context) (bool, error) {
@@ -359,15 +365,10 @@ func (runner *CommandSyncRunner) enqueue(
 		SET status = 'FAILED', finished_at = clock_timestamp(),
 		    error_message = 'worker lease expired; safe to retry'
 		WHERE status IN ('QUEUED', 'RUNNING')
-		  AND (CASE
-		      WHEN sync_type = 'FOTMOB_SYNC' THEN 'LIVE_FOTMOB'
-		      WHEN sync_type = 'PITCHAPI_SYNC' THEN 'LIVE_PITCHAPI'
-		      WHEN sync_type IN ('CONTEXT_REPORTS','PUBLIC_REPORTS') THEN 'PUBLIC_REPORTS'
-		      ELSE 'BULK'
-		  END) = $1
+		  AND football.sync_run_lanes(sync_type) && football.sync_run_lanes($1)
 		  AND COALESCE(heartbeat_at, requested_at) <
 		      clock_timestamp() - $2 * interval '1 second'
-	`, syncLane(request.Type), int64(syncRunLease/time.Second)); err != nil {
+	`, string(request.Type), int64(syncRunLease/time.Second)); err != nil {
 		return err
 	}
 	transaction, err := runner.pool.Begin(ctx)
@@ -385,19 +386,6 @@ func (runner *CommandSyncRunner) enqueue(
 		return err
 	}
 	return transaction.Commit(ctx)
-}
-
-func syncLane(syncType SyncType) string {
-	switch syncType {
-	case SyncFotMob:
-		return "LIVE_FOTMOB"
-	case SyncPitchAPI:
-		return "LIVE_PITCHAPI"
-	case SyncContextReports, SyncPublicReports:
-		return "PUBLIC_REPORTS"
-	default:
-		return "BULK"
-	}
 }
 
 func syncParameters(request SyncRequest) map[string]interface{} {
@@ -459,10 +447,16 @@ func validateSyncDateRange(dateValue string, fromDateValue string) (*time.Time, 
 	return requestedDate, nil
 }
 
-func (runner *CommandSyncRunner) activeRunConflict(ctx context.Context) error {
+// activeRunConflict names the active run holding a lane this sync type needs.
+// football.sync_run_lanes owns which sync types share data.
+func (runner *CommandSyncRunner) activeRunConflict(ctx context.Context, syncType SyncType) error {
 	activeRun, err := scanSyncRun(runner.pool.QueryRow(
 		ctx,
-		syncRunSelect+" WHERE status IN ('QUEUED', 'RUNNING') ORDER BY requested_at DESC LIMIT 1",
+		syncRunSelect+` WHERE status IN ('QUEUED', 'RUNNING') AND run_id IN (
+			SELECT run_id FROM football.product_sync_run_lane_claims
+			WHERE lane = ANY(football.sync_run_lanes($1))
+		) ORDER BY requested_at DESC LIMIT 1`,
+		string(syncType),
 	))
 	if err != nil {
 		return errSyncAlreadyRunning

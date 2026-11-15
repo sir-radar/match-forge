@@ -7,7 +7,21 @@ import type { HistoricalCoverage, ProviderConfiguration, SyncRun, SyncRunsRespon
 
 export type HistoryProvider = "fotmob" | "pitchapi";
 export type SyncFilters = { date: string; from_date: string; season: string; competition: string; country: string };
-export function syncLane(type: SyncType): string { return type === "FOTMOB_SYNC" ? "LIVE_FOTMOB" : type === "PITCHAPI_SYNC" ? "LIVE_PITCHAPI" : type === "PUBLIC_REPORTS" || type === "CONTEXT_REPORTS" ? "PUBLIC_REPORTS" : "BULK"; }
+// Mirrors football.sync_run_lanes (the database enforces it). Syncs conflict only
+// when their lanes overlap; the first lane keys a sync's errors and submissions.
+const LANES: Partial<Record<SyncType, string[]>> = {
+  FOTMOB_SYNC: ["LIVE_FOTMOB"], PITCHAPI_SYNC: ["LIVE_PITCHAPI"],
+  CONTEXT_REPORTS: ["PUBLIC_REPORTS"], PUBLIC_REPORTS: ["PUBLIC_REPORTS"],
+  RESULT_RECOVERY: ["RESULT_RECOVERY"], FORECAST_REFRESH: ["FORECASTS"],
+  EXTERNAL_PREDICTIONS: ["EXTERNAL_PREDICTIONS"], EXTERNAL_PREDICTION_SETTLEMENT: ["EXTERNAL_PREDICTIONS"],
+  HISTORY_BACKFILL: ["BULK"], MVP_SYNC: ["BULK", "FORECASTS"], OPENFOOTBALL: ["BULK", "FORECASTS"],
+  FOOTBALL_DATA_UK: ["BULK", "FORECASTS"], ALL_DATA: ["BULK", "EXTERNAL_PREDICTIONS", "FORECASTS"],
+};
+export function syncLanes(type: SyncType): string[] { return LANES[type] ?? ["BULK", "EXTERNAL_PREDICTIONS", "FORECASTS", "RESULT_RECOVERY"]; }
+export function syncLane(type: SyncType): string { return syncLanes(type)[0]; }
+function lanesOverlap(left: SyncType, right: SyncType): boolean { const lanes = syncLanes(right); return syncLanes(left).some((lane) => lanes.includes(lane)); }
+const LANE_LABELS: Record<string, string> = { LIVE_FOTMOB: "FotMob", LIVE_PITCHAPI: "PitchAPI", PUBLIC_REPORTS: "Report", RESULT_RECOVERY: "Result recovery", FORECASTS: "Forecast", EXTERNAL_PREDICTIONS: "External prediction" };
+export function laneLabel(lane: string): string { return LANE_LABELS[lane] ?? "Bulk"; }
 function runActive(run: SyncRun): boolean { return run.status === "QUEUED" || run.status === "RUNNING"; }
 
 export function mergeSyncRuns(current: SyncRun[], incoming: SyncRun[]): SyncRun[] {
@@ -50,7 +64,10 @@ function useSyncStatus(initial?: SyncRunsResponse) {
     latestRuns.current = mergeSyncRuns(previous, incoming);
     setRuns(latestRuns.current);
   }, []);
-  const reload = useCallback(async () => {
+  // One failed background poll (an API restart or a slow status query) keeps the
+  // last good status; the error shows when the next poll also fails.
+  const pollFailures = useRef(0);
+  const reload = useCallback(async (background = false) => {
     invalidate();
     const generation = request.current.generation;
     const controller = new AbortController(); request.current.controller = controller;
@@ -64,8 +81,11 @@ function useSyncStatus(initial?: SyncRunsResponse) {
       }
       if (!currentRequest(generation, controller.signal)) return;
       publish(incoming); setCoverage(response.coverage); setProviderConfiguration(response.provider_configuration); setError(null); setAccessDenied(false);
+      pollFailures.current = 0;
     } catch (cause) {
       if (!currentRequest(generation, controller.signal)) return;
+      pollFailures.current++;
+      if (background && pollFailures.current < 2 && !(cause instanceof ApiError && cause.status === 403)) return;
       setError(errorMessage(cause)); setAccessDenied(cause instanceof ApiError && cause.status === 403);
     } finally {
       if (currentRequest(generation, controller.signal)) setLoading(false);
@@ -90,7 +110,7 @@ function useSyncStatus(initial?: SyncRunsResponse) {
     async function poll() {
       if (stopped || polling) return;
       polling = true;
-      await reload();
+      await reload(true);
       polling = false;
       if (!stopped) timer = window.setTimeout(poll, delay());
     }
@@ -109,10 +129,14 @@ export function useSyncAdminState(initialDate: string, initial?: SyncRunsRespons
   const [submitting, setSubmitting] = useState<Record<string, string | undefined>>({});
   const [laneErrors, setLaneErrors] = useState<Record<string, string | undefined>>({});
   const pending = useRef(new Map<string, string>());
-  const laneBusy = (type: SyncType) => active.some((run) => syncLane(run.sync_type) === syncLane(type)) || submitting[syncLane(type)] !== undefined;
+  const submittingLane = (type: SyncType, lanes: Iterable<string>) => syncLanes(type).some((lane) => [...lanes].includes(lane));
+  const laneBusy = (type: SyncType) => active.some((run) => lanesOverlap(run.sync_type, type)) || submittingLane(type, Object.keys(submitting));
   const mutate = async (type: SyncType, action: string, operation: () => Promise<SyncRun>, allowActive = false) => {
     const lane = syncLane(type);
-    if (pending.current.has(lane) || (!allowActive && latestRuns.current.some((run) => runActive(run) && syncLane(run.sync_type) === lane))) return;
+    // A stop needs only its own lane free of another pending request.
+    const blocked = allowActive ? pending.current.has(lane)
+      : submittingLane(type, pending.current.keys()) || latestRuns.current.some((run) => runActive(run) && lanesOverlap(run.sync_type, type));
+    if (blocked) return;
     pending.current.set(lane, action); setSubmitting(Object.fromEntries(pending.current)); setLaneErrors((old) => ({ ...old, [lane]: undefined })); invalidate();
     try {
       const run = await operation();
@@ -152,5 +176,6 @@ function errorMessage(cause: unknown): string {
     return "The running API does not support this action. Restart the API from the current release.";
   }
   if (cause instanceof ApiError) return cause.status >= 500 ? `The API could not start or read the sync. ${cause.message}` : cause.message;
+  if (cause instanceof TypeError) return "Could not reach the MatchForge API. It may be restarting; retry in a moment.";
   return cause instanceof Error ? `Network or response error: ${cause.message}` : "Unknown synchronization error.";
 }

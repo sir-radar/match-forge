@@ -28,6 +28,7 @@ from football.product.football_data_org import (
     FootballDataOrgClient,
 )
 from football.product.identity_crosswalks import FOOTBALL_DATA_COMPETITIONS
+from football.product.sync_progress import ProgressReporter, no_progress
 
 PROVIDER_CODE = "api_football"
 
@@ -229,6 +230,7 @@ class ProductSyncBase:
         self.context_config = context_config or ContextSyncConfig.from_environ(os.environ)
         # Same-team, same-kickoff history collisions handed to identity review.
         self.history_identity_conflicts = 0
+        self.progress: ProgressReporter = no_progress
 
     def _database_now(self) -> datetime:
         row = self.connection.execute("SELECT clock_timestamp()").fetchone()

@@ -169,6 +169,19 @@ def test_normal_report_worker_builds_every_kind_and_horizon_and_corrects_results
         assert connection.execute(
             "SELECT count(*) FROM football.product_read_reports WHERE report_kind='COMPARISON'"
         ).fetchone() == (1,)
+        # Each published forecast gets one immutable interpretation; the forecast
+        # rows themselves are untouched by it.
+        assert connection.execute(
+            """SELECT count(*) FROM football.product_forecasts forecast
+               WHERE NOT EXISTS (SELECT 1 FROM football.product_read_reports report
+                   WHERE report.report_kind='INTERPRETATION'
+                     AND report.scope_id=forecast.forecast_id)"""
+        ).fetchone() == (0,)
+        reliability = connection.execute(
+            "SELECT convert_from(record_bytes,'UTF8')::jsonb FROM football.product_read_reports "
+            "WHERE report_kind='MARKET_RELIABILITY'"
+        ).fetchone()
+        assert reliability is not None and reliability[0]["selections"]
         connection.execute(
             "UPDATE football.product_fixtures SET home_score=0,away_score=3 WHERE fixture_id=%s",
             (FIXTURE,),

@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import record from "../lib/fixtures/forecast-interpretation-v1.json" with { type: "json" };
 
 const competition = { id: "31ba91ba-d228-41f7-b5fd-dd9222aa95dc", name: "Premier League", country: "England", continent: "Europe", division: 1, type: "LEAGUE", season: "2026", availability: { fixtures: true, results: true, standings: true, h2h: true, forecast: true, xg: false, team_stats: false }, availability_status: "FORECAST_AVAILABLE", sources: { fixtures: ["api_football"] } };
 const fixture = { id: "1f3ce86e-743f-49b7-a957-4725495329b1", kickoff_at: "2026-09-29T15:00:00Z", status: "SCHEDULED", home: { id: "bed584cb-1830-42a2-904b-dbf97c526a62", name: "Arsenal", crest_url: null }, away: { id: "780bd040-4ad6-4e40-af03-b2fe9f52e140", name: "Chelsea", crest_url: null }, home_score: null, away_score: null, venue: "Emirates Stadium", round: "Round 6", forecast_availability: "FORECAST_AVAILABLE", forecast: { id: "6b0326f4-bc7c-4ec0-a0ca-b6f0ca6477ea", expected_home_goals: 1.5, expected_away_goals: 1.1, probabilities: { home: .46, draw: .27, away: .27 } } };
@@ -39,6 +40,7 @@ test.beforeEach(async ({ page }) => {
     const payload = url.includes("/v1/competitions?") ? { competitions: [competition] }
       : url.includes("/v1/fixtures?") ? { groups: [{ competition, fixtures: [fixture] }] }
       : url.includes("/context") ? { fixture_id: fixture.id, home_form: [duplicateForm, duplicateForm], away_form: [], h2h: [], h2h_summary: { meetings: 0, home_wins: 0, draws: 0, away_wins: 0, home_goals: 0, away_goals: 0 }, home_team_statistics: null, away_team_statistics: null, standings: [], data_availability: {} }
+      : url.endsWith("/interpretation") ? { fixture_id: fixture.id, forecast_id: fixture.forecast.id, status: "AVAILABLE", interpretation: { ...record, fixture_id: fixture.id, forecast_id: fixture.forecast.id } }
       : url.includes("/forecasts/") ? { ...fixture.forecast, fixture_id: fixture.id, model_label: "MVP_FORECAST", model_algorithm_version: "transferable-rolling-goals-poisson-v1", created_at: "2026-09-29T06:00:00Z", football_cutoff: "2026-09-29T06:00:00Z", knowledge_cutoff: "2026-09-29T06:00:00Z", knowledge_mode: "bitemporal", publication_mode: "MVP_OWNER_AUTHORIZED", score_matrix: [{ home_goals: 1, away_goals: 0, probability: .14 }] }
       : { predictions: [], consensus: [], pagination: {page:1,page_size:20,total_items:0,total_pages:0} };
     await route.fulfill({ json: payload });
@@ -103,7 +105,7 @@ for (const version of ["legacy-compact-index-v1", "compact-buckets-v2"]) {
     await page.getByRole("button", { name: /Arsenal.*Chelsea/ }).click();
     await expect(page.getByText("5+–5+", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("5–5", { exact: true })).toHaveCount(0);
-    await expect(page.getByText(/Most likely score category is/)).toBeVisible();
+    await expect(page.getByText("Aggregate score category").first()).toBeVisible();
   });
 }
 
@@ -248,4 +250,29 @@ test("fixture toolbar and rows reflow without a sidebar", async ({ page }, testI
   await slider.focus(); await slider.press("ArrowRight");
   await expect(slider).toBeFocused();
   await expect(slider).toHaveAttribute("aria-valuenow", "1");
+});
+
+test("market explorer explains the forecast and its markets accessibly", async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on("console", (message) => { if (message.type() === "error") consoleErrors.push(message.text()); });
+  await page.goto("/");
+  await page.getByRole("button", { name: /Arsenal.*Chelsea/ }).click();
+  await expect(page.getByRole("heading", { name: "What MatchForge expects" })).toBeVisible();
+  await expect(page.getByText("The most likely single result is a win for Arsenal at 62.0%.", { exact: false })).toBeVisible();
+  await page.getByRole("tab", { name: "Markets" }).click();
+  await expect(page.getByRole("heading", { name: "Most probable supported outcomes" })).toBeVisible();
+  await page.getByRole("searchbox", { name: "Search markets" }).fill("GG/NG");
+  await expect(page.getByRole("region", { name: "Both teams to score", exact: true })).toBeVisible();
+  await page.getByRole("searchbox", { name: "Search markets" }).fill("");
+  await page.getByRole("button", { name: "Not available" }).click();
+  await expect(page.getByText(/Corner predictions are not yet available/)).toBeVisible();
+  await page.getByRole("button", { name: "All markets" }).click();
+  const width = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(width).toBeLessThanOrEqual(0);
+  const accessibility = await new AxeBuilder({ page }).analyze();
+  expect(accessibility.violations).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+  // The full explorer is taller than a browser screenshot allows on mobile; capture the visible top.
+  await page.getByRole("heading", { name: "Forecast summary" }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `test-results/${test.info().project.name}-market-explorer.png` });
 });

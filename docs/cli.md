@@ -147,7 +147,13 @@ These repairs do not fetch sources or refresh forecasts.
 
 `make fotmob-sync` and `make pitchapi-sync` accept `FROM_DATE` and `DATE`.
 Enable each provider in the local environment before use. Live scheduling
-is opt-in via `MATCHFORGE_OPERATIONAL_SYNC_INTERVAL` (minimum 30 seconds).
+is opt-in via `MATCHFORGE_OPERATIONAL_SYNC_INTERVAL` (minimum 30 seconds) and
+covers yesterday through tomorrow in Africa/Lagos time. While a run is active,
+Admin Data Sync shows its current phase. Each provider row and each 25-fixture
+API-Football chunk commits separately, so concurrent syncs share the identity
+admission lock instead of waiting for a whole day's batch. A scheduled run that
+takes longer than the interval keeps that provider's lane busy, so a short
+interval leaves little room for manual runs.
 Scheduled history is separately opt-in via `MATCHFORGE_HISTORY_SYNC_ENABLED`
 and uses the positive `MATCHFORGE_HISTORY_SYNC_INTERVAL`. History defers to
 live work and respects provider quotas and the configured per-run budgets.

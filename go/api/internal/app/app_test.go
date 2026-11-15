@@ -121,17 +121,11 @@ func TestOperationalScheduleStartsEveryEnabledProviderWithoutBrowserTraffic(t *t
 	}
 }
 
-func TestSyncLanesSeparateLiveProvidersFromBulkWork(t *testing.T) {
-	tests := map[SyncType]string{
-		SyncFotMob:          "LIVE_FOTMOB",
-		SyncPitchAPI:        "LIVE_PITCHAPI",
-		SyncHistoryBackfill: "BULK",
-		SyncAllData:         "BULK",
-	}
-	for syncType, expected := range tests {
-		if actual := syncLane(syncType); actual != expected {
-			t.Errorf("syncLane(%q) = %q, want %q", syncType, actual, expected)
-		}
+func TestScheduledOperationalSyncCoversYesterdayThroughTomorrowInLagos(t *testing.T) {
+	// 23:30 UTC on 14 November is 00:30 on 15 November in Lagos.
+	request := scheduledOperationalSyncRequest(SyncFotMob, time.Date(2026, 11, 14, 23, 30, 0, 0, time.UTC))
+	if request.Type != SyncFotMob || request.FromDate != "2026-11-14" || request.Date != "2026-11-16" {
+		t.Fatalf("scheduled request = %+v, want FotMob from 2026-11-14 through 2026-11-16", request)
 	}
 }
 

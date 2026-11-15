@@ -1,5 +1,7 @@
 """Real-database external imports, correction sequences, bounded work and rollback."""
 
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -752,6 +754,52 @@ def test_manual_settlement_resumes_after_a_row_fails(report_database):
             "ALREADY_SETTLED": 1,
             "NEWLY_SETTLED": 1,
         }
+
+
+def _hold_comparison_locks(url: str, seconds: float) -> threading.Thread:
+    """Hold every comparison work row lock, as a report worker would, for a while."""
+    ready = threading.Event()
+
+    def hold() -> None:
+        with psycopg.connect(url) as holder:
+            holder.execute(
+                "SELECT scope_id FROM football.product_report_refresh_work "
+                "WHERE report_kind='COMPARISON' FOR UPDATE"
+            ).fetchall()
+            ready.set()
+            time.sleep(seconds)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    assert ready.wait(10)
+    return thread
+
+
+def test_manual_settlement_retries_a_transient_lock_timeout(report_database):
+    from football.product.external_prediction_recovery import reconcile_external_predictions
+
+    with psycopg.connect(report_database) as c:
+        assert import_predictions(c, (selection(selection="AWAY_WIN"),)) == 1
+        c.commit()
+        # Longer than the 2 s lock_timeout, shorter than the retries.
+        holder = _hold_comparison_locks(report_database, 3)
+        summary = reconcile_external_predictions(c, datetime.now(UTC))
+        holder.join()
+        assert "FAILED" not in summary["counts"]
+        assert summary["counts"].get("NEWLY_SETTLED", 0) >= 1
+
+
+def test_manual_settlement_still_fails_a_lock_that_is_never_released(report_database, monkeypatch):
+    from football.product import external_prediction_recovery as recovery
+
+    monkeypatch.setattr(recovery, "LOCK_RETRY_DELAYS", (0.0,))
+    with psycopg.connect(report_database) as c:
+        assert import_predictions(c, (selection(selection="AWAY_WIN"),)) == 1
+        c.commit()
+        holder = _hold_comparison_locks(report_database, 6)
+        summary = recovery.reconcile_external_predictions(c, datetime.now(UTC))
+        holder.join()
+        assert summary["counts"].get("FAILED", 0) >= 1
 
 
 def test_manual_and_scheduled_settlement_converge(report_database):

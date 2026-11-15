@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureExplorer } from "@/components/fixture-explorer";
 import { parseFixtureGroups, parseForecast } from "@/lib/contracts";
 import { ExpandedFixture } from "@/components/expanded-fixture";
+import record from "@/lib/fixtures/forecast-interpretation-v1.json";
 
 const competition = {
   id: "league-1", name: "Premier League", country: "England", continent: "Europe", division: 1,
@@ -17,6 +18,8 @@ const fixture = {
 };
 
 const forecast = { ...fixture.forecast, probabilities: { ...fixture.forecast.probabilities, total_over_2_5: .51, total_under_2_5: .49, btts_yes: .55, home_clean_sheet: .33, away_clean_sheet: .22 }, fixture_id: fixture.id, model_label: "MVP_FORECAST", model_algorithm_version: "transferable-rolling-goals-poisson-v1", created_at: "2026-09-29T06:00:00Z", football_cutoff: "2026-09-29T06:00:00Z", knowledge_cutoff: "2026-09-29T06:00:00Z", knowledge_mode: "bitemporal", publication_mode: "MVP_OWNER_AUTHORIZED", score_matrix: [{ home_goals: 1, away_goals: 0, probability: .14 }] };
+const interpretation = { fixture_id: fixture.id, forecast_id: "forecast-1", status: "AVAILABLE", interpretation: { ...record, fixture_id: fixture.id, forecast_id: "forecast-1" } };
+const forecastRequests = () => vi.mocked(fetch).mock.calls.filter(([input]) => /\/forecasts\/[^/]+$/.test(String(input))).length;
 const context = { fixture_id: fixture.id, home_form: [], away_form: [], h2h: [], h2h_summary: { meetings: 0, home_wins: 0, draws: 0, away_wins: 0, home_goals: 0, away_goals: 0 }, home_team_statistics: null, away_team_statistics: null, standings: [], data_availability: { recent_form: false, h2h: false, standings: false, team_stats: false } };
 const liveMatch = {
   fixture_id: fixture.id, status: "FINISHED", home: fixture.home, away: fixture.away,
@@ -41,7 +44,7 @@ describe("FixtureExplorer", () => {
       const responses = [
         ["/v1/competitions?", { competitions: [competition] }],
         ["/v1/fixtures?", { date: "2026-09-29", groups: [{ competition, fixtures: [fixture] }] }],
-        ["/context", context], ["/live", liveMatch], ["/forecasts/", forecast],
+        ["/context", context], ["/live", liveMatch], ["/interpretation", interpretation], ["/forecasts/", forecast],
         ["external-predictions", { predictions: [] }],
       ] as const;
       const payload = responses.find(([path]) => url.includes(path))?.[1] ?? {};
@@ -82,7 +85,7 @@ describe("FixtureExplorer", () => {
     const view = render(<ExpandedFixture fixture={group.fixtures[0]} competition={group.competition} />);
     await waitFor(() => expect(oldSignal).toBeDefined());
     view.rerender(<ExpandedFixture fixture={{ ...group.fixtures[0], forecast: { ...group.fixtures[0].forecast! } }} competition={group.competition} />);
-    expect(vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes("/forecasts/")).length).toBe(1);
+    expect(forecastRequests()).toBe(1);
     expect(oldSignal!.aborted).toBe(false);
     view.rerender(<ExpandedFixture fixture={{ ...group.fixtures[0], forecast: { ...group.fixtures[0].forecast!, id: "forecast-2" } }} competition={group.competition} />);
     expect(oldSignal!.aborted).toBe(true);
@@ -168,9 +171,10 @@ describe("FixtureExplorer", () => {
     expect(row).toHaveAttribute("aria-expanded", "true");
     expect(await screen.findByRole("tab", { name: "Score matrix" })).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText("Forecast record")).toBeInTheDocument());
-    expect(screen.getByRole("heading", { name: "MatchForge interpretation" })).toBeInTheDocument();
-    expect(screen.getByText(/Arsenal win is the single most likely result at 46.0%/)).toBeInTheDocument();
-    expect(screen.getByText(/Most likely exact score is/).closest("p")).toHaveTextContent("Most likely exact score is 1–0 at 14.0%");
+    expect(await screen.findByRole("heading", { name: "What MatchForge expects" })).toBeInTheDocument();
+    // Statements come from the backend record with team names substituted, never computed here.
+    expect(screen.getByText("The most likely single result is a win for Arsenal at 62.0%. That is more than half of the forecast's probability.")).toBeInTheDocument();
+    expect(screen.queryByText(/\{home\}|\{away\}/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Score matrix" }));
     expect(screen.getByText("0–3 goals · fixed intensity scale: 0–20%")).toBeInTheDocument();
   });
@@ -185,12 +189,14 @@ describe("FixtureExplorer", () => {
       const url = String(input);
       const payload = url.includes("/v1/competitions?") ? { competitions: [competition] }
         : url.includes("/v1/fixtures?") ? { groups: [{ competition, fixtures: [fixture] }] }
-        : url.includes("/context") ? context : tailForecast;
+        : url.includes("/context") ? context : url.includes("/interpretation") ? { ...interpretation, status: "PENDING", interpretation: null } : tailForecast;
       return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
     }));
     render(<FixtureExplorer initialDate="2026-09-29" />);
     fireEvent.click(await screen.findByRole("button", { name: /Arsenal.*Chelsea/s }));
-    await waitFor(() => expect(screen.getByText(/Most likely score category is/).closest("p")).toHaveTextContent("5+–5+ at 70.0%"));
+    await waitFor(() => expect(screen.getByText("Aggregate score category")).toBeInTheDocument());
+    expect(screen.getAllByText("5+–5+")[0].closest("div")).toHaveTextContent("70.0%");
+    expect(screen.getByText("Interpretation not ready")).toBeInTheDocument();
     expect(screen.queryByText("5–5")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Score matrix" }));
     expect(screen.getByText("5+–5+")).toBeInTheDocument();
@@ -273,7 +279,7 @@ describe("FixtureExplorer", () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
       expect(contextRequests).toBe(2);
       expect(screen.getByText("W")).toBeInTheDocument();
-      expect(vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes("/forecasts/")).length).toBe(1);
+      expect(forecastRequests()).toBe(1);
       view.unmount();
       await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
       expect(contextRequests).toBe(2);
@@ -422,14 +428,28 @@ describe("FixtureExplorer", () => {
     expect(screen.getByRole("button", { name: /Live 0/ })).toBeInTheDocument();
   });
 
-  it("renders stored market probabilities with their declared labels", async () => {
+  it("keeps the published market view while the interpretation is pending", async () => {
+    const original = fetch;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, options?: RequestInit) => String(input).endsWith("/interpretation")
+      ? Promise.resolve(new Response(JSON.stringify({ ...interpretation, status: "PENDING", interpretation: null }))) : original(input, options)));
     const group = parseFixtureGroups({ groups: [{ competition, fixtures: [fixture] }] })[0];
     render(<ExpandedFixture fixture={group.fixtures[0]} competition={group.competition} />);
     fireEvent.click(screen.getByRole("tab", { name: "Markets" }));
+    expect(await screen.findByText("Interpretation not ready")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(await screen.findByText("51.0%")).toBeInTheDocument();
     expect(screen.getByText("55.0%")).toBeInTheDocument();
     expect(screen.getByText("33.0%")).toBeInTheDocument();
     expect(screen.getByText("22.0%")).toBeInTheDocument();
+  });
+
+  it("shows the market explorer for the same forecast revision", async () => {
+    const group = parseFixtureGroups({ groups: [{ competition, fixtures: [fixture] }] })[0];
+    render(<ExpandedFixture fixture={group.fixtures[0]} competition={group.competition} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Markets" }));
+    expect(await screen.findByRole("heading", { name: "Most probable supported outcomes" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Double chance" })).toBeInTheDocument();
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith("/fixtures/fixture-1/forecasts/forecast-1/interpretation"))).toBe(true);
   });
 
   it("orders incidents by time and added time, preserves tied provider order and keeps unknown times last", async () => {

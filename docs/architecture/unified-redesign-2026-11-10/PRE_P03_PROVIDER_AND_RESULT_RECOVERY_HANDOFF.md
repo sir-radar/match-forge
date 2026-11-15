@@ -1,6 +1,6 @@
 # Pre-P03 provider and result recovery handoff
 
-**Verdict: PRE_P03_BLOCKED.** The merged code is `PRE_P03_CODE_READY` (PR #231 merged as `6e4b85c`, CI green). The operating rollout began on 14 November under `AUTHORIZE_PRE_P03_OPERATING_ROLLOUT_V1` and stopped on two defects; see [13. Rollout](#13-rollout) and the [rollout evidence](../../evidence/pre-p03-operating-rollout-2026-11-14.json).
+**Verdict: PRE_P03_READY** (14 November 2026). The merged code is `PRE_P03_CODE_READY` (PR #231 merged as `6e4b85c`, CI green). The operating rollout under `AUTHORIZE_PRE_P03_OPERATING_ROLLOUT_V1` is applied on build `378f809`. Scheduled recovery runs on operating data and has recovered same-day results; see [13. Rollout](#13-rollout), the [rollout evidence](../../evidence/pre-p03-operating-rollout-2026-11-14.json) and the [scheduled recovery evidence](../../evidence/pre-p03-scheduled-recovery-2026-11-14.json).
 
 | State | Status |
 | --- | --- |
@@ -72,7 +72,11 @@ Settlement has one owner, used by the sync, operational and recovery paths. It
 needs no internal forecast, honours PR #230's fixture association and source
 date rules, re-evaluates a corrected result once, and is idempotent on retry and
 under concurrent manual and scheduled runs. Recovery, settlement and history
-backfill share the bulk lane and never run together.
+backfill each claim a different lane (`RESULT_RECOVERY`, `EXTERNAL_PREDICTIONS`
+and `BULK`), so they can run together. Settlement still never overlaps
+external prediction collection or `ALL_DATA`. Until per-run lane claims
+replaced the single bulk lane, these three shared that lane and never ran
+together; see [sync run lanes](../../architecture.md#sync-run-lanes).
 
 ## 10. Request and resource cost
 
@@ -170,6 +174,34 @@ Scheduled recovery needs the live-sync reserve in PR #237 first.
   follow-ups preview QUALIFIED.
 - See the [evidence](../../evidence/pre-p03-identity-remediation-2026-11-14.json).
 
+**14 November, evening: scheduled recovery verified (`PRE_P03_READY`).**
+See the [scheduled recovery evidence](../../evidence/pre-p03-scheduled-recovery-2026-11-14.json).
+
+- Migrations `202611150100_external_contextual_associations` (behind a verified
+  full dump and restore) and `202611150200_external_context_noop_trigger` were
+  applied.
+- Four defects found while observing were fixed and deployed:
+  1. #243: a no-op team-alias upsert re-queued every unmatched prediction and
+     stalled operating for an hour.
+  2. #245: a recovery start that found the bulk lane busy skipped a whole
+     interval.
+  3. #247: the live-sync reserve hold failed later runs.
+  4. #248: history identity-guard refusals failed runs.
+- On build `378f809`, four consecutive scheduled cycles succeeded with no
+  errors and no bulk-lane overlap. The owner set a 15m test interval for this
+  observation; the configured interval is 30m.
+- A scheduled run recovered 4 same-day results (kickoffs 11:00–13:00 UTC)
+  with qualified history.
+- Restart test: a restart mid-run cancels the run cleanly and exactly one new
+  run starts.
+- Settlement re-run added no revisions.
+- API-Football stopped at the 50-request reserve (52 of 100 used, including
+  live syncs).
+- The owner applied 71 identity requests from the #244 plan through the
+  Resolution Center under `AUTHORIZE_PRE_P03_IDENTITY_MAPPING_ADMISSION_V1`
+  ([record](../../evidence/owner-decision-authorize-pre-p03-identity-mapping-admission-2026-11-14.json)).
+- P02 is unchanged, and no protected row was removed.
+
 Original preflight list:
 
 - [x] PR #230 merged (`bdb75ab`).
@@ -211,12 +243,13 @@ Activation, after authorization:
 
 ## 14. Outstanding owner decisions
 
-Items 2 and 3 below were decided on 14 November. Open now:
+Items 2 and 3 below were decided on 14 November, and the rollout is complete.
+Open follow-ups:
 
-- review and merge PR #232 and PR #233;
-- choose the API-Football recovery fix (skip or long-defer dates outside the
-  plan's window, and record the rejection text);
-- then resume the rollout from settlement verification and scheduled recovery.
+- restore `MATCHFORGE_RESULT_RECOVERY_INTERVAL=30m` after the 15m test (done
+  in the local `.env`; takes effect at the next `make dev` restart);
+- external settlement fails the whole run on a transient lock timeout
+  (`55P03`); retry it, or count it per prediction.
 
 The list as written before the rollout:
 
@@ -230,13 +263,14 @@ The list as written before the rollout:
 3. **Operating rollout:** apply the migration, deploy the merge build and run
    the activation steps above.
 
-`docs/project-status.json` records `PRE_P03_BLOCKED` with operating rollout
-`PARTIALLY_APPLIED_STOPPED`.
+`docs/project-status.json` records `PRE_P03_READY` with operating rollout
+`APPLIED`.
 
 ## 15. P03 readiness
 
-**PRE_P03_BLOCKED.** P03 must not start until recovery runs on operating data
-and same-day results are verified (`PRE_P03_READY`). P03 inherits the contracts
+**PRE_P03_READY** (14 November 2026). Recovery runs on a schedule on operating
+data, and a scheduled run recovered same-day results. Starting P03 still needs
+owner authorization. P03 inherits the contracts
 `202611140100_result_recovery`, `football.product_result_recovery_candidates`,
 `football.product_result_recovery_state`, the date lease rows in
 `football.product_provider_refresh_state` and
