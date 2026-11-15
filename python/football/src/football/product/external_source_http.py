@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import ipaddress
+import re
 import socket
 import ssl
 from dataclasses import dataclass
@@ -15,6 +16,11 @@ from football.product.external_source_config import MAX_SAMPLE_BYTES
 USER_AGENT = "MatchForgeExternalSources"
 _TIMEOUT = 5
 _MAX_REDIRECTS = 2
+_MAX_REQUESTS = 18
+_HOST = re.compile(
+    r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+    r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?"
+)
 _REDIRECTS = {301, 302, 303, 307, 308}
 _ALLOWED_TYPES = {
     "text/html",
@@ -51,7 +57,7 @@ def source_url(value: str) -> SplitResult:
         raise ValueError("Use an HTTPS URL on the default port")
     if not url.hostname or url.username or url.password or url.fragment:
         raise ValueError("Website URL must exclude credentials and fragments")
-    if "." not in url.hostname or url.hostname.endswith(".") or not url.hostname.isascii():
+    if not _HOST.fullmatch(url.hostname):
         raise ValueError("Use a public DNS hostname")
     if url.hostname.endswith((".local", ".localhost", ".internal", ".test", ".invalid")):
         raise ValueError("Use a public DNS hostname")
@@ -131,10 +137,13 @@ def _read(
     *,
     robots: bool = False,
     policy: RobotFileParser | None = None,
+    request_limit: int = _MAX_REQUESTS,
 ) -> Page:
     origin = source_url(value)
     url = origin
     for count in range(1, _MAX_REDIRECTS + 2):
+        if count > request_limit:
+            raise SourceAccessError("REQUEST_LIMIT", "The source exceeded the request budget")
         if policy and not policy.can_fetch(USER_AGENT, url.geturl()):
             raise SourceAccessError("ROBOTS_DENIED", "Source robots policy excludes this page")
         status, location, content_type, body = _request(url)
@@ -176,7 +185,10 @@ class SourceReader:
                 "RESTRICTED_DESTINATION", "Page is outside the approved hostname"
             )
         try:
-            return self._record(_read(value, policy=self._robots()))
+            policy = self._robots()
+            return self._record(
+                _read(value, policy=policy, request_limit=_MAX_REQUESTS - self.requests)
+            )
         except (ssl.SSLError, socket.gaierror, http.client.HTTPException, TimeoutError) as error:
             raise SourceAccessError(
                 "TRANSPORT_FAILED", "Source did not return a valid HTTPS response"

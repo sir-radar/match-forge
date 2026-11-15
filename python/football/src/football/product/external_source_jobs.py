@@ -6,7 +6,7 @@ import json
 import os
 from collections import Counter
 from dataclasses import asdict, dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 from urllib.parse import urljoin
 
@@ -28,6 +28,7 @@ class Source:
     version: int | None
     configuration: object
     rights_review: str | None
+    reviewed_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -57,7 +58,7 @@ def read_source(connection: Connection[Any], code: str, *, approved: bool = Fals
     pointer = "approved_version" if approved else "candidate_version"
     value = connection.execute(
         f"""SELECT registry.source_code, registry.base_url, settings.engine, settings.{pointer},
-                   version.configuration, settings.rights_review
+                   version.configuration, settings.rights_review, settings.reviewed_at
         FROM football.external_source_settings settings
         JOIN football.external_prediction_sources registry USING(source_code)
         LEFT JOIN football.external_source_versions version
@@ -166,6 +167,9 @@ def run_review(
             sample = sample_source(source, day, today)
             evidence = sample.evidence()
             status = "PASSED" if sample.passed else "FAILED"
+            evidence["access_reviewed_at"] = (
+                source.reviewed_at.isoformat() if source.reviewed_at else None
+            )
             if not sample.rows and not sample.empty:
                 evidence["issue"] = "No verified prediction rows for the selected date"
     except (OSError, ValueError, RecursionError) as error:

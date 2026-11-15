@@ -108,7 +108,7 @@ func externalTestsPass(ctx context.Context, tx pgx.Tx, code string, state extern
 		AND bool_or((evidence->>'accepted')::integer>0) FROM (
 		    SELECT DISTINCT ON (prediction_date) status,evidence FROM football.external_source_reviews
 		    WHERE source_code=$1 AND configuration_version IS NOT DISTINCT FROM $2::integer
-		      AND recorded_at >= $3 AND operation='TEST'
+		      AND (evidence->>'access_reviewed_at')::timestamptz=$3 AND operation='TEST'
 		    ORDER BY prediction_date,recorded_at DESC,review_id DESC
 		) current_tests`, code, state.Candidate, state.ReviewedAt).Scan(&ready)
 	return ready, err

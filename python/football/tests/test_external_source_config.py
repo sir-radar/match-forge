@@ -70,6 +70,8 @@ def test_configuration_rejects_prices_and_unsanctioned_destinations() -> None:
     config = candidate("json", "", FIELDS, timezone="UTC")
     with pytest.raises(ValueError, match="Odds"):
         validate_config({**config, "fields": {**FIELDS, "selection": "odds"}})
+    with pytest.raises(ValueError, match="Prices"):
+        validate_config({**config, "aliases": {"9.74": "Home"}})
     with pytest.raises(ValueError, match="relative"):
         validate_config({**config, "page_path": "//example.net/"})
     with pytest.raises(ValueError, match="timezone"):
@@ -81,6 +83,7 @@ def test_configuration_rejects_prices_and_unsanctioned_destinations() -> None:
     [
         "http://example.com",
         "https://127.0.0.1:4430",
+        "https://127.0.0.1",
         "https://foo.local",
         "https://user@example.com",
     ],

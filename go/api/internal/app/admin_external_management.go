@@ -96,6 +96,10 @@ func (application *App) externalSourceAction(response http.ResponseWriter, reque
 		return
 	}
 	code := request.PathValue("code")
+	if (code == "") != (input.Action == "create") {
+		application.publicError(response, http.StatusBadRequest, "Source action does not match this route")
+		return
+	}
 	if input.Action == "create" {
 		code = externalCodeForURL(input.URL)
 	}

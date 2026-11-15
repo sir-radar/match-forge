@@ -273,6 +273,12 @@ func readExternalSourceMetrics(ctx context.Context, reader externalSourceReader,
 	if codes != nil {
 		statement = addExternalSourceScope(statement, &args, "source", codes)
 	}
+	if filters.PublicRegistry {
+		statement += ` AND NOT EXISTS (
+			SELECT 1 FROM football.external_source_settings settings
+			WHERE settings.source_code=source.source_code AND settings.engine='DECLARATIVE'
+			AND NOT source.public_predictions)`
+	}
 	statement += " ORDER BY source.name,source.source_code"
 	rows, err := reader.Query(ctx, statement, args...)
 	if err != nil {

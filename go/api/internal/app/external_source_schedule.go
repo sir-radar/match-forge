@@ -3,11 +3,15 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
 
 	"github.com/jackc/pgx/v5"
 )
 
 func (application *App) enqueueExternalSourceSchedule(ctx context.Context) {
+	if mode := os.Getenv("EXTERNAL_PREDICTION_USAGE_MODE"); mode != "" && mode != "PRIVATE_LOCAL" {
+		return
+	}
 	runner, ok := application.syncRunner.(*CommandSyncRunner)
 	if !ok {
 		return

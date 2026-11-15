@@ -538,6 +538,11 @@ func (runner *CommandSyncRunner) executeAction(ctx context.Context, runID string
 	if request.Type == SyncStorageLifecycle {
 		return runner.storageReview(ctx, runID)
 	}
+	if request.Type == SyncExternalPredictions {
+		bounded, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		defer cancel()
+		return runner.runCommand(bounded, runID, args, logFile, false)
+	}
 	return runner.runCommand(ctx, runID, args, logFile, request.Type == SyncManualBackup)
 }
 

@@ -50,8 +50,9 @@ func verifyExternalApprovalEvidence(t *testing.T, store *PostgresProductStore, c
 	}
 	_, err := store.pool.Exec(context.Background(), `INSERT INTO football.external_source_reviews
 		(source_code,configuration_version,operation,prediction_date,status,evidence)
-		SELECT $1,1,'TEST',day,'PASSED','{"accepted":1}'
-		FROM (VALUES (DATE '2026-11-14'), (DATE '2026-11-15')) AS dates(day)`, code)
+		SELECT $1,1,'TEST',day,'PASSED',jsonb_build_object('accepted',1,'access_reviewed_at',reviewed_at)
+		FROM (VALUES (DATE '2026-11-14'), (DATE '2026-11-15')) AS dates(day)
+		CROSS JOIN football.external_source_settings WHERE source_code=$1`, code)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1433,6 +1433,14 @@ existing market normalizer. Test previews store only normalized fields plus
 counts and issue codes. Site HTML is held in memory. Pages that require scripts,
 credentials or unsupported navigation need a reviewed deployed adapter.
 
+Managed public-page reads use HTTPS with certificate verification for the
+approved hostname. DNS answers must all be public. Connections use the
+validated address, and each redirect must stay on that hostname and obey
+robots policy. Each review or collection checks access again. The request
+and response limits bound a source sample, and the sync runner stops an
+external job after three minutes. Approval binds the access-review timestamp
+that the test actually used.
+
 Retirement stops new collection and keeps the original source identity,
 versions, picks, associations, settlements and recorded attempts. Reactivation
 requires a new access review and new passing tests. Restoring an approved

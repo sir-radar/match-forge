@@ -39,6 +39,7 @@ FIELD_NAMES = (
 )
 MAX_ROWS = 1000
 MAX_SAMPLE_BYTES = 2_000_000
+PRICE_FIELD = re.compile(r"(?:^|[.\/#_\s-])(?:odds?|price|bookmaker)(?:$|[.\/#_\s@-])", re.I)
 SELECTOR = re.compile(r"(?P<tag>[a-z][a-z0-9-]*)?(?:\.(?P<class>[\w-]+))?(?:#(?P<id>[\w-]+))?")
 
 
@@ -108,10 +109,10 @@ def validate_config(value: object) -> Config:
         ZoneInfo(config["timezone"])
     except (ValueError, ZoneInfoNotFoundError) as error:
         raise ValueError("Use a valid IANA timezone") from error
-    if any(
-        "odds" in key.casefold() or "price" in key.casefold() for key in config["fields"].values()
-    ):
+    if any(PRICE_FIELD.search(key) for key in config["fields"].values()):
         raise ValueError("Odds and price fields are excluded")
+    if any(re.fullmatch(r"[0-9]+[.,][0-9]+", key) for key in config["aliases"]):
+        raise ValueError("Prices cannot be mapped as market labels")
     if not all(map_external_market(value) for value in config["aliases"].values()):
         raise ValueError("Market aliases must map to a recognized selection")
     validate_page_path(config["page_path"])
