@@ -63,6 +63,9 @@ const (
 
 type SyncRequest struct {
 	Type                    SyncType `json:"sync_type"`
+	ExternalSource          string   `json:"source,omitempty"`
+	ExternalOperation       string   `json:"source_operation,omitempty"`
+	ExternalTimezone        string   `json:"source_timezone,omitempty"`
 	StorageScheduleSlot     string   `json:"-"`
 	Date                    string   `json:"date,omitempty"`
 	FixtureID               string   `json:"fixture_id,omitempty"`
@@ -418,7 +421,10 @@ func syncParameters(request SyncRequest) map[string]interface{} {
 		"retry_of_run_id": request.RetryOf, "provider": request.HistoryProvider,
 		"initiator": request.Initiator,
 		"scope":     request.BackupScope, "unavailable_sha256": request.BackupUnavailableSHA256,
-		"governed_sha256": request.BackupGovernedSHA256,
+		"governed_sha256":  request.BackupGovernedSHA256,
+		"source":           request.ExternalSource,
+		"source_operation": request.ExternalOperation,
+		"source_timezone":  request.ExternalTimezone,
 	} {
 		if value != "" {
 			parameters[key] = value
@@ -773,6 +779,9 @@ func syncRequestFromRun(run SyncRun) SyncRequest {
 	request.Country = stringParameter(run.Parameters, "country")
 	request.ScheduledHistory, _ = run.Parameters["scheduled_history"].(bool)
 	request.RefreshHistory, _ = run.Parameters["refresh"].(bool)
+	request.ExternalSource = stringParameter(run.Parameters, "source")
+	request.ExternalOperation = stringParameter(run.Parameters, "source_operation")
+	request.ExternalTimezone = stringParameter(run.Parameters, "source_timezone")
 	request.PendingOnly, _ = run.Parameters["pending_only"].(bool)
 	return request
 }
@@ -1217,6 +1226,7 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 	args := []string{".tools/bin/uv", "run", "python", "-m", "football.product.cli", command}
 	args = appendSyncDateArgs(args, request)
 	args = appendSyncSelectorArgs(args, request)
+	args = appendExternalSyncArgs(args, request)
 	if request.Type == SyncHistoryBackfill {
 		if request.HistoryProvider != "" {
 			args = append(args, "--provider-only", request.HistoryProvider)
@@ -1235,6 +1245,16 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		args = append(args, "--pending-only")
 	}
 	return args, nil
+}
+
+func appendExternalSyncArgs(args []string, request SyncRequest) []string {
+	if request.Type == SyncExternalPredictions && request.ExternalSource != "" {
+		args = append(args, "--source", request.ExternalSource)
+		if request.ExternalOperation != "" {
+			args = append(args, "--source-operation", request.ExternalOperation, "--source-timezone", request.ExternalTimezone)
+		}
+	}
+	return args
 }
 
 func appendSyncDateArgs(args []string, request SyncRequest) []string {

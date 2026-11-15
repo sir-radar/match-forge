@@ -188,6 +188,65 @@ paths:
         '400': { description: Invalid date, search or pagination }
         '403': { $ref: '#/components/responses/AdminDenied' }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/admin/external-sources/actions:
+    post:
+      operationId: createExternalSourceDraft
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, url]
+              properties:
+                action: { const: create }
+                url: { type: string, format: uri, maxLength: 1024 }
+                name: { type: string, maxLength: 120 }
+      responses:
+        '200': { description: Draft source code }
+        '400': { description: Invalid source URL or name }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '409': { description: Source already exists }
+  /v1/admin/external-sources/{code}/management:
+    parameters:
+      - { name: code, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: readExternalSourceManagement
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      responses:
+        '200': { description: Lifecycle, version pointers, saved mapping, recent reviews and history }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '404': { description: Source not registered for management }
+  /v1/admin/external-sources/{code}/actions:
+    parameters:
+      - { name: code, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: changeExternalSource
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action]
+              properties:
+                action: { enum: [configure, inspect, test, review_access, activate] }
+                version: { type: [integer, 'null'], minimum: 1 }
+                configuration: { type: object }
+                date: { type: string, format: date }
+                timezone: { type: string }
+                confirmed: { type: boolean }
+                reason: { type: string, maxLength: 1000 }
+      responses:
+        '200': { description: Source updated }
+        '202': { description: Existing sync runner job accepted }
+        '400': { description: Invalid action }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '409': { description: Revision changed or action is blocked }
   /v1/admin/external-sources/activity:
     get:
       operationId: listAdminExternalCollectionActivity

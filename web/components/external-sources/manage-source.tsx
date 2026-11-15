@@ -1,0 +1,195 @@
+"use client";
+
+import { useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
+import type { ManagedSourceData, SourceReview } from "./source-management";
+
+const button = "mf-button";
+const controls = "flex flex-wrap items-end gap-3";
+const input = "rounded-sm border border-[var(--line)] bg-[var(--low)] p-2";
+
+async function submit(code: string, data: object, credential?: string) {
+  const endpoint = code ? `${encodeURIComponent(code)}/actions` : "actions";
+  const response = await fetch(`/admin/api/external-sources/${endpoint}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(credential ? { Authorization: `Bearer ${credential}` } : {}) },
+    body: JSON.stringify(data),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(typeof result.error === "string" ? result.error : "Source request failed");
+  return result as { source?: string; run_id?: string };
+}
+
+export function AddExternalSource({ day }: { day: string }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function create(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    setError("");
+    setBusy(true);
+    try {
+      const { source } = await submit("", { action: "create", name: fields.get("name"), url: fields.get("url") });
+      if (!source) throw new Error("The API did not return a source");
+      try {
+        await submit(source, { action: "inspect", timezone: "UTC" });
+      } finally {
+        router.push(`?date=${day}&manage=${encodeURIComponent(source)}#manage-source`);
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Source request failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <details className="mb-4">
+    <summary className="inline-flex min-h-11 cursor-pointer items-center underline">Add Source</summary>
+    <form className={controls} onSubmit={create}>
+      <label>Prediction page URL<input className={input} name="url" type="url" required maxLength={1024} placeholder="https://" /></label>
+      <label>Source name (optional)<input className={input} name="name" maxLength={120} /></label>
+      <button className={button} disabled={busy}>Create source draft</button>
+      {error && <p role="alert">{error}</p>}
+    </form>
+  </details>;
+}
+
+export function ManageExternalSource({ source, day }: { source: ManagedSourceData; day: string }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [date, setDate] = useState(day);
+  const [timezone, setTimezone] = useState("UTC");
+  const [configuration, setConfiguration] = useState(source.configuration);
+  const [credential, setCredential] = useState("");
+  const [reason, setReason] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+
+  async function apply(action: string, extras: object = {}, owner = false) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await submit(source.code, {
+        action, version: source.candidate_version, ...extras,
+        ...(owner ? { reason, confirmed } : {}),
+      }, owner ? credential : undefined);
+      setNotice(result.run_id ? "Job queued. Refresh when the run finishes." : "Source updated.");
+      if (owner) {
+        setCredential("");
+        setConfirmed(false);
+      }
+      router.refresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Source request failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const editable = source.engine === "DECLARATIVE" && source.lifecycle !== "RETIRED";
+  const canTest = (editable && !!source.configuration && !!source.rights_review) || source.engine === "CUSTOM";
+  const ownerDisabled = busy || !credential || !reason.trim() || !confirmed;
+  return <section id="manage-source" className="space-y-4 rounded border border-[var(--line)] p-4" aria-labelledby="source-management-title">
+    <h2 id="source-management-title">{source.name}</h2>
+    <p>{source.lifecycle.toLowerCase().replaceAll("_", " ")} · {source.engine.toLowerCase()}</p>
+    <p className="mf-muted">Candidate {source.candidate_version ?? "unconfigured"} · Approved {source.approved_version ?? "none"}</p>
+    {editable && <div className={controls}>
+      <label>Source timezone<input className={input} value={timezone} onChange={(event) => setTimezone(event.target.value)} maxLength={100} /></label>
+      <button type="button" className={button} disabled={busy} onClick={() => void apply("inspect", { timezone })}>Inspect website</button>
+    </div>}
+    {editable && !configuration && <button type="button" className={button} onClick={() => setConfiguration({
+      version: 1, engine: "html", timezone, rows: "tr", section: "", date_format: "iso", date_prefix: "",
+      fixture_separator: " - ", selection_format: "plain", empty: "", page_path: "", next_page: "",
+      max_pages: 1, aliases: {}, fields: { home: "", away: "", date: "", selection: "", competition: "", kickoff: "", reference: "" },
+    })}>Start manual mapping</button>}
+    {editable && configuration && <MappingEditor configuration={configuration} onChange={setConfiguration} save={(mapping) => void apply("configure", { configuration: mapping })} busy={busy} />}
+    {editable && !configuration && source.lifecycle !== "DRAFT" && <p>Use a reviewed Python adapter when the page needs unsupported navigation, rendering, or authentication.</p>}
+    {canTest && <div className={controls}>
+      <label>Sample day<input className={input} type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
+      <button type="button" className={button} disabled={busy || !date} onClick={() => void apply("test", { date })}>Test extraction</button>
+    </div>}
+    {(editable || source.engine === "CUSTOM") && <details>
+      <summary className="cursor-pointer">Access review and approval</summary>
+      {source.rights_review && <p>Recorded review · {source.rights_review}</p>}
+      <div className={controls}>
+        <label>Owner credential<input className={input} autoComplete="off" type="password" value={credential} onChange={(event) => setCredential(event.target.value)} /></label>
+        <label>Reason<input className={input} value={reason} maxLength={1000} onChange={(event) => setReason(event.target.value)} /></label>
+        <label className="flex-row"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />Confirm this action</label>
+      </div>
+      <p className="mf-muted">Record the access terms and restrictions. Activation requires passing tests on two dates, including a populated sample, after this review.</p>
+      <div className={controls}>
+        <button type="button" className={button} disabled={ownerDisabled} onClick={() => void apply("review_access", {}, true)}>Record access review</button>
+        {canTest && source.rights_review && <button type="button" className={button} disabled={ownerDisabled} onClick={() => void apply("activate", {}, true)}>Approve and activate</button>}
+      </div>
+    </details>}
+    {source.reviews.length > 0 && <SourceReviews reviews={source.reviews} />}
+    {source.versions.length > 0 && <details><summary className="cursor-pointer">Configuration history</summary>
+      <ul>{source.versions.map((version) => <li key={version.version}>Version {version.version} · {version.origin.toLowerCase()} · {version.created_at}</li>)}</ul>
+    </details>}
+    {source.events.length > 0 && <details><summary className="cursor-pointer">Action history</summary>
+      <ul>{source.events.map((item) => <li key={item.event_id}>{item.action.replaceAll("_", " ")} · {item.reason} · {item.recorded_at}</li>)}</ul>
+    </details>}
+    {notice && <p role="status">{notice} <button className={button} type="button" onClick={() => router.refresh()}>Refresh</button></p>}
+    {error && <p role="alert">{error}</p>}
+  </section>;
+}
+
+function MappingEditor({ configuration, onChange, save, busy }: {
+  configuration: Record<string, unknown>;
+  onChange: (value: Record<string, unknown>) => void;
+  save: (mapping: Record<string, unknown>) => void;
+  busy: boolean;
+}) {
+  const fields = configuration.fields as Record<string, string> | undefined;
+  function saveMapping() {
+    const mapped = Object.fromEntries(Object.entries(fields ?? {}).filter(([, value]) => value));
+    save({ ...configuration, fields: mapped });
+  }
+  return <details>
+    <summary className="cursor-pointer">Edit extraction mapping</summary>
+    <div className={controls}>
+      {Object.entries(fields ?? {}).map(([name, value]) => <label key={name}>{name}
+        <input className={input} value={value} maxLength={160}
+          onChange={(event) => onChange({ ...configuration, fields: { ...fields, [name]: event.target.value } })} />
+      </label>)}
+      <label>Engine<select value={String(configuration.engine)} onChange={(event) => onChange({ ...configuration, engine: event.target.value })}>
+        {["html", "json", "embedded_json", "csv", "xml"].map((engine) => <option key={engine}>{engine}</option>)}
+      </select></label>
+      <label>Page limit<input type="number" min={1} max={5} value={Number(configuration.max_pages)}
+        onChange={(event) => onChange({ ...configuration, max_pages: Number(event.target.value) })} /></label>
+      {["rows", "section", "date_format", "date_prefix", "timezone", "page_path", "next_page", "empty"].map((name) => <label key={name}>{name.replaceAll("_", " ")}
+        <input className={input} value={String(configuration[name] ?? "")}
+          onChange={(event) => onChange({ ...configuration, [name]: event.target.value })} />
+      </label>)}
+    </div>
+    <button type="button" className={button} disabled={busy} onClick={saveMapping}>Save new revision</button>
+  </details>;
+}
+
+function SourceReviews({ reviews }: { reviews: SourceReview[] }) {
+  return <div className="space-y-2">
+    <h3>Inspection and test evidence</h3>
+    {reviews.map((review) => <details key={review.review_id}>
+      <summary className="cursor-pointer">{review.operation.toLowerCase()} · {review.status.toLowerCase().replaceAll("_", " ")} {review.prediction_date ?? ""}</summary>
+      <p>{String(review.evidence.issue ?? review.evidence.explanation ?? "")}</p>
+      {typeof review.evidence.detected === "number" && <p>Detected {review.evidence.detected} · Accepted {String(review.evidence.accepted ?? "unavailable")}</p>}
+      <PredictionPreview rows={review.evidence.rows} />
+    </details>)}
+  </div>;
+}
+
+function PredictionPreview({ rows }: { rows: unknown }) {
+  if (!Array.isArray(rows) || !rows.length) return null;
+  const fields = ["prediction_date", "competition", "home_team", "away_team", "market", "selection", "fixture_reference_url"];
+  return <div className="overflow-x-auto" role="region" aria-label="Prediction preview" tabIndex={0}>
+    <table className="w-full min-w-max">
+      <thead><tr>{fields.map((field) => <th key={field} scope="col">{field.replaceAll("_", " ")}</th>)}</tr></thead>
+      <tbody>{rows.map((row: Record<string, unknown>, index) => <tr key={index}>
+        {fields.map((field) => <td key={field}>{typeof row[field] === "string" && row[field] ? String(row[field]) : "Unavailable"}</td>)}
+      </tr>)}</tbody>
+    </table>
+  </div>;
+}

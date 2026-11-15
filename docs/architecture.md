@@ -1415,6 +1415,21 @@ between a skipped run, a failed run and a valid empty page. Collection should
 continue through the existing Go sync runner and Python importer, with
 association and settlement consuming the same stored prediction evidence.
 
+#### External source configuration and approval
+
+The source manager keeps the existing source identity and stores candidate and
+approved configuration pointers separately. Each configuration, inspection,
+isolated test and owner transition has a retained record. The owner records the
+source's access terms and approves an exact revision. The latest tests on two
+dates must pass after that access review, and at least one must contain picks.
+
+The Python worker can read static HTML, JSON, embedded JSON, CSV and XML.
+Selectors and paths are interpreted data. The HTML detector recognizes the
+two sample sites' dated table layouts. It excludes price elements and uses the
+existing market normalizer. Test previews store only normalized fields plus
+counts and issue codes. Site HTML is held in memory. Pages that require scripts,
+credentials or unsupported navigation need a reviewed deployed adapter.
+
 #### Admin collection history
 
 The External Prediction Sources Admin page separates prediction-day

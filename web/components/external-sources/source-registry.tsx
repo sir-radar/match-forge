@@ -26,6 +26,7 @@ function website(value: string) {
 function SourceDetails({ source, day }: { source: ExternalSource; day: string }) {
   const url = website(source.url);
   const auditQuery = new URLSearchParams({ view: "audit", date: day, source: source.code });
+  const manageQuery = new URLSearchParams({ date: day, manage: source.code });
   const activityQuery = new URLSearchParams({ view: "activity", date: day, source: source.code });
   return <details>
     <summary className="min-h-11 cursor-pointer py-3">Details<span className="sr-only"> for {source.name}</span></summary>
@@ -40,6 +41,7 @@ function SourceDetails({ source, day }: { source: ExternalSource; day: string })
     {source.collection_error && <p className="mt-2 max-w-md whitespace-normal">{source.collection_error}</p>}
     <Link prefetch={false} className="mt-2 inline-flex min-h-11 items-center underline" href={`${basePath}?${auditQuery}`}>View audit<span className="sr-only"> for {source.name}</span></Link>
     <Link prefetch={false} className="ml-3 inline-flex min-h-11 items-center underline" href={`${basePath}?${activityQuery}`}>Collection history<span className="sr-only"> for {source.name}</span></Link>
+    <Link prefetch={false} className="ml-3 inline-flex min-h-11 items-center underline" href={`${basePath}?${manageQuery}#manage-source`}>Manage<span className="sr-only"> {source.name}</span></Link>
   </details>;
 }
 

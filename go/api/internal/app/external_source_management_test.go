@@ -1,0 +1,65 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestExternalSourceOwnerApprovalRequired(t *testing.T) {
+	app := newAdminTestApp(&syncRunnerStub{})
+	request := localAdminTestRequest(http.MethodPost, "/v1/admin/external-sources/r2bet/actions",
+		strings.NewReader(`{"action":"activate","confirmed":true,"reason":"reviewed"}`))
+	response := httptest.NewRecorder()
+	app.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("unapproved action returned %d", response.Code)
+	}
+}
+
+func TestExternalSourceApprovalDatabase(t *testing.T) {
+	store := NewPostgresProductStore(servingDatabasePool(t))
+	ctx := context.Background()
+	code := "example_test"
+	create := externalSourceInput{Action: "create", URL: "https://example-test.com"}
+	manage := func(input externalSourceInput) error { return store.changeExternalSource(ctx, code, input) }
+	if err := manage(create); err != nil {
+		t.Fatal(err)
+	}
+	config := externalSourceInput{Action: "configure", Configuration: json.RawMessage(`{"engine":"html"}`)}
+	if err := manage(config); err != nil {
+		t.Fatal(err)
+	}
+	verifyExternalApprovalEvidence(t, store, code, manage)
+}
+
+func verifyExternalApprovalEvidence(t *testing.T, store *PostgresProductStore, code string, manage func(externalSourceInput) error) {
+	t.Helper()
+	version := 1
+	approve := externalSourceInput{Action: "activate", Version: &version, Reason: "approved evidence"}
+	if err := manage(approve); !errors.Is(err, errSourceTransition) {
+		t.Fatalf("untested source activation returned %v", err)
+	}
+	if err := manage(externalSourceInput{Action: "review_access", Reason: "reviewed terms"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := store.pool.Exec(context.Background(), `INSERT INTO football.external_source_reviews
+		(source_code,configuration_version,operation,prediction_date,status,evidence)
+		SELECT $1,1,'TEST',day,'PASSED','{"accepted":1}'
+		FROM (VALUES (DATE '2026-11-14'), (DATE '2026-11-15')) AS dates(day)`, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manage(approve); err != nil {
+		t.Fatal(err)
+	}
+	stale := 2
+	approve.Version = &stale
+	if err := manage(approve); !errors.Is(err, errSourceTransition) {
+		t.Fatalf("wrong revision activation returned %v", err)
+	}
+}

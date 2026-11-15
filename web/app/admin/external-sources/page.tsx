@@ -3,6 +3,8 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { CollectionActivity } from "@/components/external-sources/collection-activity";
 import { SourceAudit } from "@/components/external-sources/source-audit";
+import { AddExternalSource } from "@/components/external-sources/manage-source";
+import { ManagedSource } from "@/components/external-sources/source-management";
 import { SourceRegistry } from "@/components/external-sources/source-registry";
 import { SectionLoading } from "@/components/resolution/section-state";
 import { displayDay } from "@/lib/display-date";
@@ -18,6 +20,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const source = typeof query.source === "string" ? query.source : "";
   const audit = query.view === "audit";
   const activity = query.view === "activity";
+  const manage = typeof query.manage === "string" && /^[a-z][a-z0-9_]{0,62}$/.test(query.manage) ? query.manage : "";
   return <div className="page sync-admin resolution-center">
     <header className="page-heading"><div><h1>External Prediction Sources</h1></div></header>
     <nav className="resolution-nav" aria-label="External source sections">
@@ -35,8 +38,14 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
       <Suspense fallback={<SectionLoading label="Loading source audit…" />}><SourceAudit day={day} source={source} /></Suspense>
     </> : activity ? <Suspense fallback={<SectionLoading label="Loading collection activity…" />}>
       <CollectionActivity day={day} source={source} page={page} />
-    </Suspense> : <Suspense fallback={<SectionLoading label="Loading source registry…" />}>
-      <SourceRegistry day={day} search={search} page={page} />
-    </Suspense>}
+    </Suspense> : <>
+      <AddExternalSource day={day} />
+      {manage && <Suspense fallback={<SectionLoading label="Loading source details…" />}>
+        <ManagedSource code={manage} day={day} />
+      </Suspense>}
+      <Suspense fallback={<SectionLoading label="Loading source registry…" />}>
+        <SourceRegistry day={day} search={search} page={page} />
+      </Suspense>
+    </>}
   </div>;
 }

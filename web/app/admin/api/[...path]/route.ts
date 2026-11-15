@@ -16,6 +16,7 @@ const POSTS = new Map<string, string>([
   ["sync/result-recovery", "/v1/admin/sync/result-recovery"],
 ]);
 const APPROVALS = new Set(["resolution/apply", "resolution/batch-apply"]);
+const SOURCE_ACTION = /^external-sources\/(?:[a-z][a-z0-9_]{0,62}\/)?actions$/;
 const MAX_BODY = 128 * 1024;
 
 function sameOrigin(request: NextRequest, write: boolean) {
@@ -52,13 +53,15 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 }
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
-  const path = (await params).path.join("/"), target = POSTS.get(path);
+  const path = (await params).path.join("/");
+  const sourceAction = SOURCE_ACTION.test(path);
+  const target = sourceAction ? `/v1/admin/${path}` : POSTS.get(path);
   if (!sameOrigin(request, true)) return denied(403, "forbidden", "Same-origin Admin requests only");
   if (!target) return denied(404, "not_found", "Unsupported Admin request");
   if (!(request.headers.get("content-type") ?? "").startsWith("application/json")) return denied(415, "invalid_request", "Content-Type must be application/json");
   const body = await request.text();
   if (body.length > MAX_BODY) return denied(413, "invalid_request", "Request is too large");
-  const authorization = APPROVALS.has(path) ? request.headers.get("authorization") ?? undefined : undefined;
+  const authorization = APPROVALS.has(path) || sourceAction ? request.headers.get("authorization") ?? undefined : undefined;
   try {
     return await forward(await adminRequest(target, { method: "POST", body, authorization, signal: request.signal }));
   } catch (error) {

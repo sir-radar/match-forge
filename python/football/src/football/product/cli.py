@@ -211,6 +211,8 @@ def build_parser() -> argparse.ArgumentParser:
     external = commands.add_parser("external-predictions")
     external.add_argument("--date", type=date.fromisoformat, default=_lagos_today())
     external.add_argument("--source")
+    external.add_argument("--source-operation", choices=("inspect", "test"))
+    external.add_argument("--source-timezone", default="UTC")
     external.add_argument(
         "--import-file",
         type=Path,
@@ -1169,6 +1171,8 @@ def _run_external_contextual_backfill(args: argparse.Namespace) -> int:
 
 
 def _run_external_predictions(args: argparse.Namespace) -> int:
+    if getattr(args, "source_operation", None):
+        return _run_external_source_review(args)
     if args.import_file is not None:
         return _run_external_import(args)
     usage_mode = os.environ.get("EXTERNAL_PREDICTION_USAGE_MODE", "PRIVATE_LOCAL")
@@ -1228,6 +1232,29 @@ def _run_external_predictions(args: argparse.Namespace) -> int:
         )
     )
     return 1 if status in {"FAILED", "COMPLETED_WITH_ERRORS"} else 0
+
+
+def _run_external_source_review(args: argparse.Namespace) -> int:
+    from football.product.external_source_jobs import run_review
+
+    if not args.source:
+        print("error: --source is required for source review", file=sys.stderr)
+        return 2
+    try:
+        with psycopg.connect(args.database_url) as connection:
+            result = run_review(
+                connection,
+                args.source,
+                args.source_operation.upper(),
+                args.date,
+                args.source_timezone,
+                _lagos_today(),
+            )
+    except (psycopg.Error, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result))
+    return 1 if result["status"] == "FAILED" else 0
 
 
 def _collection_status(results: list[SourceCollection]) -> str:
