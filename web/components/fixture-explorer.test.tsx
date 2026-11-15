@@ -404,6 +404,15 @@ describe("FixtureExplorer", () => {
     }
   });
 
+  it("explains why an in-play fixture has no score instead of a generic message", async () => {
+    const uncovered = { ...fixture, status: "LIVE", home_score: null, away_score: null, score_availability: "SOURCE_NOT_COVERED" };
+    const unknownCode = { ...fixture, id: "fixture-unknown-code", status: "LIVE", home_score: null, away_score: null, score_availability: "SOMETHING_NEW" };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(String(input).includes("/fixtures?") ? { groups: [{ competition, fixtures: [uncovered, unknownCode] }] } : liveMatch), { status: 200 })));
+    render(<FixtureExplorer initialDate="2026-09-29" />);
+    expect(await screen.findByText("No live score source for this match")).toBeInTheDocument();
+    expect(screen.getByText("Score unavailable")).toBeInTheDocument();
+  });
+
   it("marks a fixture whose result is overdue instead of showing it as upcoming", async () => {
     const overdue = { ...fixture, lifecycle_state: "RECOVERY_BLOCKED", recovery_blocker: "PROVIDER_RESTRICTED" };
     const stuck = { ...fixture, id: "fixture-2", status: "LIVE", home_score: 1, away_score: 0, lifecycle_state: "RECOVERY_IN_PROGRESS" };

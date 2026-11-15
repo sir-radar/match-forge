@@ -184,8 +184,10 @@ type Fixture struct {
 	Stale                bool             `json:"stale"`
 	LifecycleState       string           `json:"lifecycle_state,omitempty"`
 	RecoveryBlocker      string           `json:"recovery_blocker,omitempty"`
-	GoalScorers          []LiveEvent      `json:"goal_scorers"`
-	Rivalry              *FixtureRivalry  `json:"rivalry"`
+	// ScoreAvailability says why an in-play fixture has, or lacks, a score.
+	ScoreAvailability string          `json:"score_availability,omitempty"`
+	GoalScorers       []LiveEvent     `json:"goal_scorers"`
+	Rivalry           *FixtureRivalry `json:"rivalry"`
 }
 
 // FixtureRivalry is display-only registry membership. It is never read by
@@ -213,8 +215,58 @@ func rivalryFilterSQL(value string) (string, error) {
 	}
 }
 
+// Score availability codes for in-play fixtures. They describe evidence held
+// by MatchForge, never a guessed score.
+const (
+	ScoreAvailable              = "AVAILABLE"
+	ScoreAwaitingProviderUpdate = "AWAITING_PROVIDER_UPDATE"
+	ScoreSourceNotCovered       = "SOURCE_NOT_COVERED"
+	ScoreIdentityReviewRequired = "IDENTITY_REVIEW_REQUIRED"
+	ScoreSourceFreshnessUnknown = "SOURCE_FRESHNESS_UNKNOWN"
+)
+
+// scoreAvailability classifies an in-play fixture between kickoff and the overdue
+// threshold, the window in which lifecycle_state is LIVE or, for a paused match,
+// AWAITING_RESULT. Before kickoff it is absent (the fixture is UPCOMING), and after
+// the window lifecycle_state and recovery_blocker explain a missing result instead.
+func scoreAvailability(fixture Fixture, now time.Time, identityStatus *string, liveProviderBound *bool) string {
+	if !scoreDiagnosed(fixture, now) {
+		return ""
+	}
+	if fixture.HomeScore != nil && fixture.AwayScore != nil {
+		return ScoreAvailable
+	}
+	switch {
+	case identityStatus != nil && *identityStatus != "VERIFIED":
+		return ScoreIdentityReviewRequired
+	case liveProviderBound == nil || !*liveProviderBound:
+		return ScoreSourceNotCovered
+	case fixture.Freshness == "FRESH":
+		return ScoreAwaitingProviderUpdate
+	default:
+		return ScoreSourceFreshnessUnknown
+	}
+}
+
+// scoreDiagnosed is true for an in-play status inside the in-play window.
+func scoreDiagnosed(fixture Fixture, now time.Time) bool {
+	switch fixture.Status {
+	case "LIVE", "HALF_TIME", "SUSPENDED", "INTERRUPTED":
+		return withinPlayWindow(fixture.KickoffAt, now)
+	}
+	return false
+}
+
 // resultOverdueAfter covers regulation, extra time, a shootout and normal delays.
 const resultOverdueAfter = 4 * time.Hour
+
+// withinPlayWindow is the span from kickoff to the overdue threshold in which an
+// unresolved status is current rather than a missing result. lifecycleState and
+// scoreAvailability share it so a row never carries both explanations.
+func withinPlayWindow(kickoff, now time.Time) bool {
+	elapsed := now.Sub(kickoff)
+	return elapsed >= 0 && elapsed <= resultOverdueAfter
+}
 
 // Presentation states of a fixture's lifecycle, for display and filtering only. The
 // stored football status stays authoritative, and elapsed time never produces a result.
@@ -251,11 +303,10 @@ func lifecycleState(status string, kickoff, now time.Time, recovery *RecoverySig
 	case "POSTPONED", "CANCELLED", "ABANDONED":
 		return lifecycleNotPlayed, ""
 	}
-	elapsed := now.Sub(kickoff)
-	if elapsed < 0 {
+	if now.Before(kickoff) {
 		return lifecycleUpcoming, ""
 	}
-	if elapsed <= resultOverdueAfter {
+	if withinPlayWindow(kickoff, now) {
 		// A suspended or interrupted match is not in play, and a past kickoff still
 		// stored as SCHEDULED has no newer status yet.
 		if status == "LIVE" || status == "HALF_TIME" {
