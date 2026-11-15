@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
+from contextlib import suppress
 from typing import Any, cast
 from uuid import UUID
 
-from psycopg import Error
+from psycopg import Error, ProgrammingError
 
 from football.product.competition_geography import (
     refresh_competition_geography,
@@ -45,6 +46,7 @@ class OperationalObservationMixin(OperationalIdentityMixin):
         resolved: list[tuple[FixtureObservation, UUID | None]] = []
         self._load_geographic_scopes()
         for row in rows:
+            self._release_row_transaction()
             try:
                 created = inserted = matched = updated = history_inserted = 0
                 unmatched = skipped = 0
@@ -80,6 +82,18 @@ class OperationalObservationMixin(OperationalIdentityMixin):
                 counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1
                 self._record_failed_observation(row, snapshot_id, reason)
         return resolved
+
+    def _release_row_transaction(self) -> None:
+        """Commit before each row so the row publishes in its own transaction.
+
+        Nested in an outer transaction, the identity admission lock taken per
+        row would be held until the whole batch committed, serializing every
+        other provider sync behind this one for minutes. A caller that owns an
+        explicit ``transaction()`` block keeps it: rows then stay savepoints.
+        """
+        # psycopg forbids commit() inside a caller's transaction() block.
+        with suppress(ProgrammingError):
+            self.connection.commit()
 
     def backfill_league_response(
         self,

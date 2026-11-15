@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime
+from typing import Any
 
 from football.product.api_football import (
     ApiFootballError,
@@ -38,6 +39,9 @@ __all__ = [
     "ProductSync",
 ]
 
+# Fixtures written per identity-lock transaction on the dated fixture path.
+FIXTURE_COMMIT_CHUNK = 25
+
 
 class ProductSync(ProductHistoryMixin, ProductForecastMixin):
     def run(
@@ -52,22 +56,30 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
             raise ValueError("history_concurrency must be positive")
         fixture_dates = _fixture_sync_dates(requested_date, fixture_from_date)
         fixture_history_start = fixture_from_date or fixture_dates[0]
+        self.progress("Discovering competitions")
         competition_count, remaining, discovery_error = self._sync_competitions()
         fixture_count, league_seasons = self._sync_fixtures(fixture_dates)
+        self.progress("Fetching pre-match context")
         context_observations = self.sync_context(remaining) if discovery_error is None else 0
         self._recover_abandoned_history_jobs()
         self.connection.commit()
         self._enqueue_history_jobs(league_seasons)
         self.connection.commit()
+        self.progress(f"Processing history queue ({len(league_seasons)} league seasons)")
         queue_result = self._process_history_queue(history_concurrency)
+        self.progress("Admitting provider mappings")
         for provider in (PROVIDER_CODE, FALLBACK_PROVIDER_CODE):
             admit_provider_mappings(self.connection, self.data_root, provider, commit_each=True)
         completed_at = self._database_now()
+        self.progress("Backfilling fixtures from history")
         history_fixture_count = self.backfill_fixtures_from_history(
             fixture_history_start, requested_date, completed_at
         )
+        self.progress("Settling external predictions")
         settled_count = self._settle_external_predictions(completed_at)
         self.connection.commit()
+        if refresh:
+            self.progress("Refreshing forecasts")
         forecast_count = (
             self.refresh_forecasts(completed_at, admit_mappings=False, commit_batches=True)
             if refresh
@@ -214,6 +226,7 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
         fixture_count = 0
         league_seasons: set[tuple[int, int]] = set()
         for fixture_date in fixture_dates:
+            self.progress(f"Fetching fixtures for {fixture_date.isoformat()}")
             self.connection.commit()
             stored_count, stored_leagues = self._store_requested_fixtures(fixture_date)
             fixture_count += stored_count
@@ -233,8 +246,17 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
             response = None
         if response is not None and response.rows:
             snapshot = self._record_response(f"fixtures-{requested_date}", response)
-            fixtures = self._store_fixtures(response.rows, snapshot, response.fetched_at)
-            self._qualify_finished_history(fixtures, snapshot, response.fetched_at)
+            self.connection.commit()
+            fixtures: list[Mapping[str, Any]] = []
+            # A full day can hold well over a thousand fixtures. Committing each
+            # chunk releases the identity admission lock between chunks so the
+            # live provider syncs and result recovery are not starved meanwhile.
+            for start in range(0, len(response.rows), FIXTURE_COMMIT_CHUNK):
+                chunk = response.rows[start : start + FIXTURE_COMMIT_CHUNK]
+                stored = self._store_fixtures(chunk, snapshot, response.fetched_at)
+                self._qualify_finished_history(stored, snapshot, response.fetched_at)
+                self.connection.commit()
+                fixtures.extend(stored)
             return len(fixtures), _league_seasons(fixtures)
         fallback = self._fallback_fixtures(requested_date)
         if fallback is not None:
