@@ -453,3 +453,77 @@ def test_fixture_reconciliation_takes_identity_lock_before_crosswalk_lock() -> N
             finally:
                 owner.rollback()
             future.result(timeout=5)
+
+
+def test_fallback_history_keeps_native_fixture_id_after_kickoff_revision(tmp_path: Path) -> None:
+    with (
+        psycopg.connect(os.environ["TEST_DATABASE_URL"]) as connection,
+        connection.transaction(force_rollback=True),
+    ):
+        acquired = datetime(2026, 11, 1, tzinfo=UTC)
+        kickoff = datetime(2026, 11, 15, 15, 30, tzinfo=UTC)
+        sync = ProductSync(connection, ApiFootballClient("test"), tmp_path, tmp_path / "models")
+        competition_snapshot = sync._record_response(
+            "fallback-history-kickoff-competition",
+            ApiResponse("/leagues", acquired, b"{}", (), None),
+        )
+        sync._store_competitions(
+            [
+                {
+                    "league": {"id": 40, "name": "Championship", "type": "League"},
+                    "country": {"name": "England"},
+                    "seasons": [{"year": 2026, "current": True}],
+                }
+            ],
+            competition_snapshot,
+            acquired,
+        )
+        competition = stable_id("competition", "api_football", "40")
+        scheduled = {
+            "id": 1880090011,
+            "competition": {"code": "ELC"},
+            "season": {"startDate": "2026-08-08", "endDate": "2027-05-12"},
+            "utcDate": kickoff.isoformat(),
+            "status": "SCHEDULED",
+            "matchday": 11,
+            "homeTeam": {"id": 1880090012, "name": "Rescheduled home"},
+            "awayTeam": {"id": 1880090013, "name": "Rescheduled away"},
+            "score": {"duration": "REGULAR", "fullTime": {"home": None, "away": None}},
+        }
+        initial = sync._record_fallback_response(
+            "fallback-scheduled",
+            FootballDataResponse(
+                "/matches", acquired, json.dumps({"matches": [scheduled]}).encode(), (scheduled,)
+            ),
+        )
+        assert sync._store_fallback_fixtures([scheduled], initial, acquired) == (1, [(40, 2026)])
+        fixture = sync._mapped_match_id("football_data_org", str(scheduled["id"]))
+        assert fixture is not None
+
+        revised = kickoff + timedelta(hours=3)
+        result = {
+            **scheduled,
+            "utcDate": revised.isoformat(),
+            "status": "FINISHED",
+            "score": {"duration": "REGULAR", "fullTime": {"home": 2, "away": 1}},
+        }
+        finished_at = revised + timedelta(hours=2)
+        result_snapshot = sync._record_fallback_response(
+            "fallback-finished",
+            FootballDataResponse(
+                "/matches", finished_at, json.dumps({"matches": [result]}).encode(), (result,)
+            ),
+        )
+        assert sync._store_fallback_fixtures([result], result_snapshot, finished_at) == (
+            1,
+            [(40, 2026)],
+        )
+        assert (
+            sync._store_fallback_history([result], competition, 2026, result_snapshot, finished_at)
+            == 1
+        )
+        assert connection.execute(
+            """SELECT h.fixture_id,h.kickoff_at FROM football.product_team_match_history h
+               WHERE h.source_snapshot_id=%s""",
+            (result_snapshot,),
+        ).fetchall() == [(fixture, revised)]

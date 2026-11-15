@@ -762,7 +762,6 @@ class ProductStorageMixin(ProductIdentityMixin):
         observed_at: datetime,
     ) -> int:
         acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
-        season_label = str(season)
         season_id = stable_id("season", competition_id, season)
         with self.connection.cursor() as cursor:
             cursor.execute(
@@ -791,8 +790,19 @@ class ProductStorageMixin(ProductIdentityMixin):
             kickoff = datetime.fromisoformat(str(row["utcDate"]).replace("Z", "+00:00")).astimezone(
                 UTC
             )
-            match_id = fixture_identity(competition_id, season_label, kickoff, home_id, away_id)
             provider_match_id = str(_integer(row, "id"))
+            match_id = self._product_fixture_id(
+                FALLBACK_PROVIDER_CODE,
+                provider_match_id,
+                snapshot_id,
+                observed_at,
+                (competition_id, season_id, home_id, away_id),
+                season,
+                kickoff,
+                str(row.get("matchday") or row.get("stage") or ""),
+            )
+            if match_id is None:
+                continue
             with self.connection.cursor() as cursor:
                 cursor.execute(
                     """
