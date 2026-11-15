@@ -43,8 +43,16 @@ class RequestBudget(Protocol):
 class PostgresApiFootballBudget:
     """Persistent daily request circuit; reset is date-based, not a guessed timestamp."""
 
-    def __init__(self, database_url: str) -> None:
+    def __init__(self, database_url: str, floor: int = 0) -> None:
+        """``floor`` leaves that many of the day's reported remaining requests unused.
+
+        Bulk history work sets it so that live synchronization and the last in-window
+        result recovery request of a date are never starved by backfill.
+        """
+        if floor < 0:
+            raise ValueError("floor must be non-negative")
         self.database_url = database_url
+        self.floor = floor
 
     def before_request(self) -> RequestReservation:
         with (
@@ -81,7 +89,7 @@ class PostgresApiFootballBudget:
                        updated_at = clock_timestamp()
                    WHERE NOT football.provider_request_budgets.exhausted
                      AND (football.provider_request_budgets.remaining_requests IS NULL
-                          OR football.provider_request_budgets.remaining_requests > 0)
+                          OR football.provider_request_budgets.remaining_requests > %(floor)s)
                      AND (football.provider_request_budgets.minute_window IS NULL
                           OR football.provider_request_budgets.minute_window <=
                               (SELECT requested_at FROM request_clock) - interval '1 minute'
@@ -89,18 +97,21 @@ class PostgresApiFootballBudget:
                           OR football.provider_request_budgets.minute_remaining > 0)
                      AND (football.provider_request_budgets.deferred_until IS NULL
                           OR football.provider_request_budgets.deferred_until <= clock_timestamp())
-                   RETURNING window_date, requests_used, (SELECT requested_at FROM request_clock)"""
+                   RETURNING window_date, requests_used,
+                             (SELECT requested_at FROM request_clock)""",
+                {"floor": self.floor},
             )
             row = cursor.fetchone()
             if row is None:
                 until = cursor.execute(
                     """SELECT GREATEST(max(deferred_until),
                         max(CASE WHEN window_date=(clock_timestamp() AT TIME ZONE 'UTC')::date
-                            AND (exhausted OR remaining_requests=0)
+                            AND (exhausted OR remaining_requests<=%(floor)s)
                             THEN (window_date+1)::timestamp AT TIME ZONE 'UTC' END),
                         max(CASE WHEN minute_remaining=0
                             THEN minute_window+interval '1 minute' END))
-                    FROM football.provider_request_budgets WHERE provider_code='api_football'"""
+                    FROM football.provider_request_budgets WHERE provider_code='api_football'""",
+                    {"floor": self.floor},
                 ).fetchone()
                 raise ApiFootballError(
                     "API-Football quota or cooldown active; request suppressed",

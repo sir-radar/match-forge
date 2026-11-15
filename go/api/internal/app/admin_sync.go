@@ -218,11 +218,51 @@ type CommandSyncRunner struct {
 	// Long-lived Python workers answer Resolution Center requests.
 	resolutionOnce    sync.Once
 	resolutionWorkers *resolutionWorkers
+	// LiveRunDeadline bounds one FotMob or PitchAPI run. Zero disables it.
+	// A live run that holds its lane longer is stopped as FAILED so the next
+	// scheduled tick can refresh live data instead of waiting behind it.
+	LiveRunDeadline time.Duration
 }
 
 type syncRunControl struct {
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 	done   chan struct{}
+}
+
+// Causes recorded when a sync run stops before its command finishes. Only an
+// operator stop is a cancellation the operator asked for; the others say why
+// the backend interrupted the run and that retrying it is safe.
+var (
+	errRunStoppedByOperator    = errors.New("stopped by operator")
+	errRunInterruptedBySystem  = errors.New("interrupted by API shutdown; safe to retry")
+	errRunLeaseLost            = errors.New("worker lease lost; safe to retry")
+	errRunLiveDeadlineExceeded = errors.New("exceeded the live sync run deadline; safe to retry")
+)
+
+// syncRunInterruption names why a run context ended. A context cancelled
+// without one of the known causes was cancelled by its parent, which happens
+// only when the API process stops.
+func syncRunInterruption(ctx context.Context) error {
+	cause := context.Cause(ctx)
+	for _, known := range []error{errRunStoppedByOperator, errRunLeaseLost, errRunLiveDeadlineExceeded} {
+		if errors.Is(cause, known) {
+			return known
+		}
+	}
+	return errRunInterruptedBySystem
+}
+
+// syncRunInterruptionStatus keeps operator stops and API shutdowns as
+// CANCELLED and records lease loss and deadline overruns as FAILED.
+func syncRunInterruptionStatus(cause error) string {
+	if errors.Is(cause, errRunLeaseLost) || errors.Is(cause, errRunLiveDeadlineExceeded) {
+		return "FAILED"
+	}
+	return "CANCELLED"
+}
+
+func liveSyncLane(syncType SyncType) bool {
+	return syncType == SyncFotMob || syncType == SyncPitchAPI
 }
 
 const (
@@ -271,7 +311,7 @@ func (runner *CommandSyncRunner) Start(ctx context.Context, request SyncRequest)
 	if previous != nil {
 		return *previous, nil
 	}
-	runContext, cancel := context.WithCancel(runner.ctx)
+	runContext, cancel := context.WithCancelCause(runner.ctx)
 	control := &syncRunControl{cancel: cancel, done: make(chan struct{})}
 	runner.mu.Lock()
 	runner.active[runID] = control
@@ -351,6 +391,17 @@ func (runner *CommandSyncRunner) PendingPublicReports(ctx context.Context) (bool
 	) OR EXISTS (SELECT 1 FROM football.external_prediction_refresh_work
         WHERE generation > completed_generation
     )`).Scan(&pending)
+	if err != nil || pending {
+		return pending, err
+	}
+	// Coalesced catalogue days (migration 202611170200) also need a run. The
+	// table is probed first so this API still schedules against an older schema.
+	var coalesced bool
+	err = runner.pool.QueryRow(ctx, `SELECT to_regclass('football.external_context_pending_days') IS NOT NULL`).Scan(&coalesced)
+	if err != nil || !coalesced {
+		return false, err
+	}
+	err = runner.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM football.external_context_pending_days)`).Scan(&pending)
 	return pending, err
 }
 
@@ -472,7 +523,7 @@ func (runner *CommandSyncRunner) execute(
 	ctx context.Context, runID string, logPath string, args []string, control *syncRunControl, request SyncRequest,
 ) {
 	defer func() {
-		control.cancel()
+		control.cancel(nil)
 		runner.mu.Lock()
 		delete(runner.active, runID)
 		close(control.done)
@@ -481,6 +532,7 @@ func (runner *CommandSyncRunner) execute(
 	if !runner.markRunning(ctx, runID) {
 		return
 	}
+	defer runner.startLiveDeadline(runID, request.Type, control)()
 	heartbeatContext, stopHeartbeat := context.WithCancel(ctx)
 	defer stopHeartbeat()
 	go runner.heartbeat(heartbeatContext, runID, control.cancel)
@@ -544,6 +596,20 @@ func (runner *CommandSyncRunner) finish(ctx context.Context, runID string, summa
 	}
 }
 
+// startLiveDeadline stops a live-lane run that outlives LiveRunDeadline and
+// returns the function that disarms the deadline.
+func (runner *CommandSyncRunner) startLiveDeadline(runID string, syncType SyncType, control *syncRunControl) func() {
+	if runner.LiveRunDeadline <= 0 || !liveSyncLane(syncType) {
+		return func() {}
+	}
+	deadline := time.AfterFunc(runner.LiveRunDeadline, func() {
+		runner.logger.Warn("live sync run exceeded its deadline", "run_id", runID,
+			"sync_type", syncType, "deadline", runner.LiveRunDeadline)
+		control.cancel(errRunLiveDeadlineExceeded)
+	})
+	return func() { deadline.Stop() }
+}
+
 func (runner *CommandSyncRunner) executeAction(ctx context.Context, runID string, args []string, logFile *os.File, request SyncRequest) (map[string]interface{}, error) {
 	if request.Type == SyncStorageLifecycle {
 		return runner.storageReview(ctx, runID)
@@ -574,7 +640,7 @@ func (runner *CommandSyncRunner) markRunning(ctx context.Context, runID string) 
 	return false
 }
 
-func (runner *CommandSyncRunner) heartbeat(ctx context.Context, runID string, cancel context.CancelFunc) {
+func (runner *CommandSyncRunner) heartbeat(ctx context.Context, runID string, cancel context.CancelCauseFunc) {
 	ticker := time.NewTicker(syncRunHeartbeatInterval)
 	defer ticker.Stop()
 	for {
@@ -591,8 +657,12 @@ func (runner *CommandSyncRunner) heartbeat(ctx context.Context, runID string, ca
 				runID,
 			)
 			stopCheck()
+			if ctx.Err() != nil {
+				// The run already ended or the API is stopping; its own cause wins.
+				return
+			}
 			if err != nil || result.RowsAffected() != 1 {
-				cancel()
+				cancel(errRunLeaseLost)
 				runner.logger.Warn("sync worker ownership lost", "run_id", runID, "error", err)
 				return
 			}
@@ -600,11 +670,19 @@ func (runner *CommandSyncRunner) heartbeat(ctx context.Context, runID string, ca
 	}
 }
 
+// cancelIfRequested records why an ended run context stopped the run. An
+// operator stop has already revoked the run; other causes are recorded only
+// while this worker still owns it.
 func (runner *CommandSyncRunner) cancelIfRequested(ctx context.Context, runID string) bool {
 	if !errors.Is(ctx.Err(), context.Canceled) {
 		return false
 	}
-	runner.cancelled(runID)
+	cause := syncRunInterruption(ctx)
+	if errors.Is(cause, errRunStoppedByOperator) {
+		runner.cancelled(runID)
+		return true
+	}
+	runner.interrupted(runID, cause)
 	return true
 }
 
@@ -716,16 +794,31 @@ func syncSummaryHasCause(summary map[string]interface{}) bool {
 }
 
 func (runner *CommandSyncRunner) cancelled(runID string) {
-	message := "stopped by operator"
 	if _, err := runner.pool.Exec(
 		context.WithoutCancel(runner.ctx),
 		`UPDATE football.product_sync_runs
 		 SET status = 'CANCELLED', finished_at = clock_timestamp(), error_message = $2
 		 WHERE run_id = $1 AND status IN ('QUEUED', 'RUNNING')`,
 		runID,
-		message,
+		errRunStoppedByOperator.Error(),
 	); err != nil {
 		runner.logger.Error("cancel sync run", "run_id", runID, "error", err)
+	}
+}
+
+// interrupted records a backend interruption only while this worker still
+// owns the run, so a successor or an operator decision is never overwritten.
+func (runner *CommandSyncRunner) interrupted(runID string, cause error) {
+	if _, err := runner.pool.Exec(
+		context.WithoutCancel(runner.ctx),
+		`UPDATE football.product_sync_runs
+		 SET status = $2, finished_at = clock_timestamp(), error_message = $3
+		 WHERE run_id = $1 AND worker_id = $1::text AND status IN ('QUEUED', 'RUNNING')`,
+		runID,
+		syncRunInterruptionStatus(cause),
+		cause.Error(),
+	); err != nil {
+		runner.logger.Error("record sync run interruption", "run_id", runID, "error", err)
 	}
 }
 
@@ -746,7 +839,7 @@ func (runner *CommandSyncRunner) Stop(ctx context.Context, id string) (SyncRun, 
 	if control == nil {
 		return runner.Get(ctx, id)
 	}
-	control.cancel()
+	control.cancel(errRunStoppedByOperator)
 	select {
 	case <-control.done:
 		return runner.Get(ctx, id)
@@ -760,7 +853,7 @@ func (runner *CommandSyncRunner) Shutdown(ctx context.Context) {
 	controls := make([]*syncRunControl, 0, len(runner.active))
 	for _, control := range runner.active {
 		controls = append(controls, control)
-		control.cancel()
+		control.cancel(errRunInterruptedBySystem)
 	}
 	runner.mu.Unlock()
 	for _, control := range controls {
@@ -864,20 +957,62 @@ func commandFailure(cause error, logFile *os.File) error {
 	if _, err := logFile.Seek(0, io.SeekStart); err != nil {
 		return cause
 	}
-	var lastLine string
-	scanner := bufio.NewScanner(logFile)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		var summary map[string]interface{}
-		if line != "" && !(json.Unmarshal([]byte(line), &summary) == nil && summary["status"] != nil) {
-			lastLine = line
-		}
-	}
-	if scanner.Err() != nil || lastLine == "" {
+	line, err := failureLine(logFile)
+	if err != nil || line == "" {
 		return cause
 	}
-	return fmt.Errorf("%w: %s", cause, sanitizeSyncError(lastLine))
+	return fmt.Errorf("%w: %s", cause, sanitizeSyncError(line))
+}
+
+// failureLine returns the last line stating a failure, else the last line
+// that is neither a JSON summary nor diagnostic context.
+func failureLine(log io.Reader) (string, error) {
+	var lastLine, lastErrorLine string
+	scanner := bufio.NewScanner(log)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		raw := scanner.Text()
+		line := strings.TrimSpace(raw)
+		if line == "" || failureContextLine(raw) || structuredSummaryLine(line) {
+			continue
+		}
+		lastLine = line
+		if failureCauseLine.MatchString(line) {
+			lastErrorLine = line
+		}
+	}
+	if lastErrorLine != "" {
+		lastLine = lastErrorLine
+	}
+	return lastLine, scanner.Err()
+}
+
+func structuredSummaryLine(line string) bool {
+	var summary map[string]interface{}
+	return json.Unmarshal([]byte(line), &summary) == nil && summary["status"] != nil
+}
+
+// failureCauseLine matches the line that states a failure: a CLI "error:"
+// line or the final "module.ExceptionName: message" line of a traceback.
+var failureCauseLine = regexp.MustCompile(`^(?:(?:error|fatal|ERROR|FATAL):\s|[\w.\[\]]*(?:Error|Exception|Lost|Exit|Interrupt|Timeout)\w*:\s)`)
+
+// failureContextLine reports diagnostic context that follows a cause:
+// PostgreSQL CONTEXT/LINE/HINT/DETAIL lines, caret markers, statement echoes
+// and indented traceback frames. Recording them hid the cause before.
+func failureContextLine(raw string) bool {
+	if raw != strings.TrimLeft(raw, " \t") {
+		return true
+	}
+	line := strings.TrimSpace(raw)
+	if strings.Trim(line, "^~ ") == "" {
+		return true
+	}
+	for _, prefix := range []string{"CONTEXT:", "HINT:", "DETAIL:", "LINE ", "SQL statement ", "PL/pgSQL function ", "Traceback "} {
+		if strings.HasPrefix(line, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 var syncErrorURL = regexp.MustCompile(`(?i)(?:https?|postgres(?:ql)?)://[^\s"'<>]+`)

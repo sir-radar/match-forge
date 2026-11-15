@@ -374,8 +374,23 @@ The 15 November rehearsal applied and replayed six reviewed repairs in a
 restored database, including a cross-date move in Poland. The five seeded
 Portugal and Ghana fixtures each rendered once on the home page. The rerun
 found zero confirmed clusters and kept 924 unproven clusters open for review.
-The operating rollout awaits owner approval.
 [Fixture repair rehearsal evidence](evidence/fixture-schedule-repair-2026-11-15.json)
+
+On the same day, with owner approval, PR 257 was merged as `97657ee9` and the
+five Portugal and Ghana cases were applied to the operating database through
+`batch-apply`. A fresh preview matched the rehearsal for every case. All five
+succeeded, and repeating the same request IDs returned identical events. Old
+FotMob bindings were closed, not deleted. Lanes were not paused, because no
+pause endpoint exists. In-flight old-code runs finished first, and every later
+worker spawns from the updated checkout. The Lagos fixture list for November 15
+went from 838 to 833 rows, and the only removals were the five members. A later
+FotMob sync changed no bindings. The Polish case (FotMob `5862758`) awaits its
+own approval, and the 924 unresolved clusters remain open for review.
+[Fixture repair rollout evidence](evidence/fixture-schedule-repair-rollout-2026-11-15.json)
+
+The operating API spawns workers from the main checkout. Do not switch branches
+there while operating lanes run: on 15 November, a PR branch checked out in it
+ran in operating sync for about an hour and appended mapping-decision rows.
 
 ### Historical source checksum meanings
 

@@ -45,7 +45,7 @@ Rules:
 ## Implementation
 
 Schema: migrations `202611170100_rivalry_registry.sql` and
-`202611170200_rivalry_automation.sql`. Bulk import format:
+`202611170300_rivalry_automation.sql`. Bulk import format:
 [`rivalry-registry-v1.schema.json`](../../schemas/contracts/rivalry-registry-v1.schema.json),
 seeded by [`data/rivalries/registry-v1.json`](../../data/rivalries/registry-v1.json).
 

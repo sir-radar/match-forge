@@ -1,0 +1,308 @@
+{
+  "date": "2026-11-15",
+  "scope": "Operating rollout of the reviewed fixture schedule repair (PR 257) for five Portugal and Ghana cases",
+  "status": "PASS",
+  "rehearsal_evidence": "fixture-schedule-repair-2026-11-15.json",
+  "owner_approval": "Owner approved the merge of PR 257 and the apply of these five cases in chat on 2026-11-15",
+  "merged_git_sha": "97657ee9",
+  "timeline_utc": {
+    "operating_checkout_fast_forwarded": "2026-11-15T10:36:18Z",
+    "last_old_code_fotmob_sync_started": "2026-11-15T10:34:23Z",
+    "last_old_code_fotmob_sync_exited": "2026-11-15T10:37:01Z",
+    "api_restarted": "2026-11-15T10:37:40Z",
+    "batch_apply": "2026-11-15T10:38:25Z",
+    "post_repair_fotmob_sync_started": "2026-11-15T10:47:42Z",
+    "post_repair_fotmob_sync_finished": "2026-11-15T10:51:19Z"
+  },
+  "deployment": {
+    "api_restart_reason": "The fast-forward also brought in Go changes from PR 259",
+    "lanes_paused": false,
+    "lane_handling": "No pause endpoint exists. In-flight old-code runs were allowed to finish; every later worker spawns from the updated checkout."
+  },
+  "preview": {
+    "endpoint": "/v1/admin/resolution/batch-preview",
+    "matches_rehearsal_for_all_cases": true,
+    "compared_fields": [
+      "member_fixture_id",
+      "representative_fixture_id",
+      "season_id",
+      "round_name",
+      "previous_kickoff_at",
+      "revised_kickoff_at",
+      "fotmob_origin",
+      "fotmob_revision",
+      "api_football"
+    ],
+    "source_bytes_verified": 107911,
+    "earlier_read_only_operating_preview_matched": true
+  },
+  "apply": {
+    "endpoint": "/v1/admin/resolution/batch-apply",
+    "succeeded": 5,
+    "blocked": 0,
+    "repeat_with_same_request_ids_identical": true,
+    "old_fotmob_bindings": "closed, not deleted",
+    "active_resolution_status": "DUPLICATE_RESOLVED"
+  },
+  "cases": [
+    {
+      "fotmob_match_id": "5888110",
+      "case_key": "fixture:fotmob:5888110",
+      "fixture": "Leixões vs Chaves",
+      "competition": "Liga Portugal 2",
+      "member_fixture_id": "7c7e6363-237e-5da0-bad7-d03927b859dd",
+      "representative_fixture_id": "1f8082ab-2fb3-5991-a931-86d2541b6b0c",
+      "season_id": "79254975-201f-5d50-9413-19b2d3850c7a",
+      "round_name": "11",
+      "previous_kickoff_at": "2026-11-15T15:30:00+00:00",
+      "revised_kickoff_at": "2026-11-15T18:00:00+00:00",
+      "fotmob_origin": {
+        "snapshot_id": "87ff1a0d-816a-54ff-92d7-a511acb0ec44",
+        "sha256": "e501bfbb13b811dd97e970d7e8deb13bf36576a1448996ef8f1609c9f085952b"
+      },
+      "fotmob_revision": {
+        "snapshot_id": "1547e49e-795e-5f4d-a246-87ba364e066f",
+        "sha256": "15ea072915ff53532a006217b4e125cf62a9a3cbf16922c92602170ddf1e66d3"
+      },
+      "api_football": {
+        "snapshot_id": "e2a56257-2613-549f-b1e9-fc0022f66f44",
+        "sha256": "5650a5a6a506fa7d346825651df71b2c247f24360fbb574cad10baeaae8a25fd",
+        "provider_match_id": "1576534"
+      },
+      "matches_rehearsal": true,
+      "qualification": "QUALIFIED",
+      "source_bytes_verified": 107911,
+      "evidence_version": "f4ef536d518897b8a5f92114aa16c9ee7e7292656a2a96561230ca139bd4e1fa",
+      "request_id": "a49be8ee-89d3-4a15-8d68-2e2a23932bf5",
+      "request_sha256": "58a3e314081a690b4cec35fea7ae3f01df382809658125f51b926c506c366650",
+      "apply_status": "SUCCEEDED",
+      "result_status": "APPLIED",
+      "decision": {
+        "status": "RESOLVED",
+        "fixture_id": "1f8082ab-2fb3-5991-a931-86d2541b6b0c"
+      },
+      "downstream_status": "QUEUED; EXISTING_REFRESH_QUEUES_OWN_PUBLICATION",
+      "review_event_id": "01a1dec9-800c-7f1a-b3c0-c51887b2555d",
+      "recorded_at": "2026-11-15T10:38:29.901571+00:00"
+    },
+    {
+      "fotmob_match_id": "5888114",
+      "case_key": "fixture:fotmob:5888114",
+      "fixture": "Tondela vs Farense",
+      "competition": "Liga Portugal 2",
+      "member_fixture_id": "d5d46a9e-c937-563f-ba25-25ac79f76a91",
+      "representative_fixture_id": "5ae272af-e89f-56f5-8ff0-91c183a4dc0b",
+      "season_id": "79254975-201f-5d50-9413-19b2d3850c7a",
+      "round_name": "11",
+      "previous_kickoff_at": "2026-11-15T15:30:00+00:00",
+      "revised_kickoff_at": "2026-11-15T11:00:00+00:00",
+      "fotmob_origin": {
+        "snapshot_id": "87ff1a0d-816a-54ff-92d7-a511acb0ec44",
+        "sha256": "e501bfbb13b811dd97e970d7e8deb13bf36576a1448996ef8f1609c9f085952b"
+      },
+      "fotmob_revision": {
+        "snapshot_id": "1547e49e-795e-5f4d-a246-87ba364e066f",
+        "sha256": "15ea072915ff53532a006217b4e125cf62a9a3cbf16922c92602170ddf1e66d3"
+      },
+      "api_football": {
+        "snapshot_id": "e2a56257-2613-549f-b1e9-fc0022f66f44",
+        "sha256": "5650a5a6a506fa7d346825651df71b2c247f24360fbb574cad10baeaae8a25fd",
+        "provider_match_id": "1576537"
+      },
+      "matches_rehearsal": true,
+      "qualification": "QUALIFIED",
+      "source_bytes_verified": 107911,
+      "evidence_version": "4853f8200497ce5edce4121da239dc08e8d295c323a4340332c182d980f96009",
+      "request_id": "216dee3b-e606-47d2-b919-3a349e7447dc",
+      "request_sha256": "77a2279f56a99a266df7ca3fa0c19d849d3456f386b8d2169de6713cd504041f",
+      "apply_status": "SUCCEEDED",
+      "result_status": "APPLIED",
+      "decision": {
+        "status": "RESOLVED",
+        "fixture_id": "5ae272af-e89f-56f5-8ff0-91c183a4dc0b"
+      },
+      "downstream_status": "QUEUED; EXISTING_REFRESH_QUEUES_OWN_PUBLICATION",
+      "review_event_id": "01a1dec9-8ffb-7325-8000-2f8f7672b090",
+      "recorded_at": "2026-11-15T10:38:33.979238+00:00"
+    },
+    {
+      "fotmob_match_id": "5975095",
+      "case_key": "fixture:fotmob:5975095",
+      "fixture": "Aduana Stars vs Bechem United",
+      "competition": "Premier League",
+      "member_fixture_id": "1680b398-3dab-50bc-a788-96292b55152f",
+      "representative_fixture_id": "5375b97a-54e3-5119-8b29-076eb338c8ed",
+      "season_id": "c153fe10-c40b-585c-b6b8-eb6816199ab9",
+      "round_name": "11",
+      "previous_kickoff_at": "2026-11-15T15:30:00+00:00",
+      "revised_kickoff_at": "2026-11-15T15:00:00+00:00",
+      "fotmob_origin": {
+        "snapshot_id": "eb5ddd51-6554-52c3-a716-b9002db77653",
+        "sha256": "a479d081381ace833469d95b7449ad4abd27d5913a00912448a6aad29fd064df"
+      },
+      "fotmob_revision": {
+        "snapshot_id": "1547e49e-795e-5f4d-a246-87ba364e066f",
+        "sha256": "15ea072915ff53532a006217b4e125cf62a9a3cbf16922c92602170ddf1e66d3"
+      },
+      "api_football": {
+        "snapshot_id": "e2a56257-2613-549f-b1e9-fc0022f66f44",
+        "sha256": "5650a5a6a506fa7d346825651df71b2c247f24360fbb574cad10baeaae8a25fd",
+        "provider_match_id": "1602192"
+      },
+      "matches_rehearsal": true,
+      "qualification": "QUALIFIED",
+      "source_bytes_verified": 107911,
+      "evidence_version": "7e593d606d71f04a0d09b21fe860e9798d09d073d135707b35a975f061f72d31",
+      "request_id": "57c540f7-722f-4faa-b936-4bc5b111ac6d",
+      "request_sha256": "ddb9aef94a50316d98bcb7d45c76eb3c09b9b5ee553509e5bac2d9a73d37d655",
+      "apply_status": "SUCCEEDED",
+      "result_status": "APPLIED",
+      "decision": {
+        "status": "RESOLVED",
+        "fixture_id": "5375b97a-54e3-5119-8b29-076eb338c8ed"
+      },
+      "downstream_status": "QUEUED; EXISTING_REFRESH_QUEUES_OWN_PUBLICATION",
+      "review_event_id": "01a1dec9-9a4e-7ab7-a07a-f048a303d111",
+      "recorded_at": "2026-11-15T10:38:36.622743+00:00"
+    },
+    {
+      "fotmob_match_id": "5975101",
+      "case_key": "fixture:fotmob:5975101",
+      "fixture": "Samartex vs Hearts of Oak",
+      "competition": "Premier League",
+      "member_fixture_id": "e59be3d4-a187-54b1-8c43-11bbd807701f",
+      "representative_fixture_id": "fd37b27e-563a-5582-a942-96e917d76fc7",
+      "season_id": "c153fe10-c40b-585c-b6b8-eb6816199ab9",
+      "round_name": "11",
+      "previous_kickoff_at": "2026-11-15T15:30:00+00:00",
+      "revised_kickoff_at": "2026-11-15T15:00:00+00:00",
+      "fotmob_origin": {
+        "snapshot_id": "eb5ddd51-6554-52c3-a716-b9002db77653",
+        "sha256": "a479d081381ace833469d95b7449ad4abd27d5913a00912448a6aad29fd064df"
+      },
+      "fotmob_revision": {
+        "snapshot_id": "1547e49e-795e-5f4d-a246-87ba364e066f",
+        "sha256": "15ea072915ff53532a006217b4e125cf62a9a3cbf16922c92602170ddf1e66d3"
+      },
+      "api_football": {
+        "snapshot_id": "e2a56257-2613-549f-b1e9-fc0022f66f44",
+        "sha256": "5650a5a6a506fa7d346825651df71b2c247f24360fbb574cad10baeaae8a25fd",
+        "provider_match_id": "1602198"
+      },
+      "matches_rehearsal": true,
+      "qualification": "QUALIFIED",
+      "source_bytes_verified": 107911,
+      "evidence_version": "c36728aa1a3d8aea1b262b983c7df16cc471e859da8e1cd5315bca42511f2873",
+      "request_id": "cb0550bd-4715-4e84-a6eb-bb6e7fe87063",
+      "request_sha256": "ccb3428bb9d235c47f6a0fbadbd2ca6e4ab49bce889d19c49be2a09e9a887582",
+      "apply_status": "SUCCEEDED",
+      "result_status": "APPLIED",
+      "decision": {
+        "status": "RESOLVED",
+        "fixture_id": "fd37b27e-563a-5582-a942-96e917d76fc7"
+      },
+      "downstream_status": "QUEUED; EXISTING_REFRESH_QUEUES_OWN_PUBLICATION",
+      "review_event_id": "01a1dec9-a3b6-715b-bd38-8706a49ce18c",
+      "recorded_at": "2026-11-15T10:38:39.030205+00:00"
+    },
+    {
+      "fotmob_match_id": "5975103",
+      "case_key": "fixture:fotmob:5975103",
+      "fixture": "Young Apostles vs Medeama SC",
+      "competition": "Premier League",
+      "member_fixture_id": "a49bcd54-0272-53e6-86e7-287dc385c65c",
+      "representative_fixture_id": "05646953-8cd4-5fa3-8108-113686da068f",
+      "season_id": "c153fe10-c40b-585c-b6b8-eb6816199ab9",
+      "round_name": "11",
+      "previous_kickoff_at": "2026-11-15T15:30:00+00:00",
+      "revised_kickoff_at": "2026-11-15T15:00:00+00:00",
+      "fotmob_origin": {
+        "snapshot_id": "eb5ddd51-6554-52c3-a716-b9002db77653",
+        "sha256": "a479d081381ace833469d95b7449ad4abd27d5913a00912448a6aad29fd064df"
+      },
+      "fotmob_revision": {
+        "snapshot_id": "1547e49e-795e-5f4d-a246-87ba364e066f",
+        "sha256": "15ea072915ff53532a006217b4e125cf62a9a3cbf16922c92602170ddf1e66d3"
+      },
+      "api_football": {
+        "snapshot_id": "e2a56257-2613-549f-b1e9-fc0022f66f44",
+        "sha256": "5650a5a6a506fa7d346825651df71b2c247f24360fbb574cad10baeaae8a25fd",
+        "provider_match_id": "1602200"
+      },
+      "matches_rehearsal": true,
+      "qualification": "QUALIFIED",
+      "source_bytes_verified": 107911,
+      "evidence_version": "8ed5fe81d89a54f17957a972d23f5758f8d093b5b8a76030da4b0af2d4da64bc",
+      "request_id": "6f4c5fc9-4780-4d54-82f2-00e615493134",
+      "request_sha256": "649300333d43450bdad59858f3311b57f71b1e4136aa11973cfcb1069fb2619d",
+      "apply_status": "SUCCEEDED",
+      "result_status": "APPLIED",
+      "decision": {
+        "status": "RESOLVED",
+        "fixture_id": "05646953-8cd4-5fa3-8108-113686da068f"
+      },
+      "downstream_status": "QUEUED; EXISTING_REFRESH_QUEUES_OWN_PUBLICATION",
+      "review_event_id": "01a1dec9-b2bc-792e-93f3-abf3b9178a75",
+      "recorded_at": "2026-11-15T10:38:42.876659+00:00"
+    }
+  ],
+  "serving_verification": {
+    "request": "/v1/fixtures?date=2026-11-15&timezone=Africa/Lagos",
+    "before": 838,
+    "after": 833,
+    "removed_fixture_ids": [
+      "1680b398-3dab-50bc-a788-96292b55152f",
+      "7c7e6363-237e-5da0-bad7-d03927b859dd",
+      "a49bcd54-0272-53e6-86e7-287dc385c65c",
+      "d5d46a9e-c937-563f-ba25-25ac79f76a91",
+      "e59be3d4-a187-54b1-8c43-11bbd807701f"
+    ],
+    "added_fixture_ids": [],
+    "competition_counts_changed": {
+      "Ghana Premier League (e868e1af-03db-5c0e-8eb7-de3ce2e94f99)": {
+        "before": 17,
+        "after": 14
+      },
+      "Portugal Segunda Liga (870e5160-8df3-5665-9fa3-e90ae7676af9)": {
+        "before": 11,
+        "after": 9
+      }
+    },
+    "home_page": [
+      "Tondela vs Farense once at 12:00 Lagos",
+      "Leixoes vs Chaves once at 19:00 Lagos",
+      "Three Ghana Premier League fixtures once each at 16:00 Lagos"
+    ]
+  },
+  "post_repair_sync": {
+    "provider": "fotmob",
+    "matches_created": 0,
+    "bindings_changed": 0,
+    "fixture_id_set_unchanged": true,
+    "after_sync_count": 833
+  },
+  "not_applied": {
+    "fotmob_5862758": "Stal Stalowa Wola vs Olimpia Grudziadz, rehearsed but awaiting its own owner approval",
+    "unresolved_audit_clusters_open_for_review": 924
+  },
+  "incident": {
+    "window_utc": "about 2026-11-15T08:49Z to 09:57Z",
+    "summary": "PR-branch Python ran in operating sync because the operating API spawns workers from the main checkout, which had the PR branch checked out.",
+    "effect": "Only mapping-decision rows were appended; no fixtures, mappings or resolutions changed.",
+    "rule": "Operating work must not switch branches in the operating checkout."
+  },
+  "retained_artifacts_sha256": {
+    "api-preview.json": "363ba3f968a269a63d4943a322fc2d14f7be1fcea162dfafa0d5025fe8acf317",
+    "api-apply.json": "4eaf4e9a3b6f01787a5041648f70f5c5caaca3432edf532ec2343e2946dd2cde",
+    "api-apply-repeat.json": "4eaf4e9a3b6f01787a5041648f70f5c5caaca3432edf532ec2343e2946dd2cde",
+    "fixture-preview-requests.json": "294fce25c4279fe1db3c215c4790b095a4541de67ef4e3c4e0f167e4d8ac76fc",
+    "fixture-approved-requests.json": "6254af1f2aca78fc49524658526f62db698292a64ac08cd9c735e4236a3cf5a6",
+    "request-ids.json": "90dce3dfb7be1c6fced8988e56e3891531bef7b3fa1722f697037f0a74a47f2a",
+    "fixtures-before.json": "b011146fc3e26df3f1728e97dc123ff7942cf47fe41859ec27357d83067151e3",
+    "fixtures-after.json": "8e90026494752a35d2639734924951ac000086f25361505db763ca9e59c5e5ea",
+    "fixtures-after-sync.json": "8554586b34e2a76212bc0e571b98f3874060d5171405ef333ee44042807980e0",
+    "ids-before.json": "8605a40e2fd0d72325120510f176c2b294caf6eda037d6ab8c742178ec04a78e",
+    "ids-after.json": "0b03677ec728a88010c23aac29a51e1e12cdbc98488083ab6c528791bc962f6e",
+    "ids-after-sync.json": "0b03677ec728a88010c23aac29a51e1e12cdbc98488083ab6c528791bc962f6e"
+  }
+}

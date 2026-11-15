@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -46,6 +46,16 @@ LEASE = timedelta(minutes=15)
 CORRECTION_SCHEDULE = (timedelta(days=1), timedelta(days=7), timedelta(days=28))
 CORRECTION_HORIZON = CORRECTION_SCHEDULE[-1] + timedelta(days=1)
 RESOLVED = frozenset({"RECOVERED", "CORRECTED", "VERIFIED_UNCHANGED"})
+# A newer identity decision for the fixture, its teams or its competition makes a
+# blocked fixture due at once instead of waiting out its recheck.
+_IDENTITY_WAKE = """EXISTS (
+    SELECT 1 FROM football.product_identity_admissions a
+    WHERE a.decided_at>s.last_checked_at
+      AND a.canonical_id IN (f.home_team_id,f.away_team_id,f.competition_id))
+ OR EXISTS (
+    SELECT 1 FROM football.fixture_identity_resolutions r
+    WHERE r.representative_fixture_id=f.fixture_id AND r.active
+      AND r.created_at>s.last_checked_at)"""
 _EXACT_MAPPING = """m.valid_to IS NULL AND m.mapping_confidence=1
     AND (m.valid_from IS NULL OR m.valid_from<=statement_timestamp())
     AND m.mapping_method IN ('deterministic','explicit_crosswalk','manual')"""
@@ -163,7 +173,9 @@ class RecoveryRoute:
     requestable: Callable[[date], bool] | None = None
     # Returns a deadline while the provider's remaining capacity is reserved for other
     # work (live synchronization); recovery then holds its requests without failing.
-    held_until: Callable[[], datetime | None] | None = None
+    held_until: Callable[[date], datetime | None] | None = None
+    # Why requests are held: the live-sync reserve unless a provider deadline applies.
+    hold_reason: str | None = None
     # Operational providers whose retained observations can be offered to the identity
     # resolver for fixtures that have no exact mapping for this provider yet.
     discovery_tolerance: timedelta | None = None
@@ -218,7 +230,8 @@ def due_fixtures(
           ON s.fixture_id=f.fixture_id AND s.provider_code=p.code
         WHERE f.identity_status='VERIFIED'
           AND (%(manual)s OR s.fixture_id IS NULL OR s.next_check_at<=statement_timestamp()
-               OR s.purpose<>t.purpose OR m.created_at>s.last_checked_at)
+               OR s.purpose<>t.purpose OR m.created_at>s.last_checked_at
+               OR (s.outcome='IDENTITY_UNRESOLVED' AND ({_IDENTITY_WAKE})))
         ORDER BY f.kickoff_at,f.fixture_id""",
         {
             "provider": provider,
@@ -248,7 +261,7 @@ def discover_unmapped_fixtures(
     observation resolves to the fixture and records the mapping and its decision.
     """
     rows = connection.execute(
-        """WITH evidence AS MATERIALIZED (
+        f"""WITH evidence AS MATERIALIZED (
             SELECT DISTINCT ON (o.provider_match_id) o.provider_match_id,
                    o.provider_competition_id,o.provider_home_team_id,
                    o.provider_away_team_id,o.kickoff_at
@@ -292,9 +305,11 @@ def discover_unmapped_fixtures(
         SELECT m.fixture_id,m.provider_match_id,(m.kickoff_at AT TIME ZONE 'UTC')::date,
                m.kickoff_at,'RECOVERY',COALESCE(s.attempts,0),s.outcome,s.last_checked_at
         FROM matched m
+        JOIN football.product_fixtures f ON f.fixture_id=m.fixture_id
         LEFT JOIN football.product_result_recovery_state s
           ON s.fixture_id=m.fixture_id AND s.provider_code=%(provider)s
         WHERE %(manual)s OR s.fixture_id IS NULL OR s.next_check_at<=statement_timestamp()
+           OR ({_IDENTITY_WAKE})
         ORDER BY m.kickoff_at,m.fixture_id""",
         {
             "provider": provider,
@@ -602,14 +617,14 @@ def _acquire_date(
             if fixture.purpose == "CORRECTION"
             or (fixture.fixture_id in current and current[fixture.fixture_id].candidate)
         )
-        held = route.held_until() if needed and route.held_until is not None else None
+        held = route.held_until(day) if needed and route.held_until is not None else None
         if needed and route.requestable is not None and not route.requestable(day):
             result.outside_window = True
         elif held is not None:
             result.held_until = held
-            counts.failure_reasons[API_FOOTBALL_LIVE_RESERVE] = (
-                counts.failure_reasons.get(API_FOOTBALL_LIVE_RESERVE, 0) + 1
-            )
+            result.reason = route.hold_reason or API_FOOTBALL_LIVE_RESERVE
+            # A hold is reported once per run, however many dates it covers.
+            counts.failure_reasons[result.reason] = 1
         elif needed:
             counts.attempted_requests += 1
             result.returned, result.snapshot = route.acquire(day, needed, counts)
@@ -640,7 +655,7 @@ def _disposition(
         reason = f"{OUTSIDE_WINDOW}: {acquired.reason}" if acquired.reason else OUTSIDE_WINDOW
         return "PROVIDER_UNAVAILABLE", reason, datetime.now(UTC) + OUTSIDE_WINDOW_RECHECK
     if acquired.held_until is not None:
-        return "PROVIDER_RATE_LIMITED", API_FOOTBALL_LIVE_RESERVE, acquired.held_until
+        return "PROVIDER_RATE_LIMITED", acquired.reason, acquired.held_until
     declined = acquired.replay_declined.get(fixture.provider_match_id)
     if declined is not None:
         detail = f"{declined}; {detail}" if detail else declined
@@ -700,8 +715,10 @@ def _process_date(
     connection.commit()
     _release_date(connection, route.provider, day, claimed, error)
     if until is None and acquired.held_until is not None:
+        # A hold suppresses requests only; later dates may still replay retained
+        # evidence or be outside the provider's window, which needs no request.
         report.deferred_until = acquired.held_until
-        return False
+        return True
     if until is not None:
         report.deferred_until = until
         return False
@@ -730,17 +747,20 @@ def run_recovery(route: RecoveryRoute, request: RecoveryRequest) -> dict[str, ob
         # A provider deadline applies to every request, including an operator's.
         # The live-sync reserve is MatchForge's own budget hold, not a provider
         # failure, so it defers the run without failing it.
+        #
+        # The hold covers requests only. Each selected date still replays retained
+        # evidence, is classified against the provider's window and records its
+        # outcome, so a held provider neither blocks evidence that needs no request
+        # nor makes the next run select the same dates again.
         until, reason = cooldown
         report.deferred_until = until
-        if reason == API_FOOTBALL_LIVE_RESERVE:
-            report.counts.failure_reasons[API_FOOTBALL_LIVE_RESERVE] = 1
-        else:
+        # The reserve itself is rechecked per date by the route (an expiring date may
+        # still use its last-chance request); a provider deadline holds every date.
+        if reason != API_FOOTBALL_LIVE_RESERVE:
+            reason = "PROVIDER_COOLDOWN"
             report.counts.failed += 1
-            report.counts.failure_reasons["PROVIDER_COOLDOWN"] = 1
-        for _day, fixtures in selected:
-            for fixture in fixtures:
-                report.record(fixture, "PROVIDER_RATE_LIMITED")
-        return report.to_dict(include_fixtures=request.fixture_id is not None)
+            route = replace(route, held_until=lambda _day: until, hold_reason=reason)
+        report.counts.failure_reasons[reason] = 1
     for day, fixtures in selected:
         if not _process_date(route, day, fixtures, report):
             break
@@ -1047,6 +1067,51 @@ def _replay_api_football(
             counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1
 
 
+# In the final hours before a date leaves API-Football's plan window, recovery may use
+# one request of the live-sync reserve for that date: it is the last chance to read
+# late kickoffs of that date, and a single request is all a date needs.
+LAST_CHANCE = timedelta(hours=6)
+
+
+def _last_chance(
+    connection: Connection[Any], day: date, window_days: int | None, window_end: datetime
+) -> bool:
+    """Claim the one reserve request of a date in its window's final hours."""
+    if window_days is None or day != window_end.date() - timedelta(days=window_days + 1):
+        return False
+    if datetime.now(UTC) < window_end - LAST_CHANCE:
+        return False
+    row = connection.execute(
+        """INSERT INTO football.product_provider_refresh_state
+               (provider_code,resource_name,last_attempt_at,next_attempt_at)
+           VALUES ('api_football',%s,clock_timestamp(),'infinity')
+           ON CONFLICT (provider_code,resource_name) DO NOTHING RETURNING 1""",
+        (f"result-recovery-last-chance-{day.isoformat()}",),
+    ).fetchone()
+    connection.commit()
+    return row is not None
+
+
+def _reserve_hold(
+    sync: ProductSync, reserve: int, window_days: int | None, day: date
+) -> datetime | None:
+    """The end of the UTC day while remaining requests are within the live-sync reserve."""
+    row = sync.connection.execute(
+        """SELECT remaining_requests FROM football.provider_request_budgets
+           WHERE provider_code='api_football'
+             AND window_date=(statement_timestamp() AT TIME ZONE 'UTC')::date"""
+    ).fetchone()
+    sync.connection.commit()
+    remaining = None if row is None else row[0]
+    if remaining is None or remaining > reserve:
+        return None
+    tomorrow = datetime.now(UTC).date() + timedelta(days=1)
+    end_of_day = datetime.combine(tomorrow, datetime.min.time(), UTC)
+    if remaining > 0 and _last_chance(sync.connection, day, window_days, end_of_day):
+        return None
+    return end_of_day
+
+
 def api_football_route(
     sync: ProductSync,
     refresh: OperationalProviderSync,
@@ -1058,23 +1123,12 @@ def api_football_route(
     ``window_days`` bounds requests to UTC dates no older than that many days before
     today; ``None`` requests any date. ``reserve`` keeps that many of the provider's
     reported remaining daily requests for live synchronization: recovery defers
-    until the next UTC day once remaining requests reach it.
+    until the next UTC day once remaining requests reach it, except for one request of
+    a date in the last hours before it leaves the window.
     """
 
-    def held_until() -> datetime | None:
-        if reserve is None:
-            return None
-        row = sync.connection.execute(
-            """SELECT remaining_requests FROM football.provider_request_budgets
-               WHERE provider_code='api_football'
-                 AND window_date=(statement_timestamp() AT TIME ZONE 'UTC')::date"""
-        ).fetchone()
-        sync.connection.commit()
-        remaining = None if row is None else row[0]
-        if remaining is None or remaining > reserve:
-            return None
-        tomorrow = datetime.now(UTC).date() + timedelta(days=1)
-        return datetime.combine(tomorrow, datetime.min.time(), UTC)
+    def held_until(day: date) -> datetime | None:
+        return None if reserve is None else _reserve_hold(sync, reserve, window_days, day)
 
     def requestable(day: date) -> bool:
         assert window_days is not None

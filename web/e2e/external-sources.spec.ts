@@ -53,6 +53,8 @@ test("shows one primary action per source and searches without reloading", async
   await page.getByRole("link", { name: "Clear search" }).click();
   await expect(source).toBeVisible();
   expect(documents).toEqual([]);
+  // A client-side navigation streams the title back in; audit the settled document.
+  await expect(page).toHaveTitle(/\S/);
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
 
@@ -86,6 +88,8 @@ test("applies performance presets in one click and explains small samples", asyn
   await expect(page).toHaveURL(/market=BTTS/);
   expect(documents).toEqual([]);
   await expect(page.getByRole("link", { name: "View source Example Predictions" })).toHaveAttribute("href", /manage=example/);
+  // A client-side navigation streams the title back in; audit the settled document.
+  await expect(page).toHaveTitle(/\S/);
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
 

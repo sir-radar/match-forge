@@ -1,0 +1,4015 @@
+{
+ "contract": "ResultRecoveryBeforeStateV1",
+ "recorded_at": "2026-11-15T04:17:58.375136+00:00",
+ "audit_version": "result-recovery-audit-v1",
+ "mode": "READ_ONLY (default_transaction_read_only=on); no provider requests, no writes",
+ "database": {
+  "latest_applied_migration": 202611150300,
+  "fixture_route": "LEGACY"
+ },
+ "command": "python -m football.product.cli result-recovery-audit --time-zone Africa/Lagos [--from-date 2026-11-08 --to-date 2026-11-08]",
+ "global": {
+  "unresolved": 1418,
+  "served": 1412,
+  "recoverable_automatically": 213,
+  "recoverable_after_identity_review_with_evidence": 217,
+  "identity_review": 324,
+  "by_category": {
+   "PROVIDER_RESTRICTED": 519,
+   "NOT_PLAYED": 354,
+   "IDENTITY_BLOCKED": 324,
+   "RECOVERABLE": 213,
+   "SOURCE_UNAVAILABLE": 8
+  },
+  "by_path": {
+   "PROVIDER_WINDOW_EXPIRED": 519,
+   "NOT_PLAYED_POSTPONED": 354,
+   "AUTOMATIC_RECOVERY_ACTIVE": 123,
+   "IDENTITY_NOT_VERIFIED": 107,
+   "DUPLICATE_OF_FINISHED_FIXTURE": 97,
+   "AWAITING_FIRST_CHECK": 90,
+   "ALTERNATE_PROVIDER_EVIDENCE": 54,
+   "RETAINED_FINAL_IDENTITY_BLOCKED": 51,
+   "RETAINED_FINAL_KICKOFF_MOVED": 15,
+   "NO_RECOVERY_ROUTE": 5,
+   "RETAINED_FINAL_BASIS_UNKNOWN": 3
+  },
+  "by_status": {
+   "SCHEDULED": 980,
+   "POSTPONED": 354,
+   "LIVE": 84
+  },
+  "by_reason": {
+   "OVERDUE_UNFINISHED": 1418
+  },
+  "by_identity": {
+   "VERIFIED": 1154,
+   "PROVISIONAL": 264
+  },
+  "by_provider_path": {
+   "api_football:PROVIDER_WINDOW_EXPIRED": 519,
+   "api_football:NOT_PLAYED_POSTPONED": 324,
+   "api_football:AUTOMATIC_RECOVERY_ACTIVE": 120,
+   "api_football:AWAITING_FIRST_CHECK": 90,
+   "fotmob:DUPLICATE_OF_FINISHED_FIXTURE": 90,
+   "fotmob:IDENTITY_NOT_VERIFIED": 81,
+   "api_football:ALTERNATE_PROVIDER_EVIDENCE": 54,
+   "fotmob:RETAINED_FINAL_IDENTITY_BLOCKED": 51,
+   "pitchapi:IDENTITY_NOT_VERIFIED": 42,
+   "pitchapi:NOT_PLAYED_POSTPONED": 30,
+   "fotmob:RETAINED_FINAL_KICKOFF_MOVED": 15,
+   "none:NO_RECOVERY_ROUTE": 5,
+   "fotmob:AUTOMATIC_RECOVERY_ACTIVE": 4,
+   "none:IDENTITY_NOT_VERIFIED": 4,
+   "fotmob:NOT_PLAYED_POSTPONED": 4,
+   "pitchapi:RETAINED_FINAL_BASIS_UNKNOWN": 3,
+   "none:DUPLICATE_OF_FINISHED_FIXTURE": 3,
+   "api_football:DUPLICATE_OF_FINISHED_FIXTURE": 2,
+   "pitchapi:DUPLICATE_OF_FINISHED_FIXTURE": 2,
+   "api_football:RETAINED_FINAL_KICKOFF_MOVED": 1
+  },
+  "by_local_date": {
+   "2026-09-30": {
+    "PROVIDER_RESTRICTED": 178,
+    "SOURCE_UNAVAILABLE": 4,
+    "IDENTITY_BLOCKED": 2
+   },
+   "2026-10-01": {
+    "PROVIDER_RESTRICTED": 7,
+    "SOURCE_UNAVAILABLE": 1
+   },
+   "2026-10-02": {
+    "PROVIDER_RESTRICTED": 3,
+    "NOT_PLAYED": 1
+   },
+   "2026-10-03": {
+    "PROVIDER_RESTRICTED": 33,
+    "NOT_PLAYED": 16
+   },
+   "2026-10-04": {
+    "NOT_PLAYED": 4
+   },
+   "2026-10-05": {
+    "PROVIDER_RESTRICTED": 1
+   },
+   "2026-10-06": {
+    "PROVIDER_RESTRICTED": 1,
+    "NOT_PLAYED": 1
+   },
+   "2026-10-07": {
+    "PROVIDER_RESTRICTED": 2,
+    "NOT_PLAYED": 6
+   },
+   "2026-10-08": {
+    "PROVIDER_RESTRICTED": 2,
+    "NOT_PLAYED": 2
+   },
+   "2026-10-09": {
+    "RECOVERABLE": 10,
+    "NOT_PLAYED": 2,
+    "SOURCE_UNAVAILABLE": 2
+   },
+   "2026-10-10": {
+    "SOURCE_UNAVAILABLE": 1,
+    "RECOVERABLE": 17,
+    "NOT_PLAYED": 4
+   },
+   "2026-10-11": {
+    "RECOVERABLE": 11,
+    "NOT_PLAYED": 18,
+    "IDENTITY_BLOCKED": 2
+   },
+   "2026-10-12": {
+    "NOT_PLAYED": 1,
+    "IDENTITY_BLOCKED": 81
+   },
+   "2026-10-13": {
+    "RECOVERABLE": 3,
+    "NOT_PLAYED": 2,
+    "IDENTITY_BLOCKED": 2
+   },
+   "2026-10-14": {
+    "NOT_PLAYED": 14,
+    "RECOVERABLE": 15,
+    "IDENTITY_BLOCKED": 1
+   },
+   "2026-10-15": {
+    "RECOVERABLE": 5
+   },
+   "2026-10-17": {
+    "IDENTITY_BLOCKED": 4
+   },
+   "2026-10-18": {
+    "IDENTITY_BLOCKED": 10,
+    "NOT_PLAYED": 15
+   },
+   "2026-10-19": {
+    "NOT_PLAYED": 5,
+    "IDENTITY_BLOCKED": 1,
+    "RECOVERABLE": 4
+   },
+   "2026-10-20": {
+    "NOT_PLAYED": 9,
+    "RECOVERABLE": 2
+   },
+   "2026-10-21": {
+    "RECOVERABLE": 4,
+    "NOT_PLAYED": 7,
+    "IDENTITY_BLOCKED": 1
+   },
+   "2026-10-22": {
+    "RECOVERABLE": 6,
+    "NOT_PLAYED": 1
+   },
+   "2026-10-23": {
+    "NOT_PLAYED": 9,
+    "RECOVERABLE": 2,
+    "IDENTITY_BLOCKED": 9
+   },
+   "2026-10-24": {
+    "PROVIDER_RESTRICTED": 20,
+    "IDENTITY_BLOCKED": 12,
+    "NOT_PLAYED": 36
+   },
+   "2026-10-25": {
+    "IDENTITY_BLOCKED": 16,
+    "NOT_PLAYED": 17,
+    "PROVIDER_RESTRICTED": 5
+   },
+   "2026-10-26": {
+    "IDENTITY_BLOCKED": 4,
+    "NOT_PLAYED": 6
+   },
+   "2026-10-27": {
+    "PROVIDER_RESTRICTED": 2,
+    "NOT_PLAYED": 9,
+    "IDENTITY_BLOCKED": 4
+   },
+   "2026-10-28": {
+    "IDENTITY_BLOCKED": 5,
+    "PROVIDER_RESTRICTED": 8,
+    "NOT_PLAYED": 7
+   },
+   "2026-10-29": {
+    "NOT_PLAYED": 2,
+    "PROVIDER_RESTRICTED": 4,
+    "IDENTITY_BLOCKED": 1
+   },
+   "2026-10-30": {
+    "NOT_PLAYED": 5,
+    "PROVIDER_RESTRICTED": 8,
+    "IDENTITY_BLOCKED": 7
+   },
+   "2026-10-31": {
+    "PROVIDER_RESTRICTED": 23,
+    "IDENTITY_BLOCKED": 22,
+    "NOT_PLAYED": 21
+   },
+   "2026-11-01": {
+    "PROVIDER_RESTRICTED": 72,
+    "IDENTITY_BLOCKED": 26,
+    "NOT_PLAYED": 5
+   },
+   "2026-11-02": {
+    "NOT_PLAYED": 3,
+    "IDENTITY_BLOCKED": 9,
+    "PROVIDER_RESTRICTED": 4
+   },
+   "2026-11-03": {
+    "PROVIDER_RESTRICTED": 5,
+    "IDENTITY_BLOCKED": 2,
+    "NOT_PLAYED": 4
+   },
+   "2026-11-04": {
+    "NOT_PLAYED": 33,
+    "PROVIDER_RESTRICTED": 19
+   },
+   "2026-11-05": {
+    "IDENTITY_BLOCKED": 2,
+    "NOT_PLAYED": 7,
+    "PROVIDER_RESTRICTED": 3
+   },
+   "2026-11-06": {
+    "PROVIDER_RESTRICTED": 8,
+    "NOT_PLAYED": 5,
+    "RECOVERABLE": 1,
+    "IDENTITY_BLOCKED": 6
+   },
+   "2026-11-07": {
+    "NOT_PLAYED": 24,
+    "IDENTITY_BLOCKED": 26,
+    "PROVIDER_RESTRICTED": 9
+   },
+   "2026-11-08": {
+    "PROVIDER_RESTRICTED": 79,
+    "IDENTITY_BLOCKED": 31,
+    "NOT_PLAYED": 11
+   },
+   "2026-11-09": {
+    "PROVIDER_RESTRICTED": 5,
+    "IDENTITY_BLOCKED": 7
+   },
+   "2026-11-10": {
+    "NOT_PLAYED": 3,
+    "PROVIDER_RESTRICTED": 7
+   },
+   "2026-11-11": {
+    "NOT_PLAYED": 5,
+    "PROVIDER_RESTRICTED": 5
+   },
+   "2026-11-12": {
+    "PROVIDER_RESTRICTED": 3,
+    "NOT_PLAYED": 2
+   },
+   "2026-11-13": {
+    "PROVIDER_RESTRICTED": 3,
+    "NOT_PLAYED": 3
+   },
+   "2026-11-14": {
+    "NOT_PLAYED": 29,
+    "IDENTITY_BLOCKED": 25,
+    "RECOVERABLE": 125
+   },
+   "2026-11-15": {
+    "RECOVERABLE": 8,
+    "IDENTITY_BLOCKED": 6
+   }
+  },
+  "by_competition": {
+   "Argentina / Liga Profesional": 35,
+   "Ghana / Division One League": 34,
+   "Botswana / Premier League": 32,
+   "International / Friendlies": 22,
+   "England / Non League Premier - Southern South": 21,
+   "Netherlands / U21 Divisie 1": 21,
+   "Ghana / Premier League": 17,
+   "Scotland / Football League - Lowland League": 17,
+   "Brazil / Paraense U20": 17,
+   "International / UEFA Europa Cup - Women": 16,
+   "Georgia / Liga 3": 16,
+   "England / Non League Premier - Southern Central": 15,
+   "Germany / 2. Bundesliga": 15,
+   "Spain / La Liga": 15,
+   "Brazil / Gaúcho - 3": 14,
+   "Benin / Championnat National": 14,
+   "Bulgaria / Third League - Southwest": 14,
+   "Israel / Liga Alef": 13,
+   "Italy / Serie A": 13,
+   "England / WSL Cup": 12,
+   "France / Ligue 1": 12,
+   "Bulgaria / Second League": 12,
+   "Tajikistan / Vysshaya Liga": 11,
+   "Germany / Bundesliga": 11,
+   "Bulgaria / Third League - Southeast": 11,
+   "Brazil / Brasileiro U17": 10,
+   "Bulgaria / Third League - Northeast": 10,
+   "Ivory-Coast / Ligue 1": 10,
+   "Saudi-Arabia / Pro League": 10,
+   "Brazil / Pernambucano - 1": 10,
+   "France / Ligue 2": 10,
+   "Kenya / FKF Premier League": 10,
+   "Kenya / Super League": 10,
+   "Scotland / Football League - Highland League": 10,
+   "International / Friendlies Clubs": 9,
+   "Belgium / First Amateur Division": 9,
+   "Brazil / Paraibano 2": 9,
+   "Mexico / Liga Premier Serie A": 9,
+   "England / League One": 9,
+   "Congo-DR / Ligue 1": 9
+  }
+ },
+ "nov_7_8_provider_window_cohort": {
+  "source": "docs/evidence/pre-p03-recovery-batches-and-identity-2026-11-14.json (173 on 14 November)",
+  "predicate": "UTC kickoff 7-8 November and an api_football state detail starting OUTSIDE_PROVIDER_DATE_WINDOW",
+  "now": 146,
+  "by_path": {
+   "PROVIDER_WINDOW_EXPIRED": 91,
+   "NOT_PLAYED_POSTPONED": 35,
+   "ALTERNATE_PROVIDER_EVIDENCE": 20
+  }
+ },
+ "nov_8_lagos_cohort": {
+  "window": "2026-11-08T00:00+01:00 to 2026-11-09T00:00+01:00 (UTC 2026-11-07T23:00Z to 2026-11-08T23:00Z)",
+  "summary": {
+   "unresolved": 121,
+   "served": 121,
+   "recoverable_automatically": 0,
+   "recoverable_after_identity_review_with_evidence": 31,
+   "identity_review": 31,
+   "by_category": {
+    "PROVIDER_RESTRICTED": 79,
+    "IDENTITY_BLOCKED": 31,
+    "NOT_PLAYED": 11
+   },
+   "by_path": {
+    "PROVIDER_WINDOW_EXPIRED": 79,
+    "ALTERNATE_PROVIDER_EVIDENCE": 12,
+    "NOT_PLAYED_POSTPONED": 11,
+    "RETAINED_FINAL_IDENTITY_BLOCKED": 10,
+    "DUPLICATE_OF_FINISHED_FIXTURE": 7,
+    "RETAINED_FINAL_KICKOFF_MOVED": 2
+   },
+   "by_status": {
+    "SCHEDULED": 86,
+    "LIVE": 24,
+    "POSTPONED": 11
+   },
+   "by_reason": {
+    "OVERDUE_UNFINISHED": 121
+   },
+   "by_identity": {
+    "VERIFIED": 104,
+    "PROVISIONAL": 17
+   },
+   "by_provider_path": {
+    "api_football:PROVIDER_WINDOW_EXPIRED": 79,
+    "api_football:ALTERNATE_PROVIDER_EVIDENCE": 12,
+    "api_football:NOT_PLAYED_POSTPONED": 11,
+    "fotmob:RETAINED_FINAL_IDENTITY_BLOCKED": 10,
+    "fotmob:DUPLICATE_OF_FINISHED_FIXTURE": 7,
+    "fotmob:RETAINED_FINAL_KICKOFF_MOVED": 2
+   },
+   "by_local_date": {
+    "2026-11-08": {
+     "PROVIDER_RESTRICTED": 79,
+     "IDENTITY_BLOCKED": 31,
+     "NOT_PLAYED": 11
+    }
+   },
+   "by_competition": {
+    "Ghana / Division One League": 14,
+    "Peru / Copa Perú": 6,
+    "Ivory-Coast / Ligue 1": 5,
+    "Jamaica / Premier League": 5,
+    "Bosnia / 1st League - FBiH": 4,
+    "Benin / Championnat National": 4,
+    "Spain / La Liga": 4,
+    "Ghana / Premier League": 4,
+    "Slovakia / 3. liga - West": 3,
+    "Portugal / Primeira Liga": 3,
+    "Chile / Segunda División": 3,
+    "International / AFC U17 Asian Cup": 2,
+    "Poland / Ekstraliga Women": 2,
+    "Germany / 2. Bundesliga": 2,
+    "France / Ligue 1": 2,
+    "USA / NWSL Women": 2,
+    "Brazil / Gaúcho - 3": 2,
+    "Brazil / Sergipano - 2": 2,
+    "Bolivia / Nacional B": 2,
+    "Venezuela / Segunda División": 2,
+    "Suriname / Eerste Divisie": 2,
+    "Paraguay / Division Profesional - Clausura": 2,
+    "Argentina / Torneo Federal A": 2,
+    "Mexico / Liga Premier Serie A": 2,
+    "Brazil / Serie B": 2,
+    "Vietnam / V.League 1": 1,
+    "Spain / Segunda División RFEF - Group 4": 1,
+    "Spain / Tercera División RFEF - Group 8": 1,
+    "Bulgaria / Third League - Southwest": 1,
+    "Bulgaria / Third League - Northeast": 1,
+    "Poland / III Liga - Group 4": 1,
+    "Spain / Primera División Femenina": 1,
+    "Bulgaria / Third League - Northwest": 1,
+    "Bulgaria / Third League - Southeast": 1,
+    "Georgia / Erovnuli Liga": 1,
+    "Slovenia / 3. SNL - West": 1,
+    "Austria / Regionalliga - North": 1,
+    "Slovenia / 3. SNL - East": 1,
+    "Spain / Segunda División": 1,
+    "Italy / Serie D - Girone F": 1
+   }
+  },
+  "fixtures": [
+   {
+    "fixture_id": "668bc311-2471-559b-b560-63536780e0f9",
+    "match": "Trenčín II v Baník Prievidza",
+    "competition": "3. liga - West",
+    "country": "Slovakia",
+    "kickoff_at": "2026-11-08T09:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1566150"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.218646+00:00",
+      "next_check_at": "2026-11-21T07:15:54.218645+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "5383ee7e-b4c4-5fac-95c2-fe9676f6c378",
+    "match": "Hoang Anh Gia Lai v Ha Noi",
+    "competition": "V.League 1",
+    "country": "Vietnam",
+    "kickoff_at": "2026-11-08T10:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "fotmob:6095771"
+    ],
+    "path": "DUPLICATE_OF_FINISHED_FIXTURE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [
+     {
+      "provider": "fotmob",
+      "outcome": "NOT_RETURNED",
+      "attempts": 4,
+      "last_checked_at": "2026-11-15T01:29:23.531952+00:00",
+      "next_check_at": "2026-11-15T13:29:23.531952+00:00",
+      "detail": "PROVIDER_KICKOFF_MOVED 2026-11-08T10:00Z -> 2026-11-07T10:00Z; identity review required"
+     }
+    ],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "6095771",
+     "status": "FINISHED",
+     "score": "2-1",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-07T10:00:00+00:00",
+     "observed_at": "2026-11-08T03:24:16.196061+00:00",
+     "snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+    },
+    "finished_twin": {
+     "fixture_id": "ff5bea5a-15e0-50d8-853c-e602826118a3",
+     "match": "Hoang Anh Gia Lai v Ha Noi",
+     "kickoff_at": "2026-11-07T10:00:00+00:00",
+     "score": "2-1",
+     "identity_status": "VERIFIED",
+     "same_team_ids": true
+    },
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "002770b6-a079-5d73-865a-0ef12d044193",
+    "match": "Real Betis II v Tenerife II",
+    "competition": "Segunda División RFEF - Group 4",
+    "country": "Spain",
+    "kickoff_at": "2026-11-08T10:30:00+00:00",
+    "status": "POSTPONED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1573030"
+    ],
+    "path": "NOT_PLAYED_POSTPONED",
+    "category": "NOT_PLAYED",
+    "next_action": "WAIT_FOR_RESCHEDULE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.230976+00:00",
+      "next_check_at": "2026-11-21T07:15:54.230975+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "ea52b28c-56be-5b1d-b1fa-92614c84fd6d",
+    "match": "Arandina v La Virgen del Camino",
+    "competition": "Tercera División RFEF - Group 8",
+    "country": "Spain",
+    "kickoff_at": "2026-11-08T11:00:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1614927"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.326476+00:00",
+      "next_check_at": "2026-11-21T07:15:54.326472+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "39119f7b-bb0f-5376-8530-a985bf2df465",
+    "match": "Botev Ihtiman v Slavia Sofia II",
+    "competition": "Third League - Southwest",
+    "country": "Bulgaria",
+    "kickoff_at": "2026-11-08T12:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1603862"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.351012+00:00",
+      "next_check_at": "2026-11-21T07:15:54.351011+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "688d3cd3-04aa-5389-8db8-e971704feec4",
+    "match": "Beluša v Častkovce",
+    "competition": "3. liga - West",
+    "country": "Slovakia",
+    "kickoff_at": "2026-11-08T12:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1566151"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.358333+00:00",
+      "next_check_at": "2026-11-21T07:15:54.358332+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "9a16aba3-777d-5525-9cfa-239a2c9db051",
+    "match": "Cherno more II v Devnya 2005",
+    "competition": "Third League - Northeast",
+    "country": "Bulgaria",
+    "kickoff_at": "2026-11-08T12:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1626912"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.371134+00:00",
+      "next_check_at": "2026-11-21T07:15:54.371133+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "bb2506d0-5cd8-5d5c-9e16-135eacc3b076",
+    "match": "Kyrgyzstan U17 v Turkmenistan U17",
+    "competition": "AFC U17 Asian Cup",
+    "country": "International",
+    "kickoff_at": "2026-11-08T12:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1637995"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.377296+00:00",
+      "next_check_at": "2026-11-21T07:15:54.377294+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "d940e936-01fe-5789-b31f-bdc899133047",
+    "match": "Veľké Ludince v Slovan Duslo Šaľa",
+    "competition": "3. liga - West",
+    "country": "Slovakia",
+    "kickoff_at": "2026-11-08T12:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1566149"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.380517+00:00",
+      "next_check_at": "2026-11-21T07:15:54.380514+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "dfc0b5b2-3a52-52d7-a098-a34884f8699c",
+    "match": "Górnik Łęczna W v UJ Krakow W",
+    "competition": "Ekstraliga Women",
+    "country": "Poland",
+    "kickoff_at": "2026-11-08T12:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1581739"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.381853+00:00",
+      "next_check_at": "2026-11-21T07:15:54.38185+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "fa21e8e9-fa2e-5b0c-aa82-bd132456ffeb",
+    "match": "Hetman Zamosc v Wisłoka Dębica",
+    "competition": "III Liga - Group 4",
+    "country": "Poland",
+    "kickoff_at": "2026-11-08T12:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1568231"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.386045+00:00",
+      "next_check_at": "2026-11-21T07:15:54.386043+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "fad361e2-e668-5933-9006-6806d4a411fa",
+    "match": "Granad. Tenerife W v Deportivo Alavés W",
+    "competition": "Primera División Femenina",
+    "country": "Spain",
+    "kickoff_at": "2026-11-08T12:00:00+00:00",
+    "status": "POSTPONED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1573635"
+    ],
+    "path": "NOT_PLAYED_POSTPONED",
+    "category": "NOT_PLAYED",
+    "next_action": "WAIT_FOR_RESCHEDULE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.386368+00:00",
+      "next_check_at": "2026-11-21T07:15:54.386365+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "3c67c638-dbdb-5545-9618-9abb323372f8",
+    "match": "Lokomotiv Mezdra v OFK Levski",
+    "competition": "Third League - Northwest",
+    "country": "Bulgaria",
+    "kickoff_at": "2026-11-08T12:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1638949"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.404408+00:00",
+      "next_check_at": "2026-11-21T07:15:54.404406+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "3fc583c8-7154-53f9-88db-f49d8a26a8e4",
+    "match": "Sayana Haskovo v Lokomotiv Plovdiv II",
+    "competition": "Third League - Southeast",
+    "country": "Bulgaria",
+    "kickoff_at": "2026-11-08T12:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1606218"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.405134+00:00",
+      "next_check_at": "2026-11-21T07:15:54.405131+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "a873fafc-3ee6-5fe7-b90a-a5b6d4d4580b",
+    "match": "Bochum v Karlsruher SC",
+    "competition": "2. Bundesliga",
+    "country": "Germany",
+    "kickoff_at": "2026-11-08T12:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "PROVISIONAL",
+    "providers": [
+     "fotmob:5881717"
+    ],
+    "path": "RETAINED_FINAL_IDENTITY_BLOCKED",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5881717",
+     "status": "FINISHED",
+     "score": "3-2",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T12:30:00+00:00",
+     "observed_at": "2026-11-08T20:45:48.042800+00:00",
+     "snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+    },
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "a8e24d0e-c55c-59b1-b345-c859f701322b",
+    "match": "Budućnost Banovići v Posušje",
+    "competition": "1st League - FBiH",
+    "country": "Bosnia",
+    "kickoff_at": "2026-11-08T12:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1611119"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.4217+00:00",
+      "next_check_at": "2026-11-21T07:15:54.421698+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "d5cef04f-e755-580c-b632-c49c0371a806",
+    "match": "TOŠK Tešanj v Tomislav",
+    "competition": "1st League - FBiH",
+    "country": "Bosnia",
+    "kickoff_at": "2026-11-08T12:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1611125"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.422623+00:00",
+      "next_check_at": "2026-11-21T07:15:54.422618+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "d65372e4-9acf-57d0-8b80-9ff122d588b7",
+    "match": "FC Heidenheim v Hannover 96",
+    "competition": "2. Bundesliga",
+    "country": "Germany",
+    "kickoff_at": "2026-11-08T12:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "PROVISIONAL",
+    "providers": [
+     "fotmob:5881719"
+    ],
+    "path": "RETAINED_FINAL_IDENTITY_BLOCKED",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5881719",
+     "status": "FINISHED",
+     "score": "2-2",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T12:30:00+00:00",
+     "observed_at": "2026-11-08T20:45:48.042800+00:00",
+     "snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+    },
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "e2e72307-9f5b-5099-8e41-bc8dee346498",
+    "match": "Zvijezda Gradačac v Vitez",
+    "competition": "1st League - FBiH",
+    "country": "Bosnia",
+    "kickoff_at": "2026-11-08T12:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1611121"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.42503+00:00",
+      "next_check_at": "2026-11-21T07:15:54.425025+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "0c3f21de-ad0d-575e-9c68-baddcf51eca3",
+    "match": "Spaeri v Dinamo Batumi",
+    "competition": "Erovnuli Liga",
+    "country": "Georgia",
+    "kickoff_at": "2026-11-08T13:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "fotmob:5165401"
+    ],
+    "path": "DUPLICATE_OF_FINISHED_FIXTURE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [
+     {
+      "provider": "fotmob",
+      "outcome": "NOT_RETURNED",
+      "attempts": 4,
+      "last_checked_at": "2026-11-14T19:44:42.280652+00:00",
+      "next_check_at": "2026-11-15T07:44:42.280652+00:00",
+      "detail": "PROVIDER_KICKOFF_MOVED 2026-11-08T13:00Z -> 2026-11-07T13:00Z; identity review required"
+     }
+    ],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5165401",
+     "status": "FINISHED",
+     "score": "3-2",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-07T13:00:00+00:00",
+     "observed_at": "2026-11-08T03:24:16.196061+00:00",
+     "snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+    },
+    "finished_twin": {
+     "fixture_id": "376ba992-b8c0-58b3-92ad-f18756dc8917",
+     "match": "Spaeri v Dinamo Batumi",
+     "kickoff_at": "2026-11-07T13:00:00+00:00",
+     "score": "3-2",
+     "identity_status": "VERIFIED",
+     "same_team_ids": true
+    },
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "22906e7a-dd8f-50a8-98c0-45d43c04a198",
+    "match": "Vipava v Tolmin",
+    "competition": "3. SNL - West",
+    "country": "Slovenia",
+    "kickoff_at": "2026-11-08T13:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1589862"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.436464+00:00",
+      "next_check_at": "2026-11-21T07:15:54.436462+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "2be0e08e-464b-5227-b0fb-41aa20cb8fda",
+    "match": "Ried II v Bad Schallerbach",
+    "competition": "Regionalliga - North",
+    "country": "Austria",
+    "kickoff_at": "2026-11-08T13:00:00+00:00",
+    "status": "POSTPONED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1608121"
+    ],
+    "path": "NOT_PLAYED_POSTPONED",
+    "category": "NOT_PLAYED",
+    "next_action": "WAIT_FOR_RESCHEDULE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.439593+00:00",
+      "next_check_at": "2026-11-21T07:15:54.439592+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "47149bb7-a3b2-5786-afa4-34d8fb113fa1",
+    "match": "Odranci v Čarda Martjanci",
+    "competition": "3. SNL - East",
+    "country": "Slovenia",
+    "kickoff_at": "2026-11-08T13:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1589754"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.454355+00:00",
+      "next_check_at": "2026-11-21T07:15:54.454354+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "e1fb8913-e8d2-54a9-adc2-a74618f31e6d",
+    "match": "FC Andorra v Mallorca",
+    "competition": "Segunda División",
+    "country": "Spain",
+    "kickoff_at": "2026-11-08T13:00:00+00:00",
+    "status": "POSTPONED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1570003"
+    ],
+    "path": "NOT_PLAYED_POSTPONED",
+    "category": "NOT_PLAYED",
+    "next_action": "WAIT_FOR_RESCHEDULE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.499822+00:00",
+      "next_check_at": "2026-11-21T07:15:54.499821+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "e8db7a2f-cf2a-5127-a0f4-178895ea17ba",
+    "match": "Fossombrone v Santegidiese",
+    "competition": "Serie D - Girone F",
+    "country": "Italy",
+    "kickoff_at": "2026-11-08T13:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1626262"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.556638+00:00",
+      "next_check_at": "2026-11-21T07:15:54.556637+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "086848bb-d85c-5e66-8fd2-deef857e1d2c",
+    "match": "Genoa v Milan",
+    "competition": "Serie A",
+    "country": "Italy",
+    "kickoff_at": "2026-11-08T14:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "PROVISIONAL",
+    "providers": [
+     "fotmob:5749743"
+    ],
+    "path": "DUPLICATE_OF_FINISHED_FIXTURE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5749743",
+     "status": "FINISHED",
+     "score": "1-2",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T14:00:00+00:00",
+     "observed_at": "2026-11-08T20:45:48.042800+00:00",
+     "snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+    },
+    "finished_twin": {
+     "fixture_id": "bb710c3c-8787-54d8-9f4d-32a01837dad1",
+     "match": "Genoa v Milan",
+     "kickoff_at": "2026-11-08T14:00:00+00:00",
+     "score": "1-2",
+     "identity_status": "PROVISIONAL",
+     "same_team_ids": false
+    },
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "9f978424-75f3-5060-b949-8281d015ffa6",
+    "match": "GKS Katowice W v Akademia Piłkarska LG W",
+    "competition": "Ekstraliga Women",
+    "country": "Poland",
+    "kickoff_at": "2026-11-08T14:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1581738"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.576004+00:00",
+      "next_check_at": "2026-11-21T07:15:54.576003+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "6b844b1e-6d7e-5dbe-8f09-37aa0d4bb0cc",
+    "match": "Spartak Pleven v Dobrudzha Dobrich",
+    "competition": "Second League",
+    "country": "Bulgaria",
+    "kickoff_at": "2026-11-08T14:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "PROVISIONAL",
+    "providers": [
+     "fotmob:5874269"
+    ],
+    "path": "RETAINED_FINAL_KICKOFF_MOVED",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5874269",
+     "status": "FINISHED",
+     "score": "1-1",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T12:30:00+00:00",
+     "observed_at": "2026-11-08T20:45:48.042800+00:00",
+     "snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+    },
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "0d1e3b42-e802-5367-a47c-2d1f0e8d5db8",
+    "match": "Andes v Covadonga",
+    "competition": "Tercera División RFEF - Group 2",
+    "country": "Spain",
+    "kickoff_at": "2026-11-08T14:45:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1613091"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.586955+00:00",
+      "next_check_at": "2026-11-21T07:15:54.586955+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "00670793-5ceb-5787-9d0e-0fa7e700e55e",
+    "match": "Berekum City v Tamale City",
+    "competition": "Division One League",
+    "country": "Ghana",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1630925"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.587356+00:00",
+      "next_check_at": "2026-11-21T07:15:54.587355+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "10b28a4d-7af1-516c-8ffc-ad7377d68674",
+    "match": "Ebiemo FC v Ebony FC",
+    "competition": "Division One League",
+    "country": "Ghana",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1630926"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.590973+00:00",
+      "next_check_at": "2026-11-21T07:15:54.590972+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "2439d784-4a3c-56e0-a176-db865de71c94",
+    "match": "Accra Lions v 7th Wave",
+    "competition": "Division One League",
+    "country": "Ghana",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1630924"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.591684+00:00",
+      "next_check_at": "2026-11-21T07:15:54.591683+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "26000e08-3fba-5c49-923b-5674abc60358",
+    "match": "Real Tamale v Wa Power",
+    "competition": "Division One League",
+    "country": "Ghana",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1630942"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.591935+00:00",
+      "next_check_at": "2026-11-21T07:15:54.591934+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "414e5684-6522-5eed-9263-9ced7ac69de2",
+    "match": "Hodio v ASVO",
+    "competition": "Championnat National",
+    "country": "Benin",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1620723"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.595737+00:00",
+      "next_check_at": "2026-11-21T07:15:54.595736+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "5188ba78-4ade-517b-8986-223471c084ea",
+    "match": "Soccer Intellectuals v Ebusua Dwarfs",
+    "competition": "Division One League",
+    "country": "Ghana",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1630945"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.59638+00:00",
+      "next_check_at": "2026-11-21T07:15:54.596379+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "66876355-5c8a-5fb2-b68c-b782a21f91eb",
+    "match": "Sefwi All Stars v Rospak",
+    "competition": "Division One League",
+    "country": "Ghana",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1630943"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.598782+00:00",
+      "next_check_at": "2026-11-21T07:15:54.598781+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "6dd37606-2f66-5bf7-bb84-a2f4473e06c7",
+    "match": "PAC Academy v Future Stars FC",
+    "competition": "Division One League",
+    "country": "Ghana",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1630940"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.600979+00:00",
+      "next_check_at": "2026-11-21T07:15:54.600976+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "6dd6cdbb-0298-573a-8ea8-baf7234c63b6",
+    "match": "Okwawu v Home Stars",
+    "competition": "Division One League",
+    "country": "Ghana",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1630939"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.601325+00:00",
+      "next_check_at": "2026-11-21T07:15:54.601324+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "78b6fc98-f363-5831-9a97-95ff97d2b9dc",
+    "match": "Camacha v Cinfães",
+    "competition": "Campeonato de Portugal Prio - Group B",
+    "country": "Portugal",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1605606"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.603024+00:00",
+      "next_check_at": "2026-11-21T07:15:54.603023+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "8388cc88-28ad-5c8f-9e71-7edbfb9aa949",
+    "match": "Mighty Royals v VC Warriors",
+    "competition": "Division One League",
+    "country": "Ghana",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1630933"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.603667+00:00",
+      "next_check_at": "2026-11-21T07:15:54.603666+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "86ce4d53-beea-579c-86e8-7798a8e1edda",
+    "match": "Damissa v Dynamo Abomey",
+    "competition": "Championnat National",
+    "country": "Benin",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1620722"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.604623+00:00",
+      "next_check_at": "2026-11-21T07:15:54.604623+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "8c03c528-6f61-5894-8c06-6b0855c84fd3",
+    "match": "KAC Soccer v Dormaa",
+    "competition": "Division One League",
+    "country": "Ghana",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1630931"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.605245+00:00",
+      "next_check_at": "2026-11-21T07:15:54.605244+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "c3fe139d-c538-52e4-9974-9dd430e21236",
+    "match": "Nukunu v Inter Allies",
+    "competition": "Division One League",
+    "country": "Ghana",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1630938"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.61296+00:00",
+      "next_check_at": "2026-11-21T07:15:54.612959+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "cb0a6630-1b5d-599a-89eb-4aabd81dfe25",
+    "match": "Elmina Sharks v New Edubiase",
+    "competition": "Division One League",
+    "country": "Ghana",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1630927"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.61431+00:00",
+      "next_check_at": "2026-11-21T07:15:54.614309+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "d6fddd54-c48e-51c8-bd8c-837b904e4c6b",
+    "match": "Yapei v Eleven Wonders",
+    "competition": "Division One League",
+    "country": "Ghana",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1630947"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.6157+00:00",
+      "next_check_at": "2026-11-21T07:15:54.615698+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "eb9c5295-1d6b-5d03-a7c2-d8e29234c885",
+    "match": "Techiman Liberty v Bectero Sasana",
+    "competition": "Division One League",
+    "country": "Ghana",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1630946"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.618901+00:00",
+      "next_check_at": "2026-11-21T07:15:54.6189+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "f93966bf-d5e0-5436-9428-d2589e184eed",
+    "match": "AS Sobemap v Dragons",
+    "competition": "Championnat National",
+    "country": "Benin",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1620721"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.621019+00:00",
+      "next_check_at": "2026-11-21T07:15:54.621018+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "fe42ad69-0ac8-58d9-90e8-9edb83941dfb",
+    "match": "Kraké v Coton Sport Ouidah",
+    "competition": "Championnat National",
+    "country": "Benin",
+    "kickoff_at": "2026-11-08T15:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1620724"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.621219+00:00",
+      "next_check_at": "2026-11-21T07:15:54.621218+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "d4729375-c2bd-5f6d-8ab6-eb9614e4a84e",
+    "match": "Real Sociedad v Rayo Vallecano",
+    "competition": "La Liga",
+    "country": "Spain",
+    "kickoff_at": "2026-11-08T15:15:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "PROVISIONAL",
+    "providers": [
+     "fotmob:5868127"
+    ],
+    "path": "DUPLICATE_OF_FINISHED_FIXTURE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5868127",
+     "status": "FINISHED",
+     "score": "1-0",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T15:15:00+00:00",
+     "observed_at": "2026-11-08T20:45:48.042800+00:00",
+     "snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+    },
+    "finished_twin": {
+     "fixture_id": "be7c2015-28ef-5210-bbdf-418aba7ccf2e",
+     "match": "Real Sociedad v Rayo Vallecano",
+     "kickoff_at": "2026-11-08T15:15:00+00:00",
+     "score": "1-0",
+     "identity_status": "VERIFIED",
+     "same_team_ids": false
+    },
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "8d1630fb-f71c-5208-a928-e50e12e983c2",
+    "match": "Macau U17 v Bhutan U17",
+    "competition": "AFC U17 Asian Cup",
+    "country": "International",
+    "kickoff_at": "2026-11-08T15:20:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1637996"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.622497+00:00",
+      "next_check_at": "2026-11-21T07:15:54.622495+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "0452b4f3-4166-5c36-bdd5-2c01028cdba0",
+    "match": "Berekum Chelsea v Asante Kotoko SC",
+    "competition": "Premier League",
+    "country": "Ghana",
+    "kickoff_at": "2026-11-08T15:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "PROVISIONAL",
+    "providers": [
+     "fotmob:5975088"
+    ],
+    "path": "DUPLICATE_OF_FINISHED_FIXTURE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5975088",
+     "status": "FINISHED",
+     "score": "2-1",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T15:00:00+00:00",
+     "observed_at": "2026-11-08T20:45:48.042800+00:00",
+     "snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+    },
+    "finished_twin": {
+     "fixture_id": "86399b4f-de9c-5969-a67f-78e11f6b1528",
+     "match": "Berekum Chelsea v Asante Kotoko",
+     "kickoff_at": "2026-11-08T15:00:00+00:00",
+     "score": "2-1",
+     "identity_status": "VERIFIED",
+     "same_team_ids": false
+    },
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "1e53e2cd-9970-5ca2-9f7a-fb78bc69051f",
+    "match": "Port City v Holy Stars",
+    "competition": "Premier League",
+    "country": "Ghana",
+    "kickoff_at": "2026-11-08T15:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "PROVISIONAL",
+    "providers": [
+     "fotmob:5975094"
+    ],
+    "path": "RETAINED_FINAL_IDENTITY_BLOCKED",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5975094",
+     "status": "FINISHED",
+     "score": "1-0",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T15:00:00+00:00",
+     "observed_at": "2026-11-08T20:45:48.042800+00:00",
+     "snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+    },
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "38759aac-e928-547c-ba16-a5e7c5ffc4dd",
+    "match": "AFAD v ISCA",
+    "competition": "Ligue 1",
+    "country": "Ivory-Coast",
+    "kickoff_at": "2026-11-08T15:30:00+00:00",
+    "status": "POSTPONED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1649041"
+    ],
+    "path": "NOT_PLAYED_POSTPONED",
+    "category": "NOT_PLAYED",
+    "next_action": "WAIT_FOR_RESCHEDULE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.625626+00:00",
+      "next_check_at": "2026-11-21T07:15:54.625625+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "5e27354f-c92b-573e-83aa-95a1cfa69b34",
+    "match": "Korhogo v ASEC Mimosas",
+    "competition": "Ligue 1",
+    "country": "Ivory-Coast",
+    "kickoff_at": "2026-11-08T15:30:00+00:00",
+    "status": "POSTPONED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1649042"
+    ],
+    "path": "NOT_PLAYED_POSTPONED",
+    "category": "NOT_PLAYED",
+    "next_action": "WAIT_FOR_RESCHEDULE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.626648+00:00",
+      "next_check_at": "2026-11-21T07:15:54.626647+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "a02857e6-53c6-5b98-97d6-ee5e3bec8636",
+    "match": "GOŠK Gabela v Čapljina",
+    "competition": "1st League - FBiH",
+    "country": "Bosnia",
+    "kickoff_at": "2026-11-08T15:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1611120"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.628867+00:00",
+      "next_check_at": "2026-11-21T07:15:54.628866+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "a9397983-07e0-58e1-9e04-feb1958eef66",
+    "match": "Dreams v Debibi",
+    "competition": "Premier League",
+    "country": "Ghana",
+    "kickoff_at": "2026-11-08T15:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "PROVISIONAL",
+    "providers": [
+     "fotmob:5975090"
+    ],
+    "path": "RETAINED_FINAL_IDENTITY_BLOCKED",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5975090",
+     "status": "FINISHED",
+     "score": "1-1",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T15:00:00+00:00",
+     "observed_at": "2026-11-08T20:45:48.042800+00:00",
+     "snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+    },
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "e2e0a91e-9452-54bc-968f-4d995a7f2ae5",
+    "match": "Stade d'Abidjan v Bouaké",
+    "competition": "Ligue 1",
+    "country": "Ivory-Coast",
+    "kickoff_at": "2026-11-08T15:30:00+00:00",
+    "status": "POSTPONED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1649044"
+    ],
+    "path": "NOT_PLAYED_POSTPONED",
+    "category": "NOT_PLAYED",
+    "next_action": "WAIT_FOR_RESCHEDULE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.633567+00:00",
+      "next_check_at": "2026-11-21T07:15:54.633566+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "f64101dd-0fac-5a81-b4da-0f93b2386b7e",
+    "match": "SOA v Adiake",
+    "competition": "Ligue 1",
+    "country": "Ivory-Coast",
+    "kickoff_at": "2026-11-08T15:30:00+00:00",
+    "status": "POSTPONED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1649043"
+    ],
+    "path": "NOT_PLAYED_POSTPONED",
+    "category": "NOT_PLAYED",
+    "next_action": "WAIT_FOR_RESCHEDULE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.633953+00:00",
+      "next_check_at": "2026-11-21T07:15:54.633951+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "f6c89762-7ea7-541b-aaf9-4d0c3583644b",
+    "match": "Karela United v Vision",
+    "competition": "Premier League",
+    "country": "Ghana",
+    "kickoff_at": "2026-11-08T15:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "PROVISIONAL",
+    "providers": [
+     "fotmob:5975092"
+    ],
+    "path": "RETAINED_FINAL_KICKOFF_MOVED",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5975092",
+     "status": "FINISHED",
+     "score": "0-0",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-06T15:00:00+00:00",
+     "observed_at": "2026-11-06T20:03:32.074853+00:00",
+     "snapshot_id": "7daf82f8-24ad-5fde-b364-3750c38beeeb"
+    },
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "985546f7-269f-5273-bcc4-b102eeab08db",
+    "match": "FC Urartu v Ararat-Armenia",
+    "competition": "Premier League",
+    "country": "Armenia",
+    "kickoff_at": "2026-11-08T16:00:00+00:00",
+    "status": "POSTPONED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1581561"
+    ],
+    "path": "NOT_PLAYED_POSTPONED",
+    "category": "NOT_PLAYED",
+    "next_action": "WAIT_FOR_RESCHEDULE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.643527+00:00",
+      "next_check_at": "2026-11-21T07:15:54.643526+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "b4ee5d2a-196a-5517-b353-77f149e604a7",
+    "match": "CF Talavera v Conquense",
+    "competition": "Segunda División RFEF - Group 5",
+    "country": "Spain",
+    "kickoff_at": "2026-11-08T16:00:00+00:00",
+    "status": "POSTPONED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1573339"
+    ],
+    "path": "NOT_PLAYED_POSTPONED",
+    "category": "NOT_PLAYED",
+    "next_action": "WAIT_FOR_RESCHEDULE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.64706+00:00",
+      "next_check_at": "2026-11-21T07:15:54.647059+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "3970eed9-c470-5936-a61a-88c9fdb41972",
+    "match": "Brest v Lyon",
+    "competition": "Ligue 1",
+    "country": "France",
+    "kickoff_at": "2026-11-08T16:15:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "PROVISIONAL",
+    "providers": [
+     "fotmob:5802984"
+    ],
+    "path": "RETAINED_FINAL_IDENTITY_BLOCKED",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5802984",
+     "status": "FINISHED",
+     "score": "2-0",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T16:15:00+00:00",
+     "observed_at": "2026-11-08T20:45:48.042800+00:00",
+     "snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+    },
+    "finished_twin": null,
+    "alternate_evidence": {
+     "provider": "pitchapi",
+     "provider_match_id": "m_16ULxt",
+     "status": "FINISHED",
+     "score": "2-0",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T16:15:00+00:00",
+     "observed_at": "2026-11-12T16:01:41.934784+00:00",
+     "snapshot_id": "78786ca7-6535-5252-b6b7-c758c4ef2de4"
+    }
+   },
+   {
+    "fixture_id": "b4405174-6bba-52ce-95ee-1aa7e9a81c6f",
+    "match": "Angers v Nice",
+    "competition": "Ligue 1",
+    "country": "France",
+    "kickoff_at": "2026-11-08T16:15:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "PROVISIONAL",
+    "providers": [
+     "fotmob:5802982"
+    ],
+    "path": "DUPLICATE_OF_FINISHED_FIXTURE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5802982",
+     "status": "FINISHED",
+     "score": "0-2",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T16:15:00+00:00",
+     "observed_at": "2026-11-08T20:45:48.042800+00:00",
+     "snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+    },
+    "finished_twin": {
+     "fixture_id": "ffcb6ce2-78d3-5df8-8002-c0ad318262c3",
+     "match": "Angers v Nice",
+     "kickoff_at": "2026-11-08T16:15:00+00:00",
+     "score": "0-2",
+     "identity_status": "VERIFIED",
+     "same_team_ids": false
+    },
+    "alternate_evidence": {
+     "provider": "pitchapi",
+     "provider_match_id": "m_1fpHlF",
+     "status": "FINISHED",
+     "score": "0-2",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T16:15:00+00:00",
+     "observed_at": "2026-11-12T16:01:41.934784+00:00",
+     "snapshot_id": "78786ca7-6535-5252-b6b7-c758c4ef2de4"
+    }
+   },
+   {
+    "fixture_id": "b23983e8-9ea7-5394-abf5-d457adc8a9e6",
+    "match": "Celta Vigo v Levante",
+    "competition": "La Liga",
+    "country": "Spain",
+    "kickoff_at": "2026-11-08T17:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "PROVISIONAL",
+    "providers": [
+     "fotmob:5868122"
+    ],
+    "path": "DUPLICATE_OF_FINISHED_FIXTURE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5868122",
+     "status": "FINISHED",
+     "score": "0-0",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T17:30:00+00:00",
+     "observed_at": "2026-11-08T20:45:48.042800+00:00",
+     "snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+    },
+    "finished_twin": {
+     "fixture_id": "adf9034f-3a30-573a-b1df-85de97d560e4",
+     "match": "Celta Vigo v Levante",
+     "kickoff_at": "2026-11-08T17:30:00+00:00",
+     "score": "0-0",
+     "identity_status": "VERIFIED",
+     "same_team_ids": false
+    },
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "b642371e-abb6-57bf-8349-249f7afb43af",
+    "match": "NJ/NY Gotham FC W v Seattle Reign FC W",
+    "competition": "NWSL Women",
+    "country": "USA",
+    "kickoff_at": "2026-11-08T17:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1648311"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.67313+00:00",
+      "next_check_at": "2026-11-21T07:15:54.673128+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "4945f5ee-82f1-5764-9e47-c1ec09b0e4bf",
+    "match": "Panambi v Futebol Com Vida",
+    "competition": "Gaúcho - 3",
+    "country": "Brazil",
+    "kickoff_at": "2026-11-08T18:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1648450"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.680452+00:00",
+      "next_check_at": "2026-11-21T07:15:54.68045+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "8e14bcd2-2246-5b6e-9b37-e17d15e4a419",
+    "match": "Socorro Sport v Estanciano",
+    "competition": "Sergipano - 2",
+    "country": "Brazil",
+    "kickoff_at": "2026-11-08T18:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1647099"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.682889+00:00",
+      "next_check_at": "2026-11-21T07:15:54.682887+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "b680c976-8224-5b4d-ba32-629ad0cc8e97",
+    "match": "Beşiktaş v Gençlerbirliği",
+    "competition": "Süper Lig",
+    "country": "Turkey",
+    "kickoff_at": "2026-11-08T18:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "PROVISIONAL",
+    "providers": [
+     "fotmob:5904801"
+    ],
+    "path": "RETAINED_FINAL_IDENTITY_BLOCKED",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5904801",
+     "status": "FINISHED",
+     "score": "3-0",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T18:00:00+00:00",
+     "observed_at": "2026-11-08T20:45:48.042800+00:00",
+     "snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+    },
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "ba0bde2b-16e1-5e96-b34d-63f7bff05669",
+    "match": "Farroupilha v Real Sport Club",
+    "competition": "Gaúcho - 3",
+    "country": "Brazil",
+    "kickoff_at": "2026-11-08T18:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1648449"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.684132+00:00",
+      "next_check_at": "2026-11-21T07:15:54.68413+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "ba98167d-14c9-51d4-91aa-49dbadc194f6",
+    "match": "Barra SE v Maruinense",
+    "competition": "Sergipano - 2",
+    "country": "Brazil",
+    "kickoff_at": "2026-11-08T18:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1647097"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.684435+00:00",
+      "next_check_at": "2026-11-21T07:15:54.684434+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "d2fa2d81-730d-5edf-bc1a-d6e839ef32e6",
+    "match": "Alianza Lima W v Sporting Cristal W",
+    "competition": "Liga Women",
+    "country": "Peru",
+    "kickoff_at": "2026-11-08T18:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1647616"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.685141+00:00",
+      "next_check_at": "2026-11-21T07:15:54.68514+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "ea26ae42-047c-510b-9dba-f97dc86302eb",
+    "match": "Vitória de Guimarães v FC Porto",
+    "competition": "Primeira Liga",
+    "country": "Portugal",
+    "kickoff_at": "2026-11-08T18:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "PROVISIONAL",
+    "providers": [
+     "fotmob:5887680"
+    ],
+    "path": "RETAINED_FINAL_IDENTITY_BLOCKED",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5887680",
+     "status": "FINISHED",
+     "score": "1-2",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T18:00:00+00:00",
+     "observed_at": "2026-11-08T20:45:48.042800+00:00",
+     "snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+    },
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "f0e3c870-f916-5b93-a9ea-d601774334b4",
+    "match": "Stella v San-Pédro",
+    "competition": "Ligue 1",
+    "country": "Ivory-Coast",
+    "kickoff_at": "2026-11-08T18:00:00+00:00",
+    "status": "POSTPONED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1649045"
+    ],
+    "path": "NOT_PLAYED_POSTPONED",
+    "category": "NOT_PLAYED",
+    "next_action": "WAIT_FOR_RESCHEDULE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.685494+00:00",
+      "next_check_at": "2026-11-21T07:15:54.685492+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "e2fef6d9-3a7d-5d7f-9523-b1b86a906439",
+    "match": "Hoffenheim v FC Schalke 04",
+    "competition": "Bundesliga",
+    "country": "Germany",
+    "kickoff_at": "2026-11-08T18:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "PROVISIONAL",
+    "providers": [
+     "fotmob:5881219"
+    ],
+    "path": "RETAINED_FINAL_IDENTITY_BLOCKED",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5881219",
+     "status": "FINISHED",
+     "score": "2-1",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T18:30:00+00:00",
+     "observed_at": "2026-11-08T20:45:48.042800+00:00",
+     "snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+    },
+    "finished_twin": null,
+    "alternate_evidence": {
+     "provider": "pitchapi",
+     "provider_match_id": "m_1yCXSs",
+     "status": "FINISHED",
+     "score": "2-1",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T18:30:00+00:00",
+     "observed_at": "2026-11-12T16:01:32.285741+00:00",
+     "snapshot_id": "6b5bbe20-06db-5e56-82b3-5acb0ebdb017"
+    }
+   },
+   {
+    "fixture_id": "fe44e1c9-13fa-5e09-a549-1f45cd40fffc",
+    "match": "Lynx v Lions Gibraltar",
+    "competition": "Premier Division",
+    "country": "Gibraltar",
+    "kickoff_at": "2026-11-08T18:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1619765"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.687716+00:00",
+      "next_check_at": "2026-11-21T07:15:54.687715+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "11696db4-7266-540b-9983-1cedaa2e0d38",
+    "match": "CD IN San Juan FC v Virginia",
+    "competition": "Nacional B",
+    "country": "Bolivia",
+    "kickoff_at": "2026-11-08T19:00:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1649126"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.68843+00:00",
+      "next_check_at": "2026-11-21T07:15:54.688428+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "9402aa1d-6ea2-5b6d-9973-252c4c6b18ae",
+    "match": "Cruz de Chalpon v Cajabamba",
+    "competition": "Copa Perú",
+    "country": "Peru",
+    "kickoff_at": "2026-11-08T19:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1648782"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.689691+00:00",
+      "next_check_at": "2026-11-21T07:15:54.68969+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "97348236-c2a8-56ee-820e-2287fb83faa3",
+    "match": "Provincial Ovalle v Santiago Morning",
+    "competition": "Segunda División",
+    "country": "Chile",
+    "kickoff_at": "2026-11-08T19:00:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1600695"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.690062+00:00",
+      "next_check_at": "2026-11-21T07:15:54.69006+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "daff5e15-4516-50d4-9f4e-64550c04787a",
+    "match": "San Martin de Yacuiba v Mineros Potosi",
+    "competition": "Nacional B",
+    "country": "Bolivia",
+    "kickoff_at": "2026-11-08T19:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1649127"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.690595+00:00",
+      "next_check_at": "2026-11-21T07:15:54.690594+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "f3525584-2228-5874-9ea7-6f0484263191",
+    "match": "Lech Poznan v Zaglebie Lubin",
+    "competition": "Ekstraklasa",
+    "country": "Poland",
+    "kickoff_at": "2026-11-08T19:15:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1553221"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.691549+00:00",
+      "next_check_at": "2026-11-21T07:15:54.691548+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "293b5b99-2efb-5d1c-85b0-88496e7f3b67",
+    "match": "Aragua FC v Yaracuyanos FC",
+    "competition": "Segunda División",
+    "country": "Venezuela",
+    "kickoff_at": "2026-11-08T19:30:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1647467"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.691995+00:00",
+      "next_check_at": "2026-11-21T07:15:54.691994+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "396623a4-a639-5b7c-8f44-5598ccd8cb90",
+    "match": "Monagas II v Urena SC",
+    "competition": "Segunda División",
+    "country": "Venezuela",
+    "kickoff_at": "2026-11-08T19:30:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1647468"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.692284+00:00",
+      "next_check_at": "2026-11-21T07:15:54.692283+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "50c81fd0-c296-5a82-adf2-a18ae353d958",
+    "match": "Real Murcia v Algeciras",
+    "competition": "Primera División RFEF - Group 2",
+    "country": "Spain",
+    "kickoff_at": "2026-11-08T19:30:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1571201"
+    ],
+    "path": "ALTERNATE_PROVIDER_EVIDENCE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.692553+00:00",
+      "next_check_at": "2026-11-21T07:15:54.692552+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5883723",
+     "status": "FINISHED",
+     "score": "1-1",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T19:30:00+00:00",
+     "observed_at": "2026-11-09T05:00:02.927433+00:00",
+     "snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+    }
+   },
+   {
+    "fixture_id": "7f8a955e-c3fe-5133-b529-3e24523ba506",
+    "match": "Transvaal v Broki",
+    "competition": "Eerste Divisie",
+    "country": "Suriname",
+    "kickoff_at": "2026-11-08T19:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1645265"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.692776+00:00",
+      "next_check_at": "2026-11-21T07:15:54.692775+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "a70ba6fd-79e8-5919-883e-2109e775a1f6",
+    "match": "Sport Huaja v Leones de Anccaca",
+    "competition": "Copa Perú",
+    "country": "Peru",
+    "kickoff_at": "2026-11-08T19:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1648785"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.693043+00:00",
+      "next_check_at": "2026-11-21T07:15:54.693043+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "d7260547-8777-54e8-ac43-5e5c78deb614",
+    "match": "Chemal v AC Douane",
+    "competition": "Premier League",
+    "country": "Mauritania",
+    "kickoff_at": "2026-11-08T19:50:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1648440"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.693778+00:00",
+      "next_check_at": "2026-11-21T07:15:54.693777+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "1dd68608-2957-5562-a7a4-0bea3bc79af7",
+    "match": "Washington Spirit W v Portland Thorns W",
+    "competition": "NWSL Women",
+    "country": "USA",
+    "kickoff_at": "2026-11-08T20:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1648312"
+    ],
+    "path": "ALTERNATE_PROVIDER_EVIDENCE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.694008+00:00",
+      "next_check_at": "2026-11-21T07:15:54.694007+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "6546053",
+     "status": "FINISHED",
+     "score": "4-1",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T20:00:00+00:00",
+     "observed_at": "2026-11-09T05:00:02.927433+00:00",
+     "snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+    }
+   },
+   {
+    "fixture_id": "2804292c-6498-526b-a35c-19767c26fcdc",
+    "match": "Vasco DA Gama v Palmeiras",
+    "competition": "Copa Do Brasil",
+    "country": "Brazil",
+    "kickoff_at": "2026-11-08T20:00:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1638198"
+    ],
+    "path": "ALTERNATE_PROVIDER_EVIDENCE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.694207+00:00",
+      "next_check_at": "2026-11-21T07:15:54.694206+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "1000019471",
+     "status": "FINISHED",
+     "score": "2-1",
+     "basis": "PENALTY_SHOOTOUT",
+     "kickoff_at": "2026-11-08T20:00:00+00:00",
+     "observed_at": "2026-11-09T05:00:02.927433+00:00",
+     "snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+    }
+   },
+   {
+    "fixture_id": "31eb952a-4321-517b-a7ac-f4800d652bd8",
+    "match": "Pacos Ferreira v Trofense",
+    "competition": "Liga 3",
+    "country": "Portugal",
+    "kickoff_at": "2026-11-08T20:00:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1597812"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.694492+00:00",
+      "next_check_at": "2026-11-21T07:15:54.694491+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "3230f069-8402-5d66-8d3a-1d9c3159eaed",
+    "match": "Mount Pleasant Academy v Tivoli Gardens",
+    "competition": "Premier League",
+    "country": "Jamaica",
+    "kickoff_at": "2026-11-08T20:00:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1649425"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.694713+00:00",
+      "next_check_at": "2026-11-21T07:15:54.694712+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "3caad2c4-a0d5-5a5b-b6d8-bab016261502",
+    "match": "Marcílio Dias v Figueirense",
+    "competition": "Copa Santa Catarina",
+    "country": "Brazil",
+    "kickoff_at": "2026-11-08T20:00:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1648442"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.694945+00:00",
+      "next_check_at": "2026-11-21T07:15:54.694944+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "49c27dc2-8dcf-5422-9de2-3098052c7fd8",
+    "match": "Humble Lions v Cavalier",
+    "competition": "Premier League",
+    "country": "Jamaica",
+    "kickoff_at": "2026-11-08T20:00:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1649054"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.695146+00:00",
+      "next_check_at": "2026-11-21T07:15:54.695145+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "6d55540e-7458-55c8-8200-108e67daa120",
+    "match": "Atlético Madrid v Barcelona",
+    "competition": "La Liga",
+    "country": "Spain",
+    "kickoff_at": "2026-11-08T20:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "PROVISIONAL",
+    "providers": [
+     "fotmob:5868121"
+    ],
+    "path": "RETAINED_FINAL_IDENTITY_BLOCKED",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5868121",
+     "status": "FINISHED",
+     "score": "1-2",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T20:00:00+00:00",
+     "observed_at": "2026-11-09T05:00:02.927433+00:00",
+     "snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+    },
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "72d35479-c015-502f-8039-ef479997d13a",
+    "match": "Montego Bay United v Molynes United",
+    "competition": "Premier League",
+    "country": "Jamaica",
+    "kickoff_at": "2026-11-08T20:00:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1649424"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.695358+00:00",
+      "next_check_at": "2026-11-21T07:15:54.695357+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "7397a339-bdbe-56fc-afc2-f34376c7a27e",
+    "match": "Cerro Porteno v Deportivo Recoleta",
+    "competition": "Division Profesional - Clausura",
+    "country": "Paraguay",
+    "kickoff_at": "2026-11-08T20:00:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1632056"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.695616+00:00",
+      "next_check_at": "2026-11-21T07:15:54.695615+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "77cdb275-37e9-5d60-9722-0f9c4d1c769d",
+    "match": "Juventud Antoniana v Cipolletti",
+    "competition": "Torneo Federal A",
+    "country": "Argentina",
+    "kickoff_at": "2026-11-08T20:00:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1648324"
+    ],
+    "path": "ALTERNATE_PROVIDER_EVIDENCE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.695891+00:00",
+      "next_check_at": "2026-11-21T07:15:54.69589+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "6567720",
+     "status": "FINISHED",
+     "score": "0-1",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T20:00:00+00:00",
+     "observed_at": "2026-11-09T05:00:02.927433+00:00",
+     "snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+    }
+   },
+   {
+    "fixture_id": "896a94d1-89a3-5e9b-8a94-6ae01a994cc8",
+    "match": "Lota Schwager v Colina",
+    "competition": "Segunda División",
+    "country": "Chile",
+    "kickoff_at": "2026-11-08T20:00:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1600694"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.696095+00:00",
+      "next_check_at": "2026-11-21T07:15:54.696094+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "8a4c738f-76e8-5a47-a999-200bc382b4dd",
+    "match": "Portmore United v Tru-Juice",
+    "competition": "Premier League",
+    "country": "Jamaica",
+    "kickoff_at": "2026-11-08T20:00:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1648484"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.696305+00:00",
+      "next_check_at": "2026-11-21T07:15:54.696304+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "924e0682-fe77-55f2-842f-f11dc28384f6",
+    "match": "Treasure Beach v Dunbeholden",
+    "competition": "Premier League",
+    "country": "Jamaica",
+    "kickoff_at": "2026-11-08T20:00:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1649426"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.696501+00:00",
+      "next_check_at": "2026-11-21T07:15:54.6965+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "aa501a63-60f2-586f-9f06-af0358fe6759",
+    "match": "Atletico Madrid v Barcelona",
+    "competition": "La Liga",
+    "country": "Spain",
+    "kickoff_at": "2026-11-08T20:00:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1570443"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.696688+00:00",
+      "next_check_at": "2026-11-21T07:15:54.696688+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "4378dae2-3c0c-501e-8b6c-33e0c2feab62",
+    "match": "Union La Calera v Huachipato",
+    "competition": "Primera División",
+    "country": "Chile",
+    "kickoff_at": "2026-11-08T20:30:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1505562"
+    ],
+    "path": "ALTERNATE_PROVIDER_EVIDENCE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.69714+00:00",
+      "next_check_at": "2026-11-21T07:15:54.697139+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "1000013263",
+     "status": "FINISHED",
+     "score": "1-0",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T20:30:00+00:00",
+     "observed_at": "2026-11-09T05:00:02.927433+00:00",
+     "snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+    }
+   },
+   {
+    "fixture_id": "8c119597-530a-5855-baa9-08890ce2e273",
+    "match": "Viargoca v Deportivo Bancos",
+    "competition": "Copa Perú",
+    "country": "Peru",
+    "kickoff_at": "2026-11-08T20:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1648788"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.697356+00:00",
+      "next_check_at": "2026-11-21T07:15:54.697355+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "b0ee4434-35b4-59f5-9553-b58c1cc55219",
+    "match": "Deportivo El Inca v Sociedad de Tiro 28",
+    "competition": "Copa Perú",
+    "country": "Peru",
+    "kickoff_at": "2026-11-08T20:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1648783"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.697932+00:00",
+      "next_check_at": "2026-11-21T07:15:54.697931+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "e2e50226-a59a-5841-b10e-4aad114b9d28",
+    "match": "Machete v Vinicunca",
+    "competition": "Copa Perú",
+    "country": "Peru",
+    "kickoff_at": "2026-11-08T20:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1648787"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.698439+00:00",
+      "next_check_at": "2026-11-21T07:15:54.698438+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "ece08fb6-0ca0-5810-b950-0b8e099aa55f",
+    "match": "Sport Boys v UTC Cajamarca",
+    "competition": "Primera División",
+    "country": "Peru",
+    "kickoff_at": "2026-11-08T20:30:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1549552"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.698809+00:00",
+      "next_check_at": "2026-11-21T07:15:54.698807+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "fac74b92-2193-5cb2-8b96-5ecb450b9d3b",
+    "match": "CESA v Minas Pamputa",
+    "competition": "Copa Perú",
+    "country": "Peru",
+    "kickoff_at": "2026-11-08T20:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1648786"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.699039+00:00",
+      "next_check_at": "2026-11-21T07:15:54.699038+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "fbbba6fe-6e97-505d-bb47-254570b22e19",
+    "match": "Estrela da Amadora v Benfica",
+    "competition": "Primeira Liga",
+    "country": "Portugal",
+    "kickoff_at": "2026-11-08T20:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "PROVISIONAL",
+    "providers": [
+     "fotmob:5887673"
+    ],
+    "path": "RETAINED_FINAL_IDENTITY_BLOCKED",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [],
+    "final_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5887673",
+     "status": "FINISHED",
+     "score": "2-3",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T20:30:00+00:00",
+     "observed_at": "2026-11-09T05:00:02.927433+00:00",
+     "snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+    },
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "fe40a15a-86db-5317-95f0-161f296d81f7",
+    "match": "Estrela v Benfica",
+    "competition": "Primeira Liga",
+    "country": "Portugal",
+    "kickoff_at": "2026-11-08T20:30:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1575538"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.69972+00:00",
+      "next_check_at": "2026-11-21T07:15:54.699717+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "0aaa9bb7-a80a-5a22-8c38-aff5220ae410",
+    "match": "Sarmiento de La Banda v Alvarado",
+    "competition": "Torneo Federal A",
+    "country": "Argentina",
+    "kickoff_at": "2026-11-08T21:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1648326"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.700143+00:00",
+      "next_check_at": "2026-11-21T07:15:54.700141+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "479dfd02-ab3c-5c9f-b277-4d230039f7ce",
+    "match": "Bolívar v The Strongest",
+    "competition": "Primera División",
+    "country": "Bolivia",
+    "kickoff_at": "2026-11-08T21:15:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1645539"
+    ],
+    "path": "ALTERNATE_PROVIDER_EVIDENCE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.701076+00:00",
+      "next_check_at": "2026-11-21T07:15:54.701075+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "1000022376",
+     "status": "FINISHED",
+     "score": "1-0",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T21:15:00+00:00",
+     "observed_at": "2026-11-09T05:00:02.927433+00:00",
+     "snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+    }
+   },
+   {
+    "fixture_id": "8b222d72-0440-591a-a697-c21f5199d3ac",
+    "match": "Portuguesa FC v Metropolitanos FC",
+    "competition": "Primera División",
+    "country": "Venezuela",
+    "kickoff_at": "2026-11-08T21:30:00+00:00",
+    "status": "LIVE",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1646934"
+    ],
+    "path": "ALTERNATE_PROVIDER_EVIDENCE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.701267+00:00",
+      "next_check_at": "2026-11-21T07:15:54.701266+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "1000022584",
+     "status": "FINISHED",
+     "score": "2-2",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T21:00:00+00:00",
+     "observed_at": "2026-11-09T05:00:02.927433+00:00",
+     "snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+    }
+   },
+   {
+    "fixture_id": "b4dde871-8a37-5adc-b0fe-12584970b8fd",
+    "match": "Barcelona SC v LDU de Quito",
+    "competition": "Liga Pro",
+    "country": "Ecuador",
+    "kickoff_at": "2026-11-08T21:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1639804"
+    ],
+    "path": "ALTERNATE_PROVIDER_EVIDENCE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.701501+00:00",
+      "next_check_at": "2026-11-21T07:15:54.7015+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "1000022037",
+     "status": "FINISHED",
+     "score": "1-1",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T21:30:00+00:00",
+     "observed_at": "2026-11-09T05:00:02.927433+00:00",
+     "snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+    }
+   },
+   {
+    "fixture_id": "098c89ce-2dec-5137-835d-ff8f8f2c1c55",
+    "match": "Guerreros v Guerreros del Pacifico",
+    "competition": "Liga Premier Serie A",
+    "country": "Mexico",
+    "kickoff_at": "2026-11-08T22:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1631803"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.701686+00:00",
+      "next_check_at": "2026-11-21T07:15:54.701686+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "2689bf31-b39a-55fd-816e-f78d96e1e444",
+    "match": "FC Inter Wanica v Leo Victor",
+    "competition": "Eerste Divisie",
+    "country": "Suriname",
+    "kickoff_at": "2026-11-08T22:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1645266"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.701897+00:00",
+      "next_check_at": "2026-11-21T07:15:54.701896+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "68e43196-b0cd-5c62-a4d6-9b8826ed3911",
+    "match": "Deportivo Saprissa v Puntarenas FC",
+    "competition": "Primera División",
+    "country": "Costa-Rica",
+    "kickoff_at": "2026-11-08T22:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1551726"
+    ],
+    "path": "ALTERNATE_PROVIDER_EVIDENCE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.702064+00:00",
+      "next_check_at": "2026-11-21T07:15:54.702063+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5833832",
+     "status": "FINISHED",
+     "score": "2-1",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T22:00:00+00:00",
+     "observed_at": "2026-11-09T05:00:02.927433+00:00",
+     "snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+    }
+   },
+   {
+    "fixture_id": "76d10d48-0047-5bf6-a4fa-95389d0a1c6d",
+    "match": "Dallas Trinity W v Sporting JAX W",
+    "competition": "USL Super League",
+    "country": "USA",
+    "kickoff_at": "2026-11-08T22:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1557231"
+    ],
+    "path": "ALTERNATE_PROVIDER_EVIDENCE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.70225+00:00",
+      "next_check_at": "2026-11-21T07:15:54.702249+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5887404",
+     "status": "FINISHED",
+     "score": "1-1",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T22:00:00+00:00",
+     "observed_at": "2026-11-09T05:00:02.927433+00:00",
+     "snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+    }
+   },
+   {
+    "fixture_id": "baa99aef-a98a-5e33-b1fd-49f365e3ae5b",
+    "match": "Real Apodaca v Dragones de Oaxaca",
+    "competition": "Liga Premier Serie A",
+    "country": "Mexico",
+    "kickoff_at": "2026-11-08T22:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1631804"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.702423+00:00",
+      "next_check_at": "2026-11-21T07:15:54.702422+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "f51f3065-c89c-5d3a-96eb-7103a1070bbb",
+    "match": "Trasandino v Provincial Osorno",
+    "competition": "Segunda División",
+    "country": "Chile",
+    "kickoff_at": "2026-11-08T22:00:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1610604"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.702649+00:00",
+      "next_check_at": "2026-11-21T07:15:54.702647+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "709bb4df-1028-53d2-a9a1-53b4b6f161dc",
+    "match": "Ceara v America Mineiro",
+    "competition": "Serie B",
+    "country": "Brazil",
+    "kickoff_at": "2026-11-08T22:15:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1520963"
+    ],
+    "path": "PROVIDER_WINDOW_EXPIRED",
+    "category": "PROVIDER_RESTRICTED",
+    "next_action": "SUBMIT_VERIFIED_EVIDENCE",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.706761+00:00",
+      "next_check_at": "2026-11-21T07:15:54.706759+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": null
+   },
+   {
+    "fixture_id": "aeca0854-07c4-524d-a834-d675e2d330d1",
+    "match": "Goias v Ponte Preta",
+    "competition": "Serie B",
+    "country": "Brazil",
+    "kickoff_at": "2026-11-08T22:15:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1520965"
+    ],
+    "path": "ALTERNATE_PROVIDER_EVIDENCE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.707014+00:00",
+      "next_check_at": "2026-11-21T07:15:54.707013+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "5190804",
+     "status": "FINISHED",
+     "score": "1-0",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T22:15:00+00:00",
+     "observed_at": "2026-11-09T05:00:02.927433+00:00",
+     "snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+    }
+   },
+   {
+    "fixture_id": "543a6519-ead2-5578-ae7c-30840166b2dc",
+    "match": "Sportivo Trinidense v Sportivo Ameliano",
+    "competition": "Division Profesional - Clausura",
+    "country": "Paraguay",
+    "kickoff_at": "2026-11-08T22:30:00+00:00",
+    "status": "SCHEDULED",
+    "identity_status": "VERIFIED",
+    "providers": [
+     "api_football:1632061"
+    ],
+    "path": "ALTERNATE_PROVIDER_EVIDENCE",
+    "category": "IDENTITY_BLOCKED",
+    "next_action": "REVIEW_IDENTITY",
+    "recovery_state": [
+     {
+      "provider": "api_football",
+      "outcome": "PROVIDER_UNAVAILABLE",
+      "attempts": 1,
+      "last_checked_at": "2026-11-14T07:15:54.707454+00:00",
+      "next_check_at": "2026-11-21T07:15:54.707453+00:00",
+      "detail": "OUTSIDE_PROVIDER_DATE_WINDOW"
+     }
+    ],
+    "final_evidence": null,
+    "finished_twin": null,
+    "alternate_evidence": {
+     "provider": "fotmob",
+     "provider_match_id": "1000017461",
+     "status": "FINISHED",
+     "score": "3-0",
+     "basis": "REGULATION_90",
+     "kickoff_at": "2026-11-08T22:30:00+00:00",
+     "observed_at": "2026-11-09T05:00:02.927433+00:00",
+     "snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+    }
+   }
+  ]
+ }
+}

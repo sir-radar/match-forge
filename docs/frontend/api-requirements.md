@@ -75,9 +75,23 @@ matching the existing settlement contract. Unknown, extra-time and shootout
 scores cannot establish a regulation-time winner. Older API responses without
 the field remain readable but are excluded from active result filters.
 
-Fixture rows add `lifecycle_state=RESULT_OVERDUE` when the stored status is
-still unresolved four hours after kickoff. Show the stored status with that
-marker; do not present the fixture as upcoming.
+Fixture rows carry a server-derived `lifecycle_state`: `UPCOMING` (before
+kickoff only), `LIVE`, `AWAITING_RESULT`, `RECOVERY_IN_PROGRESS`,
+`RECOVERY_BLOCKED` (with `recovery_blocker`), `FINISHED` or `NOT_PLAYED`. Filter
+and count by it, never by `status`; a past fixture is never upcoming. Show
+scores only from `status` and the score fields, never from the lifecycle state.
+Older responses without the field fall back to `status` and kickoff in the
+browser.
+
+In-play fixture rows add `score_availability`: status `LIVE`, `HALF_TIME`,
+`SUSPENDED` or `INTERRUPTED`, between kickoff and four hours after it (the
+window in which `lifecycle_state` is `LIVE` or, for a paused match,
+`AWAITING_RESULT`). `AVAILABLE` means a verified score is held, 0–0 included.
+The other codes explain a missing score: `IDENTITY_REVIEW_REQUIRED`,
+`SOURCE_NOT_COVERED`, `AWAITING_PROVIDER_UPDATE` and
+`SOURCE_FRESHNESS_UNKNOWN`. Show the explanation instead of a generic "Score
+unavailable"; never show a score the API did not send. After that window the
+lifecycle state and `recovery_blocker` explain a missing result instead.
 
 `GET /v1/fixtures/{fixture_id}/context` serves `home_form` and `away_form` from
 the `form.default_window` of `form-policy-v1`: the last 5 official results,

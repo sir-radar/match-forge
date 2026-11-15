@@ -29,12 +29,14 @@ func main() {
 	}
 	defer pool.Close()
 
+	syncRunner := app.NewCommandSyncRunner(ctx, pool, config.RepoRoot, logger)
+	syncRunner.LiveRunDeadline = config.LiveSyncMaxRuntime
 	application := app.NewWithSyncRunner(
 		config,
 		logger,
 		app.NewDependencyReadiness(config, pool),
 		app.NewPostgresProductStore(pool),
-		app.NewCommandSyncRunner(ctx, pool, config.RepoRoot, logger),
+		syncRunner,
 	)
 	if err := application.Run(ctx); err != nil {
 		logger.Error("api stopped", "error", err)

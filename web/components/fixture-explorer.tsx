@@ -2,14 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
-import type { Competition, Fixture, FixtureGroup } from "@/lib/contracts";
+import type { Competition, Fixture, FixtureGroup, FixtureLifecycle, RecoveryBlocker } from "@/lib/contracts";
 import { useResource } from "@/hooks/use-resource";
 import { EmptyState, ResourceError, ResourceLoading } from "@/components/resource-state";
 import { ProbabilityBar } from "@/components/probability-bar";
 import { ExpandedFixture } from "@/components/expanded-fixture";
 import { DISPLAY_TIME_ZONE, dayLabel, validDay } from "@/lib/display-date";
 import { Icon } from "@/components/icon";
-import { DEFAULT_FIXTURE_FILTERS, filterFixtureGroups } from "@/lib/fixture-filters";
+import { DEFAULT_FIXTURE_FILTERS, STATUS_FILTERS, filterFixtureGroups, matchesStatus } from "@/lib/fixture-filters";
 import { FixtureFilters } from "@/components/fixture-filters";
 import { RivalryBadge } from "@/components/rivalry-badge";
 import { useRivalryFilter } from "@/hooks/use-rivalry-filter";
@@ -75,9 +75,7 @@ function FixtureToolbar({ date, count, moveDate, setDate }: { date: string; coun
 
 function StatusFilters({ groups, value, onChange }: { groups: FixtureGroup[]; value: string; onChange: (value: string) => void }) {
   const fixtures = groups.flatMap((group) => group.fixtures);
-  const active = (status: string) => ["LIVE", "HALF_TIME"].includes(status);
-  const items = [["ALL", "All", fixtures.length], ["UPCOMING", "Upcoming", fixtures.filter((item) => ["SCHEDULED", "TIMED", "UPCOMING"].includes(item.status)).length], ["LIVE", "Live", fixtures.filter((item) => active(item.status)).length], ["FINISHED", "Finished", fixtures.filter((item) => item.status === "FINISHED").length]] as const;
-  return <div className="status-filters" aria-label="Fixture status">{items.map(([key, label, count]) => <button key={key} aria-pressed={value === key} onClick={() => onChange(key)}>{label} <b>{count}</b></button>)}</div>;
+  return <div className="status-filters" aria-label="Fixture status">{STATUS_FILTERS.map(([key, label]) => <button key={key} aria-pressed={value === key} onClick={() => onChange(key)}>{label} <b>{fixtures.filter((item) => matchesStatus(item, key)).length}</b></button>)}</div>;
 }
 
 function FixtureResults({ state, expanded, setExpanded, groups }: { state: ReturnType<typeof useResource<FixtureGroup[]>>; expanded: string | null; setExpanded: (id: string | null) => void; groups: FixtureGroup[] }) {
@@ -116,8 +114,10 @@ function FixtureRow({ fixture, competition, expanded, toggle }: { fixture: Fixtu
 }
 
 function useLiveRefresh(groups: FixtureGroup[] | null, retry: () => void) {
+  // Fixtures whose result recovery runs server-side, or that were not played, never
+  // change on a browser refresh; only upcoming, live and just-ended matches do.
   const shouldPoll = Boolean(groups?.some((group) => group.fixtures.some((fixture) =>
-    ["SCHEDULED", "LIVE", "HALF_TIME", "INTERRUPTED", "SUSPENDED"].includes(fixture.status)
+    ["UPCOMING", "LIVE", "AWAITING_RESULT"].includes(fixture.lifecycle_state)
   )));
   useEffect(() => {
     if (!shouldPoll) return;
@@ -130,9 +130,24 @@ function useLiveRefresh(groups: FixtureGroup[] | null, retry: () => void) {
   }, [shouldPoll, retry]);
 }
 
+// Only a match the server still considers in play is shown as live; a stored LIVE
+// status long after kickoff is a missing result, not a live match.
 function isActive(fixture: Fixture) {
-  return ["LIVE", "HALF_TIME"].includes(fixture.status);
+  return fixture.lifecycle_state === "LIVE" && ["LIVE", "HALF_TIME"].includes(fixture.status);
 }
+
+const lifecycleNotes: Partial<Record<FixtureLifecycle, string>> = {
+  AWAITING_RESULT: "awaiting result",
+  RECOVERY_IN_PROGRESS: "checking for result",
+  RECOVERY_BLOCKED: "result unavailable",
+};
+const blockerNotes: Record<RecoveryBlocker, string> = {
+  IDENTITY_BLOCKED: "identity review",
+  SOURCE_UNAVAILABLE: "no result source",
+  CONFLICTING_EVIDENCE: "sources disagree",
+  PROVIDER_RESTRICTED: "provider window closed",
+  EVIDENCE_UNQUALIFIED: "result not verified",
+};
 
 function fixtureStateLabel(fixture: Fixture) {
   let label: string = fixture.status;
@@ -141,13 +156,27 @@ function fixtureStateLabel(fixture: Fixture) {
   else if (fixture.match_minute !== null) {
     label = `${fixture.match_minute}${fixture.added_time ? `+${fixture.added_time}` : ""}′`;
   }
-  if (fixture.lifecycle_state === "RESULT_OVERDUE") label = `${label} · result overdue`;
+  // A suspended or interrupted match already says why there is no result yet.
+  const paused = fixture.lifecycle_state === "AWAITING_RESULT" && ["SUSPENDED", "INTERRUPTED"].includes(fixture.status);
+  const note = paused ? undefined : lifecycleNotes[fixture.lifecycle_state];
+  if (note) label = `${label} · ${note}${fixture.recovery_blocker ? ` (${blockerNotes[fixture.recovery_blocker]})` : ""}`;
   return `${label}${fixture.stale || fixture.freshness === "STALE" ? " · stale" : ""}`;
+}
+
+const MISSING_SCORE_TEXT: Record<string, string> = {
+  AWAITING_PROVIDER_UPDATE: "Awaiting score from provider",
+  SOURCE_NOT_COVERED: "No live score source for this match",
+  IDENTITY_REVIEW_REQUIRED: "Score held for identity review",
+  SOURCE_FRESHNESS_UNKNOWN: "Live score not checked recently",
+};
+
+function missingScoreText(fixture: Fixture) {
+  return (fixture.score_availability && MISSING_SCORE_TEXT[fixture.score_availability]) || "Score unavailable";
 }
 
 function fixtureScore(fixture: Fixture) {
   if ((!isActive(fixture) && !["FINISHED", "SUSPENDED", "INTERRUPTED"].includes(fixture.status)) || fixture.home_score === null || fixture.away_score === null) {
-    return isActive(fixture) ? "Score unavailable" : "";
+    return isActive(fixture) ? missingScoreText(fixture) : "";
   }
   return `${fixture.home_score}–${fixture.away_score}`;
 }

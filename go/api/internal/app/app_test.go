@@ -328,3 +328,49 @@ func TestConfigFromEnvRequiresDatabaseURL(t *testing.T) {
 		t.Fatalf("error = %v, want required DATABASE_URL error", err)
 	}
 }
+
+// stallingRunner blocks its first start, standing in for a machine asleep or a
+// process paused while many schedule ticks pass.
+type stallingRunner struct {
+	scheduleRunner
+	stall  time.Duration
+	starts *atomic.Int32
+	times  chan time.Time
+}
+
+func (runner stallingRunner) Start(context.Context, SyncRequest) (SyncRun, error) {
+	if runner.starts.Add(1) == 1 {
+		time.Sleep(runner.stall)
+	}
+	runner.times <- time.Now()
+	return SyncRun{}, nil
+}
+
+// After a stall covering ten intervals the schedule starts once more, not ten
+// times: missed ticks coalesce instead of replaying.
+func TestOperationalScheduleCoalescesTicksMissedDuringSleep(t *testing.T) {
+	starts := &atomic.Int32{}
+	times := make(chan time.Time, 64)
+	application := NewWithSyncRunner(
+		Config{OperationalSyncInterval: 20 * time.Millisecond, FotMobEnabled: true},
+		slog.New(slog.NewTextHandler(io.Discard, nil)), readinessStub{}, unavailableProductStore{},
+		stallingRunner{stall: 200 * time.Millisecond, starts: starts, times: times},
+	)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go application.runOperationalSyncSchedule(ctx)
+	woke := <-times
+	burst := 0
+	deadline := time.After(10 * time.Millisecond)
+	for collecting := true; collecting; {
+		select {
+		case <-times:
+			burst++
+		case <-deadline:
+			collecting = false
+		}
+	}
+	if burst > 2 {
+		t.Fatalf("%d starts within 10ms of waking at %v; missed ticks were replayed", burst, woke)
+	}
+}

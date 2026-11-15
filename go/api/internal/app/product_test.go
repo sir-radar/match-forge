@@ -337,3 +337,87 @@ func TestMarketReliabilityAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestScoreAvailabilityExplainsMissingInPlayScores(t *testing.T) {
+	now := time.Date(2026, 11, 15, 18, 0, 0, 0, time.UTC)
+	verified, provisional := "VERIFIED", "PROVISIONAL"
+	bound, unbound := true, false
+	zero := 0
+	live := Fixture{Status: "LIVE", KickoffAt: now.Add(-30 * time.Minute)}
+	scored := live
+	scored.HomeScore, scored.AwayScore = &zero, &zero
+	fresh := live
+	fresh.Freshness = "FRESH"
+	overdue := live
+	overdue.KickoffAt = now.Add(-6 * time.Hour)
+	tests := []struct {
+		name     string
+		fixture  Fixture
+		identity *string
+		bound    *bool
+		want     string
+	}{
+		{"goalless score is available", scored, nil, nil, ScoreAvailable},
+		{"unverified identity", live, &provisional, &bound, ScoreIdentityReviewRequired},
+		{"no live provider bound", live, &verified, &unbound, ScoreSourceNotCovered},
+		{"fresh source without score", fresh, &verified, &bound, ScoreAwaitingProviderUpdate},
+		{"stale or unknown source", live, &verified, &bound, ScoreSourceFreshnessUnknown},
+		{"overdue uses lifecycle state", overdue, &verified, &bound, ""},
+		{"scheduled fixture", Fixture{Status: "SCHEDULED"}, nil, nil, ""},
+	}
+	for _, test := range tests {
+		if got := scoreAvailability(test.fixture, now, test.identity, test.bound); got != test.want {
+			t.Errorf("%s: got %q, want %q", test.name, got, test.want)
+		}
+	}
+}
+
+// TestFixturePresentationCombinesLifecycleAndScoreAvailability proves the row the
+// fixture list receives: lifecycle_state, recovery_blocker and score_availability
+// are derived with one clock and never give two explanations for one fixture.
+func TestFixturePresentationCombinesLifecycleAndScoreAvailability(t *testing.T) {
+	now := time.Date(2026, 11, 15, 18, 0, 0, 0, time.UTC)
+	verified := "VERIFIED"
+	bound := true
+	one, two := 1, 2
+	checking := &RecoverySignal{Verified: true, Routed: true, Checks: 1, Active: 1}
+	unrouted := &RecoverySignal{Verified: true}
+	cases := []struct {
+		name      string
+		status    string
+		after     time.Duration
+		score     bool
+		freshness string
+		recovery  *RecoverySignal
+		state     string
+		blocker   string
+		available string
+	}{
+		{"live with a score", "LIVE", 30 * time.Minute, true, "FRESH", nil, "LIVE", "", ScoreAvailable},
+		{"live missing its score", "LIVE", 30 * time.Minute, false, "FRESH", nil, "LIVE", "", ScoreAwaitingProviderUpdate},
+		{"half time missing its score", "HALF_TIME", 50 * time.Minute, false, "STALE", nil, "LIVE", "", ScoreSourceFreshnessUnknown},
+		{"suspended inside the window", "SUSPENDED", time.Hour, true, "FRESH", nil, "AWAITING_RESULT", "", ScoreAvailable},
+		{"live at the overdue boundary", "LIVE", resultOverdueAfter, false, "FRESH", nil, "LIVE", "", ScoreAwaitingProviderUpdate},
+		{"stored LIVE before a moved kickoff", "LIVE", -time.Hour, false, "FRESH", nil, "UPCOMING", "", ""},
+		{"overdue LIVE while recovery checks", "LIVE", 6 * time.Hour, false, "STALE", checking, "RECOVERY_IN_PROGRESS", "", ""},
+		{"overdue LIVE with no recovery source", "LIVE", 6 * time.Hour, true, "STALE", unrouted, "RECOVERY_BLOCKED", "SOURCE_UNAVAILABLE", ""},
+		{"overdue SCHEDULED", "SCHEDULED", 6 * time.Hour, false, "UNKNOWN", nil, "AWAITING_RESULT", "", ""},
+		{"finished", "FINISHED", 2 * time.Hour, true, "FRESH", nil, "FINISHED", "", ""},
+		{"recovered long after kickoff", "FINISHED", 30 * time.Hour, true, "UNKNOWN", nil, "FINISHED", "", ""},
+		{"postponed", "POSTPONED", time.Hour, false, "UNKNOWN", nil, "NOT_PLAYED", "", ""},
+	}
+	for _, item := range cases {
+		fixture := Fixture{Status: item.status, KickoffAt: now.Add(-item.after), Freshness: item.freshness}
+		if item.score {
+			fixture.HomeScore, fixture.AwayScore = &one, &two
+		}
+		state, blocker := lifecycleState(fixture.Status, fixture.KickoffAt, now, item.recovery)
+		available := scoreAvailability(fixture, now, &verified, &bound)
+		if state != item.state || blocker != item.blocker || available != item.available {
+			t.Errorf("%s: got %q/%q/%q want %q/%q/%q", item.name, state, blocker, available, item.state, item.blocker, item.available)
+		}
+		if available != "" && state != lifecycleLive && state != lifecycleAwaitingResult {
+			t.Errorf("%s: score_availability %q beside lifecycle %q", item.name, available, state)
+		}
+	}
+}

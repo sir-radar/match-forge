@@ -212,7 +212,20 @@ suppresses a newly eligible fixture on the same date. An operator's fixture or
 date request ignores MatchForge's own schedule. Provider deadlines and quotas
 still apply to every request: they are enforced by `HistoryRequestBudget` and
 the API-Football budget, and the latest provider deadline also gates the next
-pass. A new exact mapping makes a blocked fixture due at once.
+pass. A deadline or the live-sync reserve holds requests only: every selected
+date still replays retained evidence, is classified against the provider's
+date window and records its outcome and next check, so a held provider never
+makes later runs select the same dates again. In the last six hours before a
+date leaves API-Football's plan window, recovery may spend one request of the
+live-sync reserve on that date, claimed once per date. History backfill leaves
+`MATCHFORGE_API_FOOTBALL_DAILY_RESERVE` requests unused, so bulk work cannot
+spend the day's quota before late kickoffs are published. A new exact mapping makes a
+blocked fixture due at once, and so does a newer identity admission for its
+teams or competition or a duplicate resolution naming it as representative.
+The duplicate worklist (`identity-backlog`) also reviews provisional overdue
+fixtures whose verified twin already finished, and twins at the kickoff the
+fixture's own provider now reports; it proposes, and the Resolution Center
+applies.
 
 Each run splits its date limit between the newest due dates and the dates that
 have waited longest. Retry delays grow with the fixture's age and repeated

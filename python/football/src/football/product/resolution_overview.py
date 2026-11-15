@@ -228,6 +228,7 @@ def categories(s: dict[str, Any]) -> list[dict[str, Any]]:
                 results,
                 "CAPABILITY_UNSUPPORTED",
                 "GENUINELY_UNAVAILABLE",
+                "PROVIDER_WINDOW_EXPIRED",
                 "RESULT_CONFLICT",
                 "EVIDENCE_UNQUALIFIED",
             )
