@@ -1,0 +1,30 @@
+{
+  "contract": "OwnerDecisionRecordV1",
+  "decision_id": "AUTHORIZE_UNIFIED_P04_OPERATING_ROLLOUT_V1",
+  "recorded_at": "2026-11-15T21:30:00Z",
+  "title": "Roll out the merged P04 committed events release and migration 202611180100 on the operating database",
+  "status": "APPROVED",
+  "owner": "repository owner / sir-radar",
+  "map": "unified-architecture-redesign",
+  "ticket": "P04-01, P04-02",
+  "source": {
+    "execution_instruction": "Owner messages in this session: 'I am about to merge the PR, help me with rollout', then 'Approve steps 2-4' of the rollout runbook",
+    "rollout_runbook": "docs/operations/runbooks/p04-event-delivery-rollout.md",
+    "code_git_sha": "4cab554a408ee3c503a1dbe6417941041d95c579"
+  },
+  "authorizes": [
+    "runbook step 2: a logical dump of the operating database and a restore check in an isolated, networkless container, with the migration rehearsed up, down and up on the restored copy",
+    "runbook step 3: migration 202611180100_committed_product_events on the operating database with make migrate while the API is stopped",
+    "runbook step 4: starting the API and web from the PR #265 merge 4cab554 with make dev",
+    "read-only verification queries and recording this decision and the rollout evidence"
+  ],
+  "requires": [
+    "provider synchronization, result recovery and external prediction settlement keep running unchanged",
+    "no change to published forecasts, artifacts, prediction selections, history decisions or source evidence"
+  ],
+  "explicitly_not_authorized": [
+    "runbook step 5 closure and removal of the per-run External Sources stream; the owner closes the observation window",
+    "setting matchforge.product_events or MATCHFORGE_EVENT_STREAMS off, or running the migration's down operation, unless a stop condition is met and the owner approves it",
+    "new background jobs, bulk data changes or deleting databases"
+  ]
+}
