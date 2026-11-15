@@ -72,6 +72,8 @@ export function primaryAction(source: SourceState): SourceAction | null {
   if (source.lifecycle === "RETIRED") return ACTIONS.history;
   if (source.activation_ready) return ACTIONS.approve;
   if (source.lifecycle === "CUSTOM_ADAPTER_REQUIRED") return ACTIONS.custom_adapter;
+  // A repaired mapping waits for approval while the approved revision keeps collecting.
+  if (source.lifecycle === "ACTIVE" && source.engine === "DECLARATIVE" && source.candidate_version !== source.approved_version) return ACTIONS.approve;
   if (source.lifecycle === "ACTIVE") return activeAction(source);
   if (source.lifecycle === "PAUSED") {
     return source.approved_version !== null || source.engine === "CUSTOM" ? ACTIONS.resume : ACTIONS.complete_setup;

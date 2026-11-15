@@ -15,6 +15,7 @@ describe("primaryAction", () => {
     [{ lifecycle: "DRAFT", approved_version: null, candidate_version: null }, "Complete Setup"],
     [{ lifecycle: "CONFIGURING", approved_version: null, activation_ready: true }, "Approve & Activate"],
     [{ candidate_version: 2, activation_ready: true }, "Approve & Activate"],
+    [{ candidate_version: 2, last_collection_status: "PARSER_BROKEN" }, "Approve & Activate"],
     [{ last_collection_status: "PARSER_BROKEN" }, "Fix Mapping"],
     [{ engine: "CUSTOM", last_collection_status: "PARSER_BROKEN" }, "Retry Collection"],
     [{ last_collection_status: "TRANSPORT_FAILED" }, "Retry Collection"],
@@ -32,6 +33,7 @@ describe("primaryAction", () => {
     expect(secondaryActions({ ...base, lifecycle: "DRAFT", removable: true }).map((item) => item.kind)).toEqual(["remove_draft"]);
     expect(secondaryActions({ ...base, lifecycle: "DRAFT", removable: false })).toEqual([]);
     expect(secondaryActions(base)).toEqual([]);
+    expect(secondaryActions({ ...base, candidate_version: 2 }).map((item) => item.kind)).toEqual(["pause"]);
     expect(secondaryActions({ ...base, last_collection_status: "HTTP_ERROR" }).map((item) => item.kind)).toEqual(["pause"]);
   });
 });
