@@ -1,10 +1,10 @@
 import math
 
-from scripts.rivalry_uncertainty_study import Row, _scores, stratified_excess, verdict
+from football.rivalries.study import Row, _scores, stratified_excess, verdict
 
 
 def _row(rivalry: bool, log_loss: float, competition: str = "c") -> Row:
-    return Row("2026-10-01", competition, rivalry, log_loss, log_loss, 0.5, True)
+    return Row("2026-10-01", competition, rivalry, False, log_loss, log_loss, 0.5, True)
 
 
 def test_scores_use_the_observed_outcome() -> None:

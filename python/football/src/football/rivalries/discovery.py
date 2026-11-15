@@ -34,11 +34,18 @@ from football.rivalries.bindings import country_keys
 from football.storage.raw import ImmutableFileStore
 
 WIKIDATA_ENDPOINT = "https://query.wikidata.org/sparql"
+ENGLISH = "https://en.wikipedia.org/"
+VERIFIER = "system:rivalry-verification"
+VERIFICATION_RULE = "wikidata-rivalry-article-v1"
+NEEDS_SOURCE = (
+    "No dedicated article or cited report was found for this rivalry. Approve it with a link "
+    "to a reliable source, or reject it."
+)
 USER_AGENT = "MatchForge/1.0 (rivalry registry discovery)"
 FOOTBALL_CODIFIED = "1863-10-26"
 _NON_CLUB = re.compile(
-    r"national (football |soccer )?team|women|vrouwen|f[ée]minin|femenin|ladies|frauen"
-    r"|\bW\.?F\.?C\b|\bU-?[12][0-9]\b|reserves",
+    r"national (association )?(football |soccer )?team"
+    r"|women|vrouwen|f[ée]minin|femenin|ladies|frauen|\bW\.?F\.?C\b|\bU-?[12][0-9]\b|reserves",
     re.IGNORECASE,
 )
 # Football derbies, sports rivalries and team rivalries whose participants
@@ -55,7 +62,8 @@ SELECT ?r ?rLabel ?t ?tLabel ?short ?country ?sportCountry ?founded ?dissolved ?
   OPTIONAL { ?t wdt:P1532/rdfs:label ?sportCountry FILTER(LANG(?sportCountry) = "en") }
   OPTIONAL { ?t wdt:P571 ?founded }
   OPTIONAL { ?t wdt:P576 ?dissolved }
-  OPTIONAL { ?article schema:about ?r ; schema:isPartOf <https://en.wikipedia.org/> }
+  OPTIONAL { ?article schema:about ?r ; schema:isPartOf ?site .
+             ?site wikibase:wikiGroup "wikipedia" }
   SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
 }
 """
@@ -77,6 +85,9 @@ class Candidate:
     clubs: tuple[CandidateClub, CandidateClub]
     references: tuple[Mapping[str, str], ...]
     reason: str
+    source_id: str | None = None
+    # Dedicated Wikipedia articles about the rivalry, English first.
+    articles: tuple[str, ...] = ()
 
 
 @dataclass
@@ -85,6 +96,7 @@ class DiscoverySummary:
     wikidata_evidence: str | None = None
     venue_pairs: int = 0
     inserted: list[str] = field(default_factory=list)
+    verified: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
@@ -93,6 +105,7 @@ class DiscoverySummary:
             "wikidata_evidence": self.wikidata_evidence,
             "venue_pairs": self.venue_pairs,
             "inserted": sorted(self.inserted),
+            "verified": sorted(self.verified),
             "errors": self.errors,
         }
 
@@ -112,10 +125,10 @@ def parse_wikidata(payload: bytes, retrieved_at: date) -> list[Candidate]:
     items: dict[str, dict[str, Any]] = {}
     for row in json.loads(payload)["results"]["bindings"]:
         item = items.setdefault(
-            _qid(row["r"]), {"label": row["rLabel"]["value"], "article": None, "clubs": {}}
+            _qid(row["r"]), {"label": row["rLabel"]["value"], "articles": set(), "clubs": {}}
         )
         if "article" in row:
-            item["article"] = row["article"]["value"]
+            item["articles"].add(row["article"]["value"])
         club = item["clubs"].setdefault(
             _qid(row["t"]),
             {
@@ -160,12 +173,18 @@ def _wikidata_candidate(qid: str, item: Mapping[str, Any], retrieved_at: date) -
             "retrieved_at": retrieved_at.isoformat(),
         }
     ]
-    if item["article"]:
+    articles = tuple(sorted(item["articles"], key=lambda url: (not url.startswith(ENGLISH), url)))
+    if articles:
         references.append(
-            {"kind": "WIKIPEDIA", "url": item["article"], "retrieved_at": retrieved_at.isoformat()}
+            {"kind": "WIKIPEDIA", "url": articles[0], "retrieved_at": retrieved_at.isoformat()}
         )
     return Candidate(
-        item["label"], (clubs[0], clubs[1]), tuple(references), "WIKIDATA_RIVALRY_ITEM"
+        item["label"],
+        (clubs[0], clubs[1]),
+        tuple(references),
+        "WIKIDATA_RIVALRY_ITEM",
+        source_id=qid,
+        articles=articles,
     )
 
 
@@ -348,5 +367,72 @@ def _insert_candidate(
             rivalry_id,
             actor,
             Jsonb({"reason": candidate.reason, "references": list(candidate.references)}),
+        ),
+    )
+
+
+def auto_verify(connection: Connection[Any], candidates: list[Candidate], today: date) -> list[str]:
+    """Verify candidates that meet rule ``wikidata-rivalry-article-v1``.
+
+    A Wikidata item typed as a football derby or rivalry, with exactly two club
+    participants, that has a dedicated Wikipedia article in any language. This is
+    the evidence tier the seed was verified on. Candidates an Admin has decided
+    (any reviewer recorded) are never changed, and nothing else is verified here.
+    """
+    evidence = {c.source_id: c for c in candidates if c.source_id and c.articles}
+    verified: list[str] = []
+    rows = connection.execute(
+        """SELECT rivalry_id, club_a, club_b, source_references
+           FROM football.rivalry_definitions
+           WHERE review_status = 'CANDIDATE' AND reviewed_by IS NULL
+           ORDER BY rivalry_id FOR UPDATE"""
+    ).fetchall()
+    for rivalry_id, club_a, club_b, references in rows:
+        source = next((r.get("id") for r in references if r.get("kind") == "WIKIDATA"), None)
+        candidate = evidence.get(source) if isinstance(source, str) else None
+        if candidate is None or {club.club_key for club in candidate.clubs} != {club_a, club_b}:
+            _hint(connection, rivalry_id, NEEDS_SOURCE)
+            continue
+        _verify(connection, rivalry_id, references, candidate, today)
+        verified.append(rivalry_id)
+    return verified
+
+
+def _hint(connection: Connection[Any], rivalry_id: str, hint: str) -> None:
+    connection.execute(
+        "UPDATE football.rivalry_definitions SET review_hint=%s "
+        "WHERE rivalry_id=%s AND review_hint IS DISTINCT FROM %s",
+        (hint, rivalry_id, hint),
+    )
+
+
+def _verify(
+    connection: Connection[Any],
+    rivalry_id: str,
+    references: list[Mapping[str, Any]],
+    candidate: Candidate,
+    today: date,
+) -> None:
+    linked = {r.get("url") for r in references}
+    added = [
+        {"kind": "WIKIPEDIA", "url": url, "retrieved_at": today.isoformat()}
+        for url in candidate.articles[:3]
+        if url not in linked
+    ]
+    connection.execute(
+        """UPDATE football.rivalry_definitions SET review_status='VERIFIED',
+               source_references=source_references || %s, reviewed_by=%s,
+               reviewed_at=statement_timestamp(), review_hint=NULL, revision=revision+1,
+               updated_at=statement_timestamp()
+           WHERE rivalry_id=%s""",
+        (Jsonb(added), VERIFIER, rivalry_id),
+    )
+    connection.execute(
+        "INSERT INTO football.rivalry_events (subject_type,subject_id,action,actor,after) "
+        "VALUES ('RIVALRY',%s,'AUTO_VERIFIED',%s,%s)",
+        (
+            rivalry_id,
+            VERIFIER,
+            Jsonb({"rule": VERIFICATION_RULE, "articles": list(candidate.articles)}),
         ),
     )

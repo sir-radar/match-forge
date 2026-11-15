@@ -56,6 +56,11 @@ type RivalrySummary struct {
 	ReviewedAt       *time.Time    `json:"reviewed_at"`
 	UpdatedAt        time.Time     `json:"updated_at"`
 	Revision         int           `json:"revision"`
+	ReviewHint       *string       `json:"review_hint"`
+	// DedicatedSource is true when a reference is about this rivalry itself:
+	// a press or federation report, an owner-added link, or a Wikipedia
+	// article that is not a list page.
+	DedicatedSource bool `json:"dedicated_source"`
 }
 
 type RivalryPage struct {
@@ -124,7 +129,9 @@ type rivalryBindingInput struct {
 
 const rivalrySummarySelect = `SELECT d.rivalry_id,d.name,d.display_kind,d.rivalry_types,d.geographic_scope,
        d.competition_scope,d.valid_from::text,d.valid_to::text,d.review_status,d.origin,d.summary,
-       d.reviewed_by,d.reviewed_at,d.updated_at,d.revision,
+       d.reviewed_by,d.reviewed_at,d.updated_at,d.revision,d.review_hint,
+       jsonb_path_exists(d.source_references, '$[*] ? (@.kind == "PRESS" || @.kind == "FEDERATION"
+         || @.kind == "ADMIN_REFERENCE" || (@.kind == "WIKIPEDIA" && !(@.url like_regex "/List_of_")))'),
        ca.club_key,ca.name,ca.country,
        (SELECT count(*) FROM football.rivalry_team_bindings b WHERE b.club_key=ca.club_key AND b.status='ACTIVE'),
        cb.club_key,cb.name,cb.country,
@@ -138,7 +145,7 @@ func scanRivalrySummary(row pgx.Row) (RivalrySummary, error) {
 	item.Clubs = make([]RivalryClub, 2)
 	err := row.Scan(&item.ID, &item.Name, &item.Kind, &item.Types, &item.GeographicScope,
 		&item.CompetitionScope, &item.ValidFrom, &item.ValidTo, &item.Status, &item.Origin, &item.Summary,
-		&item.ReviewedBy, &item.ReviewedAt, &item.UpdatedAt, &item.Revision,
+		&item.ReviewedBy, &item.ReviewedAt, &item.UpdatedAt, &item.Revision, &item.ReviewHint, &item.DedicatedSource,
 		&item.Clubs[0].Key, &item.Clubs[0].Name, &item.Clubs[0].Country, &item.Clubs[0].BoundTeams,
 		&item.Clubs[1].Key, &item.Clubs[1].Name, &item.Clubs[1].Country, &item.Clubs[1].BoundTeams)
 	return item, err
@@ -298,17 +305,29 @@ func (application *App) rivalryDetail(response http.ResponseWriter, request *htt
 }
 
 // authorizeOwnerChange requires owner approval, a confirmation and a reason for registry changes.
-func (application *App) authorizeOwnerChange(response http.ResponseWriter, request *http.Request, confirmed bool, reason string) bool {
+// authorizeOwnerChange needs an unlocked owner session (or the owner credential).
+// Reversible changes are one click; rejecting or disabling also needs an
+// explicit confirmation. An empty note gets a plain default for the audit log.
+func (application *App) authorizeOwnerChange(response http.ResponseWriter, request *http.Request, action string, confirmed bool, reason *string) bool {
 	if !application.ownerApproved(request) {
-		application.resolutionError(response, http.StatusForbidden, "owner_approval_required", "Owner approval is required", false, "")
+		application.resolutionError(response, http.StatusForbidden, "owner_approval_required", "Unlock owner actions to continue", false, "")
 		return false
 	}
-	if !confirmed || strings.TrimSpace(reason) == "" || len(reason) > 1000 {
-		application.publicError(response, http.StatusBadRequest, "Confirm the action and give a reason of at most 1000 bytes")
+	if rivalryConfirmedActions[action] && !confirmed {
+		application.publicError(response, http.StatusBadRequest, "Confirm this decision before continuing")
+		return false
+	}
+	if strings.TrimSpace(*reason) == "" {
+		*reason = "Owner decision in Admin: " + action
+	}
+	if len(*reason) > 1000 {
+		application.publicError(response, http.StatusBadRequest, "Keep the note under 1000 bytes")
 		return false
 	}
 	return true
 }
+
+var rivalryConfirmedActions = map[string]bool{"reject": true, "disable": true}
 
 func (application *App) rivalryAction(response http.ResponseWriter, request *http.Request) {
 	store, ok := application.rivalryStore(response)
@@ -323,7 +342,7 @@ func (application *App) rivalryAction(response http.ResponseWriter, request *htt
 		}
 		return
 	}
-	if !application.authorizeOwnerChange(response, request, input.Confirmed, input.Reason) {
+	if !application.authorizeOwnerChange(response, request, input.Action, input.Confirmed, &input.Reason) {
 		return
 	}
 	err := store.changeRivalry(request.Context(), id, input)
@@ -339,7 +358,7 @@ func (application *App) rivalryBindingAction(response http.ResponseWriter, reque
 	if !application.decodeResolution(response, request, &input) {
 		return
 	}
-	if !application.authorizeOwnerChange(response, request, input.Confirmed, input.Reason) {
+	if !application.authorizeOwnerChange(response, request, "link "+input.Action, input.Confirmed, &input.Reason) {
 		return
 	}
 	err := store.changeRivalryBinding(request.Context(), input)
@@ -374,18 +393,25 @@ var rivalryTransitions = map[string]struct {
 }
 
 func (store *PostgresProductStore) changeRivalry(ctx context.Context, id string, input rivalryActionInput) error {
-	transition, ok := rivalryTransitions[input.Action]
-	if !ok || (input.Action == "update") != (input.Changes != nil) {
-		return fmt.Errorf("%w: unknown action or misplaced changes", errRivalryRequest)
-	}
 	tx, err := store.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := changeRivalryInTx(ctx, tx, id, input); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func changeRivalryInTx(ctx context.Context, tx pgx.Tx, id string, input rivalryActionInput) error {
+	transition, ok := rivalryTransitions[input.Action]
+	if !ok || (input.Action == "update") != (input.Changes != nil) {
+		return fmt.Errorf("%w: unknown action or misplaced changes", errRivalryRequest)
+	}
 	var before json.RawMessage
 	var status string
-	err = tx.QueryRow(ctx, `SELECT to_jsonb(d),review_status FROM football.rivalry_definitions d WHERE rivalry_id=$1 FOR UPDATE`, id).Scan(&before, &status)
+	err := tx.QueryRow(ctx, `SELECT to_jsonb(d),review_status FROM football.rivalry_definitions d WHERE rivalry_id=$1 FOR UPDATE`, id).Scan(&before, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errProductNotFound
 	}
@@ -401,10 +427,7 @@ func (store *PostgresProductStore) changeRivalry(ctx context.Context, id string,
 	_, err = tx.Exec(ctx, `INSERT INTO football.rivalry_events (subject_type,subject_id,action,actor,reason,before,after)
 		SELECT 'RIVALRY',$1,$2,$3,$4,$5,to_jsonb(d) FROM football.rivalry_definitions d WHERE rivalry_id=$1`,
 		id, strings.ToUpper(input.Action), rivalryAdminActor, input.Reason, before)
-	if err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return err
 }
 
 func applyRivalryChange(ctx context.Context, tx pgx.Tx, id string, input rivalryActionInput, status string) error {
@@ -420,7 +443,7 @@ func applyRivalryChange(ctx context.Context, tx pgx.Tx, id string, input rivalry
 	}
 	_, err := tx.Exec(ctx, `UPDATE football.rivalry_definitions SET
 		review_status=COALESCE(NULLIF($2,''),review_status),reviewed_by=$3,reviewed_at=clock_timestamp(),
-		revision=revision+1,updated_at=clock_timestamp() WHERE rivalry_id=$1`, id, status, rivalryAdminActor)
+		review_hint=NULL,revision=revision+1,updated_at=clock_timestamp() WHERE rivalry_id=$1`, id, status, rivalryAdminActor)
 	return err
 }
 
@@ -447,7 +470,13 @@ func updateRivalryFields(ctx context.Context, tx pgx.Tx, id string, changes riva
 		scope = changes.CompetitionScope
 	}
 	_, err := tx.Exec(ctx, `UPDATE football.rivalry_definitions SET
-		name=COALESCE($2,name),display_kind=COALESCE($3,display_kind),
+		name=COALESCE($2,name),
+		-- A corrected type sets the badge and scope unless a label is given.
+		display_kind=COALESCE($3,CASE WHEN $4::text[] IS NULL THEN display_kind
+			WHEN $4::text[] && ARRAY['SAME_CITY','REGIONAL'] THEN 'DERBY' ELSE 'RIVALRY' END),
+		geographic_scope=CASE WHEN $4::text[] IS NULL OR geographic_scope='INTERNATIONAL' THEN geographic_scope
+			WHEN 'SAME_CITY'=ANY($4::text[]) THEN 'CITY' WHEN 'REGIONAL'=ANY($4::text[]) THEN 'REGION'
+			ELSE 'NATIONAL' END,
 		rivalry_types=COALESCE($4::text[],rivalry_types),competition_scope=COALESCE($5::text[],competition_scope),
 		valid_from=COALESCE($6::date,valid_from),
 		valid_to=CASE WHEN $8 THEN NULL ELSE COALESCE($7::date,valid_to) END,
@@ -534,6 +563,10 @@ func (store *PostgresProductStore) changeRivalryBinding(ctx context.Context, inp
 	}
 	if tag.RowsAffected() == 0 {
 		return errProductNotFound
+	}
+	// A decided team is not suggested again; the next maintenance pass agrees.
+	if _, err = tx.Exec(ctx, `DELETE FROM football.rivalry_link_suggestions WHERE team_id=$1`, input.TeamID); err != nil {
+		return err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO football.rivalry_events (subject_type,subject_id,action,actor,reason,after)
 		VALUES ('BINDING',$1,$2,$3,$4,jsonb_build_object('action',$5::text))`,

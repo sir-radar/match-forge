@@ -18,8 +18,9 @@ const POSTS = new Map<string, string>([
   ["sync/result-recovery", "/v1/admin/sync/result-recovery"],
   ["sync/rivalry-maintenance", "/v1/admin/sync/rivalry-maintenance"],
   ["rivalry-bindings", "/v1/admin/rivalry-bindings"],
+  ["rivalries/bulk", "/v1/admin/rivalries/bulk"],
 ]);
-const APPROVALS = new Set(["resolution/apply", "resolution/batch-apply", "rivalry-bindings"]);
+const APPROVALS = new Set(["resolution/apply", "resolution/batch-apply", "rivalry-bindings", "rivalries/bulk"]);
 const RIVALRY_ACTION = /^rivalries\/[a-z0-9][a-z0-9-]{0,159}\/actions$/;
 const SOURCE_ACTION = /^external-sources\/(?:[a-z][a-z0-9_]{0,62}\/)?actions$/;
 const SOURCE_STREAM = new RegExp(`^external-sources/runs/${UUID}/events$`);
@@ -76,7 +77,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const body = await request.text();
   if (body.length > MAX_BODY) return denied(413, "invalid_request", "Request is too large");
   const authorization = APPROVALS.has(path) || sourceAction ? request.headers.get("authorization") ?? undefined : undefined;
-  const ownerSession = sourceAction || path === "rivalry-bindings" ? request.cookies.get(OWNER_SESSION_COOKIE)?.value : undefined;
+  const ownerSession = sourceAction || path === "rivalry-bindings" || path === "rivalries/bulk" ? request.cookies.get(OWNER_SESSION_COOKIE)?.value : undefined;
   try {
     return await forward(await adminRequest(target, { method: "POST", body, authorization, ownerSession, signal: request.signal }));
   } catch (error) {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import urllib.error
@@ -15,8 +16,17 @@ import psycopg
 import pytest
 from football.rivalries import maintenance
 from football.rivalries.bindings import refresh_bindings
-from football.rivalries.discovery import store_candidates, venue_candidates
+from football.rivalries.discovery import (
+    VERIFIER,
+    Candidate,
+    CandidateClub,
+    auto_verify,
+    store_candidates,
+    venue_candidates,
+)
+from football.rivalries.linking import link_by_meetings
 from football.rivalries.registry import DEFAULT_REGISTRY_PATH, import_registry, load_registry
+from football.rivalries.study import run_if_due
 
 ACTOR = "test:rivalries"
 LEAGUE = UUID(int=9100)
@@ -37,7 +47,17 @@ TEAMS: dict[str, tuple[UUID, str, str | None]] = {
     "remo": (UUID(int=9209), "Remo Stars", "Nigeria"),
     "shooting": (UUID(int=9210), "Shooting Stars", "Nigeria"),
     "chelsea": (UUID(int=9211), "Chelsea", "England"),
+    # Registry names differ from these team names ("AC Sparta Prague", "FK Buducnost
+    # Podgorica"); linking needs name variants plus a recorded meeting.
+    "sparta": (UUID(int=9212), "Sparta Praha", "Czech-Republic"),
+    "slavia": (UUID(int=9213), "Slavia Praha", None),
+    "bohemians": (UUID(int=9214), "Bohemians Praha", "Czech-Republic"),
+    "buducnost": (UUID(int=9215), "Buducnost Podgorica", "Montenegro"),
+    "podgorica": (UUID(int=9216), "FK Podgorica", "Montenegro"),
+    "sutjeska": (UUID(int=9217), "Sutjeska", "Montenegro"),
 }
+CZECH = UUID(int=9104)
+MONTENEGRO = UUID(int=9105)
 
 
 @pytest.fixture
@@ -56,6 +76,8 @@ def _seed(conn: psycopg.Connection[Any]) -> None:
         (CUP, "FA Cup", "England", "CUP"),
         (FRIENDLIES, "Club Friendlies", "World", "LEAGUE"),
         (NPFL, "NPFL", "Nigeria", "LEAGUE"),
+        (CZECH, "Czech Liga", "Czech-Republic", "LEAGUE"),
+        (MONTENEGRO, "Prva Liga", "Montenegro", "LEAGUE"),
     ]
     for competition, name, country, kind in competitions:
         conn.execute("INSERT INTO football.competitions (id) VALUES (%s)", (competition,))
@@ -307,3 +329,151 @@ def test_maintenance_never_writes_outside_the_registry(
     result = maintenance.run_maintenance(connection, request)
     assert result["bindings"]["bound"] > 0
     assert _table_digests(connection) == before
+
+
+def _linked(conn: psycopg.Connection[Any], team: str) -> str | None:
+    row = conn.execute(
+        "SELECT method FROM football.rivalry_team_bindings WHERE team_id=%s AND status='ACTIVE'",
+        (TEAMS[team][0],),
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
+def test_name_variants_link_through_a_recorded_meeting(
+    connection: psycopg.Connection[Any],
+) -> None:
+    _prepare(connection)
+    kickoff = datetime(2029, 10, 1, 15, tzinfo=UTC)
+    _fixture(connection, 70, CZECH, "sparta", "slavia", kickoff)
+    _fixture(connection, 71, MONTENEGRO, "buducnost", "sutjeska", kickoff)
+    _fixture(connection, 72, MONTENEGRO, "podgorica", "sutjeska", kickoff)
+    assert _linked(connection, "sparta") is None  # registry says "AC Sparta Prague"
+    first = link_by_meetings(connection, ACTOR)
+    assert first.linked >= 4
+    for team in ("sparta", "slavia", "buducnost", "sutjeska"):
+        assert _linked(connection, team) == "NAME_VARIANT_MEETING", team
+    # The city alone does not identify a club when another team carries it.
+    assert _linked(connection, "podgorica") is None
+    assert _linked(connection, "bohemians") is None
+    derby = _fixture(connection, 73, CZECH, "slavia", "sparta", datetime(2030, 3, 1, tzinfo=UTC))
+    assert _rivalry(connection, derby) == "Prague derby"
+    again = link_by_meetings(connection, ACTOR)
+    assert again.linked == 0 and again.suggestions == first.suggestions
+
+
+def test_name_variant_without_a_meeting_becomes_one_review_suggestion(
+    connection: psycopg.Connection[Any],
+) -> None:
+    _prepare(connection)
+    link_by_meetings(connection, ACTOR)
+    link_by_meetings(connection, ACTOR)
+    rows = connection.execute(
+        "SELECT reason, explanation FROM football.rivalry_link_suggestions WHERE team_id=%s",
+        (TEAMS["sparta"][0],),
+    ).fetchall()
+    assert [row[0] for row in rows] == ["NO_RECORDED_MEETING"]
+    assert "Link it if it is the same club" in rows[0][1]
+    connection.execute(
+        "INSERT INTO football.rivalry_team_bindings "
+        "(club_key,team_id,status,method,evidence,decided_by) "
+        "SELECT club_key,team_id,'REJECTED','ADMIN','{}','owner' "
+        "FROM football.rivalry_link_suggestions WHERE team_id=%s",
+        (TEAMS["sparta"][0],),
+    )
+    link_by_meetings(connection, ACTOR)
+    remaining = connection.execute(
+        "SELECT count(*) FROM football.rivalry_link_suggestions WHERE team_id=%s",
+        (TEAMS["sparta"][0],),
+    ).fetchone()
+    assert remaining == (0,)  # a decided team is never suggested again
+
+
+def _with_article(candidate: Candidate, url: str) -> Candidate:
+    return dataclasses.replace(candidate, articles=(url,))
+
+
+def _candidate_for(conn: psycopg.Connection[Any], rivalry_id: str) -> Candidate:
+    row = conn.execute(
+        """SELECT d.name, d.club_a, d.club_b, r->>'id'
+           FROM football.rivalry_definitions d,
+                jsonb_array_elements(d.source_references) r
+           WHERE d.rivalry_id=%s AND r->>'kind'='WIKIDATA'""",
+        (rivalry_id,),
+    ).fetchone()
+    assert row is not None
+    clubs = tuple(CandidateClub(key, key, "x", (key,), None, None) for key in row[1:3])
+    return Candidate(row[0], (clubs[0], clubs[1]), (), "WIKIDATA_RIVALRY_ITEM", source_id=row[3])
+
+
+def test_auto_verification_needs_a_dedicated_article(
+    connection: psycopg.Connection[Any],
+) -> None:
+    _prepare(connection)
+    ids = [
+        row[0]
+        for row in connection.execute(
+            """SELECT rivalry_id FROM football.rivalry_definitions
+               WHERE review_status='CANDIDATE' AND source_references @> '[{"kind":"WIKIDATA"}]'
+               ORDER BY rivalry_id LIMIT 3"""
+        )
+    ]
+    with_article, without, decided = ids
+    connection.execute(
+        "UPDATE football.rivalry_definitions SET reviewed_by='owner' WHERE rivalry_id=%s",
+        (decided,),
+    )
+    article = "https://pl.wikipedia.org/wiki/Derby"
+    candidates = [
+        _with_article(_candidate_for(connection, with_article), article),
+        _candidate_for(connection, without),
+        _with_article(_candidate_for(connection, decided), article),
+    ]
+    assert auto_verify(connection, candidates, date(2026, 11, 15)) == [with_article]
+    rows = dict(
+        (row[0], row[1:])
+        for row in connection.execute(
+            "SELECT rivalry_id, review_status, reviewed_by, review_hint, source_references "
+            "FROM football.rivalry_definitions WHERE rivalry_id = ANY(%s)",
+            (ids,),
+        )
+    )
+    assert rows[with_article][:2] == ("VERIFIED", VERIFIER)
+    assert any(ref.get("url") == article for ref in rows[with_article][3])
+    assert rows[without][0] == "CANDIDATE" and "reliable source" in rows[without][2]
+    assert rows[decided][:2] == ("CANDIDATE", "owner")
+
+
+def test_registry_retires_entries_a_newer_file_drops(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    _prepare(connection)
+    document = json.loads(DEFAULT_REGISTRY_PATH.read_bytes())
+    document["registry_version"] = "2099-01-01.1"
+    document["rivalries"] = [
+        item
+        for item in document["rivalries"]
+        if item["rivalry_id"] not in {"old-firm", "north-london-derby"}
+    ]
+    connection.execute(
+        "UPDATE football.rivalry_definitions SET reviewed_by='owner' "
+        "WHERE rivalry_id='north-london-derby'"
+    )
+    path = tmp_path / "registry.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    summary = import_registry(connection, load_registry(path))
+    assert summary.retired == ["old-firm"]
+    statuses = dict(
+        connection.execute(
+            "SELECT rivalry_id, review_status FROM football.rivalry_definitions "
+            "WHERE rivalry_id IN ('old-firm','north-london-derby')"
+        ).fetchall()
+    )
+    assert statuses == {"old-firm": "DISABLED", "north-london-derby": "VERIFIED"}
+
+
+def test_study_reruns_only_after_meaningful_growth(
+    connection: psycopg.Connection[Any],
+) -> None:
+    _prepare(connection)
+    assert run_if_due(connection, ACTOR)["status"] == "RECORDED"
+    assert run_if_due(connection, ACTOR)["status"] == "SKIPPED"

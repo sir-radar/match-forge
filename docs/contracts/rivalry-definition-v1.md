@@ -44,7 +44,8 @@ Rules:
 
 ## Implementation
 
-Schema: migration `202611170100_rivalry_registry.sql`. Bulk import format:
+Schema: migrations `202611170100_rivalry_registry.sql` and
+`202611170300_rivalry_automation.sql`. Bulk import format:
 [`rivalry-registry-v1.schema.json`](../../schemas/contracts/rivalry-registry-v1.schema.json),
 seeded by [`data/rivalries/registry-v1.json`](../../data/rivalries/registry-v1.json).
 
@@ -59,13 +60,26 @@ seeded by [`data/rivalries/registry-v1.json`](../../data/rivalries/registry-v1.j
   provider aliases, or league competitions it played in; UK nations corroborate one
   another). Women's, youth and reserve sides and teams matching two clubs stay unbound
   and are reported. Admin bindings and rejections are never changed automatically.
+- **Binding rule `name-variant-meeting-v1`.** For clubs still without a team, a team
+  links when every word of its name is a word of a club name (with a few city spellings
+  such as Prague/Praha), its country evidence agrees, it matches no other club, and it
+  has played a league or cup match against a team of the club's rival (linked, or the
+  rival's own unambiguous name match). A name whose only distinctive word also appears
+  in another team's name in that country (a city) never fits. A team whose known
+  country contradicts the club's is dropped; every other near-match becomes one review
+  suggestion with a plain reason, and a decided team is never suggested again.
 - **Verification.** `VERIFIED` needs a reviewer and at least one linked reference
   (database check). The seed verifies entries with a dedicated English Wikipedia rivalry
-  article or a cited press report; everything else is `CANDIDATE`. `REJECTED` and
-  `DISABLED` entries are never shown.
+  article or a cited press report; everything else is `CANDIDATE`. Weekly discovery
+  applies rule `wikidata-rivalry-article-v1`: a candidate whose Wikidata derby or rivalry
+  item, with exactly two club participants, has a dedicated Wikipedia article in any
+  language is verified by `system:rivalry-verification` and the article is stored as a
+  reference. Candidates an Admin decided are never changed; the rest get a review hint.
+  `REJECTED` and `DISABLED` entries are never shown. An entry a newer registry file
+  drops is disabled (`REGISTRY_RETIRED`) unless someone decided it.
 - **Fields beyond the proposal.** `display_kind` (`DERBY` or `RIVALRY`, the badge label),
   `competition_scope` (`LEAGUE`, `CUP`; `FRIENDLY` only by an owner-approved correction),
-  `origin`, `revision`, and an append-only `rivalry_events` audit log. `valid_to` is
+  `origin`, `revision`, `review_hint`, and an append-only `rivalry_events` audit log. `valid_to` is
   exclusive; validity uses the UTC kickoff date. Seed `valid_from` is the later club
   founding date, or 26 October 1863 when Wikidata has none.
 - **Classification.** `football.fixture_rivalry(home, away, kickoff, competition_type,
@@ -73,13 +87,21 @@ seeded by [`data/rivalries/registry-v1.json`](../../data/rivalries/registry-v1.j
   It reads no forecast, so fixtures without a forecast are classified too.
 - **Maintenance.** `RIVALRY_MAINTENANCE` runs `rivalry-maintenance` through the existing
   sync runner in its own `RIVALRIES` lane: idempotent registry import (Admin decisions
-  win), binding refresh (retires stale automatic bindings) and, weekly, candidate
-  discovery from Wikidata (raw response kept immutably) and shared league home venues.
-  Discovery never verifies anything.
+  win), weekly candidate discovery from Wikidata (raw response kept immutably) and
+  shared league home venues with the article verification rule, team linking by both
+  rules with review suggestions, and the study rerun check. Shared venues never verify
+  anything. Admin Derbies & Rivalries shows Needs review, Missing team links, Verified
+  rivalries and Automation status, with one-click owner actions (approve, reject,
+  link, not this club, disable, correct type, bulk approve with a dedicated source).
+  Labels are computed when fixtures are read, so a decision shows on fixtures at once.
 - **Forecast firewall.** Only `football.rivalries` and the CLI read the registry; tests
   check that maintenance leaves every other table byte-identical. Rivalry is not a
   `ForecastEnrichmentV1` sidecar and does not touch forecast hashes.
 - **Uncertainty.** `DERBY` never implies `UNPREDICTABLE`. The Phase 2 study
   ([evidence](../evidence/rivalry-uncertainty-study-2026-11-15.json),
-  `scripts/rivalry_uncertainty_study.py`) found 19 qualified rivalry fixtures against a
-  frozen minimum of 300: `INSUFFICIENT_EVIDENCE`, so no indicator is published.
+  `football.rivalries.study`, `scripts/rivalry_uncertainty_study.py`) found 19 qualified
+  rivalry fixtures against a frozen minimum of 300: `INSUFFICIENT_EVIDENCE`, so no
+  indicator is published. From `rivalry-uncertainty-v2` a fixture counts as a rivalry
+  only when the rivalry was verified and both teams linked before its forecast was
+  created; later recognition is reported separately as hindsight. Maintenance records
+  a run (`STUDY` event) only after 25 more qualifying rivalry fixtures.
