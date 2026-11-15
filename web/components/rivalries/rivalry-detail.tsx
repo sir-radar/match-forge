@@ -1,9 +1,14 @@
 import { SectionFailure } from "@/components/resolution/section-state";
-import { RivalryReview } from "@/components/rivalries/rivalry-review";
-import { RIVALRY_STATUS_LABELS } from "@/components/rivalries/rivalry-registry";
+import { CorrectType, DisableButton, LinkButtons, ReviewButtons } from "@/components/rivalries/rivalry-actions";
 import { ContractError } from "@/lib/admin-errors";
 import { adminGet } from "@/lib/admin-server";
-import { parseAdminRivalryDetail } from "@/lib/contracts";
+import { parseAdminRivalryDetail, type RivalryStatus } from "@/lib/contracts";
+
+const HOW: Record<string, string> = {
+  NAME_COUNTRY: "Name and country match", NAME_VARIANT_MEETING: "Name variant confirmed by a recorded match",
+  ADMIN: "Decided by the owner", DISCOVERY_SOURCE: "Team that nominated the candidate",
+};
+const RIVALRY_STATUS_LABELS: Record<RivalryStatus, string> = { VERIFIED: "Verified", CANDIDATE: "Needs review", REJECTED: "Rejected", DISABLED: "Disabled" };
 
 function parse(value: unknown) {
   try { return parseAdminRivalryDetail(value); }
@@ -40,15 +45,18 @@ export async function RivalryDetail({ id }: { id: string }) {
       {rivalry.clubs.map((club) => {
         const rows = rivalry.bindings.filter((binding) => binding.club_key === club.key);
         return <div key={club.key} className="mt-2">
-          <h4>{club.name} · {club.country} <span className="mf-muted">({club.key})</span></h4>
+          <h4>{club.name} · {club.country}</h4>
           {rows.length === 0 ? <p className="mf-muted">No canonical team is bound yet. Bind one below, or wait for the next maintenance run.</p>
-            : <div className="table-scroll"><table><thead><tr><th>Team</th><th>Country</th><th>Status</th><th>Method</th><th>Decided</th></tr></thead><tbody>
-              {rows.map((binding) => <tr key={binding.team_id}><td>{binding.team_name} <span className="mf-muted">{binding.team_id}</span></td><td>{binding.country ?? "—"}</td><td>{binding.status.toLowerCase()}</td><td>{binding.method.toLowerCase().replaceAll("_", " ")}</td><td>{binding.decided_by} · <time dateTime={binding.decided_at}>{binding.decided_at.slice(0, 10)}</time></td></tr>)}
+            : <div className="table-scroll"><table><thead><tr><th>Team</th><th>Country</th><th>Status</th><th>How</th><th>Decided</th><th><span className="sr-only">Action</span></th></tr></thead><tbody>
+              {rows.map((binding) => <tr key={binding.team_id}><td>{binding.team_name}</td><td>{binding.country ?? "—"}</td><td>{binding.status === "ACTIVE" ? "Linked" : "Not this club"}</td><td>{HOW[binding.method] ?? binding.method}</td><td><time dateTime={binding.decided_at}>{binding.decided_at.slice(0, 10)}</time></td>
+                <td>{binding.status === "ACTIVE" && <LinkButtons clubKey={club.key} teamId={binding.team_id} teamName={binding.team_name} clubName={club.name} unlinkOnly />}</td></tr>)}
             </tbody></table></div>}
         </div>;
       })}
     </div>
-    <RivalryReview rivalry={rivalry} />
+    {rivalry.status === "VERIFIED"
+      ? <div className="flex flex-wrap items-center gap-2"><CorrectType id={rivalry.id} current={rivalry.types[0]} /><DisableButton id={rivalry.id} name={rivalry.name} /></div>
+      : <ReviewButtons id={rivalry.id} name={rivalry.name} />}
     <div>
       <h3>Audit history</h3>
       {rivalry.events.length === 0 ? <p className="mf-muted">No recorded changes.</p> : <ol className="space-y-1">{rivalry.events.map((event) => <li key={event.id}><time dateTime={event.created_at}>{event.created_at.slice(0, 16).replace("T", " ")}</time> · {event.action.toLowerCase().replaceAll("_", " ")} by {event.actor}{event.reason ? ` — ${event.reason}` : ""}</li>)}</ol>}

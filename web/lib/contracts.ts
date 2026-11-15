@@ -1274,6 +1274,7 @@ export type AdminRivalry = {
   id: string; name: string; kind: FixtureRivalry["kind"]; types: FixtureRivalry["types"]; geographic_scope: string;
   competition_scope: string[]; valid_from: string; valid_to: string | null; status: RivalryStatus; origin: string;
   summary: string; clubs: RivalryClub[]; reviewed_by: string | null; reviewed_at: string | null; updated_at: string; revision: number;
+  review_hint: string | null;
 };
 export type RivalryReference = { kind: string; url: string | null; detail: string | null; retrieved_at: string | null };
 export type RivalryBinding = { club_key: string; team_id: string; team_name: string; country: string | null; status: "ACTIVE" | "REJECTED"; method: string; decided_by: string; decided_at: string };
@@ -1300,6 +1301,7 @@ function parseAdminRivalry(value: unknown): AdminRivalry {
     reviewed_at: nullableTimestamp(item.reviewed_at, "reviewed_at"),
     updated_at: timestamp(item.updated_at, "updated_at"),
     revision: integer(item.revision, "revision", 1),
+    review_hint: item.review_hint === undefined ? null : nullableText(item.review_hint, "review_hint"),
   };
 }
 
@@ -1343,4 +1345,46 @@ export function parseRivalryTeams(value: unknown): RivalryTeam[] {
     const team = object(entry, "team");
     return { team_id: text(team.team_id, "team_id"), name: text(team.name, "name"), country: nullableText(team.country, "country"), bound_club: nullableText(team.bound_club, "bound_club") };
   });
+}
+
+export type RivalryRun = { status: string; at: string; detail: Record<string, unknown> };
+export type RivalryOverview = {
+  needs_review: number; missing_team_links: number; link_suggestions: number; verified: number; disabled: number;
+  rejected: number; labelled_upcoming_fixtures: number; maintenance: RivalryRun | null; discovery: RivalryRun | null; study: RivalryRun | null;
+};
+export type RivalryLinkSuggestion = { team_id: string; team_name: string; country: string | null; reason: string; explanation: string };
+export type RivalryMissingClub = { club_key: string; name: string; country: string; rivalries: string[]; suggestions: RivalryLinkSuggestion[] };
+
+function parseRivalryRun(value: unknown, field: string): RivalryRun | null {
+  if (value === null || value === undefined) return null;
+  const run = object(value, field);
+  return { status: text(run.status, `${field}.status`), at: timestamp(run.at, `${field}.at`), detail: run.detail === null ? {} : object(run.detail, `${field}.detail`) };
+}
+
+export function parseRivalryOverview(value: unknown): RivalryOverview {
+  const item = object(value, "rivalry overview");
+  const count = (field: string) => integer(item[field], field, 0);
+  return {
+    needs_review: count("needs_review"), missing_team_links: count("missing_team_links"), link_suggestions: count("link_suggestions"),
+    verified: count("verified"), disabled: count("disabled"), rejected: count("rejected"), labelled_upcoming_fixtures: count("labelled_upcoming_fixtures"),
+    maintenance: parseRivalryRun(item.maintenance, "maintenance"), discovery: parseRivalryRun(item.discovery, "discovery"), study: parseRivalryRun(item.study, "study"),
+  };
+}
+
+export function parseRivalryLinkQueue(value: unknown): { clubs: RivalryMissingClub[]; pagination: Pagination } {
+  const envelope = object(value, "rivalry link queue");
+  return {
+    clubs: array(envelope.clubs, "clubs").map((entry) => {
+      const club = object(entry, "club");
+      return {
+        club_key: text(club.club_key, "club_key"), name: text(club.name, "name"), country: text(club.country, "country"),
+        rivalries: array(club.rivalries, "rivalries").map((name) => text(name, "rivalries")),
+        suggestions: array(club.suggestions, "suggestions").map((raw) => {
+          const item = object(raw, "suggestion");
+          return { team_id: text(item.team_id, "team_id"), team_name: text(item.team_name, "team_name"), country: nullableText(item.country, "country"), reason: text(item.reason, "reason"), explanation: text(item.explanation, "explanation") };
+        }),
+      };
+    }),
+    pagination: parsePagination(envelope.pagination),
+  };
 }
