@@ -272,5 +272,7 @@ test("market explorer explains the forecast and its markets accessibly", async (
   const accessibility = await new AxeBuilder({ page }).analyze();
   expect(accessibility.violations).toEqual([]);
   expect(consoleErrors).toEqual([]);
-  await page.screenshot({ path: `test-results/${test.info().project.name}-market-explorer.png`, fullPage: true });
+  // The full explorer is taller than a browser screenshot allows on mobile; capture the visible top.
+  await page.getByRole("heading", { name: "Forecast summary" }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `test-results/${test.info().project.name}-market-explorer.png` });
 });

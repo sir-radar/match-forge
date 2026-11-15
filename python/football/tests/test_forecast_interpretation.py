@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import re
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -264,9 +265,26 @@ def web_fixture() -> dict[str, Any]:
     return forecast_interpretation(_source(_history()), ARTIFACT, ARTIFACT_SHA)
 
 
+def _same(stored: Any, generated: Any) -> bool:
+    """Equal structure and text; floats within the libm differences between platforms."""
+    if isinstance(stored, dict) and isinstance(generated, dict):
+        return stored.keys() == generated.keys() and all(
+            _same(stored[key], generated[key]) for key in stored
+        )
+    if isinstance(stored, list) and isinstance(generated, list):
+        return len(stored) == len(generated) and all(
+            _same(left, right) for left, right in zip(stored, generated, strict=True)
+        )
+    if isinstance(stored, float) or isinstance(generated, float):
+        return isinstance(stored, (int, float)) and math.isclose(
+            stored, generated, rel_tol=1e-9, abs_tol=1e-12
+        )
+    return bool(stored == generated)
+
+
 def test_web_contract_fixture_matches_the_generator() -> None:
     stored = json.loads(WEB_FIXTURE.read_text())
-    assert stored == json.loads(json.dumps(web_fixture())), (
+    assert _same(stored, json.loads(json.dumps(web_fixture()))), (
         "regenerate: uv run python python/football/tests/test_forecast_interpretation.py"
     )
 
