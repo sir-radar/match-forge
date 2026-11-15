@@ -1,5 +1,6 @@
 import "server-only";
 
+import { OWNER_SESSION_HEADER } from "@/lib/owner-session";
 import { AdminRequestError, failureFromException, failureFromResponse, type AdminResult } from "@/lib/admin-errors";
 
 export type { AdminResult };
@@ -12,7 +13,7 @@ export type { AdminResult };
 export const API_BASE = process.env.MATCHFORGE_API_URL ?? process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8080";
 export const ADMIN_ORIGIN = process.env.WEB_ORIGIN ?? "http://127.0.0.1:3000";
 
-export async function adminRequest(path: string, init: { method?: "GET" | "POST"; body?: string; authorization?: string; signal?: AbortSignal; timeoutMs?: number } = {}) {
+export async function adminRequest(path: string, init: { method?: "GET" | "POST"; body?: string; authorization?: string; ownerSession?: string; signal?: AbortSignal; timeoutMs?: number } = {}) {
   const deadline = AbortSignal.timeout(init.timeoutMs ?? 28_000);
   return fetch(`${API_BASE}${path}`, {
     method: init.method ?? "GET",
@@ -23,6 +24,7 @@ export async function adminRequest(path: string, init: { method?: "GET" | "POST"
       Origin: ADMIN_ORIGIN,
       ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
       ...(init.authorization ? { Authorization: init.authorization } : {}),
+      ...(init.ownerSession ? { [OWNER_SESSION_HEADER]: init.ownerSession } : {}),
     },
     body: init.body,
   });

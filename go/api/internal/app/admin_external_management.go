@@ -33,6 +33,7 @@ type externalSourceInput struct {
 	Confirmed     bool            `json:"confirmed"`
 	Date          string          `json:"date"`
 	Timezone      string          `json:"timezone"`
+	Note          string          `json:"note"`
 }
 
 type externalSourceSettings struct {
@@ -99,18 +100,19 @@ func (application *App) externalSourceAction(response http.ResponseWriter, reque
 		return
 	}
 	code := request.PathValue("code")
-	if (code == "") != (input.Action == "create") {
+	registering := input.Action == "create" || input.Action == "onboard"
+	if (code == "") != registering {
 		application.publicError(response, http.StatusBadRequest, "Source action does not match this route")
 		return
 	}
-	if input.Action == "create" {
+	if registering {
 		code = externalCodeForURL(input.URL)
 	}
 	if !externalSourceCode.MatchString(code) {
-		application.publicError(response, http.StatusBadRequest, "Enter a public HTTPS source URL or a valid source code")
+		application.publicError(response, http.StatusBadRequest, "Enter a public HTTPS website address, for example https://example.com/predictions")
 		return
 	}
-	if input.requiresApproval() && !application.authorizeExternalAction(response, request, input) {
+	if input.requiresApproval() && !application.authorizeExternalAction(response, request, &input) {
 		return
 	}
 	application.applyExternalSourceAction(response, request, code, input)
@@ -118,15 +120,68 @@ func (application *App) externalSourceAction(response http.ResponseWriter, reque
 
 func (input externalSourceInput) requiresApproval() bool {
 	switch input.Action {
-	case "create", "configure", "inspect", "test":
+	case "create", "onboard", "configure", "inspect", "test", "preview", "repair":
 		return false
 	default:
 		return true
 	}
 }
 
-func (application *App) authorizeExternalAction(response http.ResponseWriter, request *http.Request, input externalSourceInput) bool {
-	return application.authorizeOwnerChange(response, request, input.Confirmed, input.Reason)
+// Destructive or declarative decisions keep an explicit confirmation. Routine
+// reversible actions rely on owner approval alone.
+func (input externalSourceInput) requiresConfirmation() bool {
+	switch input.Action {
+	case "retire", "remove_draft", "restore", "review_access", "approve", "activate":
+		return true
+	default:
+		return false
+	}
+}
+
+func (application *App) authorizeExternalAction(response http.ResponseWriter, request *http.Request, input *externalSourceInput) bool {
+	if !application.ownerApproved(request) {
+		application.resolutionError(response, http.StatusForbidden, "owner_approval_required",
+			"Unlock owner actions to continue", false, "")
+		return false
+	}
+	if input.requiresConfirmation() && !input.Confirmed {
+		application.publicError(response, http.StatusBadRequest, "Confirm this decision before continuing")
+		return false
+	}
+	input.Reason = externalAuditReason(*input)
+	if len(input.Reason) > 1000 {
+		application.publicError(response, http.StatusBadRequest, "Keep the note under 1000 bytes")
+		return false
+	}
+	return true
+}
+
+var externalActionReasons = map[string]string{
+	"pause": "Owner paused collection", "resume": "Owner resumed collection",
+	"retire": "Owner retired the source", "remove_draft": "Owner removed an unused draft",
+	"restore":  "Owner restored an approved revision as the candidate",
+	"schedule": "Owner changed the collection schedule", "save": "Owner saved source settings",
+	"collect": "Owner requested a collection", "activate": "Owner approved the qualified revision",
+	"review_access": externalAccessDeclaration, "approve": externalAccessDeclaration,
+}
+
+const externalAccessDeclaration = "Owner declared that the website publishes these predictions publicly, " +
+	"its terms and robots policy permit automated collection, and no login or payment is required"
+
+// externalAuditReason keeps an explicit legacy reason, otherwise records a
+// structured reason for the action with the owner's optional note.
+func externalAuditReason(input externalSourceInput) string {
+	if reason := strings.TrimSpace(input.Reason); reason != "" {
+		return reason
+	}
+	reason := externalActionReasons[input.Action]
+	if reason == "" {
+		reason = "Owner action " + input.Action
+	}
+	if note := strings.TrimSpace(input.Note); note != "" {
+		reason += ". Note: " + note
+	}
+	return reason
 }
 
 func externalCodeForURL(raw string) string {
@@ -150,8 +205,15 @@ func (application *App) applyExternalSourceAction(response http.ResponseWriter, 
 		application.respondProduct(response, nil, errProductUnavailable)
 		return
 	}
-	if input.Action == "inspect" || input.Action == "test" || input.Action == "collect" {
+	switch input.Action {
+	case "inspect", "test", "preview", "repair", "collect":
 		application.startExternalSourceJob(response, request, store, code, input)
+		return
+	case "onboard":
+		application.onboardExternalSource(response, request, store, code, input)
+		return
+	case "approve":
+		application.approveAndActivateSource(response, request, store, code, input)
 		return
 	}
 	err := store.changeExternalSource(request.Context(), code, input)
@@ -167,8 +229,10 @@ func (application *App) writeExternalSourceError(response http.ResponseWriter, e
 	switch {
 	case errors.Is(err, errSourceRequest):
 		application.publicError(response, http.StatusBadRequest, err.Error())
+	case errors.Is(err, errProductNotFound):
+		application.publicError(response, http.StatusNotFound, "This source no longer exists")
 	case errors.Is(err, errSourceTransition), errors.As(err, &postgres) && (postgres.Code == "23503" || postgres.Code == "23505"):
-		application.publicError(response, http.StatusConflict, "Source already exists or action is blocked by current state")
+		application.publicError(response, http.StatusConflict, "The source changed since this page loaded, so the action was not applied. The page has been refreshed; try again.")
 	default:
 		application.respondProduct(response, nil, err)
 	}

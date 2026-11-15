@@ -73,6 +73,7 @@ type SyncRequest struct {
 	ExternalSource          string   `json:"source,omitempty"`
 	ExternalOperation       string   `json:"source_operation,omitempty"`
 	ExternalTimezone        string   `json:"source_timezone,omitempty"`
+	ExternalVersion         string   `json:"source_version,omitempty"`
 	StorageScheduleSlot     string   `json:"-"`
 	Date                    string   `json:"date,omitempty"`
 	FixtureID               string   `json:"fixture_id,omitempty"`
@@ -414,6 +415,7 @@ func syncParameters(request SyncRequest) map[string]interface{} {
 		"source":           request.ExternalSource,
 		"source_operation": request.ExternalOperation,
 		"source_timezone":  request.ExternalTimezone,
+		"source_version":   request.ExternalVersion,
 	} {
 		if value != "" {
 			parameters[key] = value
@@ -504,6 +506,13 @@ func (runner *CommandSyncRunner) execute(
 	if runner.cancelIfRequested(ctx, runID) {
 		return
 	}
+	runner.finish(ctx, runID, summary, request)
+}
+
+// finish records a completed command's outcome. An Approve & Activate job
+// activates its source before the run is reported complete, so a client that
+// refreshes on completion sees the activated source.
+func (runner *CommandSyncRunner) finish(ctx context.Context, runID string, summary map[string]interface{}, request SyncRequest) {
 	encoded, err := json.Marshal(summary)
 	if err != nil {
 		runner.fail(runID, err)
@@ -512,6 +521,12 @@ func (runner *CommandSyncRunner) execute(
 	status, errorMessage := syncCompletion(summary, request)
 	if runner.cancelIfRequested(ctx, runID) {
 		return
+	}
+	if status == "SUCCEEDED" && request.ExternalOperation == "qualify" {
+		if err = runner.activateQualifiedSource(ctx, runID, request); err != nil {
+			runner.fail(runID, err)
+			return
+		}
 	}
 	if _, err = runner.pool.Exec(
 		runner.ctx,
@@ -617,8 +632,17 @@ func syncCompletion(summary map[string]interface{}, request SyncRequest) (string
 	if summary["status"] != "COMPLETED_WITH_ERRORS" && summary["status"] != "FAILED" {
 		return "SUCCEEDED", nil
 	}
-	message := "one or more data synchronization operations failed; see the run summary for details"
+	message := syncFailureMessage(summary, request)
 	return "FAILED", &message
+}
+
+// syncFailureMessage prefers the plain-language issue an external source job
+// reports, so Admin can show why a website check or qualification failed.
+func syncFailureMessage(summary map[string]interface{}, request SyncRequest) string {
+	if issue, ok := summary["issue"].(string); ok && request.Type == SyncExternalPredictions && issue != "" {
+		return issue
+	}
+	return "one or more data synchronization operations failed; see the run summary for details"
 }
 
 func (runner *CommandSyncRunner) runCommand(
@@ -782,6 +806,7 @@ func syncRequestFromRun(run SyncRun) SyncRequest {
 	request.ExternalSource = stringParameter(run.Parameters, "source")
 	request.ExternalOperation = stringParameter(run.Parameters, "source_operation")
 	request.ExternalTimezone = stringParameter(run.Parameters, "source_timezone")
+	request.ExternalVersion = stringParameter(run.Parameters, "source_version")
 	request.PendingOnly, _ = run.Parameters["pending_only"].(bool)
 	return request
 }

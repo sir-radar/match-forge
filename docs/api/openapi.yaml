@@ -228,16 +228,38 @@ paths:
                       properties:
                         engine: { type: string }
                         lifecycle: { type: string }
-                        version: { type: [integer, 'null'] }
+                        version: { type: [integer, 'null'], description: Approved revision }
+                        candidate_version: { type: [integer, 'null'] }
+                        activation_ready: { type: boolean, description: Fresh qualifying tests exist for a candidate that is not yet active }
+                        removable: { type: boolean, description: Unused draft with no retained records }
                         last_success: { type: [string, 'null'], format: date-time }
                         associated: { type: integer, minimum: 0 }
                         settlement_eligible: { type: integer, minimum: 0 }
         '400': { description: Invalid date, search or pagination }
         '403': { $ref: '#/components/responses/AdminDenied' }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/admin/owner-session:
+    post:
+      operationId: startOwnerSession
+      summary: Exchange the owner credential for a 15-minute session token scoped to external-source owner actions
+      description: The token is signed with a key derived from the owner credential. Admin keeps it in an HttpOnly cookie and forwards it as X-MatchForge-Owner-Session.
+      security: [ { AdminCLI: [] } ]
+      responses:
+        '201':
+          description: Owner session
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, expires_at]
+                properties:
+                  token: { type: string }
+                  expires_at: { type: string, format: date-time }
+        '403': { description: Owner credential not accepted }
   /v1/admin/external-sources/actions:
     post:
       operationId: createExternalSourceDraft
+      summary: Register a draft (create), or register it and start its website check and preview (onboard)
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       requestBody:
         required: true
@@ -248,14 +270,18 @@ paths:
               additionalProperties: false
               required: [action, url]
               properties:
-                action: { const: create }
+                action: { enum: [create, onboard] }
                 url: { type: string, format: uri, maxLength: 1024 }
                 name: { type: string, maxLength: 120 }
+                date: { type: string, format: date }
+                timezone: { type: string, default: Africa/Lagos }
       responses:
         '200': { description: Draft source code }
+        '201': { description: Draft registered, but its website check could not start; the body names the source and the reason }
+        '202': { description: Draft registered and website check job accepted, with source and run_id }
         '400': { description: Invalid source URL or name }
         '403': { $ref: '#/components/responses/AdminDenied' }
-        '409': { description: Source already exists }
+        '409': { description: Source already exists; the body names the existing source }
   /v1/admin/external-sources/{code}/management:
     parameters:
       - { name: code, in: path, required: true, schema: { type: string } }
@@ -281,20 +307,29 @@ paths:
               additionalProperties: false
               required: [action]
               properties:
-                action: { enum: [configure, inspect, test, review_access, activate, pause, resume, retire, restore, remove_draft, schedule, collect] }
+                action:
+                  enum: [configure, inspect, test, preview, repair, save, approve, review_access, activate, pause, resume, retire, restore, remove_draft, schedule, collect]
+                  description: >-
+                    preview reads the page with the candidate mapping; repair re-inspects and adopts a changed
+                    detected mapping as the candidate; save applies a mapping and schedule together; approve
+                    records the access review and schedule, then starts a qualify job that tests two dates and
+                    activates the exact candidate only when they qualify. Owner actions accept the owner
+                    credential or an owner session. retire, remove_draft, restore, review_access, approve and
+                    activate require confirmed.
                 version: { type: [integer, 'null'], minimum: 1 }
                 configuration: { type: object }
                 date: { type: string, format: date }
                 timezone: { type: string }
                 confirmed: { type: boolean }
-                reason: { type: string, maxLength: 1000 }
+                reason: { type: string, maxLength: 1000, description: Legacy explicit audit reason; otherwise a structured reason is generated }
+                note: { type: string, maxLength: 1000, description: Optional owner note appended to the generated audit reason }
                 schedule_hour: { type: [integer, 'null'], minimum: 0, maximum: 23 }
       responses:
         '200': { description: Source updated }
         '202': { description: Existing sync runner job accepted }
-        '400': { description: Invalid action }
+        '400': { description: Invalid action or missing confirmation }
         '403': { $ref: '#/components/responses/AdminDenied' }
-        '409': { description: Revision changed or action is blocked }
+        '409': { description: Revision changed, action is blocked, another source job is running (active_run), or a rate-limited source is cooling down (retry_at) }
   /v1/admin/external-sources/performance:
     get:
       operationId: readExternalSourcePerformance
@@ -318,7 +353,7 @@ paths:
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       responses:
         '200':
-          description: Bounded live job status stream with an initial durable snapshot
+          description: Bounded live job status stream with an initial durable snapshot. Each event carries status and, when the job failed, a plain-language error.
           content: { text/event-stream: { schema: { type: string } } }
         '404': { description: External source job not found }
   /v1/admin/external-sources/runs/{run_id}/{action}:
@@ -327,6 +362,7 @@ paths:
       - { name: action, in: path, required: true, schema: { enum: [stop, retry] } }
     post:
       operationId: controlExternalSourceRun
+      description: Accepts the owner credential or an owner session.
       security: [ { AdminCLI: [] } ]
       responses:
         '202': { description: Owner job control accepted }
@@ -358,6 +394,19 @@ paths:
                   failed: { type: integer, minimum: 0 }
                   skipped: { type: integer, minimum: 0 }
                   last_success: { type: [string, 'null'], format: date-time }
+                  active_runs:
+                    type: array
+                    description: Queued or running source jobs, newest first, at most 10
+                    items:
+                      type: object
+                      required: [run_id, status, source_code, operation, prediction_date, requested_at]
+                      properties:
+                        run_id: { type: string, format: uuid }
+                        status: { enum: [QUEUED, RUNNING] }
+                        source_code: { type: string }
+                        operation: { enum: [collect, inspect, test, preview, repair, qualify] }
+                        prediction_date: { type: [string, 'null'], format: date }
+                        requested_at: { type: string, format: date-time }
                   median_elapsed_ms: { type: [number, 'null'], minimum: 0 }
                   measured_elapsed: { type: integer, minimum: 0 }
                   daily:
@@ -381,6 +430,8 @@ paths:
                       properties:
                         id: { type: string, format: uuid }
                         source: { type: string }
+                        source_code: { type: string }
+                        lifecycle: { type: string, description: Current source lifecycle, used to offer the next step }
                         prediction_date: { type: string, format: date }
                         recorded_at: { type: string, format: date-time }
                         status: { type: string }

@@ -771,6 +771,8 @@ export function parseExternalSourceRegistry(value: unknown) {
         const state = object(value, "source runtime");
         return [code, { engine: text(state.engine, "engine"), lifecycle: text(state.lifecycle, "lifecycle"),
           version: state.version === null ? null : integer(state.version, "version", 1),
+          candidate_version: state.candidate_version == null ? null : integer(state.candidate_version, "candidate_version", 1),
+          activation_ready: state.activation_ready === true, removable: state.removable === true,
           last_success: nullableTimestamp(state.last_success, "last_success"),
           associated: integer(state.associated, "associated", 0), settlement_eligible: integer(state.settlement_eligible, "settlement_eligible", 0) }] as const;
       })),
@@ -789,6 +791,8 @@ export function parseExternalCollectionActivity(value: unknown) {
     const attempt = object(entry, "collection attempt");
     return {
       id: text(attempt.id, "id"), source: text(attempt.source, "source"),
+      source_code: attempt.source_code === undefined ? "" : text(attempt.source_code, "source_code"),
+      lifecycle: attempt.lifecycle === undefined ? "UNKNOWN" : text(attempt.lifecycle, "lifecycle"),
       prediction_date: text(attempt.prediction_date, "prediction_date"),
       recorded_at: timestamp(attempt.recorded_at, "recorded_at"),
       status: text(attempt.status, "status"), attempted: boolean(attempt.attempted, "attempted"),
@@ -808,6 +812,11 @@ export function parseExternalCollectionActivity(value: unknown) {
     successful: integer(data.successful, "successful", 0), partial: integer(data.partial, "partial", 0),
     failed: integer(data.failed, "failed", 0), skipped: integer(data.skipped, "skipped", 0),
     last_success: nullableTimestamp(data.last_success, "last_success"),
+    active_runs: (data.active_runs == null ? [] : array(data.active_runs, "active_runs")).map((value) => {
+      const run = object(value, "active run");
+      return { run_id: text(run.run_id, "run_id"), status: text(run.status, "status"), source_code: text(run.source_code, "source_code"),
+        operation: text(run.operation, "operation"), prediction_date: run.prediction_date == null ? null : text(run.prediction_date, "prediction_date") };
+    }),
     daily: (data.daily === undefined ? [] : array(data.daily, "daily")).map((value) => {
       const day = object(value, "collection day");
       return { day: text(day.day, "day"), attempted: integer(day.attempted, "attempted", 0),

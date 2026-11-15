@@ -297,9 +297,9 @@ func (application *App) rivalryDetail(response http.ResponseWriter, request *htt
 	application.respondProduct(response, detail, err)
 }
 
-// authorizeOwnerChange applies the owner-approval rule shared by Admin changes.
+// authorizeOwnerChange requires owner approval, a confirmation and a reason for registry changes.
 func (application *App) authorizeOwnerChange(response http.ResponseWriter, request *http.Request, confirmed bool, reason string) bool {
-	if !validAdminToken(application.config.AdminCLIToken, request.Header.Get("Authorization")) {
+	if !application.ownerApproved(request) {
 		application.resolutionError(response, http.StatusForbidden, "owner_approval_required", "Owner approval is required", false, "")
 		return false
 	}

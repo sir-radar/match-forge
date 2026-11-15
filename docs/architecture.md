@@ -1499,6 +1499,58 @@ disabled when reverting to a worker that predates registry enforcement.
 Preserve the migration tables and use a forward fix for retained revisions and
 attempts. A database restore follows the existing backup and recovery policy.
 
+#### Admin source actions
+
+The External Prediction Sources page offers one primary action per source
+state and composes the existing transitions behind it. Each composed action
+still records its separate stages: access review, retained tests, lifecycle
+event and sync run.
+
+| Workflow | Before | After |
+| --- | --- | --- |
+| Add and activate a supported source | About 15 interactions: create draft, choose and run two sample tests, record access review, then approve; owner credential, reason and confirmation entered twice | Two submissions: **Add Source** (create, inspect, candidate mapping, preview) and **Approve & Activate** (access declaration, two fresh tests, activation) |
+| Pause, resume, collect, retry a failed job | Open details, open manager, open approval panel, enter credential, reason and confirmation, click: about 7 | One click beside the source or attempt |
+| Repair a changed page layout | Inspect, open evidence, load suggestion, open editor, save revision, test two dates, approve: about 13 | **Fix Mapping** adopts the detected mapping as the candidate and previews it; reactivating it is one **Approve & Activate** |
+| Save mapping, timezone and schedule | Separate save buttons, schedule needs owner fields | One **Save Changes** submission |
+| Change a performance period | Choose, then Apply | One preset click |
+
+Owner approval uses a short-lived owner session. The owner enters the
+`MATCHFORGE_ADMIN_CLI_TOKEN` credential once; the API returns a signed token
+scoped to external-source actions that expires after 15 minutes, and the
+web server keeps it in an HttpOnly, SameSite=Strict cookie. The browser
+never reads the token or stores the credential. The API checks the token on
+every owner action, so the authorization boundary does not move. Routine
+actions get a generated audit reason and accept an optional note. Retire,
+remove draft, restore and the access declaration still need an explicit
+confirmation.
+
+**Approve & Activate** records the access review, then starts one
+`QUALIFY` source job. The worker tests the candidate on two dates, choosing
+the dates the latest preview found populated before falling back to the
+prediction day and the next day, and records both tests. The runner
+activates the exact candidate revision through the same transition and
+qualification rule as the manual path before it marks the job complete. If
+a test fails, the source stays a draft and the evidence explains why. If the
+runner stops between the tests and activation, the source shows **Approve &
+Activate** with qualifying tests already on record.
+
+**Fix Mapping** re-inspects the page. When the detected mapping differs, it
+becomes a new candidate with origin `DETECTED`; the approved revision keeps
+collecting until the owner approves the new one. A page that needs scripts,
+login or navigation reports **Custom adapter required**, which still needs
+a reviewed deployed adapter.
+
+New sources default to the `Africa/Lagos` timezone and a 09:00 collection
+hour; both are editable before approval and under Advanced settings. On a
+page that lists several prediction days, rows for other days belong to their
+own day's collection and are not counted as rejected rows. Accepted rows
+must still match the target date.
+
+These actions need no migration. Deploy matching Go, Python and web builds
+together, because the web client sends the new actions and the runner passes
+the new worker operations. An older worker rejects `preview`, `repair` and
+`qualify`, so those jobs fail visibly rather than run partly.
+
 #### Admin collection history
 
 The External Prediction Sources Admin page separates prediction-day

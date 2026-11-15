@@ -6,7 +6,7 @@ import json
 import os
 from collections import Counter
 from dataclasses import asdict, dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 from urllib.parse import urljoin
 
@@ -137,6 +137,9 @@ def _join_samples(pages: list[Extraction], reader: SourceReader) -> Sample:
     )
 
 
+_INSPECTIONS = {"INSPECT", "REPAIR", "PREVIEW"}
+
+
 def run_review(
     connection: Connection[Any],
     code: str,
@@ -145,6 +148,14 @@ def run_review(
     timezone: str,
     today: date,
 ) -> dict[str, object]:
+    """Run one source job.
+
+    INSPECT proposes a mapping and previews it from the fetched page. REPAIR
+    also adopts a changed mapping as the candidate. PREVIEW reads the page with
+    the saved candidate. TEST records one dated test, and QUALIFY records the
+    two tests that Approve & Activate needs. Only TEST records can qualify a
+    revision, and only after a recorded access review.
+    """
     run_id = os.environ.get("MATCHFORGE_SYNC_RUN_ID")
     prior = (
         connection.execute(
@@ -158,36 +169,160 @@ def run_review(
         return {"status": prior[0], "source": code, "evidence": prior[1]}
     source = read_source(connection, code)
     connection.commit()
+    if operation == "QUALIFY":
+        return _qualify(connection, source, day, today, run_id)
     configuration = None
     try:
-        if operation == "INSPECT":
-            configuration, evidence = _inspect_source(source, timezone)
+        if operation in {"INSPECT", "REPAIR"}:
+            configuration, evidence = _inspect_source(source, timezone, day)
             status = "CANDIDATE" if configuration else "CUSTOM_ADAPTER_REQUIRED"
+        elif operation == "PREVIEW":
+            status, evidence = _preview_candidate(source, day)
         else:
-            sample = sample_source(source, day, today)
-            evidence = sample.evidence()
-            status = "PASSED" if sample.passed else "FAILED"
-            evidence["access_reviewed_at"] = (
-                source.reviewed_at.isoformat() if source.reviewed_at else None
-            )
-            if not sample.rows and not sample.empty:
-                evidence["issue"] = "No verified prediction rows for the selected date"
+            status, evidence = _test(source, day, today)
     except (OSError, ValueError, RecursionError) as error:
-        status = "FAILED"
-        code_name = error.code if isinstance(error, SourceAccessError) else "SOURCE_TEST_FAILED"
-        evidence = {"issue": str(error)[:300], "code": code_name}
+        status, evidence = "FAILED", _failure(error)
     with connection.transaction():
         version = _record_review(
             connection, source, operation, day, status, evidence, configuration, run_id
         )
-    return {"status": status, "source": code, "version": version, "evidence": evidence}
+    result: dict[str, object] = {
+        "status": status,
+        "source": code,
+        "version": version,
+        "evidence": evidence,
+    }
+    if status == "FAILED":
+        result["issue"] = str(evidence.get("issue") or "The source check failed")
+    return result
 
 
-def _inspect_source(source: Source, timezone: str) -> tuple[Config | None, dict[str, object]]:
+def _failure(error: BaseException) -> dict[str, object]:
+    code_name = error.code if isinstance(error, SourceAccessError) else "SOURCE_TEST_FAILED"
+    return {"issue": str(error)[:300], "code": code_name}
+
+
+def _test(source: Source, day: date, today: date) -> tuple[str, dict[str, object]]:
+    sample = sample_source(source, day, today)
+    evidence = sample.evidence()
+    evidence["access_reviewed_at"] = source.reviewed_at.isoformat() if source.reviewed_at else None
+    issue = sample_issue(sample, day)
+    if issue:
+        evidence["issue"] = issue
+    return ("PASSED" if sample.passed else "FAILED"), evidence
+
+
+def sample_issue(sample: Sample, day: date) -> str | None:
+    """Explain a sample in plain language, or return None when it is clean."""
+    if sample.conflicts:
+        return f"The page lists conflicting picks for the same match on {day.isoformat()}."
+    if sample.rejected:
+        reasons = ", ".join(
+            f"{reason} ({count})" for reason, count in sorted(sample.rejected.items())
+        )
+        return f"Some rows on {day.isoformat()} did not match the saved mapping: {reasons}."
+    if not sample.rows and not sample.empty:
+        return f"No verified predictions were found for {day.isoformat()}."
+    return None
+
+
+def qualification_days(preview_days: dict[str, int], day: date) -> list[date]:
+    """Choose two test dates, preferring dates the last preview found populated."""
+    populated = sorted(
+        (date.fromisoformat(key) for key, count in preview_days.items() if count > 0),
+        key=lambda value: (-preview_days[value.isoformat()], abs((value - day).days), value),
+    )
+    chosen: list[date] = []
+    for candidate in [*populated, day, day + timedelta(days=1), day - timedelta(days=1)]:
+        if candidate not in chosen:
+            chosen.append(candidate)
+    return sorted(chosen[:2])
+
+
+def _latest_preview_days(connection: Connection[Any], code: str) -> dict[str, int]:
+    value = connection.execute(
+        """SELECT evidence->'preview_days' FROM football.external_source_reviews
+           WHERE source_code=%s AND operation='INSPECT' AND evidence ? 'preview_days'
+           ORDER BY recorded_at DESC, review_id DESC LIMIT 1""",
+        (code,),
+    ).fetchone()
+    days = value[0] if value else None
+    if not isinstance(days, dict):
+        return {}
+    return {str(key): int(count) for key, count in days.items() if isinstance(count, int)}
+
+
+def _qualify(
+    connection: Connection[Any],
+    source: Source,
+    day: date,
+    today: date,
+    run_id: str | None,
+) -> dict[str, object]:
+    """Record two fresh tests for the candidate. A restarted run keeps its tests."""
+    recorded = _qualification_tests(connection, source.code, run_id)
+    tests: list[dict[str, object]] = []
+    for target in qualification_days(_latest_preview_days(connection, source.code), day):
+        if target.isoformat() in recorded:
+            status, evidence = recorded[target.isoformat()]
+        else:
+            try:
+                status, evidence = _test(source, target, today)
+            except (OSError, ValueError, RecursionError) as error:
+                status, evidence = "FAILED", _failure(error)
+            evidence["qualification_run_id"] = run_id
+            with connection.transaction():
+                _record_review(connection, source, "TEST", target, status, evidence, None, None)
+        tests.append({"date": target.isoformat(), "status": status, **_test_counts(evidence)})
+    issue = qualification_issue(tests)
+    return {
+        "status": "FAILED" if issue else "PASSED",
+        "source": source.code,
+        "version": source.version,
+        "tests": tests,
+        **({"issue": issue} if issue else {}),
+    }
+
+
+def _test_counts(evidence: dict[str, object]) -> dict[str, object]:
+    return {"accepted": evidence.get("accepted", 0), "issue": evidence.get("issue")}
+
+
+def qualification_issue(tests: list[dict[str, object]]) -> str | None:
+    """Explain why qualification failed, or return None when it passed."""
+    for test in tests:
+        if test["status"] != "PASSED":
+            reason = test.get("issue") or "the test did not pass"
+            return f"The test for {test['date']} failed: {reason} The source was not activated."
+    accepted = [test.get("accepted") for test in tests]
+    if not any(isinstance(count, int) and count > 0 for count in accepted):
+        return (
+            "Both test dates were empty, so MatchForge could not confirm that predictions "
+            "are extracted. Try again on a day the website lists predictions."
+        )
+    return None
+
+
+def _qualification_tests(
+    connection: Connection[Any], code: str, run_id: str | None
+) -> dict[str, tuple[str, dict[str, object]]]:
+    if not run_id:
+        return {}
+    rows = connection.execute(
+        """SELECT prediction_date,status,evidence FROM football.external_source_reviews
+           WHERE source_code=%s AND operation='TEST' AND evidence->>'qualification_run_id'=%s""",
+        (code, run_id),
+    ).fetchall()
+    return {row[0].isoformat(): (row[1], row[2]) for row in rows}
+
+
+def _inspect_source(
+    source: Source, timezone: str, day: date
+) -> tuple[Config | None, dict[str, object]]:
     reader = SourceReader(source.url)
     page = reader(source.url)
     candidate, explanation = inspect(page.body, page.content_type, timezone)
-    return candidate, {
+    evidence: dict[str, object] = {
         "explanation": explanation,
         "url": page.url,
         "content_type": page.content_type,
@@ -197,6 +332,45 @@ def _inspect_source(source: Source, timezone: str) -> tuple[Config | None, dict[
         "suggested_configuration": candidate,
         "changed_mapping": candidate is not None and candidate != source.configuration,
     }
+    if candidate is not None:
+        evidence.update(preview_page(page.body, candidate, page.url, day))
+    return candidate, evidence
+
+
+def preview_page(body: str, config: Config, url: str, day: date) -> dict[str, object]:
+    """Preview a fetched page around the prediction day without another request."""
+    days: dict[str, int] = {}
+    best: Extraction | None = None
+    best_day = day
+    for target in (day - timedelta(days=1), day, day + timedelta(days=1)):
+        try:
+            extraction = extract(body, config, target, url)
+        except ValueError:
+            continue
+        days[target.isoformat()] = len(extraction.rows)
+        if best is None or len(extraction.rows) > len(best.rows):
+            best, best_day = extraction, target
+    if best is None:
+        return {"preview_days": days, "issue": "The detected mapping could not read this page."}
+    return {
+        "preview_days": days,
+        "preview_date": best_day.isoformat(),
+        "detected": best.detected,
+        "accepted": len(best.rows),
+        "rows": json.loads(json.dumps([asdict(row) for row in best.rows[:20]], default=str)),
+    }
+
+
+def _preview_candidate(source: Source, day: date) -> tuple[str, dict[str, object]]:
+    if source.engine != "DECLARATIVE" or source.configuration is None:
+        raise ValueError("Save a mapping before previewing it")
+    sample = read_samples(source, validate_config(source.configuration), day)
+    evidence = sample.evidence()
+    evidence.update({"mode": "preview", "preview_date": day.isoformat()})
+    issue = sample_issue(sample, day)
+    if issue:
+        evidence["issue"] = issue
+    return ("PASSED" if sample.passed else "FAILED"), evidence
 
 
 def _record_review(
@@ -219,6 +393,10 @@ def _record_review(
     version = source.version
     if operation == "INSPECT" and settings == (None, "DRAFT"):
         version = _save_detected(connection, source.code, config, evidence)
+    elif operation == "REPAIR" and config is not None and evidence.get("changed_mapping"):
+        if settings[0] != source.version:
+            raise ValueError("The mapping changed while the website was checked")
+        version = _adopt_detected(connection, source.code, config, evidence)
     connection.execute(
         """INSERT INTO football.external_source_reviews
            (source_code,configuration_version,operation,prediction_date,status,evidence,sync_run_id)
@@ -226,7 +404,7 @@ def _record_review(
         (
             source.code,
             version,
-            operation,
+            "INSPECT" if operation in _INSPECTIONS else operation,
             day if operation == "TEST" else None,
             status,
             Jsonb(evidence),
@@ -234,6 +412,31 @@ def _record_review(
         ),
     )
     return version
+
+
+def _adopt_detected(
+    connection: Connection[Any], code: str, config: Config, evidence: dict[str, object]
+) -> int:
+    """Make a changed detected mapping the candidate. The approved revision is kept."""
+    row = connection.execute(
+        """INSERT INTO football.external_source_versions
+           (source_code,version,configuration,origin,evidence)
+           SELECT %s,coalesce(max(version),0)+1,%s,'DETECTED',%s
+           FROM football.external_source_versions WHERE source_code=%s
+           RETURNING version""",
+        (code, Jsonb(config), str(evidence.get("explanation", "")), code),
+    ).fetchone()
+    if row is None:
+        raise ValueError("The repaired mapping was not saved")
+    connection.execute(
+        """UPDATE football.external_source_settings SET candidate_version=%s,
+           lifecycle=CASE WHEN lifecycle IN ('DRAFT','CUSTOM_ADAPTER_REQUIRED')
+                          THEN 'CONFIGURING' ELSE lifecycle END
+           WHERE source_code=%s""",
+        (row[0], code),
+    )
+    evidence["adopted"] = True
+    return int(row[0])
 
 
 def _save_detected(
