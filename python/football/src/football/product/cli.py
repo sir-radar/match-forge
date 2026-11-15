@@ -55,6 +55,7 @@ from football.product.result_recovery import (
     summarize_recovery,
 )
 from football.product.sync import HistoryWorkerFactory, ProductSync
+from football.product.sync_progress import sync_run_progress
 from football.providers.base import ProviderFetchError, UrllibHttpTransport
 from football.providers.fotmob import FotmobClient, normalize_daily_matches
 from football.providers.pitchapi import (
@@ -316,20 +317,23 @@ def main(argv: list[str] | None = None) -> int:
             client = ApiFootballClient(
                 api_key, request_budget=PostgresApiFootballBudget(args.database_url)
             )
-            result = ProductSync(
-                connection,
-                client,
-                args.data_root,
-                MODEL_ARTIFACT_PATH,
-                history_fallback,
-                history_worker_factory=_history_worker_factory(
-                    args.database_url,
-                    api_key,
-                    fallback_token,
+            result = _with_progress(
+                ProductSync(
+                    connection,
+                    client,
                     args.data_root,
-                    sync_run_id,
+                    MODEL_ARTIFACT_PATH,
+                    history_fallback,
+                    history_worker_factory=_history_worker_factory(
+                        args.database_url,
+                        api_key,
+                        fallback_token,
+                        args.data_root,
+                        sync_run_id,
+                    ),
+                    sync_run_id=sync_run_id,
                 ),
-                sync_run_id=sync_run_id,
+                args.database_url,
             ).run(
                 args.date,
                 fixture_from_date=args.from_date,
@@ -696,12 +700,15 @@ def _run_operational_provider_sync(args: argparse.Namespace) -> int:
                 os.environ.get("MATCHFORGE_PROVIDER_MIN_INTERVAL_SECONDS", "1")
             )
             if args.command == "fotmob-sync":
-                result = OperationalProviderSync(
-                    connection,
-                    args.data_root,
-                    provider_code="fotmob",
-                    stale_after_seconds=stale_after,
-                    minimum_interval_seconds=minimum_interval,
+                result = _with_progress(
+                    OperationalProviderSync(
+                        connection,
+                        args.data_root,
+                        provider_code="fotmob",
+                        stale_after_seconds=stale_after,
+                        minimum_interval_seconds=minimum_interval,
+                    ),
+                    args.database_url,
                 ).sync_fotmob(
                     _live_fotmob_client(connection),
                     from_date,
@@ -711,12 +718,15 @@ def _run_operational_provider_sync(args: argparse.Namespace) -> int:
                     competition_id=args.competition,
                 )
             else:
-                result = OperationalProviderSync(
-                    connection,
-                    args.data_root,
-                    provider_code="pitchapi",
-                    stale_after_seconds=stale_after,
-                    minimum_interval_seconds=minimum_interval,
+                result = _with_progress(
+                    OperationalProviderSync(
+                        connection,
+                        args.data_root,
+                        provider_code="pitchapi",
+                        stale_after_seconds=stale_after,
+                        minimum_interval_seconds=minimum_interval,
+                    ),
+                    args.database_url,
                 ).sync_pitchapi(
                     _live_pitchapi_client(connection),
                     from_date,
@@ -899,24 +909,30 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
     api_key = os.environ.get("API_FOOTBALL_API_KEY", "")
     fallback_token = os.environ.get("FOOTBALL_DATA_DOT_ORG_API_TOKEN", "")
     sync_run_id = _sync_run_id()
+    progress = sync_run_progress(args.database_url, sync_run_id)
     errors: dict[str, str] = {}
 
     def mvp_sync() -> dict[str, int | str]:
         fallback = FootballDataOrgClient(fallback_token) if fallback_token else None
-        return ProductSync(
-            connection,
-            ApiFootballClient(api_key, request_budget=PostgresApiFootballBudget(args.database_url)),
-            args.data_root,
-            MODEL_ARTIFACT_PATH,
-            fallback,
-            history_worker_factory=_history_worker_factory(
-                args.database_url,
-                api_key,
-                fallback_token,
+        return _with_progress(
+            ProductSync(
+                connection,
+                ApiFootballClient(
+                    api_key, request_budget=PostgresApiFootballBudget(args.database_url)
+                ),
                 args.data_root,
-                sync_run_id,
+                MODEL_ARTIFACT_PATH,
+                fallback,
+                history_worker_factory=_history_worker_factory(
+                    args.database_url,
+                    api_key,
+                    fallback_token,
+                    args.data_root,
+                    sync_run_id,
+                ),
+                sync_run_id=sync_run_id,
             ),
-            sync_run_id=sync_run_id,
+            args.database_url,
         ).run(
             args.date,
             fixture_from_date=args.from_date,
@@ -932,6 +948,7 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
         country=None,
         refresh=False,
     )
+    progress("Importing historical archives")
     history = {
         "openfootball": _run_sync_step(
             connection, "openfootball", lambda: _openfootball(connection, selectors), errors
@@ -966,8 +983,9 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
             "pitchapi",
             lambda: _with_live_priority_deferral(
                 connection,
-                lambda: OperationalProviderSync(
-                    connection, args.data_root, provider_code="pitchapi"
+                lambda: _with_progress(
+                    OperationalProviderSync(connection, args.data_root, provider_code="pitchapi"),
+                    args.database_url,
                 ).sync_pitchapi(
                     _live_pitchapi_client(connection, yield_to_live=True),
                     fixture_start,
@@ -982,8 +1000,9 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
             "fotmob",
             lambda: _with_live_priority_deferral(
                 connection,
-                lambda: OperationalProviderSync(
-                    connection, args.data_root, provider_code="fotmob"
+                lambda: _with_progress(
+                    OperationalProviderSync(connection, args.data_root, provider_code="fotmob"),
+                    args.database_url,
                 ).sync_fotmob(
                     _live_fotmob_client(connection, yield_to_live=True),
                     fixture_start,
@@ -992,6 +1011,7 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
             ),
             errors,
         )
+    progress("Refreshing forecasts")
     forecasts = _run_sync_step(
         connection,
         "forecasts",
@@ -1004,6 +1024,7 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
         source=None,
         import_file=None,
     )
+    progress("Collecting external predictions")
     external_status = _run_external_predictions(external_args)
     if external_status != 0:
         errors["external_predictions"] = f"exited with status {external_status}"
@@ -1086,6 +1107,12 @@ def _lagos_today() -> date:
 def _sync_run_id() -> UUID | None:
     value = os.environ.get("MATCHFORGE_SYNC_RUN_ID")
     return UUID(value) if value else None
+
+
+def _with_progress[S: (ProductSync, OperationalProviderSync)](sync: S, database_url: str) -> S:
+    """Report this sync's phases on the admin run that started the process."""
+    sync.progress = sync_run_progress(database_url, _sync_run_id())
+    return sync
 
 
 def _history_worker_factory(

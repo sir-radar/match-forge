@@ -324,6 +324,7 @@ class OperationalDetailMixin(OperationalObservationMixin):
         resolved_batch: dict[str, tuple[FixtureObservation, UUID | None]] = {}
         day = through_date
         while day >= from_date:
+            self.progress(f"Fetching {self.provider_code} fixtures for {day.isoformat()}")
             self.pacer.wait()
             counts.attempted_requests += 1
             response = fetch(day)
@@ -335,14 +336,21 @@ class OperationalDetailMixin(OperationalObservationMixin):
                 rows = tuple(row for row in rows if row.provider_competition_id == competition_id)
             rows = tuple(row for row in rows if _newer_calendar_row(row, resolved_batch))
             counts.fetched += len(rows)
+            self.progress(
+                f"Matching {len(rows)} {self.provider_code} fixtures for {day.isoformat()}"
+            )
             resolved = self._ingest_observations(rows, snapshot_id, counts)
             resolved_batch.update(
                 (row.provider_match_id, (row, fixture)) for row, fixture in resolved
             )
             self.connection.commit()
-            with self.connection.transaction():
-                reconcile_product_fixtures(self.connection)
             day -= timedelta(days=1)
+        # Reconciliation is global, so one pass after every day is ingested
+        # covers the whole range without re-taking the identity lock per day.
+        self.progress("Reconciling duplicate fixtures")
+        with self.connection.transaction():
+            reconcile_product_fixtures(self.connection)
+        self.progress("Fetching live match details")
         detail_counts, _, _ = self._fetch_prioritized_details(
             tuple(resolved_batch.values()),
             detail,
@@ -351,6 +359,7 @@ class OperationalDetailMixin(OperationalObservationMixin):
         )
         self._add_detail_counts(counts, detail_counts)
         recovery_counts = SyncCounts()
+        self.progress("Recovering unresolved fixtures")
         recovery = self._recover_unresolved(
             from_date, fetch, normalize, details_limit, recovery_counts, competition_id
         )
@@ -361,6 +370,7 @@ class OperationalDetailMixin(OperationalObservationMixin):
         }
         recovery = [item for item in recovery if item[0].provider_match_id not in resolved_batch]
         bulk_batch.update((row.provider_match_id, (row, fixture)) for row, fixture in recovery)
+        self.progress("Fetching match details")
         self._fetch_prioritized_details(
             tuple(bulk_batch.values()),
             detail,
@@ -370,9 +380,11 @@ class OperationalDetailMixin(OperationalObservationMixin):
             acquisition_counts=counts,
             recovery_counts=recovery_counts,
         )
+        self.progress("Settling external predictions")
         settled = settle_external_predictions(self.connection, datetime.now(UTC))
         diagnostics = self._sync_diagnostics(sync_started, from_date)
         self.connection.commit()
+        self.progress("Refreshing competition geography")
         geography = refresh_competition_geography(
             self.connection, self.data_root, self.provider_code
         )

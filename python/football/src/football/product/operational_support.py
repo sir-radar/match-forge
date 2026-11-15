@@ -17,6 +17,7 @@ from football.product.domain import (
     normalize_team_name,
     sha256_json,
 )
+from football.product.sync_progress import ProgressReporter, no_progress
 from football.providers.fotmob import (
     FotmobLiveScore,
     FotmobResponse,
@@ -262,3 +263,4 @@ class OperationalProviderSyncBase:
         self.kickoff_tolerance = timedelta(minutes=kickoff_tolerance_minutes)
         self.pacer = RequestPacer(minimum_interval_seconds)
         self._geographic_scopes: dict[str, str | None] | None = None
+        self.progress: ProgressReporter = no_progress

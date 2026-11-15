@@ -273,9 +273,10 @@ requests are read-only.
 
 ## Provider fixture recovery
 
-The operational scheduler polls yesterday and today in Africa/Lagos time so
-matches still awaiting a final status continue receiving provider updates after
-midnight. A final status requires provider evidence.
+The operational scheduler polls yesterday through tomorrow in Africa/Lagos time
+so matches still awaiting a final status continue receiving provider updates
+after midnight, and tomorrow's fixtures are available a day ahead. A final
+status requires provider evidence.
 
 Operational duplicate fixtures are resolved using explicit provider team-ID
 crosswalks plus identical canonical competition, season, and kickoff. Conflicting

@@ -189,12 +189,7 @@ func (application *App) runOperationalSyncSchedule(ctx context.Context) {
 	}
 	for {
 		for _, syncType := range types {
-			lagos := time.FixedZone("Africa/Lagos", 60*60)
-			now := time.Now().In(lagos)
-			_, err := application.syncRunner.Start(ctx, SyncRequest{
-				Type: syncType, Date: now.Format("2006-01-02"),
-				FromDate: now.AddDate(0, 0, -1).Format("2006-01-02"),
-			})
+			_, err := application.syncRunner.Start(ctx, scheduledOperationalSyncRequest(syncType, time.Now()))
 			if err != nil && !errors.Is(err, errSyncAlreadyRunning) {
 				application.logger.Warn("scheduled provider sync failed to start", "sync_type", syncType, "error", err)
 			}
@@ -204,6 +199,21 @@ func (application *App) runOperationalSyncSchedule(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+// operationalSyncLookaheadDays is how many Lagos days after today a scheduled
+// FotMob or PitchAPI sync fetches, so tomorrow's fixtures are available today.
+const operationalSyncLookaheadDays = 1
+
+// scheduledOperationalSyncRequest covers yesterday (late results) through the
+// lookahead day (upcoming fixtures) in the Africa/Lagos product day.
+func scheduledOperationalSyncRequest(syncType SyncType, now time.Time) SyncRequest {
+	lagosNow := now.In(time.FixedZone("Africa/Lagos", 60*60))
+	return SyncRequest{
+		Type:     syncType,
+		Date:     lagosNow.AddDate(0, 0, operationalSyncLookaheadDays).Format("2006-01-02"),
+		FromDate: lagosNow.AddDate(0, 0, -1).Format("2006-01-02"),
 	}
 }
 

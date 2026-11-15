@@ -669,3 +669,64 @@ def test_empty_primary_fixture_response_uses_configured_fallback(
     )
 
     assert sync._store_requested_fixtures(date(2026, 10, 3)) == (1, [(39, 2026)])
+
+
+def test_dated_fixture_write_commits_each_chunk_to_release_identity_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from football.product.sync import FIXTURE_COMMIT_CHUNK
+
+    observed_at = datetime(2026, 11, 15, tzinfo=UTC)
+    rows = tuple(
+        {"league": {"id": 39, "season": 2026}, "fixture": {"id": index}}
+        for index in range(FIXTURE_COMMIT_CHUNK * 2 + 1)
+    )
+    events: list[str] = []
+
+    class Connection:
+        def commit(self) -> None:
+            events.append("commit")
+
+    class Client:
+        def fixtures_for_date(self, _requested_date: date) -> ApiResponse:
+            return ApiResponse("/fixtures", observed_at, b"{}", rows, None)
+
+    sync = ProductSync(cast(Any, Connection()), cast(Any, Client()), Path("data"), Path("artifact"))
+    snapshot_id = UUID("10000000-0000-4000-8000-000000000002")
+    monkeypatch.setattr(sync, "_record_response", lambda *_args: snapshot_id)
+
+    def store(chunk: Any, _snapshot: UUID, _observed: datetime) -> list[Any]:
+        events.append(f"store:{len(chunk)}")
+        return list(chunk)
+
+    monkeypatch.setattr(sync, "_store_fixtures", store)
+    monkeypatch.setattr(
+        sync, "_qualify_finished_history", lambda fixtures, *_args: events.append("qualify") or 0
+    )
+
+    count, leagues = sync._store_requested_fixtures(date(2026, 11, 16))
+
+    assert count == len(rows)
+    assert leagues == [(39, 2026)]
+    chunk = FIXTURE_COMMIT_CHUNK
+    assert events == [
+        "commit",
+        f"store:{chunk}", "qualify", "commit",
+        f"store:{chunk}", "qualify", "commit",
+        "store:1", "qualify", "commit",
+    ]  # fmt: skip
+
+
+def test_product_sync_reports_phases_through_its_progress_reporter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sync = ProductSync(cast(Any, _Connection()), cast(Any, None), Path("data"), Path("artifact"))
+    phases: list[str] = []
+    sync.progress = phases.append
+    monkeypatch.setattr(sync, "_store_requested_fixtures", lambda _date: (0, []))
+    monkeypatch.setattr(sync, "_scheduled_history_leagues", lambda: set())
+    monkeypatch.setattr(sync, "_history_sync_attempts", lambda _leagues: {})
+
+    sync._sync_fixtures((date(2026, 11, 15), date(2026, 11, 16)))
+
+    assert phases == ["Fetching fixtures for 2026-11-15", "Fetching fixtures for 2026-11-16"]
