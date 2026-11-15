@@ -85,18 +85,98 @@ async function body(request) {
 }
 
 const onboardingRun = "00000000-0000-4000-8000-000000000071";
-const onboarding = {
+const qualifyRun = "00000000-0000-4000-8000-000000000072";
+const retryRun = "00000000-0000-4000-8000-000000000073";
+const ownerToken = `${Math.floor(Date.now() / 1000) + 900}.bW9jaw.${"b".repeat(64)}`;
+const freshOnboarding = () => ({
   code: "fixture_source", name: "Fixture Source", url: "https://fixture-source.example.com/",
-  engine: "DECLARATIVE", lifecycle: "CONFIGURING", rights_review: "Owner reviewed public access.",
-  candidate_version: 1, approved_version: null, activation_ready: true, schedule_hour: null,
-  configuration: { engine: "html", version: 1, timezone: "UTC", rows: "tr", fields: { home: ".home", away: ".away", date: ".day", selection: ".pick" }, date_format: "iso", fixture_separator: " - ", selection_format: "plain", max_pages: 1, aliases: {} },
+  engine: "DECLARATIVE", lifecycle: "CONFIGURING", rights_review: null, reviewed_at: null,
+  candidate_version: 1, approved_version: null, activation_ready: false, schedule_hour: null,
+  configuration: { engine: "html", version: 1, timezone: "Africa/Lagos", rows: "tr", fields: { home: ".home", away: ".away", date: ".day", selection: ".pick" }, date_format: "iso", fixture_separator: " - ", selection_format: "plain", max_pages: 1, aliases: {} },
   versions: [{ version: 1, origin: "DETECTED", created_at: "2026-11-14T08:00:00Z" }],
-  reviews: [{ review_id: "fixture-test", operation: "TEST", prediction_date: "2026-11-14", status: "PASSED", configuration_version: 1, evidence: {
-    detected: 1, accepted: 1,
+  reviews: [{ review_id: "fixture-inspect", operation: "INSPECT", prediction_date: null, status: "CANDIDATE", configuration_version: 1, evidence: {
+    explanation: "HTML table fields match", preview_date: "2026-11-14", detected: 1, accepted: 1,
     rows: [{ prediction_date: "2026-11-14", home_team: "Sample Home", away_team: "Sample Away", market: "RESULT_1X2", selection: "HOME_WIN" }],
   } }],
   events: [],
-};
+});
+let onboarding = freshOnboarding();
+const example = { lifecycle: "ACTIVE", status: "PARSER_BROKEN" };
+const pausable = { lifecycle: "ACTIVE" };
+const ownerActions = [];
+const owner = (request) => request.headers["x-matchforge-owner-session"] === ownerToken || request.headers.authorization === "Bearer mock-owner";
+const conflict = (response) => fail(response, 409, "conflict", "The source changed since this page loaded, so the action was not applied.");
+function sse(response, events) {
+  response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "private, no-store" });
+  response.end(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""));
+}
+
+function exampleAction(response, input) {
+  if (input.action === "collect") {
+    // A second retry while the first is running joins it instead of starting duplicate work.
+    if (ownerActions.filter((item) => item === "example:collect").length > 1) return send(response, 409, { error: "A source job is already running", active_run: { run_id: retryRun, status: "RUNNING" } });
+    return send(response, 202, { run_id: retryRun, status: "QUEUED" });
+  } else return conflict(response);
+  return send(response, 200, { source: "example" });
+}
+
+function onboardingAction(response, input) {
+  if (input.action === "approve") {
+    if (!input.confirmed) return fail(response, 400, "invalid_request", "Confirm this decision before continuing");
+    if (input.version !== onboarding.candidate_version) return conflict(response);
+    onboarding.rights_review = "Owner declared access";
+    onboarding.schedule_hour = input.schedule_hour;
+    return send(response, 202, { run_id: qualifyRun, status: "QUEUED" });
+  }
+  if (input.action === "retire" && input.confirmed) onboarding.lifecycle = "RETIRED";
+  else if (input.action === "pause" && onboarding.lifecycle === "ACTIVE") onboarding.lifecycle = "PAUSED";
+  else return conflict(response);
+  return send(response, 200, { source: onboarding.code });
+}
+
+async function sourceAction(request, response, code) {
+  const input = await body(request);
+  if (["inspect", "test", "preview", "repair"].includes(input.action)) return send(response, 202, { run_id: onboardingRun, status: "QUEUED" });
+  if (!owner(request)) return fail(response, 403, "owner_approval_required", "Unlock owner actions to continue");
+  ownerActions.push(`${code}:${input.action}`);
+  if (code === "pausable" && ["pause", "resume"].includes(input.action)) {
+    pausable.lifecycle = input.action === "pause" ? "PAUSED" : "ACTIVE";
+    return send(response, 200, { source: code });
+  }
+  return code === "example" ? exampleAction(response, input) : onboardingAction(response, input);
+}
+
+function sourceRoutes(request, response, url) {
+  if (request.method === "POST" && url.pathname === "/v1/admin/owner-session") {
+    return request.headers.authorization === "Bearer mock-owner"
+      ? send(response, 201, { token: ownerToken, expires_at: new Date(Number(ownerToken.split(".")[0]) * 1000).toISOString() })
+      : fail(response, 403, "owner_approval_required", "The owner credential was not accepted");
+  }
+  if (request.method === "POST" && url.pathname === "/v1/admin/external-sources/actions") {
+    return body(request).then((draft) => {
+      if (draft.action !== "onboard" || draft.url !== "https://fixture-source.example.com/") return fail(response, 400, "invalid_request", "Invalid fixture draft");
+      onboarding = freshOnboarding();
+      return send(response, 202, { source: onboarding.code, run_id: onboardingRun, status: "QUEUED" });
+    });
+  }
+  if (request.method === "GET" && url.pathname === `/v1/admin/external-sources/${onboarding.code}/management`) return send(response, 200, onboarding);
+  if (request.method === "GET" && url.pathname === `/v1/admin/external-sources/runs/${onboardingRun}/events`) return sse(response, [{ status: "SUCCEEDED" }]);
+  if (request.method === "GET" && url.pathname === `/v1/admin/external-sources/runs/${retryRun}/events`) return sse(response, [{ status: "RUNNING" }, { status: "SUCCEEDED" }]);
+  if (request.method === "GET" && url.pathname === `/v1/admin/external-sources/runs/${qualifyRun}/events`) {
+    onboarding.lifecycle = "ACTIVE";
+    onboarding.approved_version = 1;
+    onboarding.events = [{ event_id: "fixture-activate", action: "activate", reason: "Owner approved with Approve & Activate", recorded_at: "2026-11-14T09:00:00Z", configuration_version: 1 }];
+    return sse(response, [{ status: "RUNNING" }, { status: "SUCCEEDED" }]);
+  }
+  if (request.method === "GET" && url.pathname === "/v1/admin/external-sources/performance") {
+    const cohort = (bucket, won, lost) => ({ name: "Example Predictions", source_code: "example", market: "RESULT_1X2", bucket,
+      tracked: 12, prospective: 10, retrospective: 2, associated: 11, eligible: 9, settled: won + lost, won, lost, void: 0, unsupported: 0, pending: 1, agrees: 3, comparable: 5 });
+    return send(response, 200, { read_at: "2026-11-14T10:00:00Z", bucket: "week", cohorts: [cohort(null, 7, 1), cohort("2026-11-09", 4, 1), cohort("2026-11-02", 3, 0)] });
+  }
+  const action = url.pathname.match(/^\/v1\/admin\/external-sources\/([a-z_]+)\/actions$/);
+  if (request.method === "POST" && action) return sourceAction(request, response, action[1]);
+  return null;
+}
 
 createServer(async (request, response) => {
   const url = new URL(request.url, `http://127.0.0.1:${port}`);
@@ -104,51 +184,28 @@ createServer(async (request, response) => {
   if (url.pathname === "/healthz") return send(response, 200, { status: "ok" });
   log.push(`${request.method} ${url.pathname}${url.search}`);
   if (request.headers.origin !== origin) return send(response, 403, { error: "administrative access denied" });
-  if (request.method === "POST" && url.pathname === "/v1/admin/external-sources/actions") {
-    const draft = await body(request);
-    if (draft.action !== "create" || draft.name !== onboarding.name) return fail(response, 400, "invalid_request", "Invalid fixture draft");
-    onboarding.lifecycle = "CONFIGURING";
-    onboarding.approved_version = null;
-    return send(response, 200, { source: onboarding.code });
-  }
-  if (request.method === "GET" && url.pathname === `/v1/admin/external-sources/${onboarding.code}/management`) {
-    return send(response, 200, onboarding);
-  }
-  if (request.method === "GET" && url.pathname === `/v1/admin/external-sources/runs/${onboardingRun}/events`) {
-    response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "private, no-store" });
-    response.end('data: {"status":"SUCCEEDED"}\n\n');
-    return;
-  }
-  if (request.method === "POST" && url.pathname === `/v1/admin/external-sources/${onboarding.code}/actions`) {
-    const input = await body(request);
-    if (input.action === "inspect" || input.action === "test") return send(response, 202, { run_id: onboardingRun });
-    if (!input.confirmed || request.headers.authorization !== "Bearer mock-owner") return fail(response, 403, "owner_approval_required", "Owner approval required");
-    if (input.action === "activate" && input.version === 1) {
-      onboarding.lifecycle = "ACTIVE";
-      onboarding.approved_version = 1;
-    } else if (input.action === "retire") {
-      onboarding.lifecycle = "RETIRED";
-    } else {
-      return fail(response, 409, "stale_decision", "Source revision changed");
-    }
-    return send(response, 200, { source: onboarding.code });
-  }
+  const handled = sourceRoutes(request, response, url);
+  if (handled !== null) return handled;
   if (request.method === "GET" && /^\/v1\/admin\/external-sources(?:\/registry)?$/.test(url.pathname)) {
     const source = {
       code: "example", name: "Example Predictions", url: "https://example.com/predictions",
       public_predictions: true, prediction_date_available: true, login_required: false,
       paid_content: false, automated_access_status: "ALLOWED", adapter_status: "ENABLED",
       known_issues: "", checked_at: "2026-11-14T08:00:00Z", tracked_selections: 4,
+      last_collection_status: example.status, last_collection_at: "2026-11-14T08:00:00Z", collection_error: "The prediction table disappeared.",
       prospectively_captured_selections: 3, retrospectively_captured_selections: 1,
       settled_selections: 2, correct_selections: 1, settled_hit_rate: 0.5,
       matchforge_agreement_rate: null,
     };
     if (url.pathname.endsWith("/registry")) {
       const q = url.searchParams.get("q") ?? "";
-      const sources = source.name.toLowerCase().includes(q.toLowerCase()) ? [source] : [];
+      // Owner journeys change the "Pausable" source, so read-only tests of "Example" never race them.
+      const pausableSource = { ...source, code: "pausable", name: "Pausable Source", last_collection_status: "ENABLED", collection_error: null };
+      const sources = q === "pausable" ? [pausableSource] : source.name.toLowerCase().includes(q.toLowerCase()) ? [source] : [];
+      const runtime = (lifecycle) => ({ engine: "DECLARATIVE", lifecycle, version: 2, candidate_version: 2, activation_ready: false, removable: false, last_success: "2026-11-13T08:00:00Z", associated: 3, settlement_eligible: 2 });
       return send(response, 200, {
         sources, registered: 1, enabled: 1,
-        runtime: sources.length ? { example: { engine: "CUSTOM", lifecycle: "ACTIVE", version: null, last_success: null, associated: 3, settlement_eligible: 2 } } : {},
+        runtime: Object.fromEntries(sources.map((item) => [item.code, runtime(item.code === "pausable" ? pausable.lifecycle : "ACTIVE")])),
         pagination: { page: 1, page_size: 20, total_items: sources.length, total_pages: sources.length },
       });
     }
@@ -157,11 +214,18 @@ createServer(async (request, response) => {
   if (request.method === "GET" && url.pathname === "/v1/admin/external-sources/activity") {
     return send(response, 200, {
       attempts: [{
-        id: "00000000-0000-4000-8000-000000000001", source: "Example Predictions", prediction_date: "2026-11-14",
+        id: "00000000-0000-4000-8000-000000000001", source: "Example Predictions", source_code: "example", lifecycle: example.lifecycle, prediction_date: "2026-11-14",
         recorded_at: "2026-11-14T08:00:00Z", status: "PARSER_BROKEN", attempted: true, parsed: 0,
         error: "The prediction table disappeared.",
+      }, {
+        id: "00000000-0000-4000-8000-000000000002", source: "Example Predictions", source_code: "example", lifecycle: example.lifecycle, prediction_date: "2026-11-13",
+        recorded_at: "2026-11-13T08:00:00Z", status: "HTTP_ERROR", attempted: true, parsed: 0, error: "HTTP 503",
+      }, {
+        id: "00000000-0000-4000-8000-000000000003", source: "Example Predictions", source_code: "example", lifecycle: example.lifecycle, prediction_date: "2026-11-12",
+        recorded_at: "2026-11-12T08:00:00Z", status: "NO_PREDICTIONS", attempted: true, parsed: 0, error: null,
       }],
-      pagination: { page: 1, page_size: 20, total_items: 1, total_pages: 1 },
+      active_runs: [],
+      pagination: { page: 1, page_size: 20, total_items: 3, total_pages: 1 },
       read_at: "2026-11-14T10:00:00Z", since: "2026-11-07T10:00:00Z",
       daily: [{ day: "2026-11-14", attempted: 4, succeeded: 2, partial: 1, failed: 1, skipped: 3 }],
       successful: 2, partial: 1, failed: 1, skipped: 3, last_success: "2026-11-13T08:00:00Z",
