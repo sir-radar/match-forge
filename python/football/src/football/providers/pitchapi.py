@@ -7,7 +7,7 @@ import json
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from time import sleep
 from typing import Any, Protocol, cast
 from urllib.error import HTTPError, URLError
@@ -181,7 +181,8 @@ class PitchApiClient:
         self._max_bytes = max_bytes
 
     def matches_by_date(self, day: date, *, status: str = "all") -> PitchApiResponse:
-        if status not in {"all", "upcoming", "played", "live"}:
+        # The documented filters; PitchAPI has no "live" listing filter.
+        if status not in {"all", "upcoming", "played"}:
             raise ValueError("invalid PitchAPI status")
         return self._get(f"/v1/date/{day.isoformat()}", {"status": status})
 
@@ -202,6 +203,14 @@ class PitchApiClient:
 
     def match(self, match_id: str) -> PitchApiResponse:
         return self._match_resource(match_id, "")
+
+    def live_match(self, match_id: str) -> PitchApiResponse:
+        """One live snapshot (GET /v1/matches/{id}/live, added 2026-11-14).
+
+        The route has its own allowance of 60 requests a minute per key and a
+        10-second minimum per match; callers pace it with PitchApiLiveBudget.
+        """
+        return self._match_resource(match_id, "/live")
 
     def match_resource(self, match_id: str, resource: str) -> PitchApiResponse:
         if resource not in {
@@ -333,6 +342,140 @@ def normalize_pitchapi_matches(response: PitchApiResponse) -> tuple[PitchApiFixt
             )
         )
     return tuple(result)
+
+
+LIVE_MATCH_MIN_INTERVAL = timedelta(seconds=10)
+LIVE_REQUESTS_PER_MINUTE = 60
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PitchApiLiveSnapshot:
+    """Facts of one live snapshot. ``snapshot_at`` is PitchAPI's own fetch time.
+
+    A stale snapshot is served while PitchAPI refreshes it; its facts are kept
+    with their original snapshot time and are never presented as fresh.
+    """
+
+    provider_match_id: str
+    provider_home_team_id: str
+    provider_away_team_id: str
+    provider_status: str
+    status: str
+    live: bool
+    period: str | None
+    minute: int | None
+    added_time: int | None
+    home_score: int | None
+    away_score: int | None
+    snapshot_at: datetime
+    age_seconds: int | None
+    stale: bool
+    observed_at: datetime
+
+
+def parse_pitchapi_live_snapshot(response: PitchApiResponse) -> PitchApiLiveSnapshot:
+    data = response.data
+    if not isinstance(data, Mapping):
+        raise PitchApiPayloadError("PitchAPI live snapshot must be an object")
+    match_id = _resource_id(data.get("match_id"), "m")
+    if not response.path.startswith(f"/v1/matches/{match_id}/live"):
+        raise PitchApiPayloadError("PitchAPI live snapshot names a different match")
+    home = _mapping(data.get("home_team"), "home_team")
+    away = _mapping(data.get("away_team"), "away_team")
+    live = data.get("live")
+    stale = data.get("stale", False)
+    if type(live) is not bool or type(stale) is not bool:
+        raise PitchApiPayloadError("PitchAPI live and stale flags must be booleans")
+    provider_status = _text(data.get("status"), "status").casefold()
+    clock = data.get("clock")
+    clock = _mapping(clock, "clock") if clock is not None else {}
+    period = _optional_text(clock.get("period"), 40)
+    status = _status(provider_status)
+    if status == "LIVE" and period is not None and period.casefold() in {"ht", "half_time"}:
+        status = "HALF_TIME"
+    if status in {"LIVE", "HALF_TIME"} and not live:
+        # Outside the live window PitchAPI returns the stored match; a
+        # non-live "started" record is not evidence that play is under way.
+        raise PitchApiPayloadError("PitchAPI reported a started match outside the live window")
+    home_score = _score(data.get("score_home"))
+    away_score = _score(data.get("score_away"))
+    if (home_score is None) != (away_score is None):
+        raise PitchApiPayloadError("PitchAPI scores must be both present or both absent")
+    age = data.get("age_seconds")
+    if age is not None and (type(age) is not int or age < 0):
+        raise PitchApiPayloadError("invalid PitchAPI snapshot age")
+    snapshot_at = _timestamp(data.get("fetched_at"), "fetched_at")
+    if snapshot_at > response.fetched_at + timedelta(minutes=5):
+        raise PitchApiPayloadError("PitchAPI snapshot time is in the future")
+    return PitchApiLiveSnapshot(
+        provider_match_id=match_id,
+        provider_home_team_id=_resource_id(home.get("id"), "t"),
+        provider_away_team_id=_resource_id(away.get("id"), "t"),
+        provider_status=provider_status,
+        status=status,
+        live=live,
+        period=period,
+        minute=_optional_int(clock.get("minute"), 180),
+        added_time=_optional_int(clock.get("added"), 30),
+        home_score=home_score,
+        away_score=away_score,
+        snapshot_at=snapshot_at,
+        age_seconds=age,
+        stale=stale,
+        observed_at=response.fetched_at,
+    )
+
+
+class PitchApiLiveBudget:
+    """Documented pacing for the live route: one key, 60 a minute, 10 s a match.
+
+    ``wait_seconds`` says how long to wait before polling a match; it never
+    grants more than the allowance. ``defer`` applies a 429 Retry-After to the
+    whole key, as the documentation asks.
+    """
+
+    def __init__(
+        self,
+        *,
+        per_minute: int = LIVE_REQUESTS_PER_MINUTE,
+        match_interval: timedelta = LIVE_MATCH_MIN_INTERVAL,
+    ) -> None:
+        if not 1 <= per_minute <= LIVE_REQUESTS_PER_MINUTE:
+            raise ValueError("PitchAPI live allowance is at most 60 requests a minute")
+        if match_interval < LIVE_MATCH_MIN_INTERVAL:
+            raise ValueError("PitchAPI live polling must wait at least 10 seconds per match")
+        self._per_minute = per_minute
+        self._match_interval = match_interval
+        self._recent: list[datetime] = []
+        self._last_by_match: dict[str, datetime] = {}
+        self._deferred_until: datetime | None = None
+
+    def wait_seconds(self, match_id: str, now: datetime) -> float:
+        _resource_id(match_id, "m")
+        window_start = now - timedelta(minutes=1)
+        self._recent = [moment for moment in self._recent if moment > window_start]
+        ready = [now]
+        if self._deferred_until is not None:
+            ready.append(self._deferred_until)
+        last = self._last_by_match.get(match_id)
+        if last is not None:
+            ready.append(last + self._match_interval)
+        if len(self._recent) >= self._per_minute:
+            ready.append(self._recent[-self._per_minute] + timedelta(minutes=1))
+        return max((max(ready) - now).total_seconds(), 0.0)
+
+    def record(self, match_id: str, now: datetime) -> None:
+        if self.wait_seconds(match_id, now) > 0:
+            raise ValueError("PitchAPI live request recorded before its allowance")
+        self._recent.append(now)
+        self._last_by_match[match_id] = now
+
+    def defer(self, now: datetime, retry_after: str | None) -> None:
+        seconds = retry_after_seconds(retry_after)
+        # Without a usable header the remainder of the one-minute window is the bound.
+        until = now + timedelta(seconds=seconds if seconds is not None else 60)
+        if self._deferred_until is None or until > self._deferred_until:
+            self._deferred_until = until
 
 
 def _status(value: str) -> str:
