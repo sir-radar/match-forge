@@ -1323,7 +1323,11 @@ def test_cross_provider_schedule_revision(
             assert fotmob._ingest_observations([old], old_snapshot, SyncCounts()) == [
                 (old, fixture)
             ]
+    if arrival == "fotmob_first":
+        _replay_alternate_old_schedule(api, api_row, kickoff, api_at + timedelta(days=2))
     api._store_fixtures([api_row], api_snapshot, api_at)
+    if arrival == "fotmob_first":
+        _replay_alternate_old_schedule(api, api_row, kickoff, api_at + timedelta(days=3))
     fotmob._ingest_observations([old], old_snapshot, SyncCounts())
     fotmob._ingest_observations([new], daily, SyncCounts())
     assert api._mapped_match_id("api_football", str(api_match)) == survivor
@@ -1334,6 +1338,17 @@ def test_cross_provider_schedule_revision(
            WHERE canonical_fixture_id IS NOT DISTINCT FROM %s AND source_snapshot_id=%s""",
         (registered, old_snapshot),
     ).fetchall() == [(kickoff,)]
+
+
+def _replay_alternate_old_schedule(
+    api: ProductSync, row: dict[str, Any], kickoff: datetime, observed: datetime
+) -> None:
+    old = {**row, "fixture": {**row["fixture"], "date": kickoff.isoformat()}}
+    snapshot = api._record_response(
+        "later-fetch-of-old-schedule",
+        ApiResponse("/fixtures", observed, json.dumps({"response": [old]}).encode(), (old,), None),
+    )
+    assert api._store_fixtures([old], snapshot, observed) == []
 
 
 def _serving_schedule(

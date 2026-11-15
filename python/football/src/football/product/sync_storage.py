@@ -466,11 +466,11 @@ class ProductStorageMixin(ProductIdentityMixin):
         competition, season_id, home, away = occurrence
         if mapped is not None:
             return self._validate_product_fixture_binding(
-                provider, native, snapshot, observed, occurrence, mapped
+                provider, native, snapshot, observed, occurrence, mapped, kickoff, round_name
             )
         generated = fixture_identity(competition, str(season), kickoff, home, away)
         candidates = fixture_schedule_candidates(self.connection, occurrence, kickoff, round_name)
-        if not candidates or (len(candidates) == 1 and candidates[0][0] == generated):
+        if not candidates or (len(candidates) == 1 and candidates[0][:2] == (generated, kickoff)):
             return generated
         if len(candidates) == 1 and candidates[0][1] == kickoff:
             candidate = candidates[0][0]
@@ -501,6 +501,8 @@ class ProductStorageMixin(ProductIdentityMixin):
         observed: datetime,
         occurrence: tuple[UUID, UUID, UUID, UUID],
         mapped: UUID,
+        kickoff: datetime,
+        round_name: str | None,
     ) -> UUID | None:
         registered = self.connection.execute(
             """SELECT m.competition_id,m.season_id,f.home_team_id,f.away_team_id
@@ -513,7 +515,9 @@ class ProductStorageMixin(ProductIdentityMixin):
             and registered[:2] == occurrence[:2]
             and registered[2:] == (None, None)
         ):
-            return mapped
+            return self._validate_bound_schedule(
+                provider, native, snapshot, observed, mapped, kickoff, round_name
+            )
         if (
             provider == FALLBACK_PROVIDER_CODE
             and registered is not None
@@ -530,6 +534,56 @@ class ProductStorageMixin(ProductIdentityMixin):
             "CONTRADICTORY",
             "native fixture binding contradicts competition, season or ordered teams",
             {"existing_fixture_id": str(mapped)},
+        )
+        return None
+
+    def _validate_bound_schedule(
+        self,
+        provider: str,
+        native: str,
+        snapshot: UUID,
+        observed: datetime,
+        mapped: UUID,
+        kickoff: datetime,
+        round_name: str | None,
+    ) -> UUID | None:
+        lock = self.connection.execute(
+            """SELECT f.kickoff_at,f.round_name,
+                      f.status IN ('FINISHED','AWARDED') OR EXISTS (
+                        SELECT 1 FROM football.product_provider_mapping_decisions d
+                        WHERE d.candidate_fixture_id=f.fixture_id AND d.disposition='AUTO_ACCEPTED'
+                          AND d.reason=%s
+                      ) OR EXISTS (
+                        SELECT 1 FROM football.fixture_identity_resolutions r
+                        WHERE r.canonical_real_fixture_id=f.fixture_id AND r.active
+                          AND r.resolution_status='DUPLICATE_RESOLVED'
+                          AND r.evidence_json ? 'schedule_move'
+                      )
+               FROM football.product_fixtures f
+               WHERE f.fixture_id=%s AND f.kickoff_at<>%s""",
+            (SCHEDULE_REVISION, mapped, kickoff),
+        ).fetchone()
+        incoming_round = regular_round(round_name)
+        if lock is None or not (
+            lock[2]
+            or incoming_round is not None
+            and regular_round(lock[1]) not in {None, incoming_round}
+        ):
+            return mapped
+        record_fixture_mapping_decision(
+            self.connection,
+            provider,
+            native,
+            observed,
+            snapshot,
+            mapped,
+            "REVIEW_REQUIRED",
+            "native kickoff change conflicts with the accepted schedule, round or result",
+            {
+                "current_kickoff_at": lock[0].isoformat(),
+                "kickoff_at": kickoff.isoformat(),
+                "round_name": round_name,
+            },
         )
         return None
 
