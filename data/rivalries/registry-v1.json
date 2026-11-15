@@ -985,17 +985,6 @@
    "dissolved": null
   },
   {
-   "club_key": "wikidata:Q131459704",
-   "name": "HERA United",
-   "country": "Netherlands",
-   "aliases": [
-    "HERA United",
-    "Hera United"
-   ],
-   "founded": "2024-08-26",
-   "dissolved": null
-  },
-  {
    "club_key": "wikidata:Q131499",
    "name": "S.L. Benfica",
    "country": "Portugal",
@@ -4936,18 +4925,6 @@
    "dissolved": null
   },
   {
-   "club_key": "wikidata:Q3365295",
-   "name": "Paris Saint-Germain Féminine",
-   "country": "France",
-   "aliases": [
-    "Paris Saint-Germain FC",
-    "Paris Saint-Germain FC (women)",
-    "Paris Saint-Germain Féminine"
-   ],
-   "founded": "1971-01-01",
-   "dissolved": null
-  },
-  {
    "club_key": "wikidata:Q33748",
    "name": "Hannover 96",
    "country": "Germany",
@@ -5299,16 +5276,6 @@
    "dissolved": null
   },
   {
-   "club_key": "wikidata:Q391987",
-   "name": "América de Cali",
-   "country": "Colombia",
-   "aliases": [
-    "América de Cali"
-   ],
-   "founded": "1927-01-01",
-   "dissolved": null
-  },
-  {
    "club_key": "wikidata:Q399282",
    "name": "HŠK Zrinjski Mostar",
    "country": "Bosnia",
@@ -5367,18 +5334,6 @@
     "Panathinaikos F.C."
    ],
    "founded": "1908-02-03",
-   "dissolved": null
-  },
-  {
-   "club_key": "wikidata:Q412433",
-   "name": "AFC Ajax Vrouwen",
-   "country": "Netherlands",
-   "aliases": [
-    "AFC Ajax",
-    "AFC Ajax (women)",
-    "AFC Ajax Vrouwen"
-   ],
-   "founded": "2012-05-18",
    "dissolved": null
   },
   {
@@ -5754,17 +5709,6 @@
     "Jeonbuk Hyundai Motors FC"
    ],
    "founded": "1994-12-12",
-   "dissolved": null
-  },
-  {
-   "club_key": "wikidata:Q48834322",
-   "name": "Paris FC",
-   "country": "France",
-   "aliases": [
-    "Paris FC",
-    "Paris FC (women)"
-   ],
-   "founded": "1971-01-01",
    "dissolved": null
   },
   {
@@ -6647,18 +6591,6 @@
     "FC Lugano"
    ],
    "founded": "1908-07-28",
-   "dissolved": null
-  },
-  {
-   "club_key": "wikidata:Q64005383",
-   "name": "Deportivo Cali women's team",
-   "country": "Colombia",
-   "aliases": [
-    "Deportivo Cali",
-    "Deportivo Cali (women)",
-    "Deportivo Cali women's team"
-   ],
-   "founded": "2021-01-01",
    "dissolved": null
   },
   {
@@ -11738,41 +11670,6 @@
     {
      "kind": "WIKIPEDIA",
      "url": "https://en.wikipedia.org/wiki/Cl%C3%A1sico_Universitario",
-     "retrieved_at": "2026-11-15"
-    }
-   ],
-   "review_status": "VERIFIED",
-   "notes": null
-  },
-  {
-   "rivalry_id": "clasico-vallecaucano",
-   "name": "Clásico Vallecaucano",
-   "display_kind": "DERBY",
-   "rivalry_types": [
-    "SAME_CITY"
-   ],
-   "geographic_scope": "CITY",
-   "competition_scope": [
-    "LEAGUE",
-    "CUP"
-   ],
-   "valid_from": "2021-01-01",
-   "valid_to": null,
-   "club_keys": [
-    "wikidata:Q391987",
-    "wikidata:Q64005383"
-   ],
-   "summary": "Same-city derby between América de Cali and Deportivo Cali women's team.",
-   "source_references": [
-    {
-     "kind": "WIKIDATA",
-     "id": "Q2980477",
-     "url": "https://www.wikidata.org/wiki/Q2980477",
-     "retrieved_at": "2026-11-15"
-    },
-    {
-     "kind": "WIKIPEDIA",
-     "url": "https://en.wikipedia.org/wiki/Cl%C3%A1sico_Vallecaucano",
      "retrieved_at": "2026-11-15"
     }
    ],
@@ -19589,42 +19486,7 @@
    "notes": null
   },
   {
-   "rivalry_id": "paris-derby-q3365295-q48834322",
-   "name": "Paris derby",
-   "display_kind": "DERBY",
-   "rivalry_types": [
-    "SAME_CITY"
-   ],
-   "geographic_scope": "CITY",
-   "competition_scope": [
-    "LEAGUE",
-    "CUP"
-   ],
-   "valid_from": "1971-01-01",
-   "valid_to": null,
-   "club_keys": [
-    "wikidata:Q3365295",
-    "wikidata:Q48834322"
-   ],
-   "summary": "Same-city derby between Paris Saint-Germain Féminine and Paris FC.",
-   "source_references": [
-    {
-     "kind": "WIKIDATA",
-     "id": "Q138543320",
-     "url": "https://www.wikidata.org/wiki/Q138543320",
-     "retrieved_at": "2026-11-15"
-    },
-    {
-     "kind": "WIKIPEDIA",
-     "url": "https://en.wikipedia.org/wiki/Paris_derby_(women)",
-     "retrieved_at": "2026-11-15"
-    }
-   ],
-   "review_status": "VERIFIED",
-   "notes": null
-  },
-  {
-   "rivalry_id": "paris-derby-q483020-q1051013",
+   "rivalry_id": "paris-derby",
    "name": "Paris derby",
    "display_kind": "DERBY",
    "rivalry_types": [
@@ -20382,36 +20244,6 @@
      "kind": "WIKIDATA",
      "id": "Q137195793",
      "url": "https://www.wikidata.org/wiki/Q137195793",
-     "retrieved_at": "2026-11-15"
-    }
-   ],
-   "review_status": "CANDIDATE",
-   "notes": null
-  },
-  {
-   "rivalry_id": "q138008672",
-   "name": "Q138008672",
-   "display_kind": "DERBY",
-   "rivalry_types": [
-    "SAME_CITY"
-   ],
-   "geographic_scope": "CITY",
-   "competition_scope": [
-    "LEAGUE",
-    "CUP"
-   ],
-   "valid_from": "2024-08-26",
-   "valid_to": null,
-   "club_keys": [
-    "wikidata:Q412433",
-    "wikidata:Q131459704"
-   ],
-   "summary": "Same-city derby between AFC Ajax Vrouwen and HERA United.",
-   "source_references": [
-    {
-     "kind": "WIKIDATA",
-     "id": "Q138008672",
-     "url": "https://www.wikidata.org/wiki/Q138008672",
      "retrieved_at": "2026-11-15"
     }
    ],
