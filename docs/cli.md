@@ -178,6 +178,13 @@ retried no sooner than every 15 minutes, and API-Football's daily quota, not
 the interval, limits backlog progress
 ([measurements](evidence/pre-p03-pr230-integration-2026-11-14.md#capacity)).
 
+Rivalry maintenance (`uv run --locked python -m football.product.cli
+rivalry-maintenance`) imports `data/rivalries/registry-v1.json` (or `--registry PATH`),
+refreshes team bindings and, when the last completed discovery is a week old, nominates
+candidates (`--discover` / `--no-discover` force it). Admin Derbies & Rivalries can queue
+it; `MATCHFORGE_RIVALRY_MAINTENANCE_INTERVAL` (zero disables, `24h` recommended)
+schedules it. It writes only the rivalry tables.
+
 The summary counts outcomes, not fetched resources: `recovered`, `corrected`,
 `verified_unchanged`, `unresolved` and `coordinated` (covered by a concurrent
 request), with per-provider `outcomes` and `deferred_until`. A fixture request

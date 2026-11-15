@@ -65,6 +65,7 @@ const (
 	SyncAllData             SyncType = "ALL_DATA"
 	SyncManualBackup        SyncType = "MANUAL_BACKUP"
 	SyncStorageLifecycle    SyncType = "STORAGE_LIFECYCLE"
+	SyncRivalryMaintenance  SyncType = "RIVALRY_MAINTENANCE"
 )
 
 type SyncRequest struct {
@@ -1235,6 +1236,7 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		SyncFootballDataUK:      "backfill-football-data-uk",
 		SyncHistoryBackfill:     "backfill-history",
 		SyncResultRecovery:      "recover-results",
+		SyncRivalryMaintenance:  "rivalry-maintenance",
 		SyncForecastRefresh:     "refresh-forecasts",
 		SyncContextReports:      "refresh-context-reports",
 		SyncPublicReports:       "refresh-public-reports",

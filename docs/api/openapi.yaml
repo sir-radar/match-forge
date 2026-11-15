@@ -32,6 +32,7 @@ paths:
         - { name: country, in: query, schema: { type: string } }
         - { name: continent, in: query, schema: { type: string } }
         - { name: forecast_availability, in: query, schema: { $ref: '#/components/schemas/ForecastAvailability' } }
+        - { name: rivalry, in: query, schema: { type: string, enum: [exclude, only] }, description: 'Drop (exclude) or keep only (only) fixtures in the verified rivalry registry. Applied before pagination.' }
       responses:
         '200': { description: Fixtures grouped by competition, content: { application/json: { schema: { $ref: '#/components/schemas/FixturePage' } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
@@ -138,6 +139,7 @@ paths:
         - { name: market, in: query, schema: { type: string } }
         - { name: agreement, in: query, schema: { type: string, enum: [AGREES, WEAK_SUPPORT, DISAGREES, UNABLE_TO_EVALUATE] } }
         - { name: fixture_id, in: query, schema: { type: string, format: uuid } }
+        - { name: rivalry, in: query, schema: { type: string, enum: [exclude, only] }, description: 'Drop (exclude) or keep only (only) fixtures in the verified rivalry registry. Applied before pagination.' }
       responses:
         '200': { description: Stored source selections and independent comparison, content: { application/json: { schema: { $ref: '#/components/schemas/ExternalPredictionPage' } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
@@ -159,6 +161,7 @@ paths:
         - { name: search, in: query, schema: { type: string }, description: Case-insensitive literal search over team and competition labels, provider and pick. Maximum 256 UTF-8 bytes. }
         - { name: settlement, in: query, schema: { type: string, enum: [PENDING, WON, LOST, VOID] } }
         - { name: fixture_id, in: query, schema: { type: string, format: uuid } }
+        - { name: rivalry, in: query, schema: { type: string, enum: [exclude, only] }, description: 'Drop (exclude) or keep only (only) fixtures in the verified rivalry registry. Applied before pagination.' }
       responses:
         '200': { description: Complete filtered archive in date and capture order, content: { application/json: { schema: { $ref: '#/components/schemas/ExternalPredictionArchive' } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
@@ -735,6 +738,89 @@ paths:
   /v1/admin/sync/football-data-uk: { $ref: '#/components/pathItems/StartSync' }
   /v1/admin/sync/history: { $ref: '#/components/pathItems/StartSync' }
   /v1/admin/sync/result-recovery: { $ref: '#/components/pathItems/StartSync' }
+  /v1/admin/sync/rivalry-maintenance: { $ref: '#/components/pathItems/StartSync' }
+  /v1/admin/rivalries:
+    get:
+      operationId: listAdminRivalries
+      summary: Page through rivalry definitions, or search teams to bind with `team`
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [VERIFIED, CANDIDATE, REJECTED, DISABLED] } }
+        - { name: q, in: query, schema: { type: string, maxLength: 120 } }
+        - { name: team, in: query, schema: { type: string, minLength: 2, maxLength: 80 }, description: Returns up to 25 canonical teams and their active club binding instead of rivalries. }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, enum: [20, 50, 100], default: 20 } }
+      responses:
+        '200': { description: 'Rivalry page with counts per status ({rivalries, counts, pagination}), or {teams} for a team search' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /v1/admin/rivalries/{rivalry_id}:
+    get:
+      operationId: getAdminRivalry
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters: [ { name: rivalry_id, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,159}$' } } ]
+      responses:
+        '200': { description: 'Definition, source references, team bindings of both clubs and the latest 50 audit events' }
+        '404': { description: Rivalry not found }
+  /v1/admin/rivalries/{rivalry_id}/actions:
+    post:
+      operationId: changeAdminRivalry
+      description: 'approve (needs a linked reference; source_url adds one), reject, disable, reopen, or update with changes. Needs the owner credential, confirmed=true and a reason; every change is audited.'
+      security: [ { AdminCLI: [] } ]
+      parameters: [ { name: rivalry_id, in: path, required: true, schema: { type: string } } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, reason, confirmed]
+              properties:
+                action: { type: string, enum: [approve, reject, disable, reopen, update] }
+                reason: { type: string, maxLength: 1000 }
+                confirmed: { const: true }
+                source_url: { type: string, format: uri }
+                changes:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    name: { type: string, maxLength: 160 }
+                    kind: { type: string, enum: [DERBY, RIVALRY] }
+                    types: { type: array, items: { type: string } }
+                    competition_scope: { type: array, items: { type: string, enum: [LEAGUE, CUP, FRIENDLY] } }
+                    valid_from: { type: string, format: date }
+                    valid_to: { type: string, format: date }
+                    clear_valid_to: { type: boolean }
+                    summary: { type: string, maxLength: 500 }
+                    notes: { type: string }
+      responses:
+        '200': { description: Change applied }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { description: Owner approval required }
+        '404': { description: Rivalry not found }
+        '409': { description: Transition not allowed from the current status, or a verified rivalry without a linked reference }
+  /v1/admin/rivalry-bindings:
+    post:
+      operationId: changeAdminRivalryBinding
+      description: 'bind a canonical team to a registry club, reject an automatic binding (blocks re-binding), or release the decision. Owner approval as above.'
+      security: [ { AdminCLI: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, club_key, team_id, reason, confirmed]
+              properties:
+                action: { type: string, enum: [bind, reject, release] }
+                club_key: { type: string }
+                team_id: { type: string, format: uuid }
+                reason: { type: string, maxLength: 1000 }
+                confirmed: { const: true }
+      responses:
+        '200': { description: Binding decision recorded }
+        '409': { description: The team is already bound to another club }
   /v1/admin/sync/forecast-refresh: { $ref: '#/components/pathItems/StartSync' }
   /v1/admin/sync/settle-external-predictions:
     post:
@@ -1123,7 +1209,7 @@ components:
         has_more: { type: boolean }
         items: { type: array, maxItems: 100, items: { type: object }, description: Selected metadata from the named existing domain owner. Model records wrap the unchanged registration under registration; experiment records are shared execution work. }
     Error: { type: object, required: [error], properties: { error: { type: string } } }
-    SyncType: { type: string, description: "Each active run claims lanes from football.sync_run_lanes; runs conflict only when their lanes overlap. FotMob, PitchAPI, public/context reports, result recovery, forecast refresh and external predictions/settlement each have a lane; bulk imports also claim the forecast lane, ALL_DATA also claims the external prediction lane, and backup/storage claim every non-live lane.", enum: [MVP_SYNC, OPENFOOTBALL, FOOTBALL_DATA_UK, HISTORY_BACKFILL, FORECAST_REFRESH, CONTEXT_REPORTS, PUBLIC_REPORTS, EXTERNAL_PREDICTIONS, EXTERNAL_PREDICTION_SETTLEMENT, ALL_DATA, FOTMOB_SYNC, PITCHAPI_SYNC, MANUAL_BACKUP, STORAGE_LIFECYCLE, RESULT_RECOVERY] }
+    SyncType: { type: string, description: "Each active run claims lanes from football.sync_run_lanes; runs conflict only when their lanes overlap. FotMob, PitchAPI, public/context reports, result recovery, rivalry maintenance, forecast refresh and external predictions/settlement each have a lane; bulk imports also claim the forecast lane, ALL_DATA also claims the external prediction lane, and backup/storage claim every non-live lane.", enum: [MVP_SYNC, OPENFOOTBALL, FOOTBALL_DATA_UK, HISTORY_BACKFILL, FORECAST_REFRESH, CONTEXT_REPORTS, PUBLIC_REPORTS, EXTERNAL_PREDICTIONS, EXTERNAL_PREDICTION_SETTLEMENT, ALL_DATA, FOTMOB_SYNC, PITCHAPI_SYNC, MANUAL_BACKUP, STORAGE_LIFECYCLE, RESULT_RECOVERY, RIVALRY_MAINTENANCE] }
     SyncStatus: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED] }
     SyncRequest:
       type: object
@@ -1252,6 +1338,18 @@ components:
         stale: { type: boolean }
         lifecycle_state: { type: string, enum: [RESULT_OVERDUE], description: 'Present when the stored status still says the match has not ended more than four hours after kickoff. The status is kept as stored; the fixture must not be shown as an ordinary upcoming match.' }
         goal_scorers: { type: array, items: { $ref: '#/components/schemas/LiveEvent' } }
+        rivalry: { anyOf: [ { $ref: '#/components/schemas/FixtureRivalry' }, { type: 'null' } ] }
+    FixtureRivalry:
+      type: object
+      additionalProperties: false
+      description: 'Display-only membership of the verified rivalry registry, matched by canonical team ids in either order within the rivalry''s validity and competition scope. Never a forecast input; a rivalry is not a claim of unpredictability.'
+      required: [id, name, kind, types, summary]
+      properties:
+        id: { type: string }
+        name: { type: string, description: Established rivalry name. }
+        kind: { type: string, enum: [DERBY, RIVALRY], description: Badge label. }
+        types: { type: array, items: { type: string, enum: [SAME_CITY, REGIONAL, HISTORIC, CULTURAL_OR_POLITICAL, INSTITUTIONAL] } }
+        summary: { type: string }
     FixtureGroup:
       type: object
       required: [competition, fixtures]
@@ -1778,6 +1876,7 @@ components:
       additionalProperties: false
       required: ["id", "source", "source_page", "prediction_date", "original_date_text", "collected_at", "fixture_id", "kickoff_at", "competition", "home_team", "away_team", "market", "selection", "match_status", "matchforge_probability", "agreement", "settlement_state", "actual_home_score", "actual_away_score", "result_score_basis", "result_provider", "result_updated_at"]
       properties:
+        rivalry: { anyOf: [ { $ref: '#/components/schemas/FixtureRivalry' }, { type: 'null' } ] }
         source_code: {type: string}
         fixture_identity_status: {type: [string, 'null']}
         source_date_status: {type: string, enum: [VERIFIED, MISMATCH, UNKNOWN, NOT_APPLICABLE]}

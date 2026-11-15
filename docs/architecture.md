@@ -1031,6 +1031,15 @@ and simulation inputs. Context features retain structured competition type, home
 splits, missingness, rest, opponent-adjusted form, and recency-weighted head-to-head data.
 External provider predictions are benchmark-only and require exact fixture mapping.
 
+## Rivalry registry
+
+Derby and rivalry labels are display-only context
+([contract](contracts/rivalry-definition-v1.md)). Python (`football.rivalries`) imports
+the versioned registry, binds canonical teams to clubs and nominates candidates; SQL
+owns `football.fixture_rivalry`; Go joins it into fixture and external-prediction reads
+and serves owner-approved Admin review. No forecasting, feature, calibration or
+simulation module reads the registry.
+
 ## Market targets and readiness
 
 `football.forecasting.market_catalogue` defines versioned statistical targets,

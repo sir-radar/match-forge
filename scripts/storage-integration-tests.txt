@@ -77,4 +77,5 @@ browser tests/integration/test_remediation_browser.py
 storage tests/integration/test_serving_limits.py
 storage tests/integration/test_result_recovery.py
 storage tests/integration/test_identity_backlog.py
+storage tests/integration/test_rivalries.py
 storage tests/integration/test_external_source_jobs.py

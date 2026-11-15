@@ -11,12 +11,17 @@ import { DISPLAY_TIME_ZONE, dayLabel, validDay } from "@/lib/display-date";
 import { Icon } from "@/components/icon";
 import { DEFAULT_FIXTURE_FILTERS, filterFixtureGroups } from "@/lib/fixture-filters";
 import { FixtureFilters } from "@/components/fixture-filters";
+import { RivalryBadge } from "@/components/rivalry-badge";
+import { useRivalryFilter } from "@/hooks/use-rivalry-filter";
 
 export function FixtureExplorer({ initialDate }: { initialDate: string }) {
   const [date, setDate] = useState(initialDate);
   const [dateError, setDateError] = useState<string | null>(null);
   const selectDate = (value: string) => { if (!validDay(value)) { setDateError("Choose a valid fixture date."); return; } setDateError(null); setDate(value); setExpanded(null); };
-  const [filters, setFilters] = useState(DEFAULT_FIXTURE_FILTERS);
+  const [baseFilters, setBaseFilters] = useState(DEFAULT_FIXTURE_FILTERS);
+  const [rivalry, setRivalry] = useRivalryFilter();
+  const filters = useMemo(() => ({ ...baseFilters, rivalry }), [baseFilters, rivalry]);
+  const setFilters = useCallback((next: typeof filters) => { setBaseFilters(next); setRivalry(next.rivalry); }, [setRivalry]);
   const [expanded, setExpanded] = useState<string | null>(null);
   const competitionLoad = useCallback((signal: AbortSignal) => api.competitions(new URLSearchParams(), signal), []);
   const competitions = useResource("competitions", competitionLoad);
@@ -100,7 +105,7 @@ function FixtureRow({ fixture, competition, expanded, toggle }: { fixture: Fixtu
   return <article className={`fixture ${expanded ? "expanded" : ""}`}>
     <button className="fixture-summary" aria-expanded={expanded} aria-controls={`fixture-panel-${fixture.id}`} onClick={toggle}>
       <span className="kickoff"><b>{active ? <span className="live-indicator">LIVE</span> : timeLabel(fixture.kickoff_at)}</b><small>{fixtureStateLabel(fixture)}</small>{!fixture.stale && fixture.freshness !== "FRESH" && <small>Freshness unknown</small>}</span>
-      <span className="teams"><strong>{fixture.home.name}<Scorers fixture={fixture} side="HOME" /></strong><i>vs</i><strong>{fixture.away.name}<Scorers fixture={fixture} side="AWAY" /></strong></span>
+      <span className={`teams${fixture.rivalry ? " has-rivalry" : ""}`}><strong>{fixture.home.name}<Scorers fixture={fixture} side="HOME" /></strong><i>vs</i><strong>{fixture.away.name}<Scorers fixture={fixture} side="AWAY" /></strong>{fixture.rivalry && <RivalryBadge rivalry={fixture.rivalry} />}</span>
       <span className="score">{fixtureScore(fixture)}</span>
       <span className="forecast-cell">{forecast ? <ProbabilityBar values={forecast.probabilities} /> : <span className="availability">{availabilityLabel(fixture.forecast_availability)}</span>}</span>
       <span className="xg">{forecast ? `λ ${forecast.expected_home_goals.toFixed(2)} · ${forecast.expected_away_goals.toFixed(2)}` : "—"}</span>

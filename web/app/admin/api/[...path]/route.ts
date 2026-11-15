@@ -9,15 +9,18 @@ import { OWNER_SESSION_COOKIE } from "@/lib/owner-session";
 // actions also forward the HttpOnly owner session, which the API verifies.
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-const GETS = [new RegExp("^resolution/(identity|fixtures|external|missing|results|parity|cutover|history|detail|overview)$"), new RegExp(`^sync-runs/${UUID}$`)];
+const GETS = [new RegExp("^resolution/(identity|fixtures|external|missing|results|parity|cutover|history|detail|overview)$"), new RegExp(`^sync-runs/${UUID}$`), /^rivalries$/];
 const POSTS = new Map<string, string>([
   ["resolution/preview", "/v1/admin/resolution/preview"],
   ["resolution/batch-preview", "/v1/admin/resolution/batch-preview"],
   ["resolution/apply", "/v1/admin/resolution/apply"],
   ["resolution/batch-apply", "/v1/admin/resolution/batch-apply"],
   ["sync/result-recovery", "/v1/admin/sync/result-recovery"],
+  ["sync/rivalry-maintenance", "/v1/admin/sync/rivalry-maintenance"],
+  ["rivalry-bindings", "/v1/admin/rivalry-bindings"],
 ]);
-const APPROVALS = new Set(["resolution/apply", "resolution/batch-apply"]);
+const APPROVALS = new Set(["resolution/apply", "resolution/batch-apply", "rivalry-bindings"]);
+const RIVALRY_ACTION = /^rivalries\/[a-z0-9][a-z0-9-]{0,159}\/actions$/;
 const SOURCE_ACTION = /^external-sources\/(?:[a-z][a-z0-9_]{0,62}\/)?actions$/;
 const SOURCE_STREAM = new RegExp(`^external-sources/runs/${UUID}/events$`);
 const SOURCE_CONTROL = new RegExp(`^external-sources/runs/${UUID}/(stop|retry)$`);
@@ -65,7 +68,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
   const path = (await params).path.join("/");
-  const sourceAction = SOURCE_ACTION.test(path) || SOURCE_CONTROL.test(path);
+  const sourceAction = SOURCE_ACTION.test(path) || SOURCE_CONTROL.test(path) || RIVALRY_ACTION.test(path);
   const target = sourceAction ? `/v1/admin/${path}` : POSTS.get(path);
   if (!sameOrigin(request, true)) return denied(403, "forbidden", "Same-origin Admin requests only");
   if (!target) return denied(404, "not_found", "Unsupported Admin request");
@@ -73,7 +76,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const body = await request.text();
   if (body.length > MAX_BODY) return denied(413, "invalid_request", "Request is too large");
   const authorization = APPROVALS.has(path) || sourceAction ? request.headers.get("authorization") ?? undefined : undefined;
-  const ownerSession = sourceAction ? request.cookies.get(OWNER_SESSION_COOKIE)?.value : undefined;
+  const ownerSession = sourceAction || path === "rivalry-bindings" ? request.cookies.get(OWNER_SESSION_COOKIE)?.value : undefined;
   try {
     return await forward(await adminRequest(target, { method: "POST", body, authorization, ownerSession, signal: request.signal }));
   } catch (error) {

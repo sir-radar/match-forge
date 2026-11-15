@@ -1,15 +1,16 @@
 import type { Competition, Fixture, FixtureGroup } from "@/lib/contracts";
+import { matchesRivalryFilter, type RivalryFilter } from "@/lib/rivalry-filter";
 
 export type PredictedOutcome = "either" | "home" | "draw" | "away";
 export type MatchResult = "ALL" | "HOME_WON" | "AWAY_WON" | "DRAW";
 export type FixtureFilters = {
   continent: string; country: string; competition: string; forecast: string;
   team: string; status: string; outcome: PredictedOutcome;
-  minimumProbability: number | null; result: MatchResult;
+  minimumProbability: number | null; result: MatchResult; rivalry: RivalryFilter;
 };
 export const DEFAULT_FIXTURE_FILTERS: FixtureFilters = {
   continent: "", country: "", competition: "", forecast: "", team: "", status: "ALL",
-  outcome: "either", minimumProbability: null, result: "ALL",
+  outcome: "either", minimumProbability: null, result: "ALL", rivalry: "",
 };
 
 export function filterFixtureGroups(groups: FixtureGroup[], filters: FixtureFilters): FixtureGroup[] {
@@ -29,7 +30,8 @@ function matchesFixture(fixture: Fixture, filters: FixtureFilters) {
   const matchesTeam = [fixture.home.name, fixture.away.name].some((name) => name.toLocaleLowerCase().includes(query));
   return matchesTeam && matchesStatus(fixture, filters.status)
     && (!filters.forecast || fixture.forecast_availability === filters.forecast)
-    && matchesProbability(fixture, filters) && matchesResult(fixture, filters.result);
+    && matchesProbability(fixture, filters) && matchesResult(fixture, filters.result)
+    && matchesRivalryFilter(fixture.rivalry, filters.rivalry);
 }
 
 function matchesStatus(fixture: Fixture, status: string) {

@@ -64,6 +64,8 @@ from football.providers.pitchapi import (
     UrllibPitchApiTransport,
     normalize_pitchapi_matches,
 )
+from football.rivalries.maintenance import MaintenanceRequest, run_maintenance
+from football.rivalries.registry import DEFAULT_REGISTRY_PATH, RegistryError
 from football.work.metrics import render_metrics
 
 _DATA_OPERATION_ERRORS = (
@@ -118,6 +120,17 @@ def build_parser() -> argparse.ArgumentParser:
     recovery.add_argument("--fixture-id", type=UUID)
     recovery.add_argument("--limit", type=int, default=8, help="maximum UTC dates per provider")
     recovery.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
+    rivalries = commands.add_parser(
+        "rivalry-maintenance",
+        help="import the rivalry registry, refresh team bindings and discover candidates",
+    )
+    rivalries.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY_PATH)
+    rivalries.add_argument("--discover", action=argparse.BooleanOptionalAction, default=None)
+    rivalries.add_argument(
         "--data-root",
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
@@ -283,8 +296,11 @@ def main(argv: list[str] | None = None) -> int:
             "external-match-audit": _run_external_match_audit,
             "external-contextual-backfill": _run_external_contextual_backfill,
         }[args.command](args)
-    if args.command == "refresh-competition-geography":
-        return _run_competition_geography(args)
+    if args.command in {"refresh-competition-geography", "rivalry-maintenance"}:
+        return {
+            "refresh-competition-geography": _run_competition_geography,
+            "rivalry-maintenance": _run_rivalry_maintenance,
+        }[args.command](args)
     if args.command in {
         "provider-mapping-review",
         "external-binding-review",
@@ -535,6 +551,18 @@ def _run_data_operation(args: argparse.Namespace) -> int:
         return 1
     print(json.dumps(result, sort_keys=True))
     return 1 if result.get("status") == "COMPLETED_WITH_ERRORS" else 0
+
+
+def _run_rivalry_maintenance(args: argparse.Namespace) -> int:
+    request = MaintenanceRequest(args.registry, args.data_root, args.discover)
+    try:
+        with psycopg.connect(args.database_url, autocommit=True) as connection:
+            result = run_maintenance(connection, request)
+    except (*_DATA_OPERATION_ERRORS, RegistryError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 1 if result["status"] == "COMPLETED_WITH_ERRORS" else 0
 
 
 def _live_fotmob_client(
