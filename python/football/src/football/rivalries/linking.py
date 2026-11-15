@@ -379,6 +379,7 @@ def _fits(
     for team in candidates.values():
         for token in frozenset().union(*team.names):
             index[token].append(team)
+    shared = _shared_words(candidates)
     fits = []
     for club in clubs.values():
         seen: set[UUID] = set()
@@ -388,9 +389,40 @@ def _fits(
                     continue
                 seen.add(team.team_id)
                 matched = name_fits(team.names, club)
-                if matched is not None:
+                if matched is not None and not _place_only(matched, team, shared):
                     fits.append((club.club_key, team.team_id, matched))
     return sorted(fits, key=lambda item: (item[0], str(item[1])))
+
+
+def _shared_words(candidates: Mapping[UUID, Candidate]) -> dict[tuple[str, str], set[str]]:
+    """Distinct team names per (country, word): a word in several names is a place."""
+    names: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for team in candidates.values():
+        label = " ".join(sorted(words(team.team_name)))
+        for country in frozenset().union(*(country_keys(c) for c in team.countries)):
+            for token in distinctive(words(team.team_name)):
+                names[(country, token)].add(label)
+    return names
+
+
+def _place_only(
+    matched: frozenset[str], team: Candidate, shared: Mapping[tuple[str, str], set[str]]
+) -> bool:
+    """True when the name's only distinctive word is also in another team's name there.
+
+    "FK Podgorica" fits "FK Buducnost Podgorica" by the city alone, and another
+    Podgorica team exists, so the city does not identify the club.
+    """
+    tokens = distinctive(matched)
+    if len(tokens) != 1:
+        return False
+    token = next(iter(tokens))
+    own = " ".join(sorted(words(team.team_name)))
+    return any(
+        names - {own}
+        for country in frozenset().union(*(country_keys(c) for c in team.countries))
+        if (names := shared.get((country, token)))
+    )
 
 
 def _meetings(
