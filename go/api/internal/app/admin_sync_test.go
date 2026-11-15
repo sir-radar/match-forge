@@ -65,7 +65,7 @@ func newAdminTestApp(runner SyncRunner) *App {
 }
 
 func TestCommandSyncRunnerShutdownCancelsAndWaitsForWorkers(t *testing.T) {
-	workerContext, cancelWorker := context.WithCancel(context.Background())
+	workerContext, cancelWorker := context.WithCancelCause(context.Background())
 	control := &syncRunControl{cancel: cancelWorker, done: make(chan struct{})}
 	runner := &CommandSyncRunner{active: map[string]*syncRunControl{"run-1": control}}
 	go func() {
@@ -79,6 +79,53 @@ func TestCommandSyncRunnerShutdownCancelsAndWaitsForWorkers(t *testing.T) {
 
 	if workerContext.Err() != context.Canceled {
 		t.Fatalf("worker context error = %v, want canceled", workerContext.Err())
+	}
+	if cause := syncRunInterruption(workerContext); cause != errRunInterruptedBySystem {
+		t.Fatalf("shutdown recorded as %v", cause)
+	}
+}
+
+// A restart, lost lease or deadline is not an operator stop. Before P03 every
+// interruption was recorded as "stopped by operator".
+func TestSyncRunInterruptionNamesTheCause(t *testing.T) {
+	parent, stopProcess := context.WithCancel(context.Background())
+	tests := []struct {
+		name   string
+		cancel func(context.CancelCauseFunc)
+		want   error
+		status string
+	}{
+		{"operator", func(cancel context.CancelCauseFunc) { cancel(errRunStoppedByOperator) }, errRunStoppedByOperator, "CANCELLED"},
+		{"lease", func(cancel context.CancelCauseFunc) { cancel(errRunLeaseLost) }, errRunLeaseLost, "FAILED"},
+		{"deadline", func(cancel context.CancelCauseFunc) { cancel(errRunLiveDeadlineExceeded) }, errRunLiveDeadlineExceeded, "FAILED"},
+		{"shutdown", func(cancel context.CancelCauseFunc) { cancel(errRunInterruptedBySystem) }, errRunInterruptedBySystem, "CANCELLED"},
+		{"process signal", func(context.CancelCauseFunc) { stopProcess() }, errRunInterruptedBySystem, "CANCELLED"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			run, cancel := context.WithCancelCause(parent)
+			defer cancel(nil)
+			test.cancel(cancel)
+			// A later cause never replaces the first one.
+			cancel(errRunLeaseLost)
+			cause := syncRunInterruption(run)
+			if cause != test.want || syncRunInterruptionStatus(cause) != test.status {
+				t.Fatalf("cause = %v status = %s", cause, syncRunInterruptionStatus(cause))
+			}
+		})
+	}
+}
+
+func TestLiveRunDeadlineAppliesOnlyToLiveLanes(t *testing.T) {
+	for _, syncType := range []SyncType{SyncFotMob, SyncPitchAPI} {
+		if !liveSyncLane(syncType) {
+			t.Fatalf("%s must be a live lane", syncType)
+		}
+	}
+	for _, syncType := range []SyncType{SyncHistoryBackfill, SyncResultRecovery, SyncPublicReports, SyncForecastRefresh, SyncExternalSettlement, SyncManualBackup} {
+		if liveSyncLane(syncType) {
+			t.Fatalf("%s must not get the live deadline", syncType)
+		}
 	}
 }
 
@@ -246,6 +293,57 @@ func TestCommandFailureIncludesLastLogLine(t *testing.T) {
 	failure := commandFailure(errors.New("exit status 1"), logFile)
 	if failure.Error() != "exit status 1: error: OpenFootball fetch failed" {
 		t.Fatalf("failure = %q", failure)
+	}
+}
+
+func TestCommandFailureRecordsCauseNotPostgresContext(t *testing.T) {
+	tests := []struct {
+		name string
+		log  string
+		want string
+	}{
+		{
+			name: "fenced publication",
+			log: "progress\nerror: sync worker ownership lost\n" +
+				"CONTEXT:  PL/pgSQL function authorize_worker_publication() line 16 at RAISE\n" +
+				"SQL statement \"SELECT football.authorize_worker_publication()\"\n" +
+				"PL/pgSQL function check_worker_publication() line 3 at PERFORM\n",
+			want: "exit status 1: error: sync worker ownership lost",
+		},
+		{
+			name: "schema ahead of code",
+			log: "error: relation \"football.external_prediction_context_current\" does not exist\n" +
+				"LINE 58:         LEFT JOIN football.external_prediction_context_curre...\n" +
+				"                           ^\n",
+			want: "exit status 1: error: relation \"football.external_prediction_context_current\" does not exist",
+		},
+		{
+			name: "python traceback",
+			log: "Traceback (most recent call last):\n  File \"storage.py\", line 202, in _call\n" +
+				"    raise WorkLeaseLost(\"work lease ownership lost\") from error\n" +
+				"football.work.storage.WorkLeaseLost: work lease ownership lost\n",
+			want: "exit status 1: football.work.storage.WorkLeaseLost: work lease ownership lost",
+		},
+		{
+			name: "no stated cause keeps last line",
+			log:  "progress\nlast message\n   ^\n",
+			want: "exit status 1: last message",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			logFile, err := os.CreateTemp(t.TempDir(), "sync-run-*.log")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer logFile.Close()
+			if _, err = logFile.WriteString(test.log); err != nil {
+				t.Fatal(err)
+			}
+			if failure := commandFailure(errors.New("exit status 1"), logFile); failure.Error() != test.want {
+				t.Fatalf("failure = %q, want %q", failure, test.want)
+			}
+		})
 	}
 }
 

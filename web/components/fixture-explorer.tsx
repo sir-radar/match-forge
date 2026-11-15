@@ -163,9 +163,20 @@ function fixtureStateLabel(fixture: Fixture) {
   return `${label}${fixture.stale || fixture.freshness === "STALE" ? " · stale" : ""}`;
 }
 
+const MISSING_SCORE_TEXT: Record<string, string> = {
+  AWAITING_PROVIDER_UPDATE: "Awaiting score from provider",
+  SOURCE_NOT_COVERED: "No live score source for this match",
+  IDENTITY_REVIEW_REQUIRED: "Score held for identity review",
+  SOURCE_FRESHNESS_UNKNOWN: "Live score not checked recently",
+};
+
+function missingScoreText(fixture: Fixture) {
+  return (fixture.score_availability && MISSING_SCORE_TEXT[fixture.score_availability]) || "Score unavailable";
+}
+
 function fixtureScore(fixture: Fixture) {
   if ((!isActive(fixture) && !["FINISHED", "SUSPENDED", "INTERRUPTED"].includes(fixture.status)) || fixture.home_score === null || fixture.away_score === null) {
-    return isActive(fixture) ? "Score unavailable" : "";
+    return isActive(fixture) ? missingScoreText(fixture) : "";
   }
   return `${fixture.home_score}–${fixture.away_score}`;
 }

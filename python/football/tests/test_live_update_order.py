@@ -99,3 +99,52 @@ def test_verified_start_is_a_football_milestone_without_an_optional_clock() -> N
     for status in ("LIVE", "HALF_TIME"):
         started = replace(current, status=status, home_score=0, away_score=0)
         assert live_update_order(current, started) == "NEWER"
+
+
+def _null_live(**changes: object) -> LiveUpdate:
+    values: dict[str, object] = {
+        "provider": "fotmob",
+        "status": "LIVE",
+        "home_score": None,
+        "away_score": None,
+        "minute": None,
+        "added_time": None,
+        "source_updated_at": None,
+        "known_by": datetime(2026, 11, 15, 15, 5, tzinfo=UTC),
+    }
+    values.update(changes)
+    return LiveUpdate(**values)  # type: ignore[arg-type]
+
+
+def test_first_verified_score_fills_a_live_fixture_without_a_clock() -> None:
+    # P03 live audit: LIVE with no score, then a score without minute or update time.
+    current = _null_live()
+    for home, away in ((0, 0), (2, 1)):
+        incoming = _null_live(provider="pitchapi", home_score=home, away_score=away)
+        assert live_update_order(current, incoming) == "NEWER"
+    half_time = _null_live(status="HALF_TIME")
+    assert live_update_order(half_time, _null_live(home_score=1, away_score=0)) == "NEWER"
+
+
+def test_first_score_rule_never_overrides_held_scores_clocks_or_lifecycle() -> None:
+    held = _null_live(home_score=1, away_score=0)
+    # A different held score still needs a clock to be replaced.
+    assert live_update_order(held, _null_live(home_score=0, away_score=0)) == "UNORDERED"
+    # A null incoming state is never a score.
+    assert live_update_order(_null_live(), _null_live(minute=30)) == "UNORDERED"
+    # A provider clock proving the incoming state older still wins.
+    timed = _null_live(
+        source_updated_at=datetime(2026, 11, 15, 15, 4, tzinfo=UTC),
+    )
+    older = _null_live(
+        home_score=1,
+        away_score=0,
+        source_updated_at=datetime(2026, 11, 15, 15, 3, tzinfo=UTC),
+        known_by=datetime(2026, 11, 15, 15, 3, 30, tzinfo=UTC),
+    )
+    assert live_update_order(timed, older) == "STALE"
+    # A suspended or interrupted fixture is not filled from an unordered score.
+    assert (
+        live_update_order(_null_live(status="SUSPENDED"), _null_live(home_score=1, away_score=0))
+        == "UNORDERED"
+    )

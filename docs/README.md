@@ -22,7 +22,7 @@ Every file marked *proposed* under `docs/` is a proposal, not an approval. A sta
 
 - [PLAN.md](../PLAN.md): the control-plane roadmap and gate sequence.
 - [Post-redesign product roadmap (F0–F11)](../MatchForge_Post_Redesign_Extensible_Football_Product_Implementation_Plan_v2_2026-11-09.md): follow-on product work. It sits under PLAN.md's gates and needs its own task authorization.
-- [Unified architecture investigation](architecture/unified-redesign-2026-11-10/README.md): planning recommendations from 10 November, with its [roadmap](architecture/unified-redesign-2026-11-10/roadmap.md), the proposed [P09-01 historical-completeness plan](architecture/unified-redesign-2026-11-10/p09-01-historical-completeness-plan.md) and [ADR 0005](adr/0005-unified-architecture-evolution.md).
+- [Unified architecture investigation](architecture/unified-redesign-2026-11-10/README.md): planning recommendations from 10 November, with its [roadmap](architecture/unified-redesign-2026-11-10/roadmap.md), the proposed [P09-01 historical-completeness plan](architecture/unified-redesign-2026-11-10/p09-01-historical-completeness-plan.md), the proposed [P03 follow-up and rollout gate](architecture/unified-redesign-2026-11-10/p03-follow-up.md) and [ADR 0005](adr/0005-unified-architecture-evolution.md).
 - The original 21 September plan, including its phase deliverables, is archived in [supplied-plan-2026-09-21.md](references/supplied-plan-2026-09-21.md). Comparison material only.
 
 ## Architecture / data
@@ -74,6 +74,7 @@ Every file marked *proposed* under `docs/` is a proposal, not an approval. A sta
 - Football-Data.co.uk raw-file binding and path-digest guard rehearsal on a restored copy, 12 November 2026 (not an owner decision): [evidence](evidence/fduk-binding-rehearsal-2026-11-12.json)
 
 - [Pre-P03 acquisition audit](evidence/pre-p03-acquisition-audit-2026-11-13.md), [recovery verification](evidence/pre-p03-recovery-verification-2026-11-14.md), [PR #230 integration](evidence/pre-p03-pr230-integration-2026-11-14.md), [operating rollout](evidence/pre-p03-operating-rollout-2026-11-14.json), [recovery batches and identity](evidence/pre-p03-recovery-batches-and-identity-2026-11-14.json), [identity remediation](evidence/pre-p03-identity-remediation-2026-11-14.json), [identity-mapping evidence rehearsal](evidence/identity-mapping-evidence-rehearsal-2026-11-14.md), [scheduled recovery](evidence/pre-p03-scheduled-recovery-2026-11-14.json), [identity-mapping admission decision](evidence/owner-decision-authorize-pre-p03-identity-mapping-admission-2026-11-14.json), [historical result recovery investigation](evidence/historical-result-recovery-investigation-2026-11-15.md) with its [before-state](evidence/historical-result-recovery-before-2026-11-15.json), [rollout plan](evidence/historical-result-recovery-rollout-plan-2026-11-15.md) and [result recovery handoff](architecture/unified-redesign-2026-11-10/PRE_P03_PROVIDER_AND_RESULT_RECOVERY_HANDOFF.md)
+- [P03 backend synchronization evidence](evidence/p03-backend-synchronization-2026-11-15.json) and [owner decision](evidence/owner-decision-authorize-p03-backend-synchronization-2026-11-15.json)
 
 ## Engineering standards
 

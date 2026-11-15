@@ -297,6 +297,32 @@ def source_date_review(row: dict[str, Any]) -> tuple[date | None, str]:
     return source_date, "VERIFIED" if source_date == row["prediction_date"] else "MISMATCH"
 
 
+CONTEXT_PENDING_DAY_LIMIT = 64
+
+
+def expand_context_pending_days(
+    connection: Connection[Any], *, day_limit: int = CONTEXT_PENDING_DAY_LIMIT
+) -> int:
+    """Turn coalesced catalogue days into prediction refreshes (P03-02).
+
+    A database that has not applied 202611170200 still queues refreshes
+    directly from its triggers, so the step is skipped there.
+    """
+    if type(day_limit) is not int or not 1 <= day_limit <= CONTEXT_PENDING_DAY_LIMIT:
+        raise ValueError(f"pending day limit must be between 1 and {CONTEXT_PENDING_DAY_LIMIT}")
+    with connection.transaction(), connection.cursor() as cursor:
+        row = cursor.execute(
+            "SELECT to_regprocedure("
+            "'football.expand_external_context_pending_days(integer)') IS NOT NULL"
+        ).fetchone()
+        if not row or not row[0]:
+            return 0
+        queued = cursor.execute(
+            "SELECT football.expand_external_context_pending_days(%s)", (day_limit,)
+        ).fetchone()
+    return int(queued[0]) if queued else 0
+
+
 def settle_pending_predictions(
     connection: Connection[Any],
     requested_at: datetime,
@@ -308,6 +334,7 @@ def settle_pending_predictions(
         raise ValueError("external settlement requires an aware request time")
     if type(limit) is not int or not 1 <= limit <= SETTLEMENT_BATCH_LIMIT:
         raise ValueError("external settlement limit must be between 1 and 128")
+    expand_context_pending_days(connection)
     with connection.transaction(), connection.cursor() as cursor:
         selected = cursor.execute(
             """SELECT prediction_id FROM football.external_prediction_refresh_work

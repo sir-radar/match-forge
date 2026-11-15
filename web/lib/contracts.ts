@@ -59,6 +59,7 @@ export type Fixture = {
   stale: boolean;
   lifecycle_state: FixtureLifecycle;
   recovery_blocker?: RecoveryBlocker;
+  score_availability?: ScoreAvailability;
   goal_scorers: LiveEvent[];
   rivalry: FixtureRivalry | null;
 };
@@ -996,6 +997,7 @@ function parseFixture(value: unknown): Fixture {
     freshness: parseFreshness(item.freshness),
     stale: item.stale === undefined ? false : boolean(item.stale, "stale"),
     ...parseLifecycle(item),
+    ...(isScoreAvailability(item.score_availability) ? { score_availability: item.score_availability } : {}),
     goal_scorers: item.goal_scorers === undefined ? [] : array(item.goal_scorers, "goal_scorers").map(parseLiveEvent),
     rivalry: parseFixtureRivalry(item.rivalry),
   };
@@ -1364,4 +1366,12 @@ export function parseRivalryTeams(value: unknown): RivalryTeam[] {
     const team = object(entry, "team");
     return { team_id: text(team.team_id, "team_id"), name: text(team.name, "name"), country: nullableText(team.country, "country"), bound_club: nullableText(team.bound_club, "bound_club") };
   });
+}
+
+export const SCORE_AVAILABILITY = ["AVAILABLE", "AWAITING_PROVIDER_UPDATE", "SOURCE_NOT_COVERED", "IDENTITY_REVIEW_REQUIRED", "SOURCE_FRESHNESS_UNKNOWN"] as const;
+export type ScoreAvailability = (typeof SCORE_AVAILABILITY)[number];
+
+// Unknown codes from a newer API are dropped, so the row falls back to the generic text.
+function isScoreAvailability(value: unknown): value is ScoreAvailability {
+  return typeof value === "string" && (SCORE_AVAILABILITY as readonly string[]).includes(value);
 }

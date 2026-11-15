@@ -112,7 +112,8 @@ func (store *PostgresProductStore) Fixtures(ctx context.Context, filters Fixture
 		       recovery.fixture_id IS NOT NULL, pf.identity_status = 'VERIFIED',
 		       COALESCE(recovery.routed, false), COALESCE(recovery.checks, 0),
 		       COALESCE(recovery.active, 0), COALESCE(recovery.conflict, false),
-		       COALESCE(recovery.identity, false), COALESCE(recovery.window_expired, false)
+		       COALESCE(recovery.identity, false), COALESCE(recovery.window_expired, false),
+		       coverage.identity_status, coverage.live_provider_bound
 		FROM football.product_serving_fixtures pf
 		JOIN football.product_competitions pc ON pc.competition_id = pf.competition_id
 		JOIN football.product_teams ht ON ht.team_id = pf.home_team_id
@@ -149,6 +150,18 @@ func (store *PostgresProductStore) Fixtures(ctx context.Context, filters Fixture
 		LEFT JOIN LATERAL (` + recoverySignalSQL + `) recovery
 		  ON pf.status IN ('SCHEDULED','LIVE','HALF_TIME','SUSPENDED','INTERRUPTED')
 		 AND pf.kickoff_at < clock_timestamp() - interval '4 hours'
+		LEFT JOIN LATERAL (
+			-- Score diagnostics only for in-play fixtures still missing a score.
+			SELECT canonical.identity_status, EXISTS (
+				SELECT 1 FROM football.product_provider_fixture_observations bound
+				WHERE bound.canonical_fixture_id = pf.fixture_id
+				  AND bound.provider_code IN ('fotmob','pitchapi')
+			) AS live_provider_bound
+			FROM football.product_fixtures canonical
+			WHERE canonical.fixture_id = pf.fixture_id
+			  AND COALESCE(observation.home_score, pf.home_score) IS NULL
+			  AND COALESCE(observation.canonical_status, pf.status) IN ('LIVE','HALF_TIME','SUSPENDED','INTERRUPTED')
+		) coverage ON true
 		WHERE pf.kickoff_at >= $1 AND pf.kickoff_at < $2
 		  AND NULLIF(lower(btrim(pc.season_label)), '') <> 'unknown'
 `
@@ -173,11 +186,12 @@ func (store *PostgresProductStore) Fixtures(ctx context.Context, filters Fixture
 	indexes := map[string]int{}
 	now := time.Now()
 	for rows.Next() {
-		competition, fixture, recovery, err := scanFixture(rows)
+		competition, fixture, signals, err := scanFixture(rows)
 		if err != nil {
 			return nil, err
 		}
-		fixture.LifecycleState, fixture.RecoveryBlocker = lifecycleState(fixture.Status, fixture.KickoffAt, now, recovery)
+		fixture.LifecycleState, fixture.RecoveryBlocker = lifecycleState(fixture.Status, fixture.KickoffAt, now, signals.recovery)
+		fixture.ScoreAvailability = scoreAvailability(fixture, now, signals.identityStatus, signals.liveProviderBound)
 		index, exists := indexes[competition.ID]
 		if !exists {
 			index = len(groups)
@@ -763,7 +777,16 @@ func scanCompetition(row pgx.CollectableRow) (Competition, error) {
 	return item, err
 }
 
-func scanFixture(row pgx.Row) (Competition, Fixture, *RecoverySignal, error) {
+// fixtureSignals carries the evidence the Fixtures loop needs to derive the
+// presentation fields with one clock: result recovery for an overdue fixture and
+// live-score coverage for an in-play one without a score.
+type fixtureSignals struct {
+	recovery          *RecoverySignal
+	identityStatus    *string
+	liveProviderBound *bool
+}
+
+func scanFixture(row pgx.Row) (Competition, Fixture, fixtureSignals, error) {
 	var competition Competition
 	var fixture Fixture
 	var sourceJSON, probabilities, eventJSON []byte
@@ -772,6 +795,7 @@ func scanFixture(row pgx.Row) (Competition, Fixture, *RecoverySignal, error) {
 	var homeMean, awayMean *float64
 	var overdue bool
 	var recovery RecoverySignal
+	var signals fixtureSignals
 	var rivalry rivalryRow
 	err := row.Scan(
 		&competition.ID, &competition.Name, &competition.Country, &competition.Continent,
@@ -791,18 +815,19 @@ func scanFixture(row pgx.Row) (Competition, Fixture, *RecoverySignal, error) {
 		&rivalry.ID, &rivalry.Name, &rivalry.Kind, &rivalry.Types, &rivalry.Summary,
 		&overdue, &recovery.Verified, &recovery.Routed, &recovery.Checks, &recovery.Active,
 		&recovery.Conflict, &recovery.Identity, &recovery.Window,
+		&signals.identityStatus, &signals.liveProviderBound,
 	)
 	if err == nil {
 		err = decodeFixture(&competition, &fixture, sourceJSON, forecastID, homeMean, awayMean, probabilities, eventJSON, eventProvider)
 	}
 	if err != nil {
-		return Competition{}, Fixture{}, nil, err
+		return Competition{}, Fixture{}, fixtureSignals{}, err
 	}
 	fixture.Rivalry = rivalry.value()
-	if !overdue {
-		return competition, fixture, nil, nil
+	if overdue {
+		signals.recovery = &recovery
 	}
-	return competition, fixture, &recovery, nil
+	return competition, fixture, signals, nil
 }
 
 func decodeFixture(competition *Competition, fixture *Fixture, sourceJSON []byte, forecastID *string,
