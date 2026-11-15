@@ -949,15 +949,17 @@ def _selection(
 
 
 def project_score_markets(
-    grid: ScoreGrid, published: Mapping[str, float] | None = None
+    grid: ScoreGrid,
+    published: Mapping[str, float] | None = None,
+    markets: Sequence[Market] | None = None,
 ) -> list[dict[str, Any]]:
-    """Project every score-derived market; published scalars win when consistent."""
+    """Project score-derived markets; published scalars win when consistent."""
     values = dict(published or {})
     for key, value in values.items():
         if isinstance(value, bool) or not math.isfinite(value) or not 0 <= value <= 1:
             raise ValueError(f"published probability {key} must be a finite value in [0,1]")
     rows = []
-    for market in score_markets():
+    for market in score_markets() if markets is None else markets:
         rows.append(
             {
                 "market_id": market.market_id,

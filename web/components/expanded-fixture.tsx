@@ -28,7 +28,7 @@ export function ExpandedFixture({ fixture, competition }: { fixture: Fixture; co
       <ProbabilityBar values={fixture.forecast.probabilities} />
       <div className="expected-goals"><span><small>{fixture.home.name} expected goals</small><b>{fixture.forecast.expected_home_goals.toFixed(2)}</b></span><span><small>{fixture.away.name} expected goals</small><b>{fixture.forecast.expected_away_goals.toFixed(2)}</b></span></div>
     </section>}
-    <MatchAnalysisTabs fixture={fixture} resources={resources} />
+    <MatchAnalysisTabs fixture={fixture} resources={resources} competitionId={competition.id} />
     <div className="integrity-note"><Icon name="verified" /><b>Model boundary</b><span>H2H, form, standings, and external selections are context only. They do not change this stored forecast.</span></div>
   </div>;
 }
@@ -85,7 +85,7 @@ function useMatchAnalysisResources(fixture: Fixture): AnalysisResources {
 
 }
 
-function MatchAnalysisTabs({ fixture, resources }: { fixture: Fixture; resources: AnalysisResources }) {
+function MatchAnalysisTabs({ fixture, resources, competitionId }: { fixture: Fixture; resources: AnalysisResources; competitionId: string }) {
   const [tab, setTab] = useState<Tab>(["LIVE", "HALF_TIME", "INTERRUPTED", "SUSPENDED"].includes(fixture.status) ? "Live Match" : "Overview");
   const tabsId = useId();
   const tabButtons = useRef<(HTMLButtonElement | null)[]>([]);
@@ -100,7 +100,7 @@ function MatchAnalysisTabs({ fixture, resources }: { fixture: Fixture; resources
     </div>
     {tabs.map((name, index) => <div key={name} id={`${tabsId}-panel-${index}`} role="tabpanel" aria-labelledby={`${tabsId}-tab-${index}`} tabIndex={0} hidden={tab !== name} className="tab-panel">
       {tab === name && <>
-      <TabContent tab={tab} fixture={fixture} resources={resources} />
+      <TabContent tab={tab} fixture={fixture} resources={resources} competitionId={competitionId} />
       {tab === "Live Match" && live.error && <ResourceError message={live.error} retry={live.retry} />}
       <AnalysisStatus tab={tab} hasForecast={fixture.forecast !== null} context={context} forecast={forecast} />
       </>}
@@ -108,11 +108,11 @@ function MatchAnalysisTabs({ fixture, resources }: { fixture: Fixture; resources
   </>;
 }
 
-function TabContent({ tab, fixture, resources }: { tab: Tab; fixture: Fixture; resources: AnalysisResources }) {
+function TabContent({ tab, fixture, resources, competitionId }: { tab: Tab; fixture: Fixture; resources: AnalysisResources; competitionId: string }) {
   const content: Record<Tab, ReactNode> = {
     "Live Match": resources.live.error && resources.live.data === null ? null : <LiveMatchPanel fixture={fixture} live={resources.live.data} />,
     "Overview": <Overview fixture={fixture} forecast={resources.forecast.data} context={resources.context} interpretation={resources.interpretation} />,
-    "Markets": <MarketsTab fixture={fixture} forecast={resources.forecast.data} interpretation={resources.interpretation} />,
+    "Markets": <MarketsTab fixture={fixture} forecast={resources.forecast.data} interpretation={resources.interpretation} competitionId={competitionId} />,
     "Score matrix": <ScoreMatrix forecast={resources.forecast.data} />,
     "H2H context": <H2H fixture={fixture} context={resources.context.data} />,
     "Team statistics": <TeamStatistics fixture={fixture} context={resources.context.data} />,
@@ -191,9 +191,9 @@ function contextPlaceholder(context: Resource<MatchContext>) {
   return "No qualified match history";
 }
 
-function MarketsTab({ fixture, forecast, interpretation }: { fixture: Fixture; forecast: Forecast | null; interpretation: Resource<InterpretationResponse> }) {
+function MarketsTab({ fixture, forecast, interpretation, competitionId }: { fixture: Fixture; forecast: Forecast | null; interpretation: Resource<InterpretationResponse>; competitionId: string }) {
   if (!forecast) return <Markets forecast={forecast} />;
-  return <InterpretationState fixture={fixture} interpretation={interpretation} fallback={<Markets forecast={forecast} />} render={(value) => <MarketExplorer interpretation={value} teams={{ home: fixture.home.name, away: fixture.away.name }} />} />;
+  return <InterpretationState fixture={fixture} interpretation={interpretation} fallback={<Markets forecast={forecast} />} render={(value) => <MarketExplorer interpretation={value} teams={{ home: fixture.home.name, away: fixture.away.name }} competitionId={competitionId} />} />;
 }
 
 /** Valid empty states stay calm; only transport failures show an error with retry. */

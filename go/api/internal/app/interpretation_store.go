@@ -53,3 +53,51 @@ func (store *PostgresProductStore) ForecastInterpretation(
 	item.Interpretation = json.RawMessage(payload)
 	return item, nil
 }
+
+// MarketReliability serves the newest market-reliability report for a
+// competition. It is descriptive history, refreshed with the performance report.
+func (store *PostgresProductStore) MarketReliability(ctx context.Context, competitionID string) (MarketReliability, error) {
+	item := MarketReliability{CompetitionID: competitionID}
+	var payload []byte
+	var digest *string
+	var pending, known bool
+	err := store.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM football.product_competitions WHERE competition_id=$1::uuid),
+		       report.record_bytes, report.record_sha256,
+		       EXISTS (SELECT 1 FROM football.product_report_refresh_work work
+		               WHERE work.report_kind='MARKET_RELIABILITY' AND work.scope_id=$1::uuid
+		                 AND work.horizon='LATEST' AND work.generation>work.completed_generation)
+		FROM (SELECT 1) one
+		LEFT JOIN LATERAL (
+		    SELECT r.record_bytes, r.record_sha256 FROM football.product_read_reports r
+		    WHERE r.report_kind='MARKET_RELIABILITY' AND r.scope_id=$1::uuid AND r.horizon='LATEST'
+		    ORDER BY r.source_observed_at DESC, r.registered_at DESC, r.input_sha256 LIMIT 1
+		) report ON true`, competitionID,
+	).Scan(&known, &payload, &digest, &pending)
+	if err != nil {
+		return MarketReliability{}, productQueryError(err)
+	}
+	if !known {
+		return MarketReliability{}, errProductNotFound
+	}
+	item.Status = "NOT_GENERATED"
+	if pending {
+		item.Status = "PENDING"
+	}
+	if payload == nil {
+		return item, nil
+	}
+	var identity struct {
+		CompetitionID string `json:"competition_id"`
+	}
+	if err := decodeReadReport(payload, digest, &identity); err != nil {
+		return MarketReliability{}, err
+	}
+	if identity.CompetitionID != competitionID {
+		return MarketReliability{}, errors.New("stored market reliability identity mismatch")
+	}
+	// A newer report may be queued; the stored one is still the latest finished history.
+	item.Status = "AVAILABLE"
+	item.Reliability = json.RawMessage(payload)
+	return item, nil
+}

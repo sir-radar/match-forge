@@ -171,3 +171,68 @@ export function formatBounds(value: Bounds): string {
   const high = `${(value.upper * 100).toFixed(1)}%`;
   return low === high ? low : `${low}–${high}`;
 }
+
+export type ReliabilityRow = {
+  market_id: string;
+  parameters: Record<string, string | number>;
+  selection: string;
+  matches: number;
+  excluded_ranges: number;
+  sample: "INSUFFICIENT" | "SMALL" | "ADEQUATE";
+  mean_probability: number | null;
+  observed_rate: number | null;
+  brier: number | null;
+  bins: { lower: number; upper: number; matches: number; mean_probability: number; observed_rate: number }[];
+};
+export type MarketReliabilityResponse = {
+  competition_id: string;
+  status: "AVAILABLE" | "PENDING" | "NOT_GENERATED";
+  reliability: { matches: number; inconsistent_forecasts: number; dependence: string; selections: ReliabilityRow[] } | null;
+};
+
+function count(value: unknown, field: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) fail(field);
+  return value;
+}
+function optionalProbability(value: unknown, field: string): number | null { return value === null ? null : probability(value, field); }
+
+export function parseMarketReliability(value: unknown): MarketReliabilityResponse {
+  const item = object(value, "reliability response");
+  const status = choice(item.status, ["AVAILABLE", "PENDING", "NOT_GENERATED"] as const, "reliability status");
+  const competition = text(item.competition_id, "competition_id");
+  if (status !== "AVAILABLE") {
+    if (item.reliability !== null) fail("reliability status");
+    return { competition_id: competition, status, reliability: null };
+  }
+  const report = object(item.reliability, "reliability");
+  if (report.competition_id !== competition) fail("reliability identity");
+  return {
+    competition_id: competition,
+    status,
+    reliability: {
+      matches: count(report.matches, "matches"),
+      inconsistent_forecasts: count(report.inconsistent_forecasts, "inconsistent_forecasts"),
+      dependence: text(report.dependence, "dependence"),
+      selections: array(report.selections, "selections").map((entry) => {
+        const row = object(entry, "reliability row");
+        const parameters: Record<string, string | number> = {};
+        for (const [key, parameter] of Object.entries(object(row.parameters, "parameters"))) {
+          if (typeof parameter !== "string" && typeof parameter !== "number") fail("parameter");
+          parameters[key] = parameter;
+        }
+        return {
+          market_id: text(row.market_id, "market_id"), parameters, selection: text(row.selection, "selection"),
+          matches: count(row.matches, "matches"), excluded_ranges: count(row.excluded_ranges, "excluded_ranges"),
+          sample: choice(row.sample, ["INSUFFICIENT", "SMALL", "ADEQUATE"] as const, "sample"),
+          mean_probability: optionalProbability(row.mean_probability, "mean_probability"),
+          observed_rate: optionalProbability(row.observed_rate, "observed_rate"),
+          brier: optionalProbability(row.brier, "brier"),
+          bins: array(row.bins, "bins").map((bin) => {
+            const b = object(bin, "bin");
+            return { lower: probability(b.lower, "bin lower"), upper: probability(b.upper, "bin upper"), matches: count(b.matches, "bin matches"), mean_probability: probability(b.mean_probability, "bin mean"), observed_rate: probability(b.observed_rate, "bin observed") };
+          }),
+        };
+      }),
+    },
+  };
+}

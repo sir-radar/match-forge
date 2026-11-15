@@ -82,6 +82,19 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { description: The forecast does not belong to the fixture or does not exist }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/competitions/{competition_id}/market-reliability:
+    get:
+      operationId: getMarketReliability
+      description: >-
+        Descriptive history of headline score-derived selections for one competition,
+        built from the settled forecasts behind the LATEST performance report. Rows share
+        matches and are correlated; small samples are flagged, not hidden.
+      parameters: [ { $ref: '#/components/parameters/CompetitionId' } ]
+      responses:
+        '200': { description: Reliability state and stored record, content: { application/json: { schema: { $ref: '#/components/schemas/MarketReliabilityResponse' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { description: Unknown competition }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /v1/competitions/{competition_id}/standings:
     get:
       operationId: getStandings
@@ -1072,6 +1085,39 @@ components:
                     source: { type: string, enum: [PUBLISHED_PROBABILITY, SCORE_DISTRIBUTION] }
         market_publication: { type: object }
         unavailable: { type: array, items: { type: object } }
+    MarketReliabilityResponse:
+      type: object
+      required: [competition_id, status, reliability]
+      properties:
+        competition_id: { type: string, format: uuid }
+        status: { type: string, enum: [AVAILABLE, PENDING, NOT_GENERATED] }
+        reliability:
+          oneOf:
+            - { type: 'null' }
+            - type: object
+              required: [competition_id, analytics_policy_version, matches, inconsistent_forecasts, dependence, selections]
+              properties:
+                competition_id: { type: string, format: uuid }
+                analytics_policy_version: { type: string, const: pre-match-revisions-v2 }
+                matches: { type: integer, minimum: 0 }
+                inconsistent_forecasts: { type: integer, minimum: 0 }
+                dependence: { type: string }
+                selections:
+                  type: array
+                  items:
+                    type: object
+                    required: [market_id, parameters, selection, matches, excluded_ranges, sample, mean_probability, observed_rate, brier, bins]
+                    properties:
+                      market_id: { type: string }
+                      parameters: { type: object }
+                      selection: { type: string }
+                      matches: { type: integer, minimum: 0 }
+                      excluded_ranges: { type: integer, minimum: 0 }
+                      sample: { type: string, enum: [INSUFFICIENT, SMALL, ADEQUATE] }
+                      mean_probability: { type: [number, 'null'] }
+                      observed_rate: { type: [number, 'null'] }
+                      brier: { type: [number, 'null'] }
+                      bins: { type: array, items: { type: object } }
     ProbabilityBounds:
       type: object
       required: [lower, upper]

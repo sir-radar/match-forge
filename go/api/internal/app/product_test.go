@@ -305,3 +305,35 @@ func TestForecastInterpretationAPI(t *testing.T) {
 		})
 	}
 }
+
+type reliabilityStoreStub struct {
+	unavailableProductStore
+}
+
+func (reliabilityStoreStub) MarketReliability(_ context.Context, competitionID string) (MarketReliability, error) {
+	if competitionID == "33333333-3333-5333-8333-333333333333" {
+		return MarketReliability{}, errProductNotFound
+	}
+	return MarketReliability{CompetitionID: competitionID, Status: "AVAILABLE", Reliability: []byte(`{"selections":[]}`)}, nil
+}
+
+func TestMarketReliabilityAPI(t *testing.T) {
+	application := New(
+		Config{AllowedOrigin: "http://127.0.0.1:3000"},
+		slog.New(slog.NewTextHandler(io.Discard, nil)), readinessStub{}, reliabilityStoreStub{},
+	)
+	for path, expected := range map[string]struct {
+		status int
+		body   string
+	}{
+		"/v1/competitions/11111111-1111-5111-8111-111111111111/market-reliability": {http.StatusOK, `"reliability":{"selections":[]}`},
+		"/v1/competitions/33333333-3333-5333-8333-333333333333/market-reliability": {http.StatusNotFound, `not found`},
+		"/v1/competitions/nope/market-reliability":                                 {http.StatusBadRequest, `invalid competition_id`},
+	} {
+		response := httptest.NewRecorder()
+		application.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != expected.status || !strings.Contains(response.Body.String(), expected.body) {
+			t.Fatalf("%s = %d %s", path, response.Code, response.Body.String())
+		}
+	}
+}

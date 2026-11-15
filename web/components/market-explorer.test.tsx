@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ForecastReading, MarketExplorer } from "@/components/market-explorer";
 import { formatBounds, parseInterpretationResponse, withTeams } from "@/lib/interpretation";
 import record from "@/lib/fixtures/forecast-interpretation-v1.json";
@@ -114,5 +114,36 @@ describe("MarketExplorer", () => {
     expect(within(region).getByText(/Corner predictions are not yet available/)).toBeInTheDocument();
     expect(within(region).queryByText(/%/)).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Most probable supported outcomes" })).not.toBeInTheDocument();
+  });
+});
+
+describe("historical reliability", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const row = { market_id: "RESULT_1X2", parameters: {}, selection: "HOME", matches: 43, excluded_ranges: 0, sample: "INSUFFICIENT", mean_probability: 0.454, observed_rate: 0.349, brier: 0.222, bins: [] };
+  const payload = { competition_id: "competition-1", status: "AVAILABLE", reliability: { competition_id: "competition-1", analytics_policy_version: "pre-match-revisions-v2", matches: 43, inconsistent_forecasts: 0, dependence: "Each settled match counts once in every row. Rows are correlated and are not independent evidence.", selections: [row] } };
+
+  it("loads only when opened and flags small samples instead of hiding them", async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify(payload), { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    render(<MarketExplorer interpretation={interpretation} teams={teams} competitionId="competition-1" />);
+    expect(fetch).not.toHaveBeenCalled();
+    const summary = screen.getByText("How these markets have performed in this competition");
+    const details = summary.closest("details")!;
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+    expect(await screen.findByText("Too few settled matches to judge")).toBeInTheDocument();
+    expect(screen.getByText(/Rows are correlated/)).toBeInTheDocument();
+    expect(screen.getByText("Home win")).toBeInTheDocument();
+    expect(String(fetch.mock.calls[0][0])).toContain("/v1/competitions/competition-1/market-reliability");
+  });
+
+  it("treats a pending report as a state, not an error", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ competition_id: "competition-1", status: "PENDING", reliability: null }), { status: 200 })));
+    render(<MarketExplorer interpretation={interpretation} teams={teams} competitionId="competition-1" />);
+    const details = screen.getByText("How these markets have performed in this competition").closest("details")!;
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+    expect(await screen.findByText(/being prepared/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

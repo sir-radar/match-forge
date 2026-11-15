@@ -26,6 +26,7 @@ from football.product.forecast_interpretation import forecast_interpretation
 from football.product.public_analytics import (
     POLICY_VERSION,
     PerformanceObservation,
+    market_reliability,
     performance_report,
     selection_agreement,
 )
@@ -34,7 +35,13 @@ from football.storage.locks import LockClass, LockRequest, acquire_locks
 from football.work.contracts import RetryClassification, RetryPolicy, WorkRequest, WorkType
 from football.work.storage import WorkLeaseLost, WorkRegistry
 
-REPORT_KINDS = ("PERFORMANCE", "CONTEXT", "COMPARISON", "INTERPRETATION")
+REPORT_KINDS = (
+    "PERFORMANCE",
+    "CONTEXT",
+    "COMPARISON",
+    "INTERPRETATION",
+    "MARKET_RELIABILITY",
+)
 _SOURCE_FUNCTIONS = {
     "CONTEXT": "public_context_source_v2",
     "COMPARISON": "public_comparison_source",
@@ -48,7 +55,7 @@ def _snapshot(connection: Connection[Any], kind: str, scope: UUID, horizon: str)
         cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         observed = cursor.execute("SELECT statement_timestamp() AS clock").fetchone()
         assert observed is not None
-        if kind == "PERFORMANCE":
+        if kind in ("PERFORMANCE", "MARKET_RELIABILITY"):
             row = cursor.execute(
                 "SELECT * FROM football.public_performance_source(%s,%s)",
                 (scope, MONITORING_HORIZONS[horizon]),
@@ -60,7 +67,11 @@ def _snapshot(connection: Connection[Any], kind: str, scope: UUID, horizon: str)
                 (scope, MONITORING_HORIZONS[horizon]),
             ).fetchall()
             records = tuple(PerformanceObservation.from_source(item) for item in source)
-            report = performance_report(str(scope), records, horizon=horizon)
+            report = (
+                performance_report(str(scope), records, horizon=horizon)
+                if kind == "PERFORMANCE"
+                else market_reliability(str(scope), records)
+            )
             manifest = [
                 {
                     key: _wire(value)
@@ -491,7 +502,7 @@ def run_pending_public_reports(
                 (limit,),
             ).fetchall()
         )
-        for kind in ("PERFORMANCE", "COMPARISON"):
+        for kind in ("PERFORMANCE", "COMPARISON", "MARKET_RELIABILITY"):
             selected.extend(
                 cursor.execute(
                     """SELECT report_kind,scope_id,horizon,generation
@@ -580,7 +591,7 @@ def _finish_refresh(
         cursor.execute("SELECT football.authorize_worker_publication()")
         complete = False
         if error is None:
-            if kind == "PERFORMANCE":
+            if kind in ("PERFORMANCE", "MARKET_RELIABILITY"):
                 row = cursor.execute(
                     "SELECT source_fingerprint FROM football.public_performance_source(%s,%s)",
                     (scope, MONITORING_HORIZONS[horizon]),

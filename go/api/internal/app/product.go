@@ -70,6 +70,7 @@ type ProductStore interface {
 	ForecastHistory(context.Context, string) ([]ForecastRevision, error)
 	Forecast(context.Context, string, string) (Forecast, error)
 	ForecastInterpretation(context.Context, string, string) (ForecastInterpretation, error)
+	MarketReliability(context.Context, string) (MarketReliability, error)
 	Standings(context.Context, string) ([]StandingRow, error)
 	Performance(context.Context, string, string) (Performance, error)
 	Performances(context.Context, PerformanceFilters) (PerformancePage, error)
@@ -99,6 +100,9 @@ func (unavailableProductStore) Forecast(context.Context, string, string) (Foreca
 }
 func (unavailableProductStore) ForecastInterpretation(context.Context, string, string) (ForecastInterpretation, error) {
 	return ForecastInterpretation{}, errProductUnavailable
+}
+func (unavailableProductStore) MarketReliability(context.Context, string) (MarketReliability, error) {
+	return MarketReliability{}, errProductUnavailable
 }
 func (unavailableProductStore) Standings(context.Context, string) ([]StandingRow, error) {
 	return nil, errProductUnavailable
@@ -278,6 +282,14 @@ type ForecastInterpretation struct {
 	ForecastID     string          `json:"forecast_id"`
 	Status         string          `json:"status"`
 	Interpretation json.RawMessage `json:"interpretation"`
+}
+
+// MarketReliability carries the Python-built history of headline market
+// selections for one competition, unchanged.
+type MarketReliability struct {
+	CompetitionID string          `json:"competition_id"`
+	Status        string          `json:"status"`
+	Reliability   json.RawMessage `json:"reliability"`
 }
 
 type FormMatch struct {
@@ -692,6 +704,16 @@ func (application *App) forecastInterpretation(response http.ResponseWriter, req
 		application.publicError(response, http.StatusNotFound, "forecast not found")
 		return
 	}
+	application.respondProduct(response, item, err)
+}
+
+func (application *App) marketReliability(response http.ResponseWriter, request *http.Request) {
+	competitionID := request.PathValue("competition_id")
+	if !canonicalIDPattern.MatchString(competitionID) {
+		application.publicError(response, http.StatusBadRequest, "invalid competition_id")
+		return
+	}
+	item, err := application.product.MarketReliability(request.Context(), competitionID)
 	application.respondProduct(response, item, err)
 }
 

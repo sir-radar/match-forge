@@ -1,7 +1,11 @@
 "use client";
 
-import { useId, useMemo, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import { Slider } from "@/components/ui/slider";
+import { ResourceError, ResourceLoading } from "@/components/resource-state";
+import { useResource } from "@/hooks/use-resource";
+import { api } from "@/lib/api";
+import type { ReliabilityRow } from "@/lib/interpretation";
 import { formatBounds, withTeams, type Claim, type Interpretation, type Market, type MarketGroup, type MarketSelection, type Settlement } from "@/lib/interpretation";
 
 type Teams = { home: string; away: string };
@@ -68,7 +72,8 @@ function teamOf(market: Market): string | null {
 }
 const sorted = (values: Iterable<number>) => [...new Set(values)].sort((a, b) => a - b);
 
-export function MarketExplorer({ interpretation, teams }: { interpretation: Interpretation; teams: Teams }) {
+export function MarketExplorer({ interpretation, teams, competitionId }: { interpretation: Interpretation; teams: Teams; competitionId?: string }) {
+  const [showHistory, setShowHistory] = useState(false);
   const [family, setFamily] = useState<Family>("ALL");
   const [query, setQuery] = useState("");
   const [threshold, setThreshold] = useState<number | null>(null);
@@ -144,6 +149,10 @@ export function MarketExplorer({ interpretation, teams }: { interpretation: Inte
       <div className="table-scroll"><table className="w-full"><thead><tr><th scope="col">Market</th><th scope="col">Selection</th><th scope="col">Wins</th><th scope="col">Stake returned or split</th></tr></thead><tbody>{compared.map(({ key, market, selection }) => <tr key={key}><td>{name(market.label)}</td><td>{name(selection.label)}</td><td>{formatBounds(selection.settlements.FULL_WIN ?? selection.bounds)}</td><td>{partialText(selection)}</td></tr>)}</tbody></table></div>
     </section>}
 
+    {competitionId && <details className="panel" onToggle={(event) => setShowHistory(event.currentTarget.open)}>
+      <summary className="cursor-pointer text-[11px] font-semibold uppercase">How these markets have performed in this competition</summary>
+      {showHistory && <HistoricalReliability competitionId={competitionId} teams={teams} />}
+    </details>}
     {family === "UNAVAILABLE" || (family === "ALL" && !query) ? <Unavailable interpretation={interpretation} /> : null}
     {family !== "UNAVAILABLE" && (visible.length ? <div className="markets-grid">{visible.map((market) => <MarketCard key={indexOf(market)} market={market} index={indexOf(market)} teams={teams} compare={compare} toggle={toggle} />)}</div> : <section className="panel"><p>No supported market matches these filters. Clear the search or choose another line.</p></section>)}
   </div>;
@@ -184,6 +193,36 @@ function MarketCard({ market, index, teams, compare, toggle }: { market: Market;
       </ul>
     </details>
   </section>;
+}
+
+const RELIABILITY_LABEL: Record<string, string> = {
+  "RESULT_1X2|HOME": "{home} win", "RESULT_1X2|DRAW": "Draw", "RESULT_1X2|AWAY": "{away} win",
+  "DOUBLE_CHANCE|HOME_OR_DRAW": "Home or draw", "DOUBLE_CHANCE|AWAY_OR_DRAW": "Away or draw", "DOUBLE_CHANCE|HOME_OR_AWAY": "Home or away",
+  "BTTS|YES": "Both teams score", "TOTAL_GOALS|OVER": "Over", "CLEAN_SHEET|YES": "Clean sheet",
+};
+const SAMPLE_TEXT = { INSUFFICIENT: "Too few settled matches to judge", SMALL: "Small sample", ADEQUATE: "Adequate sample" } as const;
+
+function reliabilityLabel(row: ReliabilityRow): string {
+  const base = RELIABILITY_LABEL[`${row.market_id}|${row.selection}`] ?? `${row.market_id} ${row.selection}`;
+  const generic = base.replace("{home} win", "Home win").replace("{away} win", "Away win");
+  if (row.market_id === "TOTAL_GOALS") return `Over ${row.parameters.line} goals`;
+  if (row.market_id === "CLEAN_SHEET") return `${row.parameters.team === "HOME" ? "Home" : "Away"} clean sheet`;
+  return generic;
+}
+
+function HistoricalReliability({ competitionId }: { competitionId: string; teams: Teams }) {
+  const load = useCallback((signal: AbortSignal) => api.marketReliability(competitionId, signal), [competitionId]);
+  const resource = useResource(`reliability-${competitionId}`, load);
+  if (resource.loading) return <ResourceLoading label="Loading market history" />;
+  if (resource.error) return <ResourceError message={`Market history could not be loaded: ${resource.error}`} retry={resource.retry} />;
+  const report = resource.data?.reliability;
+  if (!report) return <p className="mt-2">{resource.data?.status === "PENDING" ? "Market history for this competition is being prepared." : "No settled MatchForge forecasts are recorded for this competition yet."}</p>;
+  return <div className="mt-2 grid gap-2">
+    <p className="text-[var(--muted)]">Settled pre-match forecasts in this competition: {report.matches}. Average forecast probability is compared with how often the outcome happened; a lower Brier score is better. {report.dependence} This is history for this competition, not a guarantee for this match.</p>
+    <div className="table-scroll"><table className="w-full"><thead><tr><th scope="col">Selection</th><th scope="col">Matches</th><th scope="col">Average forecast</th><th scope="col">Happened</th><th scope="col">Brier</th><th scope="col">Sample</th></tr></thead>
+      <tbody>{report.selections.map((row) => <tr key={`${row.market_id}-${row.selection}-${JSON.stringify(row.parameters)}`}><td>{reliabilityLabel(row)}</td><td>{row.matches}</td><td>{row.mean_probability === null ? "—" : `${(row.mean_probability * 100).toFixed(1)}%`}</td><td>{row.observed_rate === null ? "—" : `${(row.observed_rate * 100).toFixed(1)}%`}</td><td>{row.brier === null ? "—" : row.brier.toFixed(3)}</td><td>{SAMPLE_TEXT[row.sample]}</td></tr>)}</tbody></table></div>
+    {report.inconsistent_forecasts > 0 && <p className="text-[var(--muted)]">{report.inconsistent_forecasts} stored forecast(s) were excluded because their score grid did not match their published probabilities.</p>}
+  </div>;
 }
 
 function Unavailable({ interpretation }: { interpretation: Interpretation }) {
