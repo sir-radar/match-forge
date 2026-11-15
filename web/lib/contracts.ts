@@ -62,6 +62,10 @@ export type Fixture = {
   score_availability?: ScoreAvailability;
   goal_scorers: LiveEvent[];
   rivalry: FixtureRivalry | null;
+  /** Committed event version; 0 from builds or fixtures without one. */
+  version: number;
+  /** Freshness deadline of the served live observation; null is unknown. */
+  stale_after: string | null;
 };
 
 const rivalryKinds = ["DERBY", "RIVALRY"] as const;
@@ -267,6 +271,7 @@ export type Pagination = { page: number; page_size: 20 | 50 | 100; total_items: 
 export type PerformancePage = {
   performance: Performance[];
   pagination: Pagination;
+  checkpoint?: string;
 };
 
 export type ExternalPrediction = {
@@ -409,11 +414,24 @@ export type ProviderHistoryProgress = {
   remaining_requests: number | null; exhausted: boolean; deferred_until: string | null;
   completions_per_hour: number | null; estimated_drain_hours: number | null;
 };
-export type SyncRunsResponse = { runs: SyncRun[]; coverage: HistoricalCoverage; provider_configuration: ProviderConfiguration };
+export type SyncRunsResponse = { runs: SyncRun[]; coverage: HistoricalCoverage; provider_configuration: ProviderConfiguration; checkpoint?: string };
+export type FixtureDay = { groups: FixtureGroup[]; checkpoint: string | null };
 
 export function parseCompetitions(value: unknown): Competition[] {
   const envelope = object(value, "competitions response");
   return array(envelope.competitions, "competitions").map(parseCompetition);
+}
+
+/** A checkpoint is opaque; an absent or empty one means live updates are off. */
+export function parseCheckpoint(value: unknown): string | null {
+  if (value === undefined || value === null || value === "") return null;
+  const checkpoint = text(value, "checkpoint");
+  if (checkpoint.length > 512 || !/^v1(;[a-z:0-9-]+=[0-9]{1,18})*$/.test(checkpoint)) throw new Error("Invalid checkpoint");
+  return checkpoint;
+}
+
+export function parseFixtureDay(value: unknown): FixtureDay {
+  return { groups: parseFixtureGroups(value), checkpoint: parseCheckpoint(object(value, "fixtures response").checkpoint) };
 }
 
 export function parseFixtureGroups(value: unknown): FixtureGroup[] {
@@ -597,7 +615,8 @@ function parsePagination(value: unknown): Pagination {
 
 export function parsePerformanceList(value: unknown): PerformancePage {
   const envelope = object(value, "performance response");
-  return { performance: array(envelope.performance, "performance").map(parsePerformance), pagination: parsePagination(envelope.pagination) };
+  const checkpoint = parseCheckpoint(envelope.checkpoint);
+  return { performance: array(envelope.performance, "performance").map(parsePerformance), pagination: parsePagination(envelope.pagination), ...(checkpoint ? { checkpoint } : {}) };
 }
 
 function parseH2HSummary(value: unknown): MatchContext["h2h_summary"] {
@@ -865,7 +884,9 @@ export function parseSyncRuns(value: unknown): SyncRunsResponse {
   const envelope = object(value, "sync runs response");
   const coverage = object(envelope.coverage, "coverage");
   const providerConfiguration = envelope.provider_configuration === undefined ? null : object(envelope.provider_configuration, "provider_configuration");
+  const checkpoint = parseCheckpoint(envelope.checkpoint);
   return {
+    ...(checkpoint ? { checkpoint } : {}),
     runs: array(envelope.runs, "runs").map(parseSyncRun),
     provider_configuration: providerConfiguration ? {
       fotmob_enabled: boolean(providerConfiguration.fotmob_enabled, "fotmob_enabled"),
@@ -1000,6 +1021,8 @@ function parseFixture(value: unknown): Fixture {
     ...(isScoreAvailability(item.score_availability) ? { score_availability: item.score_availability } : {}),
     goal_scorers: item.goal_scorers === undefined ? [] : array(item.goal_scorers, "goal_scorers").map(parseLiveEvent),
     rivalry: parseFixtureRivalry(item.rivalry),
+    version: item.version === undefined ? 0 : integer(item.version, "version", 0),
+    stale_after: item.stale_after === undefined ? null : nullableTimestamp(item.stale_after, "stale_after"),
   };
 }
 
@@ -1183,7 +1206,7 @@ function parseComparisonStatus(value: unknown): ExternalPrediction["comparison_s
 }
 
 export type ExternalConsensus = { id: string; fixture: string; market: string; kickoff: string; selection: string; count: number; total: number; agreement: ExternalPrediction["agreement"] };
-export type ExternalPredictionArchive = { predictions: ExternalPrediction[]; consensus: ExternalConsensus[] };
+export type ExternalPredictionArchive = { predictions: ExternalPrediction[]; consensus: ExternalConsensus[]; checkpoint?: string };
 export type ExternalPredictionPage = ExternalPredictionArchive & { pagination: Pagination };
 
 function parseAgreement(value: unknown): ExternalPrediction["agreement"] {
@@ -1210,7 +1233,8 @@ export function parsePredictionArchive(value: unknown): ExternalPredictionArchiv
     return { id: text(item.id, "id"), fixture: text(item.fixture, "fixture"), market: text(item.market, "market"), kickoff: timestamp(item.kickoff, "kickoff"), selection: text(item.selection, "selection"), count, total, agreement: parseAgreement(item.agreement) };
   });
   if (consensus.length > 3) throw new Error("consensus exceeds group bound");
-  return { predictions, consensus };
+  const checkpoint = parseCheckpoint(envelope.checkpoint);
+  return { predictions, consensus, ...(checkpoint ? { checkpoint } : {}) };
 }
 
 function parseExternalIdentity(item: Record<string, unknown>) {
@@ -1419,4 +1443,41 @@ export type ScoreAvailability = (typeof SCORE_AVAILABILITY)[number];
 // Unknown codes from a newer API are dropped, so the row falls back to the generic text.
 function isScoreAvailability(value: unknown): value is ScoreAvailability {
   return typeof value === "string" && (SCORE_AVAILABILITY as readonly string[]).includes(value);
+}
+
+export const productEventInvalidations = ["fixture", "live", "context", "forecasts", "interpretation", "performance", "market_reliability", "predictions", "sync_run"] as const;
+export type ProductEventInvalidation = (typeof productEventInvalidations)[number];
+
+/** One committed change (schemas/contracts/product-event-v1.schema.json). */
+export type ProductEvent = {
+  change_id: string;
+  scope: string;
+  offset: number;
+  entity_type: "fixture" | "sync_run" | "report" | "prediction";
+  entity_id: string;
+  version: number;
+  changes: string[];
+  /** Unknown resource names from a newer API are dropped, never guessed. */
+  invalidates: ProductEventInvalidation[];
+  payload: Record<string, unknown>;
+  published_at: string;
+};
+
+/** Throws for any schema version other than 1: the caller reloads a snapshot. */
+export function parseProductEvent(value: unknown): ProductEvent {
+  const item = object(value, "product event");
+  if (item.schema_version !== 1) throw new Error("Unsupported product event schema");
+  const invalidates = array(item.invalidates, "invalidates").map((name) => text(name, "invalidates"));
+  return {
+    change_id: text(item.change_id, "change_id"),
+    scope: text(item.scope, "scope"),
+    offset: integer(item.offset, "offset", 1),
+    entity_type: oneOf(item.entity_type, "entity_type", ["fixture", "sync_run", "report", "prediction"] as const),
+    entity_id: text(item.entity_id, "entity_id"),
+    version: integer(item.version, "version", 1),
+    changes: array(item.changes, "changes").map((change) => text(change, "changes")),
+    invalidates: invalidates.filter((name): name is ProductEventInvalidation => (productEventInvalidations as readonly string[]).includes(name)),
+    payload: object(item.payload, "payload"),
+    published_at: timestamp(item.published_at, "published_at"),
+  };
 }

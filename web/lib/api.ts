@@ -2,6 +2,7 @@ import {
   parseMarketCapabilitySummary,
   parseCompetitions,
   parseContext,
+  parseFixtureDay,
   parseFixtureGroups,
   parseLiveMatch,
   parseForecast,
@@ -110,6 +111,7 @@ export const api = {
   }, { signal }),
   competitions: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/competitions?${query}`, parseCompetitions, { signal }),
   fixtures: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/fixtures?${query}`, parseFixtureGroups, { signal }),
+  fixtureDay: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/fixtures?${query}`, parseFixtureDay, { signal }),
   live: (fixtureId: string, signal?: AbortSignal) => request(`/v1/fixtures/${encodeURIComponent(fixtureId)}/live`, (value) => {
     const live = parseLiveMatch(value);
     if (live.fixture_id !== fixtureId) throw new Error("live fixture mismatch");
