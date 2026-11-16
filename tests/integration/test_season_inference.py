@@ -82,6 +82,78 @@ def _latest_decision(connection: Connection[Any], match_id: str) -> tuple[Any, .
     ).fetchone()
 
 
+def _at(later: PitchApiFixture, kickoff: date) -> PitchApiFixture:
+    """The same unlabelled match moved to another kickoff date."""
+    shift = kickoff - later.kickoff_at.date()
+    return replace(
+        later,
+        kickoff_at=later.kickoff_at + shift,
+        observed_at=later.observed_at + shift,
+        source_updated_at=(
+            later.source_updated_at + shift if later.source_updated_at is not None else None
+        ),
+    )
+
+
+# Calendar-year leagues, start-year labels of cross-year leagues and cross-year pairs,
+# with kickoffs in both halves of a cross-year season.
+@pytest.mark.parametrize(
+    ("label", "start", "end", "kickoff"),
+    [
+        ("2026", date(2026, 2, 1), date(2026, 11, 30), date(2026, 10, 23)),
+        ("2026", date(2026, 8, 1), date(2027, 5, 31), date(2027, 3, 12)),
+        ("2026/2027", date(2026, 7, 1), date(2027, 6, 30), date(2026, 10, 23)),
+        ("2025/2026", date(2025, 7, 1), date(2026, 6, 30), date(2026, 3, 12)),
+    ],
+)
+def test_each_season_label_convention_is_inferred_from_its_dated_calendar(
+    connection: Connection[Any], tmp_path: Path, label: str, start: date, end: date, kickoff: date
+) -> None:
+    sync, competition, snapshot_id, later = _seeded(connection, tmp_path)
+    _add_season(connection, competition, label, start, end)
+
+    fixture_id = sync._create_provider_scoped_fixture(_at(later, kickoff), snapshot_id)
+
+    assert fixture_id is not None
+    assert connection.execute(
+        "SELECT season_id FROM football.matches WHERE id=%s", (fixture_id,)
+    ).fetchone() == (stable_id("season", competition, label),)
+    assert _latest_decision(connection, "m_Later01")[2]["season_label"] == label
+
+
+def test_an_unrecognised_season_identity_infers_nothing(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    sync, competition, snapshot_id, later = _seeded(connection, tmp_path)
+    _add_season(connection, competition, "Apertura 2026", date(2026, 7, 1), date(2026, 12, 15))
+
+    assert sync._verified_calendar_season_label(later) is None
+    assert sync._create_provider_scoped_fixture(later, snapshot_id) is None
+    assert _latest_decision(connection, "m_Later01")[1] == "provider season label unavailable"
+
+
+def test_an_inferred_season_is_not_moved_by_a_provider_season_crosswalk(
+    connection: Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A crosswalk maps provider labels "2026/2027" to "2026"; an inferred label is canonical."""
+    from football.product import identity_crosswalks
+
+    sync, competition, snapshot_id, later = _seeded(connection, tmp_path)
+    monkeypatch.setitem(
+        identity_crosswalks.OPERATIONAL_COMPETITION_CROSSWALKS,
+        ("pitchapi", later.provider_competition_id),
+        ("api_football", "0", "Operational", "TST"),
+    )
+    _add_season(connection, competition, "2026/2027", date(2026, 7, 1), date(2027, 6, 30))
+
+    fixture_id = sync._create_provider_scoped_fixture(later, snapshot_id)
+
+    assert fixture_id is not None
+    assert connection.execute(
+        "SELECT season_id FROM football.matches WHERE id=%s", (fixture_id,)
+    ).fetchone() == (stable_id("season", competition, "2026/2027"),)
+
+
 def test_one_dated_covering_season_creates_a_verified_fixture(
     connection: Connection[Any], tmp_path: Path
 ) -> None:

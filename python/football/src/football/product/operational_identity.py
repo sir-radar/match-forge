@@ -1051,8 +1051,8 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             )
             return None
         source_season_label = season_label
-        season_label = self._canonical_crosswalk_season_label(
-            row, metadata, season_label, competition_id
+        season_label = self._admission_season_label(
+            row, metadata, season_label, season_source, competition_id
         )
         season_id = stable_id("season", competition_id, season_label)
         home_id = self._mapped_or_scoped_team(row.provider_home_team_id)
@@ -1193,6 +1193,23 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             },
         )
         return fixture_id if created else fixture_id
+
+    def _admission_season_label(
+        self,
+        row: FixtureObservation,
+        metadata: Sequence[Any] | None,
+        season_label: str,
+        season_source: str,
+        competition_id: UUID,
+    ) -> str:
+        """The canonical season label a new fixture is admitted under.
+
+        An inferred label already names the one dated canonical season covering the
+        kickoff, so a provider-season crosswalk must not move it to another season.
+        """
+        if season_source == "VERIFIED_COMPETITION_CALENDAR":
+            return season_label
+        return self._canonical_crosswalk_season_label(row, metadata, season_label, competition_id)
 
     def _season_with_source(
         self, row: FixtureObservation, season_label: str | None
