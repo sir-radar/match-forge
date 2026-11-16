@@ -605,8 +605,17 @@ def _live_fotmob_client(
     )
 
 
+def _pitchapi_live_settings() -> tuple[bool, int]:
+    """The gate-4 rollback switch and per-run cap; polling is off unless "true"."""
+    enabled = os.environ.get("MATCHFORGE_PITCHAPI_LIVE_ENABLED", "false").strip() == "true"
+    max_matches = int(os.environ.get("MATCHFORGE_PITCHAPI_LIVE_MAX_MATCHES", "20"))
+    if not 1 <= max_matches <= 60:
+        raise ValueError("MATCHFORGE_PITCHAPI_LIVE_MAX_MATCHES must be between 1 and 60")
+    return enabled, max_matches
+
+
 def _live_pitchapi_client(
-    connection: psycopg.Connection[Any], *, yield_to_live: bool = False
+    connection: psycopg.Connection[Any], *, yield_to_live: bool = False, max_attempts: int = 4
 ) -> PitchApiClient:
     budget = HistoryRequestBudget(
         connection, "pitchapi", historical=False, yield_to_live=yield_to_live
@@ -620,7 +629,9 @@ def _live_pitchapi_client(
             os.environ.get("MATCHFORGE_PROVIDER_REQUEST_TIMEOUT_SECONDS", "20")
         ),
         transport=UrllibPitchApiTransport(
-            request_guard=budget.before_request, http_error_observer=budget.record_http_error
+            max_attempts=max_attempts,
+            request_guard=budget.before_request,
+            http_error_observer=budget.record_http_error,
         ),
     )
 
@@ -774,6 +785,7 @@ def _run_operational_provider_sync(args: argparse.Namespace) -> int:
                     competition_id=args.competition,
                 )
             else:
+                live_enabled, live_max_matches = _pitchapi_live_settings()
                 result = _with_progress(
                     OperationalProviderSync(
                         connection,
@@ -790,6 +802,10 @@ def _run_operational_provider_sync(args: argparse.Namespace) -> int:
                     details_limit=args.details_limit,
                     live_details_limit=args.live_details_limit,
                     competition_id=args.competition,
+                    # A live request is never retried: each one spends the key allowance.
+                    live_client=_live_pitchapi_client(connection, max_attempts=1),
+                    live_enabled=live_enabled,
+                    live_max_matches=live_max_matches,
                 )
             connection.commit()
     except _DATA_OPERATION_ERRORS as error:

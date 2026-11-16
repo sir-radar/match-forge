@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 
 from football.product.operational_details import OperationalDetailMixin
 from football.product.operational_reviewed import OperationalReviewedMappingMixin
 from football.product.operational_support import FixtureObservation
+from football.product.pitchapi_live import DEFAULT_LIVE_MAX_MATCHES, PitchApiLivePollMixin
 
 __all__ = ["FixtureObservation", "OperationalProviderSync"]
 from football.providers.fotmob import (
@@ -19,7 +20,9 @@ from football.providers.pitchapi import (
 )
 
 
-class OperationalProviderSync(OperationalReviewedMappingMixin, OperationalDetailMixin):
+class OperationalProviderSync(
+    PitchApiLivePollMixin, OperationalReviewedMappingMixin, OperationalDetailMixin
+):
     def sync_fotmob(
         self,
         client: FotmobClient,
@@ -50,11 +53,25 @@ class OperationalProviderSync(OperationalReviewedMappingMixin, OperationalDetail
         details_limit: int = 10,
         live_details_limit: int = 10,
         competition_id: str | None = None,
+        live_client: PitchApiClient | None = None,
+        live_enabled: bool = False,
+        live_max_matches: int = DEFAULT_LIVE_MAX_MATCHES,
     ) -> dict[str, object]:
+        """Listings, then live snapshots for qualified in-play bindings when enabled.
+
+        ``live_client`` should not retry: each live request counts against the
+        per-key allowance. Without one, ``client`` is used.
+        """
         return self._sync_dates(
             from_date,
             through_date,
             fetch=lambda day: client.matches_by_date(day, status="all"),
+            live_poll=lambda: self.poll_pitchapi_live(
+                live_client or client,
+                datetime.now(UTC),
+                enabled=live_enabled and competition_id is None,
+                max_matches=live_max_matches,
+            ),
             normalize=normalize_pitchapi_matches,
             detail=lambda item: self._pitchapi_details(client, item),
             details_limit=details_limit,
