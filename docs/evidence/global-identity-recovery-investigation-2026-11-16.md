@@ -395,3 +395,35 @@ AS FAR vs FUS Rabat, senior vs youth, and reserve-like tier names ("Liga II",
 pass. Not covered here: concurrent workers on one fixture beyond the existing
 lock tests, and FK Podgorica vs Budućnost Podgorica (no change touches team
 admission).
+
+## Phase 10: rollout and status (16 November 2026)
+
+| Phase | Status |
+| --- | --- |
+| 0, 1 investigation | Done |
+| 2 stale provider links | Implemented and rehearsed; not deployed |
+| 3 scoped competition mapping | `BLOCKED_OWNER_DECISION` (proposal above) |
+| 4 FotMob/PitchAPI linking | `BLOCKED_DEPENDENCY` on Phase 3 and admissions |
+| 5 External V3 | Implemented and compared on a restored snapshot; not deployed |
+| 6 historical recovery | Measured through Phase 2; no new worker |
+| 7 coverage | Plan only; no quota or provider change |
+| 8 continuous re-evaluation | Existing paths reused; decision volume and Resolution Center follow-up need decisions |
+
+No migration is needed. Operating rollout needs a separate owner decision:
+
+1. Confirm a current verified backup (existing backup gate).
+2. Merge and restart the sync and API processes on the new `main`.
+3. Record the census (`scripts/identity/provider-link-census.sql`) and
+   `external-match-audit` before and after.
+4. Let scheduled result recovery replay the stale-link finals, or run
+   `recover-results --fixture-id <id>` for named fixtures.
+5. Run `external-contextual-backfill` in bounded batches to re-evaluate POLICY
+   decisions under V3.
+
+Rollback: revert the two code commits and restart. Resolutions written by Phase 2
+are ordinary `DUPLICATE_RESOLVED` rows (`resolution_version` `operator-review:<decision>`);
+deactivating them restores the earlier serving state. V3 associations are
+`basis='POLICY'` rows; reverting and rerunning the backfill restores V2 decisions.
+Monitor: new `DUPLICATE_RESOLVED` rows with `schedule_move.rule =
+own_provisional_native_copy_at_revised_kickoff`, recovery outcomes, and
+external `CONTEXTUAL_MATCH` counts against the rehearsal figures.
