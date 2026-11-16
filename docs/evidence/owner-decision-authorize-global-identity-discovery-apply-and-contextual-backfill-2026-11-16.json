@@ -1,0 +1,33 @@
+{
+ "contract": "OwnerDecisionRecordV1",
+ "decision_id": "AUTHORIZE_GLOBAL_IDENTITY_DISCOVERY_APPLY_AND_CONTEXTUAL_BACKFILL_V1",
+ "recorded_at": "2026-11-16T05:45:00Z",
+ "title": "Apply competition-first identity discovery plans and run the external contextual backfill on the operating database",
+ "status": "APPROVED",
+ "owner": "repository owner / sir-radar",
+ "map": "global-identity-recovery",
+ "ticket": "Phases 4-5 of the global identity and result recovery programme (rollout steps 5 and 6)",
+ "source": {
+  "execution_instruction": "Owner message 'I approve authorized: identity-discovery --apply, external-contextual-backfill' on 16 November 2026, lifting the two items AUTHORIZE_GLOBAL_IDENTITY_RECOVERY_RELEASE_V1 left explicitly not authorized",
+  "rollout_steps": "docs/evidence/global-identity-recovery-investigation-2026-11-16.md#phase-10-rollout-and-status-16-november-2026",
+  "code_git_sha": "0c3d2bb"
+ },
+ "authorizes": [
+  "a fresh logical dump of the operating database before any write",
+  "external-contextual-backfill in bounded batches until no POLICY decision made under an older policy version remains",
+  "identity-discovery --provider fotmob and --provider pitchapi plans, review against the fixed-snapshot rehearsal, then --apply --owner-decision AUTHORIZE_GLOBAL_IDENTITY_DISCOVERY_APPLY_AND_CONTEXTUAL_BACKFILL_V1 with its affected-only re-evaluation",
+  "repeating discovery and apply for a second round in the same session, as rehearsed",
+  "read-only census and external-match-audit before and after, and recording the evidence"
+ ],
+ "requires": [
+  "no provider request is made by discovery, apply or backfill",
+  "verified and owner-reviewed external associations are never selected by the backfill",
+  "no previously active native binding is closed or changed by apply; stop and report if a plan diverges materially from the rehearsal"
+ ],
+ "explicitly_not_authorized": [
+  "changing provider budgets, activating providers or PitchAPI live polling",
+  "changing mapping-decision recording or retention",
+  "admitting REVIEW or REJECT scopes or teams by hand",
+  "scheduling weekly discovery as an automatic job"
+ ]
+}

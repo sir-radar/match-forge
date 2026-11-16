@@ -516,10 +516,10 @@ history-only candidate cannot be materialized (`_reconcile_exact_fixture`).
 | Phase | Status |
 | --- | --- |
 | 0, 1 investigation | Done |
-| 2 stale provider links | Implemented and rehearsed; not deployed |
-| 3 scoped competition mapping | Implemented and rehearsed; not deployed |
-| 4 FotMob/PitchAPI linking | Implemented and rehearsed; admissions need an owner decision |
-| 5 External V3 | Implemented and compared on a restored snapshot; not deployed |
+| 2 stale provider links | Released 16 November ([release](global-identity-recovery-release-2026-11-16.json)) |
+| 3 scoped competition mapping | Released with migrations `202611190100`–`202611190300`; no scoped mapping admitted yet |
+| 4 FotMob/PitchAPI linking | Applied 16 November under `AUTHORIZE_GLOBAL_IDENTITY_DISCOVERY_APPLY_AND_CONTEXTUAL_BACKFILL_V1`: 270/55 competitions, 1,387/678 teams ([evidence](global-identity-discovery-apply-and-backfill-2026-11-16.json)) |
+| 5 External V3 | Released; `external-contextual-backfill` re-evaluated 1,363 stored decisions on 16 November, 0 false associations |
 | 6 historical recovery | Measured through Phase 2; no new worker |
 | 7 coverage | Plan only; no quota or provider change |
 | 8 continuous re-evaluation | Existing paths reused; decision volume and Resolution Center follow-up need decisions |
