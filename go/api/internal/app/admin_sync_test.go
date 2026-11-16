@@ -707,26 +707,45 @@ func TestExternalSourceAuditRequiresLocalAdminAccess(t *testing.T) {
 	}
 }
 
-func TestExternalSettlementUsesUnscopedAdminJob(t *testing.T) {
+func TestExternalSettlementAcceptsAnOptionalDateAndSourceScope(t *testing.T) {
 	runner := &syncRunnerStub{}
 	handler := newAdminTestApp(runner).Handler()
 	path := "/v1/admin/sync/settle-external-predictions"
 	for _, input := range []struct {
 		body   string
 		status int
-	}{{`{"date":"2026-09-30"}`, http.StatusBadRequest}, {`{}`, http.StatusAccepted}} {
+	}{
+		{`{"fixture_id":"x"}`, http.StatusBadRequest},
+		{`{"from_date":"2026-10-02","date":"2026-10-01"}`, http.StatusBadRequest},
+		{`{"date":"30/09/2026"}`, http.StatusBadRequest},
+		{`{"source":"Bad Source"}`, http.StatusBadRequest},
+		{`{}`, http.StatusAccepted},
+		{`{"from_date":"2026-09-28","date":"2026-09-30","source":"manual_import"}`, http.StatusAccepted},
+	} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, localAdminTestRequest(http.MethodPost, path, strings.NewReader(input.body)))
 		if response.Code != input.status {
 			t.Fatalf("%s returned %d: %s", input.body, response.Code, response.Body)
 		}
 	}
-	if len(runner.started) != 1 || runner.started[0].Type != SyncExternalSettlement ||
-		runner.started[0].Initiator != "LOCAL_ADMIN_BROWSER" {
-		t.Fatalf("unexpected settlement job: %+v", runner.started)
+	verifySettlementJobs(t, runner.started)
+}
+
+func verifySettlementJobs(t *testing.T, started []SyncRequest) {
+	t.Helper()
+	if len(started) != 2 || started[0].Type != SyncExternalSettlement || started[0].Initiator != "LOCAL_ADMIN_BROWSER" {
+		t.Fatalf("unexpected settlement jobs: %+v", started)
 	}
-	args, err := syncCommandArgs(runner.started[0])
-	if err != nil || strings.Join(args, " ") != ".tools/bin/uv run python -m football.product.cli settle-external-predictions" {
-		t.Fatalf("settlement args = %v, %v", args, err)
+	base := ".tools/bin/uv run python -m football.product.cli settle-external-predictions"
+	for index, want := range []string{base, base + " --date 2026-09-30 --from-date 2026-09-28 --source manual_import"} {
+		args, err := syncCommandArgs(started[index])
+		if err != nil || strings.Join(args, " ") != want {
+			t.Fatalf("settlement args = %v, %v; want %s", args, err, want)
+		}
+	}
+	retried := syncRequestFromRun(SyncRun{Type: SyncExternalSettlement, RequestedDate: &started[1].Date,
+		Parameters: syncParameters(started[1])})
+	if retried.FromDate != "2026-09-28" || retried.Date != "2026-09-30" || retried.ExternalSource != "manual_import" {
+		t.Fatalf("retry lost the settlement scope: %+v", retried)
 	}
 }

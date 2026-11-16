@@ -640,6 +640,69 @@ def test_manual_settlement_revisits_completed_work_across_entire_history(report_
         ).fetchone() == (130,)
 
 
+def test_scoped_manual_settlement_examines_only_the_selected_dates_and_source(report_database):
+    from football.product.external_prediction_recovery import (
+        SettlementScope,
+        reconcile_external_predictions,
+    )
+
+    with psycopg.connect(report_database) as c:
+        assert settle(c) == 1
+        c.execute(
+            """INSERT INTO football.external_predictions
+            (prediction_id,revision_sha256,source_code,source_page,prediction_date,
+             original_date_text,collected_at,fixture_id,competition_text,home_team_text,
+             away_team_text,market,selection,match_status)
+            SELECT id,encode(sha256(convert_to(id::text,'UTF8')),'hex'), source,
+                'archive/'||id,day,day::text,TIMESTAMPTZ '2001-01-01 12:00Z',
+                %s,'Test','Home','Away','RESULT_1X2','AWAY_WIN','MATCHED'
+            FROM (VALUES (uuidv7(),'manual_import',DATE '2001-01-01'),
+                         (uuidv7(),'manual_import',DATE '2001-01-02'),
+                         (uuidv7(),'manual_import',DATE '2001-01-09'),
+                         (uuidv7(),'tips1960',DATE '2001-01-02')) rows(id,source,day)""",
+            (FIXTURE,),
+        )
+        c.commit()
+        scope = SettlementScope(
+            from_date=datetime(2001, 1, 1).date(),
+            to_date=datetime(2001, 1, 2).date(),
+            source="manual_import",
+        )
+        preview = reconcile_external_predictions(c, datetime.now(UTC), audit_only=True, scope=scope)
+        assert preview["examined"] == 2 and preview["counts"] == {"ELIGIBLE": 2}
+        assert preview["scope"] == {
+            "from_date": "2001-01-01",
+            "to_date": "2001-01-02",
+            "source": "manual_import",
+        }
+        summary = reconcile_external_predictions(c, datetime.now(UTC), scope=scope)
+        assert summary["counts"] == {"NEWLY_SETTLED": 2}
+        # Out-of-scope predictions are untouched by the scoped run.
+        assert c.execute(
+            """SELECT count(*) FROM football.external_predictions p
+            WHERE NOT EXISTS (SELECT 1 FROM football.external_prediction_result_revisions r
+                              WHERE r.prediction_id=p.prediction_id)"""
+        ).fetchone() == (2,)
+        with pytest.raises(ValueError, match="from_date"):
+            SettlementScope(from_date=scope.to_date, to_date=scope.from_date)
+    _go_test(report_database, "TestExternalSettlementPreviewDatabase")
+
+
+def _go_test(database: str, name: str) -> None:
+    import os
+    import subprocess
+
+    result = subprocess.run(
+        ["go", "test", "./internal/app", "-run", f"^{name}$", "-count=1", "-v"],
+        cwd="go/api",
+        env={**os.environ, "TEST_DATABASE_URL": database},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_admin_settlement_worker_runs_inside_the_sync_run_fence(report_database, monkeypatch):
     """The Go runner gives every worker session the sync-run identity; such a
     session may not write sync-run rows, so settlement must not report progress there."""

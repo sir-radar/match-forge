@@ -897,18 +897,54 @@ paths:
   /v1/admin/sync/settle-external-predictions:
     post:
       operationId: startExternalPredictionSettlement
-      description: Start a stored-evidence settlement run over every retained prediction. Progress and counts are reported in the sync run summary.
+      description: Start a stored-evidence settlement run over retained predictions, optionally limited to a prediction-date range and one source. Automatic and manual settlement use the same evaluator. Progress and counts are reported in the sync run summary.
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       requestBody:
         content:
           application/json:
-            schema: { type: object, additionalProperties: false }
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                from_date: { type: string, format: date, description: First prediction date }
+                date: { type: string, format: date, description: Last prediction date; not before from_date }
+                source: { type: string, pattern: '^[a-z][a-z0-9_]{0,62}$' }
       responses:
         '202': { description: Settlement job accepted, content: { application/json: { schema: { $ref: '#/components/schemas/SyncRun' } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '403': { $ref: '#/components/responses/AdminDenied' }
         '409': { description: Another bulk job is active }
         '415': { description: JSON content type required }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/admin/external-settlement/preview:
+    get:
+      operationId: previewExternalPredictionSettlement
+      description: Read-only counts of the stored settlement state for a manual settlement scope. Blocked counts are keyed by the evaluator's last recorded blocker; NOT_EVALUATED means no blocker was recorded yet.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: from_date, in: query, schema: { type: string, format: date } }
+        - { name: date, in: query, schema: { type: string, format: date } }
+        - { name: source, in: query, schema: { type: string, pattern: '^[a-z][a-z0-9_]{0,62}$' } }
+      responses:
+        '200':
+          description: Settlement counts for the scope
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [total, settled, voided, eligible, pending, blocked]
+                properties:
+                  from_date: { type: string, format: date }
+                  date: { type: string, format: date }
+                  source: { type: string }
+                  total: { type: integer, minimum: 0 }
+                  settled: { type: integer, minimum: 0 }
+                  voided: { type: integer, minimum: 0 }
+                  eligible: { type: integer, minimum: 0, description: Pending predictions a settlement run can decide now }
+                  pending: { type: integer, minimum: 0 }
+                  blocked: { type: object, additionalProperties: { type: integer, minimum: 0 } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/AdminDenied' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /v1/admin/sync/external-predictions: { $ref: '#/components/pathItems/StartSync' }
   /v1/admin/sync/fotmob: { $ref: '#/components/pathItems/StartSync' }

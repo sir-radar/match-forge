@@ -131,6 +131,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/external-sources/{code}/actions", application.externalSourceAction)
 	mux.HandleFunc("POST /v1/admin/sync/external-predictions", application.startSync(SyncExternalPredictions))
 	mux.HandleFunc("POST /v1/admin/sync/settle-external-predictions", application.startExternalSettlement)
+	mux.HandleFunc("GET /v1/admin/external-settlement/preview", application.externalSettlementPreview)
 	mux.HandleFunc("POST /v1/admin/sync/fotmob", application.startSync(SyncFotMob))
 	mux.HandleFunc("POST /v1/admin/sync/pitchapi", application.startSync(SyncPitchAPI))
 	mux.HandleFunc("POST /v1/admin/sync/all", application.startSync(SyncAllData))
