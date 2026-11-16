@@ -1,0 +1,31 @@
+{
+ "contract": "OwnerDecisionRecordV1",
+ "decision_id": "AUTHORIZE_GLOBAL_IDENTITY_RECOVERY_RELEASE_V1",
+ "recorded_at": "2026-11-16T05:00:00Z",
+ "title": "Release the merged global identity recovery PR #268 and apply migrations 202611190100-202611190300 on the operating database",
+ "status": "APPROVED",
+ "owner": "repository owner / sir-radar",
+ "map": "global-identity-recovery",
+ "ticket": "Phases 2-5 of the global identity and result recovery programme",
+ "source": {
+  "execution_instruction": "Owner reply 'Approve release' to the question 'Approve the release and its 3 migrations on the operating database?'; the owner merged PR #268 (0c3d2bb) themselves",
+  "rollout_steps": "docs/evidence/global-identity-recovery-investigation-2026-11-16.md#phase-10-rollout-and-status-16-november-2026",
+  "code_git_sha": "0c3d2bb"
+ },
+ "authorizes": [
+  "a logical dump of the operating database, a restore check and an up/down/up rehearsal of the three migrations on the restored copy",
+  "migrations 202611190100_scoped_competition_provider_mappings, 202611190200_alias_context_trigger_index and 202611190300_resource_observation_native_index with make migrate while the API is stopped",
+  "restarting the API and web from the merge 0c3d2bb with make dev",
+  "read-only verification and recording this decision and the rollout evidence"
+ ],
+ "requires": [
+  "provider synchronization, result recovery and external settlement keep running",
+  "no change to published forecasts, artifacts, source evidence or existing identity decisions"
+ ],
+ "explicitly_not_authorized": [
+  "identity-discovery --apply (ProviderMappingEvidenceV2 admissions) for any provider",
+  "external-contextual-backfill",
+  "changing provider budgets, activating providers or PitchAPI live polling",
+  "changing mapping-decision recording or retention"
+ ]
+}

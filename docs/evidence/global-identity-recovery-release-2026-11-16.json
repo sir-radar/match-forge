@@ -1,0 +1,95 @@
+{
+ "contract": "GlobalIdentityReleaseRolloutEvidenceV1",
+ "recorded_at": "2026-11-16T05:00:00Z",
+ "decision_id": "AUTHORIZE_GLOBAL_IDENTITY_RECOVERY_RELEASE_V1",
+ "release": {
+  "pull_request": "sir-radar/match-forge#268",
+  "merge_commit": "0c3d2bb",
+  "ci": "all checks passed on 5963468",
+  "local": "make check integration exit 0 on 5963468"
+ },
+ "timeline_utc": {
+  "api_stopped": "about 2026-11-16T04:33Z, before the session acted: dev targets refuse to start with pending migrations; last scheduled run requested 04:32:44Z",
+  "dump_started": "2026-11-16T04:35:05Z",
+  "dump_finished": "2026-11-16T04:38:38Z",
+  "restore_finished": "2026-11-16T04:50:19Z",
+  "migrations_applied": "2026-11-16T04:50:50Z",
+  "api_ready": "2026-11-16T04:51:32Z",
+  "first_result_recovery_finished": "2026-11-16T04:56:19Z"
+ },
+ "starting_point": {
+  "operating_checkout": "main at 0c3d2bb",
+  "applied_migrations_before": "through 202611180100; 202611190100-202611190300 pending",
+  "operating_cluster_identifier": "7679328148388241450",
+  "client_sessions_at_migration": 0
+ },
+ "backup": {
+  "logical_dump": {
+   "location": "protected local evidence root (.local/gir-release/operating-before.dump)",
+   "format": "pg_dump custom, -Z 1",
+   "sha256": "ad9103adb54c33258c83b4554d496ab3bfc286c1accf73e9cf49d0f6a226566d",
+   "bytes": 4147135303,
+   "consistency": "taken while the API and workers were stopped",
+   "schema_version": "202611180100"
+  },
+  "restore_check": {
+   "database": "football_release_check in the operating cluster (disposable)",
+   "pg_restore": "--exit-on-error --no-owner --no-acl, no errors",
+   "compared_with_operating": {
+    "schema_version": "202611180100",
+    "source_snapshots": 98683,
+    "product_sync_runs": 33131,
+    "product_fixtures": 309522,
+    "external_predictions": 1735,
+    "team_match_history": 540351,
+    "competition_provider_mappings": 2064,
+    "football_tables": 190,
+    "user_triggers": 349,
+    "result": "identical"
+   }
+  },
+  "migration_rehearsal_on_restore": {
+   "up": "PASS (2.7 s)",
+   "down_to_202611180100_then_up": "PASS"
+  },
+  "full_recovery": false
+ },
+ "migration": {
+  "method": "make migrate with the API stopped and no client sessions",
+  "durations_ms": {
+   "202611190100": 93,
+   "202611190200": 8,
+   "202611190300": 4950
+  },
+  "scoped_competition_mappings_after": 0
+ },
+ "deployment": {
+  "method": "stale make dev (API child already exited) stopped; make dev restarted in the operating checkout",
+  "build_identity": "API /version reports code_commit_sha unknown because make dev runs go run; the checkout is at 0c3d2bb"
+ },
+ "verification": {
+  "readyz": 200,
+  "web": 200,
+  "fixtures_2026_11_16": "served",
+  "first_runs": {
+   "FOTMOB_SYNC": "SUCCEEDED",
+   "PITCHAPI_SYNC": "SUCCEEDED",
+   "RESULT_RECOVERY": "SUCCEEDED (fotmob, pitchapi, api_football; no errors)",
+   "PUBLIC_REPORTS": "SUCCEEDED",
+   "RIVALRY_MAINTENANCE": "SUCCEEDED"
+  },
+  "dobrudzha_etar": {
+   "fixture": "3adfa5f9-54dd-5b19-bb57-3b09b5310c6f",
+   "status": "FINISHED",
+   "score": "2-2",
+   "provisional_a12c6962_resolved_to": "3adfa5f9-54dd-5b19-bb57-3b09b5310c6f"
+  },
+  "revised_kickoff_resolutions_active": 10,
+  "team_match_history_rows": 540351
+ },
+ "not_done": [
+  "identity-discovery plans and apply (separate owner decision)",
+  "external-contextual-backfill (V3 re-evaluation of stored POLICY decisions)",
+  "match-day observation of linking and recovery figures against the rehearsal"
+ ]
+}
