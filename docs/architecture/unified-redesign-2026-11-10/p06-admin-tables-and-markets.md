@@ -1,0 +1,178 @@
+# P06 — Admin tables, Redis caching and market contracts
+
+Working record for roadmap tickets P06-01 and P06-02 (owner task instruction of
+16 November, with P06-01 approved by `AUTHORIZE_UNIFIED_P05_RELEASE_AND_FOLLOW_UP_GATES_V1`).
+It holds the measured baseline, the table inventory, the contracts this work
+adds and the release conditions. Retire it into the owning documents
+(`docs/api/openapi.yaml`, `docs/architecture.md`, the operations runbooks) when
+P06 is released.
+
+## Phase 0 — baseline (16 November 2026)
+
+Starting point: `main` at `f6b1db3` (PR #271 merged after PR #270). Nothing
+merged since the P05 release besides its release record and a test-timing fix.
+
+### Measured on the operating stack
+
+Read-only GET requests from loopback with the web Origin, sent by
+`scripts/benchmark_admin_reads.py --repeat 8` at 11:24–11:40 UTC while the
+scheduled syncs ran. Latencies are milliseconds.
+
+| Endpoint | Status | Bytes | p50 | p95 |
+| --- | --- | ---: | ---: | ---: |
+| `/v1/admin/sync-runs` | 200 | 75,945 | 6,303 | 8,859 |
+| `/v1/admin/sync-runs/history?page_size=25` | 200 | 35,345 | 26 | 106 |
+| `/v1/admin/live-sync/providers?window=24h` | 200 | 2,742 | 941 | 1,910 |
+| `/v1/admin/market-readiness/scopes` | 200 | 12,042 | 8 | 8 |
+| `/v1/admin/work?page_size=20` | 200 | 13,810 | 213 | 317 |
+| `/v1/admin/resolution/overview` | 200, 504 | 3,493 | 20,548 | 25,117 |
+| `/v1/admin/resolution/identity?page_size=20` | 200, 504 | 37,852 | 4,663 | 21,241 |
+| `/v1/admin/resolution/fixtures?page_size=20` | 200, 504 | 112 | 20,391 | 21,361 |
+| `/v1/admin/resolution/results?page_size=20` | 504 | 112 | 20,455 | 23,123 |
+| `/v1/admin/external-sources/registry` | 200 | 6,821 | 14,027 | 19,625 |
+| `/v1/admin/external-sources/activity` | 200 | 9,588 | 352 | 2,314 |
+| `/v1/admin/rivalry-overview` | 200 | 5,210 | 792 | 2,251 |
+| `/v1/admin/rivalries?page_size=20` | 200 | 15,483 | 43 | 63 |
+| `/v1/admin/rivalry-links` | 200 | 7,052 | 75 | 129 |
+| `/v1/admin/storage` | 200 | 289,359 | 38 | 84 |
+| `/v1/admin/backup` | 200 | 9,931 | 3,912 | 4,882 |
+| `/v1/external-predictions?page_size=100` (no date) | 200, 504 | 29 | 30,053 | 30,096 |
+| `/v1/performance` | 200 | 13,634 | 3,143 | 10,649 |
+
+From 11:47 UTC `/v1/admin/sync-runs` returned 504 after the 30-second handler
+deadline on three consecutive requests, so Data Sync and Live Sync could not show
+their status. The cost is its coverage aggregate: one statement with 26 counts.
+Its largest part, `product_eligible_match_history`, is a `DISTINCT ON` over
+`product_match_history_decisions` (916,721 rows, 405 MB; table statistics
+estimated 27,069). Counting it alone took more than 60 s on a cold cache with
+I/O waits; the other counts took 0.05–1.9 s each. The same aggregate runs for
+every Data Sync or Live Sync load and again after every committed `admin:sync`
+event (149 events in the last hour, about 2.5 a minute), once per open tab.
+
+Server-rendered pages (curl against `next dev`, warm, five requests; time to
+first byte / complete stream, seconds):
+
+| Page | First byte | Complete | HTML KB |
+| --- | ---: | ---: | ---: |
+| `/admin/data-sync` | 0.2–0.9 | 28.5–29.5 | 125 |
+| `/admin/live-sync` | 0.2–0.7 | 28.4–29.1 | 171 |
+| `/admin/market-readiness` | 0.05–0.08 | 0.13–0.36 | 37 |
+| `/admin/resolution` | 0.15–0.22 | 20.4–25.1 | 40–44 |
+| `/admin/external-sources` | 0.07–0.16 | 1.1–11.3 | 86 |
+| `/admin/rivalries` | 0.07–0.13 | 0.25–0.94 | 61 |
+| `/admin/storage` | 0.08–0.19 | 3.3–5.3 | 224 |
+| `/admin/backup` | 0.05–0.13 | 2.9–6.6 | 36 |
+| `/predictions` | 0.08–0.15 | 0.08–0.15 | 29 (no data in HTML) |
+
+Data Sync and Live Sync stream their shell at once and the data after
+the 28-second `adminRequest` deadline, which ends with the coverage failure above.
+Browser paint timings were not recorded: the in-app browser pane was hidden
+and did not fire load events, so its numbers would be wrong.
+
+Operating database: 17 GB, extensions `plpgsql` and `btree_gist` only (no
+`pg_stat_statements`), 33,620 sync runs (1,352 in the last 24 hours).
+
+### Redis
+
+The compose service runs `redis:8.10.0` with `--appendonly yes`, default RDB
+snapshots, no `maxmemory` and policy `noeviction`. It held 0 keys and 1.4 MB.
+No MatchForge code reads or writes Redis: the Go API only sends `PING` for
+`/readyz` (`dependencies.go`). There is no Redis client library in any language.
+A cache needs a bounded memory limit with an eviction policy, keys that always
+carry a TTL, and nothing secret in the values because AOF writes them to disk.
+
+### Admin table and API inventory
+
+“Backend” means the API filters, sorts and pages; “complete” means the full
+dataset is returned and its size is bounded by nature.
+
+| Route / section | Endpoint | Server-rendered | Collection behaviour | Finding |
+| --- | --- | --- | --- | --- |
+| Data Sync status and overview | `/v1/admin/sync-runs` | yes | latest 50 runs plus active runs | “Operations in the last 24 hours” and the “failed in the last 24 hours” attention item count only the 50 loaded runs: 44 succeeded and 2 failed shown against 1,280 succeeded, 28 failed and 40 cancelled actually recorded. Coverage aggregate times out (above). |
+| Data Sync / Live Sync audit log | `/v1/admin/sync-runs/history` | first page | backend keyset cursor, status/type/search filters, exact total | P05 contract; kept unchanged. |
+| Data Sync settlement panel | `/v1/admin/external-settlement/preview` | no, loads on mount | aggregate | Client-side waterfall after hydration. |
+| Data Sync result recovery | `/v1/fixtures` (selected day) | no | day list filtered in the browser to 50 options | Selector only; the full day is loaded and searched. |
+| Live Sync providers | `/v1/admin/live-sync/providers` | yes | per-provider aggregates | No table paging needed. |
+| Market Readiness selector | `/v1/admin/market-readiness/scopes` | yes | search, top 25 | Silently stops at 25 matches; the operator is not told to narrow the search. |
+| Market Readiness report | `/v1/admin/market-capabilities` | on demand | diagnostic per scope | Runs a diagnostic process; intentionally not prefetched. |
+| Resolution Center | `/v1/admin/resolution/{view}` | yes, streamed | backend offset paging, filters, exact counts, fixed priority order | Python worker reads take 20–25 s and time out. |
+| External Sources registry | `/v1/admin/external-sources/registry` | yes, streamed | backend offset paging and search | 14 s p50. |
+| External Sources activity | `/v1/admin/external-sources/activity` | yes, streamed | backend offset paging, exact total | Offset pages over an append-only history move when attempts are added between page loads. |
+| External Sources management | `/v1/admin/external-sources/{code}/management` | yes | latest 30 versions, 10 reviews, 30 events | Older entries are cut off without saying so. |
+| External Sources performance | `/v1/admin/external-sources/performance` | yes | cohort aggregates | Grouped report, no paging needed. |
+| Rivalries | `/v1/admin/rivalries`, `/rivalry-links`, `/rivalries/{id}` | yes, streamed | backend offset paging, search, status | Detail shows the latest 50 events without a total. |
+| Storage summary | `/v1/admin/storage` | yes | complete | — |
+| Storage inventory | `/v1/admin/storage/resources` | no, loads on mount; polls every 4 s only while an operation runs | complete inventory filtered and sorted in the browser | A bounded inventory of local resources, not a table that grows. |
+| Backup & Recovery | `/v1/admin/backup` | yes | latest 20 manual backups | Rare runs; 20 is a display window. |
+| Work queue | `/v1/admin/work`, `/v1/admin/operations/{domain}` | not used by a page | backend offset paging, state filter | No Admin consumer today. |
+| External Predictions (public) | `/v1/external-predictions/archive` | no, loads on mount | whole selected day in one response, no visible paging | One unbounded response; nothing in the HTML. |
+| Performance (public) | `/v1/performance` | no | backend paging | 3–10 s. |
+
+No Admin route polls over HTTP except Storage while a storage operation is
+active and the render-only clocks, which request nothing. Committed updates
+arrive through the P04 event stream.
+
+### Operational findings
+
+- **Outage of 16 November 09:04–10:38 UTC (P05 release).** The FotMob run
+  `233cfa42` was finalised at 09:04:04 with “interrupted by API shutdown”. The
+  API writes that only after its root context is cancelled by SIGINT or SIGTERM,
+  so the API shut down in an orderly way; it did not crash and was not killed
+  outright. Both interrupt routes start in the terminal that ran `make dev`:
+  Ctrl+C, or closing the tab (`dev.sh` exits on the hang-up and its EXIT trap
+  sends SIGTERM to the watchers). No log survives because output went only to
+  that terminal. The cause is therefore the end of that terminal session, as the
+  P05 record suspected, not a defect in the release.
+- **Second outage observed in this session, 11:21–11:23 UTC.** Two `make dev`
+  trees were running: one from 11:40 Lagos time in one terminal (owning the API) and
+  one from 11:50 in another (owning the web; its API watcher had nothing running
+  because port 8080 was taken). When the first terminal's shell ended, the API
+  stopped without an orderly shutdown (FotMob run `RUNNING` until its lease
+  expired), and nothing restarted it. With owner approval, the remaining
+  watcher was restarted by updating the timestamp of `go/api/cmd/api/main.go`; `/readyz` returned 200 three seconds later and the
+  scheduler resumed at 11:23:39. The watcher's 5-second SIGKILL after SIGTERM
+  (`scripts/dev_watch.py`) is shorter than an API shutdown with a run in
+  progress, which is why that run was not finalised.
+- **Supervision proposal (not applied).** Run the operating API and web as two
+  macOS `launchd` user agents (`~/Library/LaunchAgents`), each executing the
+  built binary or `next start` from the operating checkout with `.env`
+  loaded, `KeepAlive` on unexpected exit, a throttle interval, logs in
+  `.local/logs/`, and an explicit `launchctl bootout` for planned stops.
+  `make dev` stays the development command. Activating it changes how the
+  operating stack runs and needs an owner decision; until then, run one
+  `make dev` from one terminal that stays open, and check `lsof -iTCP:8080`
+  before starting another.
+- **Missing P05 backup.** The P05 release skipped the pre-release logical backup
+  and restore check that `checkpoint_g_release` required. P06 adds no migration
+  in its planned scope, but its release changes the Redis configuration and the
+  serving code. The P06 operating release therefore needs a verified logical
+  dump with an isolated restore check before it starts (the P04 procedure), and
+  this record lists the result.
+
+### Rollback
+
+All P06 changes are serving code, web code and contracts with additive JSON
+fields. Rollback is reverting the release commits and restarting the API and web.
+Redis holds only disposable cache entries: `FLUSHDB` or the TTL removes them, and
+every cached read falls back to PostgreSQL.
+
+### Existing versus required contracts and the P06 checklist
+
+| Need | Existing | P06 change |
+| --- | --- | --- |
+| Exact 24-hour operation counts on Data Sync | counted in the browser from 50 runs | backend counts by status for the last 24 hours in `/v1/admin/sync-runs` |
+| Coverage that answers within the request deadline | one 26-count statement per request | cached in Redis, refreshed by one background computation at a time; the run list no longer waits for it |
+| Selector that never hides matches | top 25, no indication | `has_more` and the matching total |
+| Stable pages over an append-only history | offset pages move as rows arrive | `as_of` snapshot bound returned and accepted by collection activity |
+| Detail lists that say what they omit | fixed recent windows | totals beside the recent windows |
+| External Predictions complete without page controls | one unbounded day response | snapshot-bound keyset chunks and a virtualized table |
+| Initial Admin data in the HTML | missing for storage inventory and the settlement preview | server-rendered first datasets |
+| Market and standings meaning (P06-02) | `MarketDefinition`, score products, standings policy | audit and extend; see Phase 5 |
+
+1. Phase 1: backend contracts above, Go tests, OpenAPI and TS parsers.
+2. Phase 2: Redis cache with measured before/after numbers; drop any cache that does not help.
+3. Phase 3: server-rendered initial data and UI for the new fields.
+4. Phase 4: External Predictions chunks and virtualization.
+5. Phase 5: P06-02 markets and standings (separate branch).
+6. Phase 6: `make check integration`, Playwright and repeated benchmark.
+7. Phase 7: PRs, release preconditions and the record of what was not released.
