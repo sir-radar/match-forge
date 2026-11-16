@@ -1,0 +1,251 @@
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4, uuid5
+
+import pytest
+from football.product.competition_discovery import (
+    CurrentMapping,
+    Fixture,
+    Observation,
+    _competition_records,
+    _deduplicate_unscoped,
+    _team_records,
+    collect,
+    names_agree,
+)
+from football.product.competition_identity import competition_name_key
+
+START = datetime(2026, 9, 6, 14, tzinfo=UTC)
+SERIE_C_A = uuid5(UUID(int=0), "serie-c-a")
+SERIE_C_B = uuid5(UUID(int=0), "serie-c-b")
+KEYS = {
+    SERIE_C_A: competition_name_key("Serie C - Girone A"),
+    SERIE_C_B: competition_name_key("Serie C - Girone B"),
+}
+
+
+def team(name: str) -> UUID:
+    return uuid5(UUID(int=1), name)
+
+
+def observation(
+    number: int,
+    home: str,
+    away: str,
+    *,
+    competition: str = "Serie C Grp. A",
+    native: str = "147",
+    kickoff: datetime = START,
+    score: tuple[int, int] | None = None,
+) -> Observation:
+    return Observation(
+        provider_match_id=str(number),
+        competition=native,
+        competition_name=competition,
+        home=f"t-{home}",
+        home_name=home,
+        away=f"t-{away}",
+        away_name=away,
+        kickoff_at=kickoff,
+        status="FINISHED" if score else "SCHEDULED",
+        home_score=score[0] if score else None,
+        away_score=score[1] if score else None,
+        snapshot_id=uuid4(),
+    )
+
+
+def fixture(
+    home: str,
+    away: str,
+    *,
+    competition: UUID = SERIE_C_A,
+    competition_name: str = "Serie C - Girone A",
+    kickoff: datetime = START,
+    score: tuple[int, int] | None = None,
+) -> Fixture:
+    return Fixture(
+        fixture_id=uuid4(),
+        competition_id=competition,
+        competition_name=competition_name,
+        home=team(home),
+        home_name=home,
+        away=team(away),
+        away_name=away,
+        kickoff_at=kickoff,
+        status="FINISHED" if score else "SCHEDULED",
+        home_score=score[0] if score else None,
+        away_score=score[1] if score else None,
+    )
+
+
+def by_kickoff(*fixtures: Fixture) -> dict[datetime, list[Fixture]]:
+    result: dict[datetime, list[Fixture]] = {}
+    for item in fixtures:
+        result.setdefault(item.kickoff_at, []).append(item)
+    return result
+
+
+def rounds(
+    pairs: list[tuple[str, str]],
+    *,
+    competition: str = "Serie C Grp. A",
+    target: UUID = SERIE_C_A,
+    target_name: str = "Serie C - Girone A",
+    offset: int = 0,
+) -> tuple[list[Observation], list[Fixture]]:
+    observations, fixtures = [], []
+    for index, (home, away) in enumerate(pairs):
+        kickoff = START + timedelta(days=7 * index, hours=offset)
+        observations.append(
+            observation(100 * offset + index, home, away, competition=competition, kickoff=kickoff)
+        )
+        fixtures.append(
+            fixture(home, away, competition=target, competition_name=target_name, kickoff=kickoff)
+        )
+    return observations, fixtures
+
+
+GROUP_A = [("Ascoli", "Arezzo"), ("Arezzo", "Pineto"), ("Pineto", "Ascoli")]
+GROUP_B = [("Vicenza", "Padova"), ("Padova", "Trento"), ("Trento", "Vicenza")]
+
+
+def decide(
+    observations: list[Observation],
+    fixtures: list[Fixture],
+    current: dict[tuple[str, str], CurrentMapping] | None = None,
+) -> list[dict[str, object]]:
+    evidence = collect(observations, by_kickoff(*fixtures))
+    return _deduplicate_unscoped(_competition_records(evidence, current or {}, KEYS))
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "agrees"),
+    [
+        ("Mamelodi Sundowns W", "Mamelodi Sundowns Women", True),
+        ("AS FAR", "AS FAR Rabat", True),
+        ("AS FAR", "FUS Rabat", False),
+        ("FK Podgorica", "Buducnost Podgorica", False),
+        ("Arsenal", "Arsenal W", False),
+        ("Chelsea", "Chelsea U21", False),
+        ("Dobrudzha Dobrich", "Dobrudzha", True),
+    ],
+)
+def test_team_names_agree_only_within_one_category(source: str, target: str, agrees: bool) -> None:
+    item = observation(1, source, "Opponent", competition="League")
+    candidate = fixture(target, "Opponent", competition_name="League")
+    assert names_agree(item, candidate) is agrees
+
+
+def test_competition_markers_count_for_both_names() -> None:
+    item = observation(1, "Mamelodi Sundowns", "AS FAR", competition="CAF Champions League Women")
+    women = fixture(
+        "Mamelodi Sundowns W", "FAR Rabat W", competition_name="CAF Women's Champions League"
+    )
+    men = fixture("Mamelodi Sundowns", "AS FAR", competition_name="CAF Champions League")
+    assert names_agree(item, women)
+    assert not names_agree(item, men)
+
+
+def test_repeated_landings_in_one_competition_are_admitted_unscoped() -> None:
+    observations, fixtures = rounds(GROUP_A)
+    (record,) = decide(observations, fixtures)
+    assert (record["decision"], record["write_scope"]) == ("ADMIT", "")
+    assert record["target_canonical_id"] == str(SERIE_C_A)
+    assert record["name_key_matches_target"] is True
+
+
+def test_one_native_id_with_groups_in_different_competitions_is_admitted_per_scope() -> None:
+    a_obs, a_fix = rounds(GROUP_A)
+    b_obs, b_fix = rounds(
+        GROUP_B,
+        competition="Serie C Grp. B",
+        target=SERIE_C_B,
+        target_name="Serie C - Girone B",
+        offset=1,
+    )
+    records = decide(a_obs + b_obs, a_fix + b_fix)
+    assert {(r["write_scope"], r["decision"], r["target_canonical_id"]) for r in records} == {
+        ("serie c grp a", "ADMIT", str(SERIE_C_A)),
+        ("serie c grp b", "ADMIT", str(SERIE_C_B)),
+    }
+
+
+def test_stages_of_one_competition_share_one_unscoped_mapping() -> None:
+    league, league_fix = rounds(GROUP_A, competition="Serie C Grp. A")
+    playoff, playoff_fix = rounds(GROUP_A, competition="Serie C Playoff", offset=1)
+    records = decide(league + playoff, league_fix + playoff_fix)
+    assert [(r["write_scope"], r["decision"]) for r in records] == [("", "ADMIT")]
+
+
+def test_too_few_landings_need_review() -> None:
+    observations, fixtures = rounds(GROUP_A[:2])
+    (record,) = decide(observations, fixtures)
+    assert (record["decision"], record["reason"]) == (
+        "REVIEW",
+        "INSUFFICIENT_REPEATED_EVIDENCE",
+    )
+
+
+def test_a_single_scope_landing_in_two_competitions_is_rejected() -> None:
+    observations, fixtures = rounds(GROUP_A)
+    stray, stray_fix = rounds(
+        [("Vicenza", "Padova")], target=SERIE_C_B, target_name="Serie C - Girone B", offset=2
+    )
+    (record,) = decide(observations + stray, fixtures + stray_fix)
+    assert (record["decision"], record["reason"]) == ("REJECT", "LANDS_IN_DIFFERENT_COMPETITIONS")
+
+
+def test_a_contradicting_final_score_is_rejected() -> None:
+    observations, fixtures = rounds(GROUP_A)
+    observations[0] = observation(0, "Ascoli", "Arezzo", score=(1, 0))
+    fixtures[0] = fixture("Ascoli", "Arezzo", score=(0, 0))
+    (record,) = decide(observations, fixtures)
+    assert (record["decision"], record["reason"]) == ("REJECT", "SCORE_CONFLICT")
+
+
+def test_two_fixtures_for_one_observation_need_review() -> None:
+    observations, fixtures = rounds(GROUP_A)
+    twin = fixture("Ascoli", "Arezzo", competition=SERIE_C_A)
+    (record,) = decide(observations, [*fixtures, twin])
+    assert (record["decision"], record["reason"]) == ("REVIEW", "AMBIGUOUS_LANDINGS")
+
+
+def test_reversed_and_other_category_fixtures_never_land() -> None:
+    observations, _ = rounds(GROUP_A)
+    reversed_ = [
+        fixture(f.away_name, f.home_name, kickoff=f.kickoff_at) for f in rounds(GROUP_A)[1]
+    ]
+    women = [
+        fixture(f"{f.home_name} W", f"{f.away_name} W", kickoff=f.kickoff_at)
+        for f in rounds(GROUP_A)[1]
+    ]
+    (record,) = decide(observations, reversed_ + women)
+    assert (record["decision"], record["reason"]) == ("REVIEW", "NO_LANDED_VERIFIED_FIXTURES")
+
+
+def test_a_trusted_mapping_is_confirmed_or_contradicted_never_replaced() -> None:
+    observations, fixtures = rounds(GROUP_A)
+    agrees = {("147", ""): CurrentMapping(uuid4(), SERIE_C_A, "", True)}
+    differs = {("147", ""): CurrentMapping(uuid4(), SERIE_C_B, "", True)}
+    assert decide(observations, fixtures, agrees)[0]["decision"] == "CONFIRMED"
+    assert decide(observations, fixtures, differs)[0]["reason"] == "CONTRADICTS_TRUSTED_MAPPING"
+
+
+def test_teams_are_admitted_only_from_admitted_scopes() -> None:
+    observations, fixtures = rounds(GROUP_A)
+    evidence = collect(observations, by_kickoff(*fixtures))
+    records = {
+        r["provider_team_id"]: r for r in _team_records(evidence, {("147", "serie c grp a")}, {})
+    }
+    assert {key: r["decision"] for key, r in records.items()} == {
+        "t-Ascoli": "REVIEW",
+        "t-Arezzo": "REVIEW",
+        "t-Pineto": "REVIEW",
+    }
+    longer, longer_fix = rounds(GROUP_A + GROUP_A[::-1])
+    evidence = collect(longer, by_kickoff(*longer_fix))
+    records = {
+        r["provider_team_id"]: r for r in _team_records(evidence, {("147", "serie c grp a")}, {})
+    }
+    assert records["t-Ascoli"]["decision"] == "ADMIT"
+    assert records["t-Ascoli"]["target_canonical_id"] == str(team("Ascoli"))
+    assert _team_records(evidence, set(), {}) == []

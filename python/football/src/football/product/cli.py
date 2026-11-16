@@ -24,6 +24,7 @@ from football.product.api_football import (
     ApiFootballError,
     PostgresApiFootballBudget,
 )
+from football.product.competition_discovery import add_discovery_arguments, run_discovery
 from football.product.competition_geography import refresh_competition_geography
 from football.product.context_sync import ContextSyncConfig
 from football.product.development_provider_preview import development_provider_preview
@@ -270,6 +271,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Read-only evidence scores, duplicate worklist and Resolution Center plan",
     )
     add_backlog_arguments(backlog)
+    discovery = commands.add_parser(
+        "identity-discovery",
+        help="Competition-first identity evidence; --apply needs an owner decision",
+    )
+    add_discovery_arguments(discovery)
     recovery_audit = commands.add_parser(
         "result-recovery-audit",
         help="Read-only recovery path for every fixture whose result is missing after kickoff",
@@ -313,10 +319,12 @@ def main(argv: list[str] | None = None) -> int:
         "external-binding-review",
         "recover-external-bindings",
         "identity-backlog",
+        "identity-discovery",
         "result-recovery-audit",
     }:
         return {
             "identity-backlog": run_backlog,
+            "identity-discovery": run_discovery,
             "result-recovery-audit": run_audit,
             "provider-mapping-review": _run_provider_mapping_review,
             "external-binding-review": _run_external_binding_review,

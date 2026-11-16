@@ -1986,3 +1986,79 @@ def test_a_native_competition_id_is_never_scoped_and_unscoped_at_once(
            ORDER BY provider_competition_scope"""
     ).fetchall() == [("serie c grp a",), ("serie c grp b",)]
 
+
+def _double_round_robin(
+    teams: tuple[tuple[int, int, str], ...],
+) -> list[tuple[tuple[int, int, str], tuple[int, int, str]]]:
+    return [(home, away) for home in teams for away in teams if home != away]
+
+
+def test_competition_first_discovery_admits_each_group_and_links_new_matches(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.competition_discovery import apply_plan, discover
+
+    groups = {
+        "Serie C Grp. A": ((138, "Serie C - Girone A"), GROUP_A + ((5005, 70107, "Pineto"),)),
+        "Serie C Grp. B": ((942, "Serie C - Girone B"), GROUP_B + ((5006, 70108, "Trento"),)),
+    }
+    fotmob = OperationalProviderSync(connection, tmp_path, provider_code="fotmob")
+    expected: dict[str, UUID] = {}
+    number = 9000
+    for name, (league, teams) in groups.items():
+        for round_index, (home, away) in enumerate(_double_round_robin(teams)):
+            number += 1
+            kickoff = SCOPED_KICKOFF - timedelta(days=7 * (round_index + 1))
+            _, _, _, fixture = api_football_verified_fixture(
+                connection,
+                tmp_path,
+                (league[0], league[1], "Italy"),
+                ((home[0], home[2]), (away[0], away[2])),
+                number,
+                kickoff,
+            )
+            rows, snapshot = fotmob_daily(
+                fotmob,
+                [(name, [(number, home[1:], away[1:])])],
+                kickoff + timedelta(hours=3),
+                kickoff,
+                (1, 0),
+            )
+            fotmob._ingest_observations(rows, snapshot, SyncCounts(), create_missing=False)
+            expected[str(number)] = fixture
+    plan = discover(connection, "fotmob")
+    competitions = {r["write_scope"]: r for r in plan["competitions"]}
+    assert {scope: r["decision"] for scope, r in competitions.items()} == {
+        "serie c grp a": "ADMIT",
+        "serie c grp b": "ADMIT",
+    }
+    assert {r["decision"] for r in plan["teams"]} == {"ADMIT"}
+    assert len(plan["teams"]) == 6
+
+    counts = apply_plan(connection, tmp_path, plan, "TEST_OWNER_DECISION")
+
+    assert counts == {"competitions": 2, "teams": 6}
+    assert apply_plan(connection, tmp_path, discover(connection, "fotmob"), "TEST") == {}
+    # Retained finals now resolve to their own group's verified fixture.
+    rows = connection.execute(
+        """SELECT DISTINCT ON (provider_match_id) provider_match_id,source_snapshot_id
+           FROM football.product_provider_fixture_observations
+           WHERE provider_code='fotmob' ORDER BY provider_match_id,observed_at DESC"""
+    ).fetchall()
+    resolved = {
+        native: fotmob.reconcile_retained_observation(
+            connection.execute(
+                """SELECT provider_match_id,provider_competition_id,provider_home_team_id,
+                          provider_away_team_id,provider_home_team_name,provider_away_team_name,
+                          kickoff_at,canonical_status,provider_status,home_score,away_score,
+                          match_minute,added_time,period,source_updated_at,observed_at,
+                          provider_competition_name,source_snapshot_id,result_score_basis
+                   FROM football.product_provider_fixture_observations
+                   WHERE provider_code='fotmob' AND provider_match_id=%s
+                     AND source_snapshot_id=%s""",
+                (native, snapshot),
+            ).fetchone()
+        )
+        for native, snapshot in rows
+    }
+    assert resolved == expected
