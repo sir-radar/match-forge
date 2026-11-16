@@ -46,7 +46,7 @@ test("data sync is concise, accessible and free of routine provider fetch contro
   await page.goto("/admin/data-sync");
   await expect(page.getByRole("heading", { name: "Data Sync", exact: true })).toBeVisible();
   await expect(page.getByText(/Automatic updates are running/)).toBeVisible();
-  await expect(page.getByText("687 finished matches still have no result.")).toBeVisible();
+  await expect(page.getByText("Check results for 687 overdue fixtures.")).toBeVisible();
   await expect(page.getByRole("link", { name: "View Live Sync" })).toBeVisible();
   await expect(page.getByRole("button", { name: /Sync FotMob|Sync PitchAPI/ })).toHaveCount(0);
   await expect(page.getByText("3 predictions are ready to settle.")).toBeVisible();
