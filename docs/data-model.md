@@ -21,6 +21,8 @@ canonical UUIDv7
 
 Canonical identities exist for competitions, seasons, teams, players, matches, and events. Provider identifiers remain text within a provider namespace; they are never primary keys.
 
+Some providers reuse one native competition ID for several real competitions and tell them apart only by name (FotMob 147 carries Serie C Groups A–C). A competition mapping may therefore carry `provider_competition_scope`, the provider's competition name normalized by `football.product.competition_identity.competition_scope`. An empty scope covers every name under the native ID. One native ID is scoped or unscoped at any moment, never both, so a lookup by native ID and observed name matches at most one mapping. Scoped mappings are recommended by `identity-discovery` (`ProviderMappingEvidenceV2`: repeated exact-kickoff landings on verified fixtures with agreeing team names and scores) and applied only under an owner decision; competition-name similarity proposes candidates and never admits.
+
 ## Dependency lineage
 
 `DependencyEdgeV1` records immutable directed links between source resources,

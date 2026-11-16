@@ -205,11 +205,11 @@ Before/after measurement uses the census script and `external-match-audit` on a
 restored copy, then the same queries on the operating database after an
 authorized rollout.
 
-## Phase 3: shared competition identity (owner decision required)
+## Phase 3: shared competition identity (proposal, superseded)
 
-Status: `BLOCKED_OWNER_DECISION`. The task gates changes to the shared competition
-crosswalk, alias, season and canonical identity contracts on owner acceptance of
-the Phase 1 architecture. Nothing in this section is implemented.
+History: this section was the proposal awaiting the owner decision. The owner
+approved Phase 3 and 4 development and isolated rehearsal later on 16 November;
+what was built is in [Phase 3–4 implementation](#phase-34-implementation-owner-approval-16-november-2026).
 
 ### Existing infrastructure is enough for one-to-one competitions
 
@@ -255,9 +255,9 @@ Proposed minimal change for owner review:
 Negative tests required: same-name groups across seasons, a group renamed
 mid-season, a provider name that matches two scopes, and unscoped IDs (unchanged).
 
-## Phase 4: FotMob and PitchAPI linking (depends on Phase 3)
+## Phase 4: FotMob and PitchAPI linking (proposal, superseded)
 
-Status: `BLOCKED_DEPENDENCY` on Phase 3 and on competition/team admissions.
+History: see [Phase 3–4 implementation](#phase-34-implementation-owner-approval-16-november-2026).
 The automatic reassessment it needs already exists: recovery wakes
 `IDENTITY_UNRESOLVED` fixtures when an identity decision is recorded
 (`_IDENTITY_WAKE`), and Phase 2 lets recovery discovery offer natives whose only
@@ -396,31 +396,157 @@ pass. Not covered here: concurrent workers on one fixture beyond the existing
 lock tests, and FK Podgorica vs Budućnost Podgorica (no change touches team
 admission).
 
+## Phase 3–4 implementation (owner approval, 16 November 2026)
+
+Approved scope: development, tests and isolated rehearsal. No operating migration,
+deployment, provider activation or admission. Machine-readable results:
+[Phase 3–4 rehearsal evidence](global-identity-recovery-phase3-4-rehearsal-2026-11-16.json).
+
+### What was built
+
+* **Scoped competition mappings** (migration `202611190100`):
+  `competition_provider_mappings.provider_competition_scope` with the exclusion
+  constraint, a trigger that keeps one native ID either scoped or unscoped, and the
+  scope in `provider_mapping_history`. Every operational lookup matches
+  `scope IN ('', observed scope)`. 58 FotMob primary IDs carry several names in
+  retained payloads; only the ones whose names land in different competitions are
+  scoped.
+* **Shared competition-name reading** (`football.product.competition_identity`):
+  the scope normalization, gender and age markers, and an order-insensitive name key
+  ("CAF Women's Champions League" = "CAF Champions League Women"). External V3 now
+  reads equal keys as a competition `MATCH`. Keys only propose candidates.
+* **Competition-first discovery** (`identity-discovery`, `ProviderMappingEvidenceV2`):
+  per (native ID, scope), observations land on the VERIFIED fixture at their exact
+  kickoff when both team names agree under the external matcher's rules, in the same
+  orientation, uniquely, without a disagreeing final. Admission needs 3 landings over
+  2 team pairs in one competition; teams are admitted only from admitted or trusted
+  scopes. Names alone never admit: FotMob calls the English, Scottish and Polish cups
+  all "FA Cup" and the landings put each in the right competition.
+* **Apply and affected-only re-evaluation**: `--apply` (owner decision ID required)
+  writes explicit crosswalk mappings and `CROSSWALK` admissions after re-verifying
+  retained bytes, then replays the latest retained observation of each affected,
+  not-yet-verified native through the unchanged resolver. No provider request.
+* **Resolver fixes found on the way**: the candidate query no longer needs a team
+  alias row (it existed only if the provider had created a fixture before); cross-year
+  seasons use the canonical start-year season when one covers the kickoff.
+* **Performance fixes found on the way**: the team-alias context trigger scanned all
+  fixtures on every alias upsert (~290 ms → ~3 ms, migration `202611190200`), and
+  resource observations had no index by provider match (0.5–1.5 s → ~6 ms per link,
+  migration `202611190300`). Together they made each newly linked observation cost
+  about a second on the copy.
+
+### Fixed-snapshot results
+
+Restored from a dump started 01:49 UTC; the same copy before and after. No provider
+request was made.
+
+| Measure | Before | After |
+| --- | ---: | ---: |
+| FotMob natives linked to VERIFIED fixtures | 41,146 | 44,484 |
+| PitchAPI natives linked to VERIFIED fixtures | 145 | 1,366 |
+| FotMob recent kicked-off natives unlinked (census) | 4,965 | 2,541 |
+| PitchAPI recent kicked-off natives unlinked | 1,948 | 958 |
+| FotMob recent natives blocked on competition identity | 4,281 | 596 |
+| PitchAPI recent natives blocked on competition identity | 1,683 | 244 |
+| Competition admissions (FotMob / PitchAPI) | | 270 / 55, 36 scoped |
+| Team admissions (two rounds, FotMob / PitchAPI) | | 1,390 / 685 |
+| Qualified history rows | 540,305 | 540,582 |
+| API-Football-only stuck fixtures | 860 | 796 |
+| Previously active native bindings closed or changed | | 0 |
+| Fixtures with two natives of one provider | 854 | 855 |
+
+Multi-division IDs: `147` Groups A, B and C and `8944` North and South each map to
+their own competition; `8947` maps Northern, Southern Central and Southern South,
+while Isthmian stays in review (ambiguous landings).
+
+Correctness of the 4,568 new verified links: 4,551 exact kickoff and 17 within 30
+minutes; 4,456 comparable finals, none disagreeing. 149 have differing names: 143
+spellings or rebrands of the same club, 6 FotMob "WSL 2" rows that omit a women's
+suffix on women's sides; all came through trusted team mappings. The one new
+double binding is PitchAPI issuing a second native ID for a match it moved by 30
+minutes (Belgrano v Barracas Central; fixture correct at 2–2).
+
+External V3 on the same snapshot: 1,305 → 1,321 contextual matches before identity
+changes and 1,323 after; no earlier match changed; 90/90 reference agreement; 0
+false associations in 288 negative controls; Mamelodi Sundowns vs AS Far Rabat
+matches `4d9fc7ea`.
+
+Cost: discovery 16 s (FotMob) and 4 s (PitchAPI) read-only; apply 183 s and 78 s;
+affected-only re-evaluation 784 s for 14,214 FotMob natives and 136 s for 2,822
+PitchAPI natives after the two performance fixes.
+
+### Cohorts from the 15 November report
+
+* Stale provisional links (~34 reported): 41 qualified, 33 resolved (Phase 2); the
+  rest are kickoff moves over seven days, nearby meetings or postponed.
+* Provisional competition identity (~108 reported): recent FotMob natives blocked on
+  competition identity fell from 4,281 to 596; the rest have no landed verified
+  fixture, too few landings, ambiguous landings or a score conflict (207 scopes in
+  review, 7 rejected).
+* Remaining after both: 1,557 recent FotMob and 644 PitchAPI natives wait on team
+  mappings with too few repeated landings; they qualify as matches accrue, because
+  discovery keeps scoring teams in trusted competitions. 97 replays were refused by
+  the history identity guard (same-team, same-kickoff twins) and stay in review.
+* Coverage, not identity: 796 API-Football-only stuck fixtures, most with no FotMob or
+  PitchAPI observation at all (Phase 7).
+
+### Decision volume and "safe to resolve" (evaluated, not changed)
+
+In the last 24 hours 97% of 81,177 mapping decisions repeated the native's previous
+decision for that reason exactly (3.56M rows, 2.7 GB in total). Readers take the
+latest decision per native, and the two high-volume reasons alternate within each
+pass, so skipping repeats per reason can leave a stale latest reason, and skipping
+only exact repeats of the overall latest saves nothing. A safe reduction needs a
+per-pass decision set or a retention policy; both change the audit record and need an
+owner decision.
+
+A "safe to resolve automatically" flag needs the Phase 2 and V2 proofs evaluated per
+case; inferring it from reason codes would mislabel cases. After this work most cases
+that would qualify are resolved by the apply step's re-evaluation instead. Not built.
+
+### Not covered
+
+FK Podgorica vs Budućnost Podgorica appears only as a matcher negative control;
+concurrent workers on one fixture and interrupted runs rely on the existing lock and
+per-native transaction tests; six replays hit an existing foreign-key failure when a
+history-only candidate cannot be materialized (`_reconcile_exact_fixture`).
+
 ## Phase 10: rollout and status (16 November 2026)
 
 | Phase | Status |
 | --- | --- |
 | 0, 1 investigation | Done |
 | 2 stale provider links | Implemented and rehearsed; not deployed |
-| 3 scoped competition mapping | `BLOCKED_OWNER_DECISION` (proposal above) |
-| 4 FotMob/PitchAPI linking | `BLOCKED_DEPENDENCY` on Phase 3 and admissions |
+| 3 scoped competition mapping | Implemented and rehearsed; not deployed |
+| 4 FotMob/PitchAPI linking | Implemented and rehearsed; admissions need an owner decision |
 | 5 External V3 | Implemented and compared on a restored snapshot; not deployed |
 | 6 historical recovery | Measured through Phase 2; no new worker |
 | 7 coverage | Plan only; no quota or provider change |
 | 8 continuous re-evaluation | Existing paths reused; decision volume and Resolution Center follow-up need decisions |
 
-No migration is needed. Operating rollout needs a separate owner decision:
+Operating rollout needs separate owner decisions: one for the release and its
+migrations, and one for applying an identity plan.
 
 1. Confirm a current verified backup (existing backup gate).
-2. Merge and restart the sync and API processes on the new `main`.
+2. Apply migrations `202611190100` (scoped mappings), `202611190200` (alias trigger)
+   and `202611190300` (resource index); about 8 s on the restored copy. Merge and
+   restart the sync and API processes on the new `main`.
 3. Record the census (`scripts/identity/provider-link-census.sql`) and
    `external-match-audit` before and after.
 4. Let scheduled result recovery replay the stale-link finals, or run
    `recover-results --fixture-id <id>` for named fixtures.
 5. Run `external-contextual-backfill` in bounded batches to re-evaluate POLICY
    decisions under V3.
+6. Under its own owner decision, per provider: `identity-discovery --provider fotmob
+   --output plan.json`, review the plan, then `identity-discovery --provider fotmob
+   --output plan.json --apply --owner-decision <ID>`. Repeat for PitchAPI. Re-run
+   discovery weekly; teams qualify as matches accrue.
 
-Rollback: revert the two code commits and restart. Resolutions written by Phase 2
+Rollback: revert the code and restart; migrations roll back with `goose down` (the
+scoped-mapping down fails while scoped rows exist: close them first). Admitted V2
+mappings are ordinary explicit crosswalk rows with `CROSSWALK` admissions whose reason
+starts `ProviderMappingEvidenceV2`; closing them (`valid_to`) revokes trust through the
+existing trigger. Resolutions written by Phase 2
 are ordinary `DUPLICATE_RESOLVED` rows (`resolution_version` `operator-review:<decision>`);
 deactivating them restores the earlier serving state. V3 associations are
 `basis='POLICY'` rows; reverting and rerunning the backfill restores V2 decisions.

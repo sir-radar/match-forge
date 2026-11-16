@@ -1,0 +1,294 @@
+{
+  "affected_only_reevaluation": {
+    "fotmob": {
+      "linked": 6010,
+      "refused: insert or update on table \"product_provider_mapping_decisions\" violates foreign ": 2,
+      "refused: unresolved canonical fixture identity conflict at team/timestamp": 57,
+      "seconds": 784.0,
+      "unresolved": 8145
+    },
+    "pitchapi": {
+      "linked": 1652,
+      "refused: insert or update on table \"product_provider_mapping_decisions\" violates foreign ": 4,
+      "refused: unresolved canonical fixture identity conflict at team/timestamp": 40,
+      "seconds": 135.7,
+      "unresolved": 1126
+    }
+  },
+  "code": {
+    "after": "ft/global-identity-recovery",
+    "before": "main 92ac1ea"
+  },
+  "database": "football_gir_rehearsal, restored from a pg_dump of the operating database started 2026-11-16T01:49:12Z; migrations 202611190100-202611190300 applied to the copy only",
+  "date": "2026-11-16",
+  "discovery_round_1": {
+    "applied": {
+      "fotmob": {
+        "closed": 1068,
+        "competitions": 270,
+        "teams": 1209
+      },
+      "pitchapi": {
+        "closed": 490,
+        "competitions": 55,
+        "teams": 611
+      }
+    },
+    "multi_division_ids": {
+      "147": [
+        [
+          "serie c grp a",
+          "ADMIT",
+          "UNIQUE_COMPETITION_REPEATED_LANDINGS"
+        ],
+        [
+          "serie c grp b",
+          "ADMIT",
+          "UNIQUE_COMPETITION_REPEATED_LANDINGS"
+        ],
+        [
+          "serie c grp c",
+          "ADMIT",
+          "UNIQUE_COMPETITION_REPEATED_LANDINGS"
+        ]
+      ],
+      "8944": [
+        [
+          "national league north",
+          "ADMIT",
+          "UNIQUE_COMPETITION_REPEATED_LANDINGS"
+        ],
+        [
+          "national league south",
+          "ADMIT",
+          "UNIQUE_COMPETITION_REPEATED_LANDINGS"
+        ]
+      ],
+      "8947": [
+        [
+          "isthmian premier division",
+          "REVIEW",
+          "AMBIGUOUS_LANDINGS"
+        ],
+        [
+          "northern premier division",
+          "ADMIT",
+          "UNIQUE_COMPETITION_REPEATED_LANDINGS"
+        ],
+        [
+          "southern premier division central",
+          "ADMIT",
+          "UNIQUE_COMPETITION_REPEATED_LANDINGS"
+        ],
+        [
+          "southern premier division south",
+          "ADMIT",
+          "UNIQUE_COMPETITION_REPEATED_LANDINGS"
+        ]
+      ]
+    },
+    "plans": {
+      "fotmob": {
+        "competitions": {
+          "ADMIT": 270,
+          "REJECT": 7,
+          "REVIEW": 207
+        },
+        "observations_considered": 7120,
+        "teams": {
+          "ADMIT": 1209,
+          "CONFIRMED": 408,
+          "REJECT": 52,
+          "REVIEW": 656
+        }
+      },
+      "pitchapi": {
+        "competitions": {
+          "ADMIT": 55,
+          "REJECT": 1,
+          "REVIEW": 9
+        },
+        "observations_considered": 2733,
+        "teams": {
+          "ADMIT": 611,
+          "CONFIRMED": 10,
+          "REJECT": 9,
+          "REVIEW": 156
+        }
+      }
+    },
+    "scoped_admissions": 36
+  },
+  "discovery_round_2": {
+    "applied": {
+      "fotmob": {
+        "closed": 139,
+        "teams": 181
+      },
+      "pitchapi": {
+        "closed": 50,
+        "teams": 74
+      }
+    },
+    "fotmob": {
+      "competitions": {
+        "REJECT": 7,
+        "REVIEW": 207
+      },
+      "observations_considered": 90510,
+      "teams": {
+        "ADMIT": 181,
+        "CONFIRMED": 2240,
+        "REJECT": 235,
+        "REVIEW": 667
+      },
+      "trusted_scopes_reused": 424
+    },
+    "pitchapi": {
+      "competitions": {
+        "REJECT": 1,
+        "REVIEW": 9
+      },
+      "observations_considered": 3836,
+      "teams": {
+        "ADMIT": 74,
+        "CONFIRMED": 639,
+        "REJECT": 50,
+        "REVIEW": 176
+      },
+      "trusted_scopes_reused": 65
+    }
+  },
+  "external_v2_v3": {
+    "total": 1735,
+    "v2_main": {
+      "classes": {
+        "CONTEXTUAL_MATCH": 1305,
+        "NEEDS_REVIEW": 247,
+        "UNMATCHED": 87,
+        "VERIFIED": 96
+      },
+      "false_associations": 0,
+      "negative_control_false_associations": 0,
+      "negative_controls": 288,
+      "newly_settleable": 38,
+      "policy_agrees": 90,
+      "policy_matched": 90,
+      "reference_bindings": 96
+    },
+    "v3_after_identity_changes": {
+      "classes": {
+        "CONTEXTUAL_MATCH": 1323,
+        "NEEDS_REVIEW": 239,
+        "UNMATCHED": 77,
+        "VERIFIED": 96
+      },
+      "false_associations": 0,
+      "negative_control_false_associations": 0,
+      "negative_controls": 288,
+      "newly_settleable": 44,
+      "policy_agrees": 90,
+      "policy_matched": 90,
+      "reference_bindings": 96
+    },
+    "v3_branch": {
+      "classes": {
+        "CONTEXTUAL_MATCH": 1321,
+        "NEEDS_REVIEW": 241,
+        "UNMATCHED": 77,
+        "VERIFIED": 96
+      },
+      "false_associations": 0,
+      "negative_control_false_associations": 0,
+      "negative_controls": 288,
+      "newly_settleable": 41,
+      "policy_agrees": 90,
+      "policy_matched": 90,
+      "reference_bindings": 96
+    }
+  },
+  "linked_to_verified": {
+    "after": {
+      "fotmob": 44484,
+      "pitchapi": 1366
+    },
+    "before": {
+      "fotmob": 41146,
+      "pitchapi": 145
+    }
+  },
+  "multi_bound_fixtures": {
+    "after": 855,
+    "before": 854,
+    "new_case": "PitchAPI m_0HOqV8 (POSTPONED 21:00) and m_2fHnYt (FINISHED 21:30) are one Belgrano v Barracas Central match; fixture correct (FINISHED 2-2)"
+  },
+  "names_differ_review": "149 links whose names differ: 143 spelling or rebrand variants of the same club, 6 FotMob 'WSL 2' rows naming a women's side without a suffix; all linked through trusted team mappings",
+  "new_link_checks": {
+    "fotmob:kickoff_exact": 3335,
+    "fotmob:kickoff_le_30m": 11,
+    "fotmob:links": 3346,
+    "fotmob:names_differ": 145,
+    "fotmob:score_agrees": 3262,
+    "pitchapi:FIXTURE_HAS_MULTIPLE_NATIVES": 2,
+    "pitchapi:kickoff_exact": 1216,
+    "pitchapi:kickoff_le_30m": 6,
+    "pitchapi:links": 1222,
+    "pitchapi:names_differ": 4,
+    "pitchapi:score_agrees": 1194
+  },
+  "new_link_score_disagreements": 0,
+  "owner_decision_used_for_apply": "none; plans applied to the copy with the placeholder REHEARSAL_ONLY_NOT_AN_OWNER_DECISION",
+  "performance_fixes": {
+    "alias_context_trigger": "about 290 ms and 190k buffers per alias upsert -> about 3 ms",
+    "resource_observation_update": "0.5-1.5 s per link -> about 6 ms"
+  },
+  "previous_bindings_closed_or_changed": 0,
+  "provider_requests": 0,
+  "record": "global-identity-recovery-phase3-4-rehearsal",
+  "stale_link_cohort": {
+    "cohort": 41,
+    "replayed": 33
+  },
+  "state": {
+    "after": {
+      "active_match_mappings": 555969,
+      "active_resolutions": 353667,
+      "finished_fixtures": 299202,
+      "fixtures": 309390,
+      "history": 540582,
+      "scoped_competition_mappings": 36
+    },
+    "before": {
+      "active_match_mappings": 552560,
+      "active_resolutions": 353074,
+      "finished_fixtures": 299135,
+      "fixtures": 309390,
+      "history": 540305,
+      "scoped_competition_mappings": 0
+    }
+  },
+  "timings_seconds": {
+    "fotmob_apply_s": 182.9,
+    "fotmob_discover_s": 15.7,
+    "migration_202611190100": 0.44,
+    "migration_202611190300": 6.99,
+    "phase2_replay_s": 5.3,
+    "pitchapi_apply_s": 77.5,
+    "pitchapi_discover_s": 4.2,
+    "reevaluate_fotmob": 784.0,
+    "reevaluate_pitchapi": 135.7,
+    "reprocess_s": 2514.4,
+    "round2_fotmob_reprocess": 509.9,
+    "round2_pitchapi_reprocess": 27.0
+  },
+  "unlinked_natives": {
+    "after": {
+      "fotmob": 9169,
+      "pitchapi": 1286
+    },
+    "before": {
+      "fotmob": 11721,
+      "pitchapi": 2368
+    }
+  }
+}
