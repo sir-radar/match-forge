@@ -212,6 +212,30 @@ registry and the backup view (both include action eligibility); and public
 `/v1/performance` (outside the Admin scope of this ticket). Redis keeps AOF
 persistence; cached values are counts with no secrets or personal data.
 
+### Measured benefit (gate)
+
+Both binaries ran against `football_p06_restore`, a read-only logical copy of
+the operating database (12 GB, 916,723 history decisions, migration
+`202611190300`, restored 15:44–16:25 UTC on 16 November with an empty error log),
+with every schedule off and no provider credentials. Before is `main` at
+`cd2562b`; after is this branch. `/v1/admin/sync-runs`, milliseconds:
+
+| Case | Before | After |
+| --- | --- | --- |
+| Sequential, 6 requests, p50 / p95 | 9,135 / 21,711 | 664 / 904 |
+| 6 simultaneous requests | all 504 at 30,147 | all 200, p50 1,625, p95 1,896 |
+| Empty cache, first request | (as above) | 200 in 11,347 with the runs and `COMPUTING` |
+| Empty cache, second request | — | 200 in 3,543, joined the running computation |
+| Redis stopped | — | 200 in 10,909 (`COMPUTING`), then 2,970 (`CURRENT`); `/readyz` 503 as before |
+| Redis restarted | — | 971, then 431 (the AOF kept the entry) |
+
+Cache counters after the runs: 2–3 coverage computations of about 12 s each,
+16 hits, no compute errors, three Redis errors while it was stopped, one key,
+1.6 MB used of 128 MB, no evictions. The market scopes selector stayed at about
+23 ms p50 before and after. A new `admin:sync` revision refreshes the coverage
+at most once a minute, so it is at most a minute plus one computation old; the
+response shows when it was calculated. The cache is kept.
+
 ## Phase 3 — server-rendered data and UI
 
 - Data Sync shows `operations_24h` (succeeded, failed, cancelled, queued or
