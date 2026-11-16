@@ -128,7 +128,7 @@ function FixtureRow({ fixture, competition, expanded, toggle, changes, now }: { 
   const active = isActive(fixture);
   return <article className={`fixture ${expanded ? "expanded" : ""}`}>
     <button className="fixture-summary" aria-expanded={expanded} aria-controls={`fixture-panel-${fixture.id}`} onClick={toggle}>
-      <span className="kickoff"><b>{active ? <span className="live-indicator">LIVE</span> : timeLabel(fixture.kickoff_at)}</b><small>{fixtureStateLabel(fixture, now)}</small>{!fixture.stale && fixture.freshness !== "FRESH" && <small>Freshness unknown</small>}</span>
+      <span className="kickoff"><b>{active ? <span className="live-indicator">LIVE</span> : timeLabel(fixture.kickoff_at)}</b><small>{fixtureStateLabel(fixture, now)}</small>{active && !delayed(fixture, now) && fixture.freshness !== "FRESH" && <small>Freshness unknown</small>}</span>
       <span className={`teams${fixture.rivalry ? " has-rivalry" : ""}`}><strong>{fixture.home.name}<Scorers fixture={fixture} side="HOME" /></strong><i>vs</i><strong>{fixture.away.name}<Scorers fixture={fixture} side="AWAY" /></strong>{fixture.rivalry && <RivalryBadge rivalry={fixture.rivalry} />}</span>
       <span className="score">{fixtureScore(fixture)}</span>
       <span className="forecast-cell">{forecast ? <ProbabilityBar values={forecast.probabilities} /> : <span className="availability">{availabilityLabel(fixture.forecast_availability)}</span>}</span>
@@ -172,11 +172,13 @@ function fixtureStateLabel(fixture: Fixture, now: number) {
   return `${label}${delayed(fixture, now) ? " · update delayed" : ""}`;
 }
 
-// The served observation passed its freshness deadline: the last verified score
-// stays visible but is not presented as current.
+// The served observation of a match in play passed its freshness deadline: the last
+// verified score stays visible but is not presented as current. Freshness is about
+// live updates only, so a finished, upcoming or overdue fixture never shows it.
 function delayed(fixture: Fixture, now: number) {
+  if (!isActive(fixture)) return false;
   if (fixture.stale || fixture.freshness === "STALE") return true;
-  return isActive(fixture) && fixture.stale_after !== null && Date.parse(fixture.stale_after) < now;
+  return fixture.stale_after !== null && Date.parse(fixture.stale_after) < now;
 }
 
 const MISSING_SCORE_TEXT: Record<string, string> = {
