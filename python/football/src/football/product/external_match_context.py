@@ -13,7 +13,11 @@ from functools import lru_cache
 from typing import Literal
 
 from football.product.competition_identity import WOMEN_WORDS as _WOMEN
-from football.product.competition_identity import competition_markers, fold
+from football.product.competition_identity import (
+    competition_markers,
+    competition_name_key,
+    fold,
+)
 from football.product.domain import normalize_team_name
 
 NameRule = Literal["EXACT", "VARIANT"]
@@ -266,7 +270,11 @@ def competition_relation(
     if _structured_conflict(source, target, international, competition_type, division):
         return "CONFLICT"
     target_name = tuple(re.findall(r"[a-z0-9]+", fold(name)))
-    if source.name and (source.name == target_name or _contains(target_name, source.name)):
+    if source.name and (
+        source.name == target_name
+        or _contains(target_name, source.name)
+        or competition_name_key(" ".join(source.name)) == competition_name_key(name)
+    ):
         return "MATCH"
     if source.country or source.international:
         return "COMPATIBLE"

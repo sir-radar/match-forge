@@ -446,3 +446,21 @@ def test_v3_youth_competition_never_pairs_with_senior_sides() -> None:
     pick = source("Chelsea", "Arsenal", competition="England U19 Premier League")
     assert decide(pick, [senior, youth], COUNTRIES).fixture_id == youth.fixture_id
     assert decide(pick, [senior], COUNTRIES).fixture_id is None
+
+
+@pytest.mark.parametrize(
+    ("printed", "catalogue", "relation"),
+    [
+        ("Clubs CAF Champions League Women", "CAF Women's Champions League", "MATCH"),
+        ("Serie C - Girone B", "Serie C Grp. B", "MATCH"),
+        ("CAF Champions League", "CAF Women's Champions League", "COMPATIBLE"),
+    ],
+)
+def test_reordered_competition_names_match(printed: str, catalogue: str, relation: str) -> None:
+    context = competition_context(printed, COUNTRIES)
+    assert (
+        competition_relation(
+            context, name=catalogue, country="Unknown", competition_type="CUP", division=None
+        )
+        == relation
+    )
