@@ -229,3 +229,19 @@ persistence; cached values are counts with no secrets or personal data.
 Admin pages already rendered their first data on the server before P06
 (guarded by `web/lib/admin-rendering.test.ts`). External Predictions is public
 and still loads in the browser; Phase 4 changes it.
+
+## Phase 4 — External Predictions without page controls
+
+`GET /v1/external-predictions/archive` accepts `limit` (10–500), `cursor` and
+`as_of` (OpenAPI has the contract). The first chunk's snapshot is the later of
+the read time and the newest capture in scope, so a capture stamped ahead of the
+read is not left out. The page reads 200-row chunks under one snapshot, loads
+the next chunk when the reader is within 60 rows of the end (or on “Load more
+now”), shows “N matching selections · M loaded” until the scope is complete,
+keeps loaded rows and offers a retry when a chunk fails, and cancels the read
+when the day or a filter changes. A committed prediction event re-reads at
+least the loaded rows under a new snapshot and swaps them in at once. Above 300
+loaded rows only rows near the viewport render (spacer rows keep the scroll
+height; `aria-rowcount`/`aria-rowindex` keep positions); “Show every loaded
+row” renders them all for screen readers and printing. The previous
+single-response form stays available without `limit`.

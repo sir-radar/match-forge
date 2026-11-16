@@ -1388,6 +1388,26 @@ export function parsePredictionArchive(value: unknown): ExternalPredictionArchiv
   return { predictions, consensus, ...(checkpoint ? { checkpoint } : {}) };
 }
 
+// One bounded chunk of the selected archive scope. total counts the whole scope
+// at as_of; next_cursor continues it. Only the first chunk carries consensus.
+export type ExternalPredictionChunk = {
+  predictions: ExternalPrediction[]; consensus: ExternalConsensus[] | null; checkpoint?: string;
+  total: number; next_cursor: string | null; as_of: string;
+};
+
+export function parsePredictionChunk(value: unknown): ExternalPredictionChunk {
+  const envelope = object(value, "prediction chunk");
+  const first = envelope.consensus !== undefined;
+  const archive = parsePredictionArchive(first ? value : { ...envelope, consensus: [] });
+  const total = integer(envelope.total, "total", 0);
+  if (archive.predictions.length > total) throw new Error("chunk exceeds its total");
+  return {
+    predictions: archive.predictions, consensus: first ? archive.consensus : null,
+    ...(archive.checkpoint ? { checkpoint: archive.checkpoint } : {}),
+    total, next_cursor: nullableText(envelope.next_cursor, "next_cursor"), as_of: timestamp(envelope.as_of, "as_of"),
+  };
+}
+
 function parseExternalIdentity(item: Record<string, unknown>) {
   return {
     source_code: item.source_code === undefined ? undefined : text(item.source_code, "source_code"),

@@ -181,8 +181,17 @@ paths:
   /v1/external-predictions/archive:
     get:
       operationId: listExternalPredictionArchive
-      description: Returns all matching retained captures, including superseded picks. Consensus uses current eligible selections.
+      description: >-
+        Returns all matching retained captures, including superseded picks. Consensus uses current eligible selections.
+        With `limit` the scope is read in bounded keyset chunks: newest first by prediction date, collection time and
+        prediction id, restricted to captures collected at or before the first chunk's `as_of`. Send `as_of` and
+        `next_cursor` back to continue; the total stays the same across the chunks of one read and no row repeats or is
+        skipped while new captures arrive. Each row shows its current settlement. Only the first chunk has `consensus`.
+        Without `limit` the whole scope returns in one response, as before.
       parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 10, maximum: 500 }, description: Chunk size; enables chunked reads. }
+        - { name: cursor, in: query, schema: { type: string }, description: '`next_cursor` of the previous chunk; requires `as_of` and `limit`.' }
+        - { name: as_of, in: query, schema: { type: string, format: date-time }, description: '`as_of` of the first chunk; requires `limit`.' }
         - { name: date, in: query, schema: { type: string, format: date } }
         - { name: date_from, in: query, schema: { type: string, format: date } }
         - { name: date_to, in: query, schema: { type: string, format: date } }
@@ -197,7 +206,22 @@ paths:
         - { name: fixture_id, in: query, schema: { type: string, format: uuid } }
         - { name: rivalry, in: query, schema: { type: string, enum: [exclude, only] }, description: 'Drop (exclude) or keep only (only) fixtures in the verified rivalry registry. Applied before pagination.' }
       responses:
-        '200': { description: Complete filtered archive in date and capture order, content: { application/json: { schema: { $ref: '#/components/schemas/ExternalPredictionArchive' } } } }
+        '200':
+          description: Complete filtered archive in date and capture order, or one chunk of it when `limit` is set
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/ExternalPredictionArchive' }
+                  - type: object
+                    required: [predictions, total, next_cursor, as_of]
+                    properties:
+                      predictions: { type: array, maxItems: 500, items: { $ref: '#/components/schemas/ExternalPrediction' } }
+                      consensus: { type: array, description: First chunk only. }
+                      checkpoint: { type: string }
+                      total: { type: integer, minimum: 0, description: Rows in the whole scope at `as_of`. }
+                      next_cursor: { type: [string, 'null'] }
+                      as_of: { type: string, format: date-time }
         '400': { $ref: '#/components/responses/BadRequest' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /v1/fixtures/{fixture_id}/external-predictions:
