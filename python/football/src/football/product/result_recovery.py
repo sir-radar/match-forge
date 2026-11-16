@@ -274,9 +274,14 @@ def discover_unmapped_fixtures(
               AND o.home_score IS NOT NULL AND o.away_score IS NOT NULL
               -- A provider match already mapped to a fixture is a duplicate identity
               -- for review when it is not this candidate's, never a missing mapping.
+              -- The exception is the provider's own unverified copy, created before its
+              -- teams were admitted: the resolver alone decides whether it is stale.
               AND NOT EXISTS (SELECT 1 FROM football.match_provider_mappings m
                   JOIN football.providers mp ON mp.id=m.provider_id AND mp.code=o.provider_code
-                  WHERE m.provider_match_id=o.provider_match_id AND m.valid_to IS NULL)
+                  JOIN football.product_fixtures bound ON bound.fixture_id=m.match_id
+                  WHERE m.provider_match_id=o.provider_match_id AND m.valid_to IS NULL
+                    AND (m.mapping_method<>'deterministic'
+                         OR bound.identity_status<>'PROVISIONAL'))
             ORDER BY o.provider_match_id,o.observed_at DESC
         ), matched AS (
             SELECT DISTINCT f.fixture_id,e.provider_match_id,f.kickoff_at

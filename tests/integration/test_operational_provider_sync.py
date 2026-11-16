@@ -1475,3 +1475,283 @@ def test_first_verified_score_publishes_to_a_live_fixture_without_a_score(
     sync._store_observation(other, snapshot_id, fixture_id)
     assert sync._update_canonical_fixture(other, fixture_id, snapshot_id) == 0
     assert connection.execute(score, (fixture_id,)).fetchone() == ("LIVE", 0, 0)
+
+
+DOBRUDZHA, ETAR = (2701, 10140, "Dobrudzha Dobrich"), (2702, 10135, "Etar")
+
+
+def seed_stale_provisional_link(
+    connection: Connection[Any], tmp_path: Path
+) -> tuple[OperationalProviderSync, UUID, UUID, UUID, UUID, UUID, datetime, datetime]:
+    """FotMob saw the match before its teams were admitted, then moved the kickoff.
+
+    Mirrors Dobrudzha vs Etar (FotMob 5874272): a provider-scoped PROVISIONAL copy
+    keeps the native binding at the old kickoff while API-Football owns the VERIFIED
+    fixture at the revised kickoff, in the same competition and season.
+    """
+    kickoff = datetime(2026, 11, 14, 16, tzinfo=UTC)
+    revised = datetime(2026, 11, 15, 11, 30, tzinfo=UTC)
+    acquired = kickoff - timedelta(days=31)
+    api = ProductSync(connection, ApiFootballClient("test"), tmp_path, tmp_path / "models")
+    api_row = {
+        "league": {
+            "id": 173,
+            "name": "Second League",
+            "country": "Bulgaria",
+            "season": 2026,
+            "round": "Regular Season - 14",
+        },
+        "teams": {
+            "home": {"id": DOBRUDZHA[0], "name": DOBRUDZHA[2]},
+            "away": {"id": ETAR[0], "name": ETAR[2]},
+        },
+        "fixture": {
+            "id": 1571620,
+            "date": revised.isoformat(),
+            "status": {"short": "NS"},
+            "venue": {},
+        },
+        "goals": {"home": None, "away": None},
+    }
+    api_at = acquired + timedelta(days=25)
+    api_snapshot = api._record_response(
+        "fixtures-2026-11-15",
+        ApiResponse(
+            "/fixtures", api_at, json.dumps({"response": [api_row]}).encode(), (api_row,), None
+        ),
+    )
+    api._store_competitions(
+        [
+            {
+                "league": api_row["league"],
+                "country": {"name": "Bulgaria"},
+                "seasons": [{"year": 2026, "current": True}],
+            }
+        ],
+        api_snapshot,
+        acquired,
+    )
+    competition = stable_id("competition", "api_football", "173")
+    home, away = (
+        api._team_id({"id": team[0], "name": team[2]}, "Bulgaria", api_snapshot, acquired)
+        for team in (DOBRUDZHA, ETAR)
+    )
+    fotmob = OperationalProviderSync(connection, tmp_path, provider_code="fotmob")
+    old_payload = {
+        "details": {"id": 9096, "name": "Second League", "selectedSeason": "2026/2027"},
+        "fixtures": {
+            "allMatches": [
+                {
+                    "id": 5874272,
+                    "round": "14",
+                    "home": {"id": DOBRUDZHA[1], "name": DOBRUDZHA[2]},
+                    "away": {"id": ETAR[1], "name": ETAR[2]},
+                    "status": {
+                        "utcTime": kickoff.isoformat(),
+                        "started": False,
+                        "finished": False,
+                        "cancelled": False,
+                    },
+                }
+            ]
+        },
+    }
+    old_raw = json.dumps(old_payload).encode()
+    old_response = FotmobResponse(
+        "/leagues", acquired, hashlib.sha256(old_raw).hexdigest(), old_raw, old_payload
+    )
+    old_snapshot = fotmob._record_response("league-9096-2026/2027", old_response)
+    (old,) = _fotmob_season_rows(old_response, "9096", "2026/2027")
+    _seed_schedule_crosswalks(connection, old_snapshot, 9096, competition)
+    provisional = fotmob._create_provider_scoped_fixture(
+        old, old_snapshot, season_label="2026/2027"
+    )
+    assert provisional == stable_id("provider-scoped-match", "fotmob", "5874272")
+    fotmob._store_observation(old, old_snapshot, provisional)
+    assert connection.execute(
+        """SELECT identity_status,home_team_id<>%s
+           FROM football.product_fixtures WHERE fixture_id=%s""",
+        (home, provisional),
+    ).fetchone() == ("PROVISIONAL", True)
+    _admit_fotmob_teams(connection, old_snapshot, (DOBRUDZHA[1], home), (ETAR[1], away))
+    api._store_fixtures([api_row], api_snapshot, api_at)
+    admit_provider_mappings(connection, tmp_path, "api_football")
+    survivor = fixture_identity(competition, "2026", revised, home, away)
+    assert api._mapped_match_id("api_football", "1571620") == survivor
+    return fotmob, provisional, survivor, competition, home, away, revised, api_at
+
+
+def _admit_fotmob_teams(
+    connection: Connection[Any], snapshot: UUID, *teams: tuple[int, UUID]
+) -> None:
+    """Close the provider-scoped team mappings and admit the verified teams."""
+    switch = connection.execute("SELECT clock_timestamp()").fetchone()[0]
+    provider, resource, digest = connection.execute(
+        """SELECT s.provider_id,r.id,r.sha256 FROM football.source_snapshots s
+           JOIN football.source_resources r ON r.source_snapshot_id=s.id WHERE s.id=%s""",
+        (snapshot,),
+    ).fetchone()
+    for native, canonical in teams:
+        connection.execute(
+            """UPDATE football.team_provider_mappings SET valid_to=%s
+               WHERE provider_id=%s AND provider_team_id=%s AND valid_to IS NULL""",
+            (switch, provider, str(native)),
+        )
+        mapping = connection.execute(
+            """INSERT INTO football.team_provider_mappings
+                   (team_id,provider_id,provider_team_id,valid_from,first_seen_at,last_seen_at,
+                    mapping_method,mapping_confidence,source_snapshot_id)
+               VALUES (%s,%s,%s,%s,%s,%s,'explicit_crosswalk',1,%s) RETURNING id""",
+            (canonical, provider, str(native), switch, switch, switch, snapshot),
+        ).fetchone()[0]
+        proof = {
+            "source_resource_id": str(resource),
+            "sha256": digest,
+            "provider_entity_id": str(native),
+        }
+        connection.execute(
+            """INSERT INTO football.product_identity_admissions
+                 (entity_type,mapping_id,canonical_id,provider_code,provider_entity_id,
+                  disposition,reason,source_snapshot_id,source_observed_at,evidence,evidence_sha256)
+               VALUES ('team',%s,%s,'fotmob',%s,'CROSSWALK','fixture test',%s,%s,%s::jsonb,%s)""",
+            (
+                mapping,
+                canonical,
+                str(native),
+                snapshot,
+                switch,
+                json.dumps(proof),
+                sha256_json(proof),
+            ),
+        )
+
+
+def fotmob_final(
+    fotmob: OperationalProviderSync, kickoff: datetime, observed: datetime, score: tuple[int, int]
+) -> tuple[Any, UUID]:
+    match = {
+        "id": 5874272,
+        "tournamentStage": "14",
+        "home": {"id": DOBRUDZHA[1], "name": DOBRUDZHA[2], "score": score[0]},
+        "away": {"id": ETAR[1], "name": ETAR[2], "score": score[1]},
+        "status": {
+            "utcTime": kickoff.isoformat(),
+            "started": True,
+            "finished": True,
+            "cancelled": False,
+            "scoreStr": f"{score[0]} - {score[1]}",
+            "reason": {"short": "FT"},
+        },
+    }
+    payload = {"leagues": [{"id": 9096, "name": "Second League", "matches": [match]}]}
+    raw = json.dumps(payload).encode()
+    response = FotmobResponse("/matches", observed, hashlib.sha256(raw).hexdigest(), raw, payload)
+    snapshot = fotmob._record_response("fixtures-2026-11-15", response)
+    (row,) = normalize_daily_matches(response)
+    assert (row.status, row.result_score_basis) == ("FINISHED", "REGULATION_90")
+    return row, snapshot
+
+
+def test_revised_kickoff_retires_stale_provisional_native_binding(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    fotmob, provisional, survivor, competition, home, away, revised, api_at = (
+        seed_stale_provisional_link(connection, tmp_path)
+    )
+    final, snapshot = fotmob_final(fotmob, revised, revised + timedelta(hours=2), (2, 2))
+
+    assert fotmob._ingest_observations([final], snapshot, SyncCounts()) == [(final, survivor)]
+
+    assert connection.execute(
+        """SELECT representative_fixture_id,resolution_status,
+                  evidence_json->'schedule_move'->>'previous_kickoff_at'
+           FROM football.fixture_identity_resolutions WHERE member_fixture_id=%s AND active""",
+        (provisional,),
+    ).fetchone() == (survivor, "DUPLICATE_RESOLVED", "2026-11-14T16:00:00+00:00")
+    assert connection.execute(
+        "SELECT home_goals,away_goals FROM football.product_team_match_history WHERE fixture_id=%s",
+        (survivor,),
+    ).fetchone() == (2, 2)
+    assert _serving_schedule(connection, competition, home, away) == [(survivor, revised)]
+    # The original provisional fixture and its native mapping history are kept.
+    assert connection.execute(
+        "SELECT kickoff_at FROM football.product_fixtures WHERE fixture_id=%s", (provisional,)
+    ).fetchone() == (datetime(2026, 11, 14, 16, tzinfo=UTC),)
+    # Replaying the same evidence is idempotent.
+    resolutions = (
+        "SELECT count(*) FROM football.fixture_identity_resolutions WHERE member_fixture_id=%s"
+    )
+    before = connection.execute(resolutions, (provisional,)).fetchone()
+    assert fotmob._ingest_observations([final], snapshot, SyncCounts()) == [(final, survivor)]
+    assert connection.execute(resolutions, (provisional,)).fetchone() == before
+
+
+@pytest.mark.parametrize("blocker", ["other_season", "other_provider_observed", "distinct_fixture"])
+def test_revised_kickoff_keeps_unproven_provisional_binding_for_review(
+    connection: Connection[Any], tmp_path: Path, blocker: str
+) -> None:
+    fotmob, provisional, survivor, competition, home, away, revised, api_at = (
+        seed_stale_provisional_link(connection, tmp_path)
+    )
+    if blocker == "other_season":
+        other = stable_id("season", competition, "2025")
+        connection.execute(
+            "INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s) "
+            "ON CONFLICT DO NOTHING",
+            (other, competition),
+        )
+        connection.execute(
+            "UPDATE football.matches SET season_id=%s WHERE id=%s", (other, provisional)
+        )
+    elif blocker == "other_provider_observed":
+        connection.execute(
+            """INSERT INTO football.product_provider_fixture_observations
+                 (semantic_sha256,provider_code,provider_match_id,provider_competition_id,
+                  canonical_fixture_id,source_snapshot_id,kickoff_at,canonical_status,
+                  observed_at,stale_after,last_fetched_at,provider_home_team_id,
+                  provider_away_team_id)
+               SELECT md5(random()::text)||md5(random()::text),'pitchapi','m_Other',
+                      'l_Other',fixture_id,
+                      (SELECT source_snapshot_id FROM football.product_provider_fixture_observations
+                        WHERE canonical_fixture_id=%s LIMIT 1),
+                      kickoff_at,'SCHEDULED',%s,%s,%s,'t_Home','t_Away'
+               FROM football.product_fixtures WHERE fixture_id=%s""",
+            (provisional, api_at, api_at, api_at, provisional),
+        )
+    else:
+        # A separate verified meeting of the same teams near the old kickoff.
+        distinct = fixture_identity(
+            competition, "2026", datetime(2026, 11, 12, 16, tzinfo=UTC), home, away
+        )
+        connection.execute(
+            "INSERT INTO football.matches(id,competition_id,season_id) VALUES (%s,%s,%s)",
+            (distinct, competition, stable_id("season", competition, 2026)),
+        )
+        connection.execute(
+            """INSERT INTO football.product_fixtures
+                   (fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,status,
+                    forecast_availability,updated_at,identity_status)
+               VALUES (%s,%s,%s,%s,%s,'SCHEDULED','NOT_ENOUGH_HISTORY',%s,'VERIFIED')""",
+            (distinct, competition, home, away, datetime(2026, 11, 12, 16, tzinfo=UTC), api_at),
+        )
+    final, snapshot = fotmob_final(fotmob, revised, revised + timedelta(hours=2), (2, 2))
+
+    assert fotmob._ingest_observations([final], snapshot, SyncCounts()) == [(final, None)]
+
+    assert connection.execute(
+        "SELECT count(*) FROM football.fixture_identity_resolutions WHERE member_fixture_id=%s",
+        (provisional,),
+    ).fetchone() == (0,)
+    assert connection.execute(
+        "SELECT count(*) FROM football.product_team_match_history WHERE fixture_id=%s",
+        (survivor,),
+    ).fetchone() == (0,)
+    assert connection.execute(
+        """SELECT disposition,reason FROM football.product_provider_mapping_decisions
+           WHERE provider_code='fotmob' AND provider_match_id='5874272' AND source_snapshot_id=%s
+             AND disposition='CONTRADICTORY'""",
+        (snapshot,),
+    ).fetchone() == (
+        "CONTRADICTORY",
+        "existing match mapping conflicts with exact fixture candidate",
+    )

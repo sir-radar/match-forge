@@ -34,6 +34,9 @@ from football.product.reviewed_schedule import (
 from football.providers.fotmob import FotmobLiveScore
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
+# A provider may move a kickoff by days; a longer move stays in identity review.
+REVISED_KICKOFF_WINDOW = timedelta(days=7)
+
 
 class OperationalIdentityMixin(OperationalSeasonMixin):
     """Resolve provider fixtures to canonical fixtures and teams."""
@@ -1333,7 +1336,12 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         ).fetchone()
         if target is None or self._candidate_mapping_conflict(row, target) is not None:
             return
-        members = [member for member in self._retained_fixture_members(row) if member != fixture_id]
+        moves: list[tuple[UUID, ReviewedScheduleMove | None]] = [
+            (member, None) for member in self._retained_fixture_members(row) if member != fixture_id
+        ]
+        revised = self._revised_provisional_member(row, target)
+        if revised is not None:
+            moves.append((revised.member, revised))
         quarantine = self.connection.execute(
             """SELECT canonical_real_fixture_id,evidence_sha256
                FROM football.fixture_identity_resolutions WHERE member_fixture_id=%s AND active
@@ -1342,7 +1350,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                  AND evidence_json->'member_fixture_ids'=jsonb_build_array(%s::text)""",
             (fixture_id, fixture_id),
         ).fetchone()
-        if not members and quarantine is None:
+        if not moves and quarantine is None:
             return
         decision = self._record_mapping_decision(
             row,
@@ -1350,11 +1358,12 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             fixture_id,
             "AUTO_ACCEPTED",
             "admitted native IDs identify retained fixture members",
-            {"rule": "admitted_competition_home_away_exact_kickoff_native_fixture_id"},
+            {"rule": "admitted_competition_home_away_exact_kickoff_native_fixture_id"}
+            | ({"revised_kickoff_member": revised.evidence} if revised is not None else {}),
         )
-        for member in members:
+        for member, move in moves:
             try:
-                self._resolve_reviewed_member(member, target, row, snapshot, decision)
+                self._resolve_reviewed_member(member, target, row, snapshot, decision, move=move)
             except ValueError as error:
                 reason = str(error).splitlines()[0]
                 if reason != "retained fixture member contradicts reviewed context":
@@ -1398,3 +1407,92 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                     f"admitted-native-ids:{decision}",
                 ),
             )
+
+    def _revised_provisional_member(
+        self, row: FixtureObservation, target: Sequence[Any]
+    ) -> ReviewedScheduleMove | None:
+        """This native's own provisional copy, left behind at a revised kickoff.
+
+        The copy was created before the provider's teams were admitted, so it holds
+        provider-scoped teams and the native binding. It is the target's duplicate only
+        when nothing but this native ever described it, it has no result or history,
+        it agrees with the target on competition, season and admitted teams, and no
+        other meeting of the same teams is near either kickoff.
+        """
+        member = stable_id("provider-scoped-match", self.provider_code, row.provider_match_id)
+        target_id, competition, home, away = target[:4]
+        found = self.connection.execute(
+            """SELECT f.kickoff_at,f.home_team_id,f.away_team_id,m.season_id
+               FROM football.product_fixtures f
+               JOIN football.matches m ON m.id=f.fixture_id
+               JOIN football.matches t ON t.id=%(target)s AND t.season_id=m.season_id
+               JOIN football.match_provider_mappings b ON b.match_id=f.fixture_id
+                AND b.valid_to IS NULL AND b.provider_match_id=%(native)s
+               JOIN football.providers p ON p.id=b.provider_id AND p.code=%(provider)s
+               WHERE f.fixture_id=%(member)s AND f.identity_status='PROVISIONAL'
+                 AND f.competition_id=%(competition)s AND f.kickoff_at<>%(kickoff)s
+                 AND f.kickoff_at BETWEEN %(kickoff)s-%(window)s AND %(kickoff)s+%(window)s
+                 AND f.status IN ('SCHEDULED','POSTPONED') AND f.home_score IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM football.product_team_match_history h
+                     WHERE h.fixture_id=f.fixture_id)
+                 AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions r
+                     WHERE r.member_fixture_id=f.fixture_id AND r.active)
+                 AND NOT EXISTS (SELECT 1 FROM football.match_provider_mappings other
+                     WHERE other.match_id=f.fixture_id AND other.valid_to IS NULL
+                       AND other.id<>b.id)
+                 AND EXISTS (SELECT 1 FROM football.product_provider_fixture_observations o
+                     WHERE o.canonical_fixture_id=f.fixture_id AND o.kickoff_at=f.kickoff_at)
+                 AND NOT EXISTS (SELECT 1 FROM football.product_provider_fixture_observations o
+                     WHERE o.canonical_fixture_id=f.fixture_id
+                       AND (o.provider_code,o.provider_match_id,o.provider_competition_id,
+                            o.provider_home_team_id,o.provider_away_team_id)
+                           IS DISTINCT FROM (%(provider)s,%(native)s,%(provider_competition)s,
+                                             %(provider_home)s,%(provider_away)s))
+                 AND NOT EXISTS (SELECT 1 FROM football.match_provider_mappings taken
+                     WHERE taken.match_id=%(target)s AND taken.provider_id=p.id
+                       AND taken.valid_to IS NULL)
+                 AND NOT EXISTS (SELECT 1 FROM football.product_fixtures near
+                     JOIN football.matches nm ON nm.id=near.fixture_id
+                     WHERE near.fixture_id NOT IN (f.fixture_id,%(target)s)
+                       AND nm.season_id=m.season_id AND near.competition_id=f.competition_id
+                       AND near.home_team_id IN (%(home)s,f.home_team_id)
+                       AND near.away_team_id IN (%(away)s,f.away_team_id)
+                       AND (near.kickoff_at BETWEEN f.kickoff_at-%(window)s
+                                                AND f.kickoff_at+%(window)s
+                            OR near.kickoff_at BETWEEN %(kickoff)s-%(window)s
+                                                   AND %(kickoff)s+%(window)s))""",
+            {
+                "member": member,
+                "target": target_id,
+                "native": row.provider_match_id,
+                "provider": self.provider_code,
+                "competition": competition,
+                "kickoff": row.kickoff_at,
+                "window": REVISED_KICKOFF_WINDOW,
+                "provider_competition": row.provider_competition_id,
+                "provider_home": row.provider_home_team_id,
+                "provider_away": row.provider_away_team_id,
+                "home": home,
+                "away": away,
+            },
+        ).fetchone()
+        if found is None:
+            return None
+        old_kickoff, member_home, member_away, season = found
+        scoped = self._provider_scoped_identity
+        if member_home not in {home, scoped("team_provider_mappings", row.provider_home_team_id)}:
+            return None
+        if member_away not in {away, scoped("team_provider_mappings", row.provider_away_team_id)}:
+            return None
+        return ReviewedScheduleMove(
+            member,
+            old_kickoff,
+            {
+                "member_fixture_id": str(member),
+                "representative_fixture_id": str(target_id),
+                "season_id": str(season),
+                "previous_kickoff_at": old_kickoff.isoformat(),
+                "revised_kickoff_at": row.kickoff_at.isoformat(),
+                "rule": "own_provisional_native_copy_at_revised_kickoff",
+            },
+        )
