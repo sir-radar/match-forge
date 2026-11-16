@@ -279,3 +279,55 @@ loaded rows only rows near the viewport render (spacer rows keep the scroll
 height; `aria-rowcount`/`aria-rowindex` keep positions); “Show every loaded
 row” renders them all for screen readers and printing. The previous
 single-response form stays available without `limit`.
+
+## Phase 5 — P06-02
+
+Delivered separately in [PR #280](https://github.com/sir-radar/match-forge/pull/280):
+standings rows say whether a table is a provider's or calculated from results
+with unverified rules, double chance no longer reads a missing 1X2 probability
+as zero, and settlement of every supported external selection is cross-checked
+against the score-product rules. Its checks are recorded in
+`docs/forecast-interpretation.md` §6.
+
+## Phase 6 — verification
+
+- `make check` on this branch (after merging `main` at `cd2562b`): pass —
+  Python 2,690 tests, web 364, Rust, Go, lint, architecture, project status and
+  docs.
+- GitHub CI on PR #279 and PR #280: all seven checks pass, including both
+  integration shards.
+- Local `make integration` on the shared disposable cluster: 2 failures and 8
+  errors, all timing under load (30 s `goose` migration timeouts on new test
+  databases and a quota-window test that assumes a step finishes within 10 s),
+  while the 12 GB copy and `make check` ran at load average 34–46. No P06 code
+  path is involved. Rerun at lower load, the five affected files and the Go
+  storage and database tests (including `TestReadCacheRedis*`) passed.
+- Playwright predictions specs (desktop and mobile), focused Go and Python
+  database tests, Redis outage and recovery, server-rendered HTML on the
+  restored copy: pass, as recorded in the phases above.
+
+## Phase 7 — release conditions
+
+Not released. P06 changes serving and web code and the compose Redis flags; it
+adds no migration. Before an operating release, with an owner go-ahead:
+
+1. Take a logical backup of the operating database and restore it into a
+   disposable cluster (this session's copy restored in 41 minutes with an empty
+   error log; repeat it at release time, since the P05 release skipped it).
+2. Recreate the Redis container so `--maxmemory 128mb --maxmemory-policy
+   volatile-lru` applies, and confirm with `redis-cli config get maxmemory*`.
+3. Start one supervised `make dev` (or the proposed `launchd` agents) from the
+   merged commit; check `lsof -iTCP:8080` shows one API.
+4. Verify `/readyz`, `/version`, Data Sync and Live Sync render with
+   `operations_24h` and a coverage computed within a minute,
+   `GET /v1/admin/read-cache` shows hits and no compute errors, the admin event
+   stream connects, syncs keep running and External Predictions loads chunks.
+5. Observe for 24 hours: cache hits and compute errors, Redis memory and
+   evictions, 504s on `/v1/admin/sync-runs`, and sync continuity.
+
+Rollback: revert the merge and restart the API and web. Redis entries expire on
+their own (or `FLUSHDB`); every cached read falls back to PostgreSQL. The new
+JSON fields are additive, so older clients keep working.
+
+Follow-up outside P06: the storage inventory endpoint times out (see Phase 3),
+and the Resolution Center reads take 20–25 s in their Python SQL.
