@@ -204,3 +204,54 @@ No new registry, service or worker. Fixes extend the owners above:
 Before/after measurement uses the census script and `external-match-audit` on a
 restored copy, then the same queries on the operating database after an
 authorized rollout.
+
+## Phase 3: shared competition identity (owner decision required)
+
+Status: `BLOCKED_OWNER_DECISION`. The task gates changes to the shared competition
+crosswalk, alias, season and canonical identity contracts on owner acceptance of
+the Phase 1 architecture. Nothing in this section is implemented.
+
+### Existing infrastructure is enough for one-to-one competitions
+
+`competition_provider_mappings` (one provider competition → one canonical
+competition, with `valid_from`/`valid_to`), `product_identity_admissions`,
+`product_mapping_trusted()` and the evidence-scored `identity-backlog` plan already
+carry source, native ID, canonical candidate, evidence, trust and the review
+decision. MLS, Serie B, J3 League, Eredivisie, LaLiga2 and similar cohorts need
+admissions through `scripts/identity/apply-identity-backlog.sh`, not new code. Name
+discovery stays a discovery aid: "Liga 1" vs "Primera División" is not admissible
+on names.
+
+### Demonstrated contract gap: one provider ID, several competitions
+
+FotMob reuses one competition ID for several divisions or groups and only the
+competition name tells them apart (last 60 days):
+
+| FotMob ID | Names carried | Provisional competition holding all of them |
+| --- | --- | --- |
+| `147` | Serie C Grp. A, B, C (152 natives) | "Serie C Grp. A" |
+| `8944` | National League North, South (119) | "National League North" |
+| `8947` | Isthmian, Northern, Southern Central, Southern South (285) | "Isthmian Premier Division" |
+
+The provisional copies are therefore mislabeled (Group B and C matches under
+"Grp. A"). They are `PROVISIONAL` and not forecast-eligible, but one-to-one
+admission of these IDs would be wrong.
+
+Proposed minimal change for owner review:
+
+1. Add a nullable `provider_competition_scope` (the provider's exact competition
+   name, normalized) to `competition_provider_mappings`, part of the exclusion key,
+   with a CHECK that unscoped and scoped rows for one provider competition never
+   overlap in time.
+2. Resolver lookups (`_verified_provider_entities`, `_resolve_fixture`,
+   `_create_provider_scoped_fixture`, recovery discovery) prefer the scoped row
+   for `(provider_competition_id, normalized provider_competition_name)` and fall
+   back to the unscoped row only when no scoped row exists for that ID.
+3. Admission evidence for a scoped row must include the retained resource whose
+   competition name matches the scope.
+4. Existing provisional fixtures under the wrong group stay as history; new
+   observations re-resolve through the scoped rows.
+
+Negative tests required: same-name groups across seasons, a group renamed
+mid-season, a provider name that matches two scopes, and unscoped IDs (unchanged).
+
