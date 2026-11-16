@@ -287,8 +287,8 @@ provisional `a12c6962` is kept, resolved to it, and no longer served.
 
 The 8 cohort natives left unresolved stay in review: 3 kickoff moves of 11 to 41
 days (outside the seven-day window) and 4 Ghana copies 30 minutes off with other
-meetings of the same clubs nearby, plus one where the retained final did not
-resolve. Nothing was forced to `FINISHED`; all 33 representatives already had a
+meetings of the same clubs nearby, plus one FotMob reported postponed (`PP`),
+which has no final to replay. Nothing was forced to `FINISHED`; all 33 representatives already had a
 final from FotMob or another provider.
 
 Downstream: the nine new results reach form, H2H, standings and forecast
