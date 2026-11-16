@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,6 +13,61 @@ import (
 	"testing"
 	"time"
 )
+
+func TestRespondProductErrors(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		err     error
+		status  int
+		message string
+		logged  bool
+	}{
+		{"canceled", context.Canceled, http.StatusRequestTimeout, "request cancelled", false},
+		{"wrapped cancellation", fmt.Errorf("timeout: context already done: %w", context.Canceled), http.StatusRequestTimeout, "request cancelled", false},
+		{"deadline", fmt.Errorf("query: %w", context.DeadlineExceeded), http.StatusGatewayTimeout, "request timed out", false},
+		{"unexpected failure", errors.New("query failed"), http.StatusInternalServerError, "internal error", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			application := &App{logger: slog.New(slog.NewTextHandler(&logs, nil))}
+			response := httptest.NewRecorder()
+			application.respondProduct(response, nil, test.err)
+			if response.Code != test.status || !strings.Contains(response.Body.String(), test.message) {
+				t.Fatalf("response = %d %s, want %d with %q", response.Code, response.Body, test.status, test.message)
+			}
+			if strings.Contains(logs.String(), "level=ERROR") != test.logged {
+				t.Fatalf("unexpected error logging: %q", logs.String())
+			}
+		})
+	}
+}
+
+type failingJSONWriter struct {
+	*httptest.ResponseRecorder
+	err error
+}
+
+func (writer failingJSONWriter) Write([]byte) (int, error) { return 0, writer.err }
+
+func TestWriteJSONLogsUnexpectedErrors(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		err    error
+		logged bool
+	}{
+		{"canceled", context.Canceled, false},
+		{"unexpected failure", io.ErrClosedPipe, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			application := &App{logger: slog.New(slog.NewTextHandler(&logs, nil))}
+			application.writeJSON(failingJSONWriter{httptest.NewRecorder(), test.err}, http.StatusOK, nil)
+			if strings.Contains(logs.String(), "level=ERROR") != test.logged {
+				t.Fatalf("unexpected error logging: %q", logs.String())
+			}
+		})
+	}
+}
 
 type fixtureStoreStub struct {
 	unavailableProductStore
