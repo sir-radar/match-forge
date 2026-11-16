@@ -249,3 +249,33 @@ def test_teams_are_admitted_only_from_admitted_scopes() -> None:
     assert records["t-Ascoli"]["decision"] == "ADMIT"
     assert records["t-Ascoli"]["target_canonical_id"] == str(team("Ascoli"))
     assert _team_records(evidence, set(), {}) == []
+
+
+def test_a_trusted_team_with_a_duplicate_canonical_copy_is_confirmed_not_rejected() -> None:
+    longer, longer_fix = rounds(GROUP_A + GROUP_A[::-1])
+    copy = [
+        Fixture(
+            uuid4(),
+            SERIE_C_A,
+            "Serie C - Girone A",
+            uuid5(UUID(int=2), "Ascoli copy"),
+            "Ascoli",
+            team("Arezzo"),
+            "Arezzo",
+            START + timedelta(days=70),
+            "SCHEDULED",
+            None,
+            None,
+        )
+    ]
+    extra = observation(99, "Ascoli", "Arezzo", kickoff=START + timedelta(days=70))
+    evidence = collect([*longer, extra], by_kickoff(*longer_fix, *copy))
+    trusted = {"t-Ascoli": CurrentMapping(uuid4(), team("Ascoli"), "", True)}
+    records = {
+        r["provider_team_id"]: r
+        for r in _team_records(evidence, {("147", "serie c grp a")}, trusted)
+    }
+    assert records["t-Ascoli"]["decision"] == "CONFIRMED"
+    assert records["t-Ascoli"]["other_canonical_targets"] == [
+        str(uuid5(UUID(int=2), "Ascoli copy"))
+    ]

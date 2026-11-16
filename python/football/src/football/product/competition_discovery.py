@@ -305,14 +305,15 @@ def _team_records(
         target, support = targets.most_common(1)[0]
         opponents = {item[1] for item in seen if item[0] == target}
         existing = current.get(native)
-        if len(targets) > 1:
-            decision, reason = "REJECT", "LANDS_ON_DIFFERENT_TEAMS"
-        elif existing is not None and existing.trusted:
+        if existing is not None and existing.trusted:
+            # Other targets are duplicate canonical copies of a club; reported, not acted on.
             decision, reason = (
                 ("CONFIRMED", "TRUSTED_MAPPING_AGREES")
                 if existing.canonical_id == target
                 else ("REJECT", "CONTRADICTS_TRUSTED_MAPPING")
             )
+        elif len(targets) > 1:
+            decision, reason = "REJECT", "LANDS_ON_DIFFERENT_TEAMS"
         elif support < MIN_SUPPORT or len(opponents) < MIN_OPPONENTS:
             decision, reason = "REVIEW", "INSUFFICIENT_REPEATED_EVIDENCE"
         else:
@@ -327,6 +328,7 @@ def _team_records(
                 "target_canonical_id": str(target),
                 "supporting_matches": support,
                 "distinct_opponents": len(opponents),
+                "other_canonical_targets": sorted(str(item) for item in targets if item != target),
                 "source_snapshot_id": str(seen[0][2].observation.snapshot_id),
                 "current_canonical_id": str(existing.canonical_id) if existing else None,
             }
