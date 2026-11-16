@@ -4,7 +4,7 @@ Phases 0 and 1 of the global competition, provider-link, external prediction and
 recovery programme. Read-only: every operating query ran with
 `default_transaction_read_only=on` in one `REPEATABLE READ` snapshot per census,
 no provider was called and nothing was written. Counts are from that snapshot and
-move as synchronization runs; rerun the census
+move as synchronization runs; rerun [the census](../../scripts/identity/provider-link-census.sql)
 for current figures.
 
 ## Phase 0: operating state and ownership
@@ -38,3 +38,169 @@ historical recovery (PR E) and coverage automation (PR F); the `external_*`
 modules are touched only by External V3 (PR D). Each phase below therefore
 lands as its own commit so later PRs can be cut along these boundaries.
 
+## Phase 1: census
+
+### FotMob and PitchAPI natives that kicked off but are unlinked
+
+The latest observation of each native match has no canonical fixture.
+"Verified twin" means a `VERIFIED` fixture with the trusted competition and both
+trusted team mappings, same orientation, within seven days.
+
+| Provider | Window | First failing gate | Natives | Final score | One verified twin |
+| --- | --- | --- | ---: | ---: | ---: |
+| FotMob | last 30 days | competition not verified or unmapped | 4,280 | 4,154 | n/a |
+| FotMob | last 30 days | team mapping not trusted | 432 | 424 | n/a |
+| FotMob | last 30 days | bound to a `PROVISIONAL` fixture | 143 | 141 | 44 |
+| FotMob | last 30 days | entities trusted, unbound | 55 | 48 | 22 |
+| FotMob | last 30 days | bound to a `VERIFIED` fixture | 54 | 53 | 15 (33 with several) |
+| FotMob | older | bound `PROVISIONAL` / unbound / bound `VERIFIED` | 3,208 / 1,528 / 798 | almost all | 50 / 35 / 69 |
+| FotMob | older | competition / team not trusted | 365 / 710 | | n/a |
+| PitchAPI | last 30 days | competition / team not trusted | 1,683 / 264 | 1,562 / 263 | n/a |
+| PitchAPI | older | competition / team / other | 259 / 151 / 6 | | |
+
+The 15 November baselines (183 kicked off, 107 with final scores) were a
+narrower recent cohort. Most unlinked natives belong to competitions MatchForge
+does not track, so the useful measure is whether a canonical counterpart exists.
+Name discovery (normalized names, ±2 hours, last 30 days; discovery only, never
+admission) finds exactly one verified canonical counterpart for:
+
+| Provider | Blocker | Natives with one counterpart |
+| --- | --- | ---: |
+| FotMob | competition not verified | 2,122 |
+| FotMob | team not trusted | 185 |
+| FotMob | bound `PROVISIONAL` | 59 |
+| FotMob | bound `VERIFIED` (other fixture) | 39 |
+| FotMob | entities trusted, unbound | 28 |
+| PitchAPI | competition not verified | 909 |
+| PitchAPI | team not trusted | 143 |
+
+These overlap with the stuck-fixture counts below; they are not separate
+recoverable fixtures.
+
+### Competition identity
+
+For recent unlinked natives, FotMob has 114 competitions with a provisional,
+untrusted deterministic mapping (3,303 natives) and 72 with no mapping (977);
+PitchAPI has 32 provisional (849) and 32 `VERIFIED` but untrusted (822).
+
+The largest name-discovered cohorts show a contract gap, not only missing
+admissions: one FotMob competition ID covers several canonical competitions.
+FotMob `8947` carries Southern Premier Central, Southern Premier South, Isthmian
+Premier and Northern Premier (160 natives); `8944` carries National League North
+and South (61); `147` carries Serie C Girone A, B and C (92).
+`competition_provider_mappings` allows one canonical competition per provider
+competition, so these cannot be admitted without a group-scoped mapping. Other
+large cohorts (MLS, Serie B, J3 League, Eredivisie, LaLiga2) are ordinary
+one-to-one competitions awaiting evidence-scored admission through the existing
+`identity-backlog` owner flow; name similarity alone ("Liga 1" vs "Primera
+División") is not enough to admit them.
+
+### Stale provider-to-fixture links (Dobrudzha vs Etar)
+
+FotMob native `5874272` (Second Professional League, Bulgaria):
+
+1. 14 October: first observed at 14 November 16:00 UTC. FotMob teams `10140`
+   and `10135` had no trusted mapping, so the resolver created provider-scoped
+   fixture `a12c6962` (`PROVISIONAL`, provider-scoped teams) and bound the native
+   ID to it with `mapping_method='deterministic'`.
+2. 15 October: both teams were admitted; the provider-scoped team mappings closed.
+3. API-Football bound its own native `1571620` to verified fixture `3adfa5f9`
+   at the revised kickoff, 15 November 11:30 UTC. Same competition and season.
+4. 14–15 November: FotMob moved the kickoff to 15 November 11:30 and later
+   reported FT 2–2. The resolver finds `3adfa5f9` as the unique verified
+   candidate, but the native ID is still bound to `a12c6962`. It recorded
+   `CONTRADICTORY: existing match mapping conflicts with exact fixture candidate`
+   206 times; every FotMob observation since 14 November is unlinked.
+
+Exact failing predicates:
+
+* `_reconcile_retained_members` only offers members whose retained observation
+  has `kickoff_at = row.kickoff_at`. The provisional member was observed only at
+  the old kickoff, so no `DUPLICATE_RESOLVED` resolution is written and
+  `_trusted_duplicate_representative` stays empty.
+* `reviewed_schedule.reviewed_schedule_move` handles kickoff moves only for
+  `VERIFIED`, still-`SCHEDULED` members, and needs an operator review.
+* `result_recovery.discover_unmapped_fixtures` skips any native that already
+  has a binding, so the retained 2–2 is never replayed for `3adfa5f9`.
+
+The same shape — provisional member at the old kickoff, one verified twin at the
+observation's kickoff, same competition and season, no history or active
+resolution on either, no FotMob binding on the twin, consistent score — covers
+**41 natives** (12 twins still `SCHEDULED`, 29 twins already finished by another
+provider with the provisional copy still present). The rest of the 94 bound-
+provisional natives with one twin are different: 49 sit in a different season
+from their twin with history on both and an active resolution, and 4 are
+singletons. Those stay in review.
+
+### External predictions (policy V2, same snapshot)
+
+`external-match-audit` over 1,721 retained predictions: 89 `VERIFIED`, 1,300
+`CONTEXTUAL_MATCH`, 246 `NEEDS_REVIEW`, 86 `UNMATCHED`. Calibration: 83 of 83
+policy matches agree with verified native bindings, 0 false associations in 267
+negative controls. Review reasons: 104 multiple candidates, 84 opponent
+unconfirmed, 26 weak corroboration, 11 competition mismatch, 8 date offset.
+Unmatched: 61 no corresponding fixture, 25 one team only.
+
+Mamelodi Sundowns vs AS Far Rabat (`matchoutlook`, "Clubs CAF Champions League
+Women", 15 November) is `UNMATCHED / NO_CORRESPONDING_FIXTURE`. The fixture
+exists: `4d9fc7ea`, Mamelodi Sundowns W vs FAR Rabat W, CAF Women's Champions
+League, 15 November 15:00 UTC, `VERIFIED`. Failing predicate:
+`external_match_context.match_name` requires equal markers; the source team
+names carry no `WOMEN` marker (only the competition text does), so neither side
+pairs and the candidate is dropped before competition is evaluated. The same rule
+would let V2 pair an unmarked source in a women's competition with a men's
+fixture of the same clubs.
+
+### Stuck fixtures and provider coverage
+
+Verified fixtures more than three hours past kickoff and not final: 1,548 bound
+only to API-Football (1,259 in the last 30 days, 53 live-like), 44 FotMob-only,
+18 football-data.org-only, 10 unbound. API-Football recovery state for them:
+874 `PROVIDER_RATE_LIMITED`, 645 `PROVIDER_UNAVAILABLE`, 31 no state.
+
+For the 1,576 with no FotMob or PitchAPI binding: 167 have an unlinked FotMob or
+PitchAPI final under the same normalized names (identity gap), 4 were seen
+without a final, and 1,405 have no FotMob or PitchAPI observation at all
+(coverage gap: lower divisions, cups, youth, women's and regional leagues).
+Improved matching cannot help the 1,405.
+
+### Operational cost
+
+Mapping decisions are recorded on every resolver pass without new evidence: in
+three days, 229,089 `provider season label unavailable` and 183,659 `no exact
+canonical candidate` rows for about 900 natives each. Phase 8 must not add to
+this.
+
+## Classification of the recent FotMob/PitchAPI blockers
+
+| Class | Evidence | Safe automatic correction |
+| --- | --- | --- |
+| Stale provider-to-fixture mapping (provisional twin, kickoff revision) | 41 FotMob natives | Yes, within existing contracts (Phase 2) |
+| Unverified competition identity, one-to-one | most of 4,280 FotMob and 1,683 PitchAPI | Only through evidence-scored admission (existing backlog flow) |
+| Provider competition covering several canonical competitions | FotMob `8947`, `8944`, `147` | No; needs a group-scoped mapping contract (Phase 3) |
+| Untrusted team mapping | 432 FotMob, 264 PitchAPI | Existing team admission evidence |
+| Provider season label unavailable | recorded for ~900 natives | Recorded as a decision; not the first failing gate for linked cases |
+| Different season, history on both copies | 49 | Review |
+| Bound to a different verified fixture | 54 FotMob | Review (possible native ID reuse or wrong binding) |
+| Provider acquisition or coverage limitation | 1,405 stuck fixtures | Coverage work (Phase 7), not identity |
+
+## Architecture decision
+
+No new registry, service or worker. Fixes extend the owners above:
+
+1. Stale links (Phase 2): extend `_reconcile_retained_members` to prove a
+   provisional provider-scoped member at an earlier kickoff, write the existing
+   `DUPLICATE_RESOLVED` resolution, and let recovery discovery offer natives
+   whose only binding is a provisional fixture. Retained replay then publishes
+   through existing qualification.
+2. External V3 (Phase 5): age and gender markers printed in the competition text
+   apply to both team names on both sides; policy version V3; same audit.
+3. Shared competition identity (Phase 3): the group-scoped competition mapping
+   is a schema change to `competition_provider_mappings` and needs an owner
+   decision before implementation; one-to-one admissions keep using
+   `identity-backlog`.
+4. Coverage (Phase 7): a measured plan; no provider activation or extra quota.
+
+Before/after measurement uses the census script and `external-match-audit` on a
+restored copy, then the same queries on the operating database after an
+authorized rollout.
