@@ -61,12 +61,15 @@ test("search is debounced and an empty match explains itself with Clear filters"
   const marker = `${info.project.name}-${Date.now()}`;
   await page.goto(`/admin/resolution?kind=${marker}`);
   await expect(row(page, "Club 2")).toBeVisible();
-  await page.getByRole("searchbox", { name: "Search", exact: true }).pressSequentially("Club 25", { delay: 20 });
+  const search = page.getByRole("searchbox", { name: "Search", exact: true });
+  // Key presses do not wait for the server-rendered input to become interactive.
+  await expect(search).toBeEnabled();
+  await search.pressSequentially("Club 25", { delay: 20 });
   await expect(page).toHaveURL(/q=Club\+25/);
   await expect(row(page, "Club 25")).toBeVisible();
   const searches = (await mockLog()).filter((entry) => entry.includes(marker) && entry.includes("q="));
   expect(searches.length).toBeLessThanOrEqual(2);
-  await page.getByRole("searchbox", { name: "Search", exact: true }).fill("no such club");
+  await search.fill("no such club");
   await expect(page.getByText("No results match the selected filters.")).toBeVisible();
   await page.getByRole("button", { name: "Clear filters" }).first().click();
   await expect(page.getByText("Showing 1–20 of 25")).toBeVisible();
