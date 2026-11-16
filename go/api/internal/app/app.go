@@ -413,7 +413,7 @@ func (application *App) version(response http.ResponseWriter, _ *http.Request) {
 func (application *App) writeJSON(response http.ResponseWriter, status int, value any) {
 	response.Header().Set("Content-Type", "application/json")
 	response.WriteHeader(status)
-	if err := json.NewEncoder(response).Encode(value); err != nil {
+	if err := json.NewEncoder(response).Encode(value); err != nil && !errors.Is(err, context.Canceled) {
 		application.logger.Error("write JSON response", "error", err)
 	}
 }
