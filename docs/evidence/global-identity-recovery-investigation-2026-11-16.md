@@ -255,3 +255,11 @@ Proposed minimal change for owner review:
 Negative tests required: same-name groups across seasons, a group renamed
 mid-season, a provider name that matches two scopes, and unscoped IDs (unchanged).
 
+## Phase 4: FotMob and PitchAPI linking (depends on Phase 3)
+
+Status: `BLOCKED_DEPENDENCY` on Phase 3 and on competition/team admissions.
+The automatic reassessment it needs already exists: recovery wakes
+`IDENTITY_UNRESOLVED` fixtures when an identity decision is recorded
+(`_IDENTITY_WAKE`), and Phase 2 lets recovery discovery offer natives whose only
+binding is their own provisional copy. Once admissions land, the census shows the
+before/after linking counts directly.
