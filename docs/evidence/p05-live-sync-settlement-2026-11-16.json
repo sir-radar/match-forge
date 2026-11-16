@@ -1,0 +1,89 @@
+{
+  "contract": "P05LiveSyncSettlementEvidenceV1",
+  "recorded_at": "2026-11-16T07:10:00Z",
+  "branch": "ft/p05-live-sync-settlement",
+  "baseline_git_sha": "4db7009",
+  "scope": "CURRENT_TASK P05: live-score reliability, result recovery, P05-01 settlement, P05-02 Live Sync and Admin redesign",
+  "operating_mutations_by_this_task": 0,
+  "operating_access": "Read-only SQL (default_transaction_read_only=on) and GET requests to the local operating API",
+  "checkpoint_a_baseline": {
+    "measured_at": "2026-11-16T06:50:00Z",
+    "capability_inventory": {
+      "p03_scheduling_and_recovery": {"status": "COMPLETE", "merged": true, "deployed": true, "operating_rollout": "APPLIED_MONITORING"},
+      "p04_committed_events_and_sse": {"status": "COMPLETE", "merged": true, "deployed": true, "match_day_observation": "PENDING"},
+      "pitchapi_live_collection": {"status": "PARTIAL", "detail": "IMPLEMENTED_NOT_SCHEDULED; activation needs a separate owner decision"},
+      "global_identity_recovery_pr_268": {"status": "COMPLETE", "migrations": "APPLIED", "discovery_apply_and_contextual_backfill": "APPLIED 2026-11-16 under AUTHORIZE_GLOBAL_IDENTITY_DISCOVERY_APPLY_AND_CONTEXTUAL_BACKFILL_V1"},
+      "p06_01_ssr_backend_pagination": {"status": "NOT_IMPLEMENTED", "detail": "No P06 entry in project-status.json; data-sync page renders sync runs server-side, but no backend-paged table contract exists"},
+      "halftime_publication": {"status": "DEFECTIVE", "detail": "Explicit HT never reached canonical fixtures (see root_causes.halftime)"},
+      "live_freshness_presentation": {"status": "DEFECTIVE", "detail": "Freshness warnings shown on finished and upcoming fixtures"},
+      "api_football_last_chance_recovery": {"status": "DEFECTIVE", "detail": "Implemented but never claimed (0 claims ever)"},
+      "automatic_external_settlement": {"status": "COMPLETE", "detail": "Report worker settles without a browser; all 1,740 predictions have refresh work and comparison report rows"},
+      "manual_external_settlement": {"status": "PARTIAL", "detail": "One unscoped action; no date or source scope and no preview counts"},
+      "admin_live_sync_page": {"status": "NOT_IMPLEMENTED"},
+      "admin_market_readiness_page": {"status": "PARTIAL", "detail": "Market readiness is embedded in Data Sync with UUID inputs"}
+    },
+    "fixtures_last_7_days": {"FINISHED": 2342, "SCHEDULED": 337, "POSTPONED": 53, "LIVE": 7, "AWARDED": 4, "CANCELLED": 4},
+    "served_overdue_fixtures_last_30_days": {
+      "total": 687,
+      "api_football_only_outside_plan_window": 433,
+      "api_football_only_live_reserve_hold": 75,
+      "provisional_identity": 133,
+      "provisional_identity_with_unbound_fotmob_final": 121,
+      "fotmob_routed_not_returned": 25,
+      "fotmob_identity_unresolved": 14,
+      "other": 7
+    },
+    "unserved_provisional_duplicates_with_finished_verified_copy": 276,
+    "fixture_day_2026_11_15_labels": {
+      "finished_fixtures": 738,
+      "finished_with_freshness_unknown_label": 592,
+      "finished_with_update_delayed_label": 6
+    },
+    "external_settlement": {
+      "predictions": 1740,
+      "settled_won_lost_void": 1434,
+      "pending_by_blocker": {
+        "FIXTURE_IDENTITY": 151,
+        "CONTEXTUAL_FIXTURE_PROVISIONAL": 63,
+        "MATCH_NOT_FINISHED": 45,
+        "QUALIFIED_SCORE_UNAVAILABLE": 25,
+        "UNSUPPORTED_MARKET": 12,
+        "IDENTITY_CONFLICT": 3,
+        "AMBIGUOUS_IDENTITY": 1,
+        "LEGACY_REVISION_WITHOUT_BLOCKER": 6
+      },
+      "duplicate_logical_decisions": 0,
+      "latency_seconds_after_last_status_event": {"p50": 425, "p90": 445, "p99": 13407, "samples": 24}
+    },
+    "api_football_budget_2026_11_16": {"used": 80, "remaining": 20, "live_reserve": 20}
+  },
+  "root_causes": {
+    "halftime": {
+      "layer": "Canonical publication ordering (python live_update_order)",
+      "evidence": "53 FotMob HALF_TIME observations in 14 days, all without a match clock or provider timestamp. Replaying the 51 with a prior LIVE observation (44'-47') gave UNORDERED for all 51, so the canonical fixture kept LIVE and the API served the 45'/46' observation.",
+      "provider_limitation": false
+    },
+    "freshness_labels": {
+      "layer": "Frontend fixture row",
+      "evidence": "Freshness is UNKNOWN for any fixture without a served live observation; the row printed 'Freshness unknown' and 'update delayed' regardless of football state",
+      "provider_limitation": false
+    },
+    "api_football_window_close": {
+      "layer": "Result-recovery scheduling",
+      "evidence": "A reserve hold reschedules to 00:00 UTC, after the 6-hour last-chance slot of a date leaving the window. 70 fixtures of 15 November were held until 2026-11-17T00:00Z; result-recovery-last-chance refresh state has 0 rows",
+      "provider_limitation": "Partly: the free plan only serves recent dates"
+    },
+    "provisional_unbound_finals": {
+      "layer": "Identity (P08/P09, Gate 5)",
+      "evidence": "After discovery apply verified the provider teams, later FotMob finals for 121 served provisional fixtures are REVIEW_REQUIRED ('provider season label unavailable' 109, 'no exact canonical candidate' 19, CONTRADICTORY 5) and stay unbound",
+      "provider_limitation": false,
+      "fixed_here": false
+    },
+    "api_football_only_outside_window": {
+      "layer": "Provider plan coverage plus missing alternative association",
+      "evidence": "433 served overdue fixtures map only to API-Football and their dates are outside the plan window; recovery needs a verified FotMob or PitchAPI association, which is identity work",
+      "provider_limitation": true,
+      "fixed_here": false
+    }
+  }
+}
