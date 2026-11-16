@@ -250,6 +250,16 @@ response shows when it was calculated. The cache is kept.
 - Source management and rivalry details say “Latest N of M” when the recent
   window leaves history out.
 
+Server-rendered HTML checked with the production build against the restored
+copy (no JavaScript): Data Sync contains “1,120 succeeded · 32 failed” and
+“12 cancelled · 2 queued or running”, Live Sync its provider cards and Market
+Readiness its competition options. The storage inventory
+(`/v1/admin/storage/resources`) returned 504 after 30 s on both the copy and the
+operating API: it runs `git status` and a tree walk of up to 30 s for each of the
+47 worktrees on every uncached request. That predates P06 and belongs to the
+storage lifecycle work; the server render waits 10 s for it and then leaves it
+to the island, so the page is never slower than before.
+
 Admin pages already rendered their first data on the server before P06
 (guarded by `web/lib/admin-rendering.test.ts`). External Predictions is public
 and still loads in the browser; Phase 4 changes it.

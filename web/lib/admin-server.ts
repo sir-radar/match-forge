@@ -30,9 +30,10 @@ export async function adminRequest(path: string, init: { method?: "GET" | "POST"
   });
 }
 
-export async function adminGet<T>(path: string, parse: (value: unknown) => T): Promise<AdminResult<T>> {
+// timeoutMs shortens the wait for a section whose island can load it itself.
+export async function adminGet<T>(path: string, parse: (value: unknown) => T, timeoutMs?: number): Promise<AdminResult<T>> {
   try {
-    const response = await adminRequest(path);
+    const response = await adminRequest(path, { timeoutMs });
     const body: unknown = await response.json().catch(() => null);
     if (!response.ok) return { ok: false, error: failureFromResponse(response.status, body) };
     return { ok: true, data: parse(body), fetchedAt: new Date().toISOString() };
