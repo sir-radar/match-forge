@@ -927,6 +927,116 @@ export function parseSyncRuns(value: unknown): SyncRunsResponse {
   };
 }
 
+// The shared sync-run audit log (GET /v1/admin/sync-runs/history), paged by the backend.
+export type SyncRunHistoryItem = SyncRun & { retryable: boolean };
+export type SyncRunHistory = { items: SyncRunHistoryItem[]; page_size: number; total: number; next_cursor: string | null; checkpoint?: string; observed_at: string };
+
+export function parseSyncRunHistory(value: unknown): SyncRunHistory {
+  const envelope = object(value, "sync run history");
+  const checkpoint = parseCheckpoint(envelope.checkpoint);
+  return {
+    items: array(envelope.items, "items").map((item) => ({ ...parseSyncRun(item), retryable: boolean(object(item, "item").retryable, "retryable") })),
+    page_size: integer(envelope.page_size, "page_size", 1),
+    total: integer(envelope.total, "total", 0),
+    next_cursor: nullableText(envelope.next_cursor, "next_cursor"),
+    observed_at: text(envelope.observed_at, "observed_at"),
+    ...(checkpoint ? { checkpoint } : {}),
+  };
+}
+
+// P05-02 provider monitoring. A null metric is unknown, never zero.
+export type LiveProviderCode = "fotmob" | "pitchapi" | "api_football";
+export type LiveProvider = {
+  provider: LiveProviderCode;
+  refresh: { tracked_resources: number; last_attempt_at: string | null; last_success_at: string | null; next_attempt_at: string | null; failing_resources: number; cooling_down: number } | null;
+  observations: { last_new_observation_at: string | null; last_fetched_at: string | null; new_observations: number; fixtures_seen: number; unmatched_fixtures: number; match_state_changes: number } | null;
+  associations: Record<string, number> | null;
+  runs: { sync_type: SyncType; succeeded: number; failed: number; cancelled: number; active: number; last_finished_at: string | null; last_succeeded_at: string | null };
+  quota: { window_date: string; requests_used: number; remaining_requests: number | null; exhausted: boolean; deferred_until: string | null } | null;
+  recovery: Record<string, number>;
+};
+export type LiveSyncProviders = { window: string; observed_at: string; checkpoint?: string; configuration: { fotmob_enabled: boolean; pitchapi_enabled: boolean; operational_sync_interval: string }; providers: LiveProvider[] };
+
+function countRecord(value: unknown, field: string): Record<string, number> {
+  return Object.fromEntries(Object.entries(object(value, field)).map(([key, entry]) => [key, integer(entry, `${field}.${key}`, 0)]));
+}
+function nullableObject<T>(value: unknown, parse: (item: Record<string, unknown>) => T, field: string): T | null {
+  return value === null || value === undefined ? null : parse(object(value, field));
+}
+
+function parseLiveProvider(value: unknown): LiveProvider {
+  const item = object(value, "provider");
+  const runs = object(item.runs, "runs");
+  return {
+    provider: enumMember(item.provider, ["fotmob", "pitchapi", "api_football"] as const, "provider"),
+    refresh: nullableObject(item.refresh, (refresh) => ({
+      tracked_resources: integer(refresh.tracked_resources, "tracked_resources", 0), last_attempt_at: nullableText(refresh.last_attempt_at, "last_attempt_at"),
+      last_success_at: nullableText(refresh.last_success_at, "last_success_at"), next_attempt_at: nullableText(refresh.next_attempt_at, "next_attempt_at"),
+      failing_resources: integer(refresh.failing_resources, "failing_resources", 0), cooling_down: integer(refresh.cooling_down, "cooling_down", 0),
+    }), "refresh"),
+    observations: nullableObject(item.observations, (observations) => ({
+      last_new_observation_at: nullableText(observations.last_new_observation_at, "last_new_observation_at"), last_fetched_at: nullableText(observations.last_fetched_at, "last_fetched_at"),
+      new_observations: integer(observations.new_observations, "new_observations", 0), fixtures_seen: integer(observations.fixtures_seen, "fixtures_seen", 0),
+      unmatched_fixtures: integer(observations.unmatched_fixtures, "unmatched_fixtures", 0), match_state_changes: integer(observations.match_state_changes, "match_state_changes", 0),
+    }), "observations"),
+    associations: item.associations === null ? null : countRecord(item.associations, "associations"),
+    runs: {
+      sync_type: text(runs.sync_type, "runs.sync_type") as SyncType, succeeded: integer(runs.succeeded, "succeeded", 0), failed: integer(runs.failed, "failed", 0),
+      cancelled: integer(runs.cancelled, "cancelled", 0), active: integer(runs.active, "active", 0),
+      last_finished_at: nullableText(runs.last_finished_at, "last_finished_at"), last_succeeded_at: nullableText(runs.last_succeeded_at, "last_succeeded_at"),
+    },
+    quota: nullableObject(item.quota, (quota) => ({
+      window_date: text(quota.window_date, "window_date"), requests_used: integer(quota.requests_used, "requests_used", 0),
+      remaining_requests: quota.remaining_requests === null ? null : integer(quota.remaining_requests, "remaining_requests", 0),
+      exhausted: boolean(quota.exhausted, "exhausted"), deferred_until: nullableText(quota.deferred_until, "deferred_until"),
+    }), "quota"),
+    recovery: countRecord(item.recovery, "recovery"),
+  };
+}
+
+export function parseLiveSyncProviders(value: unknown): LiveSyncProviders {
+  const envelope = object(value, "live sync providers");
+  const configuration = object(envelope.configuration, "configuration");
+  const checkpoint = parseCheckpoint(envelope.checkpoint);
+  return {
+    window: text(envelope.window, "window"), observed_at: text(envelope.observed_at, "observed_at"),
+    configuration: { fotmob_enabled: boolean(configuration.fotmob_enabled, "fotmob_enabled"), pitchapi_enabled: boolean(configuration.pitchapi_enabled, "pitchapi_enabled"), operational_sync_interval: text(configuration.operational_sync_interval, "operational_sync_interval") },
+    providers: array(envelope.providers, "providers").map(parseLiveProvider),
+    ...(checkpoint ? { checkpoint } : {}),
+  };
+}
+
+// Manual settlement scope preview (GET /v1/admin/external-settlement/preview).
+export type SettlementScope = { from_date?: string; date?: string; source?: string };
+export type SettlementPreview = SettlementScope & { total: number; settled: number; voided: number; eligible: number; pending: number; blocked: Record<string, number> };
+
+export function parseSettlementPreview(value: unknown): SettlementPreview {
+  const item = object(value, "settlement preview");
+  const scope = Object.fromEntries((["from_date", "date", "source"] as const).filter((key) => typeof item[key] === "string").map((key) => [key, item[key] as string]));
+  return {
+    ...scope, total: integer(item.total, "total", 0), settled: integer(item.settled, "settled", 0), voided: integer(item.voided, "voided", 0),
+    eligible: integer(item.eligible, "eligible", 0), pending: integer(item.pending, "pending", 0), blocked: countRecord(item.blocked, "blocked"),
+  };
+}
+
+// Market Readiness selector (GET /v1/admin/market-readiness/scopes).
+export type MarketScopeSeason = { season_id: string; start_date: string | null; end_date: string | null };
+export type MarketScopeCompetition = { competition_id: string; name: string; country: string | null; seasons: MarketScopeSeason[] };
+
+export function parseMarketScopes(value: unknown): MarketScopeCompetition[] {
+  return array(object(value, "market scopes").competitions, "competitions").map((entry) => {
+    const item = object(entry, "competition");
+    return {
+      competition_id: text(item.competition_id, "competition_id"), name: text(item.name, "name"),
+      country: item.country === null || item.country === undefined ? null : text(item.country, "country"),
+      seasons: array(item.seasons, "seasons").map((season) => {
+        const row = object(season, "season");
+        return { season_id: text(row.season_id, "season_id"), start_date: nullableText(row.start_date ?? null, "start_date"), end_date: nullableText(row.end_date ?? null, "end_date") };
+      }),
+    };
+  });
+}
+
 function parseProviderHistory(value: unknown): ProviderHistoryProgress {
   const item = object(value, "provider history");
   const provider = text(item.provider, "provider");

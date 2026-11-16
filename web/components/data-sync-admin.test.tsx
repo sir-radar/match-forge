@@ -1,4 +1,4 @@
-import { within, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DataSyncAdmin } from "@/components/data-sync-admin";
 
@@ -14,325 +14,170 @@ const coverage = {
   pitchapi_history: 40, api_football_requests_used: 100,
   api_football_remaining: 0, api_football_exhausted: true,
 };
+const config = { fotmob_enabled: true, pitchapi_enabled: true, operational_sync_interval: "1m0s" };
+const base = { requested_date: null, parameters: {}, summary: {}, error_message: null, log_path: null };
+const run = (id: string, type: string, status: string, extra: object = {}) => ({
+  ...base, run_id: id, sync_type: type, status, requested_at: "2026-09-30T10:00:00Z",
+  started_at: "2026-09-30T10:00:01Z", finished_at: ["QUEUED", "RUNNING"].includes(status) ? null : "2026-09-30T10:01:00Z", ...extra,
+});
+const preview = { total: 10, settled: 6, voided: 0, eligible: 2, pending: 4, blocked: { MATCH_NOT_FINISHED: 2, FIXTURE_IDENTITY: 2 } };
+
+type Route = (url: string, init?: RequestInit) => Response | undefined;
+
+// Routes each API path to a response; anything unexpected fails loudly.
+function serve(options: { runs?: object[]; history?: object[]; status?: Response; post?: Route; extra?: Route } = {}) {
+  const calls: { url: string; init?: RequestInit }[] = [];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, init });
+    if (init?.method === "POST") return options.post?.(url, init) ?? json({ error: "unexpected" }, 500);
+    const custom = options.extra?.(url, init);
+    if (custom) return custom;
+    if (url.includes("/v1/admin/sync-runs/history")) return json({ items: (options.history ?? []).map((item) => ({ retryable: false, ...item })), page_size: 25, total: (options.history ?? []).length, next_cursor: null, observed_at: "2026-09-30T10:00:00Z" });
+    if (url.includes("/v1/admin/sync-runs")) return options.status?.clone() ?? json({ runs: options.runs ?? [], coverage, provider_configuration: config });
+    if (url.includes("/v1/admin/external-settlement/preview")) return json(preview);
+    if (url.includes("/v1/fixtures")) return json({ groups: [] });
+    return json({ error: `unexpected ${url}` }, 500);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return { fetchMock, calls };
+}
 
 describe("DataSyncAdmin", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("shows bounded background queue diagnostics without inventing quota or throughput", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => json({
-      runs: [], provider_configuration: { fotmob_enabled: false, pitchapi_enabled: true, operational_sync_interval: "30s", history_sync_enabled: false, history_sync_interval: "1h0m0s" },
-      coverage: { ...coverage, provider_history: [{
-        provider: "pitchapi", pending: 323, running: 0, completed: 2, failed: 1, deferred: 3,
-        oldest_pending_observed_at: "2026-10-13T08:00:00Z", completions_24_hours: 2,
-        observed_seconds: 100, requests_used: 5, historical_requests_used: 3,
-        remaining_requests: null, exhausted: false, deferred_until: null,
-        completions_per_hour: null, estimated_drain_hours: null,
-      }] },
-    })));
+  it("is a concise dashboard without routine provider fetch controls", async () => {
+    serve();
     render(<DataSyncAdmin initialDate="2026-09-30" />);
-    expect(await screen.findByText("323 / 0 / 2")).toBeInTheDocument();
-    expect(screen.getByText("1 / 3")).toBeInTheDocument();
-    expect(screen.getByText("5 / 3")).toBeInTheDocument();
-    expect(screen.getByText("Forecast refresh pending")).toBeInTheDocument();
-    expect(screen.getByText("Forecast refresh complete")).toBeInTheDocument();
-    expect(screen.getByText("Unknown")).toBeInTheDocument();
-    expect(screen.getAllByText("Unavailable")).toHaveLength(2);
+    expect(await screen.findByRole("heading", { name: "Data Sync", level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Needs attention" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View Live Sync" })).toHaveAttribute("href", "/admin/live-sync");
+    expect(screen.queryByRole("button", { name: /Sync FotMob|Sync PitchAPI|Fetch FotMob/ })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Live fixtures and scores" })).toBeNull();
+    expect(screen.queryByText(/Market readiness/i)).toBeNull();
+    await waitFor(() => expect(screen.getByText("Live matches without a score").nextElementSibling).toHaveTextContent("3"));
   });
 
-  it("submits an exact fixture recheck through the result recovery action", async () => {
-    const fixture = "10000000-0000-4000-8000-000000000001";
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === "POST") return json({
-        run_id: "recovery-run", sync_type: "RESULT_RECOVERY", status: "QUEUED",
-        requested_at: "2026-09-30T10:00:00Z", started_at: null, finished_at: null,
-        requested_date: null, parameters: { fixture_id: fixture }, summary: {}, error_message: null, log_path: null,
-      }, 202);
-      return json({ runs: [], coverage });
-    });
-    vi.stubGlobal("fetch", fetchMock);
+  it("lists what needs attention with a link to act on it", async () => {
+    serve({ runs: [run("recovery", "RESULT_RECOVERY", "SUCCEEDED", { summary: { overdue: 7, runnable: 2, recovered: 1, identity_pending: 3 } })] });
     render(<DataSyncAdmin initialDate="2026-09-30" />);
-    const button = await screen.findByRole("button", { name: "Recheck fixture" });
-    expect(button).toBeDisabled();
-    fireEvent.change(screen.getByLabelText("Fixture ID"), { target: { value: fixture } });
+    const attention = within((await screen.findByRole("heading", { name: "Needs attention" })).closest("section")!);
+    expect(await attention.findByText("7 finished matches still have no result.")).toBeInTheDocument();
+    expect(attention.getByRole("link", { name: "Retry unresolved results" })).toHaveAttribute("href", "#result-recovery-title");
+    expect(attention.getByRole("link", { name: "Open Resolution Center" })).toHaveAttribute("href", "/admin/resolution");
+    expect(await attention.findByText("2 predictions are ready to settle.")).toBeInTheDocument();
+  });
+
+  it("starts recovery for all unresolved results, a date and a searched fixture", async () => {
+    const fixture = { id: "10000000-0000-4000-8000-000000000001", kickoff_at: "2026-09-30T14:00:00Z", status: "SCHEDULED", home: { id: "h", name: "Arsenal", crest_url: null }, away: { id: "a", name: "Chelsea", crest_url: null }, home_score: null, away_score: null, venue: null, round: null, forecast_availability: "SOURCE_DATA_INCOMPLETE", forecast: null };
+    const competition = { id: "c", name: "Premier League", country: "England", continent: "Europe", division: 1, type: "league", season: "2026/27", availability: { fixtures: true, results: true, standings: true, h2h: true, forecast: true, xg: false, team_stats: true }, availability_status: "AVAILABLE", sources: {} };
+    const { calls } = serve({
+      post: () => json(run("recovery-new", "RESULT_RECOVERY", "QUEUED"), 202),
+      extra: (url) => url.includes("/v1/fixtures?") ? json({ groups: [{ competition, fixtures: [fixture] }] }) : undefined,
+    });
+    render(<DataSyncAdmin initialDate="2026-09-30" />);
+    const panel = within((await screen.findByRole("heading", { name: "Result recovery" })).closest("section")!);
+    await waitFor(() => expect(panel.getByRole("button", { name: "Retry unresolved results" })).toBeEnabled());
+    fireEvent.change(panel.getByLabelText("Search team or competition"), { target: { value: "arsenal premier" } });
+    fireEvent.change(await panel.findByLabelText("Fixture"), { target: { value: fixture.id } });
+    expect(panel.getByRole("option", { name: /Arsenal v Chelsea · Premier League · .* · no result yet/ })).toBeInTheDocument();
+    fireEvent.click(panel.getByRole("button", { name: "Recheck result" }));
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith("/v1/admin/sync/result-recovery") && call.init?.body === JSON.stringify({ fixture_id: fixture.id }))).toBe(true));
+    expect(panel.queryByLabelText("Fixture ID")).toBeNull();
+  });
+
+  it("previews the settlement scope and settles it with one action", async () => {
+    let started = false;
+    const finished = run("settle", "EXTERNAL_PREDICTION_SETTLEMENT", "SUCCEEDED", { summary: { settlement: { examined: 4, total: 4, counts: { NEWLY_SETTLED: 2, FIXTURE_IDENTITY: 2 } } } });
+    const { calls } = serve({
+      post: () => { started = true; return json(run("settle", "EXTERNAL_PREDICTION_SETTLEMENT", "QUEUED"), 202); },
+      extra: (url) => url.includes("/v1/admin/sync-runs") && !url.includes("history") && started ? json({ runs: [finished], coverage, provider_configuration: config }) : undefined,
+    });
+    render(<DataSyncAdmin initialDate="2026-09-30" />);
+    const panel = within((await screen.findByRole("heading", { name: "Settle predictions" })).closest("section")!);
+    expect(await panel.findByText("Ready to settle now")).toBeInTheDocument();
+    fireEvent.click(panel.getByText("Why predictions are pending"));
+    expect(panel.getByText("Fixture not identified: 2")).toBeInTheDocument();
+    fireEvent.change(panel.getByLabelText("From"), { target: { value: "2026-09-28" } });
+    fireEvent.change(panel.getByLabelText("To"), { target: { value: "2026-09-30" } });
+    await waitFor(() => expect(calls.some((call) => call.url.includes("preview?from_date=2026-09-28&date=2026-09-30"))).toBe(true));
+    const button = panel.getByRole("button", { name: "Settle Predictions" });
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
-      expect.stringContaining("/v1/admin/sync/result-recovery"),
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ fixture_id: fixture }) }),
-    ));
+    fireEvent.click(button);
+    expect(await panel.findByText(/Settlement completed · 4 of 4 checked · 2 newly settled/)).toBeInTheDocument();
+    const posts = calls.filter((call) => call.init?.method === "POST");
+    expect(posts).toHaveLength(1);
+    expect(posts[0].url).toContain("/v1/admin/sync/settle-external-predictions");
+    expect(posts[0].init?.body).toBe(JSON.stringify({ from_date: "2026-09-28", date: "2026-09-30" }));
   });
 
-  it("reports recovered results separately from fetched resources", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => json({
-      runs: [{
-        run_id: "recovery-run", sync_type: "RESULT_RECOVERY", status: "FAILED",
-        requested_at: "2026-09-30T10:00:00Z", started_at: "2026-09-30T10:00:01Z",
-        finished_at: "2026-09-30T10:00:09Z", requested_date: null,
-        parameters: { fixture_id: "10000000-0000-4000-8000-000000000001" },
-        summary: {
-          status: "COMPLETED_UNRESOLVED", request_outcome: "NOT_RETURNED", recovered: 0,
-          corrected: 0, unresolved: 1, coordinated: 0, deferred_until: null,
-          providers: { api_football: { successful_requests: 1, fetched: 312, recovered: 0 } },
-          overdue: 7, runnable: 2, never_checked: 1,
-        },
-        error_message: "requested result was not recovered: NOT_RETURNED", log_path: null,
-      }],
-      coverage,
-    })));
-    render(<DataSyncAdmin initialDate="2026-09-30" />);
-    const panel = (await screen.findByRole("heading", { name: "Result recovery" })).closest("section");
-    expect(panel).not.toBeNull();
-    const metric = (term: string) => Array.from(panel!.querySelectorAll("dt"))
-      .find((item) => item.textContent === term)?.nextElementSibling?.textContent;
-    await waitFor(() => expect(metric("Request outcome")).toBe("NOT_RETURNED"));
-    expect(metric("Results recovered")).toBe("0");
-    expect(metric("Checked, still unresolved")).toBe("1");
-    expect(metric("Provider retry after")).toBe("—");
-    expect(metric("Due now")).toBe("2");
-  });
-
-  it("rejects malformed background diagnostics and offers status retry", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => json({
-      runs: [], coverage: { ...coverage, provider_history: [{ provider: "pitchapi", pending: -1 }] },
-    })));
-    render(<DataSyncAdmin initialDate="2026-09-30" />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("pending");
-    expect(screen.getByText("History queue diagnostics are unavailable.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Retry status" })).toBeInTheDocument();
-  });
-
-  it("hides the settlement action when admin access is denied", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => json({ error: "administrative access denied" }, 403)));
-    render(<DataSyncAdmin initialDate="2026-09-30" />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("administrative access denied");
-    expect(screen.queryByRole("button", { name: "Settle Finished Predictions" })).toBeNull();
-  });
-
-  it("reports provider participation from the latest recovery run", async () => {
-    const run = {
-      run_id: "recovery-one", sync_type: "RESULT_RECOVERY", status: "SUCCEEDED",
-      requested_at: "2026-09-30T10:00:00Z", requested_date: null, started_at: "2026-09-30T10:00:00Z",
-      finished_at: "2026-09-30T10:01:00Z", parameters: {}, log_path: null, error_message: null,
-      summary: {
-        provider_participation: {
-          api_football: { verified_candidates: 1651, identity_pending_candidates: 0, recovery_route: true, outcomes: { RECOVERED: 32 } },
-          football_data_org: { verified_candidates: 5, identity_pending_candidates: 0, recovery_route: false, outcomes: {} },
-        },
-        provider_configuration: { api_football: { enabled: true, credential_present: true, request_window_days: 1 }, fotmob: { enabled: false } },
-      },
-    };
-    vi.stubGlobal("fetch", vi.fn(async () => json({ runs: [run], coverage })));
-    render(<DataSyncAdmin initialDate="2026-09-30" />);
-    const toggle = await screen.findByText("Provider participation");
-    fireEvent.click(toggle);
-    const table = within(toggle.closest("details") as HTMLElement);
-    expect(table.getByRole("row", { name: /^api_football/ })).toHaveTextContent("Enabled; requests within 1 day(s)");
-    expect(table.getByRole("row", { name: /^api_football/ })).toHaveTextContent("RECOVERED 32");
-    expect(table.getByRole("row", { name: /^football_data_org/ })).toHaveTextContent("No — mapping only");
-    expect(table.getByRole("row", { name: /^fotmob/ })).toHaveTextContent("Disabled");
-  });
-
-  it("keeps the settlement action visible but disabled when status fails", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => json({ error: "data synchronization failed" }, 500)));
-    render(<DataSyncAdmin initialDate="2026-09-30" />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("data synchronization failed");
-    const button = screen.getByRole("button", { name: "Settle Finished Predictions" });
+  it("keeps settlement visible but disabled when status fails, and hides it when access is denied", async () => {
+    serve({ status: json({ error: "data synchronization failed" }, 500) });
+    const { unmount } = render(<DataSyncAdmin initialDate="2026-09-30" />);
+    expect(await screen.findByText(/data synchronization failed/)).toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Settle Predictions" });
     expect(button).toBeDisabled();
     expect(button).toHaveAccessibleDescription("Sync status is unavailable. Use Retry status before settling.");
+    unmount();
+    serve({ status: json({ error: "administrative access denied" }, 403) });
+    render(<DataSyncAdmin initialDate="2026-09-30" />);
+    expect(await screen.findByText(/administrative access denied/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Settle Predictions" })).toBeNull();
   });
 
   it("explains a settlement request the running API release does not support", async () => {
-    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
-      init?.method === "POST" ? new Response("404 page not found", { status: 404 }) : json({ runs: [], coverage })));
+    serve({ post: () => new Response("404 page not found", { status: 404 }) });
     render(<DataSyncAdmin initialDate="2026-09-30" />);
-    const button = await screen.findByRole("button", { name: "Settle Finished Predictions" });
+    const button = await screen.findByRole("button", { name: "Settle Predictions" });
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
-    expect(await screen.findByRole("alert")).toHaveTextContent("The running API does not support this action.");
+    expect(await screen.findByText(/The running API does not support this action/)).toBeInTheDocument();
   });
 
-  it("submits settlement without date filters and shows durable partial results", async () => {
-    const run = {
-      run_id: "settlement-one", sync_type: "EXTERNAL_PREDICTION_SETTLEMENT",
-      status: "FAILED", requested_at: "2026-09-30T10:00:00Z", requested_date: null,
-      started_at: "2026-09-30T10:00:00Z", finished_at: "2026-09-30T10:01:00Z",
-      parameters: {}, log_path: null, error_message: "One prediction failed",
-      summary: { settlement: { examined: 4, total: 4, counts: { NEWLY_SETTLED: 2, FIXTURE_IDENTITY: 1, FAILED: 1 } } },
-    };
-    let started = false;
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === "POST") {
-        started = true;
-        return json({ ...run, status: "QUEUED", finished_at: null, summary: {}, error_message: null }, 202);
-      }
-      return json({ runs: started ? [run] : [], coverage });
+  it("pages, filters and retries through the backend audit log", async () => {
+    const failed = run("run-failed", "PITCHAPI_SYNC", "FAILED", { error_message: "provider timeout" });
+    const { calls } = serve({
+      runs: [failed],
+      post: (url) => url.endsWith("/retry") ? json({ ...failed, run_id: "run-retry", status: "QUEUED", finished_at: null, error_message: null }, 202) : undefined,
+      extra: (url) => url.includes("/v1/admin/sync-runs/history") ? json({
+        items: [{ ...failed, retryable: true }], page_size: 25, total: 26,
+        next_cursor: url.includes("cursor=") ? null : "next-page", observed_at: "2026-09-30T10:00:00Z",
+      }) : undefined,
     });
-    vi.stubGlobal("fetch", fetchMock);
     render(<DataSyncAdmin initialDate="2026-09-30" />);
-    const button = await screen.findByRole("button", { name: "Settle Finished Predictions" });
-    await waitFor(() => expect(button).toBeEnabled());
-    fireEvent.click(button);
-    fireEvent.click(button);
-    await screen.findByText(/Settlement finished with errors · Examined 4 of 4/);
-    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
-    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("/v1/admin/sync/settle-external-predictions"), expect.objectContaining({ body: "{}" }));
-    expect(screen.getByText("Newly settled")).toBeInTheDocument();
-    expect(screen.getByText("Fixture association needs verification")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^Retry$/ })).toBeEnabled();
+    const log = within((await screen.findByRole("heading", { name: "Recent operations" })).closest("section")!);
+    expect(await log.findByText("1–1 of 26")).toBeInTheDocument();
+    fireEvent.click(log.getByRole("button", { name: "Older" }));
+    await waitFor(() => expect(calls.some((call) => call.url.includes("history?page_size=25&cursor=next-page"))).toBe(true));
+    fireEvent.change(log.getByLabelText("Status"), { target: { value: "FAILED" } });
+    await waitFor(() => expect(calls.some((call) => call.url.includes("status=FAILED") && !call.url.includes("cursor="))).toBe(true));
+    fireEvent.click(await log.findByRole("button", { name: /^Retry PitchAPI fixtures and scores/ }));
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith("/v1/admin/sync-runs/run-failed/retry"))).toBe(true));
   });
 
-  it("renders every fixed action, coverage, history, and prevents duplicate submission", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === "POST") return json({
-        run_id: "run-new", sync_type: "ALL_DATA", status: "QUEUED",
-        requested_at: "2026-09-30T10:00:00Z", started_at: null, finished_at: null,
-        requested_date: "2026-09-30", parameters: {}, summary: {}, error_message: null, log_path: null,
-      }, 202);
-      return json({ runs: [{
-        run_id: "run-old", sync_type: "OPENFOOTBALL", status: "SUCCEEDED",
-        requested_at: "2026-09-30T08:00:00Z", started_at: "2026-09-30T08:00:01Z",
-        finished_at: "2026-09-30T08:01:01Z", requested_date: "2026-09-30", parameters: {},
-        summary: { matches_inserted: 86, resources_cached: 420, source_revision: "abcdef123456", result_conflicts: 1 },
-        error_message: null, log_path: ".local/sync-runs/run-old.log",
-      }], coverage });
+  it("stops an active run and keeps advanced operations collapsed but available", async () => {
+    const active = run("run-active", "MVP_SYNC", "RUNNING");
+    const { calls } = serve({
+      runs: [active],
+      post: (url) => url.endsWith("/stop") ? json({ ...active, status: "CANCELLED", finished_at: "2026-09-30T10:02:00Z", error_message: "stopped by operator" }) : json(run("full", "ALL_DATA", "QUEUED"), 202),
     });
-    vi.stubGlobal("fetch", fetchMock);
     render(<DataSyncAdmin initialDate="2026-09-30" />);
-    expect(await screen.findByRole("heading", { name: "Historical Coverage" })).toBeInTheDocument();
-    expect(screen.getByText("124,806")).toBeInTheDocument();
-    expect(screen.getByLabelText("Backfill fixtures from")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Backfill fixtures from"), { target: { value: "2026-09-29" } });
-    for (const name of ["Run MVP Sync", "Sync OpenFootball", "Sync Football-Data.co.uk", "Run All Historical Sources", "Refresh Forecasts", "Sync External Predictions", "Sync FotMob", "Sync PitchAPI", "Run Full Sync"]) {
-      expect(screen.getByRole("button", { name })).toBeEnabled();
+    fireEvent.click(await screen.findByRole("button", { name: "Stop API-Football fixtures" }));
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith("/v1/admin/sync-runs/run-active/stop"))).toBe(true));
+    const advanced = screen.getByText("Advanced operations").closest("details")!;
+    expect(advanced).not.toHaveAttribute("open");
+    for (const name of ["Run full sync", "Sync API-Football", "Refresh forecasts", "Collect predictions", "Sync OpenFootball", "Sync Football-Data.co.uk", "Run historical backfill", "Acquire FotMob history", "Acquire PitchAPI history"]) {
+      expect(within(advanced).getByRole("button", { name, hidden: true })).toBeInTheDocument();
     }
-    expect(screen.getAllByText("Disabled").length).toBeGreaterThanOrEqual(2);
-    fireEvent.click(screen.getByRole("button", { name: "Run Full Sync" }));
-    expect(await screen.findByText("Queued")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Run MVP Sync" })).toBeDisabled();
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
-      expect.stringContaining("/v1/admin/sync/all"),
-      expect.objectContaining({ method: "POST", body: expect.stringContaining('"from_date"') }),
-    ));
   });
 
-  it.each([["fotmob", "FotMob"], ["pitchapi", "PitchAPI"]])(
-    "starts %s season acquisition independently from date-range sync",
-    async (provider, name) => {
-      const run = {
-        run_id: "history", sync_type: "HISTORY_BACKFILL", status: "QUEUED",
-        requested_at: "2026-11-11T00:30:00Z", started_at: null, finished_at: null,
-        requested_date: null, parameters: { provider, season: "2025/2026" },
-        summary: {}, error_message: null, log_path: null,
-      };
-      const config = { fotmob_enabled: true, pitchapi_enabled: true, operational_sync_interval: "30s" };
-      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
-        init?.method === "POST" ? json(run, 202) : json({ runs: [], coverage, provider_configuration: config }),
-      );
-      vi.stubGlobal("fetch", fetchMock);
-      render(<DataSyncAdmin initialDate="2026-11-11" />);
-      fireEvent.change(screen.getByLabelText("Backfill fixtures from"), { target: { value: "2026-11-10" } });
-      fireEvent.change(screen.getByLabelText("Season"), { target: { value: "2025/2026" } });
-      const button = screen.getByRole("button", { name: `Acquire ${name} History` });
-      await waitFor(() => expect(button).toBeEnabled());
-      fireEvent.click(button);
-
-      expect(await screen.findByText("Queued")).toBeInTheDocument();
-      expect(screen.getAllByRole("status").some((element) => element.textContent?.includes(`${name} History`))).toBe(true);
-      expect(screen.getByRole("button", { name: `Sync ${name}` })).toBeEnabled();
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining("/v1/admin/sync/history"),
-        expect.objectContaining({ method: "POST", body: JSON.stringify({ season: "2025/2026", provider }) }),
-      );
-    },
-  );
-
-  it("shows actionable API errors", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => json({ error: "database unavailable" }, 503)));
+  it("rejects malformed coverage instead of showing misleading zeroes", async () => {
+    serve({ status: json({ runs: [], coverage: { ...coverage, eligible_history: null } }) });
     render(<DataSyncAdmin initialDate="2026-09-30" />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("database unavailable");
+    expect(await screen.findByText(/eligible_history/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Retry status" })).toBeInTheDocument();
   });
-
-  it("rejects malformed eligibility metrics instead of showing misleading zeroes", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => json({
-      runs: [], coverage: { ...coverage, eligible_history: null },
-    })));
-    render(<DataSyncAdmin initialDate="2026-09-30" />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("eligible_history");
-    expect(screen.getByText("Coverage is unavailable.")).toBeInTheDocument();
-  });
-
-  it("shows internal history queue progress without changing top-level status", async () => {
-    const active = {
-      run_id: "run-active", sync_type: "MVP_SYNC", status: "RUNNING",
-      requested_at: "2026-10-04T10:00:00Z", started_at: "2026-10-04T10:00:01Z",
-      finished_at: null, requested_date: "2026-10-04", parameters: {}, summary: {},
-      error_message: null, log_path: ".local/sync-runs/run-active.log",
-      history_queue: { total: 227, pending: 181, running: 3, succeeded: 40, failed: 3 },
-    };
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === "POST" && String(input).endsWith("/stop")) {
-        return json({ ...active, status: "CANCELLED", finished_at: "2026-10-04T10:02:00Z", error_message: "stopped by operator" });
-      }
-      return json({ runs: [active], coverage });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    render(<DataSyncAdmin initialDate="2026-09-30" />);
-
-    expect(await screen.findByText("Running")).toBeInTheDocument();
-    expect(screen.getByText("History queue: 40/227 succeeded, 3 running, 181 pending, 3 failed")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Stop sync" }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
-      expect.stringContaining("/v1/admin/sync-runs/run-active/stop"),
-      expect.objectContaining({ method: "POST" }),
-    ));
-  });
-
-  it("retries failed and cancelled runs", async () => {
-    const failed = {
-      run_id: "run-failed", sync_type: "PITCHAPI_SYNC", status: "FAILED",
-      requested_at: "2026-10-04T10:00:00Z", started_at: "2026-10-04T10:00:01Z",
-      finished_at: "2026-10-04T10:01:00Z", requested_date: "2026-10-04",
-      parameters: {}, summary: {}, error_message: "provider timeout", log_path: null,
-    };
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === "POST") return json({
-        ...failed, run_id: "run-retry", status: "QUEUED", started_at: null,
-        finished_at: null, error_message: null,
-      }, 202);
-      return json({ runs: [failed], coverage });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    render(<DataSyncAdmin initialDate="2026-09-30" />);
-    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
-
-    expect(await screen.findByText("Queued")).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledWith(
-      expect.stringContaining("/v1/admin/sync-runs/run-failed/retry"),
-      expect.objectContaining({ method: "POST" }),
-    );
-  });
-  it("shows independent bulk and provider lanes with lane-specific cancellation", async () => {
-    const base = { requested_at: "2026-10-13T10:00:00Z", started_at: "2026-10-13T10:00:01Z", finished_at: null, requested_date: "2026-10-13", parameters: {}, summary: {}, error_message: null, log_path: null };
-    const bulk = { ...base, run_id: "bulk", sync_type: "HISTORY_BACKFILL", status: "RUNNING" };
-    const fotmob = { ...base, run_id: "fotmob", sync_type: "FOTMOB_SYNC", status: "RUNNING" };
-    let stopped = false;
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === "POST") { stopped = true; return json({ ...fotmob, status: "CANCELLED", finished_at: "2026-10-13T10:01:00Z" }); }
-      return json({ runs: [bulk, stopped ? { ...fotmob, status: "CANCELLED", finished_at: "2026-10-13T10:01:00Z" } : fotmob], coverage });
-    }));
-    render(<DataSyncAdmin initialDate="2026-10-13" />);
-    await screen.findByRole("button", { name: "Stop FotMob" });
-    expect(screen.getByRole("button", { name: "Sync OpenFootball" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Sync FotMob" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Sync PitchAPI" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "Stop FotMob" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Sync FotMob" })).toBeEnabled());
-    expect(screen.getByRole("button", { name: "Sync OpenFootball" })).toBeDisabled();
-  });
-
 });
 
 function json(value: object, status = 200) {

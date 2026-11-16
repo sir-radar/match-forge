@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
-import type { HistoricalCoverage, ProductEvent, ProviderConfiguration, SyncRun, SyncRunsResponse, SyncType } from "@/lib/contracts";
+import type { HistoricalCoverage, ProductEvent, ProviderConfiguration, SettlementScope, SyncRun, SyncRunsResponse, SyncType } from "@/lib/contracts";
 
 export type HistoryProvider = "fotmob" | "pitchapi";
 export type SyncFilters = { date: string; from_date: string; season: string; competition: string; country: string };
@@ -173,13 +173,15 @@ export function useSyncAdminState(initialDate: string, initial?: SyncRunsRespons
   };
   const recover = (body: Record<string, string>) =>
     mutate("RESULT_RECOVERY", "RESULT_RECOVERY", () => api.startResultRecovery(body));
+  const settle = (scope: SettlementScope) =>
+    mutate("EXTERNAL_PREDICTION_SETTLEMENT", "EXTERNAL_PREDICTION_SETTLEMENT", () => api.startExternalPredictionSettlement(scope));
   const refreshHistory = (provider: HistoryProvider) =>
     mutate("HISTORY_BACKFILL", provider, () => api.startHistoryBackfill({
       provider, season: filters.season, competition: filters.competition, refresh: true,
     }));
   const stop = (run: SyncRun) => mutate(run.sync_type, `STOP:${run.run_id}`, () => api.stopSyncRun(run.run_id), true);
   const retry = (run: SyncRun) => mutate(run.sync_type, `RETRY:${run.run_id}`, () => api.retrySyncRun(run.run_id));
-  return { accessDenied, active, checkpoint, clock, coverage, error, laneErrors, filters, loading, providerConfiguration, recover, refreshHistory, retry, runs, setFilters, start, stop, submitting, reload, laneBusy };
+  return { accessDenied, active, checkpoint, clock, coverage, error, laneErrors, filters, loading, providerConfiguration, recover, refreshHistory, retry, runs, setFilters, settle, start, stop, submitting, reload, laneBusy };
 }
 
 function errorMessage(cause: unknown): string {
