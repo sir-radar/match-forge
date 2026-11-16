@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -44,6 +45,9 @@ type Config struct {
 	LiveSyncMaxRuntime time.Duration
 	FotMobEnabled      bool
 	PitchAPIEnabled    bool
+	// PitchAPILiveEnabled mirrors MATCHFORGE_PITCHAPI_LIVE_ENABLED, the gate-4
+	// switch the Python PitchAPI sync reads; the API only reports it.
+	PitchAPILiveEnabled bool
 	// EventStreamsEnabled serves committed product events over SSE. Turning it
 	// off stops browser delivery only; publication and syncs continue.
 	EventStreamsEnabled bool
@@ -108,6 +112,7 @@ func ConfigFromEnv(version string) (Config, error) {
 		LiveSyncMaxRuntime:         liveSyncMaxRuntime,
 		FotMobEnabled:              fotMobEnabled,
 		PitchAPIEnabled:            pitchAPIEnabled,
+		PitchAPILiveEnabled:        strings.TrimSpace(os.Getenv("MATCHFORGE_PITCHAPI_LIVE_ENABLED")) == "true",
 		EventStreamsEnabled:        os.Getenv("MATCHFORGE_EVENT_STREAMS") != "off",
 	}
 	if err := validateRuntimeConfig(&config); err != nil {
