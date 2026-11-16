@@ -392,11 +392,7 @@ def discover(connection: Connection[Any], provider: str) -> dict[str, Any]:
         for row in connection.execute(_TEAM_MAPPINGS, (provider,))
     }
     trusted = {key for key, mapping in competitions.items() if mapping.trusted}
-    observations = [
-        item
-        for item in (Observation(*row) for row in connection.execute(_OBSERVATIONS, (provider,)))
-        if (item.competition, "") not in trusted and (item.competition, item.scope) not in trusted
-    ]
+    observations = [Observation(*row) for row in connection.execute(_OBSERVATIONS, (provider,))]
     fixtures: dict[datetime, list[Fixture]] = defaultdict(list)
     kickoffs = sorted({item.kickoff_at for item in observations})
     for row in connection.execute(_FIXTURES, (kickoffs,)):
@@ -405,12 +401,22 @@ def discover(connection: Connection[Any], provider: str) -> dict[str, Any]:
         row[0]: competition_name_key(row[1]) for row in connection.execute(_VERIFIED_COMPETITIONS)
     }
     evidence = collect(observations, fixtures)
-    records = _competition_records(evidence, competitions, keys)
+
+    def already_trusted(key: tuple[str, str]) -> bool:
+        return (key[0], "") in trusted or key in trusted
+
+    # Competitions already trusted are not re-scored, but their landings still count
+    # as team evidence, so teams keep accruing support as matches are played.
+    records = _competition_records(
+        {key: item for key, item in evidence.items() if not already_trusted(key)},
+        competitions,
+        keys,
+    )
     admitted = {
         (record["provider_competition_id"], record["scope"])
         for record in records
         if record["decision"] in {"ADMIT", "CONFIRMED"}
-    }
+    } | {key for key in evidence if already_trusted(key)}
     team_records = _team_records(evidence, admitted, teams)
     competition_records = _deduplicate_unscoped(records)
     return {
@@ -422,6 +428,7 @@ def discover(connection: Connection[Any], provider: str) -> dict[str, Any]:
             "competitions": dict(Counter(r["decision"] for r in competition_records)),
             "teams": dict(Counter(r["decision"] for r in team_records)),
             "observations_considered": len(observations),
+            "trusted_scopes_reused": sum(1 for key in evidence if already_trusted(key)),
         },
     }
 
