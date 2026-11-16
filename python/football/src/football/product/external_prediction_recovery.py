@@ -7,7 +7,7 @@ import logging
 import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Any
 from uuid import UUID
@@ -347,20 +347,50 @@ def settle_pending_predictions(
     )
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SettlementScope:
+    """An operator's prediction-date range and optional source for manual settlement."""
+
+    from_date: date | None = None
+    to_date: date | None = None
+    source: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.from_date and self.to_date and self.from_date > self.to_date:
+            raise ValueError("from_date must not be after to_date")
+
+    def to_dict(self) -> dict[str, str | None]:
+        return {
+            "from_date": self.from_date.isoformat() if self.from_date else None,
+            "to_date": self.to_date.isoformat() if self.to_date else None,
+            "source": self.source,
+        }
+
+
 def reconcile_external_predictions(
     connection: Connection[Any],
     requested_at: datetime,
     *,
     audit_only: bool = False,
     progress: Callable[[dict[str, Any]], None] | None = None,
+    scope: SettlementScope | None = None,
 ) -> dict[str, Any]:
-    """Inventory committed associations or reconcile them, checkpointing each prediction."""
+    """Inventory committed associations or reconcile them, checkpointing each prediction.
+
+    Manual and automatic settlement share one evaluator; a scope only narrows which
+    predictions are examined.
+    """
     if requested_at.utcoffset() is None:
         raise ValueError("external settlement requires an aware request time")
+    scope = scope or SettlementScope()
     with connection.transaction():
         inventory = connection.execute(
             """SELECT prediction_id,source_code FROM football.external_predictions
-            ORDER BY prediction_id"""
+            WHERE (%(from)s::date IS NULL OR prediction_date>=%(from)s::date)
+              AND (%(to)s::date IS NULL OR prediction_date<=%(to)s::date)
+              AND (%(source)s::text IS NULL OR source_code=%(source)s::text)
+            ORDER BY prediction_id""",
+            {"from": scope.from_date, "to": scope.to_date, "source": scope.source},
         ).fetchall()
     counts: Counter[str] = Counter()
     details: list[dict[str, str]] = []
@@ -408,6 +438,7 @@ def reconcile_external_predictions(
         "counts": dict(counts),
         "associations": dict(associations),
         "mode": "STORED_BINDING_INVENTORY" if audit_only else "RECONCILIATION",
+        "scope": scope.to_dict(),
     }
     if audit_only:
         result["predictions"] = details

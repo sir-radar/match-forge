@@ -29,7 +29,10 @@ from football.product.competition_geography import refresh_competition_geography
 from football.product.context_sync import ContextSyncConfig
 from football.product.development_provider_preview import development_provider_preview
 from football.product.domain import MODEL_ARTIFACT_PATH
-from football.product.external_prediction_recovery import reconcile_external_predictions
+from football.product.external_prediction_recovery import (
+    SettlementScope,
+    reconcile_external_predictions,
+)
 from football.product.external_prediction_sources import SourceCollection
 from football.product.external_predictions import import_predictions, parse_import
 from football.product.external_source_collection import attempted as _collection_attempted
@@ -251,6 +254,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Classify retained predictions in a read-only transaction",
     )
+    settlement.add_argument("--from-date", type=date.fromisoformat, help="First prediction date")
+    settlement.add_argument("--date", type=date.fromisoformat, help="Last prediction date")
+    settlement.add_argument("--source", help="Only predictions from this source code")
     match_audit = commands.add_parser(
         "external-match-audit",
         help="Read-only census of external prediction associations under the contextual policy",
@@ -1200,14 +1206,17 @@ def _run_external_settlement(args: argparse.Namespace) -> int:
     # therefore reports through its final summary line, like every other worker.
     sync_run_id = _sync_run_id()
     requested_at = datetime.now(UTC)
+    scope = SettlementScope(from_date=args.from_date, to_date=args.date, source=args.source)
     with psycopg.connect(args.database_url) as connection:
         if args.audit_only:
             connection.read_only = True
             connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
             with connection.transaction():
-                result = reconcile_external_predictions(connection, requested_at, audit_only=True)
+                result = reconcile_external_predictions(
+                    connection, requested_at, audit_only=True, scope=scope
+                )
         else:
-            result = reconcile_external_predictions(connection, requested_at)
+            result = reconcile_external_predictions(connection, requested_at, scope=scope)
     failed = result["counts"].get("FAILED", 0)
     if sync_run_id is not None:
         # Job history exposes aggregate counts. The operator CLI can report exact IDs.

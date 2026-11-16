@@ -468,13 +468,32 @@ describe("FixtureExplorer", () => {
       ? Promise.resolve(new Response(JSON.stringify({ ...liveMatch, status: "SCHEDULED", home_score: null, away_score: null, score_source: null, partial: true }), { status: 200 }))
       : original(input, options)));
     render(<FixtureExplorer initialDate="2026-09-29" />);
-    expect(await screen.findByText("Freshness unknown")).toBeInTheDocument();
+    // Live freshness is not a warning for a fixture that is not in play.
+    await screen.findByRole("button", { name: /Arsenal.*Chelsea/s });
+    expect(screen.queryByText("Freshness unknown")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Arsenal.*Chelsea/s }));
     fireEvent.click(await screen.findByRole("tab", { name: "Live Match" }));
     expect(await screen.findByText(/Match status unresolved: timed incidents/)).toBeInTheDocument();
     expect(screen.getByText("Score unavailable")).toBeInTheDocument();
     expect(screen.getAllByText(/pitchapi · fetch freshness unknown/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/pitchapi · fetch fresh ·/)).not.toBeInTheDocument();
+  });
+
+  it("shows freshness only for matches in play, never for finished ones", async () => {
+    const kickoff = new Date(Date.now() - 50 * 60_000).toISOString();
+    const inPlay = { ...fixture, id: "in-play", kickoff_at: kickoff, status: "HALF_TIME", lifecycle_state: "LIVE", home_score: 0, away_score: 1, freshness: "UNKNOWN", stale: false };
+    const finished = { ...fixture, id: "finished", status: "FINISHED", lifecycle_state: "FINISHED", home_score: 3, away_score: 0, freshness: "STALE", stale: true, home: { id: "h2", name: "Leeds", crest_url: null }, away: { id: "a2", name: "Fulham", crest_url: null } };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const payload = String(input).includes("competitions")
+        ? { competitions: [competition] }
+        : { groups: [{ competition, fixtures: [inPlay, finished] }] };
+      return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+    }));
+    render(<FixtureExplorer initialDate={kickoff.slice(0, 10)} />);
+    expect(await screen.findByText("HT")).toBeInTheDocument();
+    expect(screen.getAllByText("Freshness unknown")).toHaveLength(1);
+    expect(screen.getByText("FT")).toBeInTheDocument();
+    expect(screen.queryByText(/update delayed/)).not.toBeInTheDocument();
   });
 
   it("renders live score, clock, delayed state, and live-only filter", async () => {

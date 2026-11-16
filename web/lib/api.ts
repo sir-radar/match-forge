@@ -11,10 +11,14 @@ import {
   parsePredictionArchive,
   parsePredictionPage,
   parseSources,
+  parseLiveSyncProviders,
+  parseMarketScopes,
+  parseSettlementPreview,
   parseSyncRun,
+  parseSyncRunHistory,
   parseSyncRuns,
 } from "@/lib/contracts";
-import type { MarketScope, SyncRun } from "@/lib/contracts";
+import type { MarketScope, SettlementScope, SyncRun } from "@/lib/contracts";
 import { parseBackupView, type BackupScope, type BackupView } from "@/lib/backup";
 import { parseInterpretationResponse, parseMarketReliability } from "@/lib/interpretation";
 
@@ -151,7 +155,11 @@ export const api = {
   startResultRecovery: (body: Record<string, string>) => startSync("result-recovery", body),
   startHistoryBackfill: (body: Record<string, string | boolean>) => startSync("history", body),
   startForecastRefresh: (body: Record<string, string>) => startSync("forecast-refresh", body),
-  startExternalPredictionSettlement: () => startSync("settle-external-predictions", {}),
+  startExternalPredictionSettlement: (scope: SettlementScope = {}) => startSync("settle-external-predictions", scopeFields(scope)),
+  settlementPreview: (scope: SettlementScope, signal?: AbortSignal) => request(`/v1/admin/external-settlement/preview?${new URLSearchParams(scopeFields(scope))}`, parseSettlementPreview, { signal }),
+  syncRunHistory: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/admin/sync-runs/history?${query}`, parseSyncRunHistory, { signal }),
+  liveSyncProviders: (window: string, signal?: AbortSignal) => request(`/v1/admin/live-sync/providers?${new URLSearchParams({ window })}`, parseLiveSyncProviders, { signal }),
+  marketScopes: (search: string, signal?: AbortSignal) => request(`/v1/admin/market-readiness/scopes?${new URLSearchParams({ q: search })}`, parseMarketScopes, { signal }),
   startExternalPredictionsSync: (body: Record<string, string>) => startSync("external-predictions", body),
   startFotMobSync: (body: Record<string, string>) => startSync("fotmob", body),
   startPitchAPISync: (body: Record<string, string>) => startSync("pitchapi", body),
@@ -161,6 +169,10 @@ export const api = {
   stopSyncRun: (id: string, signal?: AbortSignal) => request(`/v1/admin/sync-runs/${encodeURIComponent(id)}/stop`, parseSyncRun, { method: "POST", signal }),
   retrySyncRun: (id: string) => request(`/v1/admin/sync-runs/${encodeURIComponent(id)}/retry`, parseSyncRun, { method: "POST" }),
 };
+
+function scopeFields(scope: SettlementScope): Record<string, string> {
+  return Object.fromEntries(Object.entries(scope).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== ""));
+}
 
 function startSync(action: string, body: Record<string, string | boolean>): Promise<SyncRun> {
   return request(`/v1/admin/sync/${action}`, parseSyncRun, { method: "POST", body });

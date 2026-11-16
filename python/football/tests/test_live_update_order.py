@@ -148,3 +148,58 @@ def test_first_score_rule_never_overrides_held_scores_clocks_or_lifecycle() -> N
         live_update_order(_null_live(status="SUSPENDED"), _null_live(home_score=1, away_score=0))
         == "UNORDERED"
     )
+
+
+def _first_seen(minutes: int) -> datetime:
+    return datetime(2026, 11, 14, 17, 0, tzinfo=UTC) + timedelta(minutes=minutes)
+
+
+def test_explicit_half_time_after_first_half_stoppage_is_newer() -> None:
+    # Operating replay 2026-11-16: 51 FotMob HT rows after a 44'-47' LIVE row were UNORDERED.
+    stoppage = _null_live(home_score=0, away_score=1, minute=46, known_by=_first_seen(0))
+    half_time = _null_live(status="HALF_TIME", home_score=0, away_score=1, known_by=_first_seen(2))
+    assert live_update_order(stoppage, half_time) == "NEWER"
+    # A late goal reported together with HT is the same provider's later state.
+    assert live_update_order(stoppage, replace(half_time, away_score=2)) == "NEWER"
+
+
+def test_half_time_seen_before_the_held_live_state_is_stale() -> None:
+    second_half = _null_live(home_score=0, away_score=1, minute=47, known_by=_first_seen(20))
+    old_half_time = _null_live(
+        status="HALF_TIME", home_score=0, away_score=1, known_by=_first_seen(2)
+    )
+    assert live_update_order(second_half, old_half_time) == "STALE"
+
+
+def test_second_half_resumes_after_half_time_but_first_half_replay_cannot() -> None:
+    half_time = _null_live(status="HALF_TIME", home_score=0, away_score=1, known_by=_first_seen(2))
+    resumed = _null_live(home_score=0, away_score=1, minute=45, known_by=_first_seen(18))
+    assert live_update_order(half_time, resumed) == "NEWER"
+    assert live_update_order(half_time, replace(resumed, home_score=1)) == "NEWER"
+    first_half = replace(resumed, minute=44, known_by=_first_seen(-1))
+    assert live_update_order(half_time, first_half) == "STALE"
+    # A first-half clock is never accepted as a resumption, whenever it was seen.
+    assert live_update_order(half_time, replace(first_half, known_by=_first_seen(19))) == (
+        "UNORDERED"
+    )
+
+
+def test_phase_markers_from_another_provider_stay_unordered() -> None:
+    stoppage = _null_live(home_score=0, away_score=1, minute=46, known_by=_first_seen(0))
+    other = _null_live(
+        provider="pitchapi",
+        status="HALF_TIME",
+        home_score=0,
+        away_score=1,
+        known_by=_first_seen(2),
+    )
+    assert live_update_order(stoppage, other) == "UNORDERED"
+
+
+def test_status_only_half_time_change_publishes_with_unchanged_score() -> None:
+    live = _null_live(home_score=2, away_score=2, minute=45, known_by=_first_seen(0))
+    half_time = replace(live, status="HALF_TIME", minute=None, known_by=_first_seen(1))
+    assert live_update_order(live, half_time) == "NEWER"
+    second = replace(live, minute=46, known_by=_first_seen(17))
+    assert live_update_order(half_time, second) == "NEWER"
+    assert live_update_order(second, replace(second, status="FINISHED", minute=None)) == "NEWER"

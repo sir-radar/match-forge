@@ -1409,6 +1409,9 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 }
 
 func appendExternalSyncArgs(args []string, request SyncRequest) []string {
+	if request.Type == SyncExternalSettlement && request.ExternalSource != "" {
+		return append(args, "--source", request.ExternalSource)
+	}
 	if request.Type == SyncExternalPredictions && request.ExternalSource != "" {
 		args = append(args, "--source", request.ExternalSource)
 		if request.ExternalOperation != "" {
@@ -1421,13 +1424,14 @@ func appendExternalSyncArgs(args []string, request SyncRequest) []string {
 func appendSyncDateArgs(args []string, request SyncRequest) []string {
 	dateTypes := map[SyncType]bool{
 		SyncMVP: true, SyncExternalPredictions: true, SyncResultRecovery: true, SyncFotMob: true,
-		SyncPitchAPI: true, SyncAllData: true,
+		SyncPitchAPI: true, SyncAllData: true, SyncExternalSettlement: true,
 	}
 	if request.Date != "" && dateTypes[request.Type] {
 		args = append(args, "--date", request.Date)
 	}
 	fromDateTypes := map[SyncType]bool{
 		SyncMVP: true, SyncFotMob: true, SyncPitchAPI: true, SyncAllData: true,
+		SyncExternalSettlement: true,
 	}
 	if request.FromDate != "" && fromDateTypes[request.Type] {
 		args = append(args, "--from-date", request.FromDate)
@@ -1579,21 +1583,43 @@ func (application *App) startSync(syncType SyncType) http.HandlerFunc {
 	}
 }
 
-func (application *App) startExternalSettlement(response http.ResponseWriter, request *http.Request) {
+// settlementScope is the optional prediction-date range (from_date..date) and
+// source of a manual settlement. Settlement uses the same evaluator either way.
+type settlementScope struct {
+	FromDate string `json:"from_date"`
+	Date     string `json:"date"`
+	Source   string `json:"source"`
+}
+
+func readSettlementScope(response http.ResponseWriter, request *http.Request) (settlementScope, error) {
 	decoder := json.NewDecoder(http.MaxBytesReader(response, request.Body, 1024))
-	var body struct{}
+	var scope settlementScope
 	decoder.DisallowUnknownFields()
-	if request.ContentLength != 0 && decoder.Decode(&body) != nil {
-		application.publicError(response, http.StatusBadRequest, "settlement takes no filters")
-		return
+	if request.ContentLength != 0 && decoder.Decode(&scope) != nil {
+		return scope, errors.New("settlement accepts only from_date, date and source")
 	}
 	var trailing any
 	if decoder.Decode(&trailing) != io.EOF {
-		application.publicError(response, http.StatusBadRequest, "invalid JSON request")
+		return scope, errors.New("invalid JSON request")
+	}
+	if _, err := validateSyncDateRange(scope.Date, scope.FromDate); err != nil {
+		return scope, err
+	}
+	if scope.Source != "" && !externalSourceCode.MatchString(scope.Source) {
+		return scope, errors.New("source must be an external source code")
+	}
+	return scope, nil
+}
+
+func (application *App) startExternalSettlement(response http.ResponseWriter, request *http.Request) {
+	scope, err := readSettlementScope(response, request)
+	if err != nil {
+		application.publicError(response, http.StatusBadRequest, err.Error())
 		return
 	}
 	run, err := application.syncRunner.Start(request.Context(), SyncRequest{
 		Type: SyncExternalSettlement, Initiator: adminInitiator(request),
+		Date: scope.Date, FromDate: scope.FromDate, ExternalSource: scope.Source,
 	})
 	if err != nil {
 		application.writeSyncError(response, err)

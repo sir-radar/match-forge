@@ -1082,12 +1082,13 @@ def _replay_api_football(
 LAST_CHANCE = timedelta(hours=6)
 
 
-def _last_chance(
-    connection: Connection[Any], day: date, window_days: int | None, window_end: datetime
-) -> bool:
-    """Claim the one reserve request of a date in its window's final hours."""
-    if window_days is None or day != window_end.date() - timedelta(days=window_days + 1):
-        return False
+def _expiring(day: date, window_days: int | None, window_end: datetime) -> bool:
+    """Whether ``day`` leaves the request window at ``window_end``."""
+    return window_days is not None and day == window_end.date() - timedelta(days=window_days + 1)
+
+
+def _last_chance(connection: Connection[Any], day: date, window_end: datetime) -> bool:
+    """Claim the one reserve request of an expiring date in its window's final hours."""
     if datetime.now(UTC) < window_end - LAST_CHANCE:
         return False
     row = connection.execute(
@@ -1104,7 +1105,11 @@ def _last_chance(
 def _reserve_hold(
     sync: ProductSync, reserve: int, window_days: int | None, day: date
 ) -> datetime | None:
-    """The end of the UTC day while remaining requests are within the live-sync reserve."""
+    """When to recheck while remaining requests are within the live-sync reserve.
+
+    Normally the end of the UTC day. A date leaving the window today is held only
+    until its final hours, so its one last-chance request is not slept through.
+    """
     row = sync.connection.execute(
         """SELECT remaining_requests FROM football.provider_request_budgets
            WHERE provider_code='api_football'
@@ -1116,9 +1121,12 @@ def _reserve_hold(
         return None
     tomorrow = datetime.now(UTC).date() + timedelta(days=1)
     end_of_day = datetime.combine(tomorrow, datetime.min.time(), UTC)
-    if remaining > 0 and _last_chance(sync.connection, day, window_days, end_of_day):
+    if remaining <= 0 or not _expiring(day, window_days, end_of_day):
+        return end_of_day
+    if _last_chance(sync.connection, day, end_of_day):
         return None
-    return end_of_day
+    final_hours = end_of_day - LAST_CHANCE
+    return final_hours if datetime.now(UTC) < final_hours else end_of_day
 
 
 def api_football_route(

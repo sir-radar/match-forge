@@ -85,7 +85,18 @@ page drifts from it.
   outside P04 and keep their timers until their work is published as events.
 
 Current exceptions: Storage Management loads its resource inventory in the browser
-after the server-rendered status, and Market Readiness loads inside Data Sync on demand.
+after the server-rendered status, and Market Readiness renders its competition and
+season selector on the server but runs each readiness report on demand.
+
+**Page responsibilities (P05).** Data Sync (`/admin/data-sync`) is the everyday
+operations page: overview, what needs attention, result recovery, external
+prediction settlement and the paginated audit log; bulk and history operations sit
+in a collapsed Advanced section. Live Sync (`/admin/live-sync`) owns provider
+monitoring, request budgets, cooldowns, provider job history and manual provider
+fetches. Both read the same backend history (`GET /v1/admin/sync-runs/history`)
+through `components/sync-audit-log.tsx`. Market Readiness (`/admin/market-readiness`),
+Resolution Center, External Sources, Backup & Recovery and Storage Management keep
+their own pages.
 
 ## 8. Design Reference Notes
 

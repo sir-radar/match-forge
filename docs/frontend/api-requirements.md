@@ -133,6 +133,25 @@ forwards to `GET /v1/events` or, for `admin:sync`, `GET /v1/admin/events`.
 The event contract is
 [`product-event-v1`](../../schemas/contracts/product-event-v1.schema.json).
 
+### Implemented Admin operations (P05)
+
+Data Sync and Live Sync read these Admin endpoints (fields in
+[OpenAPI](../api/openapi.yaml)). Each reads an existing owner and starts nothing.
+
+- `GET /v1/admin/sync-runs/history` is the shared audit log: backend keyset
+  pages (`page_size` 10, 25 or 50; `next_cursor`), filters for `type`, `provider`,
+  `status`, `window` and `q`, an exact filtered `total`, and `retryable` per run.
+  It returns the `admin:sync` checkpoint; a sync-run event reloads page one.
+- `GET /v1/admin/live-sync/providers?window=` reports per-provider refresh state,
+  observations, association decisions, run counts, request budget and open
+  recovery outcomes. A metric the provider does not record is `null`, not zero.
+- `GET /v1/admin/external-settlement/preview` and
+  `POST /v1/admin/sync/settle-external-predictions` take the same optional
+  `from_date`, `date` and `source` scope. Manual and automatic settlement share
+  one evaluator.
+- `GET /v1/admin/market-readiness/scopes?q=` lists competitions with their
+  seasons for the Market Readiness selectors.
+
 ## 3. Forecast retrieval
 
 Requirement ID: FE-API-002

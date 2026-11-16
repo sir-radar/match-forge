@@ -182,6 +182,32 @@ function sourceRoutes(request, response, url) {
   return null;
 }
 
+// P05 Admin reads: Market Readiness selectors and the Live Sync provider monitor.
+const marketScopes = [{
+  competition_id: "00000000-0000-4000-8000-000000000101", name: "Premier League", country: "England",
+  seasons: [{ season_id: "00000000-0000-4000-8000-000000000102", start_date: "2026-08-15", end_date: "2027-05-23" }],
+}];
+function liveProviders(window) {
+  const runs = (sync_type, succeeded, failed, active) => ({ sync_type, succeeded, failed, cancelled: 0, active, last_finished_at: "2026-11-16T07:13:56Z", last_succeeded_at: "2026-11-16T07:13:56Z" });
+  const refresh = (failing) => ({ tracked_resources: 8243, last_attempt_at: "2026-11-16T07:20:06Z", last_success_at: "2026-11-16T07:20:06Z", next_attempt_at: "2026-11-16T07:21:49Z", failing_resources: failing, cooling_down: failing });
+  return {
+    window, observed_at: "2026-11-16T07:20:30Z",
+    configuration: { fotmob_enabled: true, pitchapi_enabled: true, operational_sync_interval: "1m0s" },
+    providers: [
+      { provider: "api_football", refresh: refresh(0), observations: null, associations: null, runs: runs("MVP_SYNC", 1, 0, 0),
+        quota: { window_date: "2026-11-16", requests_used: 80, remaining_requests: 20, exhausted: false, deferred_until: null },
+        recovery: { PROVIDER_UNAVAILABLE: 726, PROVIDER_RATE_LIMITED: 78 } },
+      { provider: "fotmob", refresh: refresh(19), associations: { AUTO_ACCEPTED: 1656, CONTRADICTORY: 2755, REVIEW_REQUIRED: 56212 },
+        observations: { last_new_observation_at: "2026-11-16T07:15:34Z", last_fetched_at: "2026-11-16T07:19:53Z", new_observations: 2963, fixtures_seen: 3201, unmatched_fixtures: 694, match_state_changes: 598 },
+        runs: runs("FOTMOB_SYNC", 192, 15, 1), quota: { window_date: "2026-11-16", requests_used: 1515, remaining_requests: null, exhausted: false, deferred_until: null },
+        recovery: { NOT_RETURNED: 29, IDENTITY_UNRESOLVED: 14 } },
+      { provider: "pitchapi", refresh: refresh(8), associations: { AUTO_ACCEPTED: 12, REVIEW_REQUIRED: 320 },
+        observations: { last_new_observation_at: "2026-11-16T07:16:22Z", last_fetched_at: "2026-11-16T07:20:03Z", new_observations: 39, fixtures_seen: 866, unmatched_fixtures: 77, match_state_changes: 28 },
+        runs: runs("PITCHAPI_SYNC", 343, 6, 0), quota: null, recovery: { NOT_RETURNED: 1 } },
+    ],
+  };
+}
+
 createServer(async (request, response) => {
   const url = new URL(request.url, `http://127.0.0.1:${port}`);
   if (url.pathname === "/__log") { const entries = [...log]; if (url.searchParams.has("reset")) log.length = 0; return send(response, 200, entries); }
@@ -273,5 +299,7 @@ createServer(async (request, response) => {
   const run = (status, summary) => ({ run_id: "00000000-0000-4000-8000-0000000000aa", sync_type: "RESULT_RECOVERY", status, requested_at: "2026-11-14T10:00:00Z", started_at: null, finished_at: null, requested_date: null, parameters: { fixture_id: "00000000-0000-4000-8000-0000000000c1" }, summary, error_message: null, log_path: null });
   if (request.method === "POST" && url.pathname === "/v1/admin/sync/result-recovery") return send(response, 202, run("QUEUED", {}));
   if (request.method === "GET" && url.pathname === "/v1/admin/sync-runs/00000000-0000-4000-8000-0000000000aa") return send(response, 200, run("SUCCEEDED", { status: "COMPLETED_UNRESOLVED", request_outcome: "NOT_RETURNED" }));
+  if (request.method === "GET" && url.pathname === "/v1/admin/market-readiness/scopes") return send(response, 200, { competitions: marketScopes });
+  if (request.method === "GET" && url.pathname === "/v1/admin/live-sync/providers") return send(response, 200, liveProviders(url.searchParams.get("window") ?? "24h"));
   return fail(response, 404, "not_found", "unknown mock route");
 }).listen(port, "127.0.0.1");

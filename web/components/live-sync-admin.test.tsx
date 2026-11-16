@@ -1,0 +1,107 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { LiveSyncAdmin } from "@/components/live-sync-admin";
+import type { LiveSyncProviders } from "@/lib/contracts";
+import { parseLiveSyncProviders } from "@/lib/contracts";
+
+const providers: LiveSyncProviders = parseLiveSyncProviders({
+  window: "24h", observed_at: "2026-11-16T07:20:00Z",
+  configuration: { fotmob_enabled: true, pitchapi_enabled: false, operational_sync_interval: "1m0s" },
+  providers: [
+    {
+      provider: "api_football", observations: null, associations: null,
+      refresh: { tracked_resources: 90, last_attempt_at: "2026-11-16T07:16:28Z", last_success_at: "2026-11-16T07:16:28Z", next_attempt_at: null, failing_resources: 0, cooling_down: 0 },
+      runs: { sync_type: "MVP_SYNC", succeeded: 1, failed: 0, cancelled: 0, active: 0, last_finished_at: "2026-11-16T00:54:46Z", last_succeeded_at: "2026-11-16T00:54:46Z" },
+      quota: { window_date: "2026-11-16", requests_used: 80, remaining_requests: 20, exhausted: false, deferred_until: null },
+      recovery: { PROVIDER_UNAVAILABLE: 726, PROVIDER_RATE_LIMITED: 78 },
+    },
+    {
+      provider: "fotmob", associations: { AUTO_ACCEPTED: 1656, CONTRADICTORY: 2755, REVIEW_REQUIRED: 56212 },
+      refresh: { tracked_resources: 8243, last_attempt_at: "2026-11-16T07:20:06Z", last_success_at: "2026-11-16T07:20:06Z", next_attempt_at: "2026-11-16T07:21:49Z", failing_resources: 19, cooling_down: 19 },
+      observations: { last_new_observation_at: "2026-11-16T07:15:34Z", last_fetched_at: "2026-11-16T07:19:53Z", new_observations: 2963, fixtures_seen: 3201, unmatched_fixtures: 694, match_state_changes: 598 },
+      runs: { sync_type: "FOTMOB_SYNC", succeeded: 192, failed: 15, cancelled: 19, active: 1, last_finished_at: null, last_succeeded_at: null },
+      quota: { window_date: "2026-11-16", requests_used: 1515, remaining_requests: null, exhausted: false, deferred_until: null },
+      recovery: { NOT_RETURNED: 29, IDENTITY_UNRESOLVED: 14 },
+    },
+    {
+      provider: "pitchapi", associations: {}, observations: { last_new_observation_at: null, last_fetched_at: null, new_observations: 0, fixtures_seen: 0, unmatched_fixtures: 0, match_state_changes: 0 },
+      refresh: null, quota: null, recovery: {},
+      runs: { sync_type: "PITCHAPI_SYNC", succeeded: 0, failed: 0, cancelled: 0, active: 0, last_finished_at: null, last_succeeded_at: null },
+    },
+  ],
+});
+const status = { runs: [], coverage: { eligible_history: 1, excluded_history: 0, provisional_fixtures: 0, verified_provider_matches: 0, identity_conflicts: 0, historical_matches: 1, competitions_with_history: 1, teams_with_10_matches: 1, teams_below_10_matches: 0, scheduled_fixtures: 0, forecast_available: 0, not_enough_history: 0, mapping_failures: 0, source_conflicts: 0, missing_live_scores: 0, fotmob_mapped: 0, fotmob_unmapped: 0, pitchapi_mapped: 0, pitchapi_unmapped: 0, fotmob_history: 0, pitchapi_history: 0, api_football_requests_used: 0, api_football_remaining: -1, api_football_exhausted: false }, provider_configuration: { fotmob_enabled: true, pitchapi_enabled: false, operational_sync_interval: "1m0s" } };
+
+function serve() {
+  const calls: { url: string; init?: RequestInit }[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, init });
+    if (init?.method === "POST") return json({ run_id: "new", sync_type: "FOTMOB_SYNC", status: "QUEUED", requested_at: "2026-11-16T07:21:00Z", started_at: null, finished_at: null, requested_date: "2026-11-16", parameters: {}, summary: {}, error_message: null, log_path: null }, 202);
+    if (url.includes("/v1/admin/live-sync/providers")) return json({ ...providers, window: new URL(url).searchParams.get("window") });
+    if (url.includes("/v1/admin/sync-runs/history")) return json({ items: [], page_size: 25, total: 0, next_cursor: null, observed_at: "2026-11-16T07:20:00Z" });
+    if (url.includes("/v1/admin/sync-runs")) return json(status);
+    return json({ error: "unexpected" }, 500);
+  }));
+  return calls;
+}
+
+describe("LiveSyncAdmin", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("shows each provider's activity with unknown metrics as unknown, not zero", () => {
+    serve();
+    render(<LiveSyncAdmin initial={providers} initialDate="2026-11-16" />);
+    const apiFootball = within(screen.getByRole("heading", { name: "API-Football" }).closest("section")!);
+    expect(apiFootball.getByText("Fixtures checked").nextElementSibling).toHaveTextContent("Unknown");
+    expect(apiFootball.getByText("Latest new match data").nextElementSibling).toHaveTextContent("Not recorded");
+    expect(apiFootball.getByText("Requests today").nextElementSibling).toHaveTextContent("80 used · 20 left");
+    fireEvent.click(apiFootball.getByText(/Open result recovery · 804 fixtures/));
+    expect(apiFootball.getByText("No supported result source available: 726")).toBeInTheDocument();
+
+    const fotmob = within(screen.getByRole("heading", { name: "FotMob" }).closest("section")!);
+    expect(fotmob.getByText("Running")).toBeInTheDocument();
+    expect(fotmob.getByText("New verified associations").nextElementSibling).toHaveTextContent("1,656");
+    expect(fotmob.getByText("Unmatched fixtures").nextElementSibling).toHaveTextContent("694");
+    expect(fotmob.getByText("Requests today").nextElementSibling).toHaveTextContent("1,515 used · remaining unknown");
+
+    const pitch = within(screen.getByRole("heading", { name: "PitchAPI" }).closest("section")!);
+    expect(pitch.getByText("Disabled")).toBeInTheDocument();
+    expect(pitch.getByText("Requests today").nextElementSibling).toHaveTextContent("Unknown");
+  });
+
+  it("changes the monitoring window through the backend and offers manual refresh", async () => {
+    const calls = serve();
+    render(<LiveSyncAdmin initial={providers} initialDate="2026-11-16" />);
+    fireEvent.change(screen.getByLabelText("Monitoring window"), { target: { value: "7d" } });
+    await waitFor(() => expect(calls.some((call) => call.url.includes("/v1/admin/live-sync/providers?window=7d"))).toBe(true));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh providers" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Refresh providers" }));
+    await waitFor(() => expect(calls.filter((call) => call.url.includes("/v1/admin/live-sync/providers")).length).toBeGreaterThanOrEqual(2));
+  });
+
+  it("reads provider operations from the shared backend history", async () => {
+    const calls = serve();
+    render(<LiveSyncAdmin initial={providers} initialDate="2026-11-16" />);
+    const log = within(screen.getByRole("heading", { name: "Provider operations" }).closest("section")!);
+    expect(await log.findByText("No operations recorded yet.")).toBeInTheDocument();
+    expect(calls.some((call) => call.url.includes("type=FOTMOB_SYNC%2CPITCHAPI_SYNC%2CMVP_SYNC%2CRESULT_RECOVERY"))).toBe(true);
+    fireEvent.change(log.getByLabelText("Operation"), { target: { value: "FOTMOB_SYNC" } });
+    await waitFor(() => expect(calls.some((call) => call.url.includes("type=FOTMOB_SYNC&") || call.url.endsWith("type=FOTMOB_SYNC"))).toBe(true));
+  });
+
+  it("keeps manual provider fetches as an advanced action that respects configuration", async () => {
+    const calls = serve();
+    render(<LiveSyncAdmin initial={providers} initialDate="2026-11-16" />);
+    fireEvent.click(screen.getByText("Advanced: fetch a provider now"));
+    const fetch = await screen.findByRole("button", { name: "Fetch FotMob" });
+    await waitFor(() => expect(fetch).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Fetch PitchAPI (disabled)" })).toBeDisabled();
+    fireEvent.click(fetch);
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith("/v1/admin/sync/fotmob") && call.init?.method === "POST")).toBe(true));
+  });
+});
+
+function json(value: object, status = 200) {
+  return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
+}

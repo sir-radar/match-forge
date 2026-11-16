@@ -1477,6 +1477,48 @@ def test_first_verified_score_publishes_to_a_live_fixture_without_a_score(
     assert connection.execute(score, (fixture_id,)).fetchone() == ("LIVE", 0, 0)
 
 
+def test_explicit_half_time_replaces_a_first_half_stoppage_clock_and_second_half_resumes(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    # 16 November operating replay: 51 HT observations after 44'-47' were UNORDERED,
+    # so fixtures stayed at 45'/46' through half time.
+    sync, fixture_id, _, snapshot_id, live, kickoff, _ = seed_reviewed_operational_fixture(
+        connection, tmp_path
+    )
+    state = "SELECT status,home_score,away_score FROM football.product_fixtures WHERE fixture_id=%s"
+
+    def publish(row: Any) -> int:
+        sync._store_observation(row, snapshot_id, fixture_id)
+        return sync._update_canonical_fixture(row, fixture_id, snapshot_id)
+
+    stoppage = replace(
+        live,
+        status="LIVE",
+        home_score=0,
+        away_score=1,
+        minute=46,
+        added_time=None,
+        source_updated_at=None,
+        observed_at=kickoff + timedelta(minutes=47),
+    )
+    assert publish(stoppage) == 1
+    half_time = replace(
+        stoppage, status="HALF_TIME", minute=None, observed_at=kickoff + timedelta(minutes=50)
+    )
+    assert publish(half_time) == 1
+    assert connection.execute(state, (fixture_id,)).fetchone() == ("HALF_TIME", 0, 1)
+    # A body identical to the first-half stoppage one keeps its first observation
+    # time, so it cannot prove play resumed; HT holds until a distinct clock arrives.
+    assert publish(replace(stoppage, observed_at=kickoff + timedelta(minutes=63))) == 0
+    second_half = replace(stoppage, minute=47, observed_at=kickoff + timedelta(minutes=64))
+    assert publish(second_half) == 1
+    assert connection.execute(state, (fixture_id,)).fetchone() == ("LIVE", 0, 1)
+    # A cached HT body keeps its first observation time and cannot revert play.
+    replay = replace(half_time, observed_at=kickoff + timedelta(minutes=66))
+    assert publish(replay) == 0
+    assert connection.execute(state, (fixture_id,)).fetchone() == ("LIVE", 0, 1)
+
+
 DOBRUDZHA, ETAR = (2701, 10140, "Dobrudzha Dobrich"), (2702, 10135, "Etar")
 
 

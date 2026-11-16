@@ -77,9 +77,10 @@ def live_update_order(
         return "STALE"
     if source == 0:
         return "SAME" if _live_facts(current) == _live_facts(incoming) else "CONFLICT"
-    clock = _football_clock_order(current, incoming)
-    if clock:
-        return "NEWER" if clock > 0 else "STALE"
+    # The match clock orders play; an explicit half-time phase change has no clock.
+    football = _football_clock_order(current, incoming) or _half_time_phase_order(current, incoming)
+    if football:
+        return "NEWER" if football > 0 else "STALE"
     if _live_facts(current) == _live_facts(incoming):
         return "SAME"
     if incoming.status == "FINISHED" and current.status not in {
@@ -100,6 +101,34 @@ def live_update_order(
     ):
         return "CONFLICT"
     return "UNORDERED"
+
+
+SECOND_HALF_START_MINUTE = 45
+
+
+def _half_time_phase_order(current: LiveUpdate, incoming: LiveUpdate) -> int | None:
+    """Order one provider's explicit half-time marker against its own live clock.
+
+    HT carries no match clock, so the minute rule cannot order 45'/46' against it.
+    The same provider's explicit phase change is ordered by when MatchForge first
+    observed each body (`known_by`); a re-fetched old body keeps its first time, so
+    a cached HT cannot overtake a second-half state seen earlier. Only a clock at or
+    beyond the second-half start resumes play after HT. Half time is never inferred
+    from elapsed time, and other providers stay unordered.
+    """
+    phases = {current.status, incoming.status}
+    if phases != {"LIVE", "HALF_TIME"} or not current.provider:
+        return None
+    if current.provider != incoming.provider:
+        return None
+    if current.known_by is None or incoming.known_by is None:
+        return None
+    if incoming.known_by < current.known_by:
+        return -1
+    resumes = incoming.minute is not None and incoming.minute >= SECOND_HALF_START_MINUTE
+    if incoming.known_by > current.known_by and (incoming.status == "HALF_TIME" or resumes):
+        return 1
+    return None
 
 
 def _first_known_score(current: LiveUpdate, incoming: LiveUpdate) -> bool:

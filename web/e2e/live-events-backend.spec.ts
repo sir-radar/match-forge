@@ -71,5 +71,6 @@ test("Data Sync shows committed progress and completion while open", async ({ pa
   await handoff("sync-progress");
   await expect(page.getByText("Checking second fixture").first()).toBeVisible({ timeout: 10_000 });
   await handoff("sync-finish");
-  await expect(page.getByText("No data synchronization is running.").first()).toBeVisible({ timeout: 10_000 });
+  // A finished run leaves the running strip; its outcome is in the audit log.
+  await expect(page.getByRole("status").filter({ hasText: "Checking second fixture" })).toHaveCount(0, { timeout: 10_000 });
 });
