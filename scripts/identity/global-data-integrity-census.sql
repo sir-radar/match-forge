@@ -40,6 +40,26 @@ SELECT p.code, r.resource_type, count(DISTINCT r.competition_key) AS competition
 FROM football.provider_resource_coverage r JOIN football.providers p ON p.id = r.provider_id
 GROUP BY 1, 2 ORDER BY 1, 2;
 
+\echo === Retained history acquisition status ===
+SELECT provider_code, status, count(*) AS competition_seasons,
+       count(DISTINCT provider_competition_id) AS native_competitions,
+       count(*) FILTER (WHERE source_snapshot_id IS NOT NULL) AS with_snapshot,
+       min(season_label) AS first_season, max(season_label) AS last_season
+FROM football.product_provider_history_scopes GROUP BY 1, 2 ORDER BY 1, 2;
+-- This is the legacy API-Football history-attempt ledger.
+SELECT last_status, count(*) AS competition_seasons,
+       count(DISTINCT provider_competition_id) AS native_competitions,
+       min(season) AS first_season, max(season) AS last_season
+FROM football.product_history_sync_attempts GROUP BY 1 ORDER BY 1;
+
+SELECT provider_code, status,
+       CASE WHEN last_error ~ '^[A-Z][A-Z_]{2,70}$' THEN last_error
+            WHEN last_error IS NULL THEN '(none)'
+            WHEN last_error ~ '429|Retry-After' THEN 'RATE_LIMIT_OR_COOLDOWN_TEXT'
+            ELSE 'OTHER_TEXT' END AS reason,
+       count(*) AS competition_seasons
+FROM football.product_provider_history_scopes GROUP BY 1, 2, 3 ORDER BY 1, 2, 4 DESC;
+
 \echo === Lifecycle and qualification candidates ===
 WITH bound AS (
     SELECT m.match_id, array_agg(DISTINCT p.code ORDER BY p.code) AS providers
@@ -71,6 +91,18 @@ FROM football.product_result_recovery_candidates c
 LEFT JOIN bound b ON b.match_id = c.fixture_id
 LEFT JOIN retained r ON r.canonical_fixture_id = c.fixture_id
 GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4;
+
+SELECT f.identity_status, f.status, count(*) AS fixture_rows,
+       count(*) FILTER (WHERE m.id IS NULL) AS no_match_registration,
+       count(*) FILTER (WHERE m.id IS NOT NULL
+           AND (s.start_date IS NULL OR s.end_date IS NULL)) AS no_full_season_range,
+       count(*) FILTER (WHERE s.start_date IS NOT NULL AND s.end_date IS NOT NULL
+           AND f.kickoff_at::date NOT BETWEEN s.start_date AND s.end_date) AS outside_recorded_range,
+       count(*) FILTER (WHERE nullif(btrim(f.round_name),'') IS NULL) AS no_round_label
+FROM football.product_fixtures f
+LEFT JOIN football.matches m ON m.id = f.fixture_id
+LEFT JOIN football.seasons s ON s.id = m.season_id
+GROUP BY 1, 2 ORDER BY 1, 2;
 
 SELECT identity_status, forecast_availability, count(*) AS future_fixtures
 FROM football.product_effective_fixtures

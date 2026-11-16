@@ -4,7 +4,10 @@ The [operating audit](../../evidence/global-data-integrity-audit-2026-11-16.md)
 records measured baselines, the restore and observed errors. The
 [roadmap](roadmap.md) still owns phase order and the
 [P09 historical plan](p09-01-historical-completeness-plan.md) owns historical
-cohorts. Use the prompts below for separately authorized engineering PRs.
+cohorts. Use the prompts below for separately authorized engineering PRs. Coordinate coverage and Admin proposals with
+[#275](https://github.com/sir-radar/match-forge/pull/275), dedicated live
+scheduling with [#273](https://github.com/sir-radar/match-forge/pull/273),
+and API timeout verification with [#272](https://github.com/sir-radar/match-forge/pull/272).
 
 | Order | Initiative | Reuse and dependencies | Acceptance |
 |---|---|---|---|
@@ -39,8 +42,11 @@ after a separate successful replay.
 > with an accurate history reference in existing structured evidence and a
 > null candidate FK when no product fixture exists. Check Admin/mapping
 > review readers for parity. Use an FK only when the real parent exists in
-> the same transaction. In a permitted materialization branch handle a
-> missing inserted/visible row explicitly. Preserve provider snapshot FK,
+> the same transaction. Check the existing correction revocation trigger
+> and external native-key refresh trigger for preservation of their intended
+> effects when the candidate ID moves to structured evidence. In a
+> permitted materialization branch, handle a missing inserted or visible
+> row explicitly. Preserve provider snapshot FK,
 > canonical guard, publication fence, native bindings, replay idempotency
 > and per-native commit boundaries. Keep online schema unchanged unless the
 > tested readers prove an existing field cannot preserve required evidence.
@@ -84,7 +90,11 @@ after a separate successful replay.
 > dates. Compute concurrent flags for team, competition, category, season,
 > stage and kickoff authority. Reuse the exact trusted scope resolver for
 > FotMob 8947/8944/147 and inspect historical, Admin, duplicate-worklist and
-> External V3 consumers for one-ID/one-competition assumptions. Pin the
+> External V3 consumers for one-ID/one-competition assumptions. The
+> history coverage report currently joins native-ID aggregates to each
+> scoped mapping. Test and repair the attribution using the existing scope
+> contract, keeping native inventory counts visibly separate from verified
+> canonical results. Pin the
 > original three-match/two-opponent route. Only propose alternatives whose
 > unique canonical match is independently verified by trusted IDs, verified
 > registration or official records with explicit provenance. Track insufficient
@@ -124,7 +134,11 @@ after a separate successful replay.
 > unknown score basis, closed windows, currently scheduled recovery and
 > postponed records. Test A/B changes as dependencies only for cases they
 > actually unblock. Audit 796 API-Football-only scheduled/live plus older
-> populations and postponed separately. Join raw retained reconciliations,
+> populations and postponed separately. Preserve the primary versus
+> independent-blocker counts (704 window expired, 71 active, 19 alternate
+> candidates, two twins, with 721 outside-window and 75 live-reserve
+> states). Treat the observed history-scope failure stages independently
+> from advertised provider coverage. Join raw retained reconciliations,
 > native scope, validated source snapshots, final score basis and current
 > effective representative. Test any replay in the disposable copy first.
 >
@@ -136,8 +150,10 @@ after a separate successful replay.
 > separately. Require independent equivalents before proposing route
 > fallback. Follow existing access decisions, provider rights and persistent
 > rate limits. Keep data acquisition off for this implementation rehearsal.
-> Keep PitchAPI dedicated live scheduling behind P06-01 and its separate
-> owner gate.
+> Reuse the retained artifacts and independently verified candidates
+> recorded by #275 without rerunning its provider probes. Check the final
+> scope of #273 before any live changes. Keep PitchAPI dedicated live
+> scheduling behind P06-01 and its separate owner gate.
 >
 > Measure API-Football requests per UTC reset, recovery versus live use,
 > quota/cooldown evidence, duplicate date calls, premature requests,

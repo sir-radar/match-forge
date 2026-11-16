@@ -19,13 +19,22 @@ are proposals for separate owner authorization.
 |---|---|
 | #268 identity code | Merged at `0c3d2bb` at 04:33 UTC. Recorded release verification includes a pre-release restore, migration rehearsal, service readiness and the Dobrudzha–Etar 2–2 representative. [PR #268](https://github.com/sir-radar/match-forge/pull/268), [release evidence](global-identity-recovery-release-2026-11-16.json). |
 | #269 release documentation | Merged at `4db7009` at 06:48 UTC. GitHub showed seven successful checks and an empty submitted review list with `REVIEW_REQUIRED`. The operating actions have separate owner decisions. [PR #269](https://github.com/sir-radar/match-forge/pull/269), [apply authorization](owner-decision-authorize-global-identity-discovery-apply-and-contextual-backfill-2026-11-16.json). |
-| Operating checkout | Clean `main` and GitHub `main` both at `f6b1db34` during acquisition. GitHub returned no open PRs. #270 P05 and #271 release documentation followed #269. Local worktrees cover P03–P06, PitchAPI scheduling, identity admissions, settlement and storage. The P06 local task tracker is a separate initiative. |
+| Operating checkout | Clean `main` and GitHub `main` both at `f6b1db34` during acquisition. GitHub returned no open PRs at acquisition. #270 P05 and #271 release documentation followed #269. Local worktrees cover P03–P06, PitchAPI scheduling, identity admissions, settlement and storage. The P06 local task tracker is a separate initiative. |
 | Operating migrations | Read-only PostgreSQL 18.6 query confirmed `202611190100`, `202611190200` and `202611190300` applied. The migration ledger and release evidence agree. |
-| Operating services | Go listened on port 8080 and returned ready. Next.js listened on 3000. PostgreSQL and Redis containers were running. Recent sync-run records show worker activity. A dev checkout and readiness probe establish availability, while the executable's exact commit and match-day latency need separate evidence. |
+| Operating services | Go listened on port 8080 and returned ready. Next.js listened on 3000. PostgreSQL and Redis containers were running. A later lane check found active FotMob and result recovery runs with worker IDs and heartbeats five and seven seconds old, respectively. A dev checkout and readiness probe establish availability, while the executable's exact commit and match-day latency need separate evidence. |
 | P02/P09 | Recovery candidates and dated history decisions exist. The [P09-01 plan](../architecture/unified-redesign-2026-11-10/p09-01-historical-completeness-plan.md) keeps score basis, duplicate identity and league-season coverage separate. A recovery-candidate count is narrower than the eligible historical corpus. |
 | P03/P04 | Affected dependency enqueue and committed event delivery are recorded as applied. P03 fairness and P04 latency still have match-day monitoring gaps. Workers use PostgreSQL work and leases. PitchAPI ordinary sync and the separate LIVE polling gate have different operating status. |
 | P05/P06 | P05 is deployed per the operating record, with a 94-minute outage of unresolved cause and a stale development bundle cleared during the recorded restart. P06 Admin SSR and PitchAPI live scheduling are separate gates. [P05 operating evidence](p05-operating-release-2026-11-16.json), [project status](../project-status.json). |
 | Authority | Current request authorizes investigation and isolated experiments. Existing release, discovery and backfill decisions describe completed bounded actions. Further deployment, migration, identity apply, provider activation and operating data changes each require the relevant owner decision. |
+
+During the audit, [#272](https://github.com/sir-radar/match-forge/pull/272)
+opened for API request cancellation and [#273](https://github.com/sir-radar/match-forge/pull/273)
+opened for standalone PitchAPI live scheduling. The parallel
+[provider-capability PR #275](https://github.com/sir-radar/match-forge/pull/275)
+shares the recovery baseline, provider coverage and Admin proposals.
+It reports a separate scope-aware census and provider sample.
+Review these changes together before working on matching areas. The audit
+branch is still based on `f6b1db34`.
 
 ## PR #269 integrity
 
@@ -59,8 +68,23 @@ sets. The operating validity windows confirm 1,204 FotMob closures (155 competit
 1,049 team) and 533 PitchAPI closures (27 competition, 506 team). A looser
 05:51:00 cutoff picks up 77 additional FotMob closure/replacement pairs, which
 illustrates why comparisons must use the exact apply window. Pre-apply trust
-and semantic crosswalk correctness need independent checks. The operating
-ledger independently returned zero native mapping closures in the apply window.
+and semantic crosswalk correctness are separate checks. All 1,737
+replacement pairs are active and pass the current trust predicate. All
+1,737 prior mappings were present, active and untrusted in the restored
+pre-apply snapshot. Provider and original canonical IDs agreed. This
+establishes closure policy conformance. Independent football identity review
+of every replacement remains outstanding.
+
+The operating ledger independently returned zero native mapping closures in
+the apply window. Comparing active native keys in the restored backup and
+the later operating snapshot found zero missing or retargeted keys in
+either provider. FotMob rose from 85,559 to 87,946 active keys, gaining
+2,387 on distinct verified fixture IDs. PitchAPI rose from 1,826 to 2,822,
+gaining 996 keys on 995 distinct verified fixture IDs. That interval
+includes scheduled worker activity and measures net bindings. The apply
+counter counts non-null resolver returns, which may include a retained or
+existing association. It cannot be equated with net additions, new scores
+or newly qualified history.
 The saved second round reports zero ADMIT decisions. A fresh PitchAPI plan
 reproduced that result (nine competition reviews and one rejection, 717 team
 confirmations, 176 reviews and 46 rejections). The fresh FotMob plan hit a
@@ -81,7 +105,12 @@ workers also emitted guard errors during the window. Add the two and four FK
 errors for **103 total apply refusal events**. The log excerpt identifies the
 guard and insert, and the apply summary groups error strings. Neither summary
 provides all refused native keys. The number of distinct history-refused
-natives needs replay or a retained parameter-level trace.
+natives needs replay or a retained parameter-level trace. The
+[effective guard](../../infrastructure/migrations/202610140700_history_alias_qualification.sql)
+blocks a different fixture at the same kickoff when either team overlaps
+and the existing fixture has no active `DUPLICATE_RESOLVED` entry pointing
+at the new representative. It detects an identity conflict before inserting
+history. Additional evidence is required to classify a match as a duplicate.
 
 All six FK events named
 `product_provider_mapping_decisions_candidate_fixture_id_fkey`. Two candidate
@@ -105,6 +134,11 @@ the leading code path to reproduce. The log identifies the failed insert and
 constraint, with no Python stack or native ID for each of the six events.
 `reevaluate_affected` runs each replay in its own transaction and logs the
 truncated first line. It cannot supply row-level diagnostics for attribution.
+The [disposable FK reproducer](../../scripts/identity/reproduce-history-only-candidate-fk.sql)
+reproduced SQLSTATE 23503 on each of the four candidate IDs, using real
+eligible history and a valid source snapshot in the restored copy. It
+verifies the database failure and rolls back. It does not replay each
+provider-native Python call or reconstruct the concurrent event ordering.
 
 Do not create an operational fixture solely to record an unresolved conflict.
 A repair can record a nullable FK and retain the history candidate's ID and
@@ -122,6 +156,35 @@ race. Preserve the existing history guard and publication fence.
 as custom archive 1.16 with gzip. Its TOC header says 1,667 entries. The listing was 1,678 lines including
 header and formatting, which accounts for the earlier count.
 The host PostgreSQL 14.3 tool cannot read that archive version.
+A full `pg_restore --exit-on-error --no-owner --no-privileges` into isolated
+PostgreSQL 18.6 exited successfully with an empty error log. Post-restore
+checks found all three identity migrations, 309,522 product fixtures, 540,351 history rows, 265,067 provider
+fixture observations, 570,072 native mapping rows, 98,720 source snapshots,
+zero discovery crosswalks and zero observations missing their source
+snapshot parent. The restored data also contained 408,914 resource
+observations and 644,348 read reports. Both mapping-decision foreign keys
+were present. The schema contained 168 tables, 22 views and 350 user
+triggers. Two unvalidated `CHECK` constraints concern
+competition rules on baseline forecasts and Sprint 2 evaluation runs.
+These counts describe the pre-apply snapshot, not current operating state.
+The archive was mounted read-only and the container had no network or
+operating database connection. Use an unused container name and the
+operating checkout's read-only evidence path when reproducing.
+
+```sh
+docker run --rm -d --name "$audit_container" --network none \
+  -e POSTGRES_HOST_AUTH_METHOD=trust \
+  --mount "type=bind,src=$operating_checkout/.local/gir-apply,dst=/evidence,readonly" \
+  postgres:18.6-bookworm
+# Continue after pg_isready -h localhost reports ready inside the container.
+docker exec "$audit_container" createdb -U postgres gir_audit
+docker exec "$audit_container" pg_restore --exit-on-error --no-owner --no-privileges \
+  -j 4 -U postgres -d gir_audit /evidence/before-apply.dump
+docker exec -i "$audit_container" psql -Xw -U postgres -d gir_audit \
+  < scripts/identity/reproduce-history-only-candidate-fk.sql
+```
+
+The logical rehearsal skips original ownership and ACLs.
 The configured storage policy monitors the checkout's `.local` root and names
 other managed cleanup paths. There is no listed disposable-root cleanup rule
 for `gir-apply` and no explicit path protection for that directory in the
@@ -174,10 +237,27 @@ resolved members and records outside the view's policy.
 | No recovery route | 5 | Determine whether coverage, access or integration is absent. |
 | Retained final replayable | 2 | Both have prior qualification failure. Trace and rehearse before counting recovered scores. |
 
+For the 796 verified non-postponed API-Football-only candidates, the primary
+paths are 704 expired windows, 71 automatic recovery active, 19 alternate
+provider candidates and two similar finished twins. Independent recovery
+states recorded 721 outside-window and 75 live-reserve deferrals, which
+overlap these primary paths. None had a retained final report in the audit.
+Only two had a latest own operational observation, so absence from this
+store leaves bulk history and other permitted retained sources to check.
+Include the 271 postponed cases separately. None of the 19 alternatives
+or two twins is an evidenced score recovery at this stage.
+
 The two retained-replay candidates are Sutton Utd–Boreham Wood (FotMob
 `5906501`, retained 0–2) and San Antonio–New Mexico United (FotMob
 `5110011`, retained 1–0). The latter has an identity refusal in the details of
-a `QUALIFICATION_FAILED` state. The audit's `_retained_path` tests the
+a `QUALIFICATION_FAILED` state. A focused follow-up query found both canonical
+scores already agree with the retained finals and both have `UNKNOWN` basis,
+no history row and no recorded score conflict.
+[`_apply_finished_result`](../../python/football/src/football/product/operational_store.py)
+allows an agreeing regulation score to upgrade `UNKNOWN` after fixture
+resolution. Trace that path for Sutton and isolate the prior identity refusal
+for San Antonio before proposing a replay or score-basis change.
+The audit's `_retained_path` tests the
 `IDENTITY_UNRESOLVED` outcome itself, so this independent blocker is invisible
 to its primary label. The 84 automatic and 318 identity-review-with-evidence
 counts from the tool are queueing classifications. No newly recovered score,
@@ -196,7 +276,14 @@ fixture observations to canonical status, the scheduled lane and lease, P04
 committed event offsets and the Go and Next.js projections. The current reports SSE stream emitted a ready event. The root and three P05
 Admin routes returned HTTP 200 status headers, with two Admin response bodies
 incomplete at the 10-second cap. This does not establish browser hydration,
-live payload agreement or match-day per-transition latency.
+match-day per-transition latency. A separate request returned the verified
+Dobrudzha–Etar 2–2 final through the Go live endpoint, agreeing with the database.
+In a repeat localhost-only Chromium smoke check after the restore, Fixtures,
+Live Sync and Market Readiness rendered visible headings with HTTP 200, no
+error banners and no page errors. Data Sync still exceeded the 25-second
+navigation limit. The smoke check establishes basic page availability for
+the completed routes. The Data Sync timeout and match-day parity require
+further verification.
 
 ## Scope, identity and provider coverage
 
@@ -219,22 +306,48 @@ fixture identity.
 | ESPN, Flashscore, Soccerway, Understat, WhoScored | Registered beyond the four observed operational codes. Inspect retained manifests, league/season and resource decisions separately. Experimental or research sources require the existing rights, provenance and eligibility checks; Flashscore and Soccerway together do not establish independent corroboration. |
 | Sportmonks, TotalCorner and internal provider codes | Sportmonks credentials relate to external predictions subject to config, not a verified operating results entitlement. TotalCorner is a documented candidate. The provider table also contains 30 opaque/internal codes, including Sprint 2 entries. Map those to stored source provenance before treating them as distinct vendor coverage. |
 
+The parallel [provider report at its reviewed head](https://github.com/sir-radar/match-forge/blob/de7a442dee8e10dd1cf097b5b72fea4126ce353f/docs/architecture/unified-redesign-2026-11-10/provider-capability-and-recovery.md)
+covers 17 providers and reports a bounded 15 November sample. Both configured
+alternative API accounts returned zero equivalents for 79 overdue fixtures on
+that day. A different day's positive controls produced 34 football-data.org
+finals and six Sportmonks finals. The same report identifies ADO Den Haag's
+retained final as an identity lead and records Norwich and Omarska as
+independent-source candidates. Treat these as reported cross-checks from
+#275. This worktree made no football data API requests and published no
+new results. Neither sample proves season-wide access.
+
 The operating `provider_resource_coverage` table returned zero rows at the
 snapshot. This registry cannot currently substantiate league/season resource
 coverage from report counts. Use retained inputs and validated snapshots,
-including regulation/extra-time/shootout distinctions, before estimating
-incremental recoveries. Do not conflate resource availability with canonical
-publication or serving freshness.
+including regulation/extra-time/shootout distinctions, before estimating incremental recoveries. The separate acquisition
+ledger shows 578 pending FotMob competition-season scopes, 332 failed, nine
+deferred and two succeeded. The failures include 236 `BLOCKED_IDENTITY` and
+94 `COMPLETED_WITH_ERRORS`, with stored snapshots for all 332. PitchAPI shows
+288 pending, 11 deferred, three failed with `COMPLETED_WITH_ERRORS`, and one
+running. All 20 deferred scopes report live sync priority. The legacy API-Football
+attempt ledger has 382 stored, 202 unavailable and 54 empty competition-season
+keys. These counts are acquisition stages. They do not prove rights, resource
+availability, canonical publication or freshness.
 
-Test shared FotMob IDs `8947`, `8944` and `147` with the admitted scope
-normalizer in `competition_identity.competition_scope`, including category,
-season, subdivision and stage controls. Preserve three matches and two opponent
+The operating table holds three verified scoped targets for FotMob `8947`
+(Northern, Southern Central and Southern South), two for `8944` (National
+League North and South) and three for `147` (Serie C groups A, B and C).
+The correct runtime scope is determined by
+`competition_identity.competition_scope`. The
+[`history_coverage`](../../python/football/src/football/product/history_coverage.py)
+report groups observations and season states by provider/native competition
+ID and joins that key back to each active competition mapping. For shared
+IDs it can copy the same native-level counts and first-blocker inputs onto
+several different canonical rows. Keep native inventory totals and
+independently attributed canonical scope counts distinct. Check category,
+season, subdivision and stage in each consumer. Preserve three matches and two opponent
 pairings for the current evidence route. Score alternatives only when a trusted
 crosswalk or independent official records can support the same identity, and
 validate women's, youth, reserve, regional and transliteration negatives.
 Recompare possible stale or duplicate bindings against trusted schedule
-revisions and repeat fixtures. Keep both PitchAPI native IDs for
-Belgrano–Barracas when they resolve to the same match. An accepted duplicate
+revisions and repeat fixtures. Both PitchAPI native IDs `m_0HOqV8` and `m_2fHnYt` for
+Belgrano–Barracas still point to one verified 2–2 finish in the operating
+database. Retain this invariant. An accepted duplicate
 uses the existing `DUPLICATE_RESOLVED` decision and one representative in
 history and reports.
 
@@ -254,6 +367,13 @@ and compare effective latest decisions and provenance before any write
 deduplication. The audit establishes no WAL or lock reduction estimate.
 
 ## History, forecasts and external predictions
+
+The product fixture census found a corresponding `matches` registration
+for each of 309,522 rows. Among 242,560 verified finished fixtures, 219,187
+lack a full recorded season date range, 2,341 fall outside their recorded
+UTC date range and 118,938 have no round label. Missing dates and round
+labels need competition-specific interpretation. These counts flag review
+cohorts and do not establish wrong seasons or incomplete fixtures.
 
 Future effective fixture state contained 2,341 verified and forecast-available,
 93 verified lacking sufficient history, five verified with incomplete sources,
@@ -281,10 +401,15 @@ Current persisted V1/V2 decisions coexist with V3, and 11 V1 records had no
 result or a pending result in the NOT_APPLICABLE date group (four missing and
 seven pending).
 Use the stored docket directly for any follow-up, including the 18 open V1
-verified-date rows (three missing and 15 pending). Never revise settled or void
-records. Check V3 affected-day/context queue wake-ups after admissions and
-qualified score events, with different category, same-day double-header,
-date-only and conflict controls.
+verified-date rows (three missing and 15 pending). P03's
+[`expand_external_context_pending_days`](../../infrastructure/migrations/202611170200_affected_only_dependency_enqueue.sql)
+only queues effective statuses other than `MATCHED`, even when a V1/V2
+decision remains current. Native fixture-evidence changes have a separate
+keyed trigger. Rehearse an admission that changes only trust, a legacy
+already-matched open prediction and a newly qualified score through each
+applicable trigger and worker lease. Preserve settled and void decisions.
+Include different category, same-day double-header, date-only and conflict
+controls.
 
 ## Reproduction and limits
 
@@ -301,6 +426,14 @@ uv run --locked python -m football.product.cli identity-discovery --provider fot
 uv run --locked python -m football.product.cli identity-discovery --provider pitchapi --output .local/tmp/pitchapi-plan.json
 ```
 
+For the backup comparison, export each provider/match key, bound fixture,
+mapping ID and validity start from active `match_provider_mappings` joined
+to `providers` and `product_fixtures`. Compare key sets and fixture IDs
+between the pre-apply restore and the operating snapshot. For the 1,737
+closed competitions and teams, join by mapping ID to the restored mapping
+table and evaluate `product_mapping_trusted` against both the raw and
+effective target. Keep UTC window predicates from the census.
+
 See the existing [provider-link census](../../scripts/identity/provider-link-census.sql),
 [identity backlog](../../python/football/src/football/product/identity_backlog.py),
 [P09 plan](../architecture/unified-redesign-2026-11-10/p09-01-historical-completeness-plan.md)
@@ -316,7 +449,8 @@ known failures.
 
 The read-only audit establishes measured cohorts and the FK failure class.
 Items still requiring evidence include each historical guard refusal and stale
-link's classification, exhaustive replacement identity validation, global
+link's classification, per-native application-level replay of the six FK
+events, independent semantic validation of replacement identities, global
 competition-season-resource entitlement joins, an expiry-priority simulation,
 measured match-day lifecycle and browser parity, and frozen before/after
 remediation yields. These gaps remain open in the implementation prompts.
