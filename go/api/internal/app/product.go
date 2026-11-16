@@ -1102,6 +1102,10 @@ func (application *App) respondProduct(response http.ResponseWriter, value any, 
 		application.writeJSON(response, http.StatusOK, value)
 		return
 	}
+	if errors.Is(err, context.Canceled) {
+		application.publicError(response, http.StatusRequestTimeout, "request cancelled")
+		return
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		application.publicError(response, http.StatusGatewayTimeout, "request timed out")
 		return

@@ -210,6 +210,59 @@ endpoint and cache mapping. PitchAPI sends its server-side token and requests
 API-Football reads daily and minute quota from distinct response headers,
 defers on `Retry-After` and keeps missing header values unknown.
 
+#### PitchAPI live snapshots (gate 4)
+
+Owner decision `AUTHORIZE_UNIFIED_P05_RELEASE_AND_FOLLOW_UP_GATES_V1` approves
+PitchAPI live scheduling under section 3 of the
+[P03 follow-up plan](architecture/unified-redesign-2026-11-10/p03-follow-up.md).
+The scheduled `PITCHAPI_SYNC` run polls `GET /v1/matches/{id}/live` after its
+date listings, only when `MATCHFORGE_PITCHAPI_LIVE_ENABLED=true` (default off;
+setting it to anything else is the rollback):
+
+- Targets: PitchAPI matches whose latest observation is bound to a verified,
+  non-duplicate canonical fixture, with no second PitchAPI match on that
+  fixture, from 5 minutes before kickoff to 150 minutes after it.
+- Mode: FotMob is primary. In the default `MATCHFORGE_PITCHAPI_LIVE_MODE=fallback`
+  a target is polled only when FotMob is not bound to the fixture, its last
+  fetch is older than `MATCHFORGE_PITCHAPI_LIVE_FALLBACK_AFTER_SECONDS`
+  (default 240, two sync intervals), or it has not reported play 3 minutes after
+  kickoff; such matches are polled first. `all` polls every target. Polling
+  stops once the canonical fixture is final.
+- Limits: at most `MATCHFORGE_PITCHAPI_LIVE_MAX_MATCHES` (default 20, at most
+  60) a run, at most 60 live requests a minute per key counted across runs,
+  10 seconds per match, no transport retries. A 429 or an active
+  `Retry-After` stops the run and defers the whole key through the existing
+  request budget.
+- Publication: each snapshot goes through the normal observation and
+  canonical-publication path and must re-resolve to the same fixture with
+  matching team identifiers. Its observation time is PitchAPI's own
+  `fetched_at`, so a stale snapshot keeps its original time and loses to
+  newer FotMob or listing facts. Browser delivery is the P04 committed-event
+  log over SSE; there is no PitchAPI-specific channel.
+- Monitoring: each run's summary has a `live_snapshots` block (requests,
+  accepted, refused with reasons, canonical updates, rate-limited, stale,
+  oldest snapshot age, fallback reasons, matches left to fresh FotMob). The
+  Live Sync page shows the switch and those totals for the selected window and
+  reloads on `admin:sync` events.
+
+PitchAPI documents no push delivery (no webhooks, WebSockets, SSE or
+streaming; checked on pitchapi.dev on 16 November): the live route is polled,
+at most 60 requests a minute per key and every 10 seconds per match, with
+`Retry-After` on 429. It lists 77 leagues and no daily quota.
+
+On 16 November a read-only census of the 3 days before found 76 in-play
+fixtures. FotMob observed all 76 live, 12 (16%) had a verified PitchAPI
+binding and the PitchAPI date listing never reported one as live. A repeat on
+65 served verified in-play fixtures found PitchAPI bound to 12, 4 more
+qualified by the reviewed-mapping rules, 4 with only one team matching and 45
+with no PitchAPI match at all, mostly women's leagues, Portugal's Segunda Liga
+and Central American leagues outside its catalogue. Over the same days
+FotMob's successful runs were a median 111 s apart (p95 493 s), with 99 gaps
+over 5 minutes (about 41 hours in total) and 117 failed or cancelled runs, so
+PitchAPI's measured value is as a fallback, not a second primary.
+Activation on the operating stack needs the measured rehearsal and thresholds
+of the follow-up plan first; this code does not enable it.
+
 Detailed operational FotMob/PitchAPI observations are development-only.
 Their conservative knowledge time is actual acquisition, so only subsequent
 eligible cutoffs may use them. Production forecasts and protected evaluations

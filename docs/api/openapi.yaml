@@ -949,7 +949,7 @@ paths:
   /v1/admin/live-sync/providers:
     get:
       operationId: getLiveSyncProviders
-      description: P05-02 provider monitoring for FotMob, PitchAPI and API-Football over a time window. Each metric reads an existing owner (refresh state, provider observations, mapping decisions, sync runs, request budgets, result recovery). A metric a provider does not record is null, never zero.
+      description: P05-02 provider monitoring for FotMob, PitchAPI and API-Football over a time window. Each metric reads an existing owner (refresh state, provider observations, mapping decisions, sync runs, request budgets, result recovery). A metric a provider does not record is null, never zero. `configuration.pitchapi_live_enabled` reports the PitchAPI live snapshot switch, and the PitchAPI entry's `live_snapshots` totals the live-poll outcomes of enabled runs in the window (null when there were none).
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       parameters:
         - { name: window, in: query, schema: { type: string, enum: [1h, 24h, 7d, 30d], default: 24h } }

@@ -954,8 +954,16 @@ export type LiveProvider = {
   runs: { sync_type: SyncType; succeeded: number; failed: number; cancelled: number; active: number; last_finished_at: string | null; last_succeeded_at: string | null };
   quota: { window_date: string; requests_used: number; remaining_requests: number | null; exhausted: boolean; deferred_until: string | null } | null;
   recovery: Record<string, number>;
+  // PitchAPI live snapshot polling (gate 4); null when no enabled run fell in the window.
+  live_snapshots: LiveSnapshotMetrics | null;
 };
-export type LiveSyncProviders = { window: string; observed_at: string; checkpoint?: string; configuration: { fotmob_enabled: boolean; pitchapi_enabled: boolean; operational_sync_interval: string }; providers: LiveProvider[] };
+export type LiveSnapshotMetrics = {
+  runs: number; requests: number; successful: number; accepted: number; refused: number; canonical_updates: number;
+  rate_limited: number; failed: number; stale_snapshots: number; max_snapshot_age_seconds: number | null;
+  // Fallback mode: matches left to fresh FotMob, and matches polled because FotMob was not.
+  skipped_fotmob_fresh: number; fallback_polls: number;
+};
+export type LiveSyncProviders = { window: string; observed_at: string; checkpoint?: string; configuration: { fotmob_enabled: boolean; pitchapi_enabled: boolean; pitchapi_live_enabled: boolean; operational_sync_interval: string }; providers: LiveProvider[] };
 
 function countRecord(value: unknown, field: string): Record<string, number> {
   return Object.fromEntries(Object.entries(object(value, field)).map(([key, entry]) => [key, integer(entry, `${field}.${key}`, 0)]));
@@ -991,6 +999,16 @@ function parseLiveProvider(value: unknown): LiveProvider {
       exhausted: boolean(quota.exhausted, "exhausted"), deferred_until: nullableText(quota.deferred_until, "deferred_until"),
     }), "quota"),
     recovery: countRecord(item.recovery, "recovery"),
+    live_snapshots: nullableObject(item.live_snapshots, (live) => ({
+      runs: integer(live.runs, "live.runs", 0), requests: integer(live.requests, "live.requests", 0),
+      successful: integer(live.successful, "live.successful", 0), accepted: integer(live.accepted, "live.accepted", 0),
+      refused: integer(live.refused, "live.refused", 0), canonical_updates: integer(live.canonical_updates, "live.canonical_updates", 0),
+      rate_limited: integer(live.rate_limited, "live.rate_limited", 0), failed: integer(live.failed, "live.failed", 0),
+      stale_snapshots: integer(live.stale_snapshots, "live.stale_snapshots", 0),
+      max_snapshot_age_seconds: live.max_snapshot_age_seconds === null || live.max_snapshot_age_seconds === undefined ? null : integer(live.max_snapshot_age_seconds, "live.max_snapshot_age_seconds", 0),
+      skipped_fotmob_fresh: live.skipped_fotmob_fresh === undefined ? 0 : integer(live.skipped_fotmob_fresh, "live.skipped_fotmob_fresh", 0),
+      fallback_polls: live.fallback_polls === undefined ? 0 : integer(live.fallback_polls, "live.fallback_polls", 0),
+    }), "live_snapshots"),
   };
 }
 
@@ -1000,7 +1018,7 @@ export function parseLiveSyncProviders(value: unknown): LiveSyncProviders {
   const checkpoint = parseCheckpoint(envelope.checkpoint);
   return {
     window: text(envelope.window, "window"), observed_at: text(envelope.observed_at, "observed_at"),
-    configuration: { fotmob_enabled: boolean(configuration.fotmob_enabled, "fotmob_enabled"), pitchapi_enabled: boolean(configuration.pitchapi_enabled, "pitchapi_enabled"), operational_sync_interval: text(configuration.operational_sync_interval, "operational_sync_interval") },
+    configuration: { fotmob_enabled: boolean(configuration.fotmob_enabled, "fotmob_enabled"), pitchapi_enabled: boolean(configuration.pitchapi_enabled, "pitchapi_enabled"), pitchapi_live_enabled: configuration.pitchapi_live_enabled === undefined ? false : boolean(configuration.pitchapi_live_enabled, "pitchapi_live_enabled"), operational_sync_interval: text(configuration.operational_sync_interval, "operational_sync_interval") },
     providers: array(envelope.providers, "providers").map(parseLiveProvider),
     ...(checkpoint ? { checkpoint } : {}),
   };
