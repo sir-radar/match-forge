@@ -188,3 +188,29 @@ def test_rollback_replays_pending_days_and_reapply_restores_coalescing(database)
     _insert_fixture(database, EXTRA_FIXTURES[2], KICKOFF)
     assert refresh_generation(database, prediction) == before + 2
     assert _pending_days(database) == [KICKOFF.date()]
+
+
+def _alias(url: str, provider_team_id: str, team: UUID) -> None:
+    with psycopg.connect(url) as c:
+        c.execute(
+            """INSERT INTO football.product_team_aliases
+                   (provider_code,provider_team_id,normalized_name,team_id)
+               VALUES ('fotmob',%s,'alias',%s)
+               ON CONFLICT (provider_code,provider_team_id) DO UPDATE
+               SET normalized_name=EXCLUDED.normalized_name""",
+            (provider_team_id, team),
+        )
+
+
+def test_team_alias_inserts_refresh_predictions_on_days_either_side_plays(database):  # noqa: F811
+    prediction = imported(
+        database, pick(home_team="Nobody", away_team="Nowhere"), KICKOFF - timedelta(hours=5)
+    )
+    before = refresh_generation(database, prediction)
+    _alias(database, "away-only", AWAY)
+    assert refresh_generation(database, prediction) == before + 1
+    _alias(database, "home-only", HOME)
+    assert refresh_generation(database, prediction) == before + 2
+    # An upsert that inserts no alias refreshes nothing.
+    _alias(database, "home-only", HOME)
+    assert refresh_generation(database, prediction) == before + 2
