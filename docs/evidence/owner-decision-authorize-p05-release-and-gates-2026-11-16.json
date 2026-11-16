@@ -1,0 +1,33 @@
+{
+  "contract": "OwnerDecisionRecordV1",
+  "decision_id": "AUTHORIZE_UNIFIED_P05_RELEASE_AND_FOLLOW_UP_GATES_V1",
+  "recorded_at": "2026-11-16T10:50:00Z",
+  "title": "Accept and release P05 (PR #270) and approve its remaining release gates",
+  "status": "APPROVED",
+  "owner": "repository owner / sir-radar",
+  "map": "unified-architecture-redesign",
+  "ticket": "P05-01, P05-02",
+  "source": {
+    "execution_instruction": "Owner messages in this session: 'Fix ci failure https://github.com/sir-radar/match-forge/pull/270 and proceed with rollout plan: PR acceptance. 2. Backend + web release (the new pages need the new APIs). 3. P06-01 before activating Live Sync in production. 4. PitchAPI live scheduling. 5. Identity admissions/backfills.', then (after merging PR #270 themselves) 'done and I approve all remaining gates'",
+    "release_gates_ref": "docs/evidence/p05-live-sync-settlement-2026-11-16.json (checkpoint_g_release)",
+    "code_git_sha": "c9097a271a28daf5e1f715a7281e677111dd172d"
+  },
+  "authorizes": [
+    "gate 1: acceptance of PR #270, merged by the owner at c9097a2",
+    "gate 2: releasing the merged API and web build on the operating stack with make dev (no migrations), and restarting the stack when needed",
+    "gate 3: implementing roadmap ticket P06-01; Live Sync is treated as activated in production only once P06-01 has established the backend table contract",
+    "gate 4: PitchAPI live scheduling, implemented and activated under the conditions of docs/architecture/unified-redesign-2026-11-10/p03-follow-up.md section 3 (qualified bindings only, the existing PITCHAPI_SYNC lane, request limits, a measured rehearsal with acceptance thresholds and a configuration switch to stop polling)",
+    "gate 5: identity admissions and backfills for the 121 provisional fixtures with unbound FotMob finals and the 433 overdue API-Football-only fixtures, through the existing identity tooling and only with verified evidence",
+    "read-only verification and recording this decision and the release evidence"
+  ],
+  "requires": [
+    "each of gates 3 to 5 is delivered as its own reviewed change with its own evidence; this record does not itself change provider schedules, identity decisions or data",
+    "provider synchronization, result recovery and external prediction settlement keep running unchanged by the release",
+    "no change to published forecasts, artifacts, prediction selections, history decisions or source evidence by the release"
+  ],
+  "explicitly_not_authorized": [
+    "associations or admissions without verified evidence, or closing native bindings",
+    "PitchAPI live polling outside the conditions above or above the per-key request limits",
+    "new migrations, bulk data changes or deleting databases as part of the release"
+  ]
+}
