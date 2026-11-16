@@ -8,9 +8,8 @@ database sessions and bounded lookups with existing credentials.
 ## Decision summary
 
 1. Recover retained evidence first. The product audit found **318 fixtures
-   with evidence for identity review** and **2 direct replay candidates**.
-   These are candidates, with publication and history admission still subject
-   to the existing guards.
+   with evidence for identity review** and **2 candidates classified for direct replay**. Both carry previous
+   qualification failures. Check those refusals before retrying.
 2. Preserve the existing API-Football route and test its date prioritization.
    The old census still counts **796 verified overdue fixtures mapped solely
    to API-Football**. A day request covers multiple fixtures, but older days
@@ -33,7 +32,7 @@ database sessions and bounded lookups with existing credentials.
 [PR #268](https://github.com/sir-radar/match-forge/pull/268) merged at
 `0c3d2bb` (head `5963468c`, 23 commits) at 04:33 UTC. GitHub returned
 `REVIEW_REQUIRED`, zero submitted reviews, and seven successful CI checks
-for the merged PR. A first open-PR query returned no entries. A later check found the separately scoped API cancellation fix [PR #272](https://github.com/sir-radar/match-forge/pull/272) and the overlapping PitchAPI follow-up below.
+for the merged PR. Related open work includes the API cancellation fix [PR #272](https://github.com/sir-radar/match-forge/pull/272) and the two follow-ups below.
 [PR #269](https://github.com/sir-radar/match-forge/pull/269) records the
 subsequent release and owner-approved discovery apply and External V3
 backfill. Operating Goose history confirms `202611190100`,
@@ -63,7 +62,15 @@ Its separate three-day sample reported 12 of 76 in-play fixtures with
 verified PitchAPI bindings, and FotMob observed all 76 live. The PR proposes
 a fallback and reports disposable integration tests. Its operating
 rehearsal and incremental live yield remain unverified. Use that PR for
-the scheduled client, budget, metrics and UI work. [P03 follow-up](p03-follow-up.md) ·
+the scheduled client, budget, metrics and UI work.
+
+The parallel integrity audit [PR #274](https://github.com/sir-radar/match-forge/pull/274)
+at `75cb5d76` independently returned 2,392 recovery candidates and identified
+four history-only fixture IDs behind the six foreign-key refusals. Reuse its
+read-only SQL and planned repair for integrity work after review. Provider
+qualification depends on those repairs only where they block the selected
+cohort. Coordinate its lifecycle/recovery and Admin work before opening
+implementation PRs. [P03 follow-up](p03-follow-up.md) ·
 [P05 owner decision](../../evidence/owner-decision-authorize-p05-release-and-gates-2026-11-16.json)
 
 Around 11:35 UTC, the prior 24 hours showed FotMob 188 succeeded, 17 failed,
@@ -146,7 +153,7 @@ means a lead needing independent verification or an existing decision.
 | `ALTERNATE_PROVIDER_EVIDENCE` | 36 | Review unbound FotMob finals against competition and team crosswalks. |
 | `RETAINED_FINAL_KICKOFF_MOVED` | 15 | Verify the fixture revision and nearby meetings before using the score. |
 | `NO_RECOVERY_ROUTE` | 5 | Find an entitled acquisition route or submit verified evidence. |
-| `RETAINED_FINAL_REPLAYABLE` | 2 | Re-run existing publication/requalification from the retained evidence. |
+| `RETAINED_FINAL_REPLAYABLE` | 2 | Check prior qualification refusals before triggering replay. |
 
 These rows are mutually exclusive in the audit. The 318 evidence-backed
 identity candidates comprise the 213 twin, 54 retained identity, 36 alternate
@@ -157,7 +164,12 @@ carried 18 identity refusals, 95 qualification failures, 50 not-yet-published
 states and 55 not-returned states combined. Those are operational dispositions,
 not evidence that a provider has a final ready to publish. A pending worker
 with a bound fixture and no final is distinct from an unbound observation
-or a provider fact that failed publication.
+or a provider fact that failed publication. Both rows classified for direct replay
+already had a FotMob `QUALIFICATION_FAILED` disposition. One records a
+failure to resolve one verified fixture. For the other, the audit state
+contains the reported regulation score without a specific qualification
+reason. Inspect that refusal before another attempt. The classification
+alone does not establish a successfully recoverable result.
 
 Using the audit's four-hour threshold and removing postponements leaves
 **848 verified overdue**. This includes 704 outside the existing provider
@@ -467,7 +479,7 @@ patterns already in those pages.
 
 | Phase | Smallest reviewable task and dependencies | Expected gain and acceptance | Risk and rollback |
 | --- | --- | --- | --- |
-| A · Inventory and census | Freeze read-only baseline through `result_recovery_audit.py`, `providers/data_audit.py` and the provider-link census. Use the last two legacy sections as-is and review a separate scoped query for the identity section. Preserve the stop condition for wide census queries. | Reproduce aggregate cohorts from the same restored data and label missing, restricted, identity, publication and qualification outcomes consistently. Compare exact scope, current binding and retained-final leads. | Record snapshot time and source digests. A changing operating re-run produces comparison counts, never a causal before/after. Rollback is removal of diagnostic use. |
+| A · Inventory and census | Freeze read-only baseline through `result_recovery_audit.py`, `providers/data_audit.py` and the provider-link census. Use the last two legacy sections as-is and build on PR #274's read-only SQL before adding another scope diagnostic. Preserve the stop condition for wide census queries. | Reproduce aggregate cohorts from the same restored data and label missing, restricted, identity, publication and qualification outcomes consistently. Compare exact scope, current binding and retained-final leads. | Record snapshot time and source digests. A changing operating re-run produces comparison counts, never a causal before/after. Rollback is removal of diagnostic use. |
 | B · Identity readiness | Depends on A and deployed PR #268. Use `competition_identity.py`, `identity_evidence.py`, `operational_identity.py` and `fixture_reconciliation.py`. Review `8947` Isthmian and affected work only. | Use the 318 evidence-backed review candidates as an upper bound. Confirm women/youth/reserve exclusions, group split and rebrand, reordered names, missing scope, stage/season, same teams twice, stale binding and verified kickoff move. Zero false associations or protected rows changed. | A schema change requires reproducible ambiguity under the existing constraint, a migration rehearsal and owner approval. Revoke a bad mapping through history with an approved decision, not by removing its audit record. |
 | C · Qualification | Depends on A; B is required for publication claims. Run retained-digest checks for archives and experiment adapters. Start primary-source pilot with Norwich and Omarska, continue ADO through retained replay review. Lock in football-data.org endpoint-specific date filtering with control fixtures before any adapter expansion. | Report acquired, parsed, uniquely associated, score-basis-qualified, published and history-qualified counts per source and cohort. Freeze eligible scopes and negative controls before acquisition. Require a nonzero safely publishable increment for a new result route. Compare proven live freshness against agreed pilot thresholds. | The sample had 0/79 for both configured alternatives. Stop when the authorized sample, scopes or quotas end. Retain evidence and enforce attribution/budget/terms. No operating writes for qualification. |
 | D · Priority source integration | Depends on C proving an increment. Prefer existing clients and resource authority over another ingestion path. Use `operational_provider_sync.py`, `sync_history.py`, the existing normalization pipeline and Go scheduling/lane contracts where applicable. | Smallest qualified competition/resource set only. Disconnected, denied and exhausted cases need explicit results. Contract tests verify scope, fields, limits, replay and source lineage. Any recovery source expansion must account for the explicit three-provider check in `product_result_recovery_state` and `RECOVERY_PROVIDERS`. | No migration for sources confined to existing adapters or offline intake. If a new scheduled provider requires a widened persisted contract, review its migration and backward compatibility first. Disable its acquisition/schedule and retain observations on rollback. |
