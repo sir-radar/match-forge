@@ -1996,7 +1996,11 @@ def _double_round_robin(
 def test_competition_first_discovery_admits_each_group_and_links_new_matches(
     connection: Connection[Any], tmp_path: Path
 ) -> None:
-    from football.product.competition_discovery import apply_plan, discover
+    from football.product.competition_discovery import (
+        apply_plan,
+        discover,
+        reevaluate_affected,
+    )
 
     groups = {
         "Serie C Grp. A": ((138, "Serie C - Girone A"), GROUP_A + ((5005, 70107, "Pineto"),)),
@@ -2039,26 +2043,15 @@ def test_competition_first_discovery_admits_each_group_and_links_new_matches(
 
     assert counts == {"competitions": 2, "teams": 6}
     assert apply_plan(connection, tmp_path, discover(connection, "fotmob"), "TEST") == {}
-    # Retained finals now resolve to their own group's verified fixture.
-    rows = connection.execute(
-        """SELECT DISTINCT ON (provider_match_id) provider_match_id,source_snapshot_id
-           FROM football.product_provider_fixture_observations
-           WHERE provider_code='fotmob' ORDER BY provider_match_id,observed_at DESC"""
-    ).fetchall()
-    resolved = {
-        native: fotmob.reconcile_retained_observation(
-            connection.execute(
-                """SELECT provider_match_id,provider_competition_id,provider_home_team_id,
-                          provider_away_team_id,provider_home_team_name,provider_away_team_name,
-                          kickoff_at,canonical_status,provider_status,home_score,away_score,
-                          match_minute,added_time,period,source_updated_at,observed_at,
-                          provider_competition_name,source_snapshot_id,result_score_basis
-                   FROM football.product_provider_fixture_observations
-                   WHERE provider_code='fotmob' AND provider_match_id=%s
-                     AND source_snapshot_id=%s""",
-                (native, snapshot),
-            ).fetchone()
-        )
-        for native, snapshot in rows
-    }
+    # Re-evaluating the affected natives links each retained final to its own group.
+    assert reevaluate_affected(connection, tmp_path, plan) == {"linked": 12}
+    resolved = dict(
+        connection.execute(
+            """SELECT DISTINCT ON (provider_match_id) provider_match_id,canonical_fixture_id
+               FROM football.product_provider_fixture_observations
+               WHERE provider_code='fotmob' ORDER BY provider_match_id,observed_at DESC,
+                        canonical_fixture_id IS NULL"""
+        ).fetchall()
+    )
+    assert reevaluate_affected(connection, tmp_path, plan) == {}
     assert resolved == expected

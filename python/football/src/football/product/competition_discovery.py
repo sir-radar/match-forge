@@ -476,6 +476,63 @@ def apply_plan(
     return dict(counts)
 
 
+_AFFECTED = """
+SELECT * FROM (
+    SELECT DISTINCT ON (o.provider_match_id)
+           o.provider_match_id,o.provider_competition_id,o.provider_home_team_id,
+           o.provider_away_team_id,o.provider_home_team_name,o.provider_away_team_name,
+           o.kickoff_at,o.canonical_status,o.provider_status,o.home_score,o.away_score,
+           o.match_minute,o.added_time,o.period,o.source_updated_at,o.observed_at,
+           o.provider_competition_name,o.source_snapshot_id,o.result_score_basis,
+           o.canonical_fixture_id
+    FROM football.product_provider_fixture_observations o
+    JOIN football.source_snapshots s ON s.id=o.source_snapshot_id AND s.status='validated'
+    WHERE o.provider_code=%(provider)s
+      AND (o.provider_competition_id=ANY(%(competitions)s)
+           OR o.provider_home_team_id=ANY(%(teams)s) OR o.provider_away_team_id=ANY(%(teams)s))
+      AND o.provider_home_team_name IS NOT NULL AND o.provider_away_team_name IS NOT NULL
+    ORDER BY o.provider_match_id,o.observed_at DESC,o.observation_id DESC
+) latest
+WHERE NOT EXISTS (SELECT 1 FROM football.product_fixtures f
+                  WHERE f.fixture_id=latest.canonical_fixture_id AND f.identity_status='VERIFIED')
+"""
+
+
+def reevaluate_affected(
+    connection: Connection[Any], data_root: Path, plan: Mapping[str, Any]
+) -> dict[str, int]:
+    """Replay the latest retained observation of every native an applied plan can affect.
+
+    Only natives in admitted competitions or involving admitted teams, and only those
+    not already linked to a VERIFIED fixture, are offered to the unchanged resolver. No
+    provider is called. Each native runs in its own transaction (a savepoint when the caller
+    holds one), so identity locks are never held across natives.
+    """
+    from football.product.operational_provider_sync import OperationalProviderSync
+
+    competitions = sorted(
+        {r["provider_competition_id"] for r in plan["competitions"] if r["decision"] == "ADMIT"}
+    )
+    teams = sorted({r["provider_team_id"] for r in plan["teams"] if r["decision"] == "ADMIT"})
+    if not competitions and not teams:
+        return {}
+    with connection.transaction():
+        sources = connection.execute(
+            _AFFECTED,
+            {"provider": plan["provider"], "competitions": competitions, "teams": teams},
+        ).fetchall()
+    sync = OperationalProviderSync(connection, data_root, provider_code=plan["provider"])
+    counts: Counter[str] = Counter()
+    for source in sources:
+        try:
+            with connection.transaction():
+                linked = sync.reconcile_retained_observation(source[:19])
+            counts["linked" if linked else "unresolved"] += 1
+        except (psycopg.Error, ValueError) as error:
+            counts["refused: " + (str(error).splitlines() or [""])[0][:80]] += 1
+    return dict(counts)
+
+
 def _admit(
     connection: Connection[Any],
     verifier: RetainedIdentityVerifier,
@@ -611,7 +668,9 @@ def run_discovery(args: argparse.Namespace) -> int:
             plan = json.loads(args.output.read_text(encoding="utf-8"))
             if plan.get("provider") != args.provider:
                 raise ValueError("plan provider does not match --provider")
-            print(json.dumps(apply_plan(connection, args.data_root, plan, args.owner_decision)))
+            applied = apply_plan(connection, args.data_root, plan, args.owner_decision)
+            replayed = reevaluate_affected(connection, args.data_root, plan)
+            print(json.dumps({"applied": applied, "reevaluated": replayed}, sort_keys=True))
             return 0
         connection.read_only = True
         connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
