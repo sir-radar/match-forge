@@ -932,7 +932,18 @@ def test_concurrent_replaced_native_requests_publish_one_decision(tmp_path: Path
 def test_populated_replaced_native_upgrade_is_prospective_and_idempotent(tmp_path: Path) -> None:
     with isolated_database("202611030100") as url:
         with psycopg.connect(url) as c:
+            # The seed runs today's resolver, which reads the scoped competition mapping
+            # column added by 202611190100. Provide it for seeding only; the upgrade below
+            # then adds it through the real migration.
+            c.execute(
+                "ALTER TABLE football.competition_provider_mappings "
+                "ADD COLUMN provider_competition_scope text NOT NULL DEFAULT ''"
+            )
             request = seed_replaced_native(c, tmp_path)
+            c.execute(
+                "ALTER TABLE football.competition_provider_mappings "
+                "DROP COLUMN provider_competition_scope"
+            )
             before = retained(c)
             cutoff = c.execute("SELECT clock_timestamp()").fetchone()[0]
             admissions = c.execute(
