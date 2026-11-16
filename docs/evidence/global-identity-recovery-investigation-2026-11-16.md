@@ -334,3 +334,32 @@ Prioritized acquisition, fitting the existing P03 recovery lane:
    its real competition coverage, terms and quota. Not authorized here.
 
 No quota change, provider activation or extra request is made by this branch.
+
+## Phase 8: continuous re-evaluation
+
+What already wakes affected work only, and is reused rather than duplicated:
+
+* Result recovery re-checks an `IDENTITY_UNRESOLVED` fixture as soon as an
+  identity admission names its competition or a team, or a duplicate resolution
+  names it as representative (`_IDENTITY_WAKE`); other blocked fixtures wait for
+  their own retry deadline.
+* With Phase 2, discovery also offers finals held by a native's own provisional
+  copy, so a team admission now reaches the stale-link cases automatically.
+* External V3: `external-contextual-backfill` re-evaluates POLICY decisions made
+  under an older policy version in bounded, resumable batches; verified and
+  owner-reviewed associations are never selected.
+* P04 delivers the resulting fixture and prediction changes through its existing
+  committed events; nothing here adds a transport.
+
+Not done here, for owner decision:
+
+* Mapping-decision volume. Decisions are de-duplicated per source snapshot, but
+  every sync snapshot re-records the same blockers: 229,089 `provider season label
+  unavailable` and 183,659 `no exact canonical candidate` rows in three days for
+  about 900 natives. Recording a decision only when its evidence differs from the
+  native's latest decision would cut this, but changes the per-snapshot audit the
+  Resolution Center reads, so it needs a decision.
+* Resolution Center: the duplicate worklist already proposes `RESOLVE_DUPLICATE`
+  for the 29 stale copies whose verified twin finished through another provider.
+  Showing "safe to resolve automatically" for cases that meet the Phase 2 proof is
+  a frontend follow-up.
