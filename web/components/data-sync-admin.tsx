@@ -63,6 +63,7 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
     <Attention runs={runs} coverage={coverage} recovery={recovery} waiting={waiting} now={now} />
     {active.map((run) => <div key={run.run_id} className="sync-status" role="status" aria-live="polite">
       <strong>{run.status === "QUEUED" ? "Queued" : "Running"}</strong><span>{runLabel(run)}</span>
+      {typeof run.summary.current_phase === "string" && <span>{run.summary.current_phase}</span>}
       <button type="button" onClick={() => void stop(run)} disabled={submitting[syncLane(run.sync_type)] !== undefined} aria-label={`Stop ${runLabel(run)}`}>
         {submitting[syncLane(run.sync_type)] === `STOP:${run.run_id}` ? "Stopping…" : "Stop"}
       </button>
