@@ -295,3 +295,42 @@ Downstream: the nine new results reach form, H2H, standings and forecast
 readiness through the existing history readers; published forecasts are not
 rewritten. External settlement picks them up through its qualified-result
 workflow.
+
+## Phase 7: API-Football-only coverage gap (plan; no quota or provider change)
+
+Of the 1,576 stuck verified fixtures with no FotMob or PitchAPI binding (Phase 1
+snapshot):
+
+| Class | Fixtures | Next step |
+| --- | ---: | --- |
+| Fixable identity gap: unlinked FotMob/PitchAPI final under the same names | 167 | Phases 2–4 (admissions, scoped competitions) |
+| Second provider observed, no final yet | 4 | Existing FotMob/PitchAPI recovery |
+| No FotMob or PitchAPI observation; API-Football rate limited | 780 | API-Football quota scheduling |
+| No FotMob or PitchAPI observation; API-Football reports unavailable | 596 | Coverage review per competition |
+| No second observation, no recovery state yet | 29 | First recovery cycle |
+
+Largest uncovered competitions: Division One League (51), Premier League (47,
+non-English), Coupe de France (34), FA Women's Cup (31), Friendlies (23),
+U21 Divisie 1 (21), Championnat National (18), plus lower regional, youth and
+women's leagues. FotMob and PitchAPI publish none of these fixtures in the
+retained snapshots; better matching cannot help them.
+
+API-Football runs on 100 requests a day with a 20-request live reserve and a
+50-request recovery reserve and a one-day recovery window
+(`MATCHFORGE_API_FOOTBALL_RECOVERY_*`). One request covers one date, so the
+backlog is a date backlog, not a fixture backlog.
+
+Prioritized acquisition, fitting the existing P03 recovery lane:
+
+1. Retained replay before requests (already the order in `run_recovery`).
+2. Dates with the most overdue verified fixtures first, then dates nearest the
+   provider's history limit (`API_FOOTBALL_MAX_HISTORY_SEASON`), then the rest.
+   Today `select_dates` splits newest and longest-waiting; weighting by fixtures
+   per date is a bounded change once measured on a restored copy.
+3. Mark competitions where API-Football answered `PROVIDER_UNAVAILABLE` on
+   repeated dates as coverage-limited in the recovery report, so they stop
+   counting as identity failures.
+4. Any additional provider only for a cohort that justifies it, after checking
+   its real competition coverage, terms and quota. Not authorized here.
+
+No quota change, provider activation or extra request is made by this branch.
