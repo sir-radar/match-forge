@@ -104,6 +104,79 @@
       "Operating rollout of the scoped endpoint needs the normal backend release gate"
     ]
   },
+  "checkpoint_d_e_admin": {
+    "status": "PASS_WITH_WARNINGS",
+    "commits": {"admin_read_apis": "b907097"},
+    "page_responsibilities": {
+      "/admin/data-sync": "Overview, needs attention, result recovery, external prediction settlement, paginated audit log; bulk and history operations collapsed under Advanced",
+      "/admin/live-sync": "Provider monitoring (refresh state, observations, associations, runs, quota, cooldowns, open recovery), provider operation history, provider history queue, manual provider fetch",
+      "/admin/market-readiness": "Competition and season selectors, readiness classes per market group"
+    },
+    "removed_from_data_sync": [
+      "Live fixtures and scores panel with Sync FotMob and Sync PitchAPI buttons (moved to Live Sync advanced fetch; scheduled workers unchanged)",
+      "Market Readiness with UUID inputs (moved to its own page)",
+      "Raw fixture UUID input for result recovery (replaced by a searchable fixture selector)",
+      "Duplicate settlement result card and raw settlement enums"
+    ],
+    "backend_pagination": {
+      "endpoint": "GET /v1/admin/sync-runs/history",
+      "method": "keyset on (requested_at, run_id), page sizes 10/25/50, exact filtered total",
+      "operating_rows": 33394,
+      "previous_behaviour": "Data Sync listed only the newest runs returned by GET /v1/admin/sync-runs"
+    },
+    "live_updates": "Both pages subscribe to admin:sync through the existing single EventSource; the audit log reloads page one or offers Show newest on later pages; no timers request data",
+    "p06_dependency": "P06-01 backend table contracts are not established; Live Admin production activation stays blocked on P06"
+  },
+  "checkpoint_f_verification": {
+    "focused": {
+      "python_unit": "test_live_update_order, test_operational_live_transitions, test_result_recovery: 34 passed",
+      "integration_disposable_db": {
+        "tests/integration/test_result_recovery.py": "23 passed (new last-chance test red on 4db7009)",
+        "tests/integration/test_operational_provider_sync.py": "37 passed",
+        "tests/integration/test_external_prediction_recovery.py": "31 passed, including Go TestExternalSettlementPreviewDatabase",
+        "go TestDatabaseSyncRunHistoryPagesAndFilters, TestDatabaseLiveSyncProvidersReportUnknownAsNull, TestDatabaseMarketScopesMatchEveryWord": "PASS"
+      },
+      "web_unit": "34 files, 357 tests passed",
+      "playwright": "109 passed, 37 skipped (backend-only and mobile-only specs); P05 specs run axe with no violations and check 320, 390, 820 and 1440 px for horizontal overflow"
+    },
+    "operating_read_only_measurements": {
+      "audit_log_first_page_ms": 2,
+      "audit_log_keyset_deep_page_ms": 1,
+      "audit_log_filtered_total_ms": {"all_runs": 20, "provider_failed_24h": 20, "search": 39},
+      "live_sync_provider_summary_ms": {"cold": 2806, "warm": 725},
+      "settlement_preview_ms": {"all_dates": 674, "three_days": 43},
+      "market_scopes_ms": {"search": 8, "default": 31}
+    },
+    "screenshots": {
+      "location": ".local/reports/p05 (git-ignored)",
+      "before": "before--data-sync at 1440x1000, 820x1180, 390x844 from 4db7009",
+      "after": "after--data-sync, after--live-sync, after--market-readiness at the same sizes",
+      "data_sync_page_height_px_1440": {"before": 4187, "after": 1786}
+    },
+    "browser_polling": "No timer requests data on the new pages; admin:sync events and manual Refresh only",
+    "not_measured": [
+      "SSE propagation latency, provider quota consumption and CPU, RAM and WAL impact on the operating system: nothing was deployed",
+      "Last-chance claims after the recovery fix: needs deployment"
+    ]
+  },
+  "checkpoint_g_release": {
+    "migrations": "None. All backend changes read existing tables; no schema, index or data change.",
+    "rollback": "Revert the release commits and restart the API and web. Nothing is stored by the new code; the half-time and last-chance fixes only change future ordering and scheduling decisions.",
+    "readiness": {
+      "backend_reliability": {"status": "PARTIALLY_READY", "dependency": "Gate 3 backend release decision; P04 match-day observation review"},
+      "automatic_settlement": {"status": "READY", "dependency": "Gate 3 backend release for the scoped manual action; automatic settlement already operates"},
+      "data_sync_ui": {"status": "PARTIALLY_READY", "dependency": "Depends on the new read APIs, so it ships with the backend release (Gate 2 cannot release it alone)"},
+      "live_sync_ui": {"status": "BLOCKED", "dependency": "P06-01 SSR/backend table contract is not established; Gate 3 also required"},
+      "provider_activation": {"status": "BLOCKED", "dependency": "Gate 4 owner decision for scheduled PitchAPI live polling; nothing activated here"},
+      "historical_identity_backfill": {"status": "BLOCKED", "dependency": "Gate 5 owner decisions for the 121 provisional fixtures with unbound FotMob finals and alternative associations for 433 API-Football-only fixtures"}
+    },
+    "owner_approvals_required": [
+      "Accept the PR (Gate 1)",
+      "Backend and web release of the merged build (Gate 3), with a pre-release logical backup and restore check",
+      "P06-01 contract decision before activating Live Sync in production",
+      "Separate decisions for PitchAPI live scheduling and for identity admissions or backfills"
+    ]
+  },
   "root_causes": {
     "halftime": {
       "layer": "Canonical publication ordering (python live_update_order)",
