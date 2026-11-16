@@ -28,6 +28,9 @@ export const STATUS_LABELS: Record<SyncRun["status"], string> = { QUEUED: "Queue
 
 export const PROVIDER_LABELS: Record<string, string> = { fotmob: "FotMob", pitchapi: "PitchAPI", api_football: "API-Football" };
 
+/** Provider acquisition and recovery operations shown on Live Sync. */
+export const LIVE_HISTORY_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "MVP_SYNC", "RESULT_RECOVERY"];
+
 // Recovery outcomes recorded by product_result_recovery_state, in operator words.
 export const RECOVERY_OUTCOME_LABELS: Record<string, string> = {
   RECOVERED: "Result recovered", CORRECTED: "Result corrected", VERIFIED_UNCHANGED: "Result confirmed",
@@ -56,6 +59,11 @@ export function durationLabel(run: SyncRun, now: number): string {
   const end = run.finished_at ? Date.parse(run.finished_at) : now;
   const seconds = Math.max(0, Math.round((end - Date.parse(run.started_at)) / 1000));
   return seconds < 120 ? `${seconds}s` : `${Math.round(seconds / 60)} min`;
+}
+
+/** "1 operation", "2 operations". */
+export function plural(count: number, word: string): string {
+  return `${count.toLocaleString("en-GB")} ${word}${count === 1 ? "" : "s"}`;
 }
 
 export function countLabel(value: number | null | undefined): string {

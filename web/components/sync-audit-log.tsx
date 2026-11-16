@@ -5,7 +5,7 @@ import { api, ApiError } from "@/lib/api";
 import type { SyncRunHistory, SyncRunHistoryItem, SyncType } from "@/lib/contracts";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
 import { TableScroll } from "@/components/table-scroll";
-import { durationLabel, formatTime, runLabel, runSummary, STATUS_LABELS, syncTypeLabel } from "@/lib/sync-labels";
+import { durationLabel, formatTime, plural, runLabel, runSummary, STATUS_LABELS, syncTypeLabel } from "@/lib/sync-labels";
 
 // The shared, backend-paged sync-run audit log. Filters and page size are sent to
 // the API; nothing is sliced in the browser. Committed admin:sync changes reload
@@ -97,7 +97,7 @@ export function SyncAuditLog({ title, initial, initialFilters = DEFAULT_AUDIT_FI
   const filtered = Boolean(filters.status || filters.window || filters.q || filters.type);
 
   return <section className="run-history" aria-labelledby="audit-log-title" aria-busy={loading}>
-    <header><div><small>Audit log</small><h2 id="audit-log-title">{title}</h2></div>{history && <span role="status">{history.total.toLocaleString("en-GB")} operations</span>}</header>
+    <header><div><small>Audit log</small><h2 id="audit-log-title">{title}</h2></div>{history && <span role="status">{plural(history.total, "operation")}</span>}</header>
     <AuditFilterBar filters={filters} typeOptions={typeOptions} update={update} />
     {newer && <p className="sync-status" role="status">New operations have arrived. <button type="button" className="ml-2 underline" onClick={() => { setCursors([]); void load(filters); }}>Show newest</button></p>}
     {error && <div className="sync-error" role="alert"><strong>Audit log unavailable</strong><span>{error}</span><button type="button" onClick={() => void load(filters, cursor)}>Retry</button></div>}

@@ -8,13 +8,12 @@ import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
 import { laneLabel, syncLane, useSyncAdminState } from "@/hooks/use-sync-admin";
 import { LiveUpdateStatus } from "@/components/live-update-status";
 import { SyncAuditLog } from "@/components/sync-audit-log";
-import { countLabel, formatTime, PROVIDER_LABELS, RECOVERY_OUTCOME_LABELS, runLabel } from "@/lib/sync-labels";
+import { countLabel, formatTime, LIVE_HISTORY_TYPES, plural, PROVIDER_LABELS, RECOVERY_OUTCOME_LABELS, runLabel } from "@/lib/sync-labels";
 
 // Live Sync is the detailed provider monitor: acquisition activity, quotas,
 // cooldowns, association outcomes and provider job history. It reads the same
 // sync runs, work and recovery owners as Data Sync and starts nothing on a timer.
 
-export const LIVE_HISTORY_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "MVP_SYNC", "RESULT_RECOVERY"];
 const WINDOWS: Record<string, string> = { "1h": "Last hour", "24h": "Last 24 hours", "7d": "Last 7 days", "30d": "Last 30 days" };
 
 type Props = { initial: LiveSyncProviders; initialStatus?: SyncRunsResponse; initialHistory?: SyncRunHistory; initialDate: string };
@@ -121,7 +120,7 @@ function ProviderCard({ provider, enabled: on }: { provider: LiveProvider; enabl
       <Metric term="Resources cooling down" value={countLabel(provider.refresh?.cooling_down)} />
       <Metric term="Requests today" value={quota(provider)} />
     </dl>
-    {recovery.length > 0 && <details className="p-3"><summary className="cursor-pointer">Open result recovery · {recovery.reduce((sum, [, count]) => sum + count, 0).toLocaleString("en-GB")} fixtures</summary>
+    {recovery.length > 0 && <details className="p-3"><summary className="cursor-pointer">Open result recovery · {plural(recovery.reduce((sum, [, count]) => sum + count, 0), "fixture")}</summary>
       <ul className="mt-2 text-sm">{recovery.map(([outcome, count]) => <li key={outcome}>{RECOVERY_OUTCOME_LABELS[outcome] ?? outcome}: {count.toLocaleString("en-GB")}</li>)}</ul>
     </details>}
     <details className="px-3 pb-3"><summary className="cursor-pointer text-sm">Technical details</summary><pre className="max-h-64 overflow-auto text-xs">{JSON.stringify(provider, null, 2)}</pre></details>

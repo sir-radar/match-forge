@@ -70,7 +70,7 @@ export function SettlementPanel({ run, disabledReason, onSettle, revision, onPre
     {disabledReason && <p id="settlement-blocked" className="px-3 pb-2 text-sm">{disabledReason}</p>}
     {invalidRange && <p role="alert" className="px-3 pb-2 text-sm">The start date must not be after the end date.</p>}
     {error && <p role="alert" className="px-3 pb-2 text-sm">{error}</p>}
-    {preview && <dl aria-label="Settlement counts for the selected scope">
+    {preview && <dl className="grid-cols-2!" aria-label="Settlement counts for the selected scope">
       <Metric term="Predictions in scope" value={countLabel(preview.total)} />
       <Metric term="Ready to settle now" value={countLabel(preview.eligible)} />
       <Metric term="Settled" value={countLabel(preview.settled + preview.voided)} />

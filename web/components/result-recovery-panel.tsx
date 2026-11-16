@@ -24,7 +24,7 @@ export function ResultRecoveryPanel({ date: initialDate, latest, disabled, onSta
   };
   return <section className="coverage-panel" aria-labelledby="result-recovery-title">
     <header><div><small>Results</small><h2 id="result-recovery-title">Result recovery</h2></div>{latest && <span>Last check {formatTime(latest.finished_at)}</span>}</header>
-    <dl aria-label="Result recovery summary">
+    <dl className="grid-cols-2!" aria-label="Result recovery summary">
       <Metric term="Results missing" value={metric("overdue")} />
       <Metric term="Currently being checked" value={metric("runnable")} />
       <Metric term="Recently recovered" value={metric("recovered")} />
@@ -63,12 +63,12 @@ function FixturePicker({ date, disabled, onRecheck }: { date: string; disabled: 
     <legend className="px-1 text-sm font-semibold">Recheck one fixture</legend>
     <div className="flex flex-wrap items-end gap-3">
       <label className="grid gap-1 text-sm">Search team or competition
-        <input type="search" className="h-9 border px-2" value={search} placeholder="e.g. Arsenal Premier" onChange={(event) => setSearch(event.target.value)} aria-controls="recovery-fixture-options" />
+        <input type="search" className="h-9 border px-2" value={search} placeholder="e.g. Arsenal Premier" onChange={(event) => setSearch(event.target.value)} aria-controls={matches.length > 0 ? "recovery-fixture-options" : undefined} />
       </label>
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={unresolvedOnly} onChange={(event) => setUnresolvedOnly(event.target.checked)} />Only fixtures without a result</label>
     </div>
     {error && <p role="alert" className="text-sm">{error}</p>}
-    {options && <select id="recovery-fixture-options" aria-label="Fixture" size={Math.min(6, Math.max(2, matches.length))} className="w-full border p-1 text-sm"
+    {options && matches.length > 0 && <select id="recovery-fixture-options" aria-label="Fixture" size={Math.min(6, Math.max(2, matches.length))} className="w-full border p-1 text-sm"
       value={selected} onChange={(event) => setSelected(event.target.value)}>
       {matches.map((item) => <option key={item.id} value={item.id}>{item.label} · {item.competition} · {item.kickoff} · {item.statusText}</option>)}
     </select>}

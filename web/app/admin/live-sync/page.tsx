@@ -1,4 +1,5 @@
-import { LIVE_HISTORY_TYPES, LiveSyncAdmin } from "@/components/live-sync-admin";
+import { LiveSyncAdmin } from "@/components/live-sync-admin";
+import { LIVE_HISTORY_TYPES } from "@/lib/sync-labels";
 import { SectionFailure } from "@/components/resolution/section-state";
 import { adminGet } from "@/lib/admin-server";
 import { parseLiveSyncProviders, parseSyncRunHistory, parseSyncRuns } from "@/lib/contracts";

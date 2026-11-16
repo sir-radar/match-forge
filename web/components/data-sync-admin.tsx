@@ -9,7 +9,7 @@ import { ResultRecoveryPanel } from "@/components/result-recovery-panel";
 import { SettlementPanel } from "@/components/settlement-panel";
 import { SyncAuditLog, type AuditFilters } from "@/components/sync-audit-log";
 import { laneLabel, syncLane, useSyncAdminState, type HistoryProvider, type SyncFilters as Filters } from "@/hooks/use-sync-admin";
-import { countLabel, formatTime, runLabel } from "@/lib/sync-labels";
+import { countLabel, formatTime, plural, runLabel } from "@/lib/sync-labels";
 
 // Data Sync is the everyday operations page: are automatic updates working, are
 // results arriving, what needs attention and what to do next. Provider
@@ -114,7 +114,7 @@ function Overview({ runs, coverage, configuration, recovery, now }: { runs: Sync
   const failed = recent.filter((run) => run.status === "FAILED").length;
   const succeeded = recent.filter((run) => run.status === "SUCCEEDED").length;
   const overdue = typeof recovery?.summary.overdue === "number" ? recovery.summary.overdue : null;
-  return <section className="coverage-panel" aria-label="Operational overview"><dl>
+  return <section className="coverage-panel" aria-label="Operational overview"><dl className="lg:grid-cols-4!">
     <Metric term="Automatic updates" value={configuration.operational_sync_interval === "0s" ? "Off" : `Every ${configuration.operational_sync_interval}`} detail={`Last success ${formatTime(lastSuccess(runs, LIVE_TYPES)?.finished_at)}`} />
     <Metric term="Live matches without a score" value={coverage ? countLabel(coverage.missing_live_scores) : "Unknown"} detail="In-play fixtures with no verified score" />
     <Metric term="Results awaiting recovery" value={countLabel(overdue)} detail={recovery ? `Checked ${formatTime(recovery.finished_at)}` : "No recovery run loaded"} />
@@ -133,8 +133,8 @@ function Attention({ runs, coverage, recovery, waiting, now }: { runs: SyncRun[]
   const review = (coverage?.identity_conflicts ?? 0) + (coverage?.source_conflicts ?? 0);
   if (review > 0) items.push({ key: "identity", text: `${review.toLocaleString("en-GB")} identity or result conflicts need review.`, href: "/admin/resolution", action: "Open Resolution Center" });
   const failed = now === null ? 0 : runs.filter((run) => run.status === "FAILED" && now - Date.parse(run.requested_at) <= DAY).length;
-  if (failed > 0) items.push({ key: "failed", text: `${failed} operations failed in the last 24 hours.`, href: "#audit-log-title", action: "Review and retry" });
-  if (waiting && waiting.eligible > 0) items.push({ key: "settlement", text: `${waiting.eligible.toLocaleString("en-GB")} predictions are ready to settle.`, href: "#settlement-title", action: "Settle predictions" });
+  if (failed > 0) items.push({ key: "failed", text: `${plural(failed, "operation")} failed in the last 24 hours.`, href: "#audit-log-title", action: "Review and retry" });
+  if (waiting && waiting.eligible > 0) items.push({ key: "settlement", text: `${plural(waiting.eligible, "prediction")} ${waiting.eligible === 1 ? "is" : "are"} ready to settle.`, href: "#settlement-title", action: "Settle predictions" });
   return <section className="coverage-panel" aria-labelledby="attention-title">
     <header><h2 id="attention-title">Needs attention</h2></header>
     {items.length === 0 ? <p className="p-3">Nothing needs attention right now.</p>

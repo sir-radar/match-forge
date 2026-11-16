@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { screenshots } from "./screenshots";
 
 const coverage = {
   eligible_history: 120000, excluded_history: 430, provisional_fixtures: 300,
@@ -13,82 +14,91 @@ const coverage = {
   pitchapi_history: 90, api_football_requests_used: 100,
   api_football_remaining: 0, api_football_exhausted: true,
 };
+const preview = { total: 1740, settled: 1431, voided: 3, eligible: 3, pending: 306, blocked: { FIXTURE_IDENTITY: 151, CONTEXTUAL_FIXTURE_PROVISIONAL: 63, MATCH_NOT_FINISHED: 45, QUALIFIED_SCORE_UNAVAILABLE: 25 } };
 
 test.beforeEach(async ({ page }) => {
+  const recent = new Date(Date.now() - 2 * 60_000).toISOString();
+  const history = [
+    run("old-1", "FOTMOB_SYNC", "SUCCEEDED", recent),
+    run("old-2", "PITCHAPI_SYNC", "FAILED", recent, "worker lease expired; safe to retry"),
+    run("old-3", "RESULT_RECOVERY", "SUCCEEDED", recent, null, { overdue: 687, runnable: 75, recovered: 4, identity_pending: 133 }),
+  ];
   await page.route("http://127.0.0.1:8080/v1/admin/**", async (route) => {
-    if (route.request().method() === "POST" && route.request().url().endsWith("/sync/history")) {
-      const { provider } = route.request().postDataJSON();
-      await route.fulfill({ status: 202, json: { ...run("provider-history", "HISTORY_BACKFILL", "QUEUED"), parameters: { provider } } });
-      return;
-    }
-    if (route.request().url().endsWith("/sync-runs/provider-history")) {
-      await route.fulfill({ json: { ...run("provider-history", "HISTORY_BACKFILL", "RUNNING"), parameters: { provider: "pitchapi" } } });
-      return;
-    }
+    const url = route.request().url();
     if (route.request().method() === "POST") {
-      await route.fulfill({ status: 202, json: run("new-run", "ALL_DATA", "QUEUED") });
+      const type = url.endsWith("/settle-external-predictions") ? "EXTERNAL_PREDICTION_SETTLEMENT" : "ALL_DATA";
+      await route.fulfill({ status: 202, json: run("new-run", type, "QUEUED", recent) });
       return;
     }
-    if (route.request().url().endsWith("/sync-runs/new-run")) {
-      await route.fulfill({ json: run("new-run", "ALL_DATA", "RUNNING") });
+    if (url.includes("/sync-runs/history")) {
+      const cursor = new URL(url).searchParams.get("cursor");
+      await route.fulfill({ json: { items: history.map((item) => ({ ...item, retryable: item.status === "FAILED" })), page_size: 25, total: 60, next_cursor: cursor ? null : "page-2", observed_at: recent } });
       return;
     }
-    await route.fulfill({ json: {
-      runs: [run("old-run", "OPENFOOTBALL", "SUCCEEDED")], coverage,
-      provider_configuration: {
-        fotmob_enabled: true, pitchapi_enabled: true, operational_sync_interval: "45s",
-      },
-    } });
+    if (url.includes("/sync-runs/new-run")) { await route.fulfill({ json: run("new-run", "ALL_DATA", "RUNNING", recent) }); return; }
+    if (url.includes("/external-settlement/preview")) { await route.fulfill({ json: preview }); return; }
+    await route.fulfill({ json: { runs: history, coverage, provider_configuration: { fotmob_enabled: true, pitchapi_enabled: true, operational_sync_interval: "1m0s" } } });
   });
+  await page.route("http://127.0.0.1:8080/v1/fixtures?**", (route) => route.fulfill({ json: { groups: [] } }));
 });
 
-test("admin data sync exposes fixed actions, coverage, history, and accessible controls", async ({ page }) => {
+test("data sync is concise, accessible and free of routine provider fetch controls", async ({ page }, info) => {
   await page.goto("/admin/data-sync");
   await expect(page.getByRole("heading", { name: "Data Sync", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Run Full Sync" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Historical Coverage" })).toBeVisible();
-  await expect(page.getByText("120,430")).toBeVisible();
-  const accessibility = await new AxeBuilder({ page }).analyze();
-  expect(accessibility.violations).toEqual([]);
-  await page.getByRole("button", { name: "Run Full Sync" }).click();
-  await expect(page.getByText("Running", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Sync OpenFootball" })).toBeDisabled();
+  await expect(page.getByText(/Automatic updates are running/)).toBeVisible();
+  await expect(page.getByText("687 finished matches still have no result.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "View Live Sync" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Sync FotMob|Sync PitchAPI/ })).toHaveCount(0);
+  await expect(page.getByText("3 predictions are ready to settle.")).toBeVisible();
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await screenshots(page, info, "data-sync");
 });
 
-test("provider history has a keyboard-accessible action separate from live sync", async ({ page }) => {
+test("settlement and recovery run with minimal keyboard interaction", async ({ page }) => {
+  const posts: { url: string; body: string | null }[] = [];
+  page.on("request", (request) => { if (request.method() === "POST") posts.push({ url: request.url(), body: request.postData() }); });
   await page.goto("/admin/data-sync");
-  const live = page.getByRole("region", { name: "Live fixtures and scores" });
-  const history = page.getByRole("region", { name: "Historical acquisition" });
-  const action = history.getByRole("button", { name: "Acquire PitchAPI History" });
-  await expect(action).toBeEnabled();
-  await action.focus();
+  const settle = page.getByRole("region", { name: "Settle predictions" });
+  await settle.getByLabel("From").fill("2026-11-14");
+  await settle.getByLabel("To").fill("2026-11-16");
+  await settle.getByRole("button", { name: "Settle Predictions" }).focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("status").filter({ hasText: "PitchAPI History" })).toBeVisible();
-  await expect(live.getByRole("button", { name: "Sync PitchAPI" })).toBeEnabled();
+  await expect.poll(() => posts.find((post) => post.url.endsWith("/settle-external-predictions"))?.body).toBe(JSON.stringify({ from_date: "2026-11-14", date: "2026-11-16" }));
+  const recovery = page.getByRole("region", { name: "Result recovery" });
+  await recovery.getByRole("button", { name: "Retry unresolved results" }).click();
+  await expect.poll(() => posts.some((post) => post.url.endsWith("/sync/result-recovery"))).toBe(true);
 });
 
-test("admin remains usable at mobile width", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== "mobile", "mobile-only assertion");
+test("the audit log pages through the backend and advanced operations stay collapsed", async ({ page }) => {
+  const reads: string[] = [];
+  page.on("request", (request) => { if (request.url().includes("/sync-runs/history")) reads.push(request.url()); });
+  await page.goto("/admin/data-sync");
+  const log = page.getByRole("region", { name: "Recent operations" });
+  await expect(log.getByText("1–3 of 60")).toBeVisible();
+  await log.getByRole("button", { name: "Older" }).click();
+  await expect.poll(() => reads.some((url) => url.includes("cursor=page-2"))).toBe(true);
+  await expect(log.getByRole("button", { name: /^Retry PitchAPI fixtures and scores/ })).toBeEnabled();
+  const advanced = page.getByText("Advanced operations", { exact: true });
+  await expect(page.getByRole("button", { name: "Run full sync" })).toBeHidden();
+  await advanced.focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Run full sync" }).click();
+  await expect(page.getByRole("status").filter({ hasText: /^RunningFull data sync/ })).toBeVisible();
+});
+
+test("data sync fits a 320px screen", async ({ page }, info) => {
+  test.skip(info.project.name !== "mobile", "mobile-only assertion");
   await page.setViewportSize({ width: 320, height: 800 });
   await page.goto("/admin/data-sync");
-  await expect(page.getByRole("navigation", { name: "Mobile navigation" }).getByText("Admin")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Run Full Sync" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Recent sync runs" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Recent operations" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
-  const table = page.getByRole("region", { name: "Recent sync runs table" });
-  await table.focus();
-  expect(await table.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
-  await page.keyboard.press("ArrowRight");
-  await expect.poll(() => table.evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
 });
 
-function run(id: string, type: string, status: string) {
+function run(id: string, type: string, status: string, at: string, error: string | null = null, summary: object = {}) {
   return {
-    run_id: id, sync_type: type, status, requested_at: "2026-09-30T08:00:00Z",
-    started_at: status === "QUEUED" ? null : "2026-09-30T08:00:01Z",
-    finished_at: status === "SUCCEEDED" ? "2026-09-30T08:01:01Z" : null,
-    requested_date: "2026-09-30", parameters: {},
-    summary: status === "SUCCEEDED" ? { matches_inserted: 86, result_conflicts: 1 } : {},
-    error_message: null, log_path: null,
+    run_id: id, sync_type: type, status, requested_at: at,
+    started_at: status === "QUEUED" ? null : at,
+    finished_at: ["SUCCEEDED", "FAILED"].includes(status) ? at : null,
+    requested_date: null, parameters: {}, summary, error_message: error, log_path: null,
   };
 }
