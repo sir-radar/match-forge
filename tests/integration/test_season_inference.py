@@ -82,6 +82,28 @@ def _latest_decision(connection: Connection[Any], match_id: str) -> tuple[Any, .
     ).fetchone()
 
 
+def test_an_inferred_season_is_not_moved_by_a_provider_season_crosswalk(
+    connection: Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A crosswalk maps provider labels "2026/2027" to "2026"; an inferred label is canonical."""
+    from football.product import identity_crosswalks
+
+    sync, competition, snapshot_id, later = _seeded(connection, tmp_path)
+    monkeypatch.setitem(
+        identity_crosswalks.OPERATIONAL_COMPETITION_CROSSWALKS,
+        ("pitchapi", later.provider_competition_id),
+        ("api_football", "0", "Operational", "TST"),
+    )
+    _add_season(connection, competition, "2026/2027", date(2026, 7, 1), date(2027, 6, 30))
+
+    fixture_id = sync._create_provider_scoped_fixture(later, snapshot_id)
+
+    assert fixture_id is not None
+    assert connection.execute(
+        "SELECT season_id FROM football.matches WHERE id=%s", (fixture_id,)
+    ).fetchone() == (stable_id("season", competition, "2026/2027"),)
+
+
 def test_one_dated_covering_season_creates_a_verified_fixture(
     connection: Connection[Any], tmp_path: Path
 ) -> None:
