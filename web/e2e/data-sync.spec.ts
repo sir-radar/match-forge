@@ -56,11 +56,19 @@ test("data sync is concise, accessible and free of routine provider fetch contro
 
 test("settlement and recovery run with minimal keyboard interaction", async ({ page }) => {
   const posts: { url: string; body: string | null }[] = [];
-  page.on("request", (request) => { if (request.method() === "POST") posts.push({ url: request.url(), body: request.postData() }); });
+  const previews: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST") posts.push({ url: request.url(), body: request.postData() });
+    if (request.url().includes("/external-settlement/preview")) previews.push(request.url());
+  });
   await page.goto("/admin/data-sync");
   const settle = page.getByRole("region", { name: "Settle predictions" });
+  // Counts load on the client, so they show only after hydration; a date typed
+  // before then is dropped by the next state update.
+  await expect(settle.getByRole("definition").first()).toBeVisible();
   await settle.getByLabel("From").fill("2026-11-14");
   await settle.getByLabel("To").fill("2026-11-16");
+  await expect.poll(() => previews.some((url) => url.includes("from_date=2026-11-14") && url.includes("date=2026-11-16"))).toBe(true);
   await settle.getByRole("button", { name: "Settle Predictions" }).focus();
   await page.keyboard.press("Enter");
   await expect.poll(() => posts.find((post) => post.url.endsWith("/settle-external-predictions"))?.body).toBe(JSON.stringify({ from_date: "2026-11-14", date: "2026-11-16" }));

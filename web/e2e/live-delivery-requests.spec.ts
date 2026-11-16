@@ -27,6 +27,11 @@ async function countRequests(page: Page, open: () => Promise<void>) {
   await page.clock.install();
   await open();
   await expect.poll(() => streams).toBeGreaterThan(0);
+  // Load-time reloads (for example the audit log's coalesced reload after the
+  // client status read) can land after the stream connects; count them as
+  // initial once no data request has arrived for 1.5 s.
+  let last = -1;
+  await expect.poll(() => { const settled = count === last; last = count; return settled; }, { intervals: [1_500], timeout: 15_000 }).toBe(true);
   const initial = count;
   await page.clock.runFor(10 * 60_000);
   return { initial, recurringPerMinute: (count - initial) / 10, streamRequests: streams };
