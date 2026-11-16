@@ -270,7 +270,7 @@ No new worker. Phase 2 feeds the existing order — verified mapping change,
 retained replay through `reconcile_retained_observation`, canonical publication,
 history qualification — and recovery's own schedule and wake rules decide when.
 Measured on `football_gir_rehearsal`, restored from a `pg_dump` of the operating
-database taken 16 November 2026 01:57 UTC (no provider request was made):
+database started 16 November 2026 00:57 UTC (no provider request was made):
 
 | Measure | Before (`main`) | After (this branch) |
 | --- | ---: | ---: |
@@ -363,3 +363,35 @@ Not done here, for owner decision:
   for the 29 stale copies whose verified twin finished through another provider.
   Showing "safe to resolve automatically" for cases that meet the Phase 2 proof is
   a frontend follow-up.
+
+## Phase 9: validation
+
+Machine-readable results: [rehearsal evidence](global-identity-recovery-rehearsal-2026-11-16.json).
+
+External V2 and V3 on the same restored snapshot (1,721 predictions):
+
+| | V2 | V3 |
+| --- | ---: | ---: |
+| `CONTEXTUAL_MATCH` | 1,300 | 1,314 |
+| `NEEDS_REVIEW` | 246 | 241 |
+| `UNMATCHED` | 86 | 77 |
+| Agreement with verified native bindings | 83 / 83 | 83 / 83 |
+| False associations in 267 negative controls | 0 | 0 |
+| Newly settleable | 38 | 40 |
+
+No prediction V2 matched changed fixture or class. The 14 new matches are
+women's and youth fixtures (CAF and UEFA women's club competitions, French
+Division 1 Féminine, UEFA U19 and U21 qualifiers, Liga Revelação U23), each
+checked by fixture name. Limit: the verified reference set barely covers women's
+and youth fixtures, so the reference agreement says little about V3's gain.
+
+Regression tests (disposable PostgreSQL): Dobrudzha–Etar replay and idempotency;
+different season, a copy another provider observed, and a nearby distinct
+meeting all stay `CONTRADICTORY`; recovery discovery replays the retained final
+with no provider request. Matcher unit tests cover Mamelodi Sundowns vs AS Far
+Rabat, the men's fixture of the same clubs, unmarked competitions (V2 behaviour),
+AS FAR vs FUS Rabat, senior vs youth, and reserve-like tier names ("Liga II",
+"Serie B"). The existing identity, recovery, reconciliation and external suites
+pass. Not covered here: concurrent workers on one fixture beyond the existing
+lock tests, and FK Podgorica vs Budućnost Podgorica (no change touches team
+admission).
