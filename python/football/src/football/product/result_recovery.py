@@ -263,7 +263,7 @@ def discover_unmapped_fixtures(
     rows = connection.execute(
         f"""WITH evidence AS MATERIALIZED (
             SELECT DISTINCT ON (o.provider_match_id) o.provider_match_id,
-                   o.provider_competition_id,o.provider_home_team_id,
+                   o.provider_competition_id,o.provider_competition_name,o.provider_home_team_id,
                    o.provider_away_team_id,o.kickoff_at
             FROM football.product_provider_fixture_observations o
             JOIN football.source_snapshots s ON s.id=o.source_snapshot_id
@@ -274,9 +274,14 @@ def discover_unmapped_fixtures(
               AND o.home_score IS NOT NULL AND o.away_score IS NOT NULL
               -- A provider match already mapped to a fixture is a duplicate identity
               -- for review when it is not this candidate's, never a missing mapping.
+              -- The exception is the provider's own unverified copy, created before its
+              -- teams were admitted: the resolver alone decides whether it is stale.
               AND NOT EXISTS (SELECT 1 FROM football.match_provider_mappings m
                   JOIN football.providers mp ON mp.id=m.provider_id AND mp.code=o.provider_code
-                  WHERE m.provider_match_id=o.provider_match_id AND m.valid_to IS NULL)
+                  JOIN football.product_fixtures bound ON bound.fixture_id=m.match_id
+                  WHERE m.provider_match_id=o.provider_match_id AND m.valid_to IS NULL
+                    AND (m.mapping_method<>'deterministic'
+                         OR bound.identity_status<>'PROVISIONAL'))
             ORDER BY o.provider_match_id,o.observed_at DESC
         ), matched AS (
             SELECT DISTINCT f.fixture_id,e.provider_match_id,f.kickoff_at
@@ -284,6 +289,10 @@ def discover_unmapped_fixtures(
             JOIN football.providers p ON p.code=%(provider)s
             JOIN football.competition_provider_mappings cm ON cm.provider_id=p.id
              AND cm.provider_competition_id=e.provider_competition_id
+             -- ASCII approximation of competition_scope(); proposals only, the
+             -- resolver applies the exact scope.
+             AND cm.provider_competition_scope IN ('', trim(regexp_replace(
+                 lower(COALESCE(e.provider_competition_name,'')),'[^a-z0-9]+',' ','g')))
              AND cm.valid_to IS NULL AND cm.mapping_confidence=1
             JOIN football.product_effective_team_mappings hm ON hm.provider_id=p.id
              AND hm.provider_team_id=e.provider_home_team_id AND hm.valid_to IS NULL

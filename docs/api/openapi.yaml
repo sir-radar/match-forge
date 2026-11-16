@@ -1990,7 +1990,7 @@ components:
       additionalProperties: false
       description: >-
         How the pick is linked to a MatchForge fixture. VERIFIED uses a verified native
-        mapping. CONTEXTUAL_MATCH comes from EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2 (V1 for older decisions) or an
+        mapping. CONTEXTUAL_MATCH comes from EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V3 (V1 or V2 for older decisions) or an
         owner review; it is external-only and never changes canonical fixture identity.
       required: [classification, reason, basis, policy_version, decided_at, candidate_count, fixture_home_team, fixture_away_team, fixture_competition, settlement_eligible, settlement_blocker, evaluation]
       properties:

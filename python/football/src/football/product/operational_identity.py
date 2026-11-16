@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
 
+from football.product.competition_identity import competition_scope
 from football.product.domain import (
     fixture_identity,
     normalize_team_name,
@@ -34,6 +35,9 @@ from football.product.reviewed_schedule import (
 from football.providers.fotmob import FotmobLiveScore
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
+# A provider may move a kickoff by days; a longer move stays in identity review.
+REVISED_KICKOFF_WINDOW = timedelta(days=7)
+
 
 class OperationalIdentityMixin(OperationalSeasonMixin):
     """Resolve provider fixtures to canonical fixtures and teams."""
@@ -46,6 +50,37 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         if table == "match_provider_mappings":
             return stable_id("provider-scoped-match", self.provider_code, provider_value)
         raise ValueError(f"unsupported provider mapping table: {table}")
+
+    def _competition_scope(self, row: FixtureObservation) -> str:
+        """The normalized competition name a scoped competition mapping must carry."""
+        return competition_scope(row.provider_competition_name)
+
+    def _scoped_native_competition(self, row: FixtureObservation) -> bool:
+        """True when this native competition ID is mapped per competition name."""
+        return (
+            self.connection.execute(
+                """SELECT 1 FROM football.competition_provider_mappings mapping
+                   JOIN football.providers provider ON provider.id = mapping.provider_id
+                   WHERE provider.code = %s AND mapping.provider_competition_id = %s
+                     AND mapping.provider_competition_scope <> '' AND mapping.valid_to IS NULL
+                   LIMIT 1""",
+                (self.provider_code, row.provider_competition_id),
+            ).fetchone()
+            is not None
+        )
+
+    def _provider_scoped_competition(self, row: FixtureObservation) -> UUID:
+        """Provisional competition for an unmapped native ID, kept apart per scope."""
+        if self._scoped_native_competition(row):
+            return stable_id(
+                "provider-scoped-competition",
+                self.provider_code,
+                row.provider_competition_id,
+                self._competition_scope(row),
+            )
+        return self._provider_scoped_identity(
+            "competition_provider_mappings", row.provider_competition_id
+        )
 
     def _mapped_or_scoped_team(self, provider_team_id: str) -> UUID:
         with self.connection.cursor() as cursor:
@@ -71,6 +106,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                    JOIN football.product_competitions competition
                      ON competition.competition_id = mapping.competition_id
                    WHERE provider.code = %s AND mapping.provider_competition_id = %s
+                     AND mapping.provider_competition_scope IN ('', %s)
                      AND mapping.valid_to IS NULL AND mapping.mapping_confidence = 1
                      AND football.product_mapping_trusted(
                          'competition', mapping.id, mapping.competition_id)
@@ -83,6 +119,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 (
                     self.provider_code,
                     row.provider_competition_id,
+                    self._competition_scope(row),
                     row.provider_home_team_id,
                     row.provider_away_team_id,
                 ),
@@ -144,14 +181,18 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 read_column = (
                     "effective_team_id" if table == "team_provider_mappings" else canonical_column
                 )
+                scoped = table == "competition_provider_mappings"
+                scope_filter = "AND mapping.provider_competition_scope IN ('', %s)"
                 cursor.execute(
                     f"""SELECT mapping.{read_column}
                           FROM football.{read_table} mapping
                           JOIN football.providers provider ON provider.id = mapping.provider_id
                          WHERE provider.code = %s
                            AND mapping.{provider_column} = %s
-                           AND mapping.valid_to IS NULL""",
-                    (self.provider_code, provider_value),
+                           AND mapping.valid_to IS NULL
+                           {scope_filter if scoped else ""}""",
+                    (self.provider_code, provider_value)
+                    + ((self._competition_scope(row),) if scoped else ()),
                 )
                 existing = cursor.fetchone()
                 if (
@@ -190,7 +231,9 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             or incoming.row.status != "SCHEDULED"
         ):
             return None
-        label = self._canonical_crosswalk_season_label(row, (None, "VERIFIED"), previous.season)
+        label = self._canonical_crosswalk_season_label(
+            row, (None, "VERIFIED"), previous.season, competition
+        )
         if stable_id("season", competition, label) != season:
             return None
         if incoming.row.observed_at <= updated:
@@ -578,17 +621,12 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                     WHERE NOT EXISTS (SELECT 1 FROM football.product_fixtures existing
                                       WHERE existing.fixture_id = history.fixture_id)
                 ) fixture
-                JOIN football.product_effective_team_aliases home
-                  ON home.team_id = fixture.home_team_id
-                 AND home.provider_code = %s AND home.provider_team_id = %s
-                JOIN football.product_effective_team_aliases away
-                  ON away.team_id = fixture.away_team_id
-                 AND away.provider_code = %s AND away.provider_team_id = %s
                 JOIN football.competition_provider_mappings competition_mapping
                   ON competition_mapping.competition_id = fixture.competition_id
                 JOIN football.providers provider
                   ON provider.id = competition_mapping.provider_id AND provider.code = %s
                 WHERE competition_mapping.provider_competition_id = %s
+                  AND competition_mapping.provider_competition_scope IN ('', %s)
                   AND competition_mapping.valid_to IS NULL
                   AND competition_mapping.mapping_method IN (
                       'explicit_crosswalk', 'manual', 'deterministic'
@@ -615,11 +653,8 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                     row.kickoff_at - timedelta(days=1),
                     row.kickoff_at + timedelta(days=1),
                     self.provider_code,
-                    row.provider_home_team_id,
-                    self.provider_code,
-                    row.provider_away_team_id,
-                    self.provider_code,
                     row.provider_competition_id,
+                    self._competition_scope(row),
                     row.provider_home_team_id,
                     row.provider_away_team_id,
                     row.kickoff_at - self.kickoff_tolerance,
@@ -810,9 +845,14 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                     fixture_id,
                 ),
             )
+            scope = self._competition_scope(row)
+            write_scope = scope if self._scoped_native_competition(row) else ""
             for table, identity_column, canonical_column, provider_value, canonical_value in (
                 entities[:1] if competition_only else entities
             ):
+                scoped = table == "competition_provider_mappings"
+                scope_filter = "AND provider_competition_scope IN ('', %s)" if scoped else ""
+                scope_value: tuple[str, ...] = (scope,) if scoped else ()
                 read_table = (
                     "product_effective_team_mappings"
                     if table == "team_provider_mappings"
@@ -831,8 +871,9 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 cursor.execute(
                     f"""SELECT {read_column}, mapping_method, {canonical_column}, {trust}
                          FROM football.{read_table}
-                         WHERE provider_id = %s AND {identity_column} = %s AND valid_to IS NULL""",
-                    (provider_id, provider_value),
+                         WHERE provider_id = %s AND {identity_column} = %s AND valid_to IS NULL
+                         {scope_filter}""",
+                    (provider_id, provider_value, *scope_value),
                 )
                 existing = cursor.fetchone()
                 if existing is not None:
@@ -849,7 +890,11 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                         and not corrected
                         and not admitted
                     ):
-                        provisional_id = self._provider_scoped_identity(table, provider_value)
+                        provisional_id = (
+                            self._provider_scoped_competition(row)
+                            if scoped
+                            else self._provider_scoped_identity(table, provider_value)
+                        )
                         if mapping_method != "manual" and (
                             mapping_method != "explicit_crosswalk" or existing[0] != provisional_id
                         ):
@@ -858,16 +903,16 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                             f"""UPDATE football.{table}
                                    SET valid_to = %s, last_seen_at = GREATEST(last_seen_at, %s)
                                  WHERE provider_id = %s AND {identity_column} = %s
-                                   AND valid_to IS NULL""",
-                            (mapping_at, mapping_at, provider_id, provider_value),
+                                   AND valid_to IS NULL {scope_filter}""",
+                            (mapping_at, mapping_at, provider_id, provider_value, *scope_value),
                         )
                     else:
                         cursor.execute(
                             f"""UPDATE football.{table}
                                    SET last_seen_at = GREATEST(last_seen_at, %s)
                                  WHERE provider_id = %s AND {identity_column} = %s
-                                   AND valid_to IS NULL""",
-                            (row.observed_at, provider_id, provider_value),
+                                   AND valid_to IS NULL {scope_filter}""",
+                            (row.observed_at, provider_id, provider_value, *scope_value),
                         )
                         continue
                 cursor.execute(
@@ -875,7 +920,9 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                             {canonical_column}, provider_id, {identity_column},
                             valid_from, first_seen_at, last_seen_at,
                             mapping_method, mapping_confidence, source_snapshot_id
-                         ) VALUES (%s, %s, %s, %s, %s, %s, %s, 1, %s)""",
+                            {", provider_competition_scope" if scoped else ""}
+                         ) VALUES (%s, %s, %s, %s, %s, %s, %s, 1, %s
+                            {", %s" if scoped else ""})""",
                     (
                         canonical_value,
                         provider_id,
@@ -885,6 +932,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                         max(mapping_at, row.observed_at),
                         mapping_method,
                         snapshot_id,
+                        *((write_scope,) if scoped else ()),
                     ),
                 )
             team_aliases = (
@@ -949,17 +997,16 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                      JOIN football.providers provider ON provider.id = mapping.provider_id
                     WHERE provider.code = %s
                       AND mapping.provider_competition_id = %s
+                      AND mapping.provider_competition_scope IN ('', %s)
                       AND mapping.valid_to IS NULL
                       AND mapping.mapping_confidence = 1""",
-                (self.provider_code, row.provider_competition_id),
+                (self.provider_code, row.provider_competition_id, self._competition_scope(row)),
             )
             mapped_competition = cursor.fetchone()
         competition_id = (
             cast(UUID, mapped_competition[0])
             if mapped_competition is not None
-            else stable_id(
-                "provider-scoped-competition", self.provider_code, row.provider_competition_id
-            )
+            else self._provider_scoped_competition(row)
         )
         with self.connection.cursor() as cursor:
             cursor.execute(
@@ -1003,7 +1050,9 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             )
             return None
         source_season_label = season_label
-        season_label = self._canonical_crosswalk_season_label(row, metadata, season_label)
+        season_label = self._canonical_crosswalk_season_label(
+            row, metadata, season_label, competition_id
+        )
         season_id = stable_id("season", competition_id, season_label)
         home_id = self._mapped_or_scoped_team(row.provider_home_team_id)
         away_id = self._mapped_or_scoped_team(row.provider_away_team_id)
@@ -1333,7 +1382,12 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         ).fetchone()
         if target is None or self._candidate_mapping_conflict(row, target) is not None:
             return
-        members = [member for member in self._retained_fixture_members(row) if member != fixture_id]
+        moves: list[tuple[UUID, ReviewedScheduleMove | None]] = [
+            (member, None) for member in self._retained_fixture_members(row) if member != fixture_id
+        ]
+        revised = self._revised_provisional_member(row, target)
+        if revised is not None:
+            moves.append((revised.member, revised))
         quarantine = self.connection.execute(
             """SELECT canonical_real_fixture_id,evidence_sha256
                FROM football.fixture_identity_resolutions WHERE member_fixture_id=%s AND active
@@ -1342,7 +1396,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                  AND evidence_json->'member_fixture_ids'=jsonb_build_array(%s::text)""",
             (fixture_id, fixture_id),
         ).fetchone()
-        if not members and quarantine is None:
+        if not moves and quarantine is None:
             return
         decision = self._record_mapping_decision(
             row,
@@ -1350,11 +1404,12 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             fixture_id,
             "AUTO_ACCEPTED",
             "admitted native IDs identify retained fixture members",
-            {"rule": "admitted_competition_home_away_exact_kickoff_native_fixture_id"},
+            {"rule": "admitted_competition_home_away_exact_kickoff_native_fixture_id"}
+            | ({"revised_kickoff_member": revised.evidence} if revised is not None else {}),
         )
-        for member in members:
+        for member, move in moves:
             try:
-                self._resolve_reviewed_member(member, target, row, snapshot, decision)
+                self._resolve_reviewed_member(member, target, row, snapshot, decision, move=move)
             except ValueError as error:
                 reason = str(error).splitlines()[0]
                 if reason != "retained fixture member contradicts reviewed context":
@@ -1398,3 +1453,92 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                     f"admitted-native-ids:{decision}",
                 ),
             )
+
+    def _revised_provisional_member(
+        self, row: FixtureObservation, target: Sequence[Any]
+    ) -> ReviewedScheduleMove | None:
+        """This native's own provisional copy, left behind at a revised kickoff.
+
+        The copy was created before the provider's teams were admitted, so it holds
+        provider-scoped teams and the native binding. It is the target's duplicate only
+        when nothing but this native ever described it, it has no result or history,
+        it agrees with the target on competition, season and admitted teams, and no
+        other meeting of the same teams is near either kickoff.
+        """
+        member = stable_id("provider-scoped-match", self.provider_code, row.provider_match_id)
+        target_id, competition, home, away = target[:4]
+        found = self.connection.execute(
+            """SELECT f.kickoff_at,f.home_team_id,f.away_team_id,m.season_id
+               FROM football.product_fixtures f
+               JOIN football.matches m ON m.id=f.fixture_id
+               JOIN football.matches t ON t.id=%(target)s AND t.season_id=m.season_id
+               JOIN football.match_provider_mappings b ON b.match_id=f.fixture_id
+                AND b.valid_to IS NULL AND b.provider_match_id=%(native)s
+               JOIN football.providers p ON p.id=b.provider_id AND p.code=%(provider)s
+               WHERE f.fixture_id=%(member)s AND f.identity_status='PROVISIONAL'
+                 AND f.competition_id=%(competition)s AND f.kickoff_at<>%(kickoff)s
+                 AND f.kickoff_at BETWEEN %(kickoff)s-%(window)s AND %(kickoff)s+%(window)s
+                 AND f.status IN ('SCHEDULED','POSTPONED') AND f.home_score IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM football.product_team_match_history h
+                     WHERE h.fixture_id=f.fixture_id)
+                 AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions r
+                     WHERE r.member_fixture_id=f.fixture_id AND r.active)
+                 AND NOT EXISTS (SELECT 1 FROM football.match_provider_mappings other
+                     WHERE other.match_id=f.fixture_id AND other.valid_to IS NULL
+                       AND other.id<>b.id)
+                 AND EXISTS (SELECT 1 FROM football.product_provider_fixture_observations o
+                     WHERE o.canonical_fixture_id=f.fixture_id AND o.kickoff_at=f.kickoff_at)
+                 AND NOT EXISTS (SELECT 1 FROM football.product_provider_fixture_observations o
+                     WHERE o.canonical_fixture_id=f.fixture_id
+                       AND (o.provider_code,o.provider_match_id,o.provider_competition_id,
+                            o.provider_home_team_id,o.provider_away_team_id)
+                           IS DISTINCT FROM (%(provider)s,%(native)s,%(provider_competition)s,
+                                             %(provider_home)s,%(provider_away)s))
+                 AND NOT EXISTS (SELECT 1 FROM football.match_provider_mappings taken
+                     WHERE taken.match_id=%(target)s AND taken.provider_id=p.id
+                       AND taken.valid_to IS NULL)
+                 AND NOT EXISTS (SELECT 1 FROM football.product_fixtures near
+                     JOIN football.matches nm ON nm.id=near.fixture_id
+                     WHERE near.fixture_id NOT IN (f.fixture_id,%(target)s)
+                       AND nm.season_id=m.season_id AND near.competition_id=f.competition_id
+                       AND near.home_team_id IN (%(home)s,f.home_team_id)
+                       AND near.away_team_id IN (%(away)s,f.away_team_id)
+                       AND (near.kickoff_at BETWEEN f.kickoff_at-%(window)s
+                                                AND f.kickoff_at+%(window)s
+                            OR near.kickoff_at BETWEEN %(kickoff)s-%(window)s
+                                                   AND %(kickoff)s+%(window)s))""",
+            {
+                "member": member,
+                "target": target_id,
+                "native": row.provider_match_id,
+                "provider": self.provider_code,
+                "competition": competition,
+                "kickoff": row.kickoff_at,
+                "window": REVISED_KICKOFF_WINDOW,
+                "provider_competition": row.provider_competition_id,
+                "provider_home": row.provider_home_team_id,
+                "provider_away": row.provider_away_team_id,
+                "home": home,
+                "away": away,
+            },
+        ).fetchone()
+        if found is None:
+            return None
+        old_kickoff, member_home, member_away, season = found
+        scoped = self._provider_scoped_identity
+        if member_home not in {home, scoped("team_provider_mappings", row.provider_home_team_id)}:
+            return None
+        if member_away not in {away, scoped("team_provider_mappings", row.provider_away_team_id)}:
+            return None
+        return ReviewedScheduleMove(
+            member,
+            old_kickoff,
+            {
+                "member_fixture_id": str(member),
+                "representative_fixture_id": str(target_id),
+                "season_id": str(season),
+                "previous_kickoff_at": old_kickoff.isoformat(),
+                "revised_kickoff_at": row.kickoff_at.isoformat(),
+                "rule": "own_provisional_native_copy_at_revised_kickoff",
+            },
+        )

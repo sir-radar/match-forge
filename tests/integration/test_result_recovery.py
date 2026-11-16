@@ -33,7 +33,11 @@ from football.product.result_recovery import (
 from football.product.sync import ProductSync
 from football.providers.pitchapi import PitchApiResponse, normalize_pitchapi_matches
 
-from tests.integration.test_operational_provider_sync import seed_reviewed_operational_fixture
+from tests.integration.test_operational_provider_sync import (
+    fotmob_final,
+    seed_reviewed_operational_fixture,
+    seed_stale_provisional_link,
+)
 from tests.integration.test_operational_recovery import (
     recovery_connection as recovery_connection,
 )
@@ -564,6 +568,45 @@ def test_provider_match_mapped_to_another_fixture_is_not_discovered(
     assert (
         discover_unmapped_fixtures(
             recovery_connection, "pitchapi", RecoveryRequest(4), sync.kickoff_tolerance
+        )
+        == []
+    )
+
+
+def test_final_bound_to_a_stale_provisional_copy_is_recovered_once(
+    recovery_connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    """Dobrudzha vs Etar: the retained 2-2 reaches the verified fixture by replay."""
+    fotmob, provisional, survivor, _, _, _, revised, _ = seed_stale_provisional_link(
+        recovery_connection, tmp_path
+    )
+    final, snapshot = fotmob_final(fotmob, revised, revised + timedelta(hours=2), (2, 2))
+    assert fotmob._store_observation(final, snapshot, None)
+    recovery_connection.commit()
+    discovered = discover_unmapped_fixtures(
+        recovery_connection, "fotmob", RecoveryRequest(4), fotmob.kickoff_tolerance
+    )
+    assert [(f.fixture_id, f.provider_match_id) for f in discovered] == [(survivor, "5874272")]
+
+    def no_request(_day: date) -> Any:
+        raise AssertionError("retained evidence suffices; no provider request")
+
+    report = recover_provider_results(fotmob, no_request, normalize_pitchapi_matches, limit=4)
+
+    assert report["recovered"] == 1, report
+    assert recovery_connection.execute(
+        "SELECT status,home_score,away_score FROM football.product_fixtures WHERE fixture_id=%s",
+        (survivor,),
+    ).fetchone() == ("FINISHED", 2, 2)
+    assert recovery_connection.execute(
+        """SELECT representative_fixture_id FROM football.fixture_identity_resolutions
+           WHERE member_fixture_id=%s AND active""",
+        (provisional,),
+    ).fetchone() == (survivor,)
+    recovery_connection.commit()
+    assert (
+        discover_unmapped_fixtures(
+            recovery_connection, "fotmob", RecoveryRequest(4), fotmob.kickoff_tolerance
         )
         == []
     )

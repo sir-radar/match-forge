@@ -8,11 +8,16 @@ catalogue, and requires exactly one fixture to survive.
 from __future__ import annotations
 
 import re
-import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Literal
 
+from football.product.competition_identity import WOMEN_WORDS as _WOMEN
+from football.product.competition_identity import (
+    competition_markers,
+    competition_name_key,
+    fold,
+)
 from football.product.domain import normalize_team_name
 
 NameRule = Literal["EXACT", "VARIANT"]
@@ -24,9 +29,6 @@ _AFFIXES = frozenset(
     | {"nk", "ks", "sd", "ca", "cfc", "kv", "kfc", "calcio"}
     | {"ik", "ff", "il", "aif", "tc", "sl", "us", "ss", "jk", "hnk", "hsk", "ofk", "pfc"}
     | {"fbc", "vfb", "vfl", "ssv", "bsc"}
-)
-_WOMEN = frozenset(
-    {"w", "women", "womens", "woman", "ladies", "fem", "femenino", "feminine", "wfc", "lfc"}
 )
 _RESERVE = frozenset({"ii", "reserve", "reserves", "res", "jong"})
 _TOKEN_VARIANTS = {
@@ -43,10 +45,6 @@ _TOKEN_VARIANTS = {
     "bucharest": "bucuresti",
     "kiev": "kyiv",
 }
-# Letters NFKD does not decompose into a base letter and a combining mark.
-_TRANSLITERATION = str.maketrans(
-    {"æ": "ae", "ø": "o", "œ": "oe", "ß": "ss", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "ı": "i"}
-)
 # German and Scandinavian vowels are printed as "ae", "oe", "ue" and "aa" by some
 # sources and as single letters by others; names compare on the single-letter form.
 _DIGRAPHS = re.compile(r"(?<=[a-z])([aou])e|(a)a")
@@ -76,11 +74,6 @@ class NameForm:
     @property
     def words(self) -> tuple[str, ...]:
         return tuple(word for word, _ in self.core)
-
-
-def fold(text: str) -> str:
-    decomposed = unicodedata.normalize("NFKD", text.casefold().translate(_TRANSLITERATION))
-    return "".join(character for character in decomposed if not unicodedata.combining(character))
 
 
 @lru_cache(maxsize=65536)
@@ -223,6 +216,8 @@ class CompetitionContext:
     division: int | None = None
     cup: bool = False
     name: tuple[str, ...] = ()
+    # Women's and age-group markers the competition text prints for both teams.
+    markers: frozenset[str] = frozenset()
 
 
 def competition_context(text: str, countries: frozenset[str]) -> CompetitionContext:
@@ -242,6 +237,7 @@ def competition_context(text: str, countries: frozenset[str]) -> CompetitionCont
         division=int(division[1]) if division else None,
         cup=any(word in _CUP_WORDS for word in rest),
         name=tuple(rest),
+        markers=competition_markers(text),
     )
 
 
@@ -274,7 +270,11 @@ def competition_relation(
     if _structured_conflict(source, target, international, competition_type, division):
         return "CONFLICT"
     target_name = tuple(re.findall(r"[a-z0-9]+", fold(name)))
-    if source.name and (source.name == target_name or _contains(target_name, source.name)):
+    if source.name and (
+        source.name == target_name
+        or _contains(target_name, source.name)
+        or competition_name_key(" ".join(source.name)) == competition_name_key(name)
+    ):
         return "MATCH"
     if source.country or source.international:
         return "COMPATIBLE"

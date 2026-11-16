@@ -1,0 +1,373 @@
+{
+  "code": {
+    "after": "ft/global-identity-recovery",
+    "before": "main 92ac1ea"
+  },
+  "database": "football_gir_rehearsal, restored from pg_dump of the operating database started 2026-11-16T00:57Z (01:57 Africa/Lagos)",
+  "date": "2026-11-16",
+  "external_v2_v3": {
+    "changes": [
+      {
+        "away_team": "PSV/Eindhoven W",
+        "competition": "UEFA Europa Cup - Women",
+        "home_team": "Fortuna Hjørring..",
+        "prediction_id": "0758d6ee-14e0-5772-8b9b-b04b942f0d46",
+        "source": "r2bet",
+        "v2": [
+          "NEEDS_REVIEW",
+          "OPPONENT_UNCONFIRMED"
+        ],
+        "v3": [
+          "CONTEXTUAL_MATCH",
+          "UNIQUE_SAME_DAY"
+        ],
+        "v3_fixture_id": "e27b64b1-004b-546f-9d6d-ed9668bed98f"
+      },
+      {
+        "away_team": "Wolfsburg",
+        "competition": "UEFA Champions League Woman",
+        "home_team": "Sturm Graz",
+        "prediction_id": "0bd071c2-439a-5609-aa77-849ffc45f1c0",
+        "source": "matchoutlook",
+        "v2": [
+          "UNMATCHED",
+          "NO_CORRESPONDING_FIXTURE"
+        ],
+        "v3": [
+          "CONTEXTUAL_MATCH",
+          "UNIQUE_SAME_DAY"
+        ],
+        "v3_fixture_id": "d21833b0-4657-5ce6-b198-91a0ca8afa5d"
+      },
+      {
+        "away_team": "HJK Helsinki",
+        "competition": "UEFA Champions League Woman",
+        "home_team": "SK Brann",
+        "prediction_id": "414127b8-58ca-5e72-82c0-eaae1d1e94b7",
+        "source": "matchoutlook",
+        "v2": [
+          "UNMATCHED",
+          "NO_CORRESPONDING_FIXTURE"
+        ],
+        "v3": [
+          "CONTEXTUAL_MATCH",
+          "UNIQUE_SAME_DAY"
+        ],
+        "v3_fixture_id": "ea14f155-e766-54fe-b0fb-db0d5df5978d"
+      },
+      {
+        "away_team": "Heart of Midlothian",
+        "competition": "UEFA Champions League Woman",
+        "home_team": "Real Sociedad",
+        "prediction_id": "b177723d-785f-5096-a550-09cafd2fc6ec",
+        "source": "matchoutlook",
+        "v2": [
+          "UNMATCHED",
+          "ONE_TEAM_ONLY"
+        ],
+        "v3": [
+          "NEEDS_REVIEW",
+          "OPPONENT_UNCONFIRMED"
+        ],
+        "v3_fixture_id": null
+      },
+      {
+        "away_team": "Paris Saint Germa..",
+        "competition": "FRA Feminine Division 1",
+        "home_team": "FC Fleury 91 W",
+        "prediction_id": "1487caf8-8dc9-5335-bd0f-29067e8d996c",
+        "source": "r2bet",
+        "v2": [
+          "NEEDS_REVIEW",
+          "OPPONENT_UNCONFIRMED"
+        ],
+        "v3": [
+          "CONTEXTUAL_MATCH",
+          "UNIQUE_SAME_DAY"
+        ],
+        "v3_fixture_id": "56d0bdf0-0a07-5a2b-aab4-22140d109089"
+      },
+      {
+        "away_team": "Paris Saint Germa..",
+        "competition": "FRA Feminine Division 1",
+        "home_team": "FC Fleury 91 W",
+        "prediction_id": "89e0ab27-b58e-5677-89c1-009e5b47d596",
+        "source": "r2bet",
+        "v2": [
+          "UNMATCHED",
+          "ONE_TEAM_ONLY"
+        ],
+        "v3": [
+          "CONTEXTUAL_MATCH",
+          "UNIQUE_ADJACENT_DAY"
+        ],
+        "v3_fixture_id": "56d0bdf0-0a07-5a2b-aab4-22140d109089"
+      },
+      {
+        "away_team": "Gibraltar",
+        "competition": "U21 European Champions Qualifier",
+        "home_team": "Azerbaijan U21",
+        "prediction_id": "060ea157-3d4f-59d1-ba32-95b015e051cb",
+        "source": "matchoutlook",
+        "v2": [
+          "NEEDS_REVIEW",
+          "OPPONENT_UNCONFIRMED"
+        ],
+        "v3": [
+          "CONTEXTUAL_MATCH",
+          "UNIQUE_SAME_DAY"
+        ],
+        "v3_fixture_id": "1aef0eb0-d332-5086-a778-43036a364746"
+      },
+      {
+        "away_team": "North Macedonia U..",
+        "competition": "UEFA U21 Championship - ..",
+        "home_team": "Sweden U21",
+        "prediction_id": "4ce4bc60-318e-563b-ba89-efa21ee56179",
+        "source": "r2bet",
+        "v2": [
+          "UNMATCHED",
+          "ONE_TEAM_ONLY"
+        ],
+        "v3": [
+          "CONTEXTUAL_MATCH",
+          "UNIQUE_ADJACENT_DAY"
+        ],
+        "v3_fixture_id": "12b83d13-6518-5ffd-a291-ad8f62705c80"
+      },
+      {
+        "away_team": "Greece U21",
+        "competition": "UEFA U21 Championship - ..",
+        "home_team": "Northern Ireland..",
+        "prediction_id": "8a1c65b7-ab51-5656-8354-f03648882684",
+        "source": "r2bet",
+        "v2": [
+          "NEEDS_REVIEW",
+          "OPPONENT_UNCONFIRMED"
+        ],
+        "v3": [
+          "CONTEXTUAL_MATCH",
+          "UNIQUE_SAME_DAY"
+        ],
+        "v3_fixture_id": "78428b0d-a1aa-523b-b84d-b502444482ee"
+      },
+      {
+        "away_team": "Estrela Amadora",
+        "competition": "Portugal U23 Championship",
+        "home_team": "Torreense U23",
+        "prediction_id": "80067748-e4a4-5433-96b5-43366a4f7030",
+        "source": "matchoutlook",
+        "v2": [
+          "NEEDS_REVIEW",
+          "OPPONENT_UNCONFIRMED"
+        ],
+        "v3": [
+          "CONTEXTUAL_MATCH",
+          "UNIQUE_SAME_DAY"
+        ],
+        "v3_fixture_id": "913aa3e4-9637-57ac-9797-ad786ea415c1"
+      },
+      {
+        "away_team": "Felgueiras 1932",
+        "competition": "Portugal U23 Championship",
+        "home_team": "Gil Vicente",
+        "prediction_id": "1770d16c-84e0-5dae-98c1-7abb8b6f6356",
+        "source": "matchoutlook",
+        "v2": [
+          "UNMATCHED",
+          "ONE_TEAM_ONLY"
+        ],
+        "v3": [
+          "CONTEXTUAL_MATCH",
+          "UNIQUE_SAME_DAY"
+        ],
+        "v3_fixture_id": "92cd2023-edf9-5efd-abba-e5f12a507eec"
+      },
+      {
+        "away_team": "Famalicao U23",
+        "competition": "Portugal U23 Championship",
+        "home_team": "Penafiel",
+        "prediction_id": "c074e60d-d144-50aa-a0cb-353ed27e9991",
+        "source": "matchoutlook",
+        "v2": [
+          "NEEDS_REVIEW",
+          "OPPONENT_UNCONFIRMED"
+        ],
+        "v3": [
+          "CONTEXTUAL_MATCH",
+          "UNIQUE_SAME_DAY"
+        ],
+        "v3_fixture_id": "7cfbc85f-1a6e-522c-b4fd-14e792a3b3ed"
+      },
+      {
+        "away_team": "Austria Wien",
+        "competition": "UEFA Champions League Woman",
+        "home_team": "SL Benfica Lisbon Women",
+        "prediction_id": "307a3873-12c8-59f9-97bc-768b576359bf",
+        "source": "matchoutlook",
+        "v2": [
+          "UNMATCHED",
+          "ONE_TEAM_ONLY"
+        ],
+        "v3": [
+          "NEEDS_REVIEW",
+          "DATE_OFFSET"
+        ],
+        "v3_fixture_id": null
+      },
+      {
+        "away_team": "Sweden",
+        "competition": "International U19 European Championship",
+        "home_team": "Germany U19",
+        "prediction_id": "60eb0d07-84fe-5b61-8431-a823accb4d3e",
+        "source": "matchoutlook",
+        "v2": [
+          "UNMATCHED",
+          "ONE_TEAM_ONLY"
+        ],
+        "v3": [
+          "NEEDS_REVIEW",
+          "DATE_OFFSET"
+        ],
+        "v3_fixture_id": null
+      },
+      {
+        "away_team": "Denmark U19",
+        "competition": "International U19 European Championship",
+        "home_team": "Georgia",
+        "prediction_id": "b0f7264b-49b2-5ca0-9d3e-44f286c74648",
+        "source": "matchoutlook",
+        "v2": [
+          "NEEDS_REVIEW",
+          "OPPONENT_UNCONFIRMED"
+        ],
+        "v3": [
+          "CONTEXTUAL_MATCH",
+          "UNIQUE_SAME_DAY"
+        ],
+        "v3_fixture_id": "1daea5e1-c081-5728-b35d-97e53118d37a"
+      },
+      {
+        "away_team": "Sweden",
+        "competition": "International U19 European Championship",
+        "home_team": "Germany U19",
+        "prediction_id": "7b527b63-fb3d-5518-98c1-7629c9f9b233",
+        "source": "matchoutlook",
+        "v2": [
+          "NEEDS_REVIEW",
+          "OPPONENT_UNCONFIRMED"
+        ],
+        "v3": [
+          "CONTEXTUAL_MATCH",
+          "UNIQUE_SAME_DAY"
+        ],
+        "v3_fixture_id": "6e8ef2b9-f032-59e6-b09d-d8fe638522b0"
+      },
+      {
+        "away_team": "AS Far Rabat",
+        "competition": "Clubs CAF Champions League Women",
+        "home_team": "Mamelodi Sundowns",
+        "prediction_id": "e3026515-f4cb-5013-a011-f352b8584d47",
+        "source": "matchoutlook",
+        "v2": [
+          "UNMATCHED",
+          "NO_CORRESPONDING_FIXTURE"
+        ],
+        "v3": [
+          "CONTEXTUAL_MATCH",
+          "UNIQUE_SAME_DAY"
+        ],
+        "v3_fixture_id": "4d9fc7ea-4741-50c7-99d8-db1f2ef0788f"
+      }
+    ],
+    "limits": "Reference bindings are the 89 predictions with verified native IDs; V3's new matches are women's and youth fixtures, which that set barely covers, so each was checked by fixture name.",
+    "newly_settleable": {
+      "v2": 38,
+      "v3": 40
+    },
+    "previously_matched_changed": 0,
+    "total": 1721,
+    "v2": {
+      "CONTEXTUAL_MATCH": 1300,
+      "NEEDS_REVIEW": 246,
+      "UNMATCHED": 86,
+      "VERIFIED": 89
+    },
+    "v2_calibration": {
+      "false_associations": 0,
+      "negative_control_false_associations": 0,
+      "negative_controls": 267,
+      "policy_agrees": 83,
+      "policy_matched": 83,
+      "verified_examples": 89
+    },
+    "v3": {
+      "CONTEXTUAL_MATCH": 1314,
+      "NEEDS_REVIEW": 241,
+      "UNMATCHED": 77,
+      "VERIFIED": 89
+    },
+    "v3_calibration": {
+      "false_associations": 0,
+      "negative_control_false_associations": 0,
+      "negative_controls": 267,
+      "policy_agrees": 83,
+      "policy_matched": 83,
+      "verified_examples": 89
+    }
+  },
+  "provider_requests": 0,
+  "record": "global-identity-recovery-rehearsal",
+  "result_recovery": {
+    "active_native_mappings": {
+      "after": 552469,
+      "before": 552469,
+      "closed": 0,
+      "digest_unchanged": true
+    },
+    "active_resolutions": {
+      "after": 353107,
+      "before": 353074
+    },
+    "fotmob_discovered": {
+      "after": 10,
+      "before": 0
+    },
+    "fotmob_replayed": 9,
+    "history_rows": {
+      "after": 539809,
+      "before": 539800
+    },
+    "pitchapi_discovered": {
+      "after": 0,
+      "before": 0
+    },
+    "second_replay_changes_state": false
+  },
+  "stale_provider_links": {
+    "cohort_natives": 41,
+    "context_mismatch": 0,
+    "dobrudzha_etar": {
+      "away_score": 2,
+      "history_rows": 1,
+      "home_score": 2,
+      "provisional_resolved_to": "3adfa5f9-54dd-5b19-bb57-3b09b5310c6f",
+      "provisional_served": 0,
+      "status": "FINISHED"
+    },
+    "representative_status": {
+      "FINISHED": 33
+    },
+    "resolved_duplicate": 33,
+    "unresolved": {
+      "5862756": "postponed by FotMob (PP); no final",
+      "5934548": "PROVIDER_KICKOFF_MOVED 2026-10-18T14:00Z -> 2026-10-29T17:00Z; identity review required",
+      "5975073": "IDENTITY_UNRESOLVED: retained evidence did not resolve to one verified fixture",
+      "5975078": "IDENTITY_UNRESOLVED: retained evidence did not resolve to one verified fixture",
+      "5975094": "IDENTITY_UNRESOLVED: retained evidence did not resolve to one verified fixture",
+      "5975098": "IDENTITY_UNRESOLVED: retained evidence did not resolve to one verified fixture",
+      "5989863": "PROVIDER_KICKOFF_MOVED 2026-10-17T15:00Z -> 2026-11-02T19:00Z; identity review required",
+      "6150376": "PROVIDER_KICKOFF_MOVED 2026-09-24T15:00Z -> 2026-11-04T20:00Z; identity review required"
+    }
+  }
+}
