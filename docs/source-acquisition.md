@@ -210,6 +210,40 @@ endpoint and cache mapping. PitchAPI sends its server-side token and requests
 API-Football reads daily and minute quota from distinct response headers,
 defers on `Retry-After` and keeps missing header values unknown.
 
+#### PitchAPI live snapshots (gate 4)
+
+Owner decision `AUTHORIZE_UNIFIED_P05_RELEASE_AND_FOLLOW_UP_GATES_V1` approves
+PitchAPI live scheduling under section 3 of the
+[P03 follow-up plan](architecture/unified-redesign-2026-11-10/p03-follow-up.md).
+The scheduled `PITCHAPI_SYNC` run polls `GET /v1/matches/{id}/live` after its
+date listings, only when `MATCHFORGE_PITCHAPI_LIVE_ENABLED=true` (default off;
+setting it to anything else is the rollback):
+
+- Targets: PitchAPI matches whose latest observation is bound to a verified,
+  non-duplicate canonical fixture, with no second PitchAPI match on that
+  fixture, from 5 minutes before kickoff to 150 minutes after it.
+- Limits: at most `MATCHFORGE_PITCHAPI_LIVE_MAX_MATCHES` (default 20, at most
+  60) a run, at most 60 live requests a minute per key counted across runs,
+  10 seconds per match, no transport retries. A 429 or an active
+  `Retry-After` stops the run and defers the whole key through the existing
+  request budget.
+- Publication: each snapshot goes through the normal observation and
+  canonical-publication path and must re-resolve to the same fixture with
+  matching team identifiers. Its observation time is PitchAPI's own
+  `fetched_at`, so a stale snapshot keeps its original time and loses to
+  newer FotMob or listing facts. Browser delivery is the P04 committed-event
+  log over SSE; there is no PitchAPI-specific channel.
+- Monitoring: each run's summary has a `live_snapshots` block (requests,
+  accepted, refused with reasons, canonical updates, rate-limited, stale,
+  oldest snapshot age). The Live Sync page shows the switch and those totals
+  for the selected window and reloads on `admin:sync` events.
+
+On 16 November a read-only census of the 3 days before found 76 in-play
+fixtures. FotMob observed all 76 live, 12 (16%) had a verified PitchAPI
+binding and the PitchAPI date listing never reported one as live.
+Activation on the operating stack needs the measured rehearsal and thresholds
+of the follow-up plan first; this code does not enable it.
+
 Detailed operational FotMob/PitchAPI observations are development-only.
 Their conservative knowledge time is actual acquisition, so only subsequent
 eligible cutoffs may use them. Production forecasts and protected evaluations

@@ -145,6 +145,9 @@ Data Sync and Live Sync read these Admin endpoints (fields in
 - `GET /v1/admin/live-sync/providers?window=` reports per-provider refresh state,
   observations, association decisions, run counts, request budget and open
   recovery outcomes. A metric the provider does not record is `null`, not zero.
+  `configuration.pitchapi_live_enabled` and PitchAPI's `live_snapshots`
+  report PitchAPI live snapshot polling; an older API without the switch reads
+  as off.
 - `GET /v1/admin/external-settlement/preview` and
   `POST /v1/admin/sync/settle-external-predictions` take the same optional
   `from_date`, `date` and `source` scope. Manual and automatic settlement share
