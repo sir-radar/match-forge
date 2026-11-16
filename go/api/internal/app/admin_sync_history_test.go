@@ -94,7 +94,7 @@ func TestDatabaseRecentOperationsCountTheWholeWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	if after.WindowHours != 24 || after.Succeeded-before.Succeeded != 4 || after.Failed-before.Failed != 3 ||
-		after.Cancelled-before.Cancelled != 1 || (time.Since(after.Since) - 24*time.Hour).Abs() > time.Minute {
+		after.Cancelled-before.Cancelled != 1 || (time.Since(after.Since)-24*time.Hour).Abs() > time.Minute {
 		t.Fatalf("counts before %+v after %+v", before, after)
 	}
 }

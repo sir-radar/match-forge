@@ -414,7 +414,13 @@ export type ProviderHistoryProgress = {
   remaining_requests: number | null; exhausted: boolean; deferred_until: string | null;
   completions_per_hour: number | null; estimated_drain_hours: number | null;
 };
-export type SyncRunsResponse = { runs: SyncRun[]; coverage: HistoricalCoverage; provider_configuration: ProviderConfiguration; checkpoint?: string };
+// coverage is null while the backend computes it for the first time
+// (coverage_status COMPUTING); the runs are complete without it.
+export type CoverageStatus = "CURRENT" | "REFRESHING" | "COMPUTING";
+export type SyncRunsResponse = {
+  runs: SyncRun[]; coverage: HistoricalCoverage | null; coverage_status?: CoverageStatus; coverage_computed_at?: string | null;
+  provider_configuration: ProviderConfiguration; checkpoint?: string;
+};
 export type FixtureDay = { groups: FixtureGroup[]; checkpoint: string | null };
 
 export function parseCompetitions(value: unknown): Competition[] {
@@ -882,11 +888,14 @@ export function parseSyncRun(value: unknown): SyncRun {
 
 export function parseSyncRuns(value: unknown): SyncRunsResponse {
   const envelope = object(value, "sync runs response");
-  const coverage = object(envelope.coverage, "coverage");
   const providerConfiguration = envelope.provider_configuration === undefined ? null : object(envelope.provider_configuration, "provider_configuration");
   const checkpoint = parseCheckpoint(envelope.checkpoint);
+  const status = envelope.coverage_status;
+  if (status !== undefined && status !== "CURRENT" && status !== "REFRESHING" && status !== "COMPUTING") throw new Error("invalid coverage_status");
   return {
     ...(checkpoint ? { checkpoint } : {}),
+    ...(status === undefined ? {} : { coverage_status: status }),
+    ...(envelope.coverage_computed_at === undefined ? {} : { coverage_computed_at: nullableText(envelope.coverage_computed_at, "coverage_computed_at") }),
     runs: array(envelope.runs, "runs").map(parseSyncRun),
     provider_configuration: providerConfiguration ? {
       fotmob_enabled: boolean(providerConfiguration.fotmob_enabled, "fotmob_enabled"),
@@ -895,7 +904,13 @@ export function parseSyncRuns(value: unknown): SyncRunsResponse {
       history_sync_enabled: providerConfiguration.history_sync_enabled === undefined ? undefined : boolean(providerConfiguration.history_sync_enabled, "history_sync_enabled"),
       history_sync_interval: providerConfiguration.history_sync_interval === undefined ? undefined : text(providerConfiguration.history_sync_interval, "history_sync_interval"),
     } : { fotmob_enabled: false, pitchapi_enabled: false, operational_sync_interval: "0s" },
-    coverage: {
+    coverage: envelope.coverage === null ? null : parseHistoricalCoverage(envelope.coverage),
+  };
+}
+
+function parseHistoricalCoverage(value: unknown): HistoricalCoverage {
+  const coverage = object(value, "coverage");
+  return {
       provider_history: coverage.provider_history == null ? undefined : array(coverage.provider_history, "provider_history").map(parseProviderHistory),
       historical_matches: numeric(coverage.historical_matches, "historical_matches"),
       competitions_with_history: numeric(coverage.competitions_with_history, "competitions_with_history"),
@@ -923,7 +938,6 @@ export function parseSyncRuns(value: unknown): SyncRunsResponse {
       api_football_requests_used: numeric(coverage.api_football_requests_used, "api_football_requests_used"),
       api_football_remaining: numeric(coverage.api_football_remaining, "api_football_remaining"),
       api_football_exhausted: boolean(coverage.api_football_exhausted, "api_football_exhausted"),
-    },
   };
 }
 

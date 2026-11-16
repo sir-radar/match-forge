@@ -920,6 +920,36 @@ paths:
         '409': { description: Another bulk job is active }
         '415': { description: JSON content type required }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/admin/read-cache:
+    get:
+      operationId: readAdminReadCache
+      description: Counters of the Admin read cache since the API started, with Redis memory, eviction and entry figures. Redis figures are null when Redis cannot be reached; reads then come from PostgreSQL.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      responses:
+        '200':
+          description: Cache counters
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, redis_reachable, hits, stale_served, misses, computations, compute_errors, redis_errors, oversized, mean_compute_ms]
+                properties:
+                  enabled: { type: boolean }
+                  redis_reachable: { type: boolean }
+                  hits: { type: integer, minimum: 0 }
+                  stale_served: { type: integer, minimum: 0 }
+                  misses: { type: integer, minimum: 0 }
+                  computations: { type: integer, minimum: 0 }
+                  compute_errors: { type: integer, minimum: 0 }
+                  redis_errors: { type: integer, minimum: 0 }
+                  oversized: { type: integer, minimum: 0 }
+                  mean_compute_ms: { type: number, minimum: 0 }
+                  used_memory_bytes: { type: [integer, 'null'] }
+                  max_memory_bytes: { type: [integer, 'null'] }
+                  max_memory_policy: { type: [string, 'null'] }
+                  evicted_keys: { type: [integer, 'null'] }
+                  cached_entry_count: { type: [integer, 'null'] }
+        '403': { $ref: '#/components/responses/AdminDenied' }
   /v1/admin/sync-runs/history:
     get:
       operationId: listSyncRunHistory
@@ -1430,7 +1460,14 @@ components:
       required: [runs, coverage]
       properties:
         runs: { type: array, items: { $ref: '#/components/schemas/SyncRun' } }
-        coverage: { $ref: '#/components/schemas/HistoricalCoverage' }
+        coverage:
+          description: Null while a coverage computation that the cache cannot serve is still running (`coverage_status` COMPUTING); the runs are returned meanwhile.
+          oneOf: [ { $ref: '#/components/schemas/HistoricalCoverage' }, { type: 'null' } ]
+        coverage_status:
+          type: string
+          enum: [CURRENT, REFRESHING, COMPUTING]
+          description: CURRENT is the latest computation for the current admin:sync revision or less than a minute old; REFRESHING is an older computation served while a new one runs; COMPUTING means no computation could be served yet.
+        coverage_computed_at: { type: [string, 'null'], format: date-time, description: When the returned coverage was computed. }
         checkpoint: { type: string, description: 'admin:sync checkpoint read before the runs. Empty while live updates are off.' }
         operations_24h:
           type: object

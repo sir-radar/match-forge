@@ -157,18 +157,18 @@ func TestAdminBodyCapRejectsOversizeAndTrailingJSON(t *testing.T) {
 	}
 }
 
-type blockingCoverageRunner struct{ syncRunnerStub }
+type blockingListRunner struct{ syncRunnerStub }
 
-func (blockingCoverageRunner) Coverage(ctx context.Context) (Coverage, error) {
+func (blockingListRunner) List(ctx context.Context) ([]SyncRun, error) {
 	<-ctx.Done()
-	return Coverage{}, ctx.Err()
+	return nil, ctx.Err()
 }
 
 func TestTimedOutAdminResponseKeepsCORSHeaders(t *testing.T) {
 	application := NewWithSyncRunner(
 		Config{AllowedOrigin: "http://127.0.0.1:3000", HandlerTimeout: 20 * time.Millisecond},
 		slog.New(slog.NewTextHandler(io.Discard, nil)), readinessStub{}, unavailableProductStore{},
-		&blockingCoverageRunner{},
+		&blockingListRunner{},
 	)
 	request := localAdminTestRequest(http.MethodGet, "/v1/admin/sync-runs", nil)
 	response := httptest.NewRecorder()

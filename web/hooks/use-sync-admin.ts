@@ -102,7 +102,8 @@ function useSyncStatus(initial?: SyncRunsResponse) {
         incoming.push(await api.syncRun(run.run_id, controller.signal));
       }
       if (!currentRequest(generation, controller.signal)) return;
-      publish(incoming); setCoverage(response.coverage); setProviderConfiguration(response.provider_configuration); setError(null); setAccessDenied(false);
+      // A coverage still being computed keeps the last one shown.
+      publish(incoming); setCoverage((previous) => response.coverage ?? previous); setProviderConfiguration(response.provider_configuration); setError(null); setAccessDenied(false);
       if (response.checkpoint) setCheckpoint((current) => current ?? response.checkpoint!);
       pollFailures.current = 0;
     } catch (cause) {

@@ -154,4 +154,17 @@ describe("admin sync status", () => {
     await act(async () => { await state.result.current.reload(); });
     expect(state.result.current.error).toBeNull();
   });
+  it("keeps the last coverage while the backend computes a new one", async () => {
+    const computing = parseSyncRuns({ runs: [], coverage: null, coverage_status: "COMPUTING", coverage_computed_at: null });
+    expect(computing.coverage).toBeNull();
+    expect(() => parseSyncRuns({ runs: [], coverage: null, coverage_status: "STALE" })).toThrow(/coverage_status/);
+    const status = vi.spyOn(api, "syncRuns").mockResolvedValue({ ...response, runs: [] });
+    const state = renderHook(() => useSyncAdminState("2026-10-13"));
+    await act(async () => { await state.result.current.reload(); });
+    expect(state.result.current.coverage).not.toBeNull();
+    status.mockResolvedValue(computing);
+    await act(async () => { await state.result.current.reload(); });
+    expect(state.result.current.coverage).toEqual(response.coverage);
+    expect(state.result.current.error).toBeNull();
+  });
 });

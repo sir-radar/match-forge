@@ -814,6 +814,19 @@ Redis is never the authoritative model registry, forecast history, lineage store
 Durable simulation work uses the shared PostgreSQL work registry; a cache loss
 must not lose ownership, retries, or completion.
 
+The Go API's Admin read cache (`go/api/internal/app/admin_read_cache.go`) is the
+one Redis consumer. Each cached read declares a versioned, namespaced key, a
+minimum age before it can refresh, a maximum age it is never served beyond (also
+the key's TTL), a value size limit and a computation deadline. One computation
+per key runs at a time in the API process, detached from the request that
+started it; an older entry is served while it refreshes after the caller's
+revision (the committed `admin:sync` event offset) has changed. Corrupt,
+oversized or unreachable entries fall back to PostgreSQL. Only aggregates
+without secrets or action eligibility are cached: today the Data Sync coverage
+counts. `GET /v1/admin/read-cache` reports hits, stale serves, misses,
+computations, errors and Redis memory and evictions. The compose service caps
+memory at 128 MB with `volatile-lru`, so only keys with a TTL are evicted.
+
 ### DuckDB
 
 Use DuckDB for local analytical queries and dataset inspection.
