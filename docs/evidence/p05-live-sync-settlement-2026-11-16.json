@@ -57,6 +57,28 @@
     },
     "api_football_budget_2026_11_16": {"used": 80, "remaining": 20, "live_reserve": 20}
   },
+  "checkpoint_b_backend_reliability": {
+    "status": "PASS_WITH_WARNINGS",
+    "commits": {"halftime": "029b6ca", "last_chance_recovery": "8a2a79c", "freshness_labels": "3649bae"},
+    "before_after": {
+      "operating_live_to_half_time_replay": {"before": {"NEWER": 0, "UNORDERED": 51}, "after": {"NEWER": 51}, "no_prior_live_observation": 2},
+      "operating_half_time_to_second_half_replay": {"after": {"NEWER": 50}},
+      "finished_fixtures_with_freshness_warning_2026_11_15": {"before": 598, "after": 0, "method": "Rendering rule applied to the served 2026-11-15 fixture day"},
+      "api_football_last_chance_claims": {"before": 0, "after": "Not measured on the operating database; fix not deployed", "affected_cohort": 70}
+    },
+    "regression_tests": [
+      "python/football/tests/test_live_update_order.py (5 new cases: HT after stoppage, stale cached HT, second-half resumption, other provider, status-only change)",
+      "tests/integration/test_operational_provider_sync.py::test_explicit_half_time_replaces_a_first_half_stoppage_clock_and_second_half_resumes",
+      "tests/integration/test_result_recovery.py::test_a_reserve_hold_on_an_expiring_date_wakes_for_its_last_chance (red on 4db7009, green after)",
+      "web/components/fixture-explorer.test.tsx: freshness only for matches in play"
+    ],
+    "request_budget_impact": "None added: the last-chance claim already allowed one reserve request per expiring date; only its wake-up time moved",
+    "remaining_blockers": [
+      "433 API-Football-only overdue fixtures outside the plan window need verified alternative associations (identity work, Gate 5)",
+      "121 provisional fixtures hold unbound FotMob finals after discovery apply (P08/P09)",
+      "An identical first-half stoppage and second-half 46' body cannot be told apart; HT holds until a distinct clock arrives"
+    ]
+  },
   "root_causes": {
     "halftime": {
       "layer": "Canonical publication ordering (python live_update_order)",
