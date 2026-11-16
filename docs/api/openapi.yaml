@@ -916,6 +916,58 @@ paths:
         '409': { description: Another bulk job is active }
         '415': { description: JSON content type required }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/admin/sync-runs/history:
+    get:
+      operationId: listSyncRunHistory
+      description: Backend-paged sync-run audit log, newest first, shared by Data Sync and Live Sync. Keyset cursor pages are stable while new runs arrive; total counts every run matching the filters. Manual backups are excluded (Backup & Recovery owns them). retryable is the backend's state rule; a busy lane still answers a retry with 409.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: page_size, in: query, schema: { type: integer, enum: [10, 25, 50], default: 25 } }
+        - { name: cursor, in: query, description: next_cursor from the previous page, schema: { type: string } }
+        - { name: type, in: query, description: Comma-separated sync types, schema: { type: string } }
+        - { name: provider, in: query, schema: { type: string, enum: [fotmob, pitchapi, api_football] } }
+        - { name: status, in: query, schema: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED] } }
+        - { name: window, in: query, schema: { type: string, enum: [1h, 24h, 7d, 30d] } }
+        - { name: q, in: query, description: Search in type, error and parameters, schema: { type: string, maxLength: 100 } }
+      responses:
+        '200':
+          description: One page of sync runs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page_size, total, next_cursor, observed_at]
+                properties:
+                  items: { type: array, items: { allOf: [ { $ref: '#/components/schemas/SyncRun' }, { type: object, required: [retryable], properties: { retryable: { type: boolean } } } ] } }
+                  page_size: { type: integer }
+                  total: { type: integer, minimum: 0 }
+                  next_cursor: { type: [string, 'null'] }
+                  checkpoint: { type: string }
+                  observed_at: { type: string, format: date-time }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+  /v1/admin/live-sync/providers:
+    get:
+      operationId: getLiveSyncProviders
+      description: P05-02 provider monitoring for FotMob, PitchAPI and API-Football over a time window. Each metric reads an existing owner (refresh state, provider observations, mapping decisions, sync runs, request budgets, result recovery). A metric a provider does not record is null, never zero.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: window, in: query, schema: { type: string, enum: [1h, 24h, 7d, 30d], default: 24h } }
+      responses:
+        '200': { description: Provider monitoring summary, content: { application/json: { schema: { type: object, required: [window, observed_at, configuration, providers], properties: { window: { type: string }, observed_at: { type: string, format: date-time }, checkpoint: { type: string }, configuration: { type: object }, providers: { type: array, items: { type: object } } } } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+  /v1/admin/market-readiness/scopes:
+    get:
+      operationId: listMarketReadinessScopes
+      description: Up to 25 canonical competitions with their seasons for the Market Readiness selector. Every search word must appear in the competition name or country.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+      responses:
+        '200': { description: Competitions and seasons, content: { application/json: { schema: { type: object, required: [competitions], properties: { competitions: { type: array, items: { type: object, required: [competition_id, name, seasons], properties: { competition_id: { type: string, format: uuid }, name: { type: string }, country: { type: [string, 'null'] }, seasons: { type: array, items: { type: object, required: [season_id], properties: { season_id: { type: string, format: uuid }, start_date: { type: [string, 'null'], format: date }, end_date: { type: [string, 'null'], format: date } } } } } } } } } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/AdminDenied' }
   /v1/admin/external-settlement/preview:
     get:
       operationId: previewExternalPredictionSettlement

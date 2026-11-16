@@ -1,0 +1,106 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"time"
+)
+
+// LiveSyncProviders is the P05-02 provider monitoring view. Every metric reads an
+// existing owner: refresh state, provider observations, mapping decisions, sync
+// runs, request budgets and result recovery. A metric the provider does not
+// record is null (unknown), never zero.
+type LiveSyncProviders struct {
+	Window        string                 `json:"window"`
+	ObservedAt    time.Time              `json:"observed_at"`
+	Checkpoint    string                 `json:"checkpoint,omitempty"`
+	Configuration map[string]interface{} `json:"configuration"`
+	Providers     json.RawMessage        `json:"providers"`
+}
+
+type liveSyncReader interface {
+	LiveSyncProviders(context.Context, time.Duration) (json.RawMessage, error)
+}
+
+// API-Football writes no live observations or mapping decisions, so those stay null.
+const liveSyncProvidersSQL = `
+WITH providers(provider_code, sync_type, observes) AS (
+    VALUES ('fotmob','FOTMOB_SYNC',true),('pitchapi','PITCHAPI_SYNC',true),('api_football','MVP_SYNC',false)
+), since AS (SELECT clock_timestamp() - make_interval(secs => $1) AS at)
+SELECT COALESCE(jsonb_agg(jsonb_build_object(
+  'provider', p.provider_code,
+  'refresh', (SELECT CASE WHEN count(*) = 0 THEN NULL ELSE jsonb_build_object(
+        'tracked_resources', count(*), 'last_attempt_at', max(r.last_attempt_at),
+        'last_success_at', max(r.last_success_at),
+        'next_attempt_at', min(r.next_attempt_at) FILTER (WHERE r.next_attempt_at > clock_timestamp() AND r.next_attempt_at < 'infinity'),
+        'failing_resources', count(*) FILTER (WHERE r.last_error IS NOT NULL),
+        'cooling_down', count(*) FILTER (WHERE r.last_error IS NOT NULL AND r.next_attempt_at > clock_timestamp())) END
+      FROM football.product_provider_refresh_state r WHERE r.provider_code = p.provider_code),
+  'observations', CASE WHEN p.observes THEN (SELECT jsonb_build_object(
+        'last_new_observation_at', max(o.observed_at), 'last_fetched_at', max(o.last_fetched_at),
+        'new_observations', count(*) FILTER (WHERE o.observed_at >= since.at),
+        'fixtures_seen', count(DISTINCT o.provider_match_id) FILTER (WHERE o.last_fetched_at >= since.at),
+        'unmatched_fixtures', count(DISTINCT o.provider_match_id) FILTER (WHERE o.last_fetched_at >= since.at AND o.canonical_fixture_id IS NULL),
+        'match_state_changes', count(*) FILTER (WHERE o.observed_at >= since.at AND o.canonical_fixture_id IS NOT NULL
+            AND o.canonical_status IN ('LIVE','HALF_TIME','FINISHED','SUSPENDED','INTERRUPTED')))
+      FROM football.product_provider_fixture_observations o
+      WHERE o.provider_code = p.provider_code AND o.last_fetched_at >= least(since.at, clock_timestamp() - interval '30 days')) END,
+  'associations', CASE WHEN p.observes THEN COALESCE((SELECT jsonb_object_agg(d.disposition, d.n) FROM (
+        SELECT disposition, count(*) AS n FROM football.product_provider_mapping_decisions m
+        WHERE m.provider_code = p.provider_code AND m.observed_at >= since.at GROUP BY disposition) d), '{}'::jsonb) END,
+  'runs', (SELECT jsonb_build_object('sync_type', p.sync_type,
+        'succeeded', count(*) FILTER (WHERE s.status = 'SUCCEEDED'), 'failed', count(*) FILTER (WHERE s.status = 'FAILED'),
+        'cancelled', count(*) FILTER (WHERE s.status = 'CANCELLED'), 'active', count(*) FILTER (WHERE s.status IN ('QUEUED','RUNNING')),
+        'last_finished_at', max(s.finished_at), 'last_succeeded_at', max(s.finished_at) FILTER (WHERE s.status = 'SUCCEEDED'))
+      FROM football.product_sync_runs s
+      WHERE s.sync_type = p.sync_type AND (s.requested_at >= since.at OR s.status IN ('QUEUED','RUNNING'))),
+  'quota', (SELECT jsonb_build_object('window_date', b.window_date, 'requests_used', b.requests_used,
+        'remaining_requests', b.remaining_requests, 'exhausted', b.exhausted,
+        'deferred_until', CASE WHEN b.deferred_until > clock_timestamp() THEN b.deferred_until END)
+      FROM football.provider_request_budgets b WHERE b.provider_code = p.provider_code
+      ORDER BY b.window_date DESC LIMIT 1),
+  'recovery', COALESCE((SELECT jsonb_object_agg(x.outcome, x.n) FROM (
+        SELECT s.outcome, count(*) AS n FROM football.product_result_recovery_state s
+        JOIN football.product_fixtures f USING (fixture_id)
+        WHERE s.provider_code = p.provider_code
+          AND f.status IN ('SCHEDULED','LIVE','HALF_TIME','SUSPENDED','INTERRUPTED') GROUP BY s.outcome) x), '{}'::jsonb)
+) ORDER BY p.provider_code), '[]'::jsonb) FROM providers p CROSS JOIN since`
+
+func (runner *CommandSyncRunner) LiveSyncProviders(ctx context.Context, window time.Duration) (json.RawMessage, error) {
+	var providers json.RawMessage
+	err := runner.pool.QueryRow(ctx, liveSyncProvidersSQL, window.Seconds()).Scan(&providers)
+	return providers, err
+}
+
+func (application *App) liveSyncProviders(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "private, no-store")
+	name := request.URL.Query().Get("window")
+	if name == "" {
+		name = "24h"
+	}
+	window, ok := historyWindows[name]
+	if !ok {
+		application.publicError(response, http.StatusBadRequest, "window must be 1h, 24h, 7d or 30d")
+		return
+	}
+	reader, ok := application.syncRunner.(liveSyncReader)
+	if !ok {
+		application.writeSyncError(response, errProductUnavailable)
+		return
+	}
+	checkpoint := application.eventCheckpoint(request.Context(), adminSyncScope)
+	providers, err := reader.LiveSyncProviders(request.Context(), window)
+	if err != nil {
+		application.writeSyncError(response, err)
+		return
+	}
+	application.writeJSON(response, http.StatusOK, LiveSyncProviders{
+		Window: name, ObservedAt: time.Now().UTC(), Checkpoint: checkpoint, Providers: providers,
+		Configuration: map[string]interface{}{
+			"fotmob_enabled":            application.config.FotMobEnabled,
+			"pitchapi_enabled":          application.config.PitchAPIEnabled,
+			"operational_sync_interval": application.config.OperationalSyncInterval.String(),
+		},
+	})
+}
