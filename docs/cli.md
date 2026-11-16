@@ -138,8 +138,13 @@ For FotMob/PitchAPI, use the per-provider history actions in Admin Data Sync or
 `--provider-discovery-budget` and `--provider-scope-budget`. Closed seasons
 replay verified retained bytes by default. Advertised scopes without qualified
 identity or regulation scores cannot complete. Review per-provider unmatched
-and history-depth diagnostics with `history-coverage`. Repair existing
-provisional geography from retained bytes with
+and history-depth diagnostics with `history-coverage`. For a provider competition
+ID shared across several groups, each group counts only verified fixtures whose
+retained provider name agrees with the admitted scope. The report lists native
+fixture and season-request totals once in `provider_history_native_inventory`.
+When a native ID has scoped mappings, `identity-backlog` uses the observation's
+scope for duplicate review and holds cases with missing or conflicting scope.
+Repair existing provisional geography from retained bytes with
 `refresh-competition-geography --provider fotmob` or `--provider pitchapi`.
 These repairs do not fetch sources or refresh forecasts.
 

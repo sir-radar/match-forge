@@ -24,13 +24,14 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 from psycopg import Connection
 
+from football.product.competition_identity import competition_scope
 from football.product.domain import normalize_team_name
 
 TWIN_WINDOW_HOURS = 2
@@ -73,6 +74,7 @@ class ProviderMatch:
     status: str | None
     home_score: int | None
     away_score: int | None
+    provider_competition_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +83,7 @@ class TrustedIdentities:
 
     teams: Mapping[tuple[str, str], UUID]
     competitions: Mapping[tuple[str, str], UUID]
+    scoped_competitions: Mapping[tuple[str, str], Mapping[str, UUID]] = field(default_factory=dict)
 
 
 def names_match(candidate: FixtureRow, twin: FixtureRow) -> bool:
@@ -95,17 +98,23 @@ def names_match(candidate: FixtureRow, twin: FixtureRow) -> bool:
 
 def mapped_identity(
     candidate: FixtureRow, match: ProviderMatch, trusted: TrustedIdentities
-) -> tuple[bool, bool]:
+) -> tuple[bool, bool, str | None]:
     """Whether the twin's provider IDs resolve, through trusted mappings, to the candidate."""
     code = match.provider_code
     teams = (
         trusted.teams.get((code, match.home)) == candidate.home
         and trusted.teams.get((code, match.away)) == candidate.away
     )
-    competition = (
-        trusted.competitions.get((code, match.provider_competition_id)) == candidate.competition_id
-    )
-    return teams, competition
+    key = code, match.provider_competition_id
+    scopes = trusted.scoped_competitions.get(key)
+    if scopes is None:
+        return teams, trusted.competitions.get(key) == candidate.competition_id, None
+    target = scopes.get(competition_scope(match.provider_competition_name))
+    if target is None:
+        return teams, False, "UNVERIFIED_COMPETITION_SCOPE"
+    if target != candidate.competition_id:
+        return teams, False, "TRUSTED_COMPETITION_SCOPE_CONFLICT"
+    return teams, True, None
 
 
 def tier_of(same_teams: bool, same_competition: bool, same_kickoff: bool) -> int:
@@ -127,8 +136,11 @@ def build_case(
     same_kickoff = candidate.kickoff_at == twin.kickoff_at or revised
     fixture_tier = tier_of(fixture_teams, fixture_competition, same_kickoff)
     best: tuple[int, ProviderMatch | None, bool, bool] = (4, None, False, False)
+    scope_blockers = set()
     for item in matches:
-        teams, competition = mapped_identity(candidate, item, trusted)
+        teams, competition, blocker = mapped_identity(candidate, item, trusted)
+        if blocker is not None:
+            scope_blockers.add(blocker)
         tier = tier_of(
             fixture_teams or teams,
             fixture_competition or competition,
@@ -137,7 +149,7 @@ def build_case(
         if tier < best[0]:
             best = (tier, item, teams, competition)
     _, match, mapped_teams, mapped_competition = best
-    tier = min(fixture_tier, best[0])
+    tier = 3 if scope_blockers else min(fixture_tier, best[0])
     twin_score = twin.score()
     if match is not None and match.home_score is not None and match.away_score is not None:
         twin_score = f"{match.home_score}-{match.away_score}"
@@ -152,6 +164,7 @@ def build_case(
         "same_teams_mapped": mapped_teams,
         "same_competition": fixture_competition,
         "same_competition_mapped": mapped_competition,
+        "competition_scope_blocker": min(scope_blockers, default=None),
         "same_kickoff": same_kickoff,
         "kickoff_revised": revised,
         "kickoff_delta_minutes": int(
@@ -297,7 +310,7 @@ _PROVIDER_MATCHES = """
 SELECT DISTINCT ON (o.provider_code, o.provider_match_id)
        o.provider_code, o.provider_match_id, o.canonical_fixture_id, o.provider_competition_id,
        o.provider_home_team_id, o.provider_away_team_id, o.kickoff_at, o.source_snapshot_id,
-       o.canonical_status, o.home_score, o.away_score
+       o.canonical_status, o.home_score, o.away_score, o.provider_competition_name
 FROM football.product_provider_fixture_observations o
 WHERE o.canonical_fixture_id = ANY(%s) AND o.provider_home_team_id IS NOT NULL
   AND o.provider_away_team_id IS NOT NULL AND o.provider_competition_id IS NOT NULL
@@ -305,15 +318,18 @@ ORDER BY o.provider_code, o.provider_match_id, o.observed_at DESC, o.observation
 """
 
 _TRUSTED = """
-SELECT 'team', p.code, m.provider_team_id, m.effective_team_id
+SELECT 'team', p.code, m.provider_team_id, m.effective_team_id, ''
 FROM football.product_effective_team_mappings m JOIN football.providers p ON p.id = m.provider_id
 WHERE m.valid_to IS NULL AND football.product_mapping_trusted('team', m.id, m.effective_team_id)
 UNION ALL
-SELECT 'competition', p.code, m.provider_competition_id, m.competition_id
+SELECT 'competition', p.code, m.provider_competition_id,
+       CASE WHEN football.product_mapping_trusted('competition', m.id, m.competition_id)
+           THEN m.competition_id END,
+       m.provider_competition_scope
 FROM football.competition_provider_mappings m JOIN football.providers p ON p.id = m.provider_id
--- Keyed by native ID: a scoped native ID has no single competition here.
-WHERE m.valid_to IS NULL AND m.provider_competition_scope = ''
-  AND football.product_mapping_trusted('competition', m.id, m.competition_id)
+WHERE m.valid_to IS NULL
+  AND (m.provider_competition_scope<>'' OR
+       football.product_mapping_trusted('competition', m.id, m.competition_id))
 """
 
 
@@ -351,9 +367,15 @@ def load_worklist_inputs(
 def load_trusted(connection: Connection[Any]) -> TrustedIdentities:
     teams: dict[tuple[str, str], UUID] = {}
     competitions: dict[tuple[str, str], UUID] = {}
-    for kind, provider, identifier, canonical in connection.execute(_TRUSTED):
-        (teams if kind == "team" else competitions)[(provider, identifier)] = canonical
-    return TrustedIdentities(teams, competitions)
+    scoped: dict[tuple[str, str], dict[str, UUID]] = defaultdict(dict)
+    for kind, provider, identifier, canonical, scope in connection.execute(_TRUSTED):
+        if scope:
+            scopes = scoped[provider, identifier]
+            if canonical is not None:
+                scopes[scope] = canonical
+        else:
+            (teams if kind == "team" else competitions)[(provider, identifier)] = canonical
+    return TrustedIdentities(teams, competitions, scoped)
 
 
 def duplicate_worklist(connection: Connection[Any]) -> list[dict[str, Any]]:

@@ -122,6 +122,55 @@ def test_trusted_provider_mappings_lift_a_twin_to_tier_one() -> None:
     assert "trusted mappings" in requests[0]["reason"]
 
 
+def test_duplicate_worklist_requires_the_matching_competition_scope() -> None:
+    candidate = row("scoped-candidate", "Home", "Away")
+    twin = row("scoped-twin", "Home", "Away", identity_status="PROVISIONAL")
+    trusted = TrustedIdentities(
+        {("fotmob", "1787233"): candidate.home, ("fotmob", "582739"): candidate.away},
+        {},
+        {
+            ("fotmob", "147"): {
+                "serie c grp a": candidate.competition_id,
+                "serie c grp b": uid("group-b"),
+            },
+        },
+    )
+    for label, tier, blocker in [
+        ("Serie C Grp. A", 1, None),
+        ("Serie C Grp. B", 3, "TRUSTED_COMPETITION_SCOPE_CONFLICT"),
+        ("Serie C Grp. A Women", 3, "UNVERIFIED_COMPETITION_SCOPE"),
+        (None, 3, "UNVERIFIED_COMPETITION_SCOPE"),
+    ]:
+        observation = dataclasses.replace(
+            match("scoped-twin"), provider_competition_id="147", provider_competition_name=label
+        )
+        (case,) = build_worklist(
+            {candidate.fixture_id: "HISTORY_UNQUALIFIED"},
+            {fixture.fixture_id: fixture for fixture in (candidate, twin)},
+            {twin.fixture_id: [observation]},
+            trusted,
+        )
+        assert case["tier"] == tier
+        assert case["competition_scope_blocker"] == blocker
+        assert bool(tier1_requests([case])) == (blocker is None)
+        request: dict[str, Any] = {}
+        # A legacy whole-ID recommendation cannot override a scoped decision.
+        context = BindingContext({}, {}, {}, {"147": str(candidate.competition_id)})
+        problems = check_bindings(
+            request,
+            [("competition", "147", str(candidate.competition_id))],
+            context,
+            scoped=(
+                label,
+                {
+                    name: str(target)
+                    for name, target in trusted.scoped_competitions["fotmob", "147"].items()
+                },
+            ),
+        )
+        assert problems == ([blocker] if blocker else [])
+
+
 def test_provisional_overdue_twin_is_reviewed_from_its_finished_verified_fixture() -> None:
     """8 November: FotMob provisional copies of finished API-Football fixtures were
     served as unplayed matches and never reached the duplicate worklist."""

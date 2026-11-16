@@ -30,6 +30,7 @@ from psycopg import Connection
 from psycopg.pq import TransactionStatus
 
 from football.product import identity_evidence as evidence
+from football.product.competition_identity import competition_scope
 from football.product.identity_worklist import duplicate_worklist, summarize
 
 PLAN_POLICY = evidence.POLICY_VERSION
@@ -208,7 +209,11 @@ class BindingContext:
 
 
 def check_bindings(
-    request: dict[str, Any], binds: Sequence[tuple[str, str, str]], context: BindingContext
+    request: dict[str, Any],
+    binds: Sequence[tuple[str, str, str]],
+    context: BindingContext,
+    *,
+    scoped: tuple[str | None, Mapping[str, str | None]] | None = None,
 ) -> list[str]:
     """Problems with the mappings a RESOLVE_DUPLICATE would (re)bind; empty when safe.
 
@@ -218,6 +223,11 @@ def check_bindings(
     problems = []
     request["binds"] = []
     for entity, provider_id, target in binds:
+        if entity == "competition" and scoped is not None:
+            blocker = _check_scoped_binding(request, provider_id, target, *scoped)
+            if blocker is not None:
+                problems.append(blocker)
+            continue
         current = (context.teams if entity == "team" else context.competitions).get(provider_id)
         admitted = (
             context.admitted_teams if entity == "team" else context.admitted_competitions
@@ -241,6 +251,31 @@ def check_bindings(
             else f"{entity} {provider_id} ADMIT target {admitted} differs from {target}"
         )
     return problems
+
+
+def _check_scoped_binding(
+    request: dict[str, Any],
+    native: str,
+    target: str,
+    provider_name: str | None,
+    scopes: Mapping[str, str | None],
+) -> str | None:
+    scope = competition_scope(provider_name)
+    current = scopes.get(scope)
+    request["binds"].append(
+        {
+            "entity": "competition",
+            "provider_entity_id": native,
+            "provider_competition_scope": scope,
+            "current_canonical_id": current,
+            "current_trusted": current is not None,
+            "target_canonical_id": target,
+            "change": "UNCHANGED" if current == target else "BLOCKED",
+        }
+    )
+    if current is None:
+        return "UNVERIFIED_COMPETITION_SCOPE"
+    return None if current == target else "TRUSTED_COMPETITION_SCOPE_CONFLICT"
 
 
 def multi_way_candidates(cases: Iterable[Mapping[str, Any]]) -> set[str]:
@@ -280,7 +315,15 @@ _REQUEST_CONTEXT = """
 SELECT DISTINCT ON (o.provider_match_id) o.provider_match_id, o.provider_competition_id,
        o.provider_home_team_id, o.provider_away_team_id, f.competition_id,
        football.product_fixture_team_at(f.fixture_id, f.home_team_id, statement_timestamp()),
-       football.product_fixture_team_at(f.fixture_id, f.away_team_id, statement_timestamp())
+       football.product_fixture_team_at(f.fixture_id, f.away_team_id, statement_timestamp()),
+       o.provider_competition_name,
+       (SELECT jsonb_object_agg(m.provider_competition_scope,
+                    CASE WHEN football.product_mapping_trusted('competition',m.id,m.competition_id)
+                         THEN m.competition_id::text END)
+        FROM football.competition_provider_mappings m
+        JOIN football.providers p ON p.id=m.provider_id AND p.code=o.provider_code
+        WHERE m.provider_competition_id=o.provider_competition_id AND m.valid_to IS NULL
+          AND m.provider_competition_scope<>'')
 FROM football.product_provider_fixture_observations o
 JOIN football.product_fixtures f ON f.fixture_id = %s
 WHERE o.provider_code = %s AND o.provider_match_id = %s AND o.source_snapshot_id = %s
@@ -317,7 +360,9 @@ def screen_requests(
             ("team", row[2], str(row[5])),
             ("team", row[3], str(row[6])),
         )
-        problems = check_bindings(request, binds, context)
+        problems = check_bindings(
+            request, binds, context, scoped=(row[7], row[8]) if row[8] is not None else None
+        )
         conflicts = connection.execute(
             _GUARD_CONFLICTS, (request["candidate"]["fixture_id"], provider, native)
         ).fetchall()
