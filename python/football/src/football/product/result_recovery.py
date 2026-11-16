@@ -668,6 +668,12 @@ def _disposition(
     declined = acquired.replay_declined.get(fixture.provider_match_id)
     if declined is not None:
         detail = f"{declined}; {detail}" if detail else declined
+        if (
+            fixture.purpose == "RECOVERY"
+            and outcome == "QUALIFICATION_FAILED"
+            and retained_replay_identity_refused(declined)
+        ):
+            outcome = "IDENTITY_UNRESOLVED"
     return outcome, detail, acquired.until
 
 
@@ -866,6 +872,18 @@ def _explain_declined_replay(sync: OperationalProviderSync, source: tuple[Any, .
 
 IDENTITY_CONFLICT = "unresolved canonical fixture identity conflict at team/timestamp"
 IDENTITY_CONFLICT_BLOCKED = "IDENTITY_CONFLICT_BLOCKED"
+
+
+def retained_replay_identity_refused(detail: str | None) -> bool:
+    """Recognize a recorded identity refusal, including legacy recovery details."""
+    return (detail or "").startswith(
+        (
+            "IDENTITY_UNRESOLVED:",
+            "PROVIDER_ENTITIES_UNTRUSTED:",
+            "PROVIDER_KICKOFF_MOVED ",
+            f"RETAINED_REPLAY_BLOCKED: {IDENTITY_CONFLICT}",
+        )
+    )
 
 
 def _ingest_for_recovery(

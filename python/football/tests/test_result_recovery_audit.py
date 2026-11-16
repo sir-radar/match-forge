@@ -97,8 +97,31 @@ def state(
             "RETAINED_FINAL_IDENTITY_BLOCKED",
         ),
         (
-            {"final": evidence(), "states": [state("IDENTITY_UNRESOLVED")]},
+            {"final": evidence(), "states": [state("IDENTITY_UNRESOLVED", provider="fotmob")]},
             "RETAINED_FINAL_IDENTITY_BLOCKED",
+        ),
+        (
+            {
+                "final": evidence(),
+                "states": [
+                    state("QUALIFICATION_FAILED", "IDENTITY_UNRESOLVED: declined final", "fotmob")
+                ],
+            },
+            "RETAINED_FINAL_IDENTITY_BLOCKED",
+        ),
+        (
+            {"final": evidence(), "states": [state("IDENTITY_UNRESOLVED", provider="pitchapi")]},
+            "RETAINED_FINAL_REPLAYABLE",
+        ),
+        (
+            {
+                "final": evidence(),
+                "states": [
+                    state("IDENTITY_UNRESOLVED", provider="fotmob")
+                    | {"last_checked_at": (KICKOFF - timedelta(days=1)).isoformat()}
+                ],
+            },
+            "RETAINED_FINAL_REPLAYABLE",
         ),
         ({"alternates": [evidence()]}, "ALTERNATE_PROVIDER_EVIDENCE"),
         # Another provider's final without a stated duration proves nothing.
