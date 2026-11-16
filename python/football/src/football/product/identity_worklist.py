@@ -311,7 +311,8 @@ WHERE m.valid_to IS NULL AND football.product_mapping_trusted('team', m.id, m.ef
 UNION ALL
 SELECT 'competition', p.code, m.provider_competition_id, m.competition_id
 FROM football.competition_provider_mappings m JOIN football.providers p ON p.id = m.provider_id
-WHERE m.valid_to IS NULL
+-- Keyed by native ID: a scoped native ID has no single competition here.
+WHERE m.valid_to IS NULL AND m.provider_competition_scope = ''
   AND football.product_mapping_trusted('competition', m.id, m.competition_id)
 """
 

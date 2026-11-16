@@ -1755,3 +1755,234 @@ def test_revised_kickoff_keeps_unproven_provisional_binding_for_review(
         "CONTRADICTORY",
         "existing match mapping conflicts with exact fixture candidate",
     )
+
+
+SCOPED_KICKOFF = datetime(2026, 11, 15, 14, tzinfo=UTC)
+
+
+def api_football_verified_fixture(
+    connection: Connection[Any],
+    tmp_path: Path,
+    league: tuple[int, str, str],
+    teams: tuple[tuple[int, str], tuple[int, str]],
+    fixture_number: int,
+    kickoff: datetime = SCOPED_KICKOFF,
+) -> tuple[UUID, UUID, UUID, UUID]:
+    """An API-Football VERIFIED fixture: (competition, home, away, fixture)."""
+    acquired = kickoff - timedelta(days=10)
+    api = ProductSync(connection, ApiFootballClient("test"), tmp_path, tmp_path / "models")
+    row = {
+        "league": {"id": league[0], "name": league[1], "country": league[2], "season": 2026},
+        "teams": {
+            "home": {"id": teams[0][0], "name": teams[0][1]},
+            "away": {"id": teams[1][0], "name": teams[1][1]},
+        },
+        "fixture": {
+            "id": fixture_number,
+            "date": kickoff.isoformat(),
+            "status": {"short": "NS"},
+            "venue": {},
+        },
+        "goals": {"home": None, "away": None},
+    }
+    snapshot = api._record_response(
+        f"fixtures-{fixture_number}",
+        ApiResponse("/fixtures", acquired, json.dumps({"response": [row]}).encode(), (row,), None),
+    )
+    api._store_competitions(
+        [
+            {
+                "league": row["league"],
+                "country": {"name": league[2]},
+                "seasons": [
+                    {"year": 2026, "current": True, "start": "2026-08-01", "end": "2027-05-31"}
+                ],
+            }
+        ],
+        snapshot,
+        acquired,
+    )
+    competition = stable_id("competition", "api_football", str(league[0]))
+    home, away = (
+        api._team_id({"id": team[0], "name": team[1]}, league[2], snapshot, acquired)
+        for team in teams
+    )
+    api._store_fixtures([row], snapshot, acquired)
+    admit_provider_mappings(connection, tmp_path, "api_football")
+    fixture = api._mapped_match_id("api_football", str(fixture_number))
+    assert fixture is not None
+    return competition, home, away, fixture
+
+
+def fotmob_daily(
+    fotmob: OperationalProviderSync,
+    leagues: list[tuple[str, list[tuple[int, tuple[int, str], tuple[int, str]]]]],
+    observed: datetime,
+    kickoff: datetime = SCOPED_KICKOFF,
+    score: tuple[int, int] | None = None,
+) -> tuple[list[Any], UUID]:
+    """One FotMob daily payload; every league row carries primaryId 147."""
+
+    def match(number: int, home: tuple[int, str], away: tuple[int, str]) -> dict[str, Any]:
+        status: dict[str, Any] = {
+            "utcTime": kickoff.isoformat(),
+            "started": score is not None,
+            "finished": score is not None,
+            "cancelled": False,
+        }
+        if score is not None:
+            status |= {"scoreStr": f"{score[0]} - {score[1]}", "reason": {"short": "FT"}}
+        return {
+            "id": number,
+            "tournamentStage": "12",
+            "home": {"id": home[0], "name": home[1]},
+            "away": {"id": away[0], "name": away[1]},
+            "status": status,
+        }
+
+    payload = {
+        "leagues": [
+            {
+                "id": 942844 + index,
+                "primaryId": 147,
+                "name": name,
+                "ccode": "ITA",
+                "matches": [match(*item) for item in matches],
+            }
+            for index, (name, matches) in enumerate(leagues)
+        ]
+    }
+    raw = json.dumps(payload).encode()
+    response = FotmobResponse("/matches", observed, hashlib.sha256(raw).hexdigest(), raw, payload)
+    snapshot = fotmob._record_response(f"fixtures-{observed:%Y-%m-%d-%H%M%S}", response)
+    return list(normalize_daily_matches(response)), snapshot
+
+
+def admit_fotmob_competition(
+    connection: Connection[Any], snapshot: UUID, native: str, canonical: UUID, scope: str = ""
+) -> UUID:
+    provider, resource, digest, acquired = connection.execute(
+        """SELECT s.provider_id,r.id,r.sha256,s.acquired_at FROM football.source_snapshots s
+           JOIN football.source_resources r ON r.source_snapshot_id=s.id WHERE s.id=%s""",
+        (snapshot,),
+    ).fetchone()
+    mapping = connection.execute(
+        """INSERT INTO football.competition_provider_mappings
+               (competition_id,provider_id,provider_competition_id,provider_competition_scope,
+                first_seen_at,last_seen_at,mapping_method,mapping_confidence,source_snapshot_id)
+           VALUES (%s,%s,%s,%s,%s,%s,'explicit_crosswalk',1,%s) RETURNING id""",
+        (canonical, provider, native, scope, acquired, acquired, snapshot),
+    ).fetchone()[0]
+    proof = {"source_resource_id": str(resource), "sha256": digest, "provider_entity_id": native}
+    connection.execute(
+        """INSERT INTO football.product_identity_admissions
+             (entity_type,mapping_id,canonical_id,provider_code,provider_entity_id,
+              disposition,reason,source_snapshot_id,source_observed_at,evidence,evidence_sha256)
+           VALUES ('competition',%s,%s,'fotmob',%s,'CROSSWALK','fixture test',
+                   %s,%s,%s::jsonb,%s)""",
+        (mapping, canonical, native, snapshot, acquired, json.dumps(proof), sha256_json(proof)),
+    )
+    return mapping
+
+
+GROUP_A = ((5001, 70101, "Ascoli"), (5002, 70102, "Arezzo"))
+GROUP_B = ((5003, 70103, "Vicenza"), (5004, 70104, "Padova"))
+
+
+def _seed_serie_c_groups(
+    connection: Connection[Any], tmp_path: Path
+) -> tuple[OperationalProviderSync, UUID, UUID, UUID]:
+    group_a = api_football_verified_fixture(
+        connection,
+        tmp_path,
+        (138, "Serie C - Girone A", "Italy"),
+        ((GROUP_A[0][0], GROUP_A[0][2]), (GROUP_A[1][0], GROUP_A[1][2])),
+        8001,
+    )
+    group_b = api_football_verified_fixture(
+        connection,
+        tmp_path,
+        (942, "Serie C - Girone B", "Italy"),
+        ((GROUP_B[0][0], GROUP_B[0][2]), (GROUP_B[1][0], GROUP_B[1][2])),
+        8002,
+    )
+    fotmob = OperationalProviderSync(connection, tmp_path, provider_code="fotmob")
+    _, snapshot = fotmob_daily(
+        fotmob,
+        [
+            ("Serie C Grp. A", [(6001, GROUP_A[0][1:], GROUP_A[1][1:])]),
+            ("Serie C Grp. B", [(6002, GROUP_B[0][1:], GROUP_B[1][1:])]),
+        ],
+        SCOPED_KICKOFF - timedelta(days=2),
+    )
+    admit_fotmob_competition(connection, snapshot, "147", group_a[0], "serie c grp a")
+    admit_fotmob_competition(connection, snapshot, "147", group_b[0], "serie c grp b")
+    _admit_fotmob_teams(
+        connection,
+        snapshot,
+        (GROUP_A[0][1], group_a[1]),
+        (GROUP_A[1][1], group_a[2]),
+        (GROUP_B[0][1], group_b[1]),
+        (GROUP_B[1][1], group_b[2]),
+    )
+    return fotmob, group_a[3], group_b[3], snapshot
+
+
+def test_one_native_competition_id_resolves_each_group_to_its_own_competition(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    fotmob, fixture_a, fixture_b, _ = _seed_serie_c_groups(connection, tmp_path)
+    rows, snapshot = fotmob_daily(
+        fotmob,
+        [
+            ("Serie C Grp. A", [(6001, GROUP_A[0][1:], GROUP_A[1][1:])]),
+            ("Serie C Grp. B", [(6002, GROUP_B[0][1:], GROUP_B[1][1:])]),
+        ],
+        SCOPED_KICKOFF - timedelta(hours=1),
+    )
+
+    resolved = dict(
+        (row.provider_match_id, fixture)
+        for row, fixture in fotmob._ingest_observations(rows, snapshot, SyncCounts())
+    )
+
+    assert resolved == {"6001": fixture_a, "6002": fixture_b}
+    # A group without a scoped mapping is never folded into a mapped group.
+    (other,), other_snapshot = fotmob_daily(
+        fotmob,
+        [("Serie C Grp. C", [(6003, (70105, "Pescara"), (70106, "Bari"))])],
+        SCOPED_KICKOFF - timedelta(minutes=30),
+    )
+    assert fotmob._resolve_fixture(other, other_snapshot) is None
+    provisional = fotmob._create_provider_scoped_fixture(
+        other, other_snapshot, season_label="2026/2027"
+    )
+    competition = connection.execute(
+        "SELECT competition_id FROM football.product_fixtures WHERE fixture_id=%s",
+        (provisional,),
+    ).fetchone()
+    assert competition == (
+        stable_id("provider-scoped-competition", "fotmob", "147", "serie c grp c"),
+    )
+
+
+def test_a_native_competition_id_is_never_scoped_and_unscoped_at_once(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    _, fixture_a, _, snapshot = _seed_serie_c_groups(connection, tmp_path)
+    competition = connection.execute(
+        "SELECT competition_id FROM football.product_fixtures WHERE fixture_id=%s", (fixture_a,)
+    ).fetchone()[0]
+    with (
+        pytest.raises(psycopg.errors.RaiseException, match="scoped and unscoped"),
+        connection.transaction(),
+    ):
+        admit_fotmob_competition(connection, snapshot, "147", competition)
+    with pytest.raises(psycopg.errors.ExclusionViolation), connection.transaction():
+        admit_fotmob_competition(connection, snapshot, "147", competition, "serie c grp a")
+    assert connection.execute(
+        """SELECT provider_competition_scope FROM football.provider_mapping_history
+           WHERE subject_type='competition' AND provider_entity_id='147'
+           ORDER BY provider_competition_scope"""
+    ).fetchall() == [("serie c grp a",), ("serie c grp b",)]
+

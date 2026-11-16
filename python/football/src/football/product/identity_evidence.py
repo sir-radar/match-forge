@@ -442,7 +442,8 @@ SELECT m.provider_competition_id, m.id, m.competition_id,
                  AND football.product_mapping_trusted('competition', o.id, o.competition_id))
 FROM football.competition_provider_mappings m
 JOIN football.providers p ON p.id = m.provider_id
-WHERE p.code = %s AND m.valid_to IS NULL
+-- V1 scores whole native IDs; scoped native IDs are scored by competition_discovery (V2).
+WHERE p.code = %s AND m.valid_to IS NULL AND m.provider_competition_scope = ''
 """
 
 _VERIFIED_FIXTURES = """
