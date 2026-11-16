@@ -960,6 +960,8 @@ export type LiveProvider = {
 export type LiveSnapshotMetrics = {
   runs: number; requests: number; successful: number; accepted: number; refused: number; canonical_updates: number;
   rate_limited: number; failed: number; stale_snapshots: number; max_snapshot_age_seconds: number | null;
+  // Fallback mode: matches left to fresh FotMob, and matches polled because FotMob was not.
+  skipped_fotmob_fresh: number; fallback_polls: number;
 };
 export type LiveSyncProviders = { window: string; observed_at: string; checkpoint?: string; configuration: { fotmob_enabled: boolean; pitchapi_enabled: boolean; pitchapi_live_enabled: boolean; operational_sync_interval: string }; providers: LiveProvider[] };
 
@@ -1004,6 +1006,8 @@ function parseLiveProvider(value: unknown): LiveProvider {
       rate_limited: integer(live.rate_limited, "live.rate_limited", 0), failed: integer(live.failed, "live.failed", 0),
       stale_snapshots: integer(live.stale_snapshots, "live.stale_snapshots", 0),
       max_snapshot_age_seconds: live.max_snapshot_age_seconds === null || live.max_snapshot_age_seconds === undefined ? null : integer(live.max_snapshot_age_seconds, "live.max_snapshot_age_seconds", 0),
+      skipped_fotmob_fresh: live.skipped_fotmob_fresh === undefined ? 0 : integer(live.skipped_fotmob_fresh, "live.skipped_fotmob_fresh", 0),
+      fallback_polls: live.fallback_polls === undefined ? 0 : integer(live.fallback_polls, "live.fallback_polls", 0),
     }), "live_snapshots"),
   };
 }

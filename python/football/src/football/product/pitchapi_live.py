@@ -42,6 +42,14 @@ LIVE_WINDOW_BEFORE_KICKOFF = timedelta(minutes=5)
 LIVE_WINDOW_AFTER_KICKOFF = timedelta(minutes=150)
 DEFAULT_LIVE_MAX_MATCHES = 20
 _OPEN_STATUSES = ("SCHEDULED", "LIVE", "HALF_TIME", "SUSPENDED", "INTERRUPTED")
+# FotMob is primary. In fallback mode PitchAPI polls a match only when FotMob is not
+# bound to it, its last fetch is older than this, or it has not reported play some
+# minutes after kickoff. Measured on 16 November: FotMob's median gap between runs
+# was 111 s (p95 493 s), so the default is two 2-minute sync intervals.
+LIVE_MODES = ("fallback", "all")
+DEFAULT_FALLBACK_AFTER = timedelta(seconds=240)
+FOTMOB_START_GRACE = timedelta(minutes=3)
+_PLAYING = ("LIVE", "HALF_TIME", "SUSPENDED", "INTERRUPTED", "FINISHED")
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,12 +63,17 @@ class LiveTarget:
     provider_away_team_id: str
     away_team_name: str
     kickoff_at: datetime
+    # Why FotMob does not suffice for this match now; None when FotMob is fresh.
+    fallback_reason: str | None = None
 
 
 @dataclass(slots=True)
 class LivePollCounts:
     enabled: bool = False
+    mode: str = "fallback"
     qualified_targets: int = 0
+    skipped_fotmob_fresh: int = 0
+    fallback_reasons: dict[str, int] = field(default_factory=dict)
     allowance: int = 0
     requests: int = 0
     successful: int = 0
@@ -82,7 +95,10 @@ class LivePollCounts:
     def to_dict(self) -> dict[str, object]:
         return {
             "enabled": self.enabled,
+            "mode": self.mode,
             "qualified_targets": self.qualified_targets,
+            "skipped_fotmob_fresh": self.skipped_fotmob_fresh,
+            "fallback_reasons": dict(sorted(self.fallback_reasons.items())),
             "allowance": self.allowance,
             "requests": self.requests,
             "successful": self.successful,
@@ -99,6 +115,13 @@ class LivePollCounts:
         }
 
 
+def _validate_live_settings(max_matches: int, mode: str) -> None:
+    if not 1 <= max_matches <= LIVE_REQUESTS_PER_MINUTE:
+        raise ValueError("PitchAPI live max matches must be between 1 and 60")
+    if mode not in LIVE_MODES:
+        raise ValueError("PitchAPI live mode must be fallback or all")
+
+
 def live_resource_name(match_id: str) -> str:
     return f"live-{match_id}"
 
@@ -109,12 +132,21 @@ class PitchApiLivePollMixin:
     connection: Any
     provider_code: str
 
-    def qualified_live_targets(self, now: datetime, limit: int) -> list[LiveTarget]:
+    def qualified_live_targets(
+        self,
+        now: datetime,
+        limit: int,
+        *,
+        fallback_after: timedelta = DEFAULT_FALLBACK_AFTER,
+    ) -> list[LiveTarget]:
         """PitchAPI matches bound to a verified in-play canonical fixture.
 
         The latest observation of each PitchAPI match must carry the binding, the
         fixture must be verified and not a resolved duplicate member, and no other
-        PitchAPI match may be bound to the same fixture. Least recently polled first.
+        PitchAPI match may be bound to the same fixture. Each target carries the
+        reason FotMob does not cover it now (unbound, stale, or not yet reporting play
+        after kickoff), or None. Matches FotMob does not cover come first, then least
+        recently polled.
         """
         rows = self.connection.execute(
             """WITH latest AS (
@@ -130,9 +162,21 @@ class PitchApiLivePollMixin:
                SELECT b.provider_match_id, f.fixture_id, b.provider_competition_id,
                       b.provider_competition_name, b.provider_home_team_id,
                       b.provider_home_team_name, b.provider_away_team_id,
-                      b.provider_away_team_name, b.kickoff_at
+                      b.provider_away_team_name, b.kickoff_at,
+                      CASE WHEN fotmob.last_fetched_at IS NULL THEN 'FOTMOB_UNBOUND'
+                           WHEN fotmob.last_fetched_at < %(stale_before)s THEN 'FOTMOB_STALE'
+                           WHEN f.kickoff_at <= %(started_before)s
+                            AND NOT fotmob.status = ANY(%(playing)s)
+                           THEN 'FOTMOB_NOT_PLAYING_AFTER_KICKOFF'
+                      END AS fallback_reason
                FROM bound b
                JOIN football.product_effective_fixtures f ON f.fixture_id = b.canonical_fixture_id
+               LEFT JOIN LATERAL (
+                   SELECT o.last_fetched_at, o.canonical_status AS status
+                   FROM football.product_provider_fixture_observations o
+                   WHERE o.provider_code = 'fotmob' AND o.canonical_fixture_id = f.fixture_id
+                   ORDER BY o.last_fetched_at DESC, o.observed_at DESC LIMIT 1
+               ) fotmob ON true
                LEFT JOIN football.product_provider_refresh_state r
                  ON r.provider_code = 'pitchapi'
                 AND r.resource_name = 'live-' || b.provider_match_id
@@ -147,13 +191,17 @@ class PitchApiLivePollMixin:
                        AND res.representative_fixture_id <> res.member_fixture_id)
                  -- Refresh state is written on the database clock; compare on it too.
                  AND (r.next_attempt_at IS NULL OR r.next_attempt_at <= clock_timestamp())
-               ORDER BY r.last_attempt_at NULLS FIRST, f.kickoff_at, b.provider_match_id
+               ORDER BY 10 NULLS LAST, r.last_attempt_at NULLS FIRST, f.kickoff_at,
+                        b.provider_match_id
                LIMIT %(limit)s""",
             {
                 "earliest": now - LIVE_WINDOW_AFTER_KICKOFF,
                 "latest": now + LIVE_WINDOW_BEFORE_KICKOFF,
                 "open": list(_OPEN_STATUSES),
                 "limit": limit,
+                "stale_before": now - fallback_after,
+                "started_before": now - FOTMOB_START_GRACE,
+                "playing": list(_PLAYING),
             },
         ).fetchall()
         return [
@@ -167,6 +215,7 @@ class PitchApiLivePollMixin:
                 provider_away_team_id=row[6],
                 away_team_name=row[7] or row[6],
                 kickoff_at=row[8],
+                fallback_reason=row[9],
             )
             for row in rows
         ]
@@ -208,6 +257,29 @@ class PitchApiLivePollMixin:
         )
         self._release_row_transaction()  # type: ignore[attr-defined]
 
+    def _select_live_targets(
+        self,
+        now: datetime,
+        allowance: int,
+        mode: str,
+        fallback_after: timedelta,
+        counts: LivePollCounts,
+    ) -> list[LiveTarget]:
+        """Fallback targets sort first, so the allowance goes to them before any match
+        FotMob already covers; in fallback mode covered matches are skipped."""
+        candidates = self.qualified_live_targets(
+            now, LIVE_REQUESTS_PER_MINUTE, fallback_after=fallback_after
+        )
+        counts.qualified_targets = len(candidates)
+        for item in candidates:
+            if item.fallback_reason is None:
+                counts.skipped_fotmob_fresh += int(mode == "fallback")
+            else:
+                reasons = counts.fallback_reasons
+                reasons[item.fallback_reason] = reasons.get(item.fallback_reason, 0) + 1
+        eligible = [c for c in candidates if mode == "all" or c.fallback_reason is not None]
+        return eligible[:allowance]
+
     def poll_pitchapi_live(
         self,
         client: PitchApiClient,
@@ -215,18 +287,18 @@ class PitchApiLivePollMixin:
         *,
         enabled: bool,
         max_matches: int = DEFAULT_LIVE_MAX_MATCHES,
+        mode: str = "fallback",
+        fallback_after: timedelta = DEFAULT_FALLBACK_AFTER,
     ) -> dict[str, object]:
-        if not 1 <= max_matches <= LIVE_REQUESTS_PER_MINUTE:
-            raise ValueError("PitchAPI live max matches must be between 1 and 60")
-        counts = LivePollCounts(enabled=enabled)
+        _validate_live_settings(max_matches, mode)
+        counts = LivePollCounts(enabled=enabled, mode=mode)
         if not enabled or self.provider_code != "pitchapi":
             return counts.to_dict()
         allowance = min(max_matches, LIVE_REQUESTS_PER_MINUTE - self._live_requests_last_minute())
         counts.allowance = max(allowance, 0)
         if allowance <= 0:
             return counts.to_dict()
-        targets = self.qualified_live_targets(now, allowance)
-        counts.qualified_targets = len(targets)
+        targets = self._select_live_targets(now, allowance, mode, fallback_after, counts)
         budget = PitchApiLiveBudget(per_minute=allowance)
         for target in targets:
             moment = datetime.now(now.tzinfo)

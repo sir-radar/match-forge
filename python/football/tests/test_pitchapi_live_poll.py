@@ -97,7 +97,18 @@ def test_max_matches_is_bounded(tmp_path: Path, value: int) -> None:
 def test_cli_switch_defaults_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("MATCHFORGE_PITCHAPI_LIVE_ENABLED", raising=False)
     monkeypatch.delenv("MATCHFORGE_PITCHAPI_LIVE_MAX_MATCHES", raising=False)
-    assert cli._pitchapi_live_settings() == (False, 20)
+    monkeypatch.delenv("MATCHFORGE_PITCHAPI_LIVE_MODE", raising=False)
+    monkeypatch.delenv("MATCHFORGE_PITCHAPI_LIVE_FALLBACK_AFTER_SECONDS", raising=False)
+    assert cli._pitchapi_live_settings() == {
+        "live_enabled": False,
+        "live_max_matches": 20,
+        "live_mode": "fallback",
+        "live_fallback_after": timedelta(seconds=240),
+    }
+    monkeypatch.setenv("MATCHFORGE_PITCHAPI_LIVE_MODE", "both")
+    with pytest.raises(ValueError, match="fallback or all"):
+        cli._pitchapi_live_settings()
+    monkeypatch.setenv("MATCHFORGE_PITCHAPI_LIVE_MODE", "all")
     monkeypatch.setenv("MATCHFORGE_PITCHAPI_LIVE_ENABLED", "true")
     monkeypatch.setenv("MATCHFORGE_PITCHAPI_LIVE_MAX_MATCHES", "61")
     with pytest.raises(ValueError, match="between 1 and 60"):

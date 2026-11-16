@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from football.product.operational_details import OperationalDetailMixin
 from football.product.operational_reviewed import OperationalReviewedMappingMixin
 from football.product.operational_support import FixtureObservation
-from football.product.pitchapi_live import DEFAULT_LIVE_MAX_MATCHES, PitchApiLivePollMixin
+from football.product.pitchapi_live import (
+    DEFAULT_FALLBACK_AFTER,
+    DEFAULT_LIVE_MAX_MATCHES,
+    PitchApiLivePollMixin,
+)
 
 __all__ = ["FixtureObservation", "OperationalProviderSync"]
 from football.providers.fotmob import (
@@ -56,6 +60,8 @@ class OperationalProviderSync(
         live_client: PitchApiClient | None = None,
         live_enabled: bool = False,
         live_max_matches: int = DEFAULT_LIVE_MAX_MATCHES,
+        live_mode: str = "fallback",
+        live_fallback_after: timedelta = DEFAULT_FALLBACK_AFTER,
     ) -> dict[str, object]:
         """Listings, then live snapshots for qualified in-play bindings when enabled.
 
@@ -71,6 +77,8 @@ class OperationalProviderSync(
                 datetime.now(UTC),
                 enabled=live_enabled and competition_id is None,
                 max_matches=live_max_matches,
+                mode=live_mode,
+                fallback_after=live_fallback_after,
             ),
             normalize=normalize_pitchapi_matches,
             detail=lambda item: self._pitchapi_details(client, item),

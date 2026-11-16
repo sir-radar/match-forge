@@ -60,7 +60,9 @@ SELECT COALESCE(jsonb_agg(jsonb_build_object(
         'accepted', sum((l->>'accepted')::int), 'refused', sum((l->>'refused')::int),
         'canonical_updates', sum((l->>'canonical_updates')::int), 'rate_limited', sum((l->>'rate_limited')::int),
         'failed', sum((l->>'failed')::int), 'stale_snapshots', sum((l->>'stale_snapshots')::int),
-        'max_snapshot_age_seconds', max((l->>'max_snapshot_age_seconds')::int)) END
+        'max_snapshot_age_seconds', max((l->>'max_snapshot_age_seconds')::int),
+        'skipped_fotmob_fresh', sum(COALESCE((l->>'skipped_fotmob_fresh')::int, 0)),
+        'fallback_polls', sum(COALESCE((SELECT sum(value::int) FROM jsonb_each_text(COALESCE(l->'fallback_reasons', '{}'::jsonb))), 0))) END
       FROM football.product_sync_runs s CROSS JOIN LATERAL (SELECT s.summary->'live_snapshots' AS l) live
       WHERE s.sync_type = 'PITCHAPI_SYNC' AND s.requested_at >= since.at
         AND jsonb_typeof(live.l) = 'object' AND (live.l->>'enabled')::boolean) END,

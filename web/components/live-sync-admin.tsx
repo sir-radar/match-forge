@@ -144,6 +144,8 @@ function liveSnapshots(provider: LiveProvider): string {
     live.rate_limited > 0 ? `${live.rate_limited} rate limited` : "",
     live.stale_snapshots > 0 ? `${live.stale_snapshots} stale` : "",
     live.max_snapshot_age_seconds === null ? "" : `oldest ${live.max_snapshot_age_seconds}s`,
+    live.fallback_polls > 0 ? `${live.fallback_polls} fallback polls` : "",
+    live.skipped_fotmob_fresh > 0 ? `${live.skipped_fotmob_fresh} left to FotMob` : "",
   ].filter(Boolean).join(" · ");
   return `${live.accepted.toLocaleString("en-GB")} · ${live.refused.toLocaleString("en-GB")} of ${live.requests.toLocaleString("en-GB")} requests${extra ? ` · ${extra}` : ""}`;
 }

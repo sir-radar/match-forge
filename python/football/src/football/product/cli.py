@@ -605,13 +605,27 @@ def _live_fotmob_client(
     )
 
 
-def _pitchapi_live_settings() -> tuple[bool, int]:
-    """The gate-4 rollback switch and per-run cap; polling is off unless "true"."""
+def _pitchapi_live_settings() -> dict[str, Any]:
+    """Gate-4 settings: the rollback switch (off unless "true"), per-run cap, mode and
+    the FotMob staleness that makes a match a PitchAPI fallback target."""
     enabled = os.environ.get("MATCHFORGE_PITCHAPI_LIVE_ENABLED", "false").strip() == "true"
     max_matches = int(os.environ.get("MATCHFORGE_PITCHAPI_LIVE_MAX_MATCHES", "20"))
     if not 1 <= max_matches <= 60:
         raise ValueError("MATCHFORGE_PITCHAPI_LIVE_MAX_MATCHES must be between 1 and 60")
-    return enabled, max_matches
+    mode = os.environ.get("MATCHFORGE_PITCHAPI_LIVE_MODE", "fallback").strip()
+    if mode not in {"fallback", "all"}:
+        raise ValueError("MATCHFORGE_PITCHAPI_LIVE_MODE must be fallback or all")
+    fallback_after = int(os.environ.get("MATCHFORGE_PITCHAPI_LIVE_FALLBACK_AFTER_SECONDS", "240"))
+    if not 60 <= fallback_after <= 3600:
+        raise ValueError(
+            "MATCHFORGE_PITCHAPI_LIVE_FALLBACK_AFTER_SECONDS must be between 60 and 3600"
+        )
+    return {
+        "live_enabled": enabled,
+        "live_max_matches": max_matches,
+        "live_mode": mode,
+        "live_fallback_after": timedelta(seconds=fallback_after),
+    }
 
 
 def _live_pitchapi_client(
@@ -785,7 +799,7 @@ def _run_operational_provider_sync(args: argparse.Namespace) -> int:
                     competition_id=args.competition,
                 )
             else:
-                live_enabled, live_max_matches = _pitchapi_live_settings()
+                live_settings = _pitchapi_live_settings()
                 result = _with_progress(
                     OperationalProviderSync(
                         connection,
@@ -804,8 +818,7 @@ def _run_operational_provider_sync(args: argparse.Namespace) -> int:
                     competition_id=args.competition,
                     # A live request is never retried: each one spends the key allowance.
                     live_client=_live_pitchapi_client(connection, max_attempts=1),
-                    live_enabled=live_enabled,
-                    live_max_matches=live_max_matches,
+                    **live_settings,
                 )
             connection.commit()
     except _DATA_OPERATION_ERRORS as error:

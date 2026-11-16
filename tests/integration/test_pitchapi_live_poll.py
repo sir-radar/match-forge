@@ -185,3 +185,81 @@ def test_retry_after_stops_the_run(connection: Connection[Any], tmp_path: Path) 
         "SELECT last_error FROM football.product_provider_refresh_state "
         "WHERE provider_code='pitchapi' AND resource_name='live-m_Test01'"
     ).fetchone() == ("PROVIDER_RETRY_AFTER",)
+
+
+def _fotmob_live(
+    connection: Connection[Any], tmp_path: Path, fixture_id: UUID, kickoff: datetime, at: datetime
+) -> None:
+    """A FotMob in-play observation bound to the fixture, last fetched at ``at``."""
+    from football.providers.pitchapi import PitchApiFixture
+
+    snapshot = connection.execute(
+        "SELECT source_snapshot_id FROM football.product_provider_fixture_observations "
+        "WHERE canonical_fixture_id=%s LIMIT 1",
+        (fixture_id,),
+    ).fetchone()[0]
+    row = PitchApiFixture(
+        provider_match_id="fm_live_1",
+        provider_competition_id="47",
+        provider_home_team_id="1",
+        provider_away_team_id="2",
+        home_team_name="Operational Home",
+        away_team_name="Operational Away",
+        kickoff_at=kickoff,
+        status="LIVE",
+        provider_status="1st half",
+        home_score=1,
+        away_score=0,
+        minute=25,
+        added_time=None,
+        period=None,
+        source_updated_at=None,
+        observed_at=at,
+    )
+    fotmob = OperationalProviderSync(connection, tmp_path, provider_code="fotmob")
+    assert fotmob._store_observation(row, snapshot, fixture_id)
+
+
+def test_fallback_skips_matches_fotmob_covers_and_polls_when_it_goes_stale(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    sync, fixture_id, kickoff = bound_live_binding(connection, tmp_path)
+    now = kickoff + timedelta(minutes=33)
+    _fotmob_live(connection, tmp_path, fixture_id, kickoff, now - timedelta(seconds=60))
+
+    client = LiveClient(live_payload(kickoff))
+    fresh = sync.poll_pitchapi_live(client, now, enabled=True)  # type: ignore[arg-type]
+    assert client.calls == []
+    assert (fresh["mode"], fresh["skipped_fotmob_fresh"], fresh["requests"]) == ("fallback", 1, 0)
+
+    # The same FotMob fetch is now older than the fallback threshold.
+    later = now + timedelta(minutes=5)
+    stale = sync.poll_pitchapi_live(client, later, enabled=True)  # type: ignore[arg-type]
+    assert client.calls == ["m_Test01"]
+    assert stale["fallback_reasons"] == {"FOTMOB_STALE": 1}
+    assert stale["accepted"] == 1
+
+
+def test_all_mode_polls_matches_fotmob_covers(connection: Connection[Any], tmp_path: Path) -> None:
+    sync, fixture_id, kickoff = bound_live_binding(connection, tmp_path)
+    now = kickoff + timedelta(minutes=33)
+    _fotmob_live(connection, tmp_path, fixture_id, kickoff, now - timedelta(seconds=60))
+    client = LiveClient(live_payload(kickoff))
+    result = sync.poll_pitchapi_live(client, now, enabled=True, mode="all")  # type: ignore[arg-type]
+    assert client.calls == ["m_Test01"]
+    assert (result["skipped_fotmob_fresh"], result["fallback_reasons"]) == (0, {})
+
+
+def test_fallback_polls_when_fotmob_has_not_reported_play_after_kickoff(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    sync, fixture_id, kickoff = bound_live_binding(connection, tmp_path)
+    now = kickoff + timedelta(minutes=10)
+    _fotmob_live(connection, tmp_path, fixture_id, kickoff, now - timedelta(seconds=30))
+    connection.execute(
+        "UPDATE football.product_provider_fixture_observations SET canonical_status='SCHEDULED',"
+        "home_score=NULL,away_score=NULL WHERE provider_code='fotmob' AND provider_match_id=%s",
+        ("fm_live_1",),
+    )
+    targets = sync.qualified_live_targets(now, 10)
+    assert [t.fallback_reason for t in targets] == ["FOTMOB_NOT_PLAYING_AFTER_KICKOFF"]
