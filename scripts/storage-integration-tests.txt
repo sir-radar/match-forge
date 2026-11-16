@@ -56,6 +56,7 @@ browser tests/integration/test_resolution_stages.py
 browser tests/integration/test_resolution_retirement.py
 browser tests/integration/test_live_context.py
 browser tests/integration/test_operational_provider_sync.py
+browser tests/integration/test_season_inference.py
 browser tests/integration/test_worker_publication_fencing.py
 browser tests/integration/test_product_fixture_reconciliation.py
 storage tests/integration/test_product_identity_admission.py
