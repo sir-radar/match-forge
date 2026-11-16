@@ -987,6 +987,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
     ) -> UUID | None:
         """Create a fixture only when its competition season is known."""
         acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
+        season_label, season_source = self._season_with_source(row, season_label)
         season_label = self._usable_provider_season_label(row, snapshot_id, season_label)
         if season_label is None:
             return None
@@ -1188,9 +1189,79 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 "forecast_eligible": verified,
                 "season_label": season_label,
                 "source_season_label": source_season_label,
+                "season_source": season_source,
             },
         )
         return fixture_id if created else fixture_id
+
+    def _season_with_source(
+        self, row: FixtureObservation, season_label: str | None
+    ) -> tuple[str | None, str]:
+        """The provider's label when it has one; otherwise a calendar inference if enabled."""
+        if not self.season_calendar_inference or (
+            season_label is not None and season_label.strip().casefold() not in {"", "unknown"}
+        ):
+            return season_label, "PROVIDER"
+        inferred = self._verified_calendar_season_label(row)
+        if inferred is None:
+            return season_label, "PROVIDER"
+        return inferred, "VERIFIED_COMPETITION_CALENDAR"
+
+    def _verified_calendar_season_label(self, row: FixtureObservation) -> str | None:
+        """The one season of a verified competition whose dated calendar covers the kickoff.
+
+        A daily listing carries no season label. When the provider competition has a
+        trusted mapping to a verified canonical competition, the canonical seasons with
+        recorded start and end dates are evidence: if exactly one of them covers the
+        kickoff date, and its identity is one of the competition's own label conventions
+        (calendar year, start year, or a cross-year pair), that label is used. Overlapping
+        seasons, undated seasons or an unrecognised season identity infer nothing.
+        """
+        competition = self.connection.execute(
+            """SELECT mapping.competition_id, competition.season_label
+               FROM football.competition_provider_mappings mapping
+               JOIN football.providers provider ON provider.id = mapping.provider_id
+               JOIN football.product_competitions competition
+                 ON competition.competition_id = mapping.competition_id
+               WHERE provider.code = %s AND mapping.provider_competition_id = %s
+                 AND mapping.provider_competition_scope IN ('', %s)
+                 AND mapping.valid_to IS NULL AND mapping.mapping_confidence = 1
+                 AND competition.metadata_status = 'VERIFIED'
+                 AND football.product_mapping_trusted(
+                     'competition', mapping.id, mapping.competition_id)""",
+            (self.provider_code, row.provider_competition_id, self._competition_scope(row)),
+        ).fetchall()
+        if len(competition) != 1:
+            return None
+        competition_id, current_label = competition[0]
+        if competition_id == self._provider_scoped_identity(
+            "competition_provider_mappings", row.provider_competition_id
+        ):
+            return None
+        kickoff = row.kickoff_at.date()
+        covering = self.connection.execute(
+            """SELECT id FROM football.seasons
+               WHERE competition_id = %s AND start_date IS NOT NULL AND end_date IS NOT NULL
+                 AND start_date <= %s AND end_date >= %s""",
+            (competition_id, kickoff, kickoff),
+        ).fetchall()
+        if len(covering) != 1:
+            return None
+        year = kickoff.year
+        conventions = {
+            str(year - 1),
+            str(year),
+            f"{year - 1}/{year}",
+            f"{year}/{year + 1}",
+        }
+        if isinstance(current_label, str) and current_label.strip():
+            conventions.add(current_label.strip())
+        matches = [
+            label
+            for label in conventions
+            if stable_id("season", competition_id, label) == covering[0][0]
+        ]
+        return matches[0] if len(matches) == 1 else None
 
     def _unresolved_schedule_candidate(
         self, row: FixtureObservation, snapshot: UUID, occurrence: tuple[UUID, UUID, UUID, UUID]

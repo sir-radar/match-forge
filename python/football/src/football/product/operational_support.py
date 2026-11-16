@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -253,9 +254,17 @@ class OperationalProviderSyncBase:
         stale_after_seconds: int = 180,
         minimum_interval_seconds: float = 1.0,
         kickoff_tolerance_minutes: int = 30,
+        season_calendar_inference: bool | None = None,
     ) -> None:
         if stale_after_seconds <= 0 or not 0 <= kickoff_tolerance_minutes <= 60:
             raise ValueError("invalid operational provider sync limits")
+        # Gate 5: inferring a missing season from a verified competition's dated
+        # calendar admits fixtures, so it stays off until the owner approves it.
+        self.season_calendar_inference = (
+            os.environ.get("MATCHFORGE_SEASON_CALENDAR_INFERENCE", "false").strip() == "true"
+            if season_calendar_inference is None
+            else season_calendar_inference
+        )
         self.connection = connection
         self.data_root = data_root
         self.provider_code = provider_code
