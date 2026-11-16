@@ -278,17 +278,31 @@ WITH candidate AS (
     ) revised ON true
     WHERE c.identity_status = 'VERIFIED' OR c.recovery_reason = 'OVERDUE_UNFINISHED'
 ), nearby AS (
-    SELECT DISTINCT f.fixture_id FROM football.product_fixtures f
-    JOIN candidate c ON f.kickoff_at BETWEEN c.kickoff_at - make_interval(hours => %(hours)s)
-                                         AND c.kickoff_at + make_interval(hours => %(hours)s)
-                     OR f.kickoff_at = c.revised
+    SELECT DISTINCT f.fixture_id
+    FROM candidate c
+    -- Keep both probes on the kickoff index, including revisions outside the window.
+    CROSS JOIN LATERAL (
+        SELECT fixture_id FROM football.product_fixtures
+        WHERE kickoff_at BETWEEN c.kickoff_at - make_interval(hours => %(hours)s)
+                             AND c.kickoff_at + make_interval(hours => %(hours)s)
+        UNION ALL
+        SELECT fixture_id FROM football.product_fixtures WHERE kickoff_at = c.revised
+    ) f
     WHERE NOT EXISTS (
         SELECT 1 FROM football.fixture_identity_resolutions r
         WHERE r.member_fixture_id = f.fixture_id AND r.active
           AND r.representative_fixture_id <> f.fixture_id)
        OR f.fixture_id IN (SELECT fixture_id FROM candidate)
+), effective AS MATERIALIZED (
+    SELECT f.fixture_id, f.competition_id, f.kickoff_at, f.status, f.home_score,
+           f.away_score, f.identity_status,
+           football.product_fixture_team_at(f.fixture_id, f.home_team_id, statement_timestamp())
+               AS home,
+           football.product_fixture_team_at(f.fixture_id, f.away_team_id, statement_timestamp())
+               AS away
+    FROM nearby n JOIN football.product_fixtures f ON f.fixture_id = n.fixture_id
 )
-SELECT f.fixture_id, f.competition_id, e.home, e.away, home.name, away.name, f.kickoff_at,
+SELECT f.fixture_id, f.competition_id, f.home, f.away, home.name, away.name, f.kickoff_at,
        f.status, f.home_score, f.away_score, f.identity_status,
        ARRAY(SELECT DISTINCT p.code FROM football.match_provider_mappings m
              JOIN football.providers p ON p.id = m.provider_id
@@ -296,14 +310,10 @@ SELECT f.fixture_id, f.competition_id, e.home, e.away, home.name, away.name, f.k
        EXISTS (SELECT 1 FROM football.product_team_match_history h
                WHERE h.fixture_id = f.fixture_id),
        c.recovery_reason, NULLIF(c.revised, f.kickoff_at)
-FROM nearby n JOIN football.product_fixtures f ON f.fixture_id = n.fixture_id
+FROM effective f
 LEFT JOIN candidate c ON c.fixture_id = f.fixture_id
-CROSS JOIN LATERAL (SELECT
-    football.product_fixture_team_at(f.fixture_id, f.home_team_id, statement_timestamp()) home,
-    football.product_fixture_team_at(f.fixture_id, f.away_team_id, statement_timestamp()) away
-) e
-JOIN football.product_teams home ON home.team_id = e.home
-JOIN football.product_teams away ON away.team_id = e.away
+JOIN football.product_teams home ON home.team_id = f.home
+JOIN football.product_teams away ON away.team_id = f.away
 """
 
 _PROVIDER_MATCHES = """

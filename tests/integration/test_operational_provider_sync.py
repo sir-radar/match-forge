@@ -2117,14 +2117,17 @@ def _double_round_robin(
 
 
 def test_competition_first_discovery_admits_each_group_and_links_new_matches(
-    connection: Connection[Any], tmp_path: Path
+    connection: Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from football.product import identity_evidence
     from football.product.competition_discovery import (
         apply_plan,
         discover,
         reevaluate_affected,
     )
 
+    # Each group needs evidence from several kickoff batches to clear the same threshold.
+    monkeypatch.setattr(identity_evidence, "_FIXTURE_KICKOFF_BATCH_SIZE", 2)
     groups = {
         "Serie C Grp. A": ((138, "Serie C - Girone A"), GROUP_A + ((5005, 70107, "Pineto"),)),
         "Serie C Grp. B": ((942, "Serie C - Girone B"), GROUP_B + ((5006, 70108, "Trento"),)),
