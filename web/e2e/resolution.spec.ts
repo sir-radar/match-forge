@@ -88,9 +88,21 @@ for (const [term, title, detail] of [
 }
 
 test("keeps the last good results visible when a refresh fails", async ({ page }) => {
-  await page.goto("/admin/resolution");
-  await expect(row(page, "Club 2")).toBeVisible();
-  await page.getByRole("searchbox", { name: "Search", exact: true }).fill("__busy");
+  const clientScripts = Promise.withResolvers<void>();
+  await page.route("**/_next/static/**/*.js", async (route) => {
+    await clientScripts.promise;
+    await route.continue();
+  });
+  const search = page.getByRole("searchbox", { name: "Search", exact: true });
+  try {
+    await page.goto("/admin/resolution", { waitUntil: "commit" });
+    await expect(row(page, "Club 2")).toBeVisible();
+    await expect(search).toBeDisabled();
+  } finally {
+    clientScripts.resolve();
+  }
+  await search.fill("__busy");
+  await expect(page).toHaveURL(/q=__busy/);
   await expect(page.getByRole("main").getByRole("alert")).toContainText("Showing the last loaded results");
   await expect(row(page, "Club 2")).toBeVisible();
   await expect(page.getByText("These results may be out of date.")).toBeVisible();
