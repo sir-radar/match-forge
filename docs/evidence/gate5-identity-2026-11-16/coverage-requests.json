@@ -1,0 +1,282 @@
+[
+ {
+  "case_key": "fixture:fotmob:1000012615",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "8c39afb7-08e2-568b-b187-bf80ebb6c260",
+   "source_snapshot_id": "35ed8ad9-7766-5dac-b21c-7d68a5f13f12"
+  },
+  "reason": "fotmob match Buckie Thistle v Wick Academy (Highland League), 2026-11-14 15:00 UTC, FINISHED 1-3 is the verified fixture Buckie Thistle v Wick Academy (Football League - Highland League, Scotland), 2026-11-14 15:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:fotmob:6551226",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "c3a19c47-1008-5966-8e06-04bbf0b73680",
+   "source_snapshot_id": "b4a3ace1-8086-586d-91cc-2b870d80df24"
+  },
+  "reason": "fotmob match Gimnasia Jujuy v Almirante Brown (Primera Nacional Promotion Playoff), 2026-11-14 23:00 UTC, FINISHED 2-0 is the verified fixture Gimnasia Jujuy v Almirante Brown (Primera Nacional, Argentina), 2026-11-14 23:00 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:fotmob:1000016757",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "3e9909a7-27de-591c-b434-0fdc28b136ba",
+   "source_snapshot_id": "b9e77fb9-0329-56c1-8bd1-12098e0b41c5"
+  },
+  "reason": "fotmob match Newton Stewart v Kilwinning Rangers (Lowland League West), 2026-10-31 15:00 UTC, FINISHED 1-3 is the verified fixture Newton Stewart v Kilwinning Rangers (Football League - Lowland League, Scotland), 2026-10-31 15:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:fotmob:5105445",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "266e0840-28a7-5e80-b025-a49ee4f5acaa",
+   "source_snapshot_id": "10bf6fc6-7ab9-5494-9341-5d999e35e0a2"
+  },
+  "reason": "fotmob match LSK Kvinner (W) v Brann (W) (Toppserien), 2026-11-01 11:00 UTC, FINISHED 1-4 is the verified fixture LSK Kvinner W v Brann W (Toppserien, Norway), 2026-11-01 11:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:fotmob:5874514",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "2b6cd5e4-3916-59cb-9fea-03270a22fbbb",
+   "source_snapshot_id": "9f642009-90e5-5490-83ae-3c3e8bc174bb"
+  },
+  "reason": "fotmob match FC Utrecht (W) v De Graafschap (W) (Eredivisie Vrouwen), 2026-11-01 15:45 UTC, FINISHED 1-2 is the verified fixture Utrecht W v De Graafschap W (Eredivisie Women, Netherlands), 2026-11-01 15:45 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:fotmob:1000022369",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "c87dcb3b-42ca-5e74-bb97-4de092937038",
+   "source_snapshot_id": "761aee35-ad78-5a57-99fb-9c0a1ace52af"
+  },
+  "reason": "fotmob match Universitario de Vinto v Always Ready (Primera Divisi\u00f3n), 2026-11-01 23:30 UTC, FINISHED 1-3 is the verified fixture Universitario de Vinto v Always Ready (Primera Divisi\u00f3n, Bolivia), 2026-11-01 23:30 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:pitchapi:m_0smEef",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "c87dcb3b-42ca-5e74-bb97-4de092937038",
+   "source_snapshot_id": "7d5dc3b5-83ba-5319-84cd-075a7725b9b7"
+  },
+  "reason": "pitchapi match Universitario de Vinto v Always Ready (Primera Division), 2026-11-01 23:30 UTC, FINISHED 1-3 is the verified fixture Universitario de Vinto v Always Ready (Primera Divisi\u00f3n, Bolivia), 2026-11-01 23:30 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:fotmob:1000022376",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "479dfd02-ab3c-5c9f-b277-4d230039f7ce",
+   "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+  },
+  "reason": "fotmob match Bol\u00edvar v The Strongest (Primera Divisi\u00f3n), 2026-11-08 21:15 UTC, FINISHED 1-0 is the verified fixture Bol\u00edvar v The Strongest (Primera Divisi\u00f3n, Bolivia), 2026-11-08 21:15 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:pitchapi:m_3XA1RL",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "479dfd02-ab3c-5c9f-b277-4d230039f7ce",
+   "source_snapshot_id": "034c768a-7def-5af0-a98c-1afb66b32800"
+  },
+  "reason": "pitchapi match Bol\u00edvar v The Strongest (Primera Division), 2026-11-08 21:15 UTC, FINISHED 1-0 is the verified fixture Bol\u00edvar v The Strongest (Primera Divisi\u00f3n, Bolivia), 2026-11-08 21:15 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:fotmob:5833832",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "68e43196-b0cd-5c62-a4d6-9b8826ed3911",
+   "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+  },
+  "reason": "fotmob match Deportivo Saprissa v Puntarenas FC (Primera Division Apertura), 2026-11-08 22:00 UTC, FINISHED 2-1 is the verified fixture Deportivo Saprissa v Puntarenas FC (Primera Divisi\u00f3n, Costa-Rica), 2026-11-08 22:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:fotmob:5862756",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "662290b2-3ef9-5697-bb2e-952932815c83",
+   "source_snapshot_id": "4f5325a3-44c0-5c7f-9836-9bfd6c6d32fa"
+  },
+  "reason": "fotmob match Resovia v Swit Skolwin (II Liga), 2026-11-13 17:00 UTC, CANCELLED 0-0 is the verified fixture Resovia Rzesz\u00f3w v \u015awit Skolwin (II Liga - East, Poland), 2026-11-13 17:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it"
+ },
+ {
+  "case_key": "fixture:fotmob:6546051",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "49155c39-ae0b-542b-9e15-d346072fed38",
+   "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+  },
+  "reason": "fotmob match Kansas City Current (W) v Angel City FC (W) (NWSL Playoff), 2026-11-07 17:00 UTC, FINISHED 1-0 is the verified fixture Kansas City W v Angel City W (NWSL Women, USA), 2026-11-07 17:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:pitchapi:m_1FwCGv",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "aa501a63-60f2-586f-9f06-af0358fe6759",
+   "source_snapshot_id": "034c768a-7def-5af0-a98c-1afb66b32800"
+  },
+  "reason": "pitchapi match Atl\u00e9tico Madrid v Barcelona (LaLiga), 2026-11-08 20:00 UTC, FINISHED 1-2 is the verified fixture Atletico Madrid v Barcelona (La Liga, Spain), 2026-11-08 20:00 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:fotmob:6567720",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "77cdb275-37e9-5d60-9722-0f9c4d1c769d",
+   "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+  },
+  "reason": "fotmob match Juventud Antoniana v Club Cipolletti (Federal A Promotion Playoff), 2026-11-08 20:00 UTC, FINISHED 0-1 is the verified fixture Juventud Antoniana v Cipolletti (Torneo Federal A, Argentina), 2026-11-08 20:00 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:fotmob:1000022377",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "8d01630f-a557-55df-bc00-c1be3ad8ae48",
+   "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+  },
+  "reason": "fotmob match Blooming v Oriente Petrolero (Primera Divisi\u00f3n), 2026-11-08 23:30 UTC, FINISHED 0-1 is the verified fixture Blooming v Oriente Petrolero (Primera Divisi\u00f3n, Bolivia), 2026-11-08 23:30 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:pitchapi:m_3eJKmP",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "8d01630f-a557-55df-bc00-c1be3ad8ae48",
+   "source_snapshot_id": "034c768a-7def-5af0-a98c-1afb66b32800"
+  },
+  "reason": "pitchapi match Blooming v Oriente Petrolero (Primera Division), 2026-11-08 23:30 UTC, FINISHED 0-1 is the verified fixture Blooming v Oriente Petrolero (Primera Divisi\u00f3n, Bolivia), 2026-11-08 23:30 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:fotmob:1000020331",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "6dbf0458-6c3a-5f31-b7cb-8c66126eba53",
+   "source_snapshot_id": "d585239e-1f0b-51f5-b426-6f960788d820"
+  },
+  "reason": "fotmob match Melbourne City FC (W) v Newcastle Jets (W) (A-League Women), 2026-11-14 04:00 UTC, FINISHED 1-1 is the verified fixture Melbourne City W v Newcastle Jets FC W (A-League Women, Australia), 2026-11-14 04:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:fotmob:6255283",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "22268e27-1f94-5e35-9cca-2ef2c838a62d",
+   "source_snapshot_id": "62adbe3a-f3cc-5c00-9b68-579a5cc560ba"
+  },
+  "reason": "fotmob match Cashmere Technical v Wellington Olympic (National League Championship), 2026-11-14 23:30 UTC, FINISHED 3-0 is the verified fixture Cashmere Technical v Wellington Olympic (National League - National, New-Zealand), 2026-11-14 23:30 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:fotmob:1000016771",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "73483549-8e3f-52db-9a96-6960be9d3ac5",
+   "source_snapshot_id": "35ed8ad9-7766-5dac-b21c-7d68a5f13f12"
+  },
+  "reason": "fotmob match Kilwinning Rangers v Cumnock Juniors (Lowland League West), 2026-11-14 15:00 UTC, FINISHED 2-2 is the verified fixture Kilwinning Rangers v Cumnock Juniors (Football League - Lowland League, Scotland), 2026-11-14 15:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:fotmob:6546954",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "4ab09121-8a57-5f57-ae4f-af88c1618328",
+   "source_snapshot_id": "092b6b30-61c0-5de7-b9d3-8fec805aef3a"
+  },
+  "reason": "fotmob match Deportivo Madryn v Deportivo Maip\u00fa (Primera Nacional Promotion Playoff), 2026-11-14 22:00 UTC, CANCELLED 3-1 is the verified fixture Deportivo Madryn v Deportivo Maipu (Primera Nacional, Argentina), 2026-11-14 22:00 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it"
+ },
+ {
+  "case_key": "fixture:fotmob:5874517",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "3d1a4b88-16ca-57a9-aee1-9802f940eb2a",
+   "source_snapshot_id": "562199d7-c209-5eef-851a-ab8a166bcdd8"
+  },
+  "reason": "fotmob match ADO Den Haag (W) v De Graafschap (W) (Eredivisie Vrouwen), 2026-11-15 11:15 UTC, FINISHED 0-2 is the verified fixture ADO Den Haag W v De Graafschap W (Eredivisie Women, Netherlands), 2026-11-15 11:15 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:fotmob:6558854",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "ff7a3dee-775e-54bb-9e05-7d181edfe972",
+   "source_snapshot_id": "1e8df1f6-ac88-5812-8514-183a334d758e"
+  },
+  "reason": "fotmob match Scotland U21 v USA U21 (Friendlies U21), 2026-11-15 14:00 UTC, FINISHED 1-1 is the verified fixture Scotland U21 v USA U21 (Friendlies, International), 2026-11-15 14:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:fotmob:6546956",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "6a7562d7-e4c1-51a1-9d59-3c5983a11eb4",
+   "source_snapshot_id": "52991bc2-ac14-5025-a346-20eb9b33d981"
+  },
+  "reason": "fotmob match Ferro Carril Oeste v Gimnasia y Tiro (Primera Nacional Promotion Playoff), 2026-11-15 23:30 UTC, FINISHED 0-1 is the verified fixture Ferro Carril Oeste v Gimnasia Y Tiro (Primera Nacional, Argentina), 2026-11-15 23:30 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:fotmob:6645199",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+  "candidate": {
+   "fixture_id": "297647f6-22d6-59f2-8c8a-99b549bbd318",
+   "source_snapshot_id": "049d32db-ea9f-5b81-8f1b-cee8dde82872"
+  },
+  "reason": "fotmob match Oriental v Colon (Segunda Division Promotion Playoff), 2026-11-15 23:30 UTC, FINISHED 1-2 is the verified fixture Oriental v Col\u00f3n (Segunda Divisi\u00f3n, Uruguay), 2026-11-15 23:30 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:pitchapi:m_3PJfjK",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_LIVE_COVERAGE",
+  "candidate": {
+   "fixture_id": "69d1cebb-4f87-501c-9c6d-c851269dfe39",
+   "source_snapshot_id": "85a5179f-ba91-53cb-81e5-81d0463cc491"
+  },
+  "reason": "pitchapi match Atl\u00e9tico Nacional v Once Caldas (Primera A), 2026-11-14 20:30 UTC, FINISHED 1-1 is the verified fixture Atletico Nacional v Once Caldas (Primera A, Colombia), 2026-11-14 20:30 UTC, FINISHED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:pitchapi:m_2GcM29",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_LIVE_COVERAGE",
+  "candidate": {
+   "fixture_id": "6c0a04c5-fca1-59e6-bece-a18e3d5750ac",
+   "source_snapshot_id": "85a5179f-ba91-53cb-81e5-81d0463cc491"
+  },
+  "reason": "pitchapi match \u00c1guilas Doradas v Independiente Medell\u00edn (Primera A), 2026-11-14 20:30 UTC, FINISHED 0-1 is the verified fixture \u00c1guilas Doradas v Independiente Medellin (Primera A, Colombia), 2026-11-14 20:30 UTC, FINISHED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:pitchapi:m_3553GR",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_LIVE_COVERAGE",
+  "candidate": {
+   "fixture_id": "c6f66c64-7a7a-5998-a603-b36d17de0752",
+   "source_snapshot_id": "85a5179f-ba91-53cb-81e5-81d0463cc491"
+  },
+  "reason": "pitchapi match Deportivo Cali v Deportes Tolima (Primera A), 2026-11-14 20:30 UTC, FINISHED 2-2 is the verified fixture Deportivo Cali v Deportes Tolima (Primera A, Colombia), 2026-11-14 20:30 UTC, FINISHED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ },
+ {
+  "case_key": "fixture:pitchapi:m_1w9EeS",
+  "action": "RESOLVE_DUPLICATE",
+  "purpose": "GATE5_LIVE_COVERAGE",
+  "candidate": {
+   "fixture_id": "50fdb208-5ff8-573c-9829-bd63351cb5c5",
+   "source_snapshot_id": "deefb768-8e4b-5d3d-9c65-fe6a9a56bd14"
+  },
+  "reason": "pitchapi match Deportivo Pereira v Am\u00e9rica de Cali (Primera A), 2026-11-14 20:30 UTC, FINISHED 0-2 is the verified fixture Deportivo Pereira v America de Cali (Primera A, Colombia), 2026-11-14 20:30 UTC, FINISHED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+ }
+]

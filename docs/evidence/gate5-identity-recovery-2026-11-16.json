@@ -1,0 +1,91 @@
+{
+  "contract": "Gate5IdentityRecoveryEvidenceV1",
+  "recorded_at": "2026-11-16T13:40:00Z",
+  "decision_ref": "AUTHORIZE_UNIFIED_P05_RELEASE_AND_FOLLOW_UP_GATES_V1 (gate 5, and gate 4 for the PitchAPI fallback)",
+  "branch": "ft/identity-admissions",
+  "related": {
+    "pitchapi_live_scheduling": "https://github.com/sir-radar/match-forge/pull/273 (fallback mode added at 256fc27)",
+    "pr_268_269": "earlier identity and recovery work this builds on; not changed here"
+  },
+  "operating_database_access": "READ_ONLY: every query ran in a read-only, rolled-back transaction; no identity, mapping, fixture, result or settlement row was written",
+  "packet": "gate5-identity-2026-11-16/",
+  "phase_1_season_resolution": {
+    "change": "MATCHFORGE_SEASON_CALENDAR_INFERENCE (default false): a provider-scoped fixture with no provider season takes the label of the single dated season of its trusted, verified competition that covers the kickoff; overlapping, undated or unrecognised seasons and any verified fixture nearby that shares a team or team name infer nothing",
+    "six_backlog_cases": "all six ('provider season label unavailable' at the time of the P05 census) are FotMob provider-scoped provisional fixtures of verified competitions; each has a verified API-Football twin under other canonical team IDs, so the twin guard keeps inference off for them and the packet resolves them as duplicates instead",
+    "global_dry_run_30_days": {
+      "refused_matches": 5579,
+      "fotmob": {"season_inferred_verified_entities": 57, "season_inferred_provisional_entities": 172, "no_season_evidence": 4027},
+      "pitchapi": {"season_inferred_verified_entities": 17, "season_inferred_provisional_entities": 69, "no_season_evidence": 1237},
+      "without_twin_guard": "2,752 matches would have been inferred with verified entities; most beside a verified twin, where inference would have created a second verified fixture for one match"
+    }
+  },
+  "phase_2_provisional_backlog": {
+    "definition": "served overdue provisional fixtures, last 30 days, resolved duplicate members excluded, whose own FotMob match has an unbound final; reproduces the P05 count of 121",
+    "cases": 121,
+    "latest_decision_changes_between_runs": "the latest FotMob decision alternates between reconciliation and creation paths per run; at 13:20 UTC: season label unavailable 107, no exact canonical candidate 9, team mapping contradicts candidate 5",
+    "root_cause": "109 have a verified twin of the same match (same competition, exact provider kickoff, 107 with the same score) whose teams are different canonical identities from FotMob's trusted team mappings, e.g. three Atletico Madrid teams",
+    "by_action": {
+      "BULK_ELIGIBLE_RESOLVE_DUPLICATE": 109,
+      "REVIEW_BLOCKED_PLAN_REQUEST": 5,
+      "REVIEW_AMBIGUOUS_TWINS": 3,
+      "AUTOMATIC_ON_SEASON_INFERENCE": 2,
+      "REVIEW_SEASON_CALENDAR": 2
+    },
+    "bulk_eligible_rule": "unique verified twin within 30 minutes sharing a team by trusted mapping or normalized name, at the exact provider kickoff, no score conflict, and the Resolution Center's own preview_reviewed_mapping qualifies the RESOLVE_DUPLICATE",
+    "recovery": {"result_already_served_on_verified_twin": 111, "recovers_final_result": 10},
+    "linked_external_predictions": 0
+  },
+  "phase_3_overdue_api_football_only": {
+    "fixtures": 510,
+    "reconciliation": "P05 433 was the outside-plan-window group and its 75 reserve holds were listed separately (433 + 75 = 508); now 431 outside the 1-day window, 79 inside, 76 on reserve hold",
+    "fotmob": {"provider_absent": 478, "candidate_qualified": 20, "one_side_only": 12, "finals_qualified": 18},
+    "pitchapi": {"provider_absent": 501, "candidate_qualified": 4, "one_side_only": 5, "finals_qualified": 4},
+    "fixtures_with_an_alternative": 21,
+    "fixtures_with_a_qualified_alternative_final": 19,
+    "linked_external_predictions_on_recoverable_fixtures": 0,
+    "main_gap": "provider absence: neither FotMob nor PitchAPI lists the match (Ghana Division One 51, FA Women's Cup 31, Botswana 18, Benin 17, Brazilian state and youth leagues, lower Balkan tiers)"
+  },
+  "phase_4_pitchapi": {
+    "in_play_served_verified_fixtures_3_days": 65,
+    "fotmob_bound": 65,
+    "pitchapi": {"bound": 12, "candidate_qualified": 4, "one_side_only": 4, "provider_absent": 45},
+    "pitchapi_share_bound": "12/65 (18%); 16/65 (25%) after the 4 qualified requests",
+    "pitchapi_absence": "women's leagues (Damallsvenskan 7, FA WSL 5, Frauen-Bundesliga 4), Segunda Liga 5, Guatemala 4, Tweede Divisie 3, Ghana 3, J2 3 and others",
+    "push_delivery": "none documented on pitchapi.dev (checked 2026-11-16): no webhooks, WebSockets, SSE or streaming; the live route is polled, 60 a minute per key and 10 s per match, Retry-After on 429; 77 leagues, no daily quota",
+    "fotmob_baseline_3_days": {
+      "successful_runs": 970, "failed_runs": 61, "cancelled_runs": 56,
+      "median_gap_seconds": 111, "p95_gap_seconds": 493, "gaps_over_5_minutes": 99,
+      "minutes_in_gaps_over_5_minutes": 2476, "median_first_live_after_kickoff_seconds": 388
+    },
+    "scheduler_change": "PR #273: MATCHFORGE_PITCHAPI_LIVE_MODE=fallback (default) polls a bound match only when FotMob is unbound, older than 240 s, or not reporting play 3 minutes after kickoff"
+  },
+  "phase_5_rehearsal": {
+    "status": "NOT_RUN",
+    "reason": "requires PR #273 to be merged and released and MATCHFORGE_PITCHAPI_LIVE_ENABLED=true on the operating stack for a bounded window, which is release-order step 6 and a separate owner approval",
+    "proposed_procedure": "after merge: enable with MODE=fallback for one weekend match window (about 4 hours), MAX_MATCHES=20; record live_snapshots per run and compare against FotMob alone on the same fixtures; then a second window with MODE=all for the comparison of strategies 2 and 3",
+    "proposed_thresholds": {
+      "rate_limited_runs": 0,
+      "refused_share_max": 0.05,
+      "requests_per_accepted_update_max": 10,
+      "fallback_recoveries_min": "at least one canonical update while FotMob was stale, or the recommendation is to keep PitchAPI live off",
+      "no_canonical_regressions": "no score or status moved backwards and no FINISHED result replaced"
+    }
+  },
+  "recommendation": "FotMob primary with PitchAPI as fallback (strategy 2). PitchAPI covers 18-25% of in-play fixtures and none FotMob misses; its measured value is during FotMob's run gaps. Strategy 3 (both polling) would spend the allowance on matches FotMob already covers.",
+  "owner_gates": [
+    "A. approve the 109 RESOLVE_DUPLICATE requests in gate5-identity-2026-11-16/resolution-requests.json, applied one by one through the Resolution Center preview and apply (each is re-previewed against live evidence)",
+    "B. approve the 28 alternative-provider RESOLVE_DUPLICATE requests in coverage-requests.json (24 overdue, 4 in-play PitchAPI)",
+    "C. approve enabling MATCHFORGE_SEASON_CALENDAR_INFERENCE (74 verified-entity matches in 30 days; admits fixtures automatically)",
+    "D. result backfill and settlement reconciliation after A-B (no linked external predictions today; existing reconciliation and refresh queues run)",
+    "E. merge PR #273 and authorize the bounded rehearsal; then a separate decision on PitchAPI live activation"
+  ],
+  "verification": {
+    "integration": "tests/integration/test_season_inference.py (8) and tests/integration/test_operational_provider_sync.py on a disposable isolated database",
+    "zero_incorrect_admissions": "no admission was applied; the 109 bulk-eligible cases were checked by score agreement (107 equal, 2 twins still LIVE) and spot-read; the remaining 12 are review-only"
+  },
+  "known_limitations": [
+    "Decisions are re-made each sync run, so counts drift between runs; requests must be previewed again before apply",
+    "36 fixtures in the earlier census contradicted verified team mappings; the root cause is duplicate canonical team identities, which this change routes to review but does not merge",
+    "PitchAPI live coverage cannot exceed its 77-league catalogue"
+  ]
+}
