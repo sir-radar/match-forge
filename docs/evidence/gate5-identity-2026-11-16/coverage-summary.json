@@ -1,0 +1,64 @@
+{
+ "overdue_api_football_only": {
+  "fixtures": 510,
+  "fotmob": {
+   "PROVIDER_ABSENT": 478,
+   "CANDIDATE_QUALIFIED": 20,
+   "ONE_SIDE_ONLY": 12
+  },
+  "fotmob_finals_qualified": 18,
+  "pitchapi": {
+   "PROVIDER_ABSENT": 501,
+   "ONE_SIDE_ONLY": 5,
+   "CANDIDATE_QUALIFIED": 4
+  },
+  "pitchapi_finals_qualified": 4,
+  "any_alternative_bound_or_qualified": 21,
+  "outside_plan_window": 431,
+  "inside_plan_window": 79,
+  "reserve_hold": 76,
+  "by_competition_without_alternative": {
+   "Division One League (Ghana)": 51,
+   "FA Women's Cup (England)": 31,
+   "Premier League (Botswana)": 18,
+   "Championnat National (Benin)": 17,
+   "Paraense U20 (Brazil)": 17,
+   "U21 Divisie 1 (Netherlands)": 15,
+   "Third League - Southwest (Bulgaria)": 14,
+   "Liga 3 (Georgia)": 13,
+   "3. liga - West (Slovakia)": 12,
+   "Third League - Southeast (Bulgaria)": 12,
+   "1st League - FBiH (Bosnia)": 12,
+   "Pernambucano - 1 (Brazil)": 10,
+   "3. SNL - West (Slovenia)": 9,
+   "Ekstraliga Women (Poland)": 9,
+   "Third League - Northeast (Bulgaria)": 9,
+   "Elite Two (Cameroon)": 8,
+   "1st League - RS (Bosnia)": 8,
+   "3. SNL - East (Slovenia)": 8,
+   "Sergipano - 2 (Brazil)": 7,
+   "Copa Per\u00fa (Peru)": 7,
+   "Ga\u00facho - 3 (Brazil)": 6,
+   "Third League - Northwest (Bulgaria)": 6,
+   "Premier Division (Antigua-And-Barbuda)": 6,
+   "Premier League (Jamaica)": 5,
+   "Liga III - Serie 1 (Romania)": 5
+  }
+ },
+ "in_play": {
+  "fixtures": 65,
+  "fotmob": {
+   "BOUND": 65
+  },
+  "fotmob_finals_qualified": 0,
+  "pitchapi": {
+   "PROVIDER_ABSENT": 45,
+   "BOUND": 12,
+   "ONE_SIDE_ONLY": 4,
+   "CANDIDATE_QUALIFIED": 4
+  },
+  "pitchapi_finals_qualified": 4,
+  "any_alternative_bound_or_qualified": 65
+ },
+ "resolution_requests": 28
+}

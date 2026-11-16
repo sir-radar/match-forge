@@ -1,0 +1,1092 @@
+[
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "2e27955c-4629-5f0f-b420-4571d99a8391",
+   "source_snapshot_id": "7daf82f8-24ad-5fde-b364-3750c38beeeb"
+  },
+  "case_key": "fixture:fotmob:5833605",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Nafta v Olimpija Ljubljana (1. SNL), 2026-11-06 16:30 UTC, FINISHED 1-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5833605 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "be2bdf35-f842-504d-9bf4-c0d58254e85f",
+   "source_snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+  },
+  "case_key": "fixture:fotmob:5833606",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Radomlje v Celje (1. SNL), 2026-11-08 16:30 UTC, FINISHED 1-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5833606 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "36fab15c-dd15-5a20-9a6d-49698d572507",
+   "source_snapshot_id": "f7f6d9e2-86d6-563c-8e1c-0382d4d2edbc"
+  },
+  "case_key": "fixture:fotmob:5881701",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture SV Darmstadt 98 v FC St. Pauli (2. Bundesliga), 2026-10-23 16:30 UTC, FINISHED 0-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881701 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "f4853310-0c82-5821-b3e5-c76bfcf03824",
+   "source_snapshot_id": "88a50333-2986-53c2-88c0-5cc1b1ad3d4e"
+  },
+  "case_key": "fixture:fotmob:5881702",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture 1. FC Heidenheim v Energie Cottbus (2. Bundesliga), 2026-10-24 11:00 UTC, FINISHED 1-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881702 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "0ee9c389-3981-50ab-8631-dbefb72e5218",
+   "source_snapshot_id": "88a50333-2986-53c2-88c0-5cc1b1ad3d4e"
+  },
+  "case_key": "fixture:fotmob:5881703",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Hertha BSC v Arminia Bielefeld (2. Bundesliga), 2026-10-24 11:00 UTC, FINISHED 1-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881703 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "521e6333-a272-5eec-8cac-cfd4bf334fca",
+   "source_snapshot_id": "0c518ba8-eee8-5cce-9ef9-c6fd1540679f"
+  },
+  "case_key": "fixture:fotmob:5881709",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Energie Cottbus v VfL Bochum (2. Bundesliga), 2026-10-30 17:30 UTC, FINISHED 1-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881709 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "d465770c-115a-540c-b692-827bd6b34fe3",
+   "source_snapshot_id": "0c518ba8-eee8-5cce-9ef9-c6fd1540679f"
+  },
+  "case_key": "fixture:fotmob:5881708",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Arminia Bielefeld v Eintracht Braunschweig (2. Bundesliga), 2026-10-30 17:30 UTC, FINISHED 3-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881708 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "996647a6-f24e-5e9f-b08f-645e457405ed",
+   "source_snapshot_id": "03a7462a-99eb-5e41-a4eb-bedd081b81b2"
+  },
+  "case_key": "fixture:fotmob:5881716",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture VfL Wolfsburg v VfL Osnabr\u00fcck (2. Bundesliga), 2026-10-31 12:00 UTC, FINISHED 2-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881716 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "50406da7-fcc4-5770-97d9-db851140bd28",
+   "source_snapshot_id": "03a7462a-99eb-5e41-a4eb-bedd081b81b2"
+  },
+  "case_key": "fixture:fotmob:5881713",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture 1. FC Kaiserslautern v Hertha BSC (2. Bundesliga), 2026-10-31 12:00 UTC, FINISHED 0-3 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881713 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "f3e53721-d0e6-5823-b667-eb15ffa4571b",
+   "source_snapshot_id": "03a7462a-99eb-5e41-a4eb-bedd081b81b2"
+  },
+  "case_key": "fixture:fotmob:5881710",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture SV Darmstadt 98 v 1. FC Magdeburg (2. Bundesliga), 2026-10-31 12:00 UTC, FINISHED 1-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881710 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "27951ffb-7536-5d7d-90f1-5f57472271dc",
+   "source_snapshot_id": "7a0cc686-c3bf-5449-925c-b4bb126ed84f"
+  },
+  "case_key": "fixture:fotmob:5881714",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Karlsruher SC v 1. FC Heidenheim (2. Bundesliga), 2026-10-31 19:30 UTC, FINISHED 2-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881714 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "e96b3bb5-cc33-5ab5-a5d9-b5abe1d505c0",
+   "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+  },
+  "case_key": "fixture:fotmob:5881721",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Holstein Kiel v Arminia Bielefeld (2. Bundesliga), 2026-11-07 12:00 UTC, FINISHED 1-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881721 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "1f1e7b6a-1147-5cdc-af4b-0c68c9c371f4",
+   "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+  },
+  "case_key": "fixture:fotmob:5881723",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture 1. FC N\u00fcrnberg v SV Darmstadt 98 (2. Bundesliga), 2026-11-07 12:00 UTC, FINISHED 2-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881723 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "bf30978b-1b62-5125-8e00-ebaab6fdca41",
+   "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+  },
+  "case_key": "fixture:fotmob:5881720",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Hertha BSC v VfL Wolfsburg (2. Bundesliga), 2026-11-07 19:30 UTC, FINISHED 2-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881720 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "e25dfec1-d109-5a30-956b-8eb6e7c9610c",
+   "source_snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+  },
+  "case_key": "fixture:fotmob:5881717",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture VfL Bochum v Karlsruher SC (2. Bundesliga), 2026-11-08 12:30 UTC, FINISHED 3-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881717 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "a5a16bf9-2cb2-53f5-b63c-f6d4b7c66696",
+   "source_snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+  },
+  "case_key": "fixture:fotmob:5881719",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture 1. FC Heidenheim v Hannover 96 (2. Bundesliga), 2026-11-08 12:30 UTC, FINISHED 2-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881719 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "98c296ef-4111-5547-b54e-003b16842948",
+   "source_snapshot_id": "cb1b0dd0-aece-59e7-9770-6ba5c3a7a93a"
+  },
+  "case_key": "fixture:fotmob:5881205",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture VfB Stuttgart v Borussia M\u00f6nchengladbach (Bundesliga), 2026-10-23 18:30 UTC, FINISHED 2-3 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881205 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "c3c2cf37-9e20-5c2a-bbe8-7ed51986f3a2",
+   "source_snapshot_id": "8ef07c5c-0f62-54fb-9450-fae8b029c838"
+  },
+  "case_key": "fixture:fotmob:5881203",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture SC Paderborn 07 v Hamburger SV (Bundesliga), 2026-10-24 13:30 UTC, FINISHED 1-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881203 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "43b7ef48-7b77-5940-a160-43a14b00808f",
+   "source_snapshot_id": "8ef07c5c-0f62-54fb-9450-fae8b029c838"
+  },
+  "case_key": "fixture:fotmob:5881202",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture FSV Mainz 05 v Werder Bremen (Bundesliga), 2026-10-24 13:30 UTC, FINISHED 2-3 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881202 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "a07f3384-3352-5e26-9362-d92605a89419",
+   "source_snapshot_id": "63de002a-d4a9-5797-814f-0442fa4e5625"
+  },
+  "case_key": "fixture:fotmob:5881201",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture 1899 Hoffenheim v Bayer Leverkusen (Bundesliga), 2026-10-25 14:30 UTC, FINISHED 3-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881201 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "05a44b72-10bf-5a91-a0cf-48832822d009",
+   "source_snapshot_id": "0c518ba8-eee8-5cce-9ef9-c6fd1540679f"
+  },
+  "case_key": "fixture:fotmob:5881211",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture SV Elversberg v FSV Mainz 05 (Bundesliga), 2026-10-30 19:30 UTC, FINISHED 4-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881211 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "6a6d12d9-9851-5a21-ba80-5dc07a441cb2",
+   "source_snapshot_id": "66db2fbc-6146-5491-aea1-dd4c654b6c37"
+  },
+  "case_key": "fixture:fotmob:5881207",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Bayer Leverkusen v VfB Stuttgart (Bundesliga), 2026-10-31 14:30 UTC, FINISHED 2-4 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881207 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "3a5e3ec7-2ea3-5bc1-8fa8-4ad91431c8ee",
+   "source_snapshot_id": "9f642009-90e5-5490-83ae-3c3e8bc174bb"
+  },
+  "case_key": "fixture:fotmob:5881210",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Eintracht Frankfurt v Hamburger SV (Bundesliga), 2026-11-01 16:30 UTC, FINISHED 3-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881210 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "6bd678ac-20a4-527f-9ae4-9d7635612a4a",
+   "source_snapshot_id": "b825c4af-e76c-5181-9672-41e6ab232c0c"
+  },
+  "case_key": "fixture:fotmob:5881218",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Hamburger SV v Borussia M\u00f6nchengladbach (Bundesliga), 2026-11-06 19:30 UTC, FINISHED 3-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881218 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "6ea34009-b60b-584d-a6d8-faa209f8ed8c",
+   "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+  },
+  "case_key": "fixture:fotmob:5881220",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture FSV Mainz 05 v Bayern M\u00fcnchen (Bundesliga), 2026-11-07 14:30 UTC, FINISHED 1-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881220 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "357f6ab4-6e58-5ecf-b9b6-60977962cf0d",
+   "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+  },
+  "case_key": "fixture:fotmob:5881223",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture VfB Stuttgart v Werder Bremen (Bundesliga), 2026-11-07 17:30 UTC, FINISHED 1-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881223 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "f2739d17-cff8-51e8-9bc6-4cff7f4b632d",
+   "source_snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+  },
+  "case_key": "fixture:fotmob:5881219",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture 1899 Hoffenheim v FC Schalke 04 (Bundesliga), 2026-11-08 18:30 UTC, FINISHED 2-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881219 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "4227a425-334c-5d4f-b02f-b18c99595aa0",
+   "source_snapshot_id": "8e5cc73e-1046-555e-9ae4-2a6e22ecdf44"
+  },
+  "case_key": "fixture:fotmob:5105046",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Kristiansund BK v Valerenga (Eliteserien), 2026-11-09 18:00 UTC, FINISHED 1-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5105046 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "68ed15fe-5c32-558c-ac29-611474b7a6c5",
+   "source_snapshot_id": "6ce37fea-32dc-5bb5-afd3-08e764db06b1"
+  },
+  "case_key": "fixture:fotmob:5765950",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture NK Lokomotiva Zagreb v NK Osijek (HNL), 2026-11-01 17:00 UTC, FINISHED 1-3 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5765950 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "488c801f-a620-5eb2-8838-8b7db4348476",
+   "source_snapshot_id": "4a939405-ed3f-5fa8-baf6-35b3a92da74d"
+  },
+  "case_key": "fixture:fotmob:5765951",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture HNK Rijeka v NK Varazdin (HNL), 2026-11-01 14:00 UTC, FINISHED 1-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5765951 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "311ab140-aeb6-5e1d-83f5-f955a540f803",
+   "source_snapshot_id": "8ef07c5c-0f62-54fb-9450-fae8b029c838"
+  },
+  "case_key": "fixture:fotmob:5868103",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Atletico Madrid v Deportivo La Coruna (La Liga), 2026-10-24 19:00 UTC, FINISHED 1-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5868103 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "711b310b-df99-5e7b-902d-cf925aa18a1e",
+   "source_snapshot_id": "a7cd0146-fa31-5ce5-a4b2-ced45a4e0dde"
+  },
+  "case_key": "fixture:fotmob:5868108",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Real Sociedad v Levante (La Liga), 2026-10-25 17:30 UTC, FINISHED 2-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5868108 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "77bfd85a-c2f3-5fc9-b967-9f7664b9fead",
+   "source_snapshot_id": "0f2c9316-e5b9-5a16-9a8c-fa1b1a47494c"
+  },
+  "case_key": "fixture:fotmob:5868109",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Sevilla v Osasuna (La Liga), 2026-10-26 20:00 UTC, FINISHED 2-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5868109 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "a218b3a7-6b9f-5a37-a3df-e6f16dcce743",
+   "source_snapshot_id": "21edd0b8-1482-5752-9c81-17efdc9a1d84"
+  },
+  "case_key": "fixture:fotmob:5868117",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Levante v Atletico Madrid (La Liga), 2026-10-31 13:00 UTC, FINISHED 0-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5868117 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "8a016490-fe6d-5ee0-8963-2a7210e8a673",
+   "source_snapshot_id": "60358338-a11d-5f7d-96ec-ebe40a8f262f"
+  },
+  "case_key": "fixture:fotmob:5868116",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Getafe v Sevilla (La Liga), 2026-11-01 13:00 UTC, FINISHED 3-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5868116 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "0a1beb5b-064b-579f-8262-98a95646d515",
+   "source_snapshot_id": "436d37b3-e9cb-5a8f-8537-6a50b7dd43dc"
+  },
+  "case_key": "fixture:fotmob:5868111",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Athletic Club v Real Sociedad (La Liga), 2026-11-01 20:00 UTC, FINISHED 2-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5868111 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "293421a9-a3cd-5694-8569-15a96330c16c",
+   "source_snapshot_id": "314e2bf8-2d9a-5026-9a5e-f9c18b9aa920"
+  },
+  "case_key": "fixture:fotmob:5868113",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Deportivo La Coruna v Osasuna (La Liga), 2026-11-02 20:00 UTC, FINISHED 2-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5868113 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "733f2a45-dfda-5802-8a08-16d1a0ec6011",
+   "source_snapshot_id": "b825c4af-e76c-5181-9672-41e6ab232c0c"
+  },
+  "case_key": "fixture:fotmob:5868128",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Sevilla v Alaves (La Liga), 2026-11-06 20:00 UTC, FINISHED 0-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5868128 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "a6f3fdd6-f2d4-5ace-8e71-8a5fed091e8a",
+   "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+  },
+  "case_key": "fixture:fotmob:5868124",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Espanyol v Deportivo La Coruna (La Liga), 2026-11-07 15:15 UTC, FINISHED 0-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5868124 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "be7c2015-28ef-5210-bbdf-418aba7ccf2e",
+   "source_snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+  },
+  "case_key": "fixture:fotmob:5868127",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Real Sociedad v Rayo Vallecano (La Liga), 2026-11-08 15:15 UTC, FINISHED 1-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5868127 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "adf9034f-3a30-573a-b1df-85de97d560e4",
+   "source_snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+  },
+  "case_key": "fixture:fotmob:5868122",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Celta Vigo v Levante (La Liga), 2026-11-08 17:30 UTC, FINISHED 0-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5868122 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "aa501a63-60f2-586f-9f06-af0358fe6759",
+   "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+  },
+  "case_key": "fixture:fotmob:5868121",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Atletico Madrid v Barcelona (La Liga), 2026-11-08 20:00 UTC, LIVE at the exact kickoff. The existing reviewed-mapping rules qualify binding FotMob match 5868121 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "8326cedf-8cc3-5d4b-abe5-9d100559f84e",
+   "source_snapshot_id": "b9aba125-ac09-53e0-bba7-70f25ba43906"
+  },
+  "case_key": "fixture:fotmob:6011889",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Persija v Persik Kediri (Liga 1), 2026-10-26 12:00 UTC, FINISHED 2-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 6011889 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "71258387-5306-5e7d-a25a-117c336bcad9",
+   "source_snapshot_id": "0be0af5d-7a12-5e97-99aa-8e698262a0a3"
+  },
+  "case_key": "fixture:fotmob:6011890",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture PSS Sleman v Pusamania Borneo (Liga 1), 2026-10-27 08:30 UTC, FINISHED 1-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 6011890 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "1b0980be-75a0-50d1-b7f5-fba91af28710",
+   "source_snapshot_id": "03a7462a-99eb-5e41-a4eb-bedd081b81b2"
+  },
+  "case_key": "fixture:fotmob:6011895",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Dewa United v Persija (Liga 1), 2026-10-31 12:00 UTC, FINISHED 2-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 6011895 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "394157bc-ff5f-5f81-81ef-7b493d0d6ef0",
+   "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+  },
+  "case_key": "fixture:fotmob:6011903",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Persija v Persebaya Surabaya (Liga 1), 2026-11-07 12:00 UTC, FINISHED 1-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 6011903 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "08918d9e-6a39-552f-9b71-6865726d8cc7",
+   "source_snapshot_id": "22070158-363e-50ce-81ca-4fbc286fa36c"
+  },
+  "case_key": "fixture:fotmob:5802966",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Stade Brestois 29 v Nice (Ligue 1), 2026-10-23 18:45 UTC, FINISHED 1-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5802966 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "cbd96341-8709-58b6-8711-732f2389e5b5",
+   "source_snapshot_id": "5cb5c144-21ee-54ca-a0f5-61cde98da99b"
+  },
+  "case_key": "fixture:fotmob:5802971",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Toulouse v Estac Troyes (Ligue 1), 2026-10-25 16:15 UTC, FINISHED 0-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5802971 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "bf4ecb34-87f7-5e7e-808e-6690875a3309",
+   "source_snapshot_id": "5cb5c144-21ee-54ca-a0f5-61cde98da99b"
+  },
+  "case_key": "fixture:fotmob:5802964",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Angers v Lorient (Ligue 1), 2026-10-25 16:15 UTC, FINISHED 0-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5802964 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "5bb290c3-0741-5455-b126-8c51e25ce3a7",
+   "source_snapshot_id": "8ef07c5c-0f62-54fb-9450-fae8b029c838"
+  },
+  "case_key": "fixture:fotmob:5989860",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture USM Alger v CR Belouizdad (Ligue 1), 2026-10-24 16:45 UTC, FINISHED 2-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5989860 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "e2c62c4b-009a-50f7-8230-ce3f8ed3cc29",
+   "source_snapshot_id": "a9dda8d7-f0d0-5e7c-ba1a-24cd67606611"
+  },
+  "case_key": "fixture:fotmob:5802981",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Estac Troyes v Le Mans (Ligue 1), 2026-10-31 19:45 UTC, FINISHED 2-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5802981 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "e2ce76cd-d985-5b06-87c5-ffd705c29170",
+   "source_snapshot_id": "9f642009-90e5-5490-83ae-3c3e8bc174bb"
+  },
+  "case_key": "fixture:fotmob:5802976",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Lyon v Angers (Ligue 1), 2026-11-01 16:15 UTC, FINISHED 2-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5802976 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "a9f2ab14-8a2e-5ca7-a03e-947899e31490",
+   "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+  },
+  "case_key": "fixture:fotmob:5802987",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Paris Saint Germain v Estac Troyes (Ligue 1), 2026-11-07 20:05 UTC, FINISHED 1-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5802987 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "ffcb6ce2-78d3-5df8-8002-c0ad318262c3",
+   "source_snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+  },
+  "case_key": "fixture:fotmob:5802982",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Angers v Nice (Ligue 1), 2026-11-08 16:15 UTC, FINISHED 0-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5802982 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "b789fe2b-ad90-5b3f-9199-11a0b8231aa8",
+   "source_snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+  },
+  "case_key": "fixture:fotmob:5802984",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Stade Brestois 29 v Lyon (Ligue 1), 2026-11-08 16:15 UTC, FINISHED 2-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5802984 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "1cec06d7-f547-5c3a-9b74-f4ca8755ddbc",
+   "source_snapshot_id": "f73804ad-e88b-5703-91a7-8a70fbe7a519"
+  },
+  "case_key": "fixture:fotmob:5803293",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Dunkerque v Metz (Ligue 2), 2026-10-23 18:00 UTC, FINISHED 1-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5803293 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "2e6491c1-d998-51ac-bcfa-c115dbb97f56",
+   "source_snapshot_id": "c783a2c7-ad64-5232-b525-12d0001d990b"
+  },
+  "case_key": "fixture:fotmob:5803291",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Clermont Foot v Guingamp (Ligue 2), 2026-10-23 18:00 UTC, FINISHED 0-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5803291 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "e1542491-2704-5803-b7f6-d14cea17f244",
+   "source_snapshot_id": "0f2c9316-e5b9-5a16-9a8c-fa1b1a47494c"
+  },
+  "case_key": "fixture:fotmob:5803294",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Montpellier v RED Star FC 93 (Ligue 2), 2026-10-26 19:45 UTC, FINISHED 2-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5803294 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "834175b2-9679-5ac3-9afa-e8d5c2f72fcb",
+   "source_snapshot_id": "0c518ba8-eee8-5cce-9ef9-c6fd1540679f"
+  },
+  "case_key": "fixture:fotmob:5803304",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Nantes v Clermont Foot (Ligue 2), 2026-10-30 19:00 UTC, FINISHED 1-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5803304 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "0a93c07a-114f-50b5-835c-68cb10b0ac47",
+   "source_snapshot_id": "0c518ba8-eee8-5cce-9ef9-c6fd1540679f"
+  },
+  "case_key": "fixture:fotmob:5803303",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Metz v PAU (Ligue 2), 2026-10-30 19:00 UTC, FINISHED 1-3 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5803303 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "42f3b433-7cc5-54ad-95a6-b6990105edc5",
+   "source_snapshot_id": "314e2bf8-2d9a-5026-9a5e-f9c18b9aa920"
+  },
+  "case_key": "fixture:fotmob:5803305",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture RED Star FC 93 v Nancy (Ligue 2), 2026-11-02 19:45 UTC, FINISHED 1-4 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5803305 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "9964e335-3bf7-5abf-aad0-4b81832de462",
+   "source_snapshot_id": "b825c4af-e76c-5181-9672-41e6ab232c0c"
+  },
+  "case_key": "fixture:fotmob:5803313",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Montpellier v Metz (Ligue 2), 2026-11-06 19:00 UTC, FINISHED 2-3 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5803313 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "ce258859-ace9-5c6f-acf6-975e7d42354d",
+   "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+  },
+  "case_key": "fixture:fotmob:5803309",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Clermont Foot v Rodez (Ligue 2), 2026-11-07 13:00 UTC, FINISHED 1-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5803309 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "9d2590b8-e2cd-5b1a-b23d-aedd384a47b5",
+   "source_snapshot_id": "b36e37c6-f59c-55a4-af72-17b45b9ade61"
+  },
+  "case_key": "fixture:fotmob:5886565",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Bastia v Quevilly (Ligue 3), 2026-10-31 13:45 UTC, FINISHED 2-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5886565 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "eaa346bf-fdb7-5f17-8e54-05a159fba0a1",
+   "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+  },
+  "case_key": "fixture:fotmob:5886573",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Aubagne v Amiens (Ligue 3), 2026-11-07 13:45 UTC, FINISHED 0-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5886573 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "0986bc89-f83a-5804-ab78-c15a85021ec7",
+   "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+  },
+  "case_key": "fixture:fotmob:5886578",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Rouen v Bastia (Ligue 3), 2026-11-07 13:45 UTC, FINISHED 2-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5886578 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "8f0a673d-68fd-54f7-8364-57b26b56f01e",
+   "source_snapshot_id": "63de002a-d4a9-5797-814f-0442fa4e5625"
+  },
+  "case_key": "fixture:fotmob:5975067",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Ashanti Gold v Asante Kotoko (Premier League), 2026-10-25 15:00 UTC, FINISHED 1-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5975067 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "88145408-4e68-5f21-af89-7b1266fdf2a3",
+   "source_snapshot_id": "63de002a-d4a9-5797-814f-0442fa4e5625"
+  },
+  "case_key": "fixture:fotmob:5975069",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Berekum Chelsea v Samartex (Premier League), 2026-10-25 15:00 UTC, FINISHED 0-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5975069 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "52daf617-c59b-50e3-ac83-04621e053967",
+   "source_snapshot_id": "63de002a-d4a9-5797-814f-0442fa4e5625"
+  },
+  "case_key": "fixture:fotmob:5975073",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Karela v Port City (Premier League), 2026-10-25 15:00 UTC, FINISHED 1-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5975073 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "c41c956a-2290-53a7-b313-92429ebb6485",
+   "source_snapshot_id": "63de002a-d4a9-5797-814f-0442fa4e5625"
+  },
+  "case_key": "fixture:fotmob:5975068",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Bechem United v Debibi United (Premier League), 2026-10-25 15:00 UTC, FINISHED 3-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5975068 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "6ed490bc-a40c-5daa-b9e3-8bb47c1f6664",
+   "source_snapshot_id": "829ef579-6336-5908-8283-6ea59138c5a4"
+  },
+  "case_key": "fixture:fotmob:5975072",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Hearts of Oak v Basake Holy Stars (Premier League), 2026-10-23 17:00 UTC, FINISHED 1-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5975072 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "61495b8e-144d-5932-967b-bb4ae8e39b62",
+   "source_snapshot_id": "9f642009-90e5-5490-83ae-3c3e8bc174bb"
+  },
+  "case_key": "fixture:fotmob:5975081",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Basake Holy Stars v Dreams (Premier League), 2026-11-01 15:00 UTC, FINISHED 0-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5975081 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "44dad579-e232-5efd-ba77-6f0c821ef34d",
+   "source_snapshot_id": "9f642009-90e5-5490-83ae-3c3e8bc174bb"
+  },
+  "case_key": "fixture:fotmob:5975085",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Young Apostles v Karela (Premier League), 2026-11-01 15:00 UTC, FINISHED 0-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5975085 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "69935f56-ca3e-5b20-b166-345349b6b7b9",
+   "source_snapshot_id": "9f642009-90e5-5490-83ae-3c3e8bc174bb"
+  },
+  "case_key": "fixture:fotmob:5975078",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Asante Kotoko v Medeama (Premier League), 2026-11-01 15:00 UTC, FINISHED 1-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5975078 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "81735b65-242c-5d6b-83cc-d6944447f4a7",
+   "source_snapshot_id": "9f642009-90e5-5490-83ae-3c3e8bc174bb"
+  },
+  "case_key": "fixture:fotmob:5975079",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Debibi United v Hearts of Oak (Premier League), 2026-11-01 15:00 UTC, FINISHED 1-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5975079 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "4980210c-d414-54dc-b68b-ef0bbb513509",
+   "source_snapshot_id": "9f642009-90e5-5490-83ae-3c3e8bc174bb"
+  },
+  "case_key": "fixture:fotmob:5975076",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Aduana Stars v Berekum Chelsea (Premier League), 2026-11-01 15:00 UTC, FINISHED 2-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5975076 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "0824fc99-fcb8-50a9-9782-d382fcb32905",
+   "source_snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+  },
+  "case_key": "fixture:fotmob:5975090",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Dreams v Debibi United (Premier League), 2026-11-08 15:00 UTC, FINISHED 1-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5975090 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "5a2082ce-70f3-5728-a60a-814ffd7af842",
+   "source_snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+  },
+  "case_key": "fixture:fotmob:5975094",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Port City v Basake Holy Stars (Premier League), 2026-11-08 15:00 UTC, FINISHED 1-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5975094 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "4d66564b-daae-50f8-a761-f2e1079e4fc0",
+   "source_snapshot_id": "7daf82f8-24ad-5fde-b364-3750c38beeeb"
+  },
+  "case_key": "fixture:fotmob:5975092",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Karela v Vision (Premier League), 2026-11-06 15:00 UTC, FINISHED 0-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5975092 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "86399b4f-de9c-5969-a67f-78e11f6b1528",
+   "source_snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+  },
+  "case_key": "fixture:fotmob:5975088",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Berekum Chelsea v Asante Kotoko (Premier League), 2026-11-08 15:00 UTC, FINISHED 2-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5975088 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "449f2b95-81be-5896-89b1-ab935c0484e0",
+   "source_snapshot_id": "02aeecc5-8246-5dbf-a6a9-108f3b4e1f8b"
+  },
+  "case_key": "fixture:fotmob:5975098",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Debibi United v Port City (Premier League), 2026-11-15 15:00 UTC, FINISHED 1-3 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5975098 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "4227f039-d02a-5a5b-9b12-0a41980afdd2",
+   "source_snapshot_id": "c254ae81-68a4-56a4-8a58-c500f4221846"
+  },
+  "case_key": "fixture:fotmob:5887662",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Vit\u00f3ria SC v Maritimo (Primeira Liga), 2026-10-23 19:45 UTC, FINISHED 5-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5887662 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "0d5b3efc-03a2-575f-947c-c3d0c909280a",
+   "source_snapshot_id": "f4cf349f-46d5-58a1-a4c6-c488db546197"
+  },
+  "case_key": "fixture:fotmob:5887666",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Casa Pia v Sporting CP (Primeira Liga), 2026-10-30 20:15 UTC, FINISHED 0-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5887666 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "6332b6d1-c943-57c9-8ff0-b5b489ca7045",
+   "source_snapshot_id": "44d5680f-4df8-5ad1-9568-1de915d39d2c"
+  },
+  "case_key": "fixture:fotmob:5887669",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Moreirense v Estrela (Primeira Liga), 2026-10-31 15:30 UTC, FINISHED 2-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5887669 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "c7e82c77-2f90-525f-a6c7-d170edc7c1b6",
+   "source_snapshot_id": "9f642009-90e5-5490-83ae-3c3e8bc174bb"
+  },
+  "case_key": "fixture:fotmob:5887664",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Arouca v Nacional (Primeira Liga), 2026-11-01 15:30 UTC, FINISHED 1-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5887664 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "79f75d0f-406b-5436-be8c-6366197292a9",
+   "source_snapshot_id": "314e2bf8-2d9a-5026-9a5e-f9c18b9aa920"
+  },
+  "case_key": "fixture:fotmob:5887667",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture GIL Vicente v Vit\u00f3ria SC (Primeira Liga), 2026-11-02 20:15 UTC, FINISHED 0-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5887667 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "440d03b0-3ed7-52aa-bf42-3d7169f1b33a",
+   "source_snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+  },
+  "case_key": "fixture:fotmob:5887680",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Vit\u00f3ria SC v FC Porto (Primeira Liga), 2026-11-08 18:00 UTC, FINISHED 1-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5887680 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "fe40a15a-86db-5317-95f0-161f296d81f7",
+   "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+  },
+  "case_key": "fixture:fotmob:5887673",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Estrela v Benfica (Primeira Liga), 2026-11-08 20:30 UTC, LIVE at the exact kickoff. The existing reviewed-mapping rules qualify binding FotMob match 5887673 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "369670bf-62d0-51ce-80bf-d8693b83e9ab",
+   "source_snapshot_id": "b5c2bbb7-c9c5-561c-9981-b81a32f0a895"
+  },
+  "case_key": "fixture:fotmob:5874250",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Ludogorets II v Dobrudzha (Second League), 2026-10-27 16:00 UTC, FINISHED 5-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5874250 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "d7ba78ba-d784-553b-8a16-0cf2df936d15",
+   "source_snapshot_id": "bd77b716-54ca-5048-af5d-c09a2203f446"
+  },
+  "case_key": "fixture:fotmob:5874247",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Fratria v Montana (Second League), 2026-10-28 16:00 UTC, FINISHED 1-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5874247 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "ecf8b959-577e-5c6c-ac90-e3ba9b82f66a",
+   "source_snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+  },
+  "case_key": "fixture:fotmob:5874269",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Spartak Pleven v Dobrudzha (Second League), 2026-11-08 12:30 UTC, FINISHED 1-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5874269 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "d174b91d-3d67-551f-8346-6a849a73b351",
+   "source_snapshot_id": "1537cb8a-bfe9-5f27-82d0-c203aa46bd77"
+  },
+  "case_key": "fixture:fotmob:5888096",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Tondela v Felgueiras 1932 (Segunda Liga), 2026-11-01 14:00 UTC, FINISHED 3-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5888096 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "7eb315d7-d274-511d-b3e7-ea3c5a8813fd",
+   "source_snapshot_id": "ef81e62e-eb3c-5cab-bb64-323007fd6cb6"
+  },
+  "case_key": "fixture:fotmob:5749718",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Torino v Monza (Serie A), 2026-10-23 18:45 UTC, FINISHED 3-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5749718 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "857b7e7a-e2f4-5d61-a7ea-e04a9d703fff",
+   "source_snapshot_id": "63de002a-d4a9-5797-814f-0442fa4e5625"
+  },
+  "case_key": "fixture:fotmob:5749713",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Genoa v Venezia (Serie A), 2026-10-25 14:00 UTC, FINISHED 1-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5749713 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "8dbcd090-18e4-5adc-bb54-d61c22b0391e",
+   "source_snapshot_id": "b2e39e74-b31f-5ea5-b1d7-3c20e503ba6e"
+  },
+  "case_key": "fixture:fotmob:5749729",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Venezia v Inter (Serie A), 2026-10-28 17:30 UTC, FINISHED 0-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5749729 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "5654945a-9ac7-5468-860d-0f9d771d4bb8",
+   "source_snapshot_id": "8a78b56f-d834-5bda-926f-89355748bfea"
+  },
+  "case_key": "fixture:fotmob:5749720",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture AC Milan v Bologna (Serie A), 2026-10-28 17:30 UTC, FINISHED 2-4 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5749720 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "22cb4049-4443-5091-a491-d816fea982db",
+   "source_snapshot_id": "376df916-4efa-5dfb-a473-93635f99a281"
+  },
+  "case_key": "fixture:fotmob:5749730",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture AC Milan v Inter (Serie A), 2026-10-31 19:45 UTC, FINISHED 3-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5749730 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "6a346b48-21d8-52b2-b021-92ce1accce7d",
+   "source_snapshot_id": "4a939405-ed3f-5fa8-baf6-35b3a92da74d"
+  },
+  "case_key": "fixture:fotmob:5749734",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Frosinone v Torino (Serie A), 2026-11-01 14:00 UTC, FINISHED 2-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5749734 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "b87280f9-fffd-590c-b10d-4f0551a98bf5",
+   "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+  },
+  "case_key": "fixture:fotmob:5749748",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Torino v Lecce (Serie A), 2026-11-07 14:00 UTC, FINISHED 1-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5749748 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "9e21c066-6e75-5a23-a733-984584428064",
+   "source_snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+  },
+  "case_key": "fixture:fotmob:5749743",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Genoa v AC Milan (Serie A), 2026-11-08 14:00 UTC, FINISHED 1-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5749743 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "9bbb45b5-f59f-56c1-9e04-e69db3af8323",
+   "source_snapshot_id": "88a50333-2986-53c2-88c0-5cc1b1ad3d4e"
+  },
+  "case_key": "fixture:fotmob:5904777",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Ey\u00fcpspor v Kas\u0131mpa\u015fa (S\u00fcper Lig), 2026-10-24 10:30 UTC, FINISHED 0-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5904777 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "6503524d-0ddb-5a16-ab19-d26a75ecb5b5",
+   "source_snapshot_id": "63de002a-d4a9-5797-814f-0442fa4e5625"
+  },
+  "case_key": "fixture:fotmob:5904781",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Konyaspor v Gen\u00e7lerbirli\u011fi S.K. (S\u00fcper Lig), 2026-10-25 13:00 UTC, FINISHED 2-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5904781 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "7d1bbd8d-2791-540a-b1b0-a355d50fd176",
+   "source_snapshot_id": "91703225-39fe-5a21-8296-a79ecaa829bd"
+  },
+  "case_key": "fixture:fotmob:5904780",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture G\u00f6ztepe v \u00c7orum FK (S\u00fcper Lig), 2026-10-25 16:00 UTC, FINISHED 2-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5904780 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "02af236d-cb30-5ac4-b103-c902e1c9f705",
+   "source_snapshot_id": "ef66f0ac-07ed-563f-9d1e-eb3b7b142809"
+  },
+  "case_key": "fixture:fotmob:5904791",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Fenerbah\u00e7e v G\u00f6ztepe (S\u00fcper Lig), 2026-10-31 16:00 UTC, FINISHED 1-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5904791 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "02cec612-09cc-596b-b3be-59c37f75c3fd",
+   "source_snapshot_id": "524a741e-5fec-5022-a759-31cada111e7e"
+  },
+  "case_key": "fixture:fotmob:5904788",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Amed v Ey\u00fcpspor (S\u00fcper Lig), 2026-11-01 10:30 UTC, FINISHED 5-1 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5904788 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "a9534481-286f-5d98-ae89-3d841e5232e1",
+   "source_snapshot_id": "c015dfd4-bfb4-5eb3-8c60-d2cf2fbef11d"
+  },
+  "case_key": "fixture:fotmob:5904789",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Gen\u00e7lerbirli\u011fi S.K. v Alanyaspor (S\u00fcper Lig), 2026-11-02 17:00 UTC, FINISHED 5-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5904789 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "bfc72e83-d484-5315-bcdc-de0c93488a2f",
+   "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+  },
+  "case_key": "fixture:fotmob:5904795",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Ey\u00fcpspor v Kocaelispor (S\u00fcper Lig), 2026-11-07 10:30 UTC, FINISHED 0-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5904795 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "1bc55e06-532a-5be2-800c-9e1d9b4ec98d",
+   "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+  },
+  "case_key": "fixture:fotmob:5904798",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture G\u00f6ztepe v Ba\u015fak\u015fehir (S\u00fcper Lig), 2026-11-07 16:00 UTC, FINISHED 1-2 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5904798 to it, which retires this provisional duplicate."
+ },
+ {
+  "action": "RESOLVE_DUPLICATE",
+  "candidate": {
+   "fixture_id": "09a7e234-7782-52e0-a3a4-a9fa4495c541",
+   "source_snapshot_id": "11c9421a-be01-581e-9d14-080093910edd"
+  },
+  "case_key": "fixture:fotmob:5904801",
+  "purpose": "GATE5_PROVISIONAL_DUPLICATE",
+  "reason": "The same match exists as verified fixture Be\u015fikta\u015f v Gen\u00e7lerbirli\u011fi S.K. (S\u00fcper Lig), 2026-11-08 18:00 UTC, FINISHED 3-0 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5904801 to it, which retires this provisional duplicate."
+ }
+]
