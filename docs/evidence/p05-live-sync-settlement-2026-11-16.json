@@ -79,6 +79,31 @@
       "An identical first-half stoppage and second-half 46' body cannot be told apart; HT holds until a distinct clock arrives"
     ]
   },
+  "checkpoint_c_settlement": {
+    "status": "PASS_WITH_WARNINGS",
+    "commits": {"scoped_manual_settlement_and_preview": "8996299"},
+    "reused": "settle_pending_predictions in the report worker, reconcile_external_predictions, existing locks, refresh-work generations, append-only revisions and the Go sync runner",
+    "verified_by_existing_and_new_integration_tests": {
+      "file": "tests/integration/test_external_prediction_recovery.py",
+      "passed": 31,
+      "cases": {
+        "automatic_settlement_without_browser_or_forecast": "test_provider_only_late_import_and_manual_and_automatic_settlement_without_forecasts",
+        "corrections_append_revisions": "test_result_corrections_return_to_an_earlier_state_without_rewriting_history",
+        "invalid_binding_reopens": "test_reviewed_capture_without_native_ids_can_bind_and_revoke_append_only",
+        "conflicting_results_stay_pending": "test_manual_settlement_leaves_conflicting_provider_results_pending",
+        "concurrency_and_rollback": "test_bounded_concurrent_workers_and_rollback_converge, test_manual_and_scheduled_settlement_converge",
+        "lock_retry": "test_manual_settlement_retries_a_transient_lock_timeout",
+        "prospective_accuracy": "test_same_time_conflicting_source_picks_never_create_consensus_or_accuracy_credit",
+        "scope_and_preview": "test_scoped_manual_settlement_examines_only_the_selected_dates_and_source (+ Go TestExternalSettlementPreviewDatabase)"
+      }
+    },
+    "operating_preview_read_only": {"total": 1740, "settled": 1431, "voided": 3, "eligible": 3, "pending": 306, "query_ms_all_dates": 674, "query_ms_three_days": 43},
+    "not_settlement_defects": "MATCH_NOT_FINISHED predictions point at fixtures still SCHEDULED, LIVE or POSTPONED (result recovery); FIXTURE_IDENTITY and CONTEXTUAL_FIXTURE_PROVISIONAL need identity evidence",
+    "warnings": [
+      "6 legacy PENDING revisions from 2026-10-31 carry no blocker; a scoped or full manual settlement appends a revision with the current blocker",
+      "Operating rollout of the scoped endpoint needs the normal backend release gate"
+    ]
+  },
   "root_causes": {
     "halftime": {
       "layer": "Canonical publication ordering (python live_update_order)",
