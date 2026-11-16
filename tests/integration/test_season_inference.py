@@ -124,6 +124,96 @@ def test_no_season_is_inferred_unless_exactly_one_dated_season_covers_kickoff(
     assert evidence["reason_code"] == "PROVIDER_SEASON_UNAVAILABLE"
 
 
+def test_provisional_fixture_of_the_same_match_resolves_to_the_inferred_verified_fixture(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    """The backlog shape: a provisional fixture created before its entities were verified.
+
+    Its later final must publish on a verified fixture, and the provisional fixture must
+    stop being served as a separate unplayed match.
+    """
+    from football.product.fixture_reconciliation import reconcile_product_fixtures
+    from football.product.operational_support import SyncCounts
+
+    sync, competition, snapshot_id, later = _seeded(connection, tmp_path)
+    _add_season(connection, competition, "2026", date(2026, 8, 1), date(2027, 5, 31))
+    scheduled = replace(
+        later, status="SCHEDULED", provider_status="scheduled", home_score=None, away_score=None
+    )
+    # Before verification: the competition was provisional, so the match got a
+    # provider-scoped provisional fixture.
+    connection.execute(
+        "UPDATE football.product_competitions SET metadata_status='PROVISIONAL' "
+        "WHERE competition_id=%s",
+        (competition,),
+    )
+    provisional = sync._create_provider_scoped_fixture(scheduled, snapshot_id, season_label="2026")
+    assert provisional == stable_id("provider-scoped-match", "pitchapi", "m_Later01")
+    assert connection.execute(
+        "SELECT identity_status FROM football.product_fixtures WHERE fixture_id=%s",
+        (provisional,),
+    ).fetchone() == ("PROVISIONAL",)
+    connection.execute(
+        "UPDATE football.product_competitions SET metadata_status='VERIFIED' "
+        "WHERE competition_id=%s",
+        (competition,),
+    )
+
+    counts = SyncCounts()
+    resolved = sync._ingest_observations([later], snapshot_id, counts)
+    reconcile_product_fixtures(connection)
+
+    fixture_id = resolved[0][1]
+    assert fixture_id is not None and fixture_id != provisional
+    assert connection.execute(
+        "SELECT identity_status,status,home_score,away_score FROM football.product_fixtures "
+        "WHERE fixture_id=%s",
+        (fixture_id,),
+    ).fetchone() == ("VERIFIED", "FINISHED", 2, 1)
+    served = connection.execute(
+        "SELECT count(*) FROM football.product_effective_fixtures f WHERE f.fixture_id=%s "
+        "AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions r "
+        "WHERE r.member_fixture_id=f.fixture_id AND r.active "
+        "AND r.representative_fixture_id<>r.member_fixture_id)",
+        (provisional,),
+    ).fetchone()
+    assert served == (0,), "the provisional fixture is still served as a separate match"
+
+
+def test_no_inference_beside_a_verified_twin_under_other_team_ids(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    """A duplicate canonical team must go to review, not yield a second verified fixture."""
+    from uuid import uuid4
+
+    sync, competition, snapshot_id, later = _seeded(connection, tmp_path)
+    _add_season(connection, competition, "2026", date(2026, 8, 1), date(2027, 5, 31))
+    twin, home, away = uuid4(), uuid4(), uuid4()
+    for team, name in ((home, "Operational Home"), (away, "Operational Away")):
+        connection.execute(
+            "INSERT INTO football.teams (id,entity_kind) VALUES (%s,'club')", (team,)
+        )
+        connection.execute(
+            "INSERT INTO football.product_teams (team_id,name,updated_at) VALUES (%s,%s,now())",
+            (team, name),
+        )
+    connection.execute(
+        "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+        (twin, competition, stable_id("season", competition, "2026")),
+    )
+    connection.execute(
+        """INSERT INTO football.product_fixtures (
+               fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,status,
+               forecast_availability,updated_at,identity_status)
+           VALUES (%s,%s,%s,%s,%s,'SCHEDULED','NOT_ENOUGH_HISTORY',now(),'VERIFIED')""",
+        (twin, competition, home, away, later.kickoff_at + timedelta(minutes=15)),
+    )
+
+    assert sync._verified_calendar_season_label(later) is None
+    assert sync._create_provider_scoped_fixture(later, snapshot_id) is None
+    assert _latest_decision(connection, "m_Later01")[1] == "provider season label unavailable"
+
+
 def test_inference_is_off_unless_switched_on(connection: Connection[Any], tmp_path: Path) -> None:
     sync, competition, snapshot_id, later = _seeded(connection, tmp_path)
     _add_season(connection, competition, "2026", date(2026, 8, 1), date(2027, 5, 31))

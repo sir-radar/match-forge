@@ -1256,12 +1256,48 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         }
         if isinstance(current_label, str) and current_label.strip():
             conventions.add(current_label.strip())
+        if self._verified_fixture_near(row, competition_id):
+            return None
         matches = [
             label
             for label in conventions
             if stable_id("season", competition_id, label) == covering[0][0]
         ]
         return matches[0] if len(matches) == 1 else None
+
+    def _verified_fixture_near(self, row: FixtureObservation, competition_id: UUID) -> bool:
+        """True when a verified fixture may already be this match under other team IDs.
+
+        Inference creates a verified fixture, so it must not run beside a verified
+        fixture of the same competition within the kickoff tolerance that shares either
+        mapped team or either normalized team name: that is a duplicate-team or
+        schedule question for review, never a second verified fixture.
+        """
+        nearby = self.connection.execute(
+            """SELECT fixture.home_team_id, fixture.away_team_id, home.name, away.name
+               FROM football.product_effective_fixtures fixture
+               JOIN football.product_teams home ON home.team_id = fixture.home_team_id
+               JOIN football.product_teams away ON away.team_id = fixture.away_team_id
+               WHERE fixture.competition_id = %s AND fixture.identity_status = 'VERIFIED'
+                 AND fixture.kickoff_at BETWEEN %s AND %s""",
+            (
+                competition_id,
+                row.kickoff_at - self.kickoff_tolerance,
+                row.kickoff_at + self.kickoff_tolerance,
+            ),
+        ).fetchall()
+        if not nearby:
+            return False
+        team_ids = {
+            self._mapped_or_scoped_team(row.provider_home_team_id),
+            self._mapped_or_scoped_team(row.provider_away_team_id),
+        }
+        names = {normalize_team_name(row.home_team_name), normalize_team_name(row.away_team_name)}
+        return any(
+            {home_id, away_id} & team_ids
+            or {normalize_team_name(home), normalize_team_name(away)} & names
+            for home_id, away_id, home, away in nearby
+        )
 
     def _unresolved_schedule_candidate(
         self, row: FixtureObservation, snapshot: UUID, occurrence: tuple[UUID, UUID, UUID, UUID]
