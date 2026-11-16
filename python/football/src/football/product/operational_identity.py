@@ -413,16 +413,18 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         snapshot_id: UUID | None,
         direct: tuple[UUID, str],
         fixture_id: UUID,
+        history_snapshot: UUID | None,
     ) -> UUID | None:
         """Only an evidence-backed reconciliation may replace a conflicting native binding."""
         if snapshot_id is None:
             return None
         if self._reconcile_direct_mapping_candidate(row, snapshot_id, direct[0], fixture_id):
             return fixture_id
+        parent = self._fixture_parent(fixture_id)
         self._record_mapping_decision(
             row,
             snapshot_id,
-            fixture_id,
+            parent,
             "CONTRADICTORY",
             "existing match mapping conflicts with exact fixture candidate",
             {
@@ -430,7 +432,12 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 "existing_fixture_id": str(direct[0]),
                 "existing_mapping_method": direct[1],
                 "candidate_fixture_id": str(fixture_id),
-            },
+            }
+            | (
+                {"candidate_history_source_snapshot_id": str(history_snapshot)}
+                if parent is None and history_snapshot is not None
+                else {}
+            ),
         )
         return None
 
@@ -447,15 +454,17 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 SELECT fixture.fixture_id, fixture.competition_id,
                        fixture.home_team_id, fixture.away_team_id,
                        competition.name, home.name, away.name,
-                       fixture.status, fixture.home_score, fixture.away_score
+                       fixture.status, fixture.home_score, fixture.away_score,
+                       fixture.history_source_snapshot_id
                 FROM (
                     SELECT fixture_id, competition_id, home_team_id, away_team_id,
-                           kickoff_at, status, home_score, away_score
+                           kickoff_at, status, home_score, away_score,
+                           NULL::uuid AS history_source_snapshot_id
                     FROM football.product_effective_fixtures WHERE identity_status = 'VERIFIED'
                     UNION ALL
                     SELECT history.fixture_id, history.competition_id, history.home_team_id,
                            history.away_team_id, history.kickoff_at, 'FINISHED',
-                           history.home_goals, history.away_goals
+                           history.home_goals, history.away_goals, history.source_snapshot_id
                     FROM football.product_eligible_fixture_history_at(
                         statement_timestamp(), ARRAY(
                             SELECT h.fixture_id FROM football.product_team_match_history h
@@ -505,48 +514,49 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             return None
         candidate = exact[0]
         fixture_id = cast(UUID, candidate[0])
-        self._materialize_history_fixture(fixture_id, row.observed_at)
-        mapping_conflict = self._candidate_mapping_conflict(row, candidate)
-        if mapping_conflict is not None:
-            self._record_mapping_decision(
-                row,
-                snapshot_id,
-                fixture_id,
-                "CONTRADICTORY",
-                mapping_conflict,
-                evidence,
-            )
-            return None
+        conflict = self._candidate_mapping_conflict(row, candidate)
         if (
-            row.status == "FINISHED"
+            conflict is None
+            and row.status == "FINISHED"
             and candidate[7] == "FINISHED"
             and candidate[8] is not None
             and (candidate[8], candidate[9]) != (row.home_score, row.away_score)
         ):
-            self._record_mapping_decision(
-                row,
-                snapshot_id,
-                fixture_id,
-                "CONTRADICTORY",
-                "finished score contradicts canonical result",
-                evidence
-                | {
-                    "canonical_score": [candidate[8], candidate[9]],
-                    "provider_score": [row.home_score, row.away_score],
-                },
-            )
-            return None
+            conflict = "finished score contradicts canonical result"
+            evidence |= {
+                "canonical_score": [candidate[8], candidate[9]],
+                "provider_score": [row.home_score, row.away_score],
+            }
+        parent = (
+            self._fixture_parent(fixture_id)
+            if conflict is not None
+            else self._materialize_history_fixture(fixture_id, row.observed_at)
+        )
+        if parent is None and candidate[10] is not None:
+            evidence["candidate_history_source_snapshot_id"] = str(candidate[10])
         self._record_mapping_decision(
             row,
             snapshot_id,
-            fixture_id,
-            "REVIEW_REQUIRED",
-            "explicit cross-provider evidence required",
+            parent,
+            "CONTRADICTORY" if conflict is not None else "REVIEW_REQUIRED",
+            conflict
+            or (
+                "explicit cross-provider evidence required"
+                if parent is not None
+                else "exact candidate no longer has eligible history or a product fixture"
+            ),
             evidence,
         )
         return None
 
-    def _materialize_history_fixture(self, fixture_id: UUID, observed_at: datetime) -> None:
+    def _fixture_parent(self, fixture_id: UUID) -> UUID | None:
+        parent = self.connection.execute(
+            "SELECT fixture_id FROM football.product_fixtures WHERE fixture_id=%s FOR KEY SHARE",
+            (fixture_id,),
+        ).fetchone()
+        return cast(UUID, parent[0]) if parent is not None else None
+
+    def _materialize_history_fixture(self, fixture_id: UUID, observed_at: datetime) -> UUID | None:
         with self.connection.cursor() as cursor:
             cursor.execute(
                 """INSERT INTO football.product_fixtures (
@@ -560,6 +570,10 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                    ON CONFLICT (fixture_id) DO NOTHING""",
                 (observed_at, fixture_id),
             )
+            if cursor.rowcount:
+                return fixture_id
+        # No insert can mean either an existing parent or an ineligible history row.
+        return self._fixture_parent(fixture_id)
 
     def _direct_schedule_representative(
         self, fixture: UUID, row: FixtureObservation, snapshot: UUID | None
@@ -603,16 +617,18 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             cursor.execute(
                 """
                 SELECT fixture.fixture_id, fixture.competition_id,
-                       fixture.home_team_id, fixture.away_team_id
+                       fixture.home_team_id, fixture.away_team_id,
+                       fixture.history_source_snapshot_id
                 FROM (
                     SELECT fixture_id, competition_id, home_team_id, away_team_id,
                            kickoff_at, 'EXACT' AS source_kickoff_precision,
-                           home_score, away_score
+                           home_score, away_score, NULL::uuid AS history_source_snapshot_id
                     FROM football.product_effective_fixtures WHERE identity_status = 'VERIFIED'
                     UNION ALL
                     SELECT history.fixture_id, history.competition_id, history.home_team_id,
                            history.away_team_id, history.kickoff_at,
-                           history.source_kickoff_precision, history.home_goals, history.away_goals
+                           history.source_kickoff_precision, history.home_goals, history.away_goals,
+                           history.source_snapshot_id
                     FROM football.product_eligible_fixture_history_at(
                         statement_timestamp(), ARRAY(
                             SELECT h.fixture_id FROM football.product_team_match_history h
@@ -666,23 +682,9 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             )
             candidates = cursor.fetchall()
         if len(candidates) == 1:
-            fixture_id = cast(UUID, candidates[0][0])
-            if len(direct) == 1 and direct[0][0] != fixture_id:
-                return self._resolve_conflicting_candidate(row, snapshot_id, direct[0], fixture_id)
-            self._materialize_history_fixture(candidates[0][0], row.observed_at)
-            if snapshot_id is not None:
-                self._persist_deterministic_mapping(
-                    row, snapshot_id, candidates[0], mapping_method="explicit_crosswalk"
-                )
-                self._record_mapping_decision(
-                    row,
-                    snapshot_id,
-                    candidates[0][0],
-                    "AUTO_ACCEPTED",
-                    "verified provider IDs and kickoff matched",
-                    {"rule": "verified_competition_team_ids_unique_kickoff_or_date_score"},
-                )
-            return fixture_id
+            return self._resolve_unique_candidate(
+                row, snapshot_id, direct[0] if len(direct) == 1 else None, candidates[0]
+            )
         if snapshot_id is None:
             return None
         reconciled = self._resolve_pending_schedule(
@@ -696,6 +698,48 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         return reconciled or (
             provisional_id if any(item[0] == provisional_id for item in direct) else None
         )
+
+    def _resolve_unique_candidate(
+        self,
+        row: FixtureObservation,
+        snapshot_id: UUID | None,
+        direct: tuple[UUID, str] | None,
+        candidate: tuple[UUID, UUID, UUID, UUID, UUID | None],
+    ) -> UUID | None:
+        fixture_id, _, _, _, history_snapshot = candidate
+        if direct is not None and direct[0] != fixture_id:
+            return self._resolve_conflicting_candidate(
+                row, snapshot_id, direct, fixture_id, history_snapshot
+            )
+        parent = self._materialize_history_fixture(fixture_id, row.observed_at)
+        if snapshot_id is None:
+            return parent
+        evidence = {"rule": "verified_competition_team_ids_unique_kickoff_or_date_score"}
+        if parent is None:
+            evidence["candidate_fixture_id"] = str(fixture_id)
+            if history_snapshot is not None:
+                evidence["candidate_history_source_snapshot_id"] = str(history_snapshot)
+            self._record_mapping_decision(
+                row,
+                snapshot_id,
+                None,
+                "REVIEW_REQUIRED",
+                "exact candidate no longer has eligible history or a product fixture",
+                evidence,
+            )
+            return None
+        self._persist_deterministic_mapping(
+            row, snapshot_id, candidate, mapping_method="explicit_crosswalk"
+        )
+        self._record_mapping_decision(
+            row,
+            snapshot_id,
+            parent,
+            "AUTO_ACCEPTED",
+            "verified provider IDs and kickoff matched",
+            evidence,
+        )
+        return parent
 
     def _resolve_pending_schedule(self, row: FixtureObservation, snapshot: UUID) -> UUID | None:
         if self.provider_code != "fotmob" or row.status != "SCHEDULED":
