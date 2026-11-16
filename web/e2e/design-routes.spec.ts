@@ -104,6 +104,8 @@ test("a selected day shows and searches all 5001 predictions", async ({ page }) 
     } });
   });
   await page.goto("/predictions");
+  // The date input is visible before React can handle changes.
+  await expect(page.getByRole("heading", { name: "No approved external selections" })).toBeVisible();
   const response = page.waitForResponse((value) => value.url().endsWith(`/archive?date=${selectedDay}`));
   const start = Date.now();
   await page.getByLabel("Prediction day").fill(selectedDay);
