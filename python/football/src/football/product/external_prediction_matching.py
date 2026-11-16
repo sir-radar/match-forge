@@ -1,8 +1,14 @@
-"""EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2: external-only fixture association.
+"""EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V3: external-only fixture association.
 
 The policy links an external pick to one existing MatchForge fixture when the
 source's teams, competition and date leave exactly one credible fixture. It is
 outcome-blind: it reads teams, competition and kickoff, never status or scores.
+
+V3 reads women's and age-group markers that a source prints only in its
+competition name ("Clubs CAF Champions League Women") as markers of both teams.
+The candidate's own competition name then counts for its teams too, so a women's
+pick still never pairs with a men's fixture. Without such a competition marker,
+V3 decides exactly as V2.
 
 A contextual match is evidence for external settlement only. It never creates
 provider mappings, team identities, duplicate resolutions or canonical history.
@@ -11,7 +17,7 @@ provider mappings, team identities, duplicate resolutions or canonical history.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from functools import lru_cache
 from typing import Any, Literal
@@ -24,12 +30,13 @@ from football.product.external_match_context import (
     NameForm,
     NameRule,
     competition_context,
+    competition_markers,
     competition_relation,
     match_name,
     name_form,
 )
 
-POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2"
+POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V3"
 
 Classification = Literal["VERIFIED", "CONTEXTUAL_MATCH", "NEEDS_REVIEW", "UNMATCHED"]
 DateRelation = Literal[
@@ -321,8 +328,16 @@ def _assess(
     context: CompetitionContext,
     fixture: CandidateFixture,
 ) -> Assessment:
-    straight = (_best(home, fixture.home_names), _best(away, fixture.away_names))
-    swapped = (_best(home, fixture.away_names), _best(away, fixture.home_names))
+    fixture_markers = competition_markers(fixture.competition_name) if context.markers else None
+    home, away = (_with_markers(form, context.markers) for form in (home, away))
+    straight = (
+        _best(home, fixture.home_names, fixture_markers),
+        _best(away, fixture.away_names, fixture_markers),
+    )
+    swapped = (
+        _best(home, fixture.away_names, fixture_markers),
+        _best(away, fixture.home_names, fixture_markers),
+    )
     reversed_only = None in straight and None not in swapped
     rules = swapped if reversed_only else straight
     return Assessment(
@@ -362,8 +377,15 @@ def _leading_words(names: tuple[str, ...]) -> frozenset[tuple[str, bool]]:
     )
 
 
-def _best(source: NameForm, names: tuple[str, ...]) -> NameRule | None:
-    rules = {match_name(source, name_form(name)) for name in names}
+def _with_markers(form: NameForm, markers: frozenset[str] | None) -> NameForm:
+    return replace(form, markers=form.markers | markers) if markers else form
+
+
+def _best(
+    source: NameForm, names: tuple[str, ...], fixture_markers: frozenset[str] | None
+) -> NameRule | None:
+    """Best name rule; ``fixture_markers`` is set only when the source competition marks teams."""
+    rules = {match_name(source, _with_markers(name_form(name), fixture_markers)) for name in names}
     return "EXACT" if "EXACT" in rules else "VARIANT" if "VARIANT" in rules else None
 
 

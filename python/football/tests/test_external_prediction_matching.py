@@ -4,6 +4,7 @@ from uuid import UUID, uuid5
 import pytest
 from football.product.external_match_context import (
     competition_context,
+    competition_markers,
     competition_relation,
     country_key,
     match_name,
@@ -73,7 +74,7 @@ def test_unique_fixture_matches_without_native_id() -> None:
     assert (decision.classification, decision.reason) == ("CONTEXTUAL_MATCH", "UNIQUE_SAME_DAY")
     assert decision.fixture_id == target.fixture_id
     evidence = decision.evidence(source())
-    assert evidence["policy_version"] == "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2"
+    assert evidence["policy_version"] == "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V3"
     assert evidence["candidates"][0]["home_rule"] == "EXACT"
 
 
@@ -356,3 +357,92 @@ def test_decision_evidence_matches_the_cross_language_contract() -> None:
         decide(source(), [], COUNTRIES),
     ):
         validator.validate(decision.evidence(source()))
+
+
+CAF_DAY = date(2026, 11, 15)
+CAF_KICKOFF = datetime(2026, 11, 15, 15, tzinfo=UTC)
+
+
+def caf_source(
+    competition: str = "Clubs CAF Champions League Women", **changes: object
+) -> SourcePrediction:
+    return source(
+        "Mamelodi Sundowns",
+        "AS Far Rabat",
+        competition=competition,
+        prediction_date=CAF_DAY,
+        **changes,
+    )
+
+
+def caf_fixture(home: str, away: str, competition: str) -> CandidateFixture:
+    return fixture(
+        home,
+        away,
+        kickoff=CAF_KICKOFF,
+        competition=competition,
+        country="World",
+        kind="CUP",
+        division=None,
+    )
+
+
+WOMEN_CAF = caf_fixture("Mamelodi Sundowns W", "FAR Rabat W", "CAF Women's Champions League")
+MEN_CAF = caf_fixture("Mamelodi Sundowns", "AS FAR", "CAF Champions League")
+
+
+@pytest.mark.parametrize(
+    ("text", "markers"),
+    [
+        ("Clubs CAF Champions League Women", {"WOMEN"}),
+        ("Women's Super League", {"WOMEN"}),
+        ("Liga F Femenino", {"WOMEN"}),
+        ("Under 19 Bundesliga", {"U19"}),
+        ("Premier League U21", {"U21"}),
+        ("Liga II", set()),
+        ("Serie B", set()),
+        ("Regionalliga II", set()),
+        ("Premier League", set()),
+    ],
+)
+def test_competition_markers(text: str, markers: set[str]) -> None:
+    assert competition_markers(text) == markers
+
+
+def test_v3_women_competition_marks_unsuffixed_source_teams() -> None:
+    """Mamelodi Sundowns vs AS Far Rabat, 'Clubs CAF Champions League Women'."""
+    decision = decide(caf_source(), [MEN_CAF, WOMEN_CAF], COUNTRIES)
+    assert (decision.classification, decision.reason) == ("CONTEXTUAL_MATCH", "UNIQUE_SAME_DAY")
+    assert decision.fixture_id == WOMEN_CAF.fixture_id
+
+
+def test_v3_women_pick_never_pairs_with_the_mens_fixture() -> None:
+    decision = decide(caf_source(), [MEN_CAF], COUNTRIES)
+    assert decision.classification == "UNMATCHED"
+    assert decision.fixture_id is None
+
+
+def test_v3_unmarked_competition_keeps_v2_decisions() -> None:
+    decision = decide(caf_source("CAF Champions League"), [MEN_CAF, WOMEN_CAF], COUNTRIES)
+    assert decision.fixture_id == MEN_CAF.fixture_id
+    assert decide(caf_source("CAF Champions League"), [WOMEN_CAF], COUNTRIES).fixture_id is None
+
+
+def test_v3_women_competition_with_unsuffixed_catalogue_names() -> None:
+    target = caf_fixture("Mamelodi Sundowns", "FAR Rabat", "CAF Women's Champions League")
+    decision = decide(caf_source(), [MEN_CAF, target], COUNTRIES)
+    assert decision.fixture_id == target.fixture_id
+
+
+def test_v3_same_city_club_is_not_the_opponent() -> None:
+    """AS FAR and FUS Rabat are different clubs; the marker never widens names."""
+    fus = caf_fixture("Mamelodi Sundowns W", "FUS Rabat W", "CAF Women's Champions League")
+    assert decide(caf_source(), [fus], COUNTRIES).fixture_id is None
+
+
+def test_v3_youth_competition_never_pairs_with_senior_sides() -> None:
+    youth = fixture("Chelsea U19", "Arsenal U19", competition="U19 Premier League", division=None)
+    senior = fixture("Chelsea", "Arsenal", key="senior")
+    pick = source("Chelsea", "Arsenal", competition="England U19 Premier League")
+    assert decide(pick, [senior, youth], COUNTRIES).fixture_id == youth.fixture_id
+    assert decide(pick, [senior], COUNTRIES).fixture_id is None

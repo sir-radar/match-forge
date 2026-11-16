@@ -7,7 +7,7 @@
   "additionalProperties": false,
   "required": ["policy_version", "classification", "reason", "fixture_id", "date_relation", "source", "candidates"],
   "properties": {
-    "policy_version": {"enum": ["EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V1", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2"]},
+    "policy_version": {"enum": ["EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V1", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V3"]},
     "classification": {"enum": ["CONTEXTUAL_MATCH", "NEEDS_REVIEW", "UNMATCHED"]},
     "reason": {
       "enum": [

@@ -223,6 +223,24 @@ class CompetitionContext:
     division: int | None = None
     cup: bool = False
     name: tuple[str, ...] = ()
+    # Women's and age-group markers the competition text prints for both teams.
+    markers: frozenset[str] = frozenset()
+
+
+def competition_markers(text: str) -> frozenset[str]:
+    """Women's and youth markers printed in a competition name.
+
+    Reserve words are left out: "Liga II" and "Serie B" name tiers, not reserve sides.
+    """
+    words = re.findall(r"[a-z0-9]+", fold(text))
+    markers = {"WOMEN" for word in words if word in _WOMEN}
+    for index, word in enumerate(words):
+        following = words[index + 1] if index + 1 < len(words) else ""
+        if re.fullmatch(r"u(1[5-9]|2[0-3])", word):
+            markers.add("U" + word[1:])
+        elif word in {"under", "u"} and re.fullmatch(r"1[5-9]|2[0-3]", following):
+            markers.add("U" + following)
+    return frozenset(markers)
 
 
 def competition_context(text: str, countries: frozenset[str]) -> CompetitionContext:
@@ -242,6 +260,7 @@ def competition_context(text: str, countries: frozenset[str]) -> CompetitionCont
         division=int(division[1]) if division else None,
         cup=any(word in _CUP_WORDS for word in rest),
         name=tuple(rest),
+        markers=competition_markers(text),
     )
 
 
