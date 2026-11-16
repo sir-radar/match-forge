@@ -2,8 +2,13 @@ import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import fixture from "../test-fixtures/storage-status.json";
 
-test("storage dry-run protections, keyboard, reflow and accessibility", async ({ page }, info) => {
-  await page.route("**/v1/admin/storage", (route) => route.fulfill({ json: fixture, headers: { "Access-Control-Allow-Origin": "http://127.0.0.1:3009" } }));
+function storageCors(baseURL: string | undefined) {
+  if (!baseURL) throw new Error("Storage tests require a Playwright base URL");
+  return { "Access-Control-Allow-Origin": new URL(baseURL).origin };
+}
+
+test("storage dry-run protections, keyboard, reflow and accessibility", async ({ page, baseURL }, info) => {
+  await page.route("**/v1/admin/storage", (route) => route.fulfill({ json: fixture, headers: storageCors(baseURL) }));
   await page.goto("/admin/storage");
   const refresh = page.getByRole("button", { name: "Refresh storage status" });
   await refresh.focus(); await page.keyboard.press("Enter");
@@ -44,8 +49,8 @@ const managementInventory = { comparisons: [], inventory: {
   policy: { configured: false, managed_roots: [], protected_paths: [], automatic_cleanup: [], quarantine_days: 7 },
 } };
 
-test("resource management protects the operating database and gates deletion", async ({ page }) => {
-  const cors = { "Access-Control-Allow-Origin": "http://127.0.0.1:3009" };
+test("resource management protects the operating database and gates deletion", async ({ page, baseURL }) => {
+  const cors = storageCors(baseURL);
   await page.route("**/v1/admin/storage", (route) => route.fulfill({ json: fixture, headers: cors }));
   await page.route("**/v1/admin/storage/resources**", (route) => route.fulfill({ json: managementInventory, headers: cors }));
   await page.route("**/v1/admin/storage/operations", (route) => route.fulfill({ json: { operations: [] }, headers: cors }));
@@ -70,8 +75,8 @@ test("resource management protects the operating database and gates deletion", a
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
-test("five-hour cleanup and maintenance views are accessible and reflow", async ({ page }) => {
-  const cors = { "Access-Control-Allow-Origin": "http://127.0.0.1:3009" };
+test("five-hour cleanup and maintenance views are accessible and reflow", async ({ page, baseURL }) => {
+  const cors = storageCors(baseURL);
   await page.route("**/v1/admin/storage", (route) => route.fulfill({ json: fixture, headers: cors }));
   await page.route("**/v1/admin/storage/resources**", (route) => route.fulfill({ json: managementInventory, headers: cors }));
   await page.route("**/v1/admin/storage/operations", (route) => route.fulfill({ json: { operations: [] }, headers: cors }));
