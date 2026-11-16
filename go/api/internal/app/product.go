@@ -644,6 +644,10 @@ type StandingRow struct {
 	GoalsAgainst   int    `json:"goals_against"`
 	GoalDifference int    `json:"goal_difference"`
 	Points         int    `json:"points"`
+	// SourceProvider stored the row; Basis and Rules say what the table means.
+	SourceProvider string `json:"source_provider"`
+	Basis          string `json:"basis"`
+	Rules          string `json:"rules"`
 }
 
 type Performance struct {

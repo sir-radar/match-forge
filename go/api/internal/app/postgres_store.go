@@ -533,7 +533,7 @@ func (store *PostgresProductStore) standingsAt(
 ) ([]StandingRow, error) {
 	rows, err := store.pool.Query(ctx, `
 		SELECT s.position, s.team_id::text, t.name, s.played, s.won, s.drawn, s.lost,
-		       s.goals_for, s.goals_against, s.goal_difference, s.points
+		       s.goals_for, s.goals_against, s.goal_difference, s.points, s.source_provider_code
 		FROM football.product_standings s
 		JOIN football.product_teams t ON t.team_id = s.team_id
 		WHERE s.competition_id::text = $1 AND s.updated_at < $2
@@ -547,8 +547,9 @@ func (store *PostgresProductStore) standingsAt(
 		err := row.Scan(
 			&item.Position, &item.TeamID, &item.Team, &item.Played, &item.Won,
 			&item.Drawn, &item.Lost, &item.GoalsFor, &item.GoalsAgainst,
-			&item.GoalDifference, &item.Points,
+			&item.GoalDifference, &item.Points, &item.SourceProvider,
 		)
+		item.Basis, item.Rules = standingMeaning(item.SourceProvider)
 		return item, err
 	})
 }
@@ -960,4 +961,20 @@ func (row rivalryRow) value() *FixtureRivalry {
 		return nil
 	}
 	return &FixtureRivalry{ID: *row.ID, Name: *row.Name, Kind: *row.Kind, Types: row.Types, Summary: *row.Summary}
+}
+
+// calculatedStandingsProvider marks tables MatchForge built from its own
+// eligible results when no provider table was available.
+const calculatedStandingsProvider = "matchforge_results"
+
+// standingMeaning says what a stored table can be trusted for. A calculated
+// table assumes three points for a win and one for a draw and orders ties by
+// goal difference and goals scored; it knows no deductions, head-to-head or
+// competition-specific tie breaks, splits or play-offs, so its rules are
+// unverified. A provider table is reported as the provider published it.
+func standingMeaning(provider string) (basis, rules string) {
+	if provider == calculatedStandingsProvider {
+		return "CALCULATED_FROM_RESULTS", "DEFAULT_POINTS_UNVERIFIED_RULES"
+	}
+	return "PROVIDER_TABLE", "PROVIDER_REPORTED"
 }

@@ -1931,6 +1931,12 @@ components:
         goals_against: {"type": "integer"}
         goal_difference: {"type": "integer"}
         points: {"type": "integer"}
+        source_provider: {"type": "string", "description": "Provider that stored the row; matchforge_results for tables calculated from MatchForge results."}
+        basis: {"type": "string", "enum": ["PROVIDER_TABLE", "CALCULATED_FROM_RESULTS"]}
+        rules:
+          type: string
+          enum: [PROVIDER_REPORTED, DEFAULT_POINTS_UNVERIFIED_RULES]
+          description: A calculated table assumes 3-1-0 points and orders ties by goal difference then goals scored; deductions, head-to-head and competition tie breaks, splits and play-offs are not applied, so it is a partial view of the competition's rules.
     LiveEvent:
       type: object
       additionalProperties: false

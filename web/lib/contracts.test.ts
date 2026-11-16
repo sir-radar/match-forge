@@ -31,6 +31,11 @@ describe("API contract boundary", () => {
 
   it("validates form venue before using it as a domain value", () => {
     const form = { kickoff_at: fixture.kickoff_at, opponent: "Other", venue: "NEUTRAL", goals_for: 0, goals_against: 0, result: "D" };
+    const standing = { position: 1, team_id: "t", team: "Team", played: 1, won: 1, drawn: 0, lost: 0, goals_for: 2, goals_against: 0, goal_difference: 2, points: 3 };
+    const calculated = { ...standing, source_provider: "matchforge_results", basis: "CALCULATED_FROM_RESULTS", rules: "DEFAULT_POINTS_UNVERIFIED_RULES" };
+    expect(parseContext({ ...context, standings: [calculated] }).standings[0].rules).toBe("DEFAULT_POINTS_UNVERIFIED_RULES");
+    expect(parseContext({ ...context, standings: [standing] }).standings[0].basis).toBeUndefined();
+    expect(() => parseContext({ ...context, standings: [{ ...calculated, basis: "OFFICIAL" }] })).toThrow(/basis/);
     expect(() => parseContext({ ...context, home_form: [form] })).toThrow(/venue/);
     expect(parseContext({ ...context, home_form: [{ ...form, venue: "AWAY" }] }).home_form[0].venue).toBe("AWAY");
   });
