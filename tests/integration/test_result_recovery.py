@@ -426,6 +426,35 @@ def test_an_expiring_date_gets_one_request_from_the_reserve(
     assert world.state(892)[0] == "PROVIDER_RATE_LIMITED"
 
 
+def test_a_reserve_hold_on_an_expiring_date_wakes_for_its_last_chance(
+    recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """16 November: 70 held fixtures of 15 November were rechecked at midnight, after
+    the date left the window, so the last-chance request was never claimed."""
+    import football.product.result_recovery as recovery
+
+    now = datetime.now(UTC)
+    end_of_day = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), UTC)
+    # The final hours start halfway between now and midnight, in the future.
+    monkeypatch.setattr(recovery, "LAST_CHANCE", (end_of_day - now) / 2)
+    yesterday = datetime.combine(now.date() - timedelta(days=1), datetime.min.time(), UTC)
+    world = ApiFootballWorld(
+        recovery_connection, tmp_path, monkeypatch, {895: (yesterday + timedelta(hours=1), "NS")}
+    )
+    recovery_connection.execute(
+        """INSERT INTO football.provider_request_budgets
+           (provider_code,window_date,requests_used,remaining_requests)
+           VALUES('api_football',(statement_timestamp() AT TIME ZONE 'UTC')::date,50,50)
+           ON CONFLICT (provider_code,window_date) DO UPDATE SET remaining_requests=50"""
+    )
+    recovery_connection.commit()
+    world.run(reserve=50, window_days=1)
+    assert world.calls == []
+    outcome, _purpose, _attempts, _checked, following, _never = world.state(895)
+    assert outcome == "PROVIDER_RATE_LIMITED"
+    assert abs(following - (end_of_day - recovery.LAST_CHANCE)) < timedelta(seconds=5)
+
+
 def test_a_new_identity_decision_wakes_an_identity_blocked_fixture(
     recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
