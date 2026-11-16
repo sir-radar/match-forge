@@ -234,3 +234,36 @@ func (application *App) syncRunHistory(response http.ResponseWriter, request *ht
 	history.Checkpoint = checkpoint
 	application.writeJSON(response, http.StatusOK, history)
 }
+
+// SyncOperationCounts counts every non-backup run requested in the window by
+// status. Data Sync shows these instead of counting its loaded page of runs.
+type SyncOperationCounts struct {
+	WindowHours int       `json:"window_hours"`
+	Since       time.Time `json:"since"`
+	Queued      int       `json:"queued"`
+	Running     int       `json:"running"`
+	Succeeded   int       `json:"succeeded"`
+	Failed      int       `json:"failed"`
+	Cancelled   int       `json:"cancelled"`
+}
+
+type syncOperationCounter interface {
+	RecentOperations(context.Context) (SyncOperationCounts, error)
+}
+
+const recentOperationsWindow = 24 * time.Hour
+
+func (runner *CommandSyncRunner) RecentOperations(ctx context.Context) (SyncOperationCounts, error) {
+	counts := SyncOperationCounts{WindowHours: int(recentOperationsWindow.Hours())}
+	err := runner.pool.QueryRow(ctx, `WITH window_start AS (
+		    SELECT clock_timestamp() - make_interval(secs => $1) AS since)
+		SELECT since,
+		    count(*) FILTER (WHERE status = 'QUEUED'), count(*) FILTER (WHERE status = 'RUNNING'),
+		    count(*) FILTER (WHERE status = 'SUCCEEDED'), count(*) FILTER (WHERE status = 'FAILED'),
+		    count(*) FILTER (WHERE status = 'CANCELLED')
+		FROM window_start LEFT JOIN football.product_sync_runs
+		  ON sync_type <> 'MANUAL_BACKUP' AND requested_at >= since
+		GROUP BY since`, recentOperationsWindow.Seconds()).Scan(&counts.Since, &counts.Queued,
+		&counts.Running, &counts.Succeeded, &counts.Failed, &counts.Cancelled)
+	return counts, err
+}

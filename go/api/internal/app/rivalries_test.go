@@ -199,7 +199,8 @@ func TestServingDatabaseRivalryAdminActionsAreAudited(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil {
 		t.Fatal(err, response.Body.String())
 	}
-	audited := detail.Status == "VERIFIED" && detail.Name == "Renamed derby" && len(detail.Events) == 2 && detail.Revision == 3
+	audited := detail.Status == "VERIFIED" && detail.Name == "Renamed derby" &&
+		slices.Equal([]int{len(detail.Events), detail.EventCount, detail.Revision}, []int{2, 2, 3})
 	if !audited || !strings.Contains(string(detail.References), "example.org/derby") {
 		t.Fatalf("detail: %+v", detail)
 	}

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -65,6 +66,55 @@ func TestDatabaseSyncRunHistoryPagesAndFilters(t *testing.T) {
 	if err != nil || failed.Total != 3 || !failed.Items[0].Retryable {
 		t.Fatalf("failed filter = %+v, %v", failed, err)
 	}
+}
+
+// Data Sync's 24-hour counts cover every run in the window, not a loaded page,
+// and leave out manual backups and runs older than the window.
+func TestDatabaseRecentOperationsCountTheWholeWindow(t *testing.T) {
+	pool := servingDatabasePool(t)
+	ctx := context.Background()
+	runner := NewCommandSyncRunner(ctx, pool, t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	before, err := runner.RecentOperations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedHistoryRuns(t, pool)
+	for _, row := range []struct {
+		syncType, status string
+		hoursAgo         int
+	}{{"MANUAL_BACKUP", "FAILED", 1}, {"FOTMOB_SYNC", "FAILED", 30}, {"FOTMOB_SYNC", "CANCELLED", 2}} {
+		mustExec(t, pool, `INSERT INTO football.product_sync_runs
+			(sync_type,status,parameters,log_path,requested_at,started_at,finished_at,error_message)
+			VALUES ($1,$2,'{}'::jsonb,'x.log',clock_timestamp()-make_interval(hours=>$3),
+			        clock_timestamp()-make_interval(hours=>$3),clock_timestamp()-make_interval(hours=>$3),'stopped')`,
+			row.syncType, row.status, row.hoursAgo)
+	}
+	after, err := runner.RecentOperations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.WindowHours != 24 || after.Succeeded-before.Succeeded != 4 || after.Failed-before.Failed != 3 ||
+		after.Cancelled-before.Cancelled != 1 || (time.Since(after.Since) - 24*time.Hour).Abs() > time.Minute {
+		t.Fatalf("counts before %+v after %+v", before, after)
+	}
+}
+
+func TestSyncRunsListReportsOperationCounts(t *testing.T) {
+	runner := &operationCountingRunner{syncRunnerStub: &syncRunnerStub{}}
+	response := httptest.NewRecorder()
+	newAdminTestApp(runner).Handler().ServeHTTP(response, localAdminTestRequest(http.MethodGet, "/v1/admin/sync-runs", nil))
+	var body struct {
+		Operations SyncOperationCounts `json:"operations_24h"`
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Operations.Failed != 28 {
+		t.Fatalf("list = %d %s", response.Code, response.Body)
+	}
+}
+
+type operationCountingRunner struct{ *syncRunnerStub }
+
+func (operationCountingRunner) RecentOperations(context.Context) (SyncOperationCounts, error) {
+	return SyncOperationCounts{WindowHours: 24, Succeeded: 1280, Failed: 28, Cancelled: 40}, nil
 }
 
 // seedHistoryRuns inserts seven finished FotMob runs, three of them failed, tagged
@@ -134,25 +184,43 @@ func TestDatabaseMarketScopesMatchEveryWord(t *testing.T) {
 	pool := servingDatabasePool(t)
 	ctx := context.Background()
 	runner := NewCommandSyncRunner(ctx, pool, t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	for _, search := range []string{"", "zz-no-such-competition-p05"} {
-		raw, err := runner.MarketScopes(ctx, search)
+	marker, err := newUUID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := range marketScopeLimit + 2 {
+		seedServingFixtureIdentities(t, pool, fmt.Sprintf("Scope %s %02d", marker, index))
+	}
+	for _, search := range []string{"", marker, "zz-no-such-competition-p05"} {
+		result, err := runner.MarketScopes(ctx, search)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var scopes []struct {
-			CompetitionID string            `json:"competition_id"`
-			Seasons       []json.RawMessage `json:"seasons"`
-		}
-		if err = json.Unmarshal(raw, &scopes); err != nil || len(scopes) > 25 {
-			t.Fatalf("scopes for %q = %s, %v", search, raw, err)
-		}
-		if search != "" && len(scopes) != 0 {
-			t.Fatalf("unmatched search returned %s", raw)
-		}
-		for _, scope := range scopes {
-			if len(scope.Seasons) == 0 {
-				t.Fatalf("a competition without seasons was offered: %s", scope.CompetitionID)
-			}
+		shown := verifyMarketScopeRows(t, search, result)
+		want := map[string]int{marker: marketScopeLimit + 2, "zz-no-such-competition-p05": 0}
+		if expected, seeded := want[search]; seeded && (result.Matched != expected || shown != min(expected, marketScopeLimit)) {
+			t.Fatalf("search %q matched %d and showed %d, want %d", search, result.Matched, shown, expected)
 		}
 	}
+}
+
+// verifyMarketScopeRows checks the shown rows and returns how many there are.
+func verifyMarketScopeRows(t *testing.T, search string, result MarketScopes) int {
+	t.Helper()
+	var scopes []struct {
+		CompetitionID string            `json:"competition_id"`
+		Seasons       []json.RawMessage `json:"seasons"`
+	}
+	if err := json.Unmarshal(result.Competitions, &scopes); err != nil || len(scopes) > marketScopeLimit {
+		t.Fatalf("scopes for %q = %+v, %v", search, result, err)
+	}
+	if result.HasMore != (result.Matched > len(scopes)) {
+		t.Fatalf("has_more disagrees with %d of %d shown for %q", len(scopes), result.Matched, search)
+	}
+	for _, scope := range scopes {
+		if len(scope.Seasons) == 0 {
+			t.Fatalf("a competition without seasons was offered: %s", scope.CompetitionID)
+		}
+	}
+	return len(scopes)
 }

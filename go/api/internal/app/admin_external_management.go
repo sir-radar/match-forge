@@ -81,7 +81,10 @@ func (store *PostgresProductStore) externalSourceDetails(ctx context.Context, co
 		'events',COALESCE((SELECT jsonb_agg(item ORDER BY recorded_at DESC,event_id DESC) FROM (
 			SELECT event_id,action,configuration_version,reason,recorded_at
 			FROM football.external_source_lifecycle_events WHERE source_code=s.source_code
-			ORDER BY recorded_at DESC,event_id DESC LIMIT 30) item),'[]'))
+			ORDER BY recorded_at DESC,event_id DESC LIMIT 30) item),'[]'),
+		'version_count',(SELECT count(*) FROM football.external_source_versions WHERE source_code=s.source_code),
+		'review_count',(SELECT count(*) FROM football.external_source_reviews WHERE source_code=s.source_code),
+		'event_count',(SELECT count(*) FROM football.external_source_lifecycle_events WHERE source_code=s.source_code))
 		FROM football.external_source_settings s
 		JOIN football.external_prediction_sources r USING(source_code)
 		LEFT JOIN football.external_source_versions v

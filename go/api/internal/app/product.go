@@ -90,7 +90,7 @@ type ProductStore interface {
 	ExternalPredictions(context.Context, ExternalPredictionFilters) (ExternalPredictionPage, error)
 	ExternalPredictionSources(context.Context, ExternalPredictionFilters) ([]ExternalPredictionSource, error)
 	ExternalSourceRegistry(context.Context, string, ExternalPredictionFilters) (ExternalSourceRegistry, error)
-	ExternalCollectionActivity(context.Context, string, int, int) (ExternalCollectionActivity, error)
+	ExternalCollectionActivity(context.Context, string, int, int, time.Time) (ExternalCollectionActivity, error)
 }
 
 type unavailableProductStore struct{}
@@ -139,7 +139,7 @@ func (unavailableProductStore) ExternalSourceRegistry(context.Context, string, E
 	return ExternalSourceRegistry{}, errProductUnavailable
 }
 
-func (unavailableProductStore) ExternalCollectionActivity(context.Context, string, int, int) (ExternalCollectionActivity, error) {
+func (unavailableProductStore) ExternalCollectionActivity(context.Context, string, int, int, time.Time) (ExternalCollectionActivity, error) {
 	return ExternalCollectionActivity{}, errProductUnavailable
 }
 

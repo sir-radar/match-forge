@@ -169,10 +169,35 @@ every cached read falls back to PostgreSQL.
 | Initial Admin data in the HTML | missing for storage inventory and the settlement preview | server-rendered first datasets |
 | Market and standings meaning (P06-02) | `MarketDefinition`, score products, standings policy | audit and extend; see Phase 5 |
 
-1. Phase 1: backend contracts above, Go tests, OpenAPI and TS parsers.
+1. Phase 1: backend contracts above, Go tests and OpenAPI (TS parsers with the UI in Phase 3).
 2. Phase 2: Redis cache with measured before/after numbers; drop any cache that does not help.
 3. Phase 3: server-rendered initial data and UI for the new fields.
 4. Phase 4: External Predictions chunks and virtualization.
 5. Phase 5: P06-02 markets and standings (separate branch).
 6. Phase 6: `make check integration`, Playwright and repeated benchmark.
 7. Phase 7: PRs, release preconditions and the record of what was not released.
+
+## Phase 1 — backend table contracts
+
+All changes are additive JSON fields or optional parameters; existing parsers
+ignore them.
+
+- `GET /v1/admin/sync-runs` adds `operations_24h`: every non-backup run requested
+  in the last 24 hours counted by status in SQL. The `runs` list keeps its
+  latest-50-plus-active window for the status cards.
+- `GET /v1/admin/market-readiness/scopes` adds `matched` and `has_more`.
+- `GET /v1/admin/external-sources/activity` accepts `as_of` (the `read_at` of an
+  earlier response). Counts and pages then cover attempts recorded at or before
+  it, so page links stay stable while attempts arrive. Attempts are append-only
+  and stamped at insert; an attempt whose insert commits after the snapshot
+  but carries an earlier stamp can still appear, which a fresh read resolves.
+- `GET /v1/admin/external-sources/{code}/management` adds `version_count`,
+  `review_count` and `event_count`; `GET /v1/admin/rivalries/{id}` adds
+  `event_count`. The recent windows are unchanged.
+
+Kept as they are, with reasons: the P05 sync history keyset; Resolution's
+priority-ordered offset pages with exact counts (cases are a work queue, not a
+history); rivalry and registry offset pages (curated, slowly changing lists);
+the storage inventory (a complete, bounded set of local resources); and the
+latest 20 manual backups (a display window over rare runs, with the newest
+verified backup reported separately).
