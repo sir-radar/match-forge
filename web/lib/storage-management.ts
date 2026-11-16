@@ -157,13 +157,20 @@ export const storageManagement = {
   execute: (plan: StoragePlan, confirmation: string, token: string) => request("actions", (v) => object(v) as { batch_id: string; operations: number }, {
     body: { action: plan.action, resource_ids: plan.items.map((i) => i.resource_id), plan_sha256: plan.plan_sha256, confirmation, confirmed: true }, token,
   }),
-  operations: () => request("operations", (v) => list(object(v).operations) as StorageOperation[]),
+  operations: () => request("operations", parseOperations),
   cancel: (batch: string) => request(`operations/${batch}/cancel`, object, { body: {} }),
   compare: (ids: string[]) => request("compare", object, { body: { resource_ids: ids } }),
   dispose: (resource: ManagedResource, disposition: "UNIQUE_DATA_NOT_REQUIRED" | "PRESERVE", rationale: string, token: string) =>
     request("dispositions", object, { body: { resource_id: resource.resource_id, evidence_sha256: resource.evidence_sha256, disposition, rationale }, token }),
   protect: (resource: ManagedResource, reason: string, token: string) => request("protections", object, { body: { resource_id: resource.resource_id, reason }, token }),
 };
+
+export function parseOperations(value: unknown): StorageOperation[] {
+  return list(object(value).operations) as StorageOperation[];
+}
+
+// The inventory, comparisons and operations the page starts with.
+export type StorageManagementSnapshot = { inventory: StorageInventory; comparisons: CompareStatus[]; operations: StorageOperation[] };
 
 export const classificationLabel: Record<Classification, string> = {
   PROTECTED: "Protected", REVIEW_REQUIRED: "Review required", ELIGIBLE: "Eligible",

@@ -201,3 +201,31 @@ history); rivalry and registry offset pages (curated, slowly changing lists);
 the storage inventory (a complete, bounded set of local resources); and the
 latest 20 manual backups (a display window over rare runs, with the newest
 verified backup reported separately).
+
+## Phase 2 — Redis cache
+
+See `docs/architecture.md` (Redis) for the cache contract. Only the Data Sync
+coverage is cached. Rejected after review: the Resolution overview (sections
+can fail on their own and return a partial result, and the page's slow part is
+the case lists, which drive decisions and stay uncached); the external-sources
+registry and the backup view (both include action eligibility); and public
+`/v1/performance` (outside the Admin scope of this ticket). Redis keeps AOF
+persistence; cached values are counts with no secrets or personal data.
+
+## Phase 3 — server-rendered data and UI
+
+- Data Sync shows `operations_24h` (succeeded, failed, cancelled, queued or
+  running) and raises the failed-operations attention item from it. While
+  coverage is computing it says so and keeps the last coverage; the technical
+  coverage shows when it was calculated.
+- The settlement counts and the storage inventory and operations now render on
+  the server; their islands skip the first request when they have server data.
+- Market Readiness says “Showing N of M” when more competitions match, and a
+  newer search cancels an older one so a slow answer cannot replace it.
+- Collection activity page links carry `as_of`, with a “Show newest” link.
+- Source management and rivalry details say “Latest N of M” when the recent
+  window leaves history out.
+
+Admin pages already rendered their first data on the server before P06
+(guarded by `web/lib/admin-rendering.test.ts`). External Predictions is public
+and still loads in the browser; Phase 4 changes it.

@@ -6,7 +6,7 @@ import { TableScroll } from "@/components/table-scroll";
 import { formatStorageBytes, formatStorageTime } from "@/lib/storage";
 import {
   classificationLabel, recoveryLabel, storageManagement,
-  type CompareStatus, type ManagedResource, type StorageActionName, type StorageInventory, type StorageOperation, type StoragePlan,
+  type CompareStatus, type ManagedResource, type StorageActionName, type StorageInventory, type StorageManagementSnapshot, type StorageOperation, type StoragePlan,
 } from "@/lib/storage-management";
 
 const button = "min-h-11 rounded-sm border border-[var(--outline)] px-3 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--secondary)] disabled:cursor-not-allowed disabled:opacity-50";
@@ -24,10 +24,12 @@ const tabLabel: Record<Exclude<Tab, "operations">, string> = {
   databases: "Databases", resources: "All resources", lifecycle: "Five-hour cleanup", maintenance: "Maintenance",
 };
 
-export function StorageManagement() {
-  const [inventory, setInventory] = useState<StorageInventory | null>(null);
-  const [comparisons, setComparisons] = useState<CompareStatus[]>([]);
-  const [operations, setOperations] = useState<StorageOperation[]>([]);
+// initial is the server-rendered snapshot; without it the inventory loads on mount.
+export function StorageManagement({ initial }: { initial?: StorageManagementSnapshot }) {
+  const [inventory, setInventory] = useState<StorageInventory | null>(initial?.inventory ?? null);
+  const [comparisons, setComparisons] = useState<CompareStatus[]>(initial?.comparisons ?? []);
+  const [operations, setOperations] = useState<StorageOperation[]>(initial?.operations ?? []);
+  const serverRendered = useRef(initial !== undefined);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -52,6 +54,8 @@ export function StorageManagement() {
     }
   }, []);
   useEffect(() => {
+    // Server-rendered data needs no duplicate request on hydration.
+    if (serverRendered.current) { serverRendered.current = false; return; }
     // A microtask, not a timer: background tabs throttle timers for minutes.
     let cancelled = false;
     void Promise.resolve().then(() => { if (!cancelled) void load(); });

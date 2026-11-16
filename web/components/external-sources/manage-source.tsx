@@ -325,13 +325,18 @@ function reviewLabel(review: SourceReview) {
   return review.evidence.mode === "preview" ? "Preview" : "Website check";
 }
 
+// Says how much of a history the recent window leaves out.
+function Window({ shown, total, what }: { shown: number; total?: number; what: string }) {
+  return total !== undefined && total > shown ? <p className="mf-muted">Latest {shown} of {total.toLocaleString("en-GB")} {what}.</p> : null;
+}
+
 function SourceHistory({ source }: { source: ManagedSourceData }) {
   if (!source.versions.length && !source.events.length && !source.reviews.length) return null;
   const activated = new Set(source.events.filter((event) => event.action === "activate").map((event) => event.configuration_version));
   return <details className="rounded border border-[var(--line)] p-3">
     <summary className="cursor-pointer font-semibold">History and evidence</summary>
     <div className="mt-3 space-y-3 text-sm">
-      {source.versions.length > 0 && <div><h3>Revisions</h3>
+      {source.versions.length > 0 && <div><h3>Revisions</h3><Window shown={source.versions.length} total={source.version_count} what="revisions" />
         <ul className="grid gap-2">{source.versions.map((version) => <li key={version.version} className="flex flex-wrap items-center gap-2">
           Revision {version.version} · {version.origin.toLowerCase()} · <time dateTime={version.created_at}>{version.created_at}</time>
           {version.version === source.approved_version && <span className="mf-badge" data-priority="2">approved</span>}
@@ -340,9 +345,9 @@ function SourceHistory({ source }: { source: ManagedSourceData }) {
             <ActionButton label="Restore as candidate" owner confirm={`Make revision ${version.version} the candidate? It must be approved again before it collects.`}
               perform={() => postSourceAction(source.code, { action: "restore", version: version.version, confirmed: true })} />}
         </li>)}</ul></div>}
-      {source.events.length > 0 && <div><h3>Actions</h3>
+      {source.events.length > 0 && <div><h3>Actions</h3><Window shown={source.events.length} total={source.event_count} what="actions" />
         <ul>{source.events.map((item) => <li key={item.event_id}>{readable(item.action)} · {item.reason} · <time dateTime={item.recorded_at}>{item.recorded_at}</time></li>)}</ul></div>}
-      {source.reviews.length > 0 && <div><h3>Checks and tests</h3>
+      {source.reviews.length > 0 && <div><h3>Checks and tests</h3><Window shown={source.reviews.length} total={source.review_count} what="checks" />
         <ul>{source.reviews.map((review) => <li key={review.review_id}>
           {reviewLabel(review)} · {readable(review.status)}
           {typeof review.evidence.accepted === "number" && ` · ${review.evidence.accepted} predictions`}

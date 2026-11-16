@@ -31,15 +31,19 @@ function outcome(attempt: Attempt) {
   return { label: "Failed", detail: issue ? `${issue.title}. ${issue.explanation}` : "The collection did not complete." };
 }
 
-export async function CollectionActivity({ day, source, page }: { day: string; source: string; page: string }) {
+// Page links carry the first page's read time (as_of), so moving between pages
+// neither repeats nor skips attempts recorded meanwhile.
+export async function CollectionActivity({ day, source, page, asOf }: { day: string; source: string; page: string; asOf?: string }) {
   const query = new URLSearchParams({ page });
   if (source) query.set("source", source);
+  if (asOf) query.set("as_of", asOf);
   const result = await adminGet(`/v1/admin/external-sources/activity?${query}`, parseActivity);
   if (!result.ok) return <SectionFailure what="Collection activity" failure={result.error} />;
   const activity = result.data;
   const total = activity.successful + activity.partial + activity.failed;
   const pagination = activity.pagination;
-  const href = (number: number) => `${basePath}?${new URLSearchParams({ view: "activity", date: day, ...(source ? { source } : {}), page: String(number) })}`;
+  const href = (number: number) => `${basePath}?${new URLSearchParams({ view: "activity", date: day, ...(source ? { source } : {}), page: String(number), as_of: activity.read_at })}`;
+  const newest = `${basePath}?${new URLSearchParams({ view: "activity", date: day, ...(source ? { source } : {}) })}`;
   return <section aria-labelledby="collection-heading" className="space-y-3">
     <h2 id="collection-heading">Collection Activity &amp; Issue Resolution</h2>
     {source && <Link href={`${basePath}?view=activity&date=${day}`} className="underline">Show all sources</Link>}
@@ -96,6 +100,7 @@ export async function CollectionActivity({ day, source, page }: { day: string; s
         {pagination.page > 1 && <Link className="mf-button" href={href(pagination.page - 1)}>Previous</Link>}
         <span>Page {pagination.page} of {pagination.total_pages} · {pagination.total_items} records</span>
         {pagination.page < pagination.total_pages && <Link className="mf-button" href={href(pagination.page + 1)}>Next</Link>}
+        {asOf && <span>Attempts recorded up to <time dateTime={activity.read_at}>{activity.read_at}</time>. <Link className="underline" href={newest}>Show newest</Link></span>}
       </nav>
     </>}
     <Link className="inline-flex min-h-11 items-center underline" href="/admin/resolution?tab=external">Review prediction association issues</Link>

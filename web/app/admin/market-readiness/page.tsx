@@ -11,5 +11,5 @@ export const metadata = { title: "Market Readiness · MatchForge" };
 export default async function Page() {
   const scopes = await adminGet("/v1/admin/market-readiness/scopes", parseMarketScopes);
   if (!scopes.ok) return <div className="page"><SectionFailure failure={scopes.error} what="Market Readiness" /></div>;
-  return <MarketReadinessAdmin initialCompetitions={scopes.data} />;
+  return <MarketReadinessAdmin initialScopes={scopes.data} />;
 }

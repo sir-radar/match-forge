@@ -17,11 +17,14 @@ type Props = {
   revision: number;
   /** Reports the all-dates counts so the dashboard can list waiting predictions. */
   onPreview?: (preview: SettlementPreview) => void;
+  /** Server-rendered all-dates counts; the first load is skipped when present. */
+  initialPreview?: SettlementPreview;
 };
 
-export function SettlementPanel({ run, disabledReason, onSettle, revision, onPreview }: Props) {
+export function SettlementPanel({ run, disabledReason, onSettle, revision, onPreview, initialPreview }: Props) {
   const [scope, setScope] = useState<SettlementScope>({});
-  const [preview, setPreview] = useState<SettlementPreview | null>(null);
+  const [preview, setPreview] = useState<SettlementPreview | null>(initialPreview ?? null);
+  const serverRendered = useRef(initialPreview !== undefined);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const invalidRange = Boolean(scope.from_date && scope.date && scope.from_date > scope.date);
@@ -44,10 +47,15 @@ export function SettlementPanel({ run, disabledReason, onSettle, revision, onPre
   // Counts reload when the scope changes or a settlement run reports progress.
   useEffect(() => {
     if (invalidRange) return;
+    if (serverRendered.current && initialPreview) {
+      serverRendered.current = false;
+      reported.current?.(initialPreview);
+      return;
+    }
     const controller = new AbortController();
     queueMicrotask(() => { void load(controller.signal); });
     return () => controller.abort();
-  }, [load, invalidRange, revision]);
+  }, [load, invalidRange, revision, initialPreview]);
 
   const active = run && (run.status === "QUEUED" || run.status === "RUNNING");
   const settle = async () => {

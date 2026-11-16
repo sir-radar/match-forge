@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
-import type { HistoricalCoverage, ProductEvent, ProviderConfiguration, SettlementScope, SyncRun, SyncRunsResponse, SyncType } from "@/lib/contracts";
+import type { CoverageStatus, HistoricalCoverage, ProductEvent, ProviderConfiguration, SettlementScope, SyncOperationCounts, SyncRun, SyncRunsResponse, SyncType } from "@/lib/contracts";
 
 export type HistoryProvider = "fotmob" | "pitchapi";
 export type SyncFilters = { date: string; from_date: string; season: string; competition: string; country: string };
@@ -71,6 +71,8 @@ function useSyncRunEvents(
 function useSyncStatus(initial?: SyncRunsResponse) {
   const [runs, setRuns] = useState<SyncRun[]>(initial?.runs ?? []);
   const [coverage, setCoverage] = useState<HistoricalCoverage | null>(initial?.coverage ?? null);
+  const [coverageState, setCoverageState] = useState<CoverageState>(coverageStateOf(initial));
+  const [operations, setOperations] = useState<SyncOperationCounts | null>(initial?.operations_24h ?? null);
   const [providerConfiguration, setProviderConfiguration] = useState<ProviderConfiguration>(initial?.provider_configuration ?? { fotmob_enabled: false, pitchapi_enabled: false, operational_sync_interval: "0s" });
   const [loading, setLoading] = useState(!initial);
   const [error, setError] = useState<string | null>(null);
@@ -103,7 +105,9 @@ function useSyncStatus(initial?: SyncRunsResponse) {
       }
       if (!currentRequest(generation, controller.signal)) return;
       // A coverage still being computed keeps the last one shown.
-      publish(incoming); setCoverage((previous) => response.coverage ?? previous); setProviderConfiguration(response.provider_configuration); setError(null); setAccessDenied(false);
+      publish(incoming); setCoverage((previous) => response.coverage ?? previous); setOperations(response.operations_24h ?? null);
+      setCoverageState((previous) => response.coverage === null ? { ...previous, status: response.coverage_status ?? null } : coverageStateOf(response));
+      setProviderConfiguration(response.provider_configuration); setError(null); setAccessDenied(false);
       if (response.checkpoint) setCheckpoint((current) => current ?? response.checkpoint!);
       pollFailures.current = 0;
     } catch (cause) {
@@ -133,11 +137,17 @@ function useSyncStatus(initial?: SyncRunsResponse) {
     return () => window.clearInterval(clockTimer);
   }, [hasActive]);
 
-  return { accessDenied, active, checkpoint, clock, coverage, error, loading, providerConfiguration, runs, latestRuns, mounted, publish, reload, invalidate, setClock };
+  return { accessDenied, active, checkpoint, clock, coverage, coverageState, error, loading, operations, providerConfiguration, runs, latestRuns, mounted, publish, reload, invalidate, setClock };
+}
+
+// When the shown coverage was computed, and whether a newer one is on its way.
+export type CoverageState = { status: CoverageStatus | null; computedAt: string | null };
+function coverageStateOf(response?: SyncRunsResponse): CoverageState {
+  return { status: response?.coverage_status ?? null, computedAt: response?.coverage_computed_at ?? null };
 }
 
 export function useSyncAdminState(initialDate: string, initial?: SyncRunsResponse) {
-  const { accessDenied, active, checkpoint, clock, coverage, error, loading, providerConfiguration, runs, latestRuns, mounted, publish, reload, invalidate, setClock } = useSyncStatus(initial);
+  const { accessDenied, active, checkpoint, clock, coverage, coverageState, error, loading, operations, providerConfiguration, runs, latestRuns, mounted, publish, reload, invalidate, setClock } = useSyncStatus(initial);
   const [filters, setFilters] = useState<SyncFilters>({ date: initialDate, from_date: "", season: "", competition: "", country: "" });
   const [submitting, setSubmitting] = useState<Record<string, string | undefined>>({});
   const [laneErrors, setLaneErrors] = useState<Record<string, string | undefined>>({});
@@ -182,7 +192,7 @@ export function useSyncAdminState(initialDate: string, initial?: SyncRunsRespons
     }));
   const stop = (run: SyncRun) => mutate(run.sync_type, `STOP:${run.run_id}`, () => api.stopSyncRun(run.run_id), true);
   const retry = (run: SyncRun) => mutate(run.sync_type, `RETRY:${run.run_id}`, () => api.retrySyncRun(run.run_id));
-  return { accessDenied, active, checkpoint, clock, coverage, error, laneErrors, filters, loading, providerConfiguration, recover, refreshHistory, retry, runs, setFilters, settle, start, stop, submitting, reload, laneBusy };
+  return { accessDenied, active, checkpoint, clock, coverage, coverageState, error, laneErrors, filters, loading, operations, providerConfiguration, recover, refreshHistory, retry, runs, setFilters, settle, start, stop, submitting, reload, laneBusy };
 }
 
 function errorMessage(cause: unknown): string {
