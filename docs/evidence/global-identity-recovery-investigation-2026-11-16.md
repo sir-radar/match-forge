@@ -263,3 +263,35 @@ The automatic reassessment it needs already exists: recovery wakes
 (`_IDENTITY_WAKE`), and Phase 2 lets recovery discovery offer natives whose only
 binding is their own provisional copy. Once admissions land, the census shows the
 before/after linking counts directly.
+
+## Phase 6: historical result recovery (measured on a restored copy)
+
+No new worker. Phase 2 feeds the existing order — verified mapping change,
+retained replay through `reconcile_retained_observation`, canonical publication,
+history qualification — and recovery's own schedule and wake rules decide when.
+Measured on `football_gir_rehearsal`, restored from a `pg_dump` of the operating
+database taken 16 November 2026 01:57 UTC (no provider request was made):
+
+| Measure | Before (`main`) | After (this branch) |
+| --- | ---: | ---: |
+| FotMob finals offered by recovery discovery | 0 | 10 |
+| Of those replayed into a verified fixture | 0 | 9 |
+| New qualified results in `product_team_match_history` | | +9 |
+| Stale-link cohort (41 natives) resolved `DUPLICATE_RESOLVED` | 0 | 33 |
+| Resolved members whose competition or season differs from the target | | 0 |
+| Active native mappings closed or changed | | 0 (same digest) |
+| Second replay changes anything | | No |
+
+Dobrudzha vs Etar: `3adfa5f9` is `FINISHED` 2–2 with one history row; the
+provisional `a12c6962` is kept, resolved to it, and no longer served.
+
+The 8 cohort natives left unresolved stay in review: 3 kickoff moves of 11 to 41
+days (outside the seven-day window) and 4 Ghana copies 30 minutes off with other
+meetings of the same clubs nearby, plus one where the retained final did not
+resolve. Nothing was forced to `FINISHED`; all 33 representatives already had a
+final from FotMob or another provider.
+
+Downstream: the nine new results reach form, H2H, standings and forecast
+readiness through the existing history readers; published forecasts are not
+rewritten. External settlement picks them up through its qualified-result
+workflow.
