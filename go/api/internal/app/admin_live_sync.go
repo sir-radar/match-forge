@@ -55,6 +55,17 @@ SELECT COALESCE(jsonb_agg(jsonb_build_object(
         'last_finished_at', max(s.finished_at), 'last_succeeded_at', max(s.finished_at) FILTER (WHERE s.status = 'SUCCEEDED'))
       FROM football.product_sync_runs s
       WHERE s.sync_type = p.sync_type AND (s.requested_at >= since.at OR s.status IN ('QUEUED','RUNNING'))),
+  'live_snapshots', CASE WHEN p.provider_code = 'pitchapi' THEN (SELECT CASE WHEN count(*) = 0 THEN NULL ELSE jsonb_build_object(
+        'runs', count(*), 'requests', sum((l->>'requests')::int), 'successful', sum((l->>'successful')::int),
+        'accepted', sum((l->>'accepted')::int), 'refused', sum((l->>'refused')::int),
+        'canonical_updates', sum((l->>'canonical_updates')::int), 'rate_limited', sum((l->>'rate_limited')::int),
+        'failed', sum((l->>'failed')::int), 'stale_snapshots', sum((l->>'stale_snapshots')::int),
+        'max_snapshot_age_seconds', max((l->>'max_snapshot_age_seconds')::int),
+        'skipped_fotmob_fresh', sum(COALESCE((l->>'skipped_fotmob_fresh')::int, 0)),
+        'fallback_polls', sum(COALESCE((SELECT sum(value::int) FROM jsonb_each_text(COALESCE(l->'fallback_reasons', '{}'::jsonb))), 0))) END
+      FROM football.product_sync_runs s CROSS JOIN LATERAL (SELECT s.summary->'live_snapshots' AS l) live
+      WHERE s.sync_type = 'PITCHAPI_SYNC' AND s.requested_at >= since.at
+        AND jsonb_typeof(live.l) = 'object' AND (live.l->>'enabled')::boolean) END,
   'quota', (SELECT jsonb_build_object('window_date', b.window_date, 'requests_used', b.requests_used,
         'remaining_requests', b.remaining_requests, 'exhausted', b.exhausted,
         'deferred_until', CASE WHEN b.deferred_until > clock_timestamp() THEN b.deferred_until END)
@@ -100,6 +111,7 @@ func (application *App) liveSyncProviders(response http.ResponseWriter, request 
 		Configuration: map[string]interface{}{
 			"fotmob_enabled":            application.config.FotMobEnabled,
 			"pitchapi_enabled":          application.config.PitchAPIEnabled,
+			"pitchapi_live_enabled":     application.config.PitchAPILiveEnabled,
 			"operational_sync_interval": application.config.OperationalSyncInterval.String(),
 		},
 	})

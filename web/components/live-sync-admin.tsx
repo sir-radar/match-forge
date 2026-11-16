@@ -60,7 +60,7 @@ export function LiveSyncAdmin({ initial, initialStatus, initialHistory, initialD
     </div>
     {error && <div className="sync-error" role="alert"><strong>Provider status unavailable</strong><span>{error} Showing the last loaded status.</span></div>}
     <div className="grid gap-[14px] lg:grid-cols-3">
-      {view.providers.map((provider) => <ProviderCard key={provider.provider} provider={provider} enabled={enabled(view, provider.provider)} />)}
+      {view.providers.map((provider) => <ProviderCard key={provider.provider} provider={provider} enabled={enabled(view, provider.provider)} livePolling={provider.provider === "pitchapi" ? view.configuration.pitchapi_live_enabled : null} />)}
     </div>
     {sync.active.length > 0 && <section className="sync-status" role="status" aria-live="polite">
       <strong>Running now</strong>{sync.active.map((run) => <span key={run.run_id}>{runLabel(run)}</span>)}
@@ -99,7 +99,7 @@ function enabled(view: LiveSyncProviders, provider: LiveProvider["provider"]): b
   return null;
 }
 
-function ProviderCard({ provider, enabled: on }: { provider: LiveProvider; enabled: boolean | null }) {
+function ProviderCard({ provider, enabled: on, livePolling }: { provider: LiveProvider; enabled: boolean | null; livePolling: boolean | null }) {
   const name = PROVIDER_LABELS[provider.provider];
   const associations = provider.associations;
   const verified = associations ? (associations.AUTO_ACCEPTED ?? 0) + (associations.MANUAL_ACCEPTED ?? 0) : null;
@@ -119,6 +119,8 @@ function ProviderCard({ provider, enabled: on }: { provider: LiveProvider; enabl
       <Metric term="Conflicting associations" value={countLabel(associations ? associations.CONTRADICTORY ?? 0 : null)} />
       <Metric term="Resources cooling down" value={countLabel(provider.refresh?.cooling_down)} />
       <Metric term="Requests today" value={quota(provider)} />
+      {livePolling !== null && <Metric term="Live snapshot polling" value={livePolling ? "On" : "Off"} />}
+      {livePolling !== null && <Metric term="Live snapshots accepted · refused" value={liveSnapshots(provider)} />}
     </dl>
     {recovery.length > 0 && <details className="p-3"><summary className="cursor-pointer">Open result recovery · {plural(recovery.reduce((sum, [, count]) => sum + count, 0), "fixture")}</summary>
       <ul className="mt-2 text-sm">{recovery.map(([outcome, count]) => <li key={outcome}>{RECOVERY_OUTCOME_LABELS[outcome] ?? outcome}: {count.toLocaleString("en-GB")}</li>)}</ul>
@@ -133,6 +135,19 @@ function providerState(provider: LiveProvider, on: boolean | null): string {
   if (provider.refresh && provider.refresh.failing_resources > 0) return `${provider.refresh.failing_resources} failing resources`;
   if (provider.quota?.exhausted) return "Quota exhausted";
   return on === null ? "Configured by schedule" : "Enabled";
+}
+
+function liveSnapshots(provider: LiveProvider): string {
+  const live = provider.live_snapshots;
+  if (!live) return "None in this window";
+  const extra = [
+    live.rate_limited > 0 ? `${live.rate_limited} rate limited` : "",
+    live.stale_snapshots > 0 ? `${live.stale_snapshots} stale` : "",
+    live.max_snapshot_age_seconds === null ? "" : `oldest ${live.max_snapshot_age_seconds}s`,
+    live.fallback_polls > 0 ? `${live.fallback_polls} fallback polls` : "",
+    live.skipped_fotmob_fresh > 0 ? `${live.skipped_fotmob_fresh} left to FotMob` : "",
+  ].filter(Boolean).join(" · ");
+  return `${live.accepted.toLocaleString("en-GB")} · ${live.refused.toLocaleString("en-GB")} of ${live.requests.toLocaleString("en-GB")} requests${extra ? ` · ${extra}` : ""}`;
 }
 
 function quota(provider: LiveProvider): string {

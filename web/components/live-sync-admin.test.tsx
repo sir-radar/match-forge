@@ -70,6 +70,28 @@ describe("LiveSyncAdmin", () => {
     expect(pitch.getByText("Requests today").nextElementSibling).toHaveTextContent("Unknown");
   });
 
+  it("shows the PitchAPI live polling switch and its snapshot outcomes", () => {
+    serve();
+    const pitchapi = providers.providers.find((item) => item.provider === "pitchapi")!;
+    const live = parseLiveSyncProviders({
+      ...providers,
+      configuration: { ...providers.configuration, pitchapi_enabled: true, pitchapi_live_enabled: true },
+      providers: [{ ...pitchapi, live_snapshots: { runs: 3, requests: 12, successful: 11, accepted: 9, refused: 2, canonical_updates: 4, rate_limited: 1, failed: 1, stale_snapshots: 2, max_snapshot_age_seconds: 41, skipped_fotmob_fresh: 30, fallback_polls: 12 } }],
+    });
+    render(<LiveSyncAdmin initial={live} initialDate="2026-11-16" />);
+    const pitch = within(screen.getByRole("heading", { name: "PitchAPI" }).closest("section")!);
+    expect(pitch.getByText("Live snapshot polling").nextElementSibling).toHaveTextContent("On");
+    expect(pitch.getByText("Live snapshots accepted · refused").nextElementSibling).toHaveTextContent("9 · 2 of 12 requests · 1 rate limited · 2 stale · oldest 41s · 12 fallback polls · 30 left to FotMob");
+  });
+
+  it("reports PitchAPI live polling as off when an older API omits the switch", () => {
+    serve();
+    render(<LiveSyncAdmin initial={providers} initialDate="2026-11-16" />);
+    const pitch = within(screen.getByRole("heading", { name: "PitchAPI" }).closest("section")!);
+    expect(pitch.getByText("Live snapshot polling").nextElementSibling).toHaveTextContent("Off");
+    expect(pitch.getByText("Live snapshots accepted · refused").nextElementSibling).toHaveTextContent("None in this window");
+  });
+
   it("changes the monitoring window through the backend and offers manual refresh", async () => {
     const calls = serve();
     render(<LiveSyncAdmin initial={providers} initialDate="2026-11-16" />);

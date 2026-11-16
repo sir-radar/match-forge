@@ -314,6 +314,7 @@ class OperationalDetailMixin(OperationalObservationMixin):
         details_limit: int,
         live_details_limit: int,
         competition_id: str | None,
+        live_poll: Any = None,
     ) -> dict[str, object]:
         if through_date < from_date or (through_date - from_date).days > 366:
             raise ValueError("provider sync date range must be ordered and at most 367 days")
@@ -350,6 +351,10 @@ class OperationalDetailMixin(OperationalObservationMixin):
         self.progress("Reconciling duplicate fixtures")
         with self.connection.transaction():
             reconcile_product_fixtures(self.connection)
+        live_snapshots = None
+        if live_poll is not None:
+            self.progress("Polling live snapshots")
+            live_snapshots = live_poll()
         self.progress("Fetching live match details")
         detail_counts, _, _ = self._fetch_prioritized_details(
             tuple(resolved_batch.values()),
@@ -409,6 +414,7 @@ class OperationalDetailMixin(OperationalObservationMixin):
             "from_date": from_date.isoformat(),
             "through_date": through_date.isoformat(),
             "settled_external_predictions": settled,
+            **({"live_snapshots": live_snapshots} if live_snapshots is not None else {}),
             "competition_geography": geography,
             **diagnostics,
             **counts.to_dict(),
