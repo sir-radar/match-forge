@@ -23,6 +23,7 @@ Every file marked *proposed* under `docs/` is a proposal, not an approval. A sta
 - [PLAN.md](../PLAN.md): the control-plane roadmap and gate sequence.
 - [Post-redesign product roadmap (F0–F11)](../MatchForge_Post_Redesign_Extensible_Football_Product_Implementation_Plan_v2_2026-11-09.md): follow-on product work. It sits under PLAN.md's gates and needs its own task authorization.
 - [Unified architecture investigation](architecture/unified-redesign-2026-11-10/README.md): planning recommendations from 10 November, with its [roadmap](architecture/unified-redesign-2026-11-10/roadmap.md), the proposed [P09-01 historical-completeness plan](architecture/unified-redesign-2026-11-10/p09-01-historical-completeness-plan.md), the proposed [P03 follow-up and rollout gate](architecture/unified-redesign-2026-11-10/p03-follow-up.md) and [ADR 0005](adr/0005-unified-architecture-evolution.md).
+- [Provider capability and recovery investigation](architecture/unified-redesign-2026-11-10/provider-capability-and-recovery.md) records the post-PR #268 census, observed provider entitlements and proposed qualification and rollout gates.
 - The original 21 September plan, including its phase deliverables, is archived in [supplied-plan-2026-09-21.md](references/supplied-plan-2026-09-21.md). Comparison material only.
 
 ## Architecture / data
