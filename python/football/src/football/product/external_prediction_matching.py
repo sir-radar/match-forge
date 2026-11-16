@@ -24,13 +24,13 @@ from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from football.product.competition_identity import competition_markers
 from football.product.external_match_context import (
     CompetitionContext,
     CompetitionRelation,
     NameForm,
     NameRule,
     competition_context,
-    competition_markers,
     competition_relation,
     match_name,
     name_form,

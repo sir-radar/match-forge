@@ -2,9 +2,9 @@ from datetime import UTC, date, datetime, timedelta
 from uuid import UUID, uuid5
 
 import pytest
+from football.product.competition_identity import competition_markers
 from football.product.external_match_context import (
     competition_context,
-    competition_markers,
     competition_relation,
     country_key,
     match_name,
