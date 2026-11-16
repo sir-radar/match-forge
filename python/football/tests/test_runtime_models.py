@@ -69,6 +69,21 @@ def test_corrupt_champion_bytes_reject_before_loading(tmp_path: Path) -> None:
         load_registered_champion(entry, tmp_path)
 
 
+def test_missing_champion_artifact_is_unavailable_without_fallback(tmp_path: Path) -> None:
+    entry = _entry()
+    with pytest.raises(FileNotFoundError):
+        load_registered_champion(entry, tmp_path)
+    # An enabled registration without its artifact cannot form a registry, so no
+    # other model or artifact can stand in for it.
+    with pytest.raises(ValueError, match="artifact is unavailable"):
+        ModelRegistry.from_registrations(
+            (entry,),
+            (TransferableRollingGoalsChampion(),),
+            {},
+            enabled=frozenset((entry.model_id,)),
+        )
+
+
 def test_eligibility_and_retirement_are_enforced() -> None:
     from uuid import UUID
 

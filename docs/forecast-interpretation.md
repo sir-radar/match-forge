@@ -267,6 +267,10 @@ Code: `python/football/tests/test_market_projection.py`,
 | Invalid input | Non-finite, negative, unnormalised and duplicate cells rejected; a published value outside its grid bounds fails the record |
 | Enumeration bound | Widening the censored enumeration fourfold changes no result; every parameter is within the proven bound |
 | Property test | 60 random censored grids keep bounds ordered and settlement sums consistent |
+| Settlement meaning (P06-02) | `test_market_semantics.py`: for every score 0–12 × 0–12, each external selection settles exactly as the score-product rule for the same line (strict half-goal lines, so no push or split); 1X2 partitions, double chance and over/under complements hold; only `REGULATION_90` scores settle; unsupported lines stay pending |
+| Missing is not zero (P06-02) | Double chance with a missing 1X2 probability is `UNABLE_TO_EVALUATE`; it was previously summed as zero and could read as disagreement |
+| Unavailable models (P06-02) | `test_runtime_models.py`: a missing artifact cannot form a registry, a corrupt one fails its checksum, a retired one is `DISABLED`; no other model stands in |
+| Standings meaning (P06-02) | Standings rows carry `source_provider`, `basis` and `rules`; a table calculated from results is `DEFAULT_POINTS_UNVERIFIED_RULES` (3-1-0, goal difference, goals scored; no deductions, head-to-head, splits or play-offs), so it is a partial table, not the competition's official one |
 
 On the operating copy (768 records): 59.3% of selections are exact; the 99th
 percentile interval width is 4.1 points. Wide intervals come from odd/even goals
