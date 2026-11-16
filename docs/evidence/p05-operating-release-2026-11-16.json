@@ -1,0 +1,60 @@
+{
+  "contract": "P05OperatingReleaseEvidenceV1",
+  "recorded_at": "2026-11-16T10:50:00Z",
+  "decision_id": "AUTHORIZE_UNIFIED_P05_RELEASE_AND_FOLLOW_UP_GATES_V1",
+  "release": {
+    "pull_request": "sir-radar/match-forge#270",
+    "merge_commit": "c9097a271a28daf5e1f715a7281e677111dd172d",
+    "merged_at": "2026-11-16T08:57:25Z",
+    "ci": "all 7 checks passed on dfeaec6 after a test-only fix of two load-timing races in the standalone browser job (a load-time audit-log reload counted as recurring, and a settlement date typed before hydration on mobile)",
+    "migrations": "none"
+  },
+  "starting_point": {
+    "operating_checkout": "main at 4db7009, clean",
+    "running_stack": "make dev (dev_watch go run API, next dev web) started about 02:04 before the release",
+    "api_version": "code_commit_sha unknown (go run)",
+    "readyz": 200,
+    "new_pages_before": "/admin/live-sync and /admin/market-readiness returned 404; /admin/data-sync 200"
+  },
+  "backup": {
+    "taken": false,
+    "reason": "Not taken before the release. P05 has no migration and stores nothing new; rollback is reverting the release commits and restarting. This deviates from checkpoint_g_release, which asked for a pre-release logical backup and restore check."
+  },
+  "timeline_utc": {
+    "operating_checkout_fast_forwarded": "2026-11-16T08:57:55Z",
+    "api_restarted_by_dev_watch": "about 2026-11-16T08:58:30Z",
+    "verification_first_pass": "about 2026-11-16T09:01:00Z",
+    "stack_found_stopped": "about 2026-11-16T09:04Z (a FotMob run ended 'interrupted by API shutdown'; no runs until restart)",
+    "stack_restarted_with_make_dev": "about 2026-11-16T10:38Z",
+    "verification_second_pass": "2026-11-16T10:43Z"
+  },
+  "outage": {
+    "duration": "about 94 minutes with no API, web or scheduled syncs",
+    "cause": "not established. The make dev process tree, started from a terminal before this session, was gone with no error recorded; nothing in the release stops it. The timing matches that terminal session ending.",
+    "effect": "provider syncs and result recovery paused; the first runs after restart succeeded or were in progress"
+  },
+  "deployment": {
+    "method": "fast-forward of the operating checkout to c9097a2; dev_watch restarted the Go API, then make dev was restarted in a terminal tab",
+    "dev_server_cache": "Before the restart, next dev served a stale server bundle of the Market Readiness page (hydration mismatch with the merged client component). The fresh make dev removed it."
+  },
+  "verification": {
+    "readyz": 200,
+    "public_stream": "GET /v1/events?scopes=reports returned ready",
+    "pages_headless_chromium": {
+      "/admin/data-sync": "renders status, Needs attention, Settle predictions and Recent operations; Live updates connected",
+      "/admin/live-sync": "renders API-Football, FotMob and PitchAPI cards with runs, quota and recovery counts, and the provider operations log; Live updates connected",
+      "/admin/market-readiness": "renders the competition and season selector; content in 1.1 s, load in 1.9 s",
+      "page_errors": 0
+    },
+    "syncs_after_restart": "PitchAPI fixtures and scores succeeded; FotMob fixtures and scores and result recovery in progress"
+  },
+  "not_verified": [
+    "Admin API responses read directly with the admin token (not permitted in this session); covered through the server-rendered pages",
+    "SSE latency, quota use, CPU/RAM/WAL and last-chance recovery claims under match-day load"
+  ],
+  "remaining": [
+    "gate 3: P06-01 implementation",
+    "gate 4: PitchAPI live scheduling implementation, rehearsal and activation",
+    "gate 5: verified identity admissions and backfills for the 121 provisional and 433 API-Football-only fixtures"
+  ]
+}

@@ -1,6 +1,6 @@
 {
   "contract": "ProjectStatusV2",
-  "updated_at": "2026-11-15T21:30:00Z",
+  "updated_at": "2026-11-16T10:50:00Z",
   "unified_architecture_investigation": {
     "status": "PASS_WITH_WARNINGS",
     "scope": "CURRENT_TASK.md revision 3; architecture investigation/planning only",
@@ -104,7 +104,8 @@
     "AUTHORIZE_UNIFIED_P03_OPERATING_ROLLOUT_V1",
     "AUTHORIZE_UNIFIED_P04_OPERATING_ROLLOUT_V1",
     "AUTHORIZE_GLOBAL_IDENTITY_RECOVERY_RELEASE_V1",
-    "AUTHORIZE_GLOBAL_IDENTITY_DISCOVERY_APPLY_AND_CONTEXTUAL_BACKFILL_V1"
+    "AUTHORIZE_GLOBAL_IDENTITY_DISCOVERY_APPLY_AND_CONTEXTUAL_BACKFILL_V1",
+    "AUTHORIZE_UNIFIED_P05_RELEASE_AND_FOLLOW_UP_GATES_V1"
   ],
   "closed_routes": [
     {
@@ -4212,6 +4213,32 @@
       "migration_applied_at": "2026-11-15T21:23:23Z",
       "backup": "LOGICAL_DUMP_ISOLATED_RESTORE_VERIFIED",
       "monitoring": "MATCH_DAY_OBSERVATION_PENDING"
+    }
+  },
+  "unified_architecture_p05": {
+    "status": "OPERATING_RELEASE_APPLIED",
+    "tickets": [
+      "P05-01",
+      "P05-02"
+    ],
+    "implementation_instruction": "owner task instruction (CURRENT_TASK P05), merged after review",
+    "branch": "main",
+    "merged_git_sha": "c9097a2",
+    "pr": "https://github.com/sir-radar/match-forge/pull/270",
+    "evidence_ref": "docs/evidence/p05-live-sync-settlement-2026-11-16.json",
+    "migration": "NONE",
+    "operating_release": {
+      "decision_id": "AUTHORIZE_UNIFIED_P05_RELEASE_AND_FOLLOW_UP_GATES_V1",
+      "decision_ref": "docs/evidence/owner-decision-authorize-p05-release-and-gates-2026-11-16.json",
+      "evidence_ref": "docs/evidence/p05-operating-release-2026-11-16.json",
+      "release_git_sha": "c9097a2",
+      "backup": "NOT_TAKEN_NO_MIGRATION",
+      "outage": "STACK_STOPPED_ABOUT_94_MIN_CAUSE_NOT_ESTABLISHED"
+    },
+    "follow_up_gates": {
+      "p06_01_before_live_sync_activation": "AUTHORIZED_NOT_STARTED",
+      "pitchapi_live_scheduling": "AUTHORIZED_NOT_STARTED",
+      "identity_admissions_and_backfills": "AUTHORIZED_NOT_STARTED"
     }
   },
   "storage_lifecycle": {

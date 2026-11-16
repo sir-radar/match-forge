@@ -86,6 +86,8 @@ test("predictions matches the approved external terminal design", async ({ page 
 });
 
 test("a selected day shows and searches all 5001 predictions", async ({ page }) => {
+  // Rendering 5001 rows takes about 15s on CI runners, and longer on the emulated phone.
+  test.slow();
   const selectedDay = "2026-09-28";
   const daily = Array.from({ length: 5001 }, (_, index) => ({
     ...predictions[0], id: `archive-${index}`, home_team: `Archive home ${index}`,
@@ -107,7 +109,7 @@ test("a selected day shows and searches all 5001 predictions", async ({ page }) 
   await page.getByLabel("Prediction day").fill(selectedDay);
   const payload = await response;
   const table = page.getByLabel("External selection records table");
-  await expect(table.locator("tbody tr")).toHaveCount(5001, { timeout: 10000 });
+  await expect(table.locator("tbody tr")).toHaveCount(5001, { timeout: 30_000 });
   const last = table.getByRole("cell", { name: "Archive home 5000 vs Archive away 5000" });
   await last.scrollIntoViewIfNeeded();
   await expect(last).toBeInViewport();
