@@ -115,12 +115,17 @@ class FakeDatabase:
         self.versions: list[int] = []
         self.fail = False
         self.busy_now = False
+        # When set, the running API keeps scheduled work active, as on the operating host.
+        self.api_writes = False
+        self.services: Any = None
         self.migrations: list[str] = []
 
     def applied(self) -> list[int]:
         return sorted(self.versions)
 
     def busy(self) -> bool:
+        if self.api_writes and self.services is not None and self.services.serving["api"]:
+            return True
         return self.busy_now
 
     def migrate(self, release: Path) -> None:
@@ -618,3 +623,40 @@ def test_invalid_build_cache_request_is_discarded(harness: Harness) -> None:
     assert state["build_cache"]["pending"] is None and "last_prune" not in state["build_cache"]
     assert not request.exists()
     assert "BUILD_CACHE_REQUEST_REJECTED" in (harness.config.state_dir / "ledger.jsonl").read_text()
+
+
+def test_migration_pauses_api_work_instead_of_waiting_for_a_quiet_moment(harness: Harness) -> None:
+    harness.database.services = harness.services
+    harness.database.api_writes = True
+    sha = harness.merge({"infrastructure/migrations/202611200100_example.sql": ADDITIVE})
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "SUCCEEDED" and harness.database.versions == [202611200100]
+    events = [e["event"] for e in record["events"]]
+    assert events.index("WRITERS_PAUSED") < events.index("MIGRATED") < events.index("DEPLOYED")
+    assert harness.services.serving["api"] == sha == harness.services.serving["web"]
+
+
+def test_drain_timeout_restarts_the_api_and_retries(harness: Harness) -> None:
+    harness.database.busy_now = True
+    sha = harness.merge({"infrastructure/migrations/202611200100_example.sql": ADDITIVE})
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED" and "still active" in record["blocked_reason"]
+    assert harness.database.versions == [] and record["api_stopped"] is False
+    assert harness.services.serving["api"] == harness.origin.baseline
+    harness.database.busy_now = False
+    harness.cycle()
+    assert harness.record(sha)["state"] == "SUCCEEDED"
+    assert harness.database.versions == [202611200100]
+
+
+def test_failed_migration_after_pausing_restarts_the_previous_api(harness: Harness) -> None:
+    harness.database.services = harness.services
+    harness.database.api_writes = True
+    harness.database.fail = True
+    sha = harness.merge({"infrastructure/migrations/202611200100_example.sql": ADDITIVE})
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "FAILED" and record["gates"]["recovery"] == "PREVIOUS_RELEASE_SERVING"
+    assert harness.services.serving["api"] == harness.origin.baseline
