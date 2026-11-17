@@ -1,6 +1,5 @@
 import json
 import subprocess
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -10,38 +9,41 @@ from scripts.recovery_scope import EMPTY_SHA256, load_plan
 ROOT = Path(__file__).resolve().parents[1]
 
 
+VALID = {
+    "operation": "DEPLOY_APPLICATION",
+    "candidate_sha": "a" * 40,
+    "authorized_by": "MERGE_TO_MAIN",
+    "ci": "SUCCESS",
+    "reference": "https://github.com/example/repo/pull/1",
+    "release_id": "r20261117T100000-aaaaaaaa",
+}
+
+
 @pytest.mark.parametrize(
-    ("operation", "candidate", "expires_in", "permissions"),
+    ("change", "permissions"),
     [
-        ("DEPLOY_APPLICATION", "b" * 40, 600, 0o600),
-        ("ACTIVATE_PITR", "a" * 40, 600, 0o600),
-        ("DEPLOY_APPLICATION", "a" * 40, -600, 0o600),
-        ("DEPLOY_APPLICATION", "a" * 40, 600, 0o644),
+        ({"candidate_sha": "b" * 40}, 0o600),
+        ({"operation": "ACTIVATE_PITR"}, 0o600),
+        ({"authorized_by": "OWNER_APPROVAL"}, 0o600),
+        ({"ci": "PENDING"}, 0o600),
+        ({"release_id": " "}, 0o600),
+        ({}, 0o644),
     ],
 )
-def test_release_rejects_invalid_approval_before_sourcing_runtime(
-    tmp_path: Path, operation: str, candidate: str, expires_in: int, permissions: int
+def test_release_rejects_invalid_authorization_before_sourcing_runtime(
+    tmp_path: Path, change: dict[str, str], permissions: int
 ) -> None:
     release = tmp_path / ("a" * 40)
-    release.mkdir()
+    (release / ".build").mkdir(parents=True)
     runtime = tmp_path / "runtime.env"
     runtime.write_text("echo runtime-file-was-sourced\n")
     runtime.chmod(0o600)
-    approval = tmp_path / "approval.json"
-    approval.write_text(
-        json.dumps(
-            {
-                "operation": operation,
-                "candidate_sha": candidate,
-                "reference": "disposable test decision",
-                "expires_at": (datetime.now(UTC) + timedelta(seconds=expires_in)).isoformat(),
-            }
-        )
-    )
-    approval.chmod(permissions)
+    authorization = release / ".build/authorization.json"
+    authorization.write_text(json.dumps(VALID | change))
+    authorization.chmod(permissions)
 
     result = subprocess.run(
-        [str(ROOT / "scripts/start_release.sh"), "api", release, runtime, approval],
+        [str(ROOT / "scripts/start_release.sh"), "api", release, runtime],
         capture_output=True,
         text=True,
         check=False,
@@ -50,6 +52,28 @@ def test_release_rejects_invalid_approval_before_sourcing_runtime(
     assert result.returncode != 0
     assert result.stderr.startswith("Cannot start release:")
     assert result.stdout == ""
+
+
+def test_valid_merge_authorization_passes_to_release_verification(tmp_path: Path) -> None:
+    release = tmp_path / ("a" * 40)
+    (release / ".build").mkdir(parents=True)
+    runtime = tmp_path / "runtime.env"
+    runtime.write_text("")
+    runtime.chmod(0o600)
+    authorization = release / ".build/authorization.json"
+    authorization.write_text(json.dumps(VALID))
+    authorization.chmod(0o600)
+
+    result = subprocess.run(
+        [str(ROOT / "scripts/start_release.sh"), "api", release, runtime],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    # Authorization passed; the unprepared directory then fails Git verification.
+    assert result.returncode != 0
+    assert "Cannot start release" not in result.stderr
 
 
 def test_release_backup_uses_protected_runtime_workspace(

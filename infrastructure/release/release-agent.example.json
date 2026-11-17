@@ -1,0 +1,31 @@
+{
+  "repository": "OWNER/REPOSITORY",
+  "remote_url": "https://github.com/OWNER/REPOSITORY.git",
+  "branch": "main",
+  "workspace": "/ABSOLUTE/PATH/TO/OPERATING/WORKSPACE",
+  "releases_root": "/ABSOLUTE/PATH/TO/RELEASES",
+  "runtime_env": "/ABSOLUTE/PATH/TO/runtime.env",
+  "required_checks": ["Deterministic checks"],
+  "verify_timeout_seconds": 240,
+  "max_attempts": 3,
+  "retry_seconds": 300,
+  "restore_reserve_bytes": 21474836480,
+  "services": {
+    "api": {
+      "version_url": "http://127.0.0.1:8080/version",
+      "ready_urls": ["http://127.0.0.1:8080/readyz"],
+      "restart": ["/bin/sh", "/ABSOLUTE/PATH/TO/RELEASES/current/scripts/release_service.sh", "restart", "com.matchforge.api", "/ABSOLUTE/HOME/Library/LaunchAgents/com.matchforge.api.plist"],
+      "stop": ["/bin/sh", "/ABSOLUTE/PATH/TO/RELEASES/current/scripts/release_service.sh", "stop", "com.matchforge.api", "/ABSOLUTE/HOME/Library/LaunchAgents/com.matchforge.api.plist"]
+    },
+    "web": {
+      "version_url": "http://127.0.0.1:3000/api/version",
+      "ready_urls": [],
+      "restart": ["/bin/sh", "/ABSOLUTE/PATH/TO/RELEASES/current/scripts/release_service.sh", "restart", "com.matchforge.web", "/ABSOLUTE/HOME/Library/LaunchAgents/com.matchforge.web.plist"],
+      "stop": ["/bin/sh", "/ABSOLUTE/PATH/TO/RELEASES/current/scripts/release_service.sh", "stop", "com.matchforge.web", "/ABSOLUTE/HOME/Library/LaunchAgents/com.matchforge.web.plist"]
+    }
+  },
+  "backup_destinations": [
+    {"name": "offsite", "kind": "RESTIC_REPOSITORY", "independent": true, "repository": "sftp:BACKUP-HOST:/matchforge-release-points", "repository_id": "RESTIC_REPOSITORY_ID", "password_file": "/ABSOLUTE/PATH/TO/offsite-password"},
+    {"name": "ntc", "kind": "ENROLLED_DRIVE", "independent": true}
+  ]
+}

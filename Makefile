@@ -8,11 +8,12 @@ export MATCHFORGE_PYTHON_COMMAND MATCHFORGE_RUST_COMMAND
 PROTOTYPE_DIR := experiments/sprint1_roundtrip
 PROTOTYPE_COMPOSE := $(PROTOTYPE_DIR)/compose.yaml
 MIGRATIONS_DIR := infrastructure/migrations
-RECOVERY_SCRIPTS := scripts/foundation_release.py scripts/release_risk.py scripts/release_preflight.py scripts/capture_architecture_v2_baseline.py scripts/backup_recovery.py scripts/recovery_files.py scripts/recovery_scope.py scripts/recovery_dispositions.py scripts/source_manifest_bindings.py scripts/source_manifest_path_digest_audit.py scripts/backup_destination.py scripts/manual_backup.py scripts/install_restic.py
+RECOVERY_SCRIPTS := scripts/foundation_release.py scripts/release_risk.py scripts/release_preflight.py scripts/release_agent.py scripts/release_schema_guard.py scripts/capture_architecture_v2_baseline.py scripts/backup_recovery.py scripts/recovery_files.py scripts/recovery_scope.py scripts/recovery_dispositions.py scripts/source_manifest_bindings.py scripts/source_manifest_path_digest_audit.py scripts/backup_destination.py scripts/manual_backup.py scripts/install_restic.py
 SPRINT2_REPORT_ROOT ?= $(CURDIR)/.local/reports/sprint2
 CODE_COMMIT_SHA ?= $(shell git rev-parse HEAD)
 DEPENDENCY_LOCK_SHA256 ?= $(shell shasum -a 256 uv.lock | cut -d ' ' -f 1)
 API_BUILD_VERSION ?= dev
+API_BUILD_TIME ?= unknown
 BUILD_WORKTREE_STATE := $(shell test -z "$$(git status --porcelain)" && echo clean || echo dirty)
 export UV_CACHE_DIR := $(CURDIR)/.local/uv-cache
 
@@ -68,7 +69,7 @@ lint:
 	@$(TOOL_ENV); goose -dir $(MIGRATIONS_DIR) validate
 	@sh -n scripts/bootstrap.sh scripts/doctor.sh scripts/integration.sh scripts/storage-integration.sh scripts/toolchain.sh scripts/code-intelligence.sh scripts/check-migrations-current.sh
 	@sh -n scripts/rehearse_pitr.sh
-	@sh -n scripts/prepare_release.sh && sh -n scripts/start_release.sh
+	@sh -n scripts/prepare_release.sh && sh -n scripts/start_release.sh && sh -n scripts/release_service.sh scripts/run_release_agent.sh
 
 test: test-coverage test-native
 
@@ -85,7 +86,7 @@ build:
 	@mkdir -p .local/dist .local/bin
 	@$(TOOL_ENV); UV_CACHE_DIR="$${TMPDIR:-/tmp}/football-forecasting-uv-build-cache" uv build --no-build-isolation --out-dir .local/dist
 	@$(TOOL_ENV); cargo build --workspace --all-targets --all-features
-	@$(TOOL_ENV); cd go/api && go build -ldflags "-X main.version=$(API_BUILD_VERSION) -X football-forecasting/go/api/internal/app.buildCommitSHA=$(CODE_COMMIT_SHA) -X football-forecasting/go/api/internal/app.buildDependencyLockSHA256=$(DEPENDENCY_LOCK_SHA256) -X football-forecasting/go/api/internal/app.buildWorktreeState=$(BUILD_WORKTREE_STATE)" -o $(CURDIR)/.local/bin/football-api ./cmd/api
+	@$(TOOL_ENV); cd go/api && go build -ldflags "-X main.version=$(API_BUILD_VERSION) -X football-forecasting/go/api/internal/app.buildCommitSHA=$(CODE_COMMIT_SHA) -X football-forecasting/go/api/internal/app.buildDependencyLockSHA256=$(DEPENDENCY_LOCK_SHA256) -X football-forecasting/go/api/internal/app.buildWorktreeState=$(BUILD_WORKTREE_STATE) -X football-forecasting/go/api/internal/app.buildTime=$(API_BUILD_TIME)" -o $(CURDIR)/.local/bin/football-api ./cmd/api
 	@$(TOOL_ENV); cd go/api && go build -o $(CURDIR)/.local/bin/matchforge-storage ./cmd/storage
 
 integration: build
