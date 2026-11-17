@@ -307,6 +307,10 @@ uv run python -m football.product.cli external-contextual-backfill --limit 200
 
 The census reports per-source, competition and date classifications, the
 blind check against verified bindings and perturbed negative controls.
+An identity-only change also wakes open V1 and V2 policy decisions in the
+affected match window when older decisions did not list the fixture as a
+candidate. This retry uses the normal worker and does not extend that wakeup
+to finalized results or owner reviews.
 
 Before an operating rollout, keep a verified pre-change dump and compare the
 read-only audit against the isolated rehearsal. Apply the approved migration

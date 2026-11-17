@@ -14,6 +14,7 @@ from football.product.external_prediction_association import (
 )
 from football.product.external_prediction_recovery import (
     backfill_contextual_associations,
+    expand_context_pending_days,
     settle_pending_predictions,
 )
 from football.product.external_predictions import ImportedPrediction, import_predictions
@@ -224,6 +225,82 @@ def test_provisional_copy_at_the_same_kickoff_keeps_the_verified_record(database
     settle(database)
     [decision] = decisions(database, prediction)
     assert (decision["reason"], decision["fixture_id"]) == ("UNIQUE_VERIFIED_TWIN", FIXTURE)
+
+
+@pytest.mark.parametrize("legacy_version", ["V1", "V2"])
+def test_identity_only_resolution_wakes_legacy_prediction_without_candidates(
+    database, legacy_version
+):
+    finish(database, 2, 1)
+    captured = KICKOFF - timedelta(hours=5)
+    finalized = imported(
+        database,
+        pick(source_page="https://example.test/contextual-finalized"),
+        captured - timedelta(seconds=1),
+    )
+    assert settle(database) == 1
+    final_results = results(database, finalized)
+    add_twin(database, identity="VERIFIED")
+    affected = imported(database, pick(), captured)
+    distant_day = KICKOFF.date() + timedelta(days=10)
+    distant = imported(
+        database,
+        pick(
+            source_page="https://example.test/contextual-distant",
+            prediction_date=distant_day,
+            original_date_text=distant_day.strftime("%d %b %Y"),
+        ),
+        captured,
+    )
+    assert len({affected, distant, finalized}) == 3
+    with psycopg.connect(database) as c:
+        c.execute("SELECT football.authorize_worker_publication()")
+        for prediction in (affected, distant, finalized):
+            c.execute(
+                """INSERT INTO football.external_prediction_context_matches (
+                    prediction_id,policy_version,basis,classification,reason,
+                    candidate_fixture_ids,evidence,evidence_sha256,previous_context_match_id)
+                   VALUES (%s,%s,'POLICY','UNMATCHED','NO_CORRESPONDING_FIXTURE',
+                           '{}','{}',%s,
+                           (SELECT context_match_id
+                            FROM football.external_prediction_context_current
+                            WHERE prediction_id=%s))""",
+                (
+                    prediction,
+                    f"EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_{legacy_version}",
+                    "a" * 64,
+                    prediction,
+                ),
+            )
+        expand_context_pending_days(c)
+        # The older worker already evaluated these predictions; only new identity
+        # evidence should wake them from the completed generation.
+        c.execute(
+            """UPDATE football.external_prediction_refresh_work
+               SET completed_generation=generation,completed_at=clock_timestamp()"""
+        )
+    with psycopg.connect(database) as c:
+        c.execute(
+            """INSERT INTO football.fixture_identity_resolutions (
+                   canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
+                   resolution_status,selected_competition_id,resolution_reason,evidence_json,
+                   evidence_sha256,resolution_version,created_at)
+               VALUES (%s,%s,%s,'DUPLICATE_RESOLVED',%s,'Verified duplicate','{}',%s,
+                       'test-duplicate',clock_timestamp())""",
+            (FIXTURE, TWIN, FIXTURE, COMPETITION, "b" * 64),
+        )
+
+    assert settle(database) == 1
+    assert [d["classification"] for d in decisions(database, affected)] == [
+        "UNMATCHED",
+        "CONTEXTUAL_MATCH",
+    ]
+    assert [r["settlement_state"] for r in results(database, affected)] == ["WON"]
+    assert len(decisions(database, distant)) == 1
+    assert results(database, distant) == []
+    assert len(decisions(database, finalized)) == 2
+    assert results(database, finalized) == final_results
+    assert settle(database) == 0
 
 
 def test_owner_review_is_durable_and_retry_reapplies_policy(database):
