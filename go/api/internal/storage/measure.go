@@ -249,6 +249,11 @@ func walkTreeFS(ctx context.Context, path string, maxEntries int) treeMeasure {
 	return m
 }
 
+// linkSummary is the one description of counted links that every storage view shows.
+func linkSummary(l linkCount) map[string]any {
+	return map[string]any{"total": l.Total, "outside_tree": l.External, "broken": l.Broken, "examples": l.Examples}
+}
+
 // recordMeasure attaches a measurement to a resource. A pending or incomplete
 // measurement always holds the resource at REVIEW_REQUIRED.
 func recordMeasure(r *ManagedResource, m treeMeasure) {
@@ -266,8 +271,7 @@ func recordMeasure(r *ManagedResource, m treeMeasure) {
 	}
 	if m.links.Total > 0 {
 		// Links are counted as entries; their targets are neither measured nor removed.
-		r.Details["symlinks"] = map[string]any{"total": m.links.Total, "outside_tree": m.links.External,
-			"broken": m.links.Broken, "examples": m.links.Examples}
+		r.Details["symlinks"] = linkSummary(m.links)
 	}
 	logical, allocated := m.logical, m.allocated
 	r.LogicalBytes, r.AllocatedBytes = &logical, &allocated

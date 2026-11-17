@@ -137,10 +137,12 @@ function ResourceDetails({ resource, action }: { resource: StorageResource; acti
     <dl className="mt-4 grid gap-2 text-sm sm:grid-cols-2">
       <div><dt>Subsystem</dt><dd>{resource.subsystem}</dd></div>
       <div><dt>Owner</dt><dd>{resource.owner || "Unknown"}</dd></div>
-      <div><dt>Logical size</dt><dd>{formatStorageBytes(resource.backend === "git" ? null : resource.logical_bytes)}</dd></div>
+      <div><dt>Logical size</dt><dd>{formatStorageBytes(resource.backend === "git" && resource.allocated_bytes === null ? null : resource.logical_bytes)}</dd></div>
       <div><dt>Allocated size</dt><dd>{formatStorageBytes(resource.allocated_bytes)}</dd></div>
       {resource.archive && <ArchiveSizes resource={resource} archive={resource.archive} />}
     </dl>
+    {resource.links && resource.links.total > 0 && <p className="mt-3">{String(resource.links.total)} symbolic link(s) counted as links; their targets are never measured, followed or removed
+      ({String(resource.links.outside_tree)} point outside, {String(resource.links.broken)} broken).</p>}
     <ul className="mt-3 list-disc space-y-1 pl-5">{resource.blockers.map((blocker, i) => <li key={i}>{blocker}</li>)}</ul>
     {action && <div className="mt-3 space-y-1">
       <p>{action.action === "PRESERVE" ? "Preserve" : "Quarantine review required"}. Expected physical savings: {formatStorageBytes(action.expected_physical_savings)}.</p>
