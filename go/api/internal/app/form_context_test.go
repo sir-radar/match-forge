@@ -72,6 +72,11 @@ func TestLifecycleStateNeverShowsAPastFixtureAsUpcoming(t *testing.T) {
 		{"SCHEDULED", 30 * time.Hour, &RecoverySignal{Verified: true, Routed: true, Checks: 1, Identity: true}, "RECOVERY_BLOCKED", "IDENTITY_BLOCKED"},
 		{"SCHEDULED", 30 * time.Hour, &RecoverySignal{Verified: true, Routed: true, Checks: 1, Conflict: true}, "RECOVERY_BLOCKED", "CONFLICTING_EVIDENCE"},
 		{"SCHEDULED", 30 * time.Hour, &RecoverySignal{Verified: true, Routed: true, Checks: 1}, "RECOVERY_BLOCKED", "EVIDENCE_UNQUALIFIED"},
+		// Past the recovery horizon with no final from any provider: unavailable, never a score.
+		{"LIVE", 15 * 24 * time.Hour, &RecoverySignal{Verified: true, Routed: true, Checks: 2, Exhausted: true}, "RECOVERY_BLOCKED", "RESULT_UNAVAILABLE"},
+		// A conflict stays visible as a conflict, and a provider still checking outranks both.
+		{"LIVE", 15 * 24 * time.Hour, &RecoverySignal{Verified: true, Routed: true, Checks: 2, Conflict: true, Exhausted: true}, "RECOVERY_BLOCKED", "CONFLICTING_EVIDENCE"},
+		{"LIVE", 15 * 24 * time.Hour, &RecoverySignal{Verified: true, Routed: true, Checks: 2, Active: 1, Exhausted: true}, "RECOVERY_IN_PROGRESS", ""},
 		{"POSTPONED", 30 * time.Hour, nil, "NOT_PLAYED", ""},
 		{"CANCELLED", -time.Hour, nil, "NOT_PLAYED", ""},
 		{"ABANDONED", time.Hour, nil, "NOT_PLAYED", ""},

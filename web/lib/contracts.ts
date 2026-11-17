@@ -82,7 +82,7 @@ export type FixtureRivalry = {
 
 export const fixtureLifecycles = ["UPCOMING", "LIVE", "AWAITING_RESULT", "RECOVERY_IN_PROGRESS", "RECOVERY_BLOCKED", "FINISHED", "NOT_PLAYED"] as const;
 export type FixtureLifecycle = (typeof fixtureLifecycles)[number];
-const recoveryBlockers = ["IDENTITY_BLOCKED", "SOURCE_UNAVAILABLE", "CONFLICTING_EVIDENCE", "PROVIDER_RESTRICTED", "EVIDENCE_UNQUALIFIED"] as const;
+const recoveryBlockers = ["IDENTITY_BLOCKED", "SOURCE_UNAVAILABLE", "CONFLICTING_EVIDENCE", "PROVIDER_RESTRICTED", "EVIDENCE_UNQUALIFIED", "RESULT_UNAVAILABLE"] as const;
 export type RecoveryBlocker = (typeof recoveryBlockers)[number];
 
 export type FixtureGroup = { competition: Competition; fixtures: Fixture[] };
