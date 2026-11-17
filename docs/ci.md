@@ -58,7 +58,10 @@ database-backed Go serving tests. When storage is selected, it already covers
 that serving group and the smoke check.
 
 Standalone Chromium and WebKit run where the frontend was built and reuse its
-installed dependencies. Browser installation overlaps the frontend build. The frontend archives its build when the live job needs
+installed dependencies. The job uses the official Playwright Linux image
+with a pinned digest so it can run both engines with their system dependencies
+preinstalled. Update the image version and digest when the lockfile's
+Playwright version changes. The frontend archives its build when the live job needs
 it. Go similarly packages the binaries and Goose only for integration consumers.
 Artifacts are scoped to the workflow run. Dependency advisory artifacts for
 Python and the frontend are retained for seven days. Lock-keyed uv, Go, Rust,

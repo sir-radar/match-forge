@@ -324,6 +324,10 @@ jobs:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'frontend')
     runs-on: ubuntu-24.04
+    container:
+      # Match @playwright/test in web/package.json and pnpm-lock.yaml.
+      image: mcr.microsoft.com/playwright:v1.56.1-noble@sha256:f1e7e01021efd65dd1a2c56064be399f3e4de00fd021ac561325f2bfbb2b837a
+      options: --ipc=host
     timeout-minutes: 45
 
     steps:
@@ -371,24 +375,8 @@ jobs:
           path: .local/dependency-audit
           retention-days: 7
 
-      - name: Check frontend and install Chromium and WebKit
-        timeout-minutes: 24
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p .local
-          (
-            cd web
-            bash ../.github/scripts/install-playwright-deps.sh chromium webkit
-            pnpm exec playwright install --only-shell chromium webkit
-          ) > .local/playwright-setup.log 2>&1 &
-          browser_setup=$!
-          build_status=0
-          make web-lint web-test web-build || build_status=$?
-          browser_status=0
-          wait "$browser_setup" || browser_status=$?
-          cat .local/playwright-setup.log
-          test "$build_status" -eq 0 && test "$browser_status" -eq 0
+      - name: Check frontend lint, types, unit tests and build
+        run: make web-lint web-test web-build
 
       - name: Package frontend build
         if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live')
