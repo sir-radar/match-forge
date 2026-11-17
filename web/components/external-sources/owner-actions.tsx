@@ -198,23 +198,31 @@ const TERMINAL = new Set(["SUCCEEDED", "FAILED", "CANCELLED"]);
 // Follows one source job through admin:sync changes on the tab's shared
 // connection. It reads the run once on mount and once per change, and
 // refreshes the server-rendered sections when the job finishes.
-type JobProgressProps = { runId: string; label?: string; cancellable?: boolean };
+type JobProgressProps = {
+  runId: string;
+  label?: string;
+  cancellable?: boolean;
+  retryable?: boolean;
+  initial?: { status: string; error?: string };
+};
 
 export function JobProgress(props: JobProgressProps) {
   // A new job is a new progress record, never the previous job's final state.
   return <RunProgress key={props.runId} {...props} />;
 }
 
-function RunProgress({ runId, label = "Source job", cancellable }: JobProgressProps) {
+function RunProgress({ runId, label = "Source job", cancellable, retryable, initial }: JobProgressProps) {
   const router = useRouter();
-  const [state, setState] = useState<{ status: string; error?: string }>({ status: "QUEUED" });
-  const finished = useRef(false);
+  const [state, setState] = useState(initial ?? { status: "QUEUED" });
+  const finished = useRef(TERMINAL.has(state.status));
   const fetchRun = useCallback(() => {
+    if (finished.current) return;
     void fetch(`/admin/api/sync-runs/${encodeURIComponent(runId)}`, { cache: "no-store" })
       .then(async (response) => response.ok ? parseSyncRun(await response.json()) : null)
       .then((run) => {
         if (!run || finished.current) return;
-        setState({ status: run.status, ...(run.error_message ? { error: run.error_message } : {}) });
+        setState((prior) => prior.status === "RUNNING" && run.status === "QUEUED" ? prior
+          : { status: run.status, ...(run.error_message ? { error: run.error_message } : {}) });
         if (TERMINAL.has(run.status)) { finished.current = true; router.refresh(); }
       })
       .catch(() => undefined);
@@ -226,12 +234,21 @@ function RunProgress({ runId, label = "Source job", cancellable }: JobProgressPr
     onChange: (event) => { if (event.entity_id === runId) read(); },
     onReset: read,
   });
-  const active = !TERMINAL.has(state.status);
   return <span role="status" aria-live="polite" className="inline-flex flex-wrap items-center gap-2 text-sm">
     <span className="mf-badge" data-priority={state.status === "FAILED" ? "1" : state.status === "SUCCEEDED" ? "2" : undefined}>
       {label} · {RUN_STATES[state.status] ?? state.status.toLowerCase()}
     </span>
     {state.error && <span>{state.error}</span>}
-    {active && cancellable && <ActionButton label="Cancel" owner perform={() => controlSourceRun(runId, "stop")} />}
+    <SourceJobControl runId={runId} status={state.status} cancellable={cancellable} retryable={retryable} />
   </span>;
+}
+
+function SourceJobControl({ runId, status, cancellable, retryable }: Pick<JobProgressProps, "runId" | "cancellable" | "retryable"> & { status: string }) {
+  if (cancellable && !TERMINAL.has(status)) {
+    return <ActionButton key="stop" label="Cancel" owner perform={() => controlSourceRun(runId, "stop")} />;
+  }
+  if (retryable && (status === "FAILED" || status === "CANCELLED")) {
+    return <ActionButton key="retry" label="Retry source job" owner perform={() => controlSourceRun(runId, "retry")} />;
+  }
+  return null;
 }

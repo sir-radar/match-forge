@@ -19,7 +19,8 @@ const OPERATIONS: Record<string, string> = {
   test: "Test", qualify: "Approval tests",
 };
 
-type Attempt = ReturnType<typeof parseExternalCollectionActivity>["attempts"][number];
+type Activity = ReturnType<typeof parseExternalCollectionActivity>;
+type Attempt = Activity["attempts"][number];
 
 // A successful empty page, a skipped run and a failure read differently.
 function outcome(attempt: Attempt) {
@@ -29,6 +30,16 @@ function outcome(attempt: Attempt) {
   const issue = describeIssue(attempt.status);
   if (attempt.status === "PARTIAL") return { label: "Completed with issues", detail: `${attempt.parsed} predictions collected; some rows could not be read.` };
   return { label: "Failed", detail: issue ? `${issue.title}. ${issue.explanation}` : "The collection did not complete." };
+}
+
+function CollectionJobs({ activity, source }: { activity: Activity; source: string }) {
+  const jobs = activity.latest_run ? [activity.latest_run] : activity.active_runs;
+  if (jobs.length === 0) return source ? <p className="mf-muted">Source synchronization · Idle</p> : null;
+  return <div className="grid gap-2" aria-label={source ? "Latest source job" : "Jobs in progress"} role="group">
+    {jobs.map((run) => <JobProgress key={run.run_id} runId={run.run_id} cancellable retryable
+      initial={{ status: run.status, error: run.error ?? undefined }}
+      label={[OPERATIONS[run.operation] ?? "Source job", run.source_code, run.prediction_date].filter(Boolean).join(" · ")} />)}
+  </div>;
 }
 
 // Page links carry the first page's read time (as_of), so moving between pages
@@ -47,10 +58,7 @@ export async function CollectionActivity({ day, source, page, asOf }: { day: str
   return <section aria-labelledby="collection-heading" className="space-y-3">
     <h2 id="collection-heading">Collection Activity &amp; Issue Resolution</h2>
     {source && <Link href={`${basePath}?view=activity&date=${day}`} className="underline">Show all sources</Link>}
-    {activity.active_runs.length > 0 && <div className="grid gap-2" aria-label="Jobs in progress" role="group">
-      {activity.active_runs.map((run) => <JobProgress key={run.run_id} runId={run.run_id} cancellable
-        label={`${OPERATIONS[run.operation] ?? "Source job"} · ${run.source_code}${run.prediction_date ? ` · ${run.prediction_date}` : ""}`} />)}
-    </div>}
+    <CollectionJobs activity={activity} source={source} />
     <dl className="flex flex-wrap gap-x-8 gap-y-2 tabular-nums">
       <div><dt>Success rate (7 days)</dt><dd className="text-xl font-semibold">{total ? `${percent.format(activity.successful / total)} (${activity.successful}/${total})` : "No runs attempted"}</dd></div>
       <div><dt>Completed with issues</dt><dd>{activity.partial}</dd></div>

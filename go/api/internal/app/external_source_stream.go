@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+const sourceSyncRunPredicate = `sync_type='EXTERNAL_PREDICTIONS' AND nullif(parameters->>'source','') IS NOT NULL`
+
 var externalSourceStreamPath = regexp.MustCompile(`^/v1/admin/external-sources/runs/[0-9a-f-]{36}/events$`)
 
 func (application *App) externalSourceRunEvents(response http.ResponseWriter, request *http.Request) {
@@ -52,7 +54,7 @@ func (application *App) controlExternalSourceRun(response http.ResponseWriter, r
 	}
 	id, action := request.PathValue("run_id"), request.PathValue("action")
 	run, err := application.syncRunner.Get(request.Context(), id)
-	if err != nil || run.Type != SyncExternalPredictions {
+	if err != nil || run.Type != SyncExternalPredictions || stringParameter(run.Parameters, "source") == "" {
 		application.publicError(response, http.StatusNotFound, "External source job not found")
 		return
 	}
@@ -84,7 +86,7 @@ func releaseSourceSubscription(connection *pgxpool.Conn) {
 
 func readExternalRun(ctx context.Context, connection *pgxpool.Conn, id string) (SyncRun, error) {
 	return scanSyncRun(connection.QueryRow(ctx, syncRunSelect+
-		" WHERE run_id=$1 AND sync_type='EXTERNAL_PREDICTIONS'", id))
+		" WHERE run_id=$1 AND "+sourceSyncRunPredicate, id))
 }
 
 func streamExternalRun(ctx context.Context, connection *pgxpool.Conn, response http.ResponseWriter, run SyncRun) {

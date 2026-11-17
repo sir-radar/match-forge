@@ -823,6 +823,23 @@ export function parseExternalSourceRegistry(value: unknown) {
   };
 }
 
+const SYNC_STATUSES = ["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"] as const;
+
+function parseSyncStatus(value: unknown): SyncStatus {
+  const status = text(value, "status") as SyncStatus;
+  if (!SYNC_STATUSES.includes(status)) throw new Error("invalid sync status");
+  return status;
+}
+
+function parseExternalSourceRun(value: unknown) {
+  const run = object(value, "source run");
+  return {
+    run_id: text(run.run_id, "run_id"), status: parseSyncStatus(run.status), source_code: text(run.source_code, "source_code"),
+    operation: text(run.operation, "operation"), prediction_date: run.prediction_date == null ? null : text(run.prediction_date, "prediction_date"),
+    error: run.error == null ? null : text(run.error, "error"),
+  };
+}
+
 export function parseExternalCollectionActivity(value: unknown) {
   const data = object(value, "collection activity");
   const pagination = parsePagination(data.pagination);
@@ -851,11 +868,8 @@ export function parseExternalCollectionActivity(value: unknown) {
     successful: integer(data.successful, "successful", 0), partial: integer(data.partial, "partial", 0),
     failed: integer(data.failed, "failed", 0), skipped: integer(data.skipped, "skipped", 0),
     last_success: nullableTimestamp(data.last_success, "last_success"),
-    active_runs: (data.active_runs == null ? [] : array(data.active_runs, "active_runs")).map((value) => {
-      const run = object(value, "active run");
-      return { run_id: text(run.run_id, "run_id"), status: text(run.status, "status"), source_code: text(run.source_code, "source_code"),
-        operation: text(run.operation, "operation"), prediction_date: run.prediction_date == null ? null : text(run.prediction_date, "prediction_date") };
-    }),
+    active_runs: (data.active_runs == null ? [] : array(data.active_runs, "active_runs")).map(parseExternalSourceRun),
+    latest_run: data.latest_run == null ? null : parseExternalSourceRun(data.latest_run),
     daily: (data.daily === undefined ? [] : array(data.daily, "daily")).map((value) => {
       const day = object(value, "collection day");
       return { day: text(day.day, "day"), attempted: integer(day.attempted, "attempted", 0),
@@ -870,9 +884,8 @@ export function parseExternalCollectionActivity(value: unknown) {
 export function parseSyncRun(value: unknown): SyncRun {
   const item = object(value, "sync run");
   const syncType = text(item.sync_type, "sync_type") as SyncType;
-  const status = text(item.status, "status") as SyncStatus;
+  const status = parseSyncStatus(item.status);
   if (!["MVP_SYNC", "OPENFOOTBALL", "FOOTBALL_DATA_UK", "HISTORY_BACKFILL", "FORECAST_REFRESH", "CONTEXT_REPORTS", "PUBLIC_REPORTS", "EXTERNAL_PREDICTIONS", "EXTERNAL_PREDICTION_SETTLEMENT", "FOTMOB_SYNC", "PITCHAPI_SYNC", "ALL_DATA", "MANUAL_BACKUP", "STORAGE_LIFECYCLE", "RESULT_RECOVERY", "RIVALRY_MAINTENANCE"].includes(syncType)) throw new Error("invalid sync_type");
-  if (!["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"].includes(status)) throw new Error("invalid sync status");
   const historyQueue = item.history_queue === undefined ? undefined : object(item.history_queue, "history_queue");
   return {
     run_id: text(item.run_id, "run_id"), sync_type: syncType, status,
