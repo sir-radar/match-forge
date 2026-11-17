@@ -74,7 +74,9 @@ def global_fingerprint() -> str:
     return hashlib.sha256(json.dumps([roles, spaces]).encode()).hexdigest()
 
 
-def require_compose_database(connection: psycopg.Connection[Any], database: str) -> None:
+def require_compose_database(
+    connection: psycopg.Connection[Any] | psycopg.Cursor[Any], database: str
+) -> None:
     query = (
         "SELECT system_identifier::text||'|'||"
         "(SELECT oid::text FROM pg_database WHERE datname=current_database()) "
@@ -85,6 +87,7 @@ def require_compose_database(connection: psycopg.Connection[Any], database: str)
         compose_command("psql", "--dbname", database, "-Atc", query),
         cwd=ROOT,
         text=True,
+        timeout=8,
     ).strip()
     if expected is None or actual != expected[0]:
         raise ValueError("dump transport differs from selected database identity")

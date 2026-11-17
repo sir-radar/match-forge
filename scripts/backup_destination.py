@@ -165,7 +165,7 @@ class Restic:
         self.binary = str(ROOT / ".tools/bin/restic")
         self.device_id = device_id
 
-    def run(self, *arguments: str) -> str:
+    def run(self, *arguments: str, timeout: int = 14400) -> str:
         descriptor = os.open(self.repository, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             if self.device_id is not None and os.fstat(descriptor).st_dev != self.device_id:
@@ -190,7 +190,7 @@ class Restic:
                 pass_fds=(descriptor,),
                 capture_output=True,
                 text=True,
-                timeout=14400,
+                timeout=timeout,
             )
         except (OSError, subprocess.SubprocessError) as error:
             raise BackupError(
@@ -232,9 +232,10 @@ class Restic:
         if not version.stdout.startswith("restic 0.19.1 "):
             raise BackupError("TOOL_VERSION", "Use tested Restic version 0.19.1.")
 
-    def identity(self) -> str:
+    def identity(self, *, read_only: bool = False) -> str:
         self.require_version()
-        value = json.loads(self.run("cat", "config"))
+        flags = ("--no-lock",) if read_only else ()
+        value = json.loads(self.run(*flags, "cat", "config", timeout=15))
         if value["version"] != 2:
             raise BackupError(
                 "REPOSITORY_VERSION", "An encrypted Restic version 2 repository is required."
@@ -242,7 +243,7 @@ class Restic:
         return str(value["id"])
 
 
-def destination(config: BackupConfig) -> tuple[Restic, dict[str, Any]]:
+def destination(config: BackupConfig, *, read_only: bool = False) -> tuple[Restic, dict[str, Any]]:
     volume = inspect_volume(config)
     repository = config.mount / "MatchForgeBackup"
     if repository.is_symlink() or not (repository / "config").is_file():
@@ -252,7 +253,7 @@ def destination(config: BackupConfig) -> tuple[Restic, dict[str, Any]]:
             "existing drive files are preserved.",
         )
     restic = Restic(repository, credential_environment(config), volume["device_id"])
-    if restic.identity() != config.repository_id:
+    if restic.identity(read_only=read_only) != config.repository_id:
         raise BackupError(
             "WRONG_REPOSITORY", "The encrypted repository identity differs from enrollment."
         )
