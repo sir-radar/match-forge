@@ -44,6 +44,55 @@ type scanCount struct {
 	Errors     []string
 	ErrorCount int
 	seen       map[[2]uint64]bool
+	// links, when set, counts symbolic links as the link entries themselves
+	// instead of failing the measurement. Targets are never followed or counted.
+	links *linkCount
+}
+
+// linkCount describes the symbolic links found inside a measured tree. Removing
+// a tree removes a link, never its target, so links do not make a size unknown.
+type linkCount struct {
+	root     *os.Root
+	Total    int
+	External int
+	Broken   int
+	Examples []string
+}
+
+func (c *linkCount) record(name string) {
+	c.Total++
+	target, err := c.root.Readlink(name)
+	if err != nil {
+		c.Broken++
+		c.example(name + " (unreadable link)")
+		return
+	}
+	resolved := target
+	if !filepath.IsAbs(target) {
+		resolved = filepath.Join(filepath.Dir(name), target)
+	}
+	if filepath.IsAbs(resolved) || !filepath.IsLocal(resolved) {
+		c.External++
+		c.example(name + " -> " + target)
+		if !filepath.IsAbs(resolved) {
+			resolved = filepath.Join(c.root.Name(), resolved)
+		}
+		if _, err := os.Stat(resolved); err != nil {
+			c.Broken++
+		}
+		return
+	}
+	// os.Root refuses any link chain that leaves the tree.
+	if _, err := c.root.Stat(name); err != nil {
+		c.Broken++
+		c.example(name + " -> " + target + " (broken)")
+	}
+}
+
+func (c *linkCount) example(value string) {
+	if len(c.Examples) < 10 {
+		c.Examples = append(c.Examples, value)
+	}
 }
 
 func (s *scanCount) visit(ctx context.Context, p Policy, entry fs.DirEntry, path string, err error) error {
@@ -59,8 +108,11 @@ func (s *scanCount) visit(ctx context.Context, p Policy, entry fs.DirEntry, path
 		return errors.New("scan entry limit reached")
 	}
 	if entry.Type()&os.ModeSymlink != 0 {
-		s.recordError(path + ": symlink excluded")
-		return nil
+		if s.links == nil {
+			s.recordError(path + ": symlink excluded")
+			return nil
+		}
+		s.links.record(path)
 	}
 	info, err := entry.Info()
 	if err != nil {

@@ -87,7 +87,7 @@ func TestRequestInventoryDoesNotWaitForSlowTree(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	start := time.Now()
-	resources, err := ListWorktrees(withoutWaitingForMeasurements(ctx), repo, map[string][]string{}, nil, 10_000, time.Now())
+	resources, err := ListWorktrees(DeferMeasurements(ctx), repo, map[string][]string{}, nil, 10_000, time.Now())
 	must(t, err)
 	expect(t, time.Since(start) < 4*time.Second, "request inventory waited for the tree walk: %v", time.Since(start))
 	r := byName(resources, "clean")
@@ -98,12 +98,12 @@ func TestRequestInventoryDoesNotWaitForSlowTree(t *testing.T) {
 
 	// The measurement runs in the background, once, and a later request uses it.
 	<-slow.started
-	_, err = ListWorktrees(withoutWaitingForMeasurements(ctx), repo, map[string][]string{}, nil, 10_000, time.Now())
+	_, err = ListWorktrees(DeferMeasurements(ctx), repo, map[string][]string{}, nil, 10_000, time.Now())
 	must(t, err)
 	slow.open()
 	waitMeasured(t)
 	expect(t, slow.walks.Load() == 1, "tree measured %d times; want one background walk", slow.walks.Load())
-	resources, err = ListWorktrees(withoutWaitingForMeasurements(ctx), repo, map[string][]string{}, nil, 10_000, time.Now())
+	resources, err = ListWorktrees(DeferMeasurements(ctx), repo, map[string][]string{}, nil, 10_000, time.Now())
 	must(t, err)
 	r = byName(resources, "clean")
 	expect(t, r.Classification == Eligible && r.Complete && r.AllocatedBytes != nil && *r.AllocatedBytes == 4096,
@@ -111,7 +111,7 @@ func TestRequestInventoryDoesNotWaitForSlowTree(t *testing.T) {
 
 	// Only the size is cached: eligibility is observed again on every inventory.
 	must(t, os.WriteFile(filepath.Join(worktree, "new.txt"), []byte("x"), 0o600))
-	resources, err = ListWorktrees(withoutWaitingForMeasurements(ctx), repo, map[string][]string{}, nil, 10_000, time.Now())
+	resources, err = ListWorktrees(DeferMeasurements(ctx), repo, map[string][]string{}, nil, 10_000, time.Now())
 	must(t, err)
 	r = byName(resources, "clean")
 	expect(t, r.Classification == ReviewRequired && !r.Allows(ActionDelete) && r.Complete,
@@ -124,7 +124,7 @@ func TestCancelledRequestDoesNotStopOrPoisonMeasurement(t *testing.T) {
 
 	// A request that gives up still leaves its measurement running, detached.
 	ctx, cancel := context.WithCancel(context.Background())
-	m := measureTree(withoutWaitingForMeasurements(ctx), path, 10, time.Minute)
+	m := measureTree(DeferMeasurements(ctx), path, 10, time.Minute)
 	expect(t, m.pending && !m.complete, "deferred measurement: %+v", m)
 	<-slow.started
 	cancel()
@@ -150,7 +150,7 @@ func TestCancelledRequestDoesNotStopOrPoisonMeasurement(t *testing.T) {
 func TestRefreshDiscardsMeasurementStartedBeforeIt(t *testing.T) {
 	slow := useSlowTrees(t)
 	path := t.TempDir()
-	m := measureTree(withoutWaitingForMeasurements(context.Background()), path, 10, time.Minute)
+	m := measureTree(DeferMeasurements(context.Background()), path, 10, time.Minute)
 	expect(t, m.pending, "expected a pending measurement")
 	<-slow.started
 	InvalidateMeasurements()
@@ -158,7 +158,7 @@ func TestRefreshDiscardsMeasurementStartedBeforeIt(t *testing.T) {
 	waitMeasured(t)
 	_, _, ok := measurements.cached(path)
 	expect(t, !ok, "a measurement older than the refresh was kept")
-	m = measureTree(withoutWaitingForMeasurements(context.Background()), path, 10, time.Minute)
+	m = measureTree(DeferMeasurements(context.Background()), path, 10, time.Minute)
 	expect(t, m.pending, "refresh did not queue a new measurement")
 	waitMeasured(t)
 	cached, _, ok := measurements.cached(path)
@@ -170,7 +170,39 @@ func TestRequestInventoryKeepsUnmeasuredFilesUnderReview(t *testing.T) {
 	root, _ := filepath.EvalSymlinks(t.TempDir())
 	must(t, os.MkdirAll(filepath.Join(root, "cache", "x"), 0o700))
 	p := Policy{MaxEntries: 1000, ScanSeconds: 5, ManagedRoots: []ManagedRoot{{Path: root, Class: "disposable"}}}
-	r := byName(ListFilesystem(withoutWaitingForMeasurements(context.Background()), p, map[string][]string{}, nil, nil, time.Now()), "cache")
+	r := byName(ListFilesystem(DeferMeasurements(context.Background()), p, map[string][]string{}, nil, nil, time.Now()), "cache")
 	expect(t, r.Classification == ReviewRequired && !r.Allows(ActionDelete) && !r.Allows(ActionQuarantine) && r.AllocatedBytes == nil,
 		"unmeasured disposable directory became actionable: %+v", r)
+}
+
+func TestActionInvalidatesOnlyTheTreesItTouched(t *testing.T) {
+	slow := useSlowTrees(t)
+	slow.open()
+	base := t.TempDir()
+	removed, nested, other := filepath.Join(base, "removed"), filepath.Join(base, "removed", "inner"), filepath.Join(base, "other")
+	for _, path := range []string{removed, nested, other, base} {
+		measureTree(DeferMeasurements(context.Background()), path, 10, time.Minute)
+	}
+	waitMeasured(t)
+	invalidateMeasurementsAt(removed)
+	for path, want := range map[string]bool{removed: false, nested: false, base: false, other: true} {
+		_, _, ok := measurements.cached(path)
+		expect(t, ok == want, "%s cached=%v after an action on %s", path, ok, removed)
+	}
+}
+
+func TestActionDiscardsAnInFlightMeasurementOfItsTree(t *testing.T) {
+	slow := useSlowTrees(t)
+	base := t.TempDir()
+	target, other := filepath.Join(base, "target"), filepath.Join(base, "other")
+	measureTree(DeferMeasurements(context.Background()), target, 10, time.Minute)
+	<-slow.started
+	invalidateMeasurementsAt(target)
+	measureTree(DeferMeasurements(context.Background()), other, 10, time.Minute)
+	slow.open()
+	waitMeasured(t)
+	_, _, ok := measurements.cached(target)
+	expect(t, !ok, "a measurement started before the action was kept")
+	_, _, ok = measurements.cached(other)
+	expect(t, ok, "an unrelated measurement was discarded")
 }

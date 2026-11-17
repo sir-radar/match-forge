@@ -30,6 +30,23 @@ func regenerable(path string) bool {
 	return false
 }
 
+// regenerableLink accepts a symbolic link in place of a regenerable directory
+// (for example `.tools` or `web/node_modules` linked to a shared copy). Git lists
+// such a link without a trailing slash. Removing the worktree removes the link,
+// never its target; a regular file or directory of that name still needs review.
+func regenerableLink(worktree, path string) bool {
+	if strings.HasSuffix(path, "/") || !filepath.IsLocal(path) || !regenerable(path+"/") {
+		return false
+	}
+	handle, err := os.OpenRoot(worktree)
+	if err != nil {
+		return false
+	}
+	defer handle.Close()
+	info, err := handle.Lstat(path)
+	return err == nil && info.Mode()&os.ModeSymlink != 0
+}
+
 type worktreeEntry struct {
 	path, head, branch string
 	locked, prunable   bool
@@ -178,7 +195,7 @@ func worktreeIgnored(ctx context.Context, r *ManagedResource) []string {
 	}
 	var unique []string
 	for _, line := range strings.Split(strings.TrimSpace(ignored), "\n") {
-		if line != "" && !regenerable(line) {
+		if line != "" && !regenerable(line) && !regenerableLink(r.Location, line) {
 			unique = append(unique, line)
 		}
 	}
@@ -219,7 +236,7 @@ func (x worktreeExecutor) Delete(ctx context.Context, r ManagedResource) (Measur
 	if err != nil || strings.TrimSpace(value) != gitDir || gitDir == "" {
 		return m, errors.New("worktree identity changed since approval")
 	}
-	InvalidateMeasurements()
+	invalidateMeasurementsAt(r.Location)
 	before := measureTree(ctx, r.Location, 50_000_000, 10*time.Minute)
 	m.BeforeBytes = before.allocated
 	m.HostFreeBefore = freeBytes(filepath.Dir(r.Location))

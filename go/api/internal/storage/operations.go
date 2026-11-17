@@ -26,6 +26,8 @@ var (
 	ErrStalePlan    = errors.New("the plan changed since preview; preview again")
 	ErrConfirmation = errors.New("typed confirmation does not match")
 	ErrBusy         = errors.New("another operation is open for one of these resources")
+	// ErrMeasurementPending refuses a decision bound to a size not measured yet.
+	ErrMeasurementPending = errors.New("size measurement in progress; reload the inventory and try again")
 )
 
 type Measurement struct {
@@ -119,7 +121,7 @@ func (m *Manager) limits() (time.Duration, int) {
 // are queued for the background worker and reported as pending, which keeps them
 // at REVIEW_REQUIRED. Use Inventory wherever a decision to act is made.
 func (m *Manager) InventoryForRequest(ctx context.Context) (Inventory, error) {
-	return m.Inventory(withoutWaitingForMeasurements(ctx))
+	return m.Inventory(DeferMeasurements(ctx))
 }
 
 func (m *Manager) Inventory(ctx context.Context) (Inventory, error) {
@@ -558,6 +560,14 @@ func (m *Manager) executeOne(ctx context.Context, op operationRow) {
 		return
 	}
 	measurement, quarantine, err := m.dispatch(ctx, op, r)
+	// Whatever the outcome, the touched trees' sizes are stale; others stay valid.
+	invalidateMeasurementsAt(op.Location)
+	if quarantine != nil {
+		invalidateMeasurementsAt(*quarantine)
+	}
+	if r.Quarantine != nil {
+		invalidateMeasurementsAt(r.Quarantine.QuarantineLocation)
+	}
 	if err != nil {
 		m.finish(ctx, op.ID, "FAILED", &measurement, nil, err.Error())
 		return
@@ -651,7 +661,6 @@ func (m *Manager) finish(ctx context.Context, id, state string, measurement *Mea
 	if err != nil {
 		m.logError("storage operation outcome not recorded", err)
 	}
-	InvalidateMeasurements()
 }
 
 // Cancel stops pending operations of a batch; a running one finishes or fails.
@@ -800,6 +809,10 @@ func (m *Manager) Dispose(ctx context.Context, resourceID, evidence, disposition
 	r, err := m.find(ctx, resourceID)
 	if err != nil {
 		return err
+	}
+	if r.Details["measurement_state"] == "PENDING" {
+		// The evidence digest would bind an unmeasured size.
+		return ErrMeasurementPending
 	}
 	if r.EvidenceSHA256 == "" || r.EvidenceSHA256 != evidence {
 		return ErrStalePlan
