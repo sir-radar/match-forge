@@ -31,3 +31,32 @@ cache persistence, deployment config and filesystem effects. Use `READ_ONLY`,
 `DATA_MUTATION` or `DESTRUCTIVE`. Leave unresolved paths unclassified.
 Create this file outside candidate-controlled automation. Review is evidence of
 observed effects; it does not authorize operating changes.
+
+Run `python -m scripts.release_preflight --candidate <sha> --policy <private-json>
+--review <private-json> --json` in the operating environment for a read-only
+decision. Omit `--json` for a short operator message. Only the two ready results
+exit zero, and neither result authorizes deployment. Keep the policy and review
+outside the candidate's control. The policy requires the approval reference,
+PostgreSQL `database` identity (`name`, `oid`, `system_identifier`), explicitly
+`allowed_scopes`, `max_capture_age_seconds`, and `reserve_bytes`.
+`allow_disconnected_low_risk` is opt-in. It permits historical evidence reuse
+for low risk with a warning; it does not make an offline backup accessible.
+
+For moderate and high risk, `--compatibility` points to exact-commit isolated
+rehearsal evidence: both SHAs, `schema_before` and `schema_after` lists, both
+`previous_build_on_expanded_schema` and `candidate_build_on_expanded_schema`
+set to `PASS`, and the evidence `reference`. For high risk, `--window` records
+both SHAs, database identity, applied migrations, snapshot ID, evidence reference,
+`protected_since`, `expires_at` and `nonrelease_writes_fenced: true`.
+`--owner` binds the same database, migrations, commits and snapshot ID to an
+expiring owner record with operation `DEPLOY_HIGH_RISK_RELEASE` and its reference.
+An additional backup requires its own approval.
+
+Goose records applied versions, not applied file checksums. The gate compares
+the complete applied set with the deployed commit and rejects any rewrite in the
+candidate. A successful worker record binds the enrolled Restic identity, verified
+capture and isolated restoration; when mounted, preflight checks current
+snapshot metadata without acquiring a repository lock or recopying verified
+payloads. Measured database restore time does not establish an end-to-end RTO.
+Preflight observes jobs and database locks at a point in time. Recheck under the
+existing release and shared-work controls immediately before authorized execution.
