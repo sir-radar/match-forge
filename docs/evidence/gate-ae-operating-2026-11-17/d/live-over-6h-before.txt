@@ -1,0 +1,35 @@
+BEGIN
+fixture_id|kickoff_at|comp|country|home|away|status|home_score|away_score|updated_at|bindings|latest_obs
+364c86b9-8af2-5017-a119-47c3777fca9d|2026-10-14 14:00:00+00|1. Lig|Turkey|Ümraniyespor|Boluspor|LIVE|0|1|2026-10-15 18:36:32.603668+00|api_football:1585788 fotmob:5908659|fotmob LIVE 0-1 UNKNOWN @2026-10-16 10:45:53.587695+00
+e1a1aa35-a551-5876-b349-a5f0f1fb8e41|2026-10-14 18:30:00+00|Copa Federacion|Spain|Recreativo Huelva|Navalcarnero|LIVE|||2026-10-14 21:06:09.568359+00|api_football:1643461|
+c0e3de35-63e5-538b-9c35-4eeb8ac49235|2026-10-14 19:30:00+00|Copa Venezuela|Venezuela|Atletico Avila FC|Anzoátegui FC|LIVE|||2026-10-14 21:06:09.568359+00|api_football:1560847|
+279a590d-c201-5202-bfff-41c5bcc1df8b|2026-10-14 19:30:00+00|Copa Venezuela|Venezuela|Atletico el Vigia FC|Zamora FC|LIVE|||2026-10-14 21:06:09.568359+00|api_football:1560849|
+1e3cdb02-c47c-5aba-80b9-e8da73a2c684|2026-10-14 19:30:00+00|Copa Venezuela|Venezuela|Aragua FC|Caracas FC|LIVE|||2026-10-14 21:06:09.568359+00|api_football:1560845|
+706ed57c-bea3-5cbb-afcc-48a9a4a0ed78|2026-10-14 19:30:00+00|Copa Venezuela|Venezuela|Club Atletico Barinas|Real Frontera|LIVE|||2026-10-14 21:06:09.568359+00|api_football:1560846|
+7a9e035f-dbd3-57df-8e11-0aff619f8dd9|2026-10-14 20:00:00+00|Copa Venezuela|Venezuela|Yaracuyanos FC|Fundación Lara Deportiva|LIVE|||2026-10-14 21:06:09.568359+00|api_football:1560854|
+cb02f88e-5a44-5c0c-b96b-03554da168aa|2026-10-14 20:00:00+00|Copa Venezuela|Venezuela|Trujillanos FC|Rayo Zuliano|LIVE|||2026-10-14 21:06:09.568359+00|api_football:1560853|
+c87dcb3b-42ca-5e74-bb97-4de092937038|2026-11-01 23:30:00+00|Primera División|Bolivia|Universitario de Vinto|Always Ready|LIVE|||2026-11-02 01:06:31.581362+00|api_football:1645532|
+c2afa048-3e39-543d-9fa9-d4502af4cd93|2026-11-01 23:45:00+00|Liga Profesional Argentina|Argentina|Lanus|Gimnasia M.|LIVE|||2026-11-02 01:06:31.581362+00|api_football:1493221|
+c3a27ad3-3b5a-5c48-a406-6c53282aedb7|2026-11-04 23:30:00+00|Primera A|Colombia|Cucuta|Santa Fe|LIVE|||2026-11-05 01:31:24.032424+00|api_football:1549845|
+ea52b28c-56be-5b1d-b1fa-92614c84fd6d|2026-11-08 11:00:00+00|Tercera División RFEF - Group 8|Spain|Arandina|La Virgen del Camino|LIVE|||2026-11-08 21:03:13.600995+00|api_football:1614927|
+97348236-c2a8-56ee-820e-2287fb83faa3|2026-11-08 19:00:00+00|Segunda División|Chile|Provincial Ovalle|Santiago Morning|LIVE|||2026-11-08 21:03:13.600995+00|api_football:1600695|
+11696db4-7266-540b-9983-1cedaa2e0d38|2026-11-08 19:00:00+00|Nacional B|Bolivia|CD IN San Juan FC|Virginia|LIVE|||2026-11-08 21:03:13.600995+00|api_football:1649126|
+293b5b99-2efb-5d1c-85b0-88496e7f3b67|2026-11-08 19:30:00+00|Segunda División|Venezuela|Aragua FC|Yaracuyanos FC|LIVE|||2026-11-08 21:03:13.600995+00|api_football:1647467|
+396623a4-a639-5b7c-8f44-5598ccd8cb90|2026-11-08 19:30:00+00|Segunda División|Venezuela|Monagas II|Urena SC|LIVE|||2026-11-08 21:03:13.600995+00|api_football:1647468|
+d7260547-8777-54e8-ac43-5e5c78deb614|2026-11-08 19:50:00+00|Premier League|Mauritania|Chemal|AC Douane|LIVE|||2026-11-08 21:03:13.600995+00|api_football:1648440|
+72d35479-c015-502f-8039-ef479997d13a|2026-11-08 20:00:00+00|Premier League|Jamaica|Montego Bay United|Molynes United|LIVE|||2026-11-08 21:03:13.600995+00|api_football:1649424|
+924e0682-fe77-55f2-842f-f11dc28384f6|2026-11-08 20:00:00+00|Premier League|Jamaica|Treasure Beach|Dunbeholden|LIVE|||2026-11-08 21:03:13.600995+00|api_football:1649426|
+aa501a63-60f2-586f-9f06-af0358fe6759|2026-11-08 20:00:00+00|La Liga|Spain|Atletico Madrid|Barcelona|LIVE|||2026-11-08 21:03:13.600995+00|api_football:1570443|
+31eb952a-4321-517b-a7ac-f4800d652bd8|2026-11-08 20:00:00+00|Liga 3|Portugal|Pacos Ferreira|Trofense|LIVE|||2026-11-08 21:03:13.600995+00|api_football:1597812|
+896a94d1-89a3-5e9b-8a94-6ae01a994cc8|2026-11-08 20:00:00+00|Segunda División|Chile|Lota Schwager|Colina|LIVE|||2026-11-08 21:03:13.600995+00|api_football:1600694|
+77cdb275-37e9-5d60-9722-0f9c4d1c769d|2026-11-08 20:00:00+00|Torneo Federal A|Argentina|Juventud Antoniana|Cipolletti|LIVE|||2026-11-08 21:03:13.600995+00|api_football:1648324|
+3caad2c4-a0d5-5a5b-b6d8-bab016261502|2026-11-08 20:00:00+00|Copa Santa Catarina|Brazil|Marcílio Dias|Figueirense|LIVE|||2026-11-08 21:03:13.600995+00|api_football:1648442|
+8a4c738f-76e8-5a47-a999-200bc382b4dd|2026-11-08 20:00:00+00|Premier League|Jamaica|Portmore United|Tru-Juice|LIVE|||2026-11-08 21:03:13.600995+00|api_football:1648484|
+49c27dc2-8dcf-5422-9de2-3098052c7fd8|2026-11-08 20:00:00+00|Premier League|Jamaica|Humble Lions|Cavalier|LIVE|||2026-11-08 21:03:13.600995+00|api_football:1649054|
+3230f069-8402-5d66-8d3a-1d9c3159eaed|2026-11-08 20:00:00+00|Premier League|Jamaica|Mount Pleasant Academy|Tivoli Gardens|LIVE|||2026-11-08 21:03:13.600995+00|api_football:1649425|
+fe40a15a-86db-5317-95f0-161f296d81f7|2026-11-08 20:30:00+00|Primeira Liga|Portugal|Estrela|Benfica|LIVE|||2026-11-08 21:03:13.600995+00|api_football:1575538|
+4ab09121-8a57-5f57-ae4f-af88c1618328|2026-11-14 22:00:00+00|Primera Nacional|Argentina|Deportivo Madryn|Deportivo Maipu|LIVE|||2026-11-15 00:15:54.518193+00|api_football:1648402|
+c3a19c47-1008-5966-8e06-04bbf0b73680|2026-11-14 23:00:00+00|Primera Nacional|Argentina|Gimnasia Jujuy|Almirante Brown|LIVE|||2026-11-15 00:15:54.518193+00|api_football:1648405|
+22268e27-1f94-5e35-9cca-2ef2c838a62d|2026-11-14 23:30:00+00|National League - National|New-Zealand|Cashmere Technical|Wellington Olympic|LIVE|||2026-11-15 00:15:54.518193+00|api_football:1639053|
+(31 rows)
+ROLLBACK

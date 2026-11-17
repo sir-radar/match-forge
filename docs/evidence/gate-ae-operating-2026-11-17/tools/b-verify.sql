@@ -1,0 +1,18 @@
+BEGIN READ ONLY;
+COPY (
+WITH pairs(prov_code,native,twin) AS (VALUES ('fotmob','1000012615','8c39afb7-08e2-568b-b187-bf80ebb6c260'::uuid),('fotmob','6551226','c3a19c47-1008-5966-8e06-04bbf0b73680'::uuid),('fotmob','1000016757','3e9909a7-27de-591c-b434-0fdc28b136ba'::uuid),('fotmob','5105445','266e0840-28a7-5e80-b025-a49ee4f5acaa'::uuid),('fotmob','5874514','2b6cd5e4-3916-59cb-9fea-03270a22fbbb'::uuid),('fotmob','1000022369','c87dcb3b-42ca-5e74-bb97-4de092937038'::uuid),('pitchapi','m_0smEef','c87dcb3b-42ca-5e74-bb97-4de092937038'::uuid),('fotmob','1000022376','479dfd02-ab3c-5c9f-b277-4d230039f7ce'::uuid),('pitchapi','m_3XA1RL','479dfd02-ab3c-5c9f-b277-4d230039f7ce'::uuid),('fotmob','5833832','68e43196-b0cd-5c62-a4d6-9b8826ed3911'::uuid),('fotmob','6546051','49155c39-ae0b-542b-9e15-d346072fed38'::uuid),('pitchapi','m_1FwCGv','aa501a63-60f2-586f-9f06-af0358fe6759'::uuid),('fotmob','6567720','77cdb275-37e9-5d60-9722-0f9c4d1c769d'::uuid),('fotmob','1000022377','8d01630f-a557-55df-bc00-c1be3ad8ae48'::uuid),('pitchapi','m_3eJKmP','8d01630f-a557-55df-bc00-c1be3ad8ae48'::uuid),('fotmob','1000020331','6dbf0458-6c3a-5f31-b7cb-8c66126eba53'::uuid),('fotmob','6255283','22268e27-1f94-5e35-9cca-2ef2c838a62d'::uuid),('fotmob','1000016771','73483549-8e3f-52db-9a96-6960be9d3ac5'::uuid),('fotmob','5874517','3d1a4b88-16ca-57a9-aee1-9802f940eb2a'::uuid),('fotmob','6558854','ff7a3dee-775e-54bb-9e05-7d181edfe972'::uuid),('fotmob','6546956','6a7562d7-e4c1-51a1-9d59-3c5983a11eb4'::uuid),('fotmob','6645199','297647f6-22d6-59f2-8c8a-99b549bbd318'::uuid),('pitchapi','m_3PJfjK','69d1cebb-4f87-501c-9c6d-c851269dfe39'::uuid),('pitchapi','m_2GcM29','6c0a04c5-fca1-59e6-bece-a18e3d5750ac'::uuid),('pitchapi','m_3553GR','c6f66c64-7a7a-5998-a603-b36d17de0752'::uuid),('pitchapi','m_1w9EeS','50fdb208-5ff8-573c-9829-bd63351cb5c5'::uuid))
+SELECT p.prov_code, p.native, p.twin, o.kickoff_at fm_kickoff, extract(epoch from (o.kickoff_at-tf.kickoff_at))::int kickoff_delta_s,
+ o.canonical_status nat_status, o.home_score||'-'||o.away_score nat_score, o.result_score_basis nat_basis, o.provider_home_team_name nat_home, o.provider_away_team_name nat_away,
+ o.provider_competition_name nat_comp, o.observed_at nat_observed_at,
+ c.name comp, c.country, th.name twin_home, ta.name twin_away, tf.status twin_status, tf.home_score||'-'||tf.away_score twin_score, tf.identity_status twin_identity,
+ (th.name ~* '(women|femen|frauen|\mW$|\(W\))') <> (o.provider_home_team_name ~* '(women|femen|frauen|\mW$|\(W\)|ladies)') gender_mismatch,
+ (SELECT string_agg(pr.code||':'||m.provider_match_id,' ') FROM football.match_provider_mappings m JOIN football.providers pr ON pr.id=m.provider_id WHERE m.match_id=p.twin AND m.valid_to IS NULL) twin_bindings,
+ (SELECT m.match_id FROM football.match_provider_mappings m JOIN football.providers pr ON pr.id=m.provider_id WHERE pr.code=p.prov_code AND m.provider_match_id=p.native AND m.valid_to IS NULL) native_bound_to,
+ (SELECT count(*) FROM football.external_prediction_effective x WHERE x.effective_fixture_id=p.twin) ext_predictions
+FROM pairs p
+LEFT JOIN LATERAL (SELECT * FROM football.product_provider_fixture_observations x WHERE x.provider_code=p.prov_code AND x.provider_match_id=p.native ORDER BY observed_at DESC LIMIT 1) o ON true
+JOIN football.product_effective_fixtures tf ON tf.fixture_id=p.twin
+JOIN football.product_competitions c ON c.competition_id=tf.competition_id
+JOIN football.product_teams th ON th.team_id=tf.home_team_id JOIN football.product_teams ta ON ta.team_id=tf.away_team_id
+ORDER BY 1,2) TO STDOUT WITH CSV HEADER;
+ROLLBACK;

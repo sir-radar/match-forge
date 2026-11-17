@@ -1,0 +1,746 @@
+[
+ {
+  "case_key": "fixture:fotmob:1000012615",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "8c39afb7-08e2-568b-b187-bf80ebb6c260",
+  "competition": "Football League - Highland League (Scotland)",
+  "provider_final": "Buckie Thistle 1-3 Wick Academy FINISHED REGULATION_90",
+  "twin_before": "Buckie Thistle - Wick Academy SCHEDULED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "1630",
+    "old": "865570c1-6b20-5fcb-b706-1ef04d70d827",
+    "new": "7de5acb3-9cc5-57e9-a3b9-a3070107f306",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1,
+   "team:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 2
+  },
+  "review_event": "01a1e6e5-dd07-7b6c-be20-7049ca821f81"
+ },
+ {
+  "case_key": "fixture:fotmob:6551226",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "c3a19c47-1008-5966-8e06-04bbf0b73680",
+  "competition": "Primera Nacional (Argentina)",
+  "provider_final": "Gimnasia Jujuy 2-0 Almirante Brown FINISHED REGULATION_90",
+  "twin_before": "Gimnasia Jujuy - Almirante Brown LIVE",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "10095",
+    "old": "5d10b0c1-b071-5802-873f-dc546c5dccad",
+    "new": "5d10b0c1-b071-5802-873f-dc546c5dccad",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "fotmob",
+    "team": "207874",
+    "old": "e8d425e9-4bbf-5b41-b9f4-f522c7cf59c4",
+    "new": "293e53f7-3548-5f32-b18a-f9acf991a952",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 2
+  },
+  "review_event": "01a1e6e5-e5a4-791c-9537-ae11f343ded3"
+ },
+ {
+  "case_key": "fixture:fotmob:1000016757",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "3e9909a7-27de-591c-b434-0fdc28b136ba",
+  "competition": "Football League - Lowland League (Scotland)",
+  "provider_final": "Newton Stewart 1-3 Kilwinning Rangers FINISHED REGULATION_90",
+  "twin_before": "Newton Stewart - Kilwinning Rangers SCHEDULED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "1402055",
+    "old": "4789ce6e-1a2e-54dd-95fa-a9b4f7d0c932",
+    "new": "7a2a936a-65dd-5475-89e7-c89dafe611f6",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "competition:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 2,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 2
+  },
+  "review_event": "01a1e6e5-efd4-719e-933c-895e516b2f98"
+ },
+ {
+  "case_key": "fixture:fotmob:5105445",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "266e0840-28a7-5e80-b025-a49ee4f5acaa",
+  "competition": "Toppserien (Norway)",
+  "provider_final": "LSK Kvinner (W) 1-4 Brann (W) FINISHED REGULATION_90",
+  "twin_before": "LSK Kvinner W - Brann W SCHEDULED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "4486",
+    "old": "89a55579-3175-5426-8c70-f667f61fad27",
+    "new": "5d528463-729a-5bda-ae3c-6447b0604844",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "fotmob",
+    "team": "4182",
+    "old": "433c9cef-a592-571c-b6f9-b1bd286e2056",
+    "new": "433c9cef-a592-571c-b6f9-b1bd286e2056",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1,
+   "team:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 3
+  },
+  "review_event": "01a1e6e5-f51c-7bc2-89c8-28f53e5cb3cf"
+ },
+ {
+  "case_key": "fixture:fotmob:5874514",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "2b6cd5e4-3916-59cb-9fea-03270a22fbbb",
+  "competition": "Eredivisie Women (Netherlands)",
+  "provider_final": "FC Utrecht (W) 1-2 De Graafschap (W) FINISHED REGULATION_90",
+  "twin_before": "Utrecht W - De Graafschap W SCHEDULED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "1818162",
+    "old": "f0eef48a-87dc-5d85-aafd-590cb845cf7e",
+    "new": "6cb2f755-6666-5197-8cdb-1cc958d47144",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "competition:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1
+  },
+  "review_event": "01a1e6e5-faf4-718b-9f46-1f070e17191e"
+ },
+ {
+  "case_key": "fixture:fotmob:1000022369",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "c87dcb3b-42ca-5e74-bb97-4de092937038",
+  "competition": "Primera Divisi\u00f3n (Bolivia)",
+  "provider_final": "Universitario de Vinto 1-3 Always Ready FINISHED REGULATION_90",
+  "twin_before": "Universitario de Vinto - Always Ready LIVE",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "805913",
+    "old": "03cd138e-936d-525e-bb96-e10c34766bfb",
+    "new": "8696bce1-27b6-5723-bede-fbf2ae0bc398",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1
+  },
+  "review_event": "01a1e6e6-00d1-75e6-a6bf-9a7004607ca4"
+ },
+ {
+  "case_key": "fixture:fotmob:1000022376",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "479dfd02-ab3c-5c9f-b277-4d230039f7ce",
+  "competition": "Primera Divisi\u00f3n (Bolivia)",
+  "provider_final": "Bol\u00edvar 1-0 The Strongest FINISHED REGULATION_90",
+  "twin_before": "Bol\u00edvar - The Strongest SCHEDULED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "2527",
+    "old": "6522d5c4-d9b7-5dbd-a9f6-b512418e4cc2",
+    "new": "6522d5c4-d9b7-5dbd-a9f6-b512418e4cc2",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1
+  },
+  "review_event": "01a1e6e6-064b-7bd2-884e-08cb8cc1695c"
+ },
+ {
+  "case_key": "fixture:fotmob:5833832",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "68e43196-b0cd-5c62-a4d6-9b8826ed3911",
+  "competition": "Primera Divisi\u00f3n (Costa-Rica)",
+  "provider_final": "Deportivo Saprissa 2-1 Puntarenas FC FINISHED REGULATION_90",
+  "twin_before": "Deportivo Saprissa - Puntarenas FC SCHEDULED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "6607",
+    "old": "60d70dcb-d9de-5c97-a1c2-f2852868289a",
+    "new": "4b25339e-316c-5aea-9094-9b615a200976",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "fotmob",
+    "team": "9935",
+    "old": "da7f6ce1-f12a-5d01-93fa-093d7fd845c4",
+    "new": "6298773e-7f96-551d-9756-a8469150933c",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 2
+  },
+  "review_event": "01a1e6e6-0b82-7af4-ac09-39e8a979e5c4"
+ },
+ {
+  "case_key": "fixture:fotmob:6546051",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "49155c39-ae0b-542b-9e15-d346072fed38",
+  "competition": "NWSL Women (USA)",
+  "provider_final": "Kansas City Current (W) 1-0 Angel City FC (W) FINISHED EXTRA_TIME",
+  "twin_before": "Kansas City W - Angel City W SCHEDULED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "1335914",
+    "old": "1234da0b-349e-5700-9bdd-8ef06482998c",
+    "new": "a3b78ceb-bb25-5744-9bf2-7e9dd36086dd",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1
+  },
+  "review_event": "01a1e6e6-0f2b-7bcd-ba48-d55d1b46a20d"
+ },
+ {
+  "case_key": "fixture:fotmob:6567720",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "77cdb275-37e9-5d60-9722-0f9c4d1c769d",
+  "competition": "Torneo Federal A (Argentina)",
+  "provider_final": "Juventud Antoniana 0-1 Club Cipolletti FINISHED REGULATION_90",
+  "twin_before": "Juventud Antoniana - Cipolletti LIVE",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "213539",
+    "old": "e857d353-ac31-5340-b2a8-cff0907fc6bc",
+    "new": "2f8695e3-77c5-588b-9c0a-1a83dae18dba",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "competition:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1
+  },
+  "review_event": "01a1e6e6-1791-7927-b50e-acef0ebf9169"
+ },
+ {
+  "case_key": "fixture:fotmob:1000022377",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "8d01630f-a557-55df-bc00-c1be3ad8ae48",
+  "competition": "Primera Divisi\u00f3n (Bolivia)",
+  "provider_final": "Blooming 0-1 Oriente Petrolero FINISHED REGULATION_90",
+  "twin_before": "Blooming - Oriente Petrolero SCHEDULED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "49678",
+    "old": "1e7e0030-bac9-5d70-af50-25824cbc0532",
+    "new": "1e7e0030-bac9-5d70-af50-25824cbc0532",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1
+  },
+  "review_event": "01a1e6e6-1f1e-7e13-8229-a60fc4655776"
+ },
+ {
+  "case_key": "fixture:fotmob:1000020331",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "6dbf0458-6c3a-5f31-b7cb-8c66126eba53",
+  "competition": "A-League Women (Australia)",
+  "provider_final": "Melbourne City FC (W) 1-1 Newcastle Jets (W) FINISHED REGULATION_90",
+  "twin_before": "Melbourne City W - Newcastle Jets FC W SCHEDULED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "675728",
+    "old": "f1dbf052-bd0e-5eeb-b96e-79c4a489edf7",
+    "new": "dcb410ba-14e2-59bd-8b61-341df15a584a",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1
+  },
+  "review_event": "01a1e6e6-240b-7a3a-87be-4a8c89c247f7"
+ },
+ {
+  "case_key": "fixture:fotmob:6255283",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "22268e27-1f94-5e35-9cca-2ef2c838a62d",
+  "competition": "National League - National (New-Zealand)",
+  "provider_final": "Cashmere Technical 3-0 Wellington Olympic FINISHED REGULATION_90",
+  "twin_before": "Cashmere Technical - Wellington Olympic LIVE",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "613373",
+    "old": "eefce816-d925-5002-b0e5-29d525f1f75e",
+    "new": "711fbb15-df2b-558c-8f1a-baef715daf3d",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "fotmob",
+    "team": "613370",
+    "old": "19281deb-4693-5559-a519-86bd8e6effa9",
+    "new": "c00942dc-84da-5492-90b0-c85739e9ad6f",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 2,
+   "team:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 1
+  },
+  "review_event": "01a1e6e6-2b09-718f-8d41-5f9b6e474474"
+ },
+ {
+  "case_key": "fixture:fotmob:1000016771",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "73483549-8e3f-52db-9a96-6960be9d3ac5",
+  "competition": "Football League - Lowland League (Scotland)",
+  "provider_final": "Kilwinning Rangers 2-2 Cumnock Juniors FINISHED REGULATION_90",
+  "twin_before": "Kilwinning Rangers - Cumnock Juniors SCHEDULED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "1402055",
+    "old": "4789ce6e-1a2e-54dd-95fa-a9b4f7d0c932",
+    "new": "7a2a936a-65dd-5475-89e7-c89dafe611f6",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 2
+  },
+  "review_event": "01a1e6e6-2e82-7e04-9d02-2c5b269337ab"
+ },
+ {
+  "case_key": "fixture:fotmob:5874517",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "3d1a4b88-16ca-57a9-aee1-9802f940eb2a",
+  "competition": "Eredivisie Women (Netherlands)",
+  "provider_final": "ADO Den Haag (W) 0-2 De Graafschap (W) FINISHED REGULATION_90",
+  "twin_before": "ADO Den Haag W 0-2 De Graafschap W FINISHED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "1818162",
+    "old": "f0eef48a-87dc-5d85-aafd-590cb845cf7e",
+    "new": "6cb2f755-6666-5197-8cdb-1cc958d47144",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "competition:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 1
+  },
+  "review_event": "01a1e6e6-331c-7799-aedf-9a506e48399f"
+ },
+ {
+  "case_key": "fixture:fotmob:6558854",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "ff7a3dee-775e-54bb-9e05-7d181edfe972",
+  "competition": "Friendlies (World)",
+  "provider_final": "Scotland U21 1-1 USA U21 FINISHED REGULATION_90",
+  "twin_before": "Scotland U21 - USA U21 SCHEDULED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "8508",
+    "old": "None",
+    "new": "877d6c1c-7df4-5b9a-9fc3-4c1d4fe9d58d",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "fotmob",
+    "team": "127864",
+    "old": "None",
+    "new": "6ceef60c-27c9-52b4-8f94-ec9cc8a0b9f4",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2
+  },
+  "review_event": "01a1e6e6-373d-7be1-86b0-cba90ae7d8f4"
+ },
+ {
+  "case_key": "fixture:fotmob:6546956",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "6a7562d7-e4c1-51a1-9d59-3c5983a11eb4",
+  "competition": "Primera Nacional (Argentina)",
+  "provider_final": "Ferro Carril Oeste 0-1 Gimnasia y Tiro FINISHED REGULATION_90",
+  "twin_before": "Ferro Carril Oeste 0-1 Gimnasia Y Tiro FINISHED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "161733",
+    "old": "9586e053-d2bf-56b3-acff-5b7d09ebe5fb",
+    "new": "9586e053-d2bf-56b3-acff-5b7d09ebe5fb",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "fotmob",
+    "team": "276511",
+    "old": "21dcbe06-9b43-55ac-85ff-4aa07e89fe75",
+    "new": "21dcbe06-9b43-55ac-85ff-4aa07e89fe75",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 2
+  },
+  "review_event": "01a1e6e6-3ecf-7d59-8466-a4f912613aad"
+ },
+ {
+  "case_key": "fixture:fotmob:6645199",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "297647f6-22d6-59f2-8c8a-99b549bbd318",
+  "competition": "Segunda Divisi\u00f3n (Uruguay)",
+  "provider_final": "Oriental 1-2 Colon FINISHED REGULATION_90",
+  "twin_before": "Oriental 1-2 Col\u00f3n FINISHED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "1223580",
+    "old": "3c6d1a6b-0f5e-5d22-8dde-ff88c0165548",
+    "new": "3c6d1a6b-0f5e-5d22-8dde-ff88c0165548",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1
+  },
+  "review_event": "01a1e6e6-43c8-79a4-9040-deeda5f045e4"
+ },
+ {
+  "case_key": "fixture:pitchapi:m_0smEef",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "c87dcb3b-42ca-5e74-bb97-4de092937038",
+  "competition": "Primera Divisi\u00f3n (Bolivia)",
+  "provider_final": "Universitario de Vinto 1-3 Always Ready FINISHED UNKNOWN",
+  "twin_before": "Universitario de Vinto - Always Ready LIVE",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "pitchapi",
+    "team": "t_2txXQc",
+    "old": "5cc08e50-4d08-55a3-baf0-b60fb5d5718b",
+    "new": "1257dd6e-d0f2-5a7c-b341-4143a546d89d",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "pitchapi",
+    "team": "t_0GiY2M",
+    "old": "4ea2eded-cca9-5e86-a943-fdc71e2e0f08",
+    "new": "8696bce1-27b6-5723-bede-fbf2ae0bc398",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2
+  },
+  "review_event": "01a1e6e6-66f6-74a2-a05e-dadae4f278de"
+ },
+ {
+  "case_key": "fixture:pitchapi:m_3XA1RL",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "479dfd02-ab3c-5c9f-b277-4d230039f7ce",
+  "competition": "Primera Divisi\u00f3n (Bolivia)",
+  "provider_final": "Bol\u00edvar 1-0 The Strongest FINISHED UNKNOWN",
+  "twin_before": "Bol\u00edvar - The Strongest SCHEDULED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "pitchapi",
+    "team": "t_1jcxsO",
+    "old": "de7f9002-0a58-5535-8fac-5eaefbc89def",
+    "new": "de7f9002-0a58-5535-8fac-5eaefbc89def",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "pitchapi",
+    "team": "t_3mlLHR",
+    "old": "6522d5c4-d9b7-5dbd-a9f6-b512418e4cc2",
+    "new": "6522d5c4-d9b7-5dbd-a9f6-b512418e4cc2",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2,
+   "team:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 1
+  },
+  "review_event": "01a1e6e6-6b30-7e19-bc83-6569a31cb2e0"
+ },
+ {
+  "case_key": "fixture:pitchapi:m_1FwCGv",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "aa501a63-60f2-586f-9f06-af0358fe6759",
+  "competition": "La Liga (Spain)",
+  "provider_final": "Atl\u00e9tico Madrid 1-2 Barcelona FINISHED UNKNOWN",
+  "twin_before": "Atletico Madrid 1-2 Barcelona FINISHED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "pitchapi",
+    "team": "t_3NIiXl",
+    "old": "befcc852-4ce1-5872-9a90-3b730fcc578e",
+    "new": "946a4015-6f59-54e2-b6b5-c31291d7ceb2",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "pitchapi",
+    "team": "t_32jSEF",
+    "old": "8634bc56-cc60-54ff-a6b8-54733eaf31e5",
+    "new": "2ba95686-80aa-560a-8b9e-c46f6fdbf053",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2,
+   "team:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 1
+  },
+  "review_event": "01a1e6e6-6fb9-71b5-b5ab-750b97c9df94"
+ },
+ {
+  "case_key": "fixture:pitchapi:m_3eJKmP",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "8d01630f-a557-55df-bc00-c1be3ad8ae48",
+  "competition": "Primera Divisi\u00f3n (Bolivia)",
+  "provider_final": "Blooming 0-1 Oriente Petrolero FINISHED UNKNOWN",
+  "twin_before": "Blooming - Oriente Petrolero SCHEDULED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "pitchapi",
+    "team": "t_4VgACE",
+    "old": "1e7e0030-bac9-5d70-af50-25824cbc0532",
+    "new": "1e7e0030-bac9-5d70-af50-25824cbc0532",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "pitchapi",
+    "team": "t_23gU3Q",
+    "old": "7517e473-cc73-5d16-85e6-ef0e6c4f87fd",
+    "new": "6bb0215a-477c-5b65-bb25-1ae1ccffad7d",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2,
+   "team:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 1
+  },
+  "review_event": "01a1e6e6-7357-74c4-bfc5-5fa6112a46cc"
+ },
+ {
+  "case_key": "fixture:pitchapi:m_3PJfjK",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "69d1cebb-4f87-501c-9c6d-c851269dfe39",
+  "competition": "Primera A (Colombia)",
+  "provider_final": "Atl\u00e9tico Nacional 1-1 Once Caldas FINISHED UNKNOWN",
+  "twin_before": "Atletico Nacional 1-1 Once Caldas FINISHED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "pitchapi",
+    "team": "t_4aSn3l",
+    "old": "9a704f21-d2e7-5ddb-a46f-b747141bd131",
+    "new": "4bf21449-e046-5861-984f-71ea41d006bb",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "pitchapi",
+    "team": "t_3idn4G",
+    "old": "bd772040-73be-5586-bd61-d04b10589dea",
+    "new": "451f3514-effe-5fd2-957b-19c94450ffe7",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2
+  },
+  "review_event": "01a1e6e6-77db-771b-b9dd-f06086c961fe"
+ },
+ {
+  "case_key": "fixture:pitchapi:m_2GcM29",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "6c0a04c5-fca1-59e6-bece-a18e3d5750ac",
+  "competition": "Primera A (Colombia)",
+  "provider_final": "\u00c1guilas Doradas 0-1 Independiente Medell\u00edn FINISHED UNKNOWN",
+  "twin_before": "\u00c1guilas Doradas 0-1 Independiente Medellin FINISHED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "pitchapi",
+    "team": "t_3EuOhI",
+    "old": "b5ce52e6-62c5-54e3-9a56-8b24c67057ce",
+    "new": "39aae414-47ad-5ac0-b0e9-b958cb3fa052",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "pitchapi",
+    "team": "t_0QtHWr",
+    "old": "52f77b7f-1d63-5291-b6a5-7391476e3304",
+    "new": "b26b4005-fa4a-592a-afd8-6cdec2779387",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2
+  },
+  "review_event": "01a1e6e6-7bd7-76f9-b0b9-629b88688c52"
+ },
+ {
+  "case_key": "fixture:pitchapi:m_3553GR",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "c6f66c64-7a7a-5998-a603-b36d17de0752",
+  "competition": "Primera A (Colombia)",
+  "provider_final": "Deportivo Cali 2-2 Deportes Tolima FINISHED UNKNOWN",
+  "twin_before": "Deportivo Cali 2-2 Deportes Tolima FINISHED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "pitchapi",
+    "team": "t_1WFtlA",
+    "old": "afb2c5b1-91bd-51b5-b72c-6f9db11b831b",
+    "new": "964d39ad-fcaa-52c1-b9f2-28c37164ec45",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "pitchapi",
+    "team": "t_1i2qBQ",
+    "old": "a6ce6bff-455b-5e6d-bd1c-9990beb95efe",
+    "new": "2ce79453-1ab7-5330-b24b-87649491154c",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2
+  },
+  "review_event": "01a1e6e6-7fc4-79ab-8c4e-d7fc75a5c487"
+ },
+ {
+  "case_key": "fixture:pitchapi:m_1w9EeS",
+  "decision": "APPLIED",
+  "refusal": null,
+  "twin": "50fdb208-5ff8-573c-9829-bd63351cb5c5",
+  "competition": "Primera A (Colombia)",
+  "provider_final": "Deportivo Pereira 0-2 Am\u00e9rica de Cali FINISHED UNKNOWN",
+  "twin_before": "Deportivo Pereira 0-2 America de Cali FINISHED",
+  "kickoff_delta_s": 0,
+  "trial_team_moves": [
+   {
+    "provider": "pitchapi",
+    "team": "t_23WHUQ",
+    "old": "0c8ff14d-e2a0-5898-b86a-d16ba0ced8b2",
+    "new": "089310b3-5694-5193-8489-ebd29259dafa",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "pitchapi",
+    "team": "t_0Dw9Zt",
+    "old": "1465b438-a8ce-55f1-b8dd-39dff7caffaa",
+    "new": "08cedfda-e2a1-5c7d-9f87-1a3c9a25d966",
+    "upcoming_same_provider_on_old": 0
+   }
+  ],
+  "trial_admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2
+  },
+  "review_event": "01a1e6e6-8310-7792-8a3b-d6996ffe51fe"
+ },
+ {
+  "case_key": "fixture:fotmob:5862756",
+  "decision": "EXCLUDED_BY_OWNER_BRIEF",
+  "reason": "Resovia v Swit postponed with stale observations"
+ },
+ {
+  "case_key": "fixture:fotmob:6546954",
+  "decision": "EXCLUDED_BY_OWNER_BRIEF",
+  "reason": "Deportivo Madryn v Maipu abandoned"
+ }
+]

@@ -1,0 +1,255 @@
+[
+ {
+  "requests": [
+   {
+    "action": "RESOLVE_DUPLICATE",
+    "candidate": {
+     "fixture_id": "98c296ef-4111-5547-b54e-003b16842948",
+     "source_snapshot_id": "cb1b0dd0-aece-59e7-9770-6ba5c3a7a93a"
+    },
+    "case_key": "fixture:fotmob:5881205",
+    "reason": "The same match exists as verified fixture VfB Stuttgart v Borussia M\u00f6nchengladbach (Bundesliga), 2026-10-23 18:30 UTC, FINISHED 2-3 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881205 to it, which retires this provisional duplicate.",
+    "evidence_version": "62dae62fd804917070103bf650589d180041d11e67630ba69e6deb7c510f280b",
+    "approved": true,
+    "request_id": "f5897a60-604b-5885-a7a2-7652e8577560"
+   },
+   {
+    "action": "RESOLVE_DUPLICATE",
+    "candidate": {
+     "fixture_id": "43b7ef48-7b77-5940-a160-43a14b00808f",
+     "source_snapshot_id": "8ef07c5c-0f62-54fb-9450-fae8b029c838"
+    },
+    "case_key": "fixture:fotmob:5881202",
+    "reason": "The same match exists as verified fixture FSV Mainz 05 v Werder Bremen (Bundesliga), 2026-10-24 13:30 UTC, FINISHED 2-3 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881202 to it, which retires this provisional duplicate.",
+    "evidence_version": "c4c21c3c4e3caf05354b9e96a5d266351a2879754bc6cbb3fc2471b65d9e9366",
+    "approved": true,
+    "request_id": "7c30a551-f621-50d0-99ac-70286b61af17"
+   }
+  ],
+  "response": {
+   "status_code": 200,
+   "data": {
+    "items": [
+     {
+      "case_key": "fixture:fotmob:5881205",
+      "status": "SUCCEEDED",
+      "event": {
+       "actor": "owner:e1ff84c2db014370",
+       "action": "RESOLVE_DUPLICATE",
+       "detail": {
+        "result": {
+         "status": "APPLIED",
+         "decision": {
+          "status": "RESOLVED",
+          "fixture_id": "98c296ef-4111-5547-b54e-003b16842948"
+         },
+         "downstream_status": "QUEUED; EXISTING_REFRESH_QUEUES_OWN_PUBLICATION",
+         "recovery_request_id": "f5897a60-604b-5885-a7a2-7652e8577560"
+        },
+        "preview": {
+         "action": "RESOLVE_DUPLICATE",
+         "detail": {
+          "status": "REVIEW_REQUIRED",
+          "case_key": "fixture:fotmob:5881205",
+          "decision": {
+           "reason": "historical admission failed",
+           "evidence": {
+            "error": "unresolved canonical fixture identity conflict at team/timestamp",
+            "kickoff_at": "2026-10-23T18:30:00+00:00",
+            "provider_competition_id": "54"
+           },
+           "created_at": "2026-11-17T00:21:46.486792+00:00",
+           "decision_id": "01a1e6e1-9776-7c6e-b224-ab1f57f996e6",
+           "disposition": "REVIEW_REQUIRED",
+           "observed_at": "2026-11-17T00:21:46.138959+00:00",
+           "provider_code": "fotmob",
+           "semantic_sha256": "1d5173412ce3b66d998c2ba084a0f5771850c227424fd762a770be512feadd86",
+           "provider_match_id": "5881205",
+           "source_snapshot_id": "2ab2e081-42b2-5021-916e-6fa0f6f63331",
+           "candidate_fixture_id": null
+          },
+          "observation": {
+           "period": "FT",
+           "added_time": null,
+           "away_score": 3,
+           "home_score": 2,
+           "kickoff_at": "2026-10-23T18:30:00+00:00",
+           "observed_at": "2026-10-23T20:26:44.980079+00:00",
+           "stale_after": "2026-11-17T00:24:46.138959+00:00",
+           "match_minute": null,
+           "provider_code": "fotmob",
+           "observation_id": "01a16a71-f00a-73ef-bf4e-cc8cc7159bd8",
+           "last_fetched_at": "2026-11-17T00:21:46.138959+00:00",
+           "provider_status": "FT",
+           "semantic_sha256": "5d757846e461960f6b42952934984d6e4b858e3a3af35092bb8772673312cc1b",
+           "cache_expires_at": "2026-11-17T00:21:56.138959+00:00",
+           "canonical_status": "FINISHED",
+           "provider_match_id": "5881205",
+           "source_updated_at": null,
+           "result_score_basis": "REGULATION_90",
+           "source_snapshot_id": "cb1b0dd0-aece-59e7-9770-6ba5c3a7a93a",
+           "canonical_fixture_id": null,
+           "provider_away_team_id": "9788",
+           "provider_home_team_id": "10269",
+           "provider_away_team_name": "Borussia M\u00f6nchengladbach",
+           "provider_competition_id": "54",
+           "provider_home_team_name": "VfB Stuttgart",
+           "provider_competition_name": "Bundesliga"
+          },
+          "parity_work": [],
+          "latest_review": null,
+          "recovery_work": [],
+          "downstream_work": {
+           "status": "NOT_REQUESTED"
+          },
+          "proposed_action": "Review native IDs and fixture context before choosing a target.",
+          "evidence_version": "c49fc35ecce68fd277fde4ddc73ee657f5cd8910e193ea5c596f838d87f06fe3"
+         },
+         "reason": "The same match exists as verified fixture VfB Stuttgart v Borussia M\u00f6nchengladbach (Bundesliga), 2026-10-23 18:30 UTC, FINISHED 2-3 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881205 to it, which retires this provisional duplicate.",
+         "allowed": true,
+         "case_key": "fixture:fotmob:5881205",
+         "candidate": {
+          "fixture_id": "98c296ef-4111-5547-b54e-003b16842948",
+          "source_snapshot_id": "cb1b0dd0-aece-59e7-9770-6ba5c3a7a93a"
+         },
+         "qualification": {
+          "proof": {
+           "provider": "fotmob",
+           "fixture_id": "98c296ef-4111-5547-b54e-003b16842948",
+           "input_sha256": "ff107329af32293c4752795be6b2e83a84f31d9b3a55f62829a3a93c4119211f",
+           "provider_match_id": "5881205",
+           "source_snapshot_id": "cb1b0dd0-aece-59e7-9770-6ba5c3a7a93a",
+           "source_bytes_verified": 154077
+          },
+          "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+          "status": "QUALIFIED"
+         },
+         "evidence_version": "62dae62fd804917070103bf650589d180041d11e67630ba69e6deb7c510f280b",
+         "approval_required": true,
+         "downstream_status": "NOT_APPLIED"
+        }
+       },
+       "reason": "The same match exists as verified fixture VfB Stuttgart v Borussia M\u00f6nchengladbach (Bundesliga), 2026-10-23 18:30 UTC, FINISHED 2-3 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881205 to it, which retires this provisional duplicate.",
+       "case_key": "fixture:fotmob:5881205",
+       "event_id": "01a1e72c-65a5-7575-b32d-42adc6a6bb45",
+       "request_id": "f5897a60-604b-5885-a7a2-7652e8577560",
+       "recorded_at": "2026-11-17T01:43:28.93339+00:00",
+       "request_sha256": "b665f774024c2136da9051b6832600a86baab62b399274b7668a388d68738dc9",
+       "evidence_version": "62dae62fd804917070103bf650589d180041d11e67630ba69e6deb7c510f280b"
+      }
+     },
+     {
+      "case_key": "fixture:fotmob:5881202",
+      "status": "SUCCEEDED",
+      "event": {
+       "actor": "owner:e1ff84c2db014370",
+       "action": "RESOLVE_DUPLICATE",
+       "detail": {
+        "result": {
+         "status": "APPLIED",
+         "decision": {
+          "status": "RESOLVED",
+          "fixture_id": "43b7ef48-7b77-5940-a160-43a14b00808f"
+         },
+         "downstream_status": "QUEUED; EXISTING_REFRESH_QUEUES_OWN_PUBLICATION",
+         "recovery_request_id": "7c30a551-f621-50d0-99ac-70286b61af17"
+        },
+        "preview": {
+         "action": "RESOLVE_DUPLICATE",
+         "detail": {
+          "status": "REVIEW_REQUIRED",
+          "case_key": "fixture:fotmob:5881202",
+          "decision": {
+           "reason": "historical admission failed",
+           "evidence": {
+            "error": "unresolved canonical fixture identity conflict at team/timestamp",
+            "kickoff_at": "2026-10-24T13:30:00+00:00",
+            "provider_competition_id": "54"
+           },
+           "created_at": "2026-11-17T00:21:48.997882+00:00",
+           "decision_id": "01a1e6e1-a145-7dbc-89ff-1fe16f505c43",
+           "disposition": "REVIEW_REQUIRED",
+           "observed_at": "2026-11-17T00:21:48.467625+00:00",
+           "provider_code": "fotmob",
+           "semantic_sha256": "5759f61598d1601bb650c739328967351e148d3f5f7bfd813819d8279b161302",
+           "provider_match_id": "5881202",
+           "source_snapshot_id": "7a848a91-f969-558d-8d88-9bfd3d307541",
+           "candidate_fixture_id": null
+          },
+          "observation": {
+           "period": "FT",
+           "added_time": null,
+           "away_score": 3,
+           "home_score": 2,
+           "kickoff_at": "2026-10-24T13:30:00+00:00",
+           "observed_at": "2026-10-24T21:56:28.318001+00:00",
+           "stale_after": "2026-11-17T00:24:48.467625+00:00",
+           "match_minute": null,
+           "provider_code": "fotmob",
+           "observation_id": "01a16fea-9804-7680-b6fe-95c1ccb960a2",
+           "last_fetched_at": "2026-11-17T00:21:48.467625+00:00",
+           "provider_status": "FT",
+           "semantic_sha256": "cfbd70764877a96d6a1ccc9657cf8b84a7bbc44208b6598cce60000c63d1bdd2",
+           "cache_expires_at": "2026-11-17T00:21:58.467625+00:00",
+           "canonical_status": "FINISHED",
+           "provider_match_id": "5881202",
+           "source_updated_at": null,
+           "result_score_basis": "REGULATION_90",
+           "source_snapshot_id": "8ef07c5c-0f62-54fb-9450-fae8b029c838",
+           "canonical_fixture_id": null,
+           "provider_away_team_id": "8697",
+           "provider_home_team_id": "9905",
+           "provider_away_team_name": "Werder Bremen",
+           "provider_competition_id": "54",
+           "provider_home_team_name": "Mainz 05",
+           "provider_competition_name": "Bundesliga"
+          },
+          "parity_work": [],
+          "latest_review": null,
+          "recovery_work": [],
+          "downstream_work": {
+           "status": "NOT_REQUESTED"
+          },
+          "proposed_action": "Review native IDs and fixture context before choosing a target.",
+          "evidence_version": "8910c562aaaf6f46f471a3cbd50d83972db8d82f447b759cfc3e6d751cbc0cd5"
+         },
+         "reason": "The same match exists as verified fixture FSV Mainz 05 v Werder Bremen (Bundesliga), 2026-10-24 13:30 UTC, FINISHED 2-3 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881202 to it, which retires this provisional duplicate.",
+         "allowed": true,
+         "case_key": "fixture:fotmob:5881202",
+         "candidate": {
+          "fixture_id": "43b7ef48-7b77-5940-a160-43a14b00808f",
+          "source_snapshot_id": "8ef07c5c-0f62-54fb-9450-fae8b029c838"
+         },
+         "qualification": {
+          "proof": {
+           "provider": "fotmob",
+           "fixture_id": "43b7ef48-7b77-5940-a160-43a14b00808f",
+           "input_sha256": "1057f949431199c7a427f5df141eb0c765458d8486295857cf8726f881edfb1a",
+           "provider_match_id": "5881202",
+           "source_snapshot_id": "8ef07c5c-0f62-54fb-9450-fae8b029c838",
+           "source_bytes_verified": 522344
+          },
+          "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+          "status": "QUALIFIED"
+         },
+         "evidence_version": "c4c21c3c4e3caf05354b9e96a5d266351a2879754bc6cbb3fc2471b65d9e9366",
+         "approval_required": true,
+         "downstream_status": "NOT_APPLIED"
+        }
+       },
+       "reason": "The same match exists as verified fixture FSV Mainz 05 v Werder Bremen (Bundesliga), 2026-10-24 13:30 UTC, FINISHED 2-3 at the exact kickoff, with the same score. The existing reviewed-mapping rules qualify binding FotMob match 5881202 to it, which retires this provisional duplicate.",
+       "case_key": "fixture:fotmob:5881202",
+       "event_id": "01a1e72c-68a9-7da2-9766-242f23206a83",
+       "request_id": "7c30a551-f621-50d0-99ac-70286b61af17",
+       "recorded_at": "2026-11-17T01:43:29.705875+00:00",
+       "request_sha256": "822af9e34c000f9ada91350ab7561182744e8b1a9efed66a2f223933d5872529",
+       "evidence_version": "c4c21c3c4e3caf05354b9e96a5d266351a2879754bc6cbb3fc2471b65d9e9366"
+      }
+     }
+    ],
+    "succeeded": 2,
+    "blocked": 0
+   }
+  }
+ }
+]

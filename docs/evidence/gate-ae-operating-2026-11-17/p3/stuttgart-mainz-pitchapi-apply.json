@@ -1,0 +1,265 @@
+[
+ {
+  "requests": [
+   {
+    "action": "RESOLVE_DUPLICATE",
+    "case_key": "fixture:pitchapi:m_00TkE1",
+    "candidate": {
+     "fixture_id": "98c296ef-4111-5547-b54e-003b16842948",
+     "source_snapshot_id": "9e901dc8-fd78-5bc2-86dc-76fd1167d1d6"
+    },
+    "reason": "PitchAPI VfB Stuttgart v Borussia Monchengladbach (Bundesliga) 2026-10-23 18:30 UTC FINISHED 2-3 REGULATION_90 is the verified API-Football fixture 98c296ef at the exact kickoff with the same score; FotMob 5881205 agrees. Retires provisional copy 4358e118 so the FotMob duplicate can resolve.",
+    "evidence_version": "0da6f4699bab2a9605e616322e8a67f1b2b64960fc3d710ddc45ad410cd449ab",
+    "approved": true,
+    "request_id": "a6a86bfd-4646-58db-a610-42daf3a963ee"
+   },
+   {
+    "action": "RESOLVE_DUPLICATE",
+    "case_key": "fixture:pitchapi:m_3xgItg",
+    "candidate": {
+     "fixture_id": "43b7ef48-7b77-5940-a160-43a14b00808f",
+     "source_snapshot_id": "9e901dc8-fd78-5bc2-86dc-76fd1167d1d6"
+    },
+    "reason": "PitchAPI Mainz 05 v Werder Bremen (Bundesliga) 2026-10-24 13:30 UTC FINISHED 2-3 REGULATION_90 is the verified API-Football fixture 43b7ef48 at the exact kickoff with the same score; FotMob 5881202 agrees. Retires provisional copy 20a9d692 so the FotMob duplicate can resolve.",
+    "evidence_version": "f186350ea23c07f8310630fa28dc4f08c7d3f2e9cc921806dc7dc90eeba881a1",
+    "approved": true,
+    "request_id": "a31cfaa6-3863-54ba-8ba9-594061550104"
+   }
+  ],
+  "response": {
+   "status_code": 200,
+   "data": {
+    "items": [
+     {
+      "case_key": "fixture:pitchapi:m_00TkE1",
+      "status": "SUCCEEDED",
+      "event": {
+       "actor": "owner:e1ff84c2db014370",
+       "action": "RESOLVE_DUPLICATE",
+       "detail": {
+        "result": {
+         "status": "APPLIED",
+         "decision": {
+          "status": "RESOLVED",
+          "fixture_id": "98c296ef-4111-5547-b54e-003b16842948"
+         },
+         "downstream_status": "QUEUED; EXISTING_REFRESH_QUEUES_OWN_PUBLICATION",
+         "recovery_request_id": "a6a86bfd-4646-58db-a610-42daf3a963ee"
+        },
+        "preview": {
+         "action": "RESOLVE_DUPLICATE",
+         "detail": {
+          "status": "REVIEW_REQUIRED",
+          "case_key": "fixture:pitchapi:m_00TkE1",
+          "decision": {
+           "reason": "explicit cross-provider evidence required",
+           "evidence": {
+            "rule": "unique_exact_competition_home_away_utc_kickoff_v1",
+            "exact_candidates": [
+             "98c296ef-4111-5547-b54e-003b16842948"
+            ],
+            "nearby_candidates": 87,
+            "provider_away_team": "Borussia M\u00f6nchengladbach",
+            "provider_home_team": "VfB Stuttgart",
+            "provider_competition": "Bundesliga",
+            "kickoff_tolerance_seconds": 1800
+           },
+           "created_at": "2026-11-12T16:01:37.228548+00:00",
+           "decision_id": "01a1d07e-3fcc-7883-9a1e-4be69432814f",
+           "disposition": "REVIEW_REQUIRED",
+           "observed_at": "2026-11-12T16:01:32.285741+00:00",
+           "provider_code": "pitchapi",
+           "semantic_sha256": "0607e46dca32a5922fbbdd07144e56cd48d6b5cf8b4d103b07607b421f042117",
+           "provider_match_id": "m_00TkE1",
+           "source_snapshot_id": "6b5bbe20-06db-5e56-82b3-5acb0ebdb017",
+           "candidate_fixture_id": "98c296ef-4111-5547-b54e-003b16842948"
+          },
+          "observation": {
+           "period": null,
+           "added_time": null,
+           "away_score": 3,
+           "home_score": 2,
+           "kickoff_at": "2026-10-23T18:30:00+00:00",
+           "observed_at": "2026-11-03T01:13:02.803676+00:00",
+           "stale_after": "2026-11-12T16:04:32.285741+00:00",
+           "match_minute": null,
+           "provider_code": "pitchapi",
+           "observation_id": "01a19ef7-d41c-7e6e-8eac-2fdbc90aa726",
+           "last_fetched_at": "2026-11-12T16:01:32.285741+00:00",
+           "provider_status": "finished",
+           "semantic_sha256": "6659d07aeb47d7f30c32f6f3103c42aeea4f84beebe87f2e2e30db8d1c4afb5b",
+           "cache_expires_at": null,
+           "canonical_status": "FINISHED",
+           "provider_match_id": "m_00TkE1",
+           "source_updated_at": null,
+           "result_score_basis": "REGULATION_90",
+           "source_snapshot_id": "9e901dc8-fd78-5bc2-86dc-76fd1167d1d6",
+           "canonical_fixture_id": "4358e118-1f69-53c1-8aab-a27df0a10a60",
+           "provider_away_team_id": "t_2g37DO",
+           "provider_home_team_id": "t_0iJNOA",
+           "provider_away_team_name": "Borussia M\u00f6nchengladbach",
+           "provider_competition_id": "l_1Isor4",
+           "provider_home_team_name": "VfB Stuttgart",
+           "provider_competition_name": "Bundesliga"
+          },
+          "parity_work": [],
+          "latest_review": null,
+          "recovery_work": [],
+          "downstream_work": {
+           "status": "NOT_REQUESTED"
+          },
+          "proposed_action": "Review native IDs and fixture context before choosing a target.",
+          "evidence_version": "3ab094f77a789aa929053873d6c44e751a02b6027bca16cbba31f3ac6ee32b0d"
+         },
+         "reason": "PitchAPI VfB Stuttgart v Borussia Monchengladbach (Bundesliga) 2026-10-23 18:30 UTC FINISHED 2-3 REGULATION_90 is the verified API-Football fixture 98c296ef at the exact kickoff with the same score; FotMob 5881205 agrees. Retires provisional copy 4358e118 so the FotMob duplicate can resolve.",
+         "allowed": true,
+         "case_key": "fixture:pitchapi:m_00TkE1",
+         "candidate": {
+          "fixture_id": "98c296ef-4111-5547-b54e-003b16842948",
+          "source_snapshot_id": "9e901dc8-fd78-5bc2-86dc-76fd1167d1d6"
+         },
+         "qualification": {
+          "proof": {
+           "provider": "pitchapi",
+           "fixture_id": "98c296ef-4111-5547-b54e-003b16842948",
+           "input_sha256": "f2decbfd3307120de4f275e8a2cf8894fdbcb4ff51e12e0a31015e6efecd36b4",
+           "provider_match_id": "m_00TkE1",
+           "source_snapshot_id": "9e901dc8-fd78-5bc2-86dc-76fd1167d1d6",
+           "source_bytes_verified": 34135
+          },
+          "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+          "status": "QUALIFIED"
+         },
+         "evidence_version": "0da6f4699bab2a9605e616322e8a67f1b2b64960fc3d710ddc45ad410cd449ab",
+         "approval_required": true,
+         "downstream_status": "NOT_APPLIED"
+        }
+       },
+       "reason": "PitchAPI VfB Stuttgart v Borussia Monchengladbach (Bundesliga) 2026-10-23 18:30 UTC FINISHED 2-3 REGULATION_90 is the verified API-Football fixture 98c296ef at the exact kickoff with the same score; FotMob 5881205 agrees. Retires provisional copy 4358e118 so the FotMob duplicate can resolve.",
+       "case_key": "fixture:pitchapi:m_00TkE1",
+       "event_id": "01a1e72c-54a3-708a-9bfe-90c350afc0b7",
+       "request_id": "a6a86bfd-4646-58db-a610-42daf3a963ee",
+       "recorded_at": "2026-11-17T01:43:24.579103+00:00",
+       "request_sha256": "bb010114ffbfb9055eb73e739d094f3e2f6f609f784415ab09726eee82d21a51",
+       "evidence_version": "0da6f4699bab2a9605e616322e8a67f1b2b64960fc3d710ddc45ad410cd449ab"
+      }
+     },
+     {
+      "case_key": "fixture:pitchapi:m_3xgItg",
+      "status": "SUCCEEDED",
+      "event": {
+       "actor": "owner:e1ff84c2db014370",
+       "action": "RESOLVE_DUPLICATE",
+       "detail": {
+        "result": {
+         "status": "APPLIED",
+         "decision": {
+          "status": "RESOLVED",
+          "fixture_id": "43b7ef48-7b77-5940-a160-43a14b00808f"
+         },
+         "downstream_status": "QUEUED; EXISTING_REFRESH_QUEUES_OWN_PUBLICATION",
+         "recovery_request_id": "a31cfaa6-3863-54ba-8ba9-594061550104"
+        },
+        "preview": {
+         "action": "RESOLVE_DUPLICATE",
+         "detail": {
+          "status": "REVIEW_REQUIRED",
+          "case_key": "fixture:pitchapi:m_3xgItg",
+          "decision": {
+           "reason": "no exact canonical candidate",
+           "evidence": {
+            "rule": "unique_exact_competition_home_away_utc_kickoff_v1",
+            "exact_candidates": [],
+            "nearby_candidates": 480,
+            "provider_away_team": "Werder Bremen",
+            "provider_home_team": "Mainz 05",
+            "provider_competition": "Bundesliga",
+            "kickoff_tolerance_seconds": 1800
+           },
+           "created_at": "2026-11-12T16:01:37.672062+00:00",
+           "decision_id": "01a1d07e-4188-70b7-891d-5e8ea9fc56d9",
+           "disposition": "REVIEW_REQUIRED",
+           "observed_at": "2026-11-12T16:01:32.285741+00:00",
+           "provider_code": "pitchapi",
+           "semantic_sha256": "af9ac4c7b49bda861a2ccdbcc19429d04b11da630781274f83bda88605631751",
+           "provider_match_id": "m_3xgItg",
+           "source_snapshot_id": "6b5bbe20-06db-5e56-82b3-5acb0ebdb017",
+           "candidate_fixture_id": null
+          },
+          "observation": {
+           "period": null,
+           "added_time": null,
+           "away_score": 3,
+           "home_score": 2,
+           "kickoff_at": "2026-10-24T13:30:00+00:00",
+           "observed_at": "2026-11-03T01:13:02.803676+00:00",
+           "stale_after": "2026-11-12T16:04:32.285741+00:00",
+           "match_minute": null,
+           "provider_code": "pitchapi",
+           "observation_id": "01a19ef7-dcbd-7c2a-aa77-bb636c9240e1",
+           "last_fetched_at": "2026-11-12T16:01:32.285741+00:00",
+           "provider_status": "finished",
+           "semantic_sha256": "156af070cc0c22ab3351410cecde401dee8cdf0c2b0d12f752088fb407c20426",
+           "cache_expires_at": null,
+           "canonical_status": "FINISHED",
+           "provider_match_id": "m_3xgItg",
+           "source_updated_at": null,
+           "result_score_basis": "REGULATION_90",
+           "source_snapshot_id": "9e901dc8-fd78-5bc2-86dc-76fd1167d1d6",
+           "canonical_fixture_id": "20a9d692-30f5-5b00-87fe-8a837b1ac289",
+           "provider_away_team_id": "t_2vkbPM",
+           "provider_home_team_id": "t_3pp390",
+           "provider_away_team_name": "Werder Bremen",
+           "provider_competition_id": "l_1Isor4",
+           "provider_home_team_name": "Mainz 05",
+           "provider_competition_name": "Bundesliga"
+          },
+          "parity_work": [],
+          "latest_review": null,
+          "recovery_work": [],
+          "downstream_work": {
+           "status": "NOT_REQUESTED"
+          },
+          "proposed_action": "Review native IDs and fixture context before choosing a target.",
+          "evidence_version": "61827eaae971c97a88beb19e921e8f3bfe3524a5da4ab801c50b763eaff0c6bd"
+         },
+         "reason": "PitchAPI Mainz 05 v Werder Bremen (Bundesliga) 2026-10-24 13:30 UTC FINISHED 2-3 REGULATION_90 is the verified API-Football fixture 43b7ef48 at the exact kickoff with the same score; FotMob 5881202 agrees. Retires provisional copy 20a9d692 so the FotMob duplicate can resolve.",
+         "allowed": true,
+         "case_key": "fixture:pitchapi:m_3xgItg",
+         "candidate": {
+          "fixture_id": "43b7ef48-7b77-5940-a160-43a14b00808f",
+          "source_snapshot_id": "9e901dc8-fd78-5bc2-86dc-76fd1167d1d6"
+         },
+         "qualification": {
+          "proof": {
+           "provider": "pitchapi",
+           "fixture_id": "43b7ef48-7b77-5940-a160-43a14b00808f",
+           "input_sha256": "06e14eb57b7e72569f8c4edc0a49c5a36a0449ad97bcf577880109af19ca132b",
+           "provider_match_id": "m_3xgItg",
+           "source_snapshot_id": "9e901dc8-fd78-5bc2-86dc-76fd1167d1d6",
+           "source_bytes_verified": 34135
+          },
+          "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+          "status": "QUALIFIED"
+         },
+         "evidence_version": "f186350ea23c07f8310630fa28dc4f08c7d3f2e9cc921806dc7dc90eeba881a1",
+         "approval_required": true,
+         "downstream_status": "NOT_APPLIED"
+        }
+       },
+       "reason": "PitchAPI Mainz 05 v Werder Bremen (Bundesliga) 2026-10-24 13:30 UTC FINISHED 2-3 REGULATION_90 is the verified API-Football fixture 43b7ef48 at the exact kickoff with the same score; FotMob 5881202 agrees. Retires provisional copy 20a9d692 so the FotMob duplicate can resolve.",
+       "case_key": "fixture:pitchapi:m_3xgItg",
+       "event_id": "01a1e72c-5971-7772-a9d1-e41888a01ea1",
+       "request_id": "a31cfaa6-3863-54ba-8ba9-594061550104",
+       "recorded_at": "2026-11-17T01:43:25.80951+00:00",
+       "request_sha256": "4bba050259ebe427b3fb3308c6de11afa13ac754982b2652c1a3fc8757a17fa5",
+       "evidence_version": "f186350ea23c07f8310630fa28dc4f08c7d3f2e9cc921806dc7dc90eeba881a1"
+      }
+     }
+    ],
+    "succeeded": 2,
+    "blocked": 0
+   }
+  }
+ }
+]

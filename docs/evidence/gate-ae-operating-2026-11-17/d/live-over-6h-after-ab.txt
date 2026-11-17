@@ -1,0 +1,29 @@
+BEGIN
+fixture_id|kickoff_at|comp|country|home|away|bindings|recovery
+364c86b9-8af2-5017-a119-47c3777fca9d|2026-10-14|1. Lig|Turkey|Ümraniyespor|Boluspor|api_football:1585788 fotmob:5908659|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-22/OUTSIDE_PROVIDER_DATE_WINDOW ; fotmob/NOT_RETURNED/n=1/next=2026-11-17/
+e1a1aa35-a551-5876-b349-a5f0f1fb8e41|2026-10-14|Copa Federacion|Spain|Recreativo Huelva|Navalcarnero|api_football:1643461|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-22/OUTSIDE_PROVIDER_DATE_WINDOW
+1e3cdb02-c47c-5aba-80b9-e8da73a2c684|2026-10-14|Copa Venezuela|Venezuela|Aragua FC|Caracas FC|api_football:1560845|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-22/OUTSIDE_PROVIDER_DATE_WINDOW
+706ed57c-bea3-5cbb-afcc-48a9a4a0ed78|2026-10-14|Copa Venezuela|Venezuela|Club Atletico Barinas|Real Frontera|api_football:1560846|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-22/OUTSIDE_PROVIDER_DATE_WINDOW
+c0e3de35-63e5-538b-9c35-4eeb8ac49235|2026-10-14|Copa Venezuela|Venezuela|Atletico Avila FC|Anzoátegui FC|api_football:1560847|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-22/OUTSIDE_PROVIDER_DATE_WINDOW
+279a590d-c201-5202-bfff-41c5bcc1df8b|2026-10-14|Copa Venezuela|Venezuela|Atletico el Vigia FC|Zamora FC|api_football:1560849|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-22/OUTSIDE_PROVIDER_DATE_WINDOW
+cb02f88e-5a44-5c0c-b96b-03554da168aa|2026-10-14|Copa Venezuela|Venezuela|Trujillanos FC|Rayo Zuliano|api_football:1560853|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-22/OUTSIDE_PROVIDER_DATE_WINDOW
+7a9e035f-dbd3-57df-8e11-0aff619f8dd9|2026-10-14|Copa Venezuela|Venezuela|Yaracuyanos FC|Fundación Lara Deportiva|api_football:1560854|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-22/OUTSIDE_PROVIDER_DATE_WINDOW
+c2afa048-3e39-543d-9fa9-d4502af4cd93|2026-11-01|Liga Profesional Argentina|Argentina|Lanus|Gimnasia M.|api_football:1493221|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-21/OUTSIDE_PROVIDER_DATE_WINDOW
+c3a27ad3-3b5a-5c48-a406-6c53282aedb7|2026-11-04|Primera A|Colombia|Cucuta|Santa Fe|api_football:1549845|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-21/OUTSIDE_PROVIDER_DATE_WINDOW
+ea52b28c-56be-5b1d-b1fa-92614c84fd6d|2026-11-08|Tercera División RFEF - Group 8|Spain|Arandina|La Virgen del Camino|api_football:1614927|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-21/OUTSIDE_PROVIDER_DATE_WINDOW
+11696db4-7266-540b-9983-1cedaa2e0d38|2026-11-08|Nacional B|Bolivia|CD IN San Juan FC|Virginia|api_football:1649126|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-21/OUTSIDE_PROVIDER_DATE_WINDOW
+97348236-c2a8-56ee-820e-2287fb83faa3|2026-11-08|Segunda División|Chile|Provincial Ovalle|Santiago Morning|api_football:1600695|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-21/OUTSIDE_PROVIDER_DATE_WINDOW
+293b5b99-2efb-5d1c-85b0-88496e7f3b67|2026-11-08|Segunda División|Venezuela|Aragua FC|Yaracuyanos FC|api_football:1647467|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-21/OUTSIDE_PROVIDER_DATE_WINDOW
+396623a4-a639-5b7c-8f44-5598ccd8cb90|2026-11-08|Segunda División|Venezuela|Monagas II|Urena SC|api_football:1647468|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-21/OUTSIDE_PROVIDER_DATE_WINDOW
+d7260547-8777-54e8-ac43-5e5c78deb614|2026-11-08|Premier League|Mauritania|Chemal|AC Douane|api_football:1648440|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-21/OUTSIDE_PROVIDER_DATE_WINDOW
+31eb952a-4321-517b-a7ac-f4800d652bd8|2026-11-08|Liga 3|Portugal|Pacos Ferreira|Trofense|api_football:1597812|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-21/OUTSIDE_PROVIDER_DATE_WINDOW
+896a94d1-89a3-5e9b-8a94-6ae01a994cc8|2026-11-08|Segunda División|Chile|Lota Schwager|Colina|api_football:1600694|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-21/OUTSIDE_PROVIDER_DATE_WINDOW
+3caad2c4-a0d5-5a5b-b6d8-bab016261502|2026-11-08|Copa Santa Catarina|Brazil|Marcílio Dias|Figueirense|api_football:1648442|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-21/OUTSIDE_PROVIDER_DATE_WINDOW
+8a4c738f-76e8-5a47-a999-200bc382b4dd|2026-11-08|Premier League|Jamaica|Portmore United|Tru-Juice|api_football:1648484|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-21/OUTSIDE_PROVIDER_DATE_WINDOW
+49c27dc2-8dcf-5422-9de2-3098052c7fd8|2026-11-08|Premier League|Jamaica|Humble Lions|Cavalier|api_football:1649054|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-21/OUTSIDE_PROVIDER_DATE_WINDOW
+72d35479-c015-502f-8039-ef479997d13a|2026-11-08|Premier League|Jamaica|Montego Bay United|Molynes United|api_football:1649424|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-21/OUTSIDE_PROVIDER_DATE_WINDOW
+3230f069-8402-5d66-8d3a-1d9c3159eaed|2026-11-08|Premier League|Jamaica|Mount Pleasant Academy|Tivoli Gardens|api_football:1649425|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-21/OUTSIDE_PROVIDER_DATE_WINDOW
+924e0682-fe77-55f2-842f-f11dc28384f6|2026-11-08|Premier League|Jamaica|Treasure Beach|Dunbeholden|api_football:1649426|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-21/OUTSIDE_PROVIDER_DATE_WINDOW
+4ab09121-8a57-5f57-ae4f-af88c1618328|2026-11-14|Primera Nacional|Argentina|Deportivo Madryn|Deportivo Maipu|api_football:1648402|api_football/PROVIDER_UNAVAILABLE/n=1/next=2026-11-23/OUTSIDE_PROVIDER_DATE_WINDOW
+(25 rows)
+ROLLBACK

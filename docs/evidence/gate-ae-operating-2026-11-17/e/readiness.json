@@ -1,0 +1,13 @@
+{"checked_at":"2026-11-17T01:45:00Z",
+ "target_window":"2026-11-17T18:45Z/2026-11-17T22:45Z",
+ "target_window_fixtures":19,"target_window_fotmob_bound":19,"target_window_pitchapi_bound":0,
+ "target_window_competitions":["Friendlies (World)","Lowland League (Scotland)","National League North/South (England)","Southern League Premier Central/South (England)"],
+ "verdict":"NOT_SUITABLE: PitchAPI lists none of these matches; fallback polling would select zero fixtures and the recovery criterion could only be INCONCLUSIVE",
+ "pitchapi_listed_next_48h":10,
+ "next_window":"2026-11-18T22:15Z/2026-11-19T02:15Z",
+ "next_window_candidates":[
+  {"pitchapi":"m_4Ny7vk","match":"Coritiba v Santos","kickoff":"2026-11-18T22:30Z","identity":"VERIFIED","bindings":"pitchapi,fotmob"},
+  {"pitchapi":"m_1yoMGk","match":"Remo v Chapecoense","kickoff":"2026-11-18T23:00Z","identity":"VERIFIED","bindings":"pitchapi"},
+  {"pitchapi":"m_33Sg8S","match":"Cruzeiro v Palmeiras","kickoff":"2026-11-18T23:30Z","identity":"VERIFIED","bindings":"pitchapi"},
+  {"pitchapi":"m_0AYEfd","match":"Flamengo v Athletico Paranaense","kickoff":"2026-11-18T23:30Z","identity":"VERIFIED","bindings":"pitchapi"}],
+ "activation":"requires explicit owner approval at the window; MATCHFORGE_PITCHAPI_LIVE_ENABLED is read at API start, so enabling and disabling each need a stack restart"}

@@ -1,0 +1,786 @@
+[
+ {
+  "request": {
+   "case_key": "fixture:pitchapi:m_0smEef",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "c87dcb3b-42ca-5e74-bb97-4de092937038",
+    "source_snapshot_id": "7d5dc3b5-83ba-5319-84cd-075a7725b9b7"
+   },
+   "reason": "pitchapi match Universitario de Vinto v Always Ready (Primera Division), 2026-11-01 23:30 UTC, FINISHED 1-3 is the verified fixture Universitario de Vinto v Always Ready (Primera Divisi\u00f3n, Bolivia), 2026-11-01 23:30 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:pitchapi:m_0smEef",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:pitchapi:m_0smEef",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-01T23:30:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "l_4dzm4e"
+      },
+      "created_at": "2026-11-02T04:37:35.572502+00:00",
+      "decision_id": "01a19a8c-68d4-77fa-9ffd-206a6c393650",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-02T04:37:31.167255+00:00",
+      "provider_code": "pitchapi",
+      "semantic_sha256": "de8c7d4c725ba56dce5d87bbe107db7bf6eb86e9dd4799b9bfe10541fc8683b1",
+      "provider_match_id": "m_0smEef",
+      "source_snapshot_id": "f57977e5-0908-5191-b74a-3d936a123806",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": null,
+      "added_time": null,
+      "away_score": 3,
+      "home_score": 1,
+      "kickoff_at": "2026-11-01T23:30:00+00:00",
+      "observed_at": "2026-11-02T01:31:56.657497+00:00",
+      "stale_after": "2026-11-02T21:11:04.69548+00:00",
+      "match_minute": null,
+      "provider_code": "pitchapi",
+      "observation_id": "01a199e2-87a6-74c7-97c2-1ed661a47b25",
+      "last_fetched_at": "2026-11-02T21:08:04.69548+00:00",
+      "provider_status": "finished",
+      "semantic_sha256": "80ca648c706715b98041fc95151dac8e045a3258ee400279135e79201e5b25d7",
+      "cache_expires_at": null,
+      "canonical_status": "FINISHED",
+      "provider_match_id": "m_0smEef",
+      "source_updated_at": null,
+      "result_score_basis": "UNKNOWN",
+      "source_snapshot_id": "7d5dc3b5-83ba-5319-84cd-075a7725b9b7",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "t_0GiY2M",
+      "provider_home_team_id": "t_2txXQc",
+      "provider_away_team_name": "Always Ready",
+      "provider_competition_id": "l_4dzm4e",
+      "provider_home_team_name": "Universitario de Vinto",
+      "provider_competition_name": "Primera Division"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "a596869da569df4e1376e15210aa88e40d4caa1c702408a690c5eaede905b6ab"
+    },
+    "candidate": {
+     "fixture_id": "c87dcb3b-42ca-5e74-bb97-4de092937038",
+     "source_snapshot_id": "7d5dc3b5-83ba-5319-84cd-075a7725b9b7"
+    },
+    "reason": "pitchapi match Universitario de Vinto v Always Ready (Primera Division), 2026-11-01 23:30 UTC, FINISHED 1-3 is the verified fixture Universitario de Vinto v Always Ready (Primera Divisi\u00f3n, Bolivia), 2026-11-01 23:30 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "pitchapi",
+      "provider_match_id": "m_0smEef",
+      "fixture_id": "c87dcb3b-42ca-5e74-bb97-4de092937038",
+      "source_snapshot_id": "7d5dc3b5-83ba-5319-84cd-075a7725b9b7",
+      "input_sha256": "8bc629c59fc8fc7e42f40dc4c29f47e2a1337209122546c47f66bf32e141e171",
+      "source_bytes_verified": 114290
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "e3cd0e6faa6b43117c4f9cecc651fabd98ac86cd1c659a9e93b3eb58db63b2f4"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:pitchapi:m_3XA1RL",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "479dfd02-ab3c-5c9f-b277-4d230039f7ce",
+    "source_snapshot_id": "034c768a-7def-5af0-a98c-1afb66b32800"
+   },
+   "reason": "pitchapi match Bol\u00edvar v The Strongest (Primera Division), 2026-11-08 21:15 UTC, FINISHED 1-0 is the verified fixture Bol\u00edvar v The Strongest (Primera Divisi\u00f3n, Bolivia), 2026-11-08 21:15 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:pitchapi:m_3XA1RL",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:pitchapi:m_3XA1RL",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-08T21:15:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "l_4dzm4e"
+      },
+      "created_at": "2026-11-09T22:49:01.829257+00:00",
+      "decision_id": "01a1c280-2a85-7405-9c33-25fe1a6026b1",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-09T22:48:54.45231+00:00",
+      "provider_code": "pitchapi",
+      "semantic_sha256": "f9e311089f980b00d999440b4fdf3db7a0da357b086c084230f79ebd5f1e25d3",
+      "provider_match_id": "m_3XA1RL",
+      "source_snapshot_id": "b0081619-34d5-5540-9feb-da7851b127b5",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": null,
+      "added_time": null,
+      "away_score": 0,
+      "home_score": 1,
+      "kickoff_at": "2026-11-08T21:15:00+00:00",
+      "observed_at": "2026-11-09T04:59:44.966622+00:00",
+      "stale_after": "2026-11-09T23:02:55.719716+00:00",
+      "match_minute": null,
+      "provider_code": "pitchapi",
+      "observation_id": "01a1bead-4e8e-7f03-b457-7137bdd98a1e",
+      "last_fetched_at": "2026-11-09T22:59:55.719716+00:00",
+      "provider_status": "finished",
+      "semantic_sha256": "9dc6a9f10517266716ca1232ab491ccf78d195e698c5f9e31183a1a786a59448",
+      "cache_expires_at": null,
+      "canonical_status": "FINISHED",
+      "provider_match_id": "m_3XA1RL",
+      "source_updated_at": null,
+      "result_score_basis": "UNKNOWN",
+      "source_snapshot_id": "034c768a-7def-5af0-a98c-1afb66b32800",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "t_3mlLHR",
+      "provider_home_team_id": "t_1jcxsO",
+      "provider_away_team_name": "The Strongest",
+      "provider_competition_id": "l_4dzm4e",
+      "provider_home_team_name": "Bol\u00edvar",
+      "provider_competition_name": "Primera Division"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "d534aa22731530ad5afd522d49839a619f6aa6e9ddd7aff0422e392a97fe37ab"
+    },
+    "candidate": {
+     "fixture_id": "479dfd02-ab3c-5c9f-b277-4d230039f7ce",
+     "source_snapshot_id": "034c768a-7def-5af0-a98c-1afb66b32800"
+    },
+    "reason": "pitchapi match Bol\u00edvar v The Strongest (Primera Division), 2026-11-08 21:15 UTC, FINISHED 1-0 is the verified fixture Bol\u00edvar v The Strongest (Primera Divisi\u00f3n, Bolivia), 2026-11-08 21:15 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "pitchapi",
+      "provider_match_id": "m_3XA1RL",
+      "fixture_id": "479dfd02-ab3c-5c9f-b277-4d230039f7ce",
+      "source_snapshot_id": "034c768a-7def-5af0-a98c-1afb66b32800",
+      "input_sha256": "52f2217c035aab2803da190e72b0fc4f41748d8aca353a8847aa698b5dccacef",
+      "source_bytes_verified": 139288
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "8efeca8d4a76dd918222da9f9efa0a51930f072b207b49bb080d8db8cea888b7"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:pitchapi:m_1FwCGv",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "aa501a63-60f2-586f-9f06-af0358fe6759",
+    "source_snapshot_id": "034c768a-7def-5af0-a98c-1afb66b32800"
+   },
+   "reason": "pitchapi match Atl\u00e9tico Madrid v Barcelona (LaLiga), 2026-11-08 20:00 UTC, FINISHED 1-2 is the verified fixture Atletico Madrid v Barcelona (La Liga, Spain), 2026-11-08 20:00 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:pitchapi:m_1FwCGv",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:pitchapi:m_1FwCGv",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-08T20:00:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "l_0ErfuF"
+      },
+      "created_at": "2026-11-09T22:49:01.456831+00:00",
+      "decision_id": "01a1c280-2910-7cf8-a31b-648593f4bac5",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-09T22:48:54.45231+00:00",
+      "provider_code": "pitchapi",
+      "semantic_sha256": "5ed832c4a8f3227cd694de125d36a7ead30fef3fdd9bcb9cc6b98125c07f97eb",
+      "provider_match_id": "m_1FwCGv",
+      "source_snapshot_id": "b0081619-34d5-5540-9feb-da7851b127b5",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": null,
+      "added_time": null,
+      "away_score": 2,
+      "home_score": 1,
+      "kickoff_at": "2026-11-08T20:00:00+00:00",
+      "observed_at": "2026-11-09T04:59:44.966622+00:00",
+      "stale_after": "2026-11-09T23:02:55.719716+00:00",
+      "match_minute": null,
+      "provider_code": "pitchapi",
+      "observation_id": "01a1bead-4ddb-7023-b6cc-3ecf0d68f8b6",
+      "last_fetched_at": "2026-11-09T22:59:55.719716+00:00",
+      "provider_status": "finished",
+      "semantic_sha256": "c7c97f5aaba09542723eb0cb28285e33361b9923087162572a039847097f9bef",
+      "cache_expires_at": null,
+      "canonical_status": "FINISHED",
+      "provider_match_id": "m_1FwCGv",
+      "source_updated_at": null,
+      "result_score_basis": "UNKNOWN",
+      "source_snapshot_id": "034c768a-7def-5af0-a98c-1afb66b32800",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "t_32jSEF",
+      "provider_home_team_id": "t_3NIiXl",
+      "provider_away_team_name": "Barcelona",
+      "provider_competition_id": "l_0ErfuF",
+      "provider_home_team_name": "Atl\u00e9tico Madrid",
+      "provider_competition_name": "LaLiga"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "76342643df72ee57cf4c9842ccd5cd1365378ac6ebc8974364e830e0a45fcaa0"
+    },
+    "candidate": {
+     "fixture_id": "aa501a63-60f2-586f-9f06-af0358fe6759",
+     "source_snapshot_id": "034c768a-7def-5af0-a98c-1afb66b32800"
+    },
+    "reason": "pitchapi match Atl\u00e9tico Madrid v Barcelona (LaLiga), 2026-11-08 20:00 UTC, FINISHED 1-2 is the verified fixture Atletico Madrid v Barcelona (La Liga, Spain), 2026-11-08 20:00 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "pitchapi",
+      "provider_match_id": "m_1FwCGv",
+      "fixture_id": "aa501a63-60f2-586f-9f06-af0358fe6759",
+      "source_snapshot_id": "034c768a-7def-5af0-a98c-1afb66b32800",
+      "input_sha256": "8cdb166fdf0b26a5bf426693bc921d781e54918785eed46d924080adf9f0dbde",
+      "source_bytes_verified": 139288
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "8dcb948b8db92db79f3d5b7aa639bf7a2e2202c497ee774cb331b6c6c2b32df1"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:pitchapi:m_3eJKmP",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "8d01630f-a557-55df-bc00-c1be3ad8ae48",
+    "source_snapshot_id": "034c768a-7def-5af0-a98c-1afb66b32800"
+   },
+   "reason": "pitchapi match Blooming v Oriente Petrolero (Primera Division), 2026-11-08 23:30 UTC, FINISHED 0-1 is the verified fixture Blooming v Oriente Petrolero (Primera Divisi\u00f3n, Bolivia), 2026-11-08 23:30 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:pitchapi:m_3eJKmP",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:pitchapi:m_3eJKmP",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-08T23:30:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "l_4dzm4e"
+      },
+      "created_at": "2026-11-09T22:49:02.008566+00:00",
+      "decision_id": "01a1c280-2b38-78d7-af6c-9a8ca7fd894a",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-09T22:48:54.45231+00:00",
+      "provider_code": "pitchapi",
+      "semantic_sha256": "f555c1059d1cb5f51b646820d3a571dd6eb438594feb8b6400d15bf832f7ab53",
+      "provider_match_id": "m_3eJKmP",
+      "source_snapshot_id": "b0081619-34d5-5540-9feb-da7851b127b5",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": null,
+      "added_time": null,
+      "away_score": 1,
+      "home_score": 0,
+      "kickoff_at": "2026-11-08T23:30:00+00:00",
+      "observed_at": "2026-11-09T04:59:44.966622+00:00",
+      "stale_after": "2026-11-09T23:02:55.719716+00:00",
+      "match_minute": null,
+      "provider_code": "pitchapi",
+      "observation_id": "01a1bead-4eed-7ea2-aa5a-d5347658bf4b",
+      "last_fetched_at": "2026-11-09T22:59:55.719716+00:00",
+      "provider_status": "finished",
+      "semantic_sha256": "4aa10d9db089472a8242e144090cc143d49bee13e70f027c526878cd47d01cb5",
+      "cache_expires_at": null,
+      "canonical_status": "FINISHED",
+      "provider_match_id": "m_3eJKmP",
+      "source_updated_at": null,
+      "result_score_basis": "UNKNOWN",
+      "source_snapshot_id": "034c768a-7def-5af0-a98c-1afb66b32800",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "t_23gU3Q",
+      "provider_home_team_id": "t_4VgACE",
+      "provider_away_team_name": "Oriente Petrolero",
+      "provider_competition_id": "l_4dzm4e",
+      "provider_home_team_name": "Blooming",
+      "provider_competition_name": "Primera Division"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "3c987877a1f691dbe8d3137026a55ae0d62b7f949e03087a0f6b66b3229e37ac"
+    },
+    "candidate": {
+     "fixture_id": "8d01630f-a557-55df-bc00-c1be3ad8ae48",
+     "source_snapshot_id": "034c768a-7def-5af0-a98c-1afb66b32800"
+    },
+    "reason": "pitchapi match Blooming v Oriente Petrolero (Primera Division), 2026-11-08 23:30 UTC, FINISHED 0-1 is the verified fixture Blooming v Oriente Petrolero (Primera Divisi\u00f3n, Bolivia), 2026-11-08 23:30 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "pitchapi",
+      "provider_match_id": "m_3eJKmP",
+      "fixture_id": "8d01630f-a557-55df-bc00-c1be3ad8ae48",
+      "source_snapshot_id": "034c768a-7def-5af0-a98c-1afb66b32800",
+      "input_sha256": "d680530d48816fac8e278b339de74362e3cc13303d8b05cef6b84ae2bf9ddaaa",
+      "source_bytes_verified": 139288
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "3a8a0deefba3403064a60d41fd5b81d8b4b71f622fc5f9716741bb6e759c97b9"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:pitchapi:m_3PJfjK",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_LIVE_COVERAGE",
+   "candidate": {
+    "fixture_id": "69d1cebb-4f87-501c-9c6d-c851269dfe39",
+    "source_snapshot_id": "85a5179f-ba91-53cb-81e5-81d0463cc491"
+   },
+   "reason": "pitchapi match Atl\u00e9tico Nacional v Once Caldas (Primera A), 2026-11-14 20:30 UTC, FINISHED 1-1 is the verified fixture Atletico Nacional v Once Caldas (Primera A, Colombia), 2026-11-14 20:30 UTC, FINISHED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:pitchapi:m_3PJfjK",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:pitchapi:m_3PJfjK",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-14T20:30:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "l_1xXulJ"
+      },
+      "created_at": "2026-11-15T01:31:38.098704+00:00",
+      "decision_id": "01a1dcd4-d4f2-7b35-aa53-6abaf11a61c7",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-15T01:31:36.440383+00:00",
+      "provider_code": "pitchapi",
+      "semantic_sha256": "bd3a8dda5a71bbb3c6c1ea6caf6e8c27d4fdb2ee27b62ef31bbbe3f5b8df756a",
+      "provider_match_id": "m_3PJfjK",
+      "source_snapshot_id": "de317b88-4376-5f11-8e6a-ad0b69fa6bf1",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": null,
+      "added_time": null,
+      "away_score": 1,
+      "home_score": 1,
+      "kickoff_at": "2026-11-14T20:30:00+00:00",
+      "observed_at": "2026-11-14T23:01:07.734273+00:00",
+      "stale_after": "2026-11-15T22:05:59.666089+00:00",
+      "match_minute": null,
+      "provider_code": "pitchapi",
+      "observation_id": "01a1dc4b-8af2-7e72-91c1-9275cbb87311",
+      "last_fetched_at": "2026-11-15T22:02:59.666089+00:00",
+      "provider_status": "finished",
+      "semantic_sha256": "d4e26fd1c03642a6108f167345124e03ea9d362870b5722d1efc996acb58f10a",
+      "cache_expires_at": null,
+      "canonical_status": "FINISHED",
+      "provider_match_id": "m_3PJfjK",
+      "source_updated_at": null,
+      "result_score_basis": "UNKNOWN",
+      "source_snapshot_id": "85a5179f-ba91-53cb-81e5-81d0463cc491",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "t_3idn4G",
+      "provider_home_team_id": "t_4aSn3l",
+      "provider_away_team_name": "Once Caldas",
+      "provider_competition_id": "l_1xXulJ",
+      "provider_home_team_name": "Atl\u00e9tico Nacional",
+      "provider_competition_name": "Primera A"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "ebd45d0238aa25548a3956060d7d6e8381ca840598ac59a84936a528c695b1cd"
+    },
+    "candidate": {
+     "fixture_id": "69d1cebb-4f87-501c-9c6d-c851269dfe39",
+     "source_snapshot_id": "85a5179f-ba91-53cb-81e5-81d0463cc491"
+    },
+    "reason": "pitchapi match Atl\u00e9tico Nacional v Once Caldas (Primera A), 2026-11-14 20:30 UTC, FINISHED 1-1 is the verified fixture Atletico Nacional v Once Caldas (Primera A, Colombia), 2026-11-14 20:30 UTC, FINISHED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "pitchapi",
+      "provider_match_id": "m_3PJfjK",
+      "fixture_id": "69d1cebb-4f87-501c-9c6d-c851269dfe39",
+      "source_snapshot_id": "85a5179f-ba91-53cb-81e5-81d0463cc491",
+      "input_sha256": "59f9b3423206fee866e5206b86af8d24f7b5de1da04f30353366650dc251dc97",
+      "source_bytes_verified": 34906
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "951d3812392c69a79703ef33efdee632589beb3f915cc5cc67173d0ce29bee94"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:pitchapi:m_2GcM29",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_LIVE_COVERAGE",
+   "candidate": {
+    "fixture_id": "6c0a04c5-fca1-59e6-bece-a18e3d5750ac",
+    "source_snapshot_id": "85a5179f-ba91-53cb-81e5-81d0463cc491"
+   },
+   "reason": "pitchapi match \u00c1guilas Doradas v Independiente Medell\u00edn (Primera A), 2026-11-14 20:30 UTC, FINISHED 0-1 is the verified fixture \u00c1guilas Doradas v Independiente Medellin (Primera A, Colombia), 2026-11-14 20:30 UTC, FINISHED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:pitchapi:m_2GcM29",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:pitchapi:m_2GcM29",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-14T20:30:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "l_1xXulJ"
+      },
+      "created_at": "2026-11-15T01:31:38.12394+00:00",
+      "decision_id": "01a1dcd4-d50b-7eb7-af52-3221287718a3",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-15T01:31:36.440383+00:00",
+      "provider_code": "pitchapi",
+      "semantic_sha256": "dfdabe3cb55dd32f343bb9c9d21d9b82530ecb5d943f98475f704c409f53f85f",
+      "provider_match_id": "m_2GcM29",
+      "source_snapshot_id": "de317b88-4376-5f11-8e6a-ad0b69fa6bf1",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": null,
+      "added_time": null,
+      "away_score": 1,
+      "home_score": 0,
+      "kickoff_at": "2026-11-14T20:30:00+00:00",
+      "observed_at": "2026-11-14T23:01:07.734273+00:00",
+      "stale_after": "2026-11-15T22:05:59.666089+00:00",
+      "match_minute": null,
+      "provider_code": "pitchapi",
+      "observation_id": "01a1dc4b-8b55-72fa-9c52-afc149d23324",
+      "last_fetched_at": "2026-11-15T22:02:59.666089+00:00",
+      "provider_status": "finished",
+      "semantic_sha256": "6e996f1f7c17ef11d008cdc37a53f4c2a486ebf99f3bb535766eeeaf414698a0",
+      "cache_expires_at": null,
+      "canonical_status": "FINISHED",
+      "provider_match_id": "m_2GcM29",
+      "source_updated_at": null,
+      "result_score_basis": "UNKNOWN",
+      "source_snapshot_id": "85a5179f-ba91-53cb-81e5-81d0463cc491",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "t_0QtHWr",
+      "provider_home_team_id": "t_3EuOhI",
+      "provider_away_team_name": "Independiente Medell\u00edn",
+      "provider_competition_id": "l_1xXulJ",
+      "provider_home_team_name": "\u00c1guilas Doradas",
+      "provider_competition_name": "Primera A"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "d4d98b97832101324f7c24682641a09a386f5a8d0fd1b11e03d3b4d8e2411722"
+    },
+    "candidate": {
+     "fixture_id": "6c0a04c5-fca1-59e6-bece-a18e3d5750ac",
+     "source_snapshot_id": "85a5179f-ba91-53cb-81e5-81d0463cc491"
+    },
+    "reason": "pitchapi match \u00c1guilas Doradas v Independiente Medell\u00edn (Primera A), 2026-11-14 20:30 UTC, FINISHED 0-1 is the verified fixture \u00c1guilas Doradas v Independiente Medellin (Primera A, Colombia), 2026-11-14 20:30 UTC, FINISHED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "pitchapi",
+      "provider_match_id": "m_2GcM29",
+      "fixture_id": "6c0a04c5-fca1-59e6-bece-a18e3d5750ac",
+      "source_snapshot_id": "85a5179f-ba91-53cb-81e5-81d0463cc491",
+      "input_sha256": "d5f930a45ea9101fbd9dc3aea30ae127190c141d278f4f6aa9aad2bfc8ed92d4",
+      "source_bytes_verified": 34906
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "1252ba8269b0b55a5651b14b28f381f629f93ca01182bc881b29a3ba96ffbc27"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:pitchapi:m_3553GR",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_LIVE_COVERAGE",
+   "candidate": {
+    "fixture_id": "c6f66c64-7a7a-5998-a603-b36d17de0752",
+    "source_snapshot_id": "85a5179f-ba91-53cb-81e5-81d0463cc491"
+   },
+   "reason": "pitchapi match Deportivo Cali v Deportes Tolima (Primera A), 2026-11-14 20:30 UTC, FINISHED 2-2 is the verified fixture Deportivo Cali v Deportes Tolima (Primera A, Colombia), 2026-11-14 20:30 UTC, FINISHED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:pitchapi:m_3553GR",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:pitchapi:m_3553GR",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-14T20:30:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "l_1xXulJ"
+      },
+      "created_at": "2026-11-15T01:31:38.072525+00:00",
+      "decision_id": "01a1dcd4-d4d8-7848-bc21-7f7d47f8c41d",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-15T01:31:36.440383+00:00",
+      "provider_code": "pitchapi",
+      "semantic_sha256": "37bcec1359ca7fc0d5fdd804e22e6f99e07bdeace1452886f08b807c909f2501",
+      "provider_match_id": "m_3553GR",
+      "source_snapshot_id": "de317b88-4376-5f11-8e6a-ad0b69fa6bf1",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": null,
+      "added_time": null,
+      "away_score": 2,
+      "home_score": 2,
+      "kickoff_at": "2026-11-14T20:30:00+00:00",
+      "observed_at": "2026-11-14T23:01:07.734273+00:00",
+      "stale_after": "2026-11-15T22:05:59.666089+00:00",
+      "match_minute": null,
+      "provider_code": "pitchapi",
+      "observation_id": "01a1dc4b-89cc-7cbe-88c3-06a997730b7d",
+      "last_fetched_at": "2026-11-15T22:02:59.666089+00:00",
+      "provider_status": "finished",
+      "semantic_sha256": "3d5540a4f8d1e670d5e6a299094a68f14e6a603d7153f2d58c20872944f5df57",
+      "cache_expires_at": null,
+      "canonical_status": "FINISHED",
+      "provider_match_id": "m_3553GR",
+      "source_updated_at": null,
+      "result_score_basis": "UNKNOWN",
+      "source_snapshot_id": "85a5179f-ba91-53cb-81e5-81d0463cc491",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "t_1i2qBQ",
+      "provider_home_team_id": "t_1WFtlA",
+      "provider_away_team_name": "Deportes Tolima",
+      "provider_competition_id": "l_1xXulJ",
+      "provider_home_team_name": "Deportivo Cali",
+      "provider_competition_name": "Primera A"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "24d690e473a2b2f06b3b3d0146e39c83f1796faf16300c4e794247003effdc26"
+    },
+    "candidate": {
+     "fixture_id": "c6f66c64-7a7a-5998-a603-b36d17de0752",
+     "source_snapshot_id": "85a5179f-ba91-53cb-81e5-81d0463cc491"
+    },
+    "reason": "pitchapi match Deportivo Cali v Deportes Tolima (Primera A), 2026-11-14 20:30 UTC, FINISHED 2-2 is the verified fixture Deportivo Cali v Deportes Tolima (Primera A, Colombia), 2026-11-14 20:30 UTC, FINISHED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "pitchapi",
+      "provider_match_id": "m_3553GR",
+      "fixture_id": "c6f66c64-7a7a-5998-a603-b36d17de0752",
+      "source_snapshot_id": "85a5179f-ba91-53cb-81e5-81d0463cc491",
+      "input_sha256": "decb8f98e3531a461c99af762954fe1f71b6ff14d031e2e566c7113060759e3a",
+      "source_bytes_verified": 34906
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "2158aa7bf90332fb438aeaeec37b1f218ba15e50e9f8240600c74f34e8773254"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:pitchapi:m_1w9EeS",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_LIVE_COVERAGE",
+   "candidate": {
+    "fixture_id": "50fdb208-5ff8-573c-9829-bd63351cb5c5",
+    "source_snapshot_id": "deefb768-8e4b-5d3d-9c65-fe6a9a56bd14"
+   },
+   "reason": "pitchapi match Deportivo Pereira v Am\u00e9rica de Cali (Primera A), 2026-11-14 20:30 UTC, FINISHED 0-2 is the verified fixture Deportivo Pereira v America de Cali (Primera A, Colombia), 2026-11-14 20:30 UTC, FINISHED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:pitchapi:m_1w9EeS",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:pitchapi:m_1w9EeS",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-14T20:30:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "l_1xXulJ"
+      },
+      "created_at": "2026-11-15T01:31:38.178795+00:00",
+      "decision_id": "01a1dcd4-d542-7c7a-9430-c57d615f3cd5",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-15T01:31:36.440383+00:00",
+      "provider_code": "pitchapi",
+      "semantic_sha256": "a46ad32776f04633fff05b8382ea1d0828cdc85906d77775909bc463520345ae",
+      "provider_match_id": "m_1w9EeS",
+      "source_snapshot_id": "de317b88-4376-5f11-8e6a-ad0b69fa6bf1",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": null,
+      "added_time": null,
+      "away_score": 2,
+      "home_score": 0,
+      "kickoff_at": "2026-11-14T20:30:00+00:00",
+      "observed_at": "2026-11-14T22:31:18.162787+00:00",
+      "stale_after": "2026-11-15T22:05:59.666089+00:00",
+      "match_minute": null,
+      "provider_code": "pitchapi",
+      "observation_id": "01a1dc2f-c9d1-7e7c-a586-b58753a10371",
+      "last_fetched_at": "2026-11-15T22:02:59.666089+00:00",
+      "provider_status": "finished",
+      "semantic_sha256": "2cf9a5c5b1456c3d2e31fe78330dccc8f281b2349083fd399d1d637a6297078d",
+      "cache_expires_at": null,
+      "canonical_status": "FINISHED",
+      "provider_match_id": "m_1w9EeS",
+      "source_updated_at": null,
+      "result_score_basis": "UNKNOWN",
+      "source_snapshot_id": "deefb768-8e4b-5d3d-9c65-fe6a9a56bd14",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "t_0Dw9Zt",
+      "provider_home_team_id": "t_23WHUQ",
+      "provider_away_team_name": "Am\u00e9rica de Cali",
+      "provider_competition_id": "l_1xXulJ",
+      "provider_home_team_name": "Deportivo Pereira",
+      "provider_competition_name": "Primera A"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "a7d68211f8887da73052f413111432ff732a4fc3a76f1d282b93116e40315fdf"
+    },
+    "candidate": {
+     "fixture_id": "50fdb208-5ff8-573c-9829-bd63351cb5c5",
+     "source_snapshot_id": "deefb768-8e4b-5d3d-9c65-fe6a9a56bd14"
+    },
+    "reason": "pitchapi match Deportivo Pereira v Am\u00e9rica de Cali (Primera A), 2026-11-14 20:30 UTC, FINISHED 0-2 is the verified fixture Deportivo Pereira v America de Cali (Primera A, Colombia), 2026-11-14 20:30 UTC, FINISHED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "pitchapi",
+      "provider_match_id": "m_1w9EeS",
+      "fixture_id": "50fdb208-5ff8-573c-9829-bd63351cb5c5",
+      "source_snapshot_id": "deefb768-8e4b-5d3d-9c65-fe6a9a56bd14",
+      "input_sha256": "248534779a5afed85677a8473807837f27f2ebbdc9ab0451f60eaa94ec1c234f",
+      "source_bytes_verified": 34902
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "ef8bb829682c3c7b7177849f8264d91eea05ca354badb49dc12b9f6e7a1c4d93"
+   }
+  }
+ }
+]
