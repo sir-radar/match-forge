@@ -138,18 +138,35 @@ server-computed class:
 | Class | Meaning | Actions |
 | --- | --- | --- |
 | Protected | Authoritative or required database, active consumers, managed rehearsal lease, primary or locked worktree, protected path, owner protection, or an unverifiable authoritative identity | None. Not selectable. No override exists. |
-| Review required | Not yet compared, stale evidence, unique rows, uncommitted or unpushed work, unknown ignored files, incomplete or pending measurement, symlink | None until remediated or resolved by an owner disposition |
+| Review required | Not yet compared, stale evidence, unique rows, uncommitted or unpushed work, unknown ignored files, incomplete or pending measurement, a resource that is itself a symlink | None until remediated or resolved by an owner disposition |
 | Eligible | Database with current evidence of no unique canonical identities; worktree that is clean, pushed and holds only regenerable ignored output; child of an owner-declared disposable root | Delete; Quarantine (databases and files) |
 
-The resource inventory request (`GET /v1/admin/storage/resources`) never walks a
-directory tree itself. It uses a size measured in the last 15 minutes, or queues
-the tree for one background worker that is detached from the request and reports
-the size as pending (`measurement_state` `PENDING`, no byte counts). A pending
-resource stays review required until a later reload shows a complete measurement.
-Only sizes are reused: Git status, protections and process directories are
-observed again on every inventory, and revalidation before an action measures
-with blocking. `refresh=1` drops the cached sizes and discards any measurement
-that started before it.
+The inventory, preview, submission, comparison start, protection and
+disposition requests never walk a directory tree themselves. They use a size
+measured in the last 15 minutes, or queue the tree for one background worker
+that is detached from the request and report the size as pending
+(`measurement_state` `PENDING`, no byte counts). A pending resource stays review
+required, cannot be previewed for an action and cannot take a disposition until
+a later reload shows a complete measurement. Only sizes are reused: Git status,
+protections and process directories are observed again on every request.
+Execution always revalidates against a fresh blocking inventory, and each
+executor measures its target again immediately before removing it.
+`refresh=1` drops every cached size; an action drops only the sizes of the trees
+it touched (the target, trees inside it and trees containing it). Either
+discards a measurement of an affected tree that started before it.
+`GET /v1/admin/storage/measurements/events` streams the number of pending
+measurements as Server-Sent Events and ends with `complete`; Storage Management
+reloads its inventory once at that point instead of polling.
+
+Inside a measured tree a symbolic link counts as the link entry itself. Its
+target is never followed, measured or removed, so a link does not make a
+measurement incomplete. The resource reports how many links it holds, how many
+point outside the tree and how many are broken. Unreadable directories, the
+entry limit and the time budget still make a measurement incomplete. A resource
+that is itself a symbolic link stays review required. A worktree may hold a
+symbolic link in place of a regenerable ignored directory (for example `.tools`
+or `web/node_modules` linked to a shared copy); a regular file or directory of
+that name, or a link anywhere else among ignored files, still needs review.
 
 Identity is immutable: databases by cluster system identifier and OID (renaming
 keeps protection), files by device and inode, worktrees by their Git directory.
