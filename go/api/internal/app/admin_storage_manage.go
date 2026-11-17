@@ -26,7 +26,7 @@ func storageManagerFor(runner SyncRunner, logger interface {
 	if !ok || command.pool == nil {
 		return nil
 	}
-	manager := &storage.Manager{Pool: command.pool, Repository: command.repoRoot, Logger: command.logger}
+	manager := &storage.Manager{Pool: command.pool, Repository: command.storageWorkspace(), Logger: command.logger}
 	if path := os.Getenv("MATCHFORGE_STORAGE_POLICY"); path != "" {
 		policy, err := storage.LoadPolicy(path)
 		if err != nil {

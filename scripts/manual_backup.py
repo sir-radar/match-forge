@@ -32,7 +32,7 @@ from scripts.backup_recovery import (
     verify_restore,
 )
 from scripts.capture_architecture_v2_baseline import ROOT, file_sha256, write_json
-from scripts.recovery_files import RecoveryReferenceError, regular_file
+from scripts.recovery_files import RecoveryReferenceError, protected_recovery_file
 from scripts.recovery_scope import GOVERNED_SCOPE, load_plan, validate_governed
 
 FULL_RECOVERY = "FULL_RECOVERY"
@@ -79,8 +79,7 @@ def prior_verified_receipt() -> dict[str, Any] | None:
     if not configured:
         return None
     try:
-        path = Path(configured).absolute().relative_to(ROOT).as_posix()
-        receipt = json.loads(regular_file(ROOT, path).read_text())
+        receipt = json.loads(protected_recovery_file(Path(configured), ROOT).read_text())
         if (
             receipt["repository_id"] != os.environ.get("MATCHFORGE_BACKUP_REPOSITORY_ID")
             or receipt["volume_uuid"] != os.environ.get("MATCHFORGE_BACKUP_VOLUME_UUID")

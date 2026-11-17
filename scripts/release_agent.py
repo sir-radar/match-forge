@@ -1,0 +1,1932 @@
+"""Unattended merge-to-release agent for the local operating environment.
+
+A merge into main is the authorization to release that commit. Each cycle
+records every merged commit, waits for its required CI checks, then builds,
+backs up, migrates, deploys and verifies the newest validated commit. Automated
+gates decide whether each step may run; a missing guarantee blocks only the
+step that needs it and never marks it successful.
+
+Run ``cycle`` from a supervisor (launchd ``StartInterval``). Only one cycle can
+hold the agent lock, and every step is idempotent so an interrupted release
+resumes after a host restart.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import tempfile
+import time
+import urllib.request
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import IO, Any, Protocol
+
+from scripts.release_backup_store import (
+    LOCAL_DOES_NOT_PROTECT_AGAINST,
+    LOCAL_PROTECTS_AGAINST,
+    StorePolicy,
+    capacity_problem,
+    directory_bytes,
+    location_problem,
+    retention_plan,
+)
+from scripts.release_risk import SHA, classify, migration_checksums
+
+ROOT = Path(__file__).resolve().parents[1]
+SCHEMA_VERSION = 1
+HISTORY_LIMIT = 100
+WAL_SAMPLE_SECONDS = 900
+WAL_SAMPLE_LIMIT = 96
+APPLIED_ONLY_PATH = "infrastructure/release/applied-only-migrations.json"
+STEPS = ("CI", "PREPARE", "ASSESS", "BACKUP", "MIGRATE", "DEPLOY", "VERIFY")
+STEP_STATE = {
+    "CI": "WAITING_CI",
+    "PREPARE": "PREPARING",
+    "ASSESS": "ASSESSING",
+    "BACKUP": "BACKING_UP",
+    "MIGRATE": "MIGRATING",
+    "DEPLOY": "DEPLOYING",
+    "VERIFY": "VERIFYING",
+}
+TERMINAL = {"SUCCEEDED", "FAILED", "ROLLED_BACK", "SUPERSEDED"}
+GATES = ("ci", "backup", "migration", "service", "recovery")
+RESTORE_EFFECTS = {"DATA_MUTATION", "DESTRUCTIVE"}
+
+
+class Retry(Exception):
+    """A transient failure; the step runs again after a backoff, up to a limit."""
+
+
+class Block(Exception):
+    """A missing prerequisite; the step is re-evaluated every cycle, never skipped."""
+
+
+class Fail(Exception):
+    """A permanent failure for this commit; a newer merge can supersede it."""
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def iso(at: datetime) -> str:
+    return at.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def parse_time(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def owner_only(path: Path) -> Path:
+    info = path.lstat()
+    if (
+        not path.is_absolute()
+        or not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_mode & 0o077
+    ):
+        raise ValueError(f"{path} must be an absolute, owner-only regular file.")
+    return path
+
+
+def write_private(path: Path, value: Any) -> None:
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w") as handle:
+        json.dump(value, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+
+
+def point_symlink(link: Path, target: Path) -> None:
+    temporary = link.with_name(f".{link.name}.{os.getpid()}.tmp")
+    with contextlib.suppress(FileNotFoundError):
+        temporary.unlink()
+    temporary.symlink_to(target, target_is_directory=True)
+    os.replace(temporary, link)
+
+
+def load_environment(path: Path) -> dict[str, str]:
+    """Read the trusted owner-only runtime file the services also source."""
+    owner_only(path)
+    output = subprocess.run(
+        ["/bin/sh", "-c", 'set -a; . "$1"; set +a; env -0', "sh", str(path)],
+        capture_output=True,
+        check=True,
+        timeout=15,
+        env={"PATH": "/usr/bin:/bin"},
+    ).stdout
+    values = dict(item.split("=", 1) for item in output.decode().split("\0") if "=" in item)
+    return {key: value for key, value in values.items() if key not in {"PATH", "PWD", "SHLVL", "_"}}
+
+
+@dataclass(frozen=True)
+class Config:
+    repository: str
+    remote_url: str
+    workspace: Path
+    releases_root: Path
+    runtime_env: Path
+    services: dict[str, dict[str, Any]]
+    required_checks: tuple[str, ...] = ()
+    branch: str = "main"
+    verify_timeout_seconds: int = 240
+    max_attempts: int = 3
+    retry_seconds: int = 300
+    restore_reserve_bytes: int = 20 * 1024**3
+    backup_destinations: tuple[dict[str, Any], ...] = ()
+    protected_paths: tuple[Path, ...] = ()
+    backup_schedule_hours: int = 24
+    restore_rehearsal_days: int = 7
+    integrity_check_days: int = 7
+
+    @property
+    def state_dir(self) -> Path:
+        return self.workspace / ".local" / "release-agent"
+
+    @classmethod
+    def load(cls, path: Path) -> Config:
+        value = json.loads(owner_only(path).read_text())
+        config = cls(
+            repository=value["repository"],
+            remote_url=value["remote_url"],
+            workspace=Path(value["workspace"]),
+            releases_root=Path(value["releases_root"]),
+            runtime_env=Path(value["runtime_env"]),
+            services=value["services"],
+            required_checks=tuple(value.get("required_checks", ())),
+            branch=value.get("branch", "main"),
+            verify_timeout_seconds=int(value.get("verify_timeout_seconds", 240)),
+            max_attempts=int(value.get("max_attempts", 3)),
+            retry_seconds=int(value.get("retry_seconds", 300)),
+            restore_reserve_bytes=int(value.get("restore_reserve_bytes", 20 * 1024**3)),
+            backup_destinations=tuple(value.get("backup_destinations", ())),
+            protected_paths=tuple(Path(p) for p in value.get("protected_paths", ())),
+            backup_schedule_hours=int(value.get("backup_schedule_hours", 24)),
+            restore_rehearsal_days=int(value.get("restore_rehearsal_days", 7)),
+            integrity_check_days=int(value.get("integrity_check_days", 7)),
+        )
+        paths = (
+            config.workspace,
+            config.releases_root,
+            config.runtime_env,
+            *config.protected_paths,
+        )
+        if not all(p.is_absolute() for p in paths) or set(config.services) != {"api", "web"}:
+            raise ValueError("Configure absolute paths and exactly the api and web services.")
+        if any(re.search(r"\s", str(p)) for p in (config.workspace, config.releases_root)):
+            # make build passes these paths to the Go and web builds unquoted.
+            raise ValueError("The workspace and releases root must not contain whitespace.")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", config.repository):
+            raise ValueError("repository must be OWNER/NAME.")
+        return config
+
+
+# ---------------------------------------------------------------------------
+# Adapters. Each talks to one external system so tests can replace it.
+
+
+class GitHub(Protocol):
+    def checks(self, sha: str) -> tuple[str, str]: ...
+    def pull_request(self, sha: str) -> dict[str, Any] | None: ...
+
+
+class GitHubCLI:
+    """Read check runs with the operator's existing ``gh`` authentication."""
+
+    def __init__(self, repository: str, required: tuple[str, ...]) -> None:
+        self.repository = repository
+        self.required = required
+
+    def api(self, path: str) -> Any:
+        try:
+            result = subprocess.run(
+                ["gh", "api", "-H", "Accept: application/vnd.github+json", path],
+                capture_output=True,
+                check=True,
+                text=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise Retry("GitHub is unavailable; CI status will be checked again.") from error
+        return json.loads(result.stdout)
+
+    def checks(self, sha: str) -> tuple[str, str]:
+        runs = self.api(f"repos/{self.repository}/commits/{sha}/check-runs?per_page=100")
+        return check_outcome(runs.get("check_runs", []), self.required)
+
+    def pull_request(self, sha: str) -> dict[str, Any] | None:
+        pulls = self.api(f"repos/{self.repository}/commits/{sha}/pulls")
+        merged = [p for p in pulls if p.get("merged_at")]
+        if not merged:
+            return None
+        return {"number": merged[0]["number"], "url": merged[0]["html_url"]}
+
+
+def check_outcome(runs: list[dict[str, Any]], required: tuple[str, ...]) -> tuple[str, str]:
+    """Summarize the latest run of each check; required names must all succeed."""
+    latest: dict[str, dict[str, Any]] = {}
+    for run in runs:
+        name = run["name"]
+        if name not in latest or run["id"] > latest[name]["id"]:
+            latest[name] = run
+    names = required or tuple(latest)
+    if not names:
+        return "PENDING", "No CI checks have been reported for this commit yet."
+    missing = [name for name in names if name not in latest]
+    if missing:
+        return "PENDING", f"Waiting for required check {missing[0]!r}."
+    unfinished = [name for name in names if latest[name]["status"] != "completed"]
+    if unfinished:
+        return "PENDING", f"Required check {unfinished[0]!r} is still running."
+    failed = [
+        name
+        for name in names
+        if latest[name]["conclusion"]
+        not in ({"success"} if required else {"success", "skipped", "neutral"})
+    ]
+    if failed:
+        return (
+            "FAILURE",
+            f"Required check {failed[0]!r} concluded {latest[failed[0]]['conclusion']}.",
+        )
+    return "SUCCESS", f"{len(names)} required check(s) passed."
+
+
+class Git:
+    """A bare mirror of the remote; release copies are fetched from it."""
+
+    def __init__(self, mirror: Path, remote_url: str, branch: str) -> None:
+        self.mirror, self.remote_url, self.branch = mirror, remote_url, branch
+
+    def run(self, *args: str, timeout: int = 120) -> str:
+        return subprocess.check_output(
+            ["git", "--git-dir", str(self.mirror), *args],
+            text=True,
+            timeout=timeout,
+            stderr=subprocess.PIPE,
+            env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0"},
+        ).strip()
+
+    def fetch(self) -> None:
+        try:
+            if not self.mirror.exists():
+                subprocess.run(
+                    ["git", "clone", "--bare", "--quiet", self.remote_url, str(self.mirror)],
+                    check=True,
+                    timeout=900,
+                    capture_output=True,
+                    env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+                )
+            self.run(
+                "fetch",
+                "--quiet",
+                "--prune",
+                self.remote_url,
+                f"+refs/heads/{self.branch}:refs/heads/{self.branch}",
+                timeout=600,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise Retry("The Git remote is unreachable; merges will be fetched again.") from error
+
+    def merged_since(self, base: str) -> list[str]:
+        """First-parent commits on the branch after ``base``, oldest first."""
+        head = self.run("rev-parse", f"refs/heads/{self.branch}")
+        try:
+            self.run("merge-base", "--is-ancestor", base, head)
+        except subprocess.CalledProcessError as error:
+            raise Block("The running release is not an ancestor of the branch head.") from error
+        commits = self.run("rev-list", "--first-parent", "--reverse", f"{base}..{head}")
+        return commits.split() if commits else []
+
+    def on_branch(self, sha: str) -> bool:
+        head = self.run("rev-parse", f"refs/heads/{self.branch}")
+        return sha in self.run("rev-list", "--first-parent", head).split()
+
+    def show(self, sha: str, path: str) -> str | None:
+        try:
+            return self.run("show", f"{sha}:{path}")
+        except subprocess.CalledProcessError:
+            return None
+
+
+class Builder(Protocol):
+    def prepare(self, sha: str, log: Path) -> Path: ...
+
+
+class ScriptBuilder:
+    def __init__(self, config: Config, mirror: Path) -> None:
+        self.config, self.mirror = config, mirror
+
+    def prepare(self, sha: str, log: Path) -> Path:
+        with log.open("ab") as output:
+            result = subprocess.run(
+                [
+                    str(ROOT / "scripts/prepare_release.sh"),
+                    sha,
+                    str(self.config.releases_root),
+                    str(self.config.workspace),
+                ],
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                timeout=3600,
+                env={
+                    **os.environ,
+                    "MATCHFORGE_RELEASE_SOURCE": str(self.mirror),
+                    "MATCHFORGE_RELEASE_TOOLS": str(self.config.workspace / ".tools"),
+                },
+                check=False,
+            )
+        if result.returncode != 0:
+            raise Retry(f"Build failed with exit status {result.returncode}; see {log.name}.")
+        return self.config.releases_root / sha
+
+
+class Database(Protocol):
+    def applied(self) -> list[int]: ...
+    def busy(self) -> bool: ...
+    def migrate(self, release: Path) -> None: ...
+    def observe(self) -> dict[str, Any]: ...
+
+
+class PostgresDatabase:
+    """Read-only observations plus Goose for the migrations a release carries."""
+
+    def __init__(self, environment: dict[str, str], tools: Path) -> None:
+        self.environment, self.tools = environment, tools
+
+    def connect(self) -> Any:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        return psycopg.connect(
+            self.environment["DATABASE_URL"],
+            row_factory=dict_row,
+            connect_timeout=5,
+            options="-c default_transaction_read_only=on -c statement_timeout=15000",
+            application_name="matchforge-release-agent",
+        )
+
+    def applied(self) -> list[int]:
+        from scripts.foundation_release import QUERIES
+
+        with self.connect() as conn:
+            rows = conn.execute(QUERIES["migrations"]).fetchall()
+        return [row["version_id"] for row in rows if row["version_id"] != 0]
+
+    def busy(self) -> bool:
+        from scripts.release_preflight import BLOCKING_WORK
+
+        with self.connect() as conn:
+            row = conn.execute(BLOCKING_WORK).fetchone()
+        return row is None or bool(row["busy"])
+
+    def migrate(self, release: Path) -> None:
+        try:
+            subprocess.run(
+                [
+                    str(self.tools / "bin/goose"),
+                    "-dir",
+                    str(release / "infrastructure/migrations"),
+                    "postgres",
+                    self.environment["DATABASE_URL"],
+                    "up",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=3600,
+            )
+        except subprocess.CalledProcessError as error:
+            detail = (error.stderr or error.stdout or "").strip().splitlines()
+            raise Fail(
+                "Migration failed: " + (detail[-1][:300] if detail else "no output")
+            ) from error
+        except (OSError, subprocess.SubprocessError) as error:
+            raise Fail("Migration command could not complete.") from error
+
+    def observe(self) -> dict[str, Any]:
+        with self.connect() as conn:
+            wal = conn.execute(
+                "SELECT pg_current_wal_lsn() - '0/0'::pg_lsn AS lsn_bytes,"
+                " current_setting('archive_mode') AS archive_mode,"
+                " archived_count, failed_count, last_failed_time"
+                " FROM pg_stat_archiver"
+            ).fetchone()
+            size = conn.execute(
+                "SELECT pg_database_size(current_database()) AS bytes,"
+                " (SELECT count(*) FROM pg_tables WHERE schemaname='football') AS tables"
+            ).fetchone()
+            governed = conn.execute(
+                "SELECT summary->>'snapshot_id' AS snapshot_id, summary->>'scope' AS scope,"
+                " summary->>'captured_at' AS captured_at, summary->>'verified_at' AS verified_at,"
+                " (summary->>'excluded_dependencies')::int AS excluded_dependencies"
+                " FROM football.product_sync_runs WHERE sync_type='MANUAL_BACKUP'"
+                " AND status='SUCCEEDED' AND summary->>'verified'='true'"
+                " ORDER BY finished_at DESC LIMIT 1"
+            ).fetchone()
+        return {
+            "wal": {
+                "lsn_bytes": int(wal["lsn_bytes"]),
+                "archive_mode": wal["archive_mode"],
+                "archived_count": wal["archived_count"],
+                "failed_count": wal["failed_count"],
+                "last_failed_at": iso(wal["last_failed_time"]) if wal["last_failed_time"] else None,
+            },
+            "database_bytes": int(size["bytes"]),
+            "football_tables": int(size["tables"]),
+            "governed_point": dict(governed) if governed else None,
+        }
+
+
+class Services(Protocol):
+    def restart(self, name: str) -> None: ...
+    def stop(self, name: str) -> None: ...
+    def probe(self, name: str) -> dict[str, Any] | None: ...
+
+
+class CommandServices:
+    """Run the configured supervisor commands (launchd by default) and probe HTTP."""
+
+    def __init__(self, services: dict[str, dict[str, Any]]) -> None:
+        self.services = services
+
+    def command(self, name: str, action: str) -> None:
+        try:
+            subprocess.run(self.services[name][action], check=True, capture_output=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise Retry(f"Could not {action} the {name} service.") from error
+
+    def restart(self, name: str) -> None:
+        self.command(name, "restart")
+
+    def stop(self, name: str) -> None:
+        self.command(name, "stop")
+
+    def probe(self, name: str) -> dict[str, Any] | None:
+        service = self.services[name]
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            for url in service.get("ready_urls", []):
+                with opener.open(url, timeout=5) as response:
+                    if response.status != 200:
+                        return None
+            with opener.open(service["version_url"], timeout=5) as response:
+                value = json.loads(response.read(8192))
+        except (OSError, ValueError):
+            return None
+        return value if isinstance(value, dict) else None
+
+
+class Backups(Protocol):
+    def create(self, record: dict[str, Any], requirement: str) -> dict[str, Any]: ...
+    def maintain(self, idle: bool) -> dict[str, Any]: ...
+
+
+@dataclass
+class ResticDestination:
+    name: str
+    repository: str
+    environment: dict[str, str]
+    repository_id: str
+    kind: str = "RESTIC_REPOSITORY"
+    policy: StorePolicy | None = None
+    copy: bool = False
+
+    @property
+    def path(self) -> Path | None:
+        return Path(self.repository) if self.repository.startswith("/") else None
+
+
+class ResticBackups:
+    """Encrypted, checksum-verified logical database points in Restic repositories.
+
+    Destinations are tried in order. The primary is normally a ``LOCAL_REPOSITORY``
+    on the internal disk, which is always attached; it has a capacity allocation, a
+    free-space floor and a retention policy that can never remove the newest
+    verified point. Other available destinations marked ``copy`` (the external
+    drive) receive a copy of each verified point and catch up when reattached; a
+    missing copy target never blocks a release.
+
+    A point is database-only. Application files and registered originals stay
+    covered by the governed recovery point; the record states that scope.
+    """
+
+    TAG = "matchforge-release-point"
+    CATALOG_LIMIT = 500
+
+    def __init__(self, config: Config, environment: dict[str, str], database: Database) -> None:
+        self.config, self.environment, self.database = config, environment, database
+        self.restic = str(config.workspace / ".tools/bin/restic")
+        self.clock: Callable[[], datetime] = utcnow
+
+    def compose(self, program: str, *args: str) -> list[str]:
+        from scripts.capture_architecture_v2_baseline import compose_command
+
+        os.environ.setdefault("POSTGRES_USER", self.environment["POSTGRES_USER"])
+        return compose_command(program, *args)
+
+    def scratch(self) -> IO[bytes]:
+        directory = self.config.state_dir / "tmp"
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return tempfile.TemporaryFile(dir=directory)  # noqa: SIM115 - closed by the caller's process
+
+    # -- destinations --------------------------------------------------------
+
+    def protected_paths(self) -> list[Path]:
+        return [self.config.workspace, self.config.releases_root, *self.config.protected_paths]
+
+    def resolve(self, spec: dict[str, Any]) -> ResticDestination:
+        """Return a reachable destination or raise ``Block`` with the reason."""
+        name = spec["name"]
+        copy = spec.get("copy") is True
+        environment = {k: v for k, v in self.environment.items() if not k.startswith("RESTIC_")}
+        if spec["kind"] == "LOCAL_REPOSITORY":
+            return self.resolve_local(spec, environment)
+        if spec.get("independent") is not True:
+            raise Block(f"{name} is not an independent destination.")
+        if spec["kind"] == "ENROLLED_DRIVE":
+            from scripts.backup_destination import BackupConfig, BackupError, destination
+
+            saved = os.environ.copy()
+            os.environ.update(self.environment)
+            try:
+                enrolled = BackupConfig.load()
+                restic, _ = destination(enrolled, read_only=False)
+            except BackupError as error:
+                raise Block(f"{name}: {error.code} — {error}") from error
+            finally:
+                os.environ.clear()
+                os.environ.update(saved)
+            return ResticDestination(
+                name,
+                str(restic.repository),
+                restic.environment,
+                enrolled.repository_id,
+                kind="ENROLLED_DRIVE",
+                copy=copy,
+            )
+        if spec["kind"] != "RESTIC_REPOSITORY":
+            raise Block(f"{name} has an unsupported destination kind.")
+        repository = spec["repository"]
+        if repository.startswith("/"):
+            path = Path(repository)
+            if not path.exists():
+                raise Block(f"{name}: repository path is unavailable.")
+            if path.stat().st_dev == self.config.workspace.stat().st_dev:
+                raise Block(f"{name} shares a filesystem with the operating workspace.")
+        environment["RESTIC_PASSWORD_FILE"] = str(owner_only(Path(spec["password_file"])))
+        target = ResticDestination(name, repository, environment, spec["repository_id"], copy=copy)
+        return self.identify(target)
+
+    def resolve_local(self, spec: dict[str, Any], environment: dict[str, str]) -> ResticDestination:
+        name, path = spec["name"], Path(spec["repository"])
+        if not path.is_absolute() or not path.is_dir():
+            raise Block(f"{name}: local repository directory is unavailable.")
+        try:
+            policy = StorePolicy.from_spec(spec)
+            password = owner_only(Path(spec["password_file"]))
+        except (KeyError, ValueError) as error:
+            raise Block(f"{name}: {error}") from error
+        problem = location_problem(path, self.protected_paths())
+        if problem or path.resolve() in password.resolve().parents:
+            raise Block(
+                f"{name}: {problem or 'the password file must live outside the repository'}."
+            )
+        environment["RESTIC_PASSWORD_FILE"] = str(password)
+        target = ResticDestination(
+            name,
+            str(path),
+            environment,
+            spec["repository_id"],
+            kind="LOCAL_REPOSITORY",
+            policy=policy,
+            copy=spec.get("copy") is True,
+        )
+        return self.identify(target)
+
+    def identify(self, target: ResticDestination) -> ResticDestination:
+        try:
+            identity = json.loads(self.run(target, "cat", "config", timeout=60))["id"]
+        except (ValueError, KeyError) as error:
+            raise Block(f"{target.name}: repository configuration is unreadable.") from error
+        if identity != target.repository_id:
+            raise Block(f"{target.name}: repository identity differs from enrollment.")
+        return target
+
+    def clear_stale_locks(self, target: ResticDestination) -> None:
+        """Remove only locks whose process has exited or that Restic deems stale."""
+        self.run(target, "unlock", timeout=120)
+
+    def run(self, target: ResticDestination, *args: str, timeout: int = 600, **kwargs: Any) -> str:
+        try:
+            return subprocess.run(  # type: ignore[no-any-return]
+                [self.restic, "--repo", target.repository, "--no-cache", *args],
+                env=target.environment,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=timeout,
+                **kwargs,
+            ).stdout
+        except (OSError, subprocess.SubprocessError) as error:
+            raise Block(f"{target.name}: repository is unreachable.") from error
+
+    def reachable(self) -> tuple[list[ResticDestination], dict[str, str]]:
+        found, reasons = [], {}
+        for spec in self.config.backup_destinations:
+            try:
+                found.append(self.resolve(spec))
+            except Block as reason:
+                reasons[spec["name"]] = str(reason)
+        return found, reasons
+
+    def available(self) -> tuple[ResticDestination, list[str]]:
+        reasons: list[str] = []
+        for spec in self.config.backup_destinations:
+            try:
+                return self.resolve(spec), reasons
+            except Block as reason:
+                reasons.append(str(reason))
+        raise Block(
+            "No backup destination is available ("
+            + ("; ".join(r.rstrip(".") for r in reasons) or "none configured")
+            + "). Releases without migrations continue."
+        )
+
+    # -- capacity, catalog and retention ------------------------------------
+
+    @property
+    def catalog_path(self) -> Path:
+        return self.config.state_dir / "backup-catalog.json"
+
+    def catalog(self) -> dict[str, Any]:
+        if not self.catalog_path.exists():
+            return {"points": [], "checks": {}}
+        value: dict[str, Any] = json.loads(self.catalog_path.read_text())
+        return value
+
+    def save_catalog(self, catalog: dict[str, Any]) -> None:
+        catalog["points"] = catalog["points"][-self.CATALOG_LIMIT :]
+        self.config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(self.catalog_path, catalog)
+
+    def usage(self, target: ResticDestination) -> tuple[int, int]:
+        assert target.path is not None
+        return directory_bytes(target.path), shutil.disk_usage(target.path).free
+
+    def estimate(self, target: ResticDestination, observed: dict[str, Any]) -> int:
+        """Bytes the next point may add: the largest recent growth, else the database size."""
+        grown = [
+            p.get("added_bytes", 0)
+            for p in self.catalog()["points"][-5:]
+            if p.get("repository_id") == target.repository_id
+        ]
+        if grown:
+            return max(int(1.5 * max(grown)), 256 * 1024**2)
+        return int(observed["database_bytes"])
+
+    def ensure_capacity(self, target: ResticDestination, estimate: int) -> int:
+        """Return the repository size, applying retention first if a limit is near."""
+        if target.policy is None:
+            return 0
+        used, free = self.usage(target)
+        if capacity_problem(target.policy, used, free, estimate) is None:
+            return used
+        self.apply_retention(target, set())
+        used, free = self.usage(target)
+        problem = capacity_problem(target.policy, used, free, estimate)
+        if problem:
+            raise Block(f"{target.name}: {problem}.")
+        return used
+
+    def protected(self, target: ResticDestination, extra: set[str]) -> set[str]:
+        """The newest verified point, the newest rehearsed point and the newest release point."""
+        points = [
+            p
+            for p in self.catalog()["points"]
+            if p.get("repository_id") == target.repository_id and p.get("verified_at")
+        ]
+        keep = set(extra)
+        rehearsed = [
+            p for p in points if (p.get("restore_rehearsal") or {}).get("status") == "PASS"
+        ]
+        released = [p for p in points if p.get("kind") == "RELEASE"]
+        for matches in (points, rehearsed, released):
+            if matches:
+                keep.add(matches[-1]["snapshot_id"])
+        return keep
+
+    def apply_retention(self, target: ResticDestination, extra: set[str]) -> dict[str, Any]:
+        """Forget points outside the policy, then prune and check the repository.
+
+        Only local repositories with a policy are pruned here, only snapshots with
+        this agent's tag are considered, and nothing is forgotten unless a verified
+        point is present and kept.
+        """
+        if target.policy is None:
+            return {"status": "NOT_MANAGED"}
+        snapshots = json.loads(
+            self.run(target, "snapshots", "--json", "--tag", self.TAG, timeout=300) or "[]"
+        )
+        keep, forget = retention_plan(snapshots, target.policy, self.protected(target, extra))
+        if not forget:
+            return {"status": "NOTHING_TO_FORGET", "kept": len(keep)}
+        self.clear_stale_locks(target)
+        self.run(target, "forget", *forget, timeout=900)
+        self.run(target, "prune", timeout=7200)
+        self.run(target, "check", timeout=3600)
+        catalog = self.catalog()
+        for point in catalog["points"]:
+            if (
+                point["snapshot_id"] in forget
+                and point.get("repository_id") == target.repository_id
+            ):
+                point["forgotten_at"] = iso(self.clock())
+        self.save_catalog(catalog)
+        return {"status": "PRUNED", "kept": len(keep), "forgotten": len(forget)}
+
+    # -- points --------------------------------------------------------------
+
+    def create(
+        self, record: dict[str, Any], requirement: str, kind: str = "RELEASE"
+    ) -> dict[str, Any]:
+        target, skipped = self.available()
+        observed = self.database.observe()
+        if requirement == "VERIFIED_RESTORE":
+            needed = 2 * observed["database_bytes"] + self.config.restore_reserve_bytes
+            if shutil.disk_usage(self.config.workspace).free < needed:
+                raise Block("Not enough free space for an isolated restore rehearsal.")
+        before = self.ensure_capacity(target, self.estimate(target, observed))
+        filename = f"matchforge-{record['release_id']}.dump"
+        database = self.environment.get("POSTGRES_DB", "football")
+        applied = self.database.applied()
+        captured_at = utcnow()
+        digest, size, snapshot = self.capture(target, database, filename, record["release_id"])
+        verified = self.verify(target, snapshot, filename, digest)
+        point = {
+            "kind": kind,
+            "destination": target.name,
+            "destination_kind": target.kind,
+            "repository_id": target.repository_id,
+            "skipped_destinations": skipped,
+            "snapshot_id": snapshot,
+            "filename": filename,
+            "sha256": digest,
+            "bytes": size,
+            "encrypted": True,
+            "scope": "DATABASE_ONLY",
+            "scope_note": (
+                "Pre-migration logical database point. Application files and registered"
+                " originals remain covered by the governed recovery point"
+                + (
+                    f" {observed['governed_point']['snapshot_id']} with"
+                    f" {observed['governed_point']['excluded_dependencies']} documented exclusions."
+                    if observed["governed_point"]
+                    else ", which is not recorded."
+                )
+            ),
+            "applied_migrations": applied,
+            "captured_at": iso(captured_at),
+            "verified_at": iso(utcnow()),
+            "toc_entries": verified,
+            "restore_rehearsal": None,
+            "retention": "POLICY_PROTECTS_NEWEST_VERIFIED"
+            if target.policy
+            else "NO_AUTOMATIC_EXPIRY",
+        }
+        if target.kind == "LOCAL_REPOSITORY":
+            point["protects_against"] = list(LOCAL_PROTECTS_AGAINST)
+            point["does_not_protect_against"] = list(LOCAL_DOES_NOT_PROTECT_AGAINST)
+        if requirement == "VERIFIED_RESTORE":
+            point["restore_rehearsal"] = self.rehearse(target, point, observed)
+        if target.policy is not None:
+            point["added_bytes"] = max(0, self.usage(target)[0] - before)
+        catalog = self.catalog()
+        catalog["points"].append({**point, "release_id": record["release_id"], "copies": {}})
+        self.save_catalog(catalog)
+        try:
+            point["retention_result"] = self.apply_retention(target, {snapshot})
+        except Block as reason:
+            point["retention_result"] = {"status": "DEFERRED", "reason": str(reason)}
+        point["copies"] = self.copy_points()
+        return point
+
+    def copy_points(self) -> dict[str, str]:
+        """Copy every catalogued point to each reachable copy destination; never raises."""
+        catalog = self.catalog()
+        destinations, reasons = self.reachable()
+        sources = {d.repository_id: d for d in destinations}
+        results: dict[str, str] = {}
+        for spec in self.config.backup_destinations:
+            if spec.get("copy") is not True:
+                continue
+            name = spec["name"]
+            target = next((d for d in destinations if d.name == name), None)
+            if target is None:
+                results[name] = "WAITING_FOR_DESTINATION"
+                continue
+            pending = [
+                p
+                for p in catalog["points"]
+                if p.get("repository_id") != target.repository_id
+                and p.get("repository_id") in sources
+                and not p.get("forgotten_at")
+                and (p.get("copies") or {}).get(name) != "COPIED"
+            ]
+            try:
+                for repository_id in {p["repository_id"] for p in pending}:
+                    source = sources[repository_id]
+                    ids = [p["snapshot_id"] for p in pending if p["repository_id"] == repository_id]
+                    self.run(
+                        target,
+                        "copy",
+                        "--from-repo",
+                        source.repository,
+                        "--from-password-file",
+                        source.environment["RESTIC_PASSWORD_FILE"],
+                        *ids,
+                        timeout=7200,
+                    )
+                for point in pending:
+                    point.setdefault("copies", {})[name] = "COPIED"
+                results[name] = "CURRENT"
+            except (Block, KeyError) as error:
+                results[name] = f"COPY_FAILED: {error}"
+        self.save_catalog(catalog)
+        results.update({f"{n}_unavailable": r for n, r in reasons.items() if n in results})
+        return results
+
+    def maintain(self, idle: bool) -> dict[str, Any]:
+        """Take scheduled points, check integrity and sync copies; report storage state.
+
+        Runs only while no release needs the agent, and never raises: failures are
+        reported for Admin and retried next cycle.
+        """
+        now = self.clock()
+        status: dict[str, Any] = {"observed_at": iso(now), "destinations": [], "message": ""}
+        catalog = self.catalog()
+        points = [
+            p for p in catalog["points"] if p.get("verified_at") and not p.get("forgotten_at")
+        ]
+        try:
+            if idle and self.config.backup_destinations:
+                last = parse_time(points[-1]["captured_at"]) if points else None
+                if last is None or now - last >= timedelta(hours=self.config.backup_schedule_hours):
+                    rehearsed = [
+                        parse_time(p["captured_at"])
+                        for p in points
+                        if (p.get("restore_rehearsal") or {}).get("status") == "PASS"
+                    ]
+                    due = not rehearsed or now - rehearsed[-1] >= timedelta(
+                        days=self.config.restore_rehearsal_days
+                    )
+                    record = {"release_id": f"s{now:%Y%m%dT%H%M%S}"}
+                    try:
+                        self.create(
+                            record, "VERIFIED_RESTORE" if due else "VERIFIED_CHECKSUM", "SCHEDULED"
+                        )
+                    except Block as reason:
+                        if not due or "isolated restore" not in str(reason):
+                            raise
+                        self.create(record, "VERIFIED_CHECKSUM", "SCHEDULED")
+                self.check_integrity()
+                status["copies"] = self.copy_points()
+        except (Block, Retry) as reason:
+            status["message"] = str(reason)
+        destinations, reasons = self.reachable()
+        catalog = self.catalog()
+        for spec in self.config.backup_destinations:
+            target = next((d for d in destinations if d.name == spec["name"]), None)
+            entry: dict[str, Any] = {
+                "name": spec["name"],
+                "kind": spec["kind"],
+                "role": "COPY" if spec.get("copy") else "PRIMARY",
+                "available": target is not None,
+                "reason": reasons.get(spec["name"]),
+            }
+            if target is not None:
+                mine = [
+                    p
+                    for p in catalog["points"]
+                    if p.get("repository_id") == target.repository_id
+                    or (p.get("copies") or {}).get(target.name) == "COPIED"
+                ]
+                mine = [p for p in mine if not p.get("forgotten_at")]
+                entry["points"] = len(mine)
+                if mine:
+                    latest = mine[-1]
+                    entry["latest_point"] = {
+                        k: latest.get(k)
+                        for k in ("snapshot_id", "kind", "captured_at", "verified_at", "bytes")
+                    } | {"restore_rehearsal": (latest.get("restore_rehearsal") or {}).get("status")}
+                entry["last_integrity_check_at"] = catalog["checks"].get(target.repository_id)
+            if target is not None and target.policy is not None:
+                used, free = self.usage(target)
+                entry |= {"repository_bytes": used, "free_bytes": free} | target.policy.describe()
+                entry["protects_against"] = list(LOCAL_PROTECTS_AGAINST)
+                entry["does_not_protect_against"] = list(LOCAL_DOES_NOT_PROTECT_AGAINST)
+            status["destinations"].append(entry)
+        return status
+
+    def check_integrity(self) -> None:
+        """Read a twentieth of each primary repository's data at the configured interval."""
+        catalog = self.catalog()
+        now = self.clock()
+        destinations, _ = self.reachable()
+        for target in destinations:
+            if target.policy is None:
+                continue
+            last = catalog["checks"].get(target.repository_id)
+            if last and now - parse_time(last) < timedelta(days=self.config.integrity_check_days):
+                continue
+            self.clear_stale_locks(target)
+            self.run(target, "check", "--read-data-subset=1/20", timeout=7200)
+            catalog["checks"][target.repository_id] = iso(now)
+        self.save_catalog(catalog)
+
+    def capture(
+        self, target: ResticDestination, database: str, filename: str, release_id: str
+    ) -> tuple[str, int, str]:
+        # Buffer outputs in files: a full pipe would stall the stream being written.
+        report = self.scratch()
+        dump = subprocess.Popen(
+            self.compose("pg_dump", "--dbname", database, "--format=custom", "--compress=0"),
+            cwd=ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env={**os.environ, **self.environment},
+        )
+        backup = subprocess.Popen(
+            [
+                self.restic,
+                "--repo",
+                target.repository,
+                "--no-cache",
+                "backup",
+                "--json",
+                "--stdin",
+                "--stdin-filename",
+                filename,
+                "--tag",
+                self.TAG,
+                "--tag",
+                f"release:{release_id}",
+            ],
+            stdin=subprocess.PIPE,
+            stdout=report,
+            stderr=subprocess.DEVNULL,
+            env=target.environment,
+        )
+        assert dump.stdout is not None and backup.stdin is not None
+        digest, size = stream_digest(dump.stdout, backup.stdin)
+        backup.stdin.close()
+        failed = dump.wait(timeout=3600) != 0 or backup.wait(timeout=3600) != 0
+        report.seek(0)
+        output = report.read().decode()
+        if failed or size == 0:
+            raise Retry("The release database dump or encrypted upload failed.")
+        summary = [json.loads(line) for line in output.splitlines() if '"summary"' in line]
+        if not summary or not SNAPSHOT.fullmatch(summary[-1].get("snapshot_id", "")):
+            raise Retry("Restic did not report the release snapshot.")
+        return digest, size, summary[-1]["snapshot_id"]
+
+    def read_back(
+        self, target: ResticDestination, snapshot: str, filename: str
+    ) -> subprocess.Popen[bytes]:
+        return subprocess.Popen(
+            [
+                self.restic,
+                "--repo",
+                target.repository,
+                "--no-cache",
+                "dump",
+                snapshot,
+                f"/{filename}",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=target.environment,
+        )
+
+    def verify(self, target: ResticDestination, snapshot: str, filename: str, digest: str) -> int:
+        """Read the encrypted copy back: checksum, then a full archive table of contents."""
+        reader = self.read_back(target, snapshot, filename)
+        output = self.scratch()
+        listing = subprocess.Popen(
+            self.compose("pg_restore", "--list"),
+            cwd=ROOT,
+            stdin=subprocess.PIPE,
+            stdout=output,
+            stderr=subprocess.DEVNULL,
+            env={**os.environ, **self.environment},
+        )
+        assert reader.stdout is not None and listing.stdin is not None
+        try:
+            copied, _ = stream_digest(reader.stdout, listing.stdin, sink_may_stop=True)
+            with contextlib.suppress(BrokenPipeError):
+                listing.stdin.close()
+            failed = reader.wait(timeout=3600) != 0 or listing.wait(timeout=600) != 0
+        finally:
+            # A reader left running keeps its repository lock after a failure.
+            for process in (reader, listing):
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=60)
+        output.seek(0)
+        contents = output.read().decode()
+        if failed or copied != digest:
+            raise Retry("The stored release point failed checksum verification.")
+        if "TABLE DATA public goose_db_version" not in contents:
+            raise Retry("The stored release point is missing the migration ledger.")
+        return sum(1 for line in contents.splitlines() if line and not line.startswith(";"))
+
+    def rehearse(
+        self, target: ResticDestination, point: dict[str, Any], observed: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Restore into a disposable, network-less PostgreSQL container and compare."""
+        image = subprocess.check_output(
+            [
+                "docker",
+                "inspect",
+                "-f",
+                "{{.Config.Image}}",
+                subprocess.check_output(
+                    ["docker", "compose", "ps", "-q", "postgres"],
+                    cwd=ROOT,
+                    text=True,
+                    env={**os.environ, **self.environment},
+                ).strip(),
+            ],
+            text=True,
+        ).strip()
+        name = f"matchforge-release-rehearsal-{secrets.token_hex(4)}"
+        user = self.environment["POSTGRES_USER"]
+        started = time.monotonic()
+        subprocess.run(
+            [
+                "docker",
+                "run",
+                "-d",
+                "--rm",
+                "--network",
+                "none",
+                "--name",
+                name,
+                "-e",
+                f"POSTGRES_USER={user}",
+                "-e",
+                # Only the maintenance database exists, so --create restores the original.
+                "POSTGRES_DB=postgres",
+                "-e",
+                f"POSTGRES_PASSWORD={secrets.token_hex(16)}",
+                image,
+            ],
+            check=True,
+            capture_output=True,
+            timeout=120,
+        )
+        try:
+            for _ in range(60):
+                if (
+                    subprocess.run(
+                        ["docker", "exec", name, "pg_isready", "-U", user], capture_output=True
+                    ).returncode
+                    == 0
+                ):
+                    break
+                time.sleep(2)
+            reader = self.read_back(target, point["snapshot_id"], point["filename"])
+            restore = subprocess.run(
+                [
+                    "docker",
+                    "exec",
+                    "-i",
+                    name,
+                    "pg_restore",
+                    "--username",
+                    user,
+                    "--dbname",
+                    "postgres",
+                    "--create",
+                    "--no-owner",
+                    "--no-acl",
+                    "--exit-on-error",
+                ],
+                stdin=reader.stdout,
+                capture_output=True,
+                timeout=7200,
+            )
+            if reader.wait(timeout=60) != 0 or restore.returncode != 0:
+                lines = restore.stderr.decode(errors="replace").strip().splitlines()
+                raise Retry(
+                    "Isolated restore rehearsal failed: "
+                    + (lines[-1][:200] if lines else "no output")
+                )
+            database = self.environment.get("POSTGRES_DB", "football")
+            query = (
+                "SELECT (SELECT count(*) FROM pg_tables WHERE schemaname='football'),"
+                " (SELECT string_agg(version_id::text, ',' ORDER BY version_id) FROM"
+                " (SELECT DISTINCT ON (version_id) version_id, is_applied FROM"
+                " public.goose_db_version ORDER BY version_id, id DESC) v"
+                " WHERE is_applied AND version_id <> 0)"
+            )
+            tables, versions = (
+                subprocess.check_output(
+                    ["docker", "exec", name, "psql", "-U", user, "-d", database, "-Atc", query],
+                    text=True,
+                )
+                .strip()
+                .split("|")
+            )
+        finally:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
+        restored = [int(v) for v in versions.split(",") if v]
+        if int(tables) != observed["football_tables"] or restored != point["applied_migrations"]:
+            raise Retry("Isolated restore differs from the operating database.")
+        return {
+            "status": "PASS",
+            "football_tables": int(tables),
+            "applied_migrations_match": True,
+            "duration_seconds": round(time.monotonic() - started, 1),
+            "network_isolated": True,
+        }
+
+
+SNAPSHOT = re.compile(r"[0-9a-f]{64}")
+
+
+def stream_digest(
+    source: IO[bytes], sink: IO[bytes], sink_may_stop: bool = False
+) -> tuple[str, int]:
+    """Hash every byte of ``source`` while copying it to ``sink``.
+
+    ``pg_restore --list`` stops reading once it has the table of contents; with
+    ``sink_may_stop`` the rest of the stream is still read and hashed.
+    """
+    digest, size, open_sink = hashlib.sha256(), 0, True
+    while chunk := source.read(1 << 20):
+        digest.update(chunk)
+        size += len(chunk)
+        if open_sink:
+            try:
+                sink.write(chunk)
+            except BrokenPipeError:
+                if not sink_may_stop:
+                    raise
+                open_sink = False
+    return digest.hexdigest(), size
+
+
+# ---------------------------------------------------------------------------
+# The release state machine.
+
+
+@dataclass
+class Agent:
+    config: Config
+    github: GitHub
+    git: Git
+    builder: Builder
+    database: Database
+    services: Services
+    backups: Backups
+    clock: Callable[[], datetime] = utcnow
+    sleep: Callable[[float], None] = time.sleep
+    state: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def state_path(self) -> Path:
+        return self.config.state_dir / "state.json"
+
+    @contextlib.contextmanager
+    def locked(self) -> Iterator[bool]:
+        self.config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (self.config.state_dir / "agent.lock").open("a") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+    def load(self) -> dict[str, Any]:
+        if not self.state_path.exists():
+            return {"schema_version": SCHEMA_VERSION, "running": None, "releases": []}
+        value: dict[str, Any] = json.loads(self.state_path.read_text())
+        if value.get("schema_version") != SCHEMA_VERSION:
+            raise ValueError("Unsupported release state version.")
+        return value
+
+    def save(self) -> None:
+        self.state["updated_at"] = iso(self.clock())
+        self.state["releases"] = self.state["releases"][-HISTORY_LIMIT:]
+        write_private(self.state_path, self.state)
+
+    def event(self, record: dict[str, Any] | None, kind: str, detail: str) -> None:
+        entry = {"at": iso(self.clock()), "event": kind, "detail": detail}
+        if record is not None:
+            entry |= {
+                "release_id": record["release_id"],
+                "sha": record["sha"],
+                "state": record["state"],
+            }
+            record.setdefault("events", []).append(entry)
+            record["events"] = record["events"][-30:]
+        with (self.config.state_dir / "ledger.jsonl").open("a") as ledger:
+            ledger.write(json.dumps(entry, sort_keys=True) + "\n")
+            ledger.flush()
+            os.fsync(ledger.fileno())
+
+    def install(self, baseline: str) -> None:
+        """Adopt a merged, CI-validated commit as the release the services start from."""
+        with self.locked() as acquired:
+            if not acquired:
+                raise SystemExit("Another release agent cycle is running.")
+            self.state = self.load()
+            if self.state.get("running"):
+                raise SystemExit("The release agent is already installed.")
+            self.git.fetch()
+            if not SHA.fullmatch(baseline) or not self.git.on_branch(baseline):
+                raise SystemExit("The baseline must be a full first-parent commit on the branch.")
+            status, detail = self.github.checks(baseline)
+            if status != "SUCCESS":
+                raise SystemExit(f"Baseline CI is not successful: {detail}")
+            record = self.new_record(baseline, "BASELINE")
+            # Adopting the baseline changes no data; the first cycle verifies the services.
+            record["gates"].update(ci="PASS", backup="NOT_REQUIRED", migration="NOT_REQUIRED")
+            self.state["releases"].append(record)
+            self.step_prepare(record)
+            point_symlink(
+                self.config.releases_root / "current", self.config.releases_root / baseline
+            )
+            record.update(
+                state="SUCCEEDED", step="VERIFY", outcome="Adopted as the baseline release."
+            )
+            self.state["running"] = {
+                "sha": baseline,
+                "release_id": record["release_id"],
+                "verified": False,
+                "migration_version": None,
+                "deployed_at": None,
+            }
+            self.state["schema_sha"] = baseline
+            self.event(record, "INSTALLED", "Baseline release prepared; start the services once.")
+            self.save()
+
+    def cycle(self) -> str:
+        with self.locked() as acquired:
+            if not acquired:
+                return "BUSY"
+            self.state = self.load()
+            agent = self.state.setdefault("agent", {})
+            agent["last_cycle_at"] = iso(self.clock())
+            if not self.state.get("running"):
+                agent["message"] = "Install the release agent with a baseline commit first."
+                self.save()
+                return "NOT_INSTALLED"
+            try:
+                self.git.fetch()
+                agent.update(remote="AVAILABLE", message="")
+                fetched = True
+            except Retry as reason:
+                agent.update(remote="UNAVAILABLE", message=str(reason))
+                fetched = False
+            record = None
+            try:
+                self.verify_baseline()
+                if fetched:
+                    self.discover()
+                record = self.select(online=fetched)
+                if record is not None:
+                    self.advance(record)
+            except Block as reason:
+                agent["message"] = str(reason)
+            self.observe_recovery()
+            self.save()
+            self.maintain_backups(idle=record is None and not self.open_records())
+            return "OK"
+
+    def maintain_backups(self, idle: bool) -> None:
+        """Scheduled points, integrity checks and copies run only between releases."""
+        previous = self.state.get("backups") or {}
+        if idle:
+            self.state["backups"] = previous | {
+                "activity": "MAINTAINING",
+                "since": iso(self.clock()),
+            }
+            self.save()
+        try:
+            status = self.backups.maintain(idle)
+        except Exception as error:  # noqa: BLE001 - maintenance must never stop releases
+            status = previous | {"message": f"Backup maintenance failed: {type(error).__name__}."}
+        self.state["backups"] = status | {"activity": "IDLE"}
+        self.save()
+
+    def verify_baseline(self) -> None:
+        running = self.state["running"]
+        if running.get("verified"):
+            return
+        versions = self.probe_all(running["sha"])
+        if versions is None:
+            raise Block(
+                "The services are not yet running the adopted baseline release from the"
+                " release directory. Complete the one-time service setup."
+            )
+        running.update(verified=True, deployed_at=versions["api"].get("deployed_at"))
+        for record in self.state["releases"]:
+            if record["kind"] == "BASELINE" and record["sha"] == running["sha"]:
+                record["gates"]["service"] = "PASS"
+        running["migration_version"] = max(self.database.applied(), default=None)
+        self.event(None, "BASELINE_VERIFIED", f"Services report {running['sha']}.")
+
+    def new_record(self, sha: str, kind: str = "MERGE") -> dict[str, Any]:
+        now = self.clock()
+        return {
+            "release_id": f"r{now:%Y%m%dT%H%M%S}-{sha[:8]}",
+            "sha": sha,
+            "kind": kind,
+            "state": "PENDING",
+            "step": "CI",
+            "attempts": 0,
+            "discovered_at": iso(now),
+            "updated_at": iso(now),
+            "gates": dict.fromkeys(GATES, "PENDING"),
+        }
+
+    def discover(self) -> None:
+        known = {r["sha"] for r in self.state["releases"]}
+        base = self.state["running"]["sha"]
+        for sha in self.git.merged_since(base)[-HISTORY_LIMIT:]:
+            if sha not in known:
+                record = self.new_record(sha)
+                self.state["releases"].append(record)
+                self.event(record, "MERGE_DETECTED", "Merged into the release branch.")
+
+    def open_records(self) -> list[dict[str, Any]]:
+        return [
+            r for r in self.state["releases"] if r["state"] not in TERMINAL and r["kind"] == "MERGE"
+        ]
+
+    def select(self, *, online: bool) -> dict[str, Any] | None:
+        records = self.open_records()
+        committed = [r for r in records if STEPS.index(r["step"]) >= STEPS.index("MIGRATE")]
+        if committed:
+            return committed[0]
+        target = None
+        for record in reversed(records):
+            if record["gates"]["ci"] != "PASS":
+                if not online:
+                    continue
+                try:
+                    self.check_ci(record)
+                except Retry as reason:
+                    self.state["agent"].update(remote="UNAVAILABLE", message=str(reason))
+                    return next((r for r in reversed(records) if r["gates"]["ci"] == "PASS"), None)
+            if record["gates"]["ci"] == "PASS":
+                target = record
+                break
+        if target is None:
+            return None
+        order = self.state["releases"].index
+        for record in records:
+            if order(record) < order(target):
+                record.update(state="SUPERSEDED", outcome=f"Superseded by {target['sha'][:12]}.")
+                self.event(record, "SUPERSEDED", f"Newer validated merge {target['sha']} releases.")
+        return target
+
+    def check_ci(self, record: dict[str, Any]) -> None:
+        status, detail = self.github.checks(record["sha"])
+        record["ci_detail"] = detail
+        if status == "SUCCESS":
+            record["gates"]["ci"] = "PASS"
+            pull = self.github.pull_request(record["sha"])
+            record["pull_request"] = pull
+            self.event(record, "CI_PASSED", detail)
+        elif status == "FAILURE":
+            record["gates"]["ci"] = "FAIL"
+            self.finish(record, "FAILED", f"CI failed: {detail}")
+        else:
+            record["state"] = "WAITING_CI"
+
+    def advance(self, record: dict[str, Any]) -> None:
+        now = self.clock()
+        if record.get("next_attempt_at") and parse_time(record["next_attempt_at"]) > now:
+            return
+        handlers = {
+            "CI": lambda r: None,
+            "PREPARE": self.step_prepare,
+            "ASSESS": self.step_assess,
+            "BACKUP": self.step_backup,
+            "MIGRATE": self.step_migrate,
+            "DEPLOY": self.step_deploy,
+            "VERIFY": self.step_verify,
+        }
+        while record["state"] not in TERMINAL:
+            step = record["step"]
+            record.update(state=STEP_STATE[step], updated_at=iso(self.clock()))
+            self.save()
+            try:
+                handlers[step](record)
+            except Block as reason:
+                record.update(state="BLOCKED", blocked_reason=str(reason))
+                self.event(record, "BLOCKED", str(reason))
+                return
+            except Retry as reason:
+                record["attempts"] += 1
+                if record["attempts"] >= self.config.max_attempts:
+                    self.fail_step(record, f"{reason} Gave up after {record['attempts']} attempts.")
+                else:
+                    delay = self.config.retry_seconds * 2 ** (record["attempts"] - 1)
+                    record["next_attempt_at"] = iso(self.clock() + timedelta(seconds=delay))
+                    self.event(record, "RETRY_SCHEDULED", str(reason))
+                return
+            except Fail as reason:
+                self.fail_step(record, str(reason))
+                return
+            if record["state"] in TERMINAL:
+                return
+            record.update(attempts=0, next_attempt_at=None, blocked_reason=None)
+            if step == "VERIFY":
+                return
+            record["step"] = STEPS[STEPS.index(step) + 1]
+            self.save()
+
+    def fail_step(self, record: dict[str, Any], reason: str) -> None:
+        if record["step"] in {"DEPLOY", "VERIFY"}:
+            self.recover(record, reason)
+            return
+        gate = {"BACKUP": "backup", "MIGRATE": "migration"}.get(record["step"])
+        if gate:
+            record["gates"][gate] = "FAIL"
+        if record["step"] == "MIGRATE":
+            self.after_failed_migration(record)
+        self.finish(record, "FAILED", reason)
+
+    def finish(self, record: dict[str, Any], state: str, outcome: str) -> None:
+        record.update(state=state, outcome=outcome, finished_at=iso(self.clock()))
+        self.event(record, state, outcome)
+
+    # -- steps --------------------------------------------------------------
+
+    def release_dir(self, sha: str) -> Path:
+        return self.config.releases_root / sha
+
+    def prepared(self, sha: str) -> bool:
+        release = self.release_dir(sha)
+        marker = release / ".build/prepared.json"
+        if not marker.is_file():
+            return False
+        check = subprocess.run(
+            ["shasum", "-a", "256", "-c", ".build/sha256"], cwd=release, capture_output=True
+        )
+        return check.returncode == 0 and json.loads(marker.read_text()).get("sha") == sha
+
+    def step_prepare(self, record: dict[str, Any]) -> None:
+        sha, release = record["sha"], self.release_dir(record["sha"])
+        if not self.prepared(sha):
+            if release.exists() or release.is_symlink():
+                quarantine = self.config.releases_root / ".incomplete"
+                quarantine.mkdir(exist_ok=True)
+                release.rename(quarantine / f"{sha}-{int(time.time())}")
+                self.event(record, "INCOMPLETE_BUILD_SET_ASIDE", "A previous build did not finish.")
+            logs = self.config.state_dir / "logs"
+            logs.mkdir(mode=0o700, exist_ok=True)
+            self.builder.prepare(sha, logs / f"{record['release_id']}-prepare.log")
+            pull = record.get("pull_request") or {}
+            write_private(
+                release / ".build/authorization.json",
+                {
+                    "operation": "DEPLOY_APPLICATION",
+                    "candidate_sha": sha,
+                    "authorized_by": "MERGE_TO_MAIN",
+                    "ci": "SUCCESS",
+                    "reference": pull.get("url") or f"{self.config.repository}@{sha}",
+                    "release_id": record["release_id"],
+                },
+            )
+            write_private(
+                release / ".build/prepared.json",
+                {"sha": sha, "release_id": record["release_id"], "prepared_at": iso(self.clock())},
+            )
+        self.event(record, "PREPARED", f"Built {sha} with verified binary checksums.")
+
+    def step_assess(self, record: dict[str, Any]) -> None:
+        running, sha = self.state["running"]["sha"], record["sha"]
+        mirror = self.git.mirror
+        paths = subprocess.check_output(
+            [
+                "git",
+                "--git-dir",
+                str(mirror),
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                running,
+                sha,
+            ],
+            text=True,
+        ).split("\0")
+        pull = record.get("pull_request") or {}
+        reference = pull.get("url") or f"{self.config.repository}@{sha}"
+        review = {
+            "deployed_sha": running,
+            "candidate_sha": sha,
+            "reference": reference,
+            "changes": {
+                path: {
+                    "effect": "COMPATIBLE_OPERATION",
+                    "reason": f"Reviewed and merged in {reference}; required CI passed.",
+                }
+                for path in paths
+                if path
+                and not path.startswith("infrastructure/migrations/")
+                and not path.endswith(".sql")
+            },
+        }
+        classification = classify(mirror, running, sha, review)
+        record["risk"] = classification["risk"]
+        if classification["risk"] == "UNKNOWN":
+            blocking = [c for c in classification.get("changes", []) if c["risk"] == "UNKNOWN"]
+            reason = (
+                f"{blocking[0]['path']}: {blocking[0]['reason']}"
+                if blocking
+                else classification.get("reason", "Release effects could not be classified.")
+            )
+            raise Fail(reason)
+        effects = classification["migration_effects"]
+        added = classification["added_migrations"]
+        undeclared = [v for v in added if effects[str(v)] is None]
+        if undeclared:
+            raise Fail(
+                f"Migration {undeclared[0]} changes data without a matchforge-release declaration."
+            )
+        self.check_ledger(sha)
+        record["added_migrations"] = added
+        record["migration_effects"] = effects
+        kinds = {effects[str(v)]["effect"] for v in added}
+        record["backup_requirement"] = (
+            "NOT_REQUIRED"
+            if not added
+            else "VERIFIED_RESTORE"
+            if kinds & RESTORE_EFFECTS
+            else "VERIFIED_CHECKSUM"
+        )
+        record["writers_fenced"] = any(
+            not effects[str(v)]["previous_build_compatible"] for v in added
+        )
+        record["rollback"] = (
+            "APPLICATION_ROLLBACK" if not record["writers_fenced"] else "FORWARD_RECOVERY_ONLY"
+        )
+        if not added:
+            record["gates"]["migration"] = "NOT_REQUIRED"
+        # Let the serving release start again on the expanded schema if it restarts.
+        compatible = [v for v in added if effects[str(v)]["previous_build_compatible"]]
+        self.allow_schema(self.state["running"]["sha"], compatible)
+        self.event(
+            record,
+            "ASSESSED",
+            f"Risk {record['risk']}; {len(added)} migration(s);"
+            f" backup {record['backup_requirement']}.",
+        )
+
+    def check_ledger(self, candidate: str) -> None:
+        schema_sha = self.state.get("schema_sha") or self.state["running"]["sha"]
+        expected = set(migration_checksums(self.git.mirror, schema_sha))
+        raw = self.git.show(candidate, APPLIED_ONLY_PATH)
+        dispositions = {int(entry["version"]) for entry in json.loads(raw)} if raw else set()
+        applied = set(self.database.applied())
+        unexplained = sorted(applied - expected - dispositions)
+        missing = sorted(expected - applied)
+        if unexplained or missing:
+            detail = (
+                f"applied-only version {unexplained[0]} has no reviewed disposition"
+                f" in {APPLIED_ONLY_PATH}"
+                if unexplained
+                else f"version {missing[0]} from the deployed source is not applied"
+            )
+            raise Block(f"The migration ledger differs from the deployed source: {detail}.")
+
+    def allow_schema(self, sha: str, versions: list[int]) -> None:
+        path = self.config.state_dir / "schema-allowances.json"
+        allowances = json.loads(path.read_text()) if path.exists() else {}
+        allowances[sha] = sorted(set(allowances.get(sha, [])) | set(versions))
+        write_private(path, allowances)
+
+    def step_backup(self, record: dict[str, Any]) -> None:
+        requirement = record["backup_requirement"]
+        if requirement == "NOT_REQUIRED":
+            record["gates"]["backup"] = "NOT_REQUIRED"
+            return
+        if record.get("backup_point"):
+            return
+        record["gates"]["backup"] = "PENDING"
+        try:
+            record["backup_point"] = self.backups.create(record, requirement)
+        except Block:
+            record["gates"]["backup"] = "BLOCKED"
+            raise
+        record["gates"]["backup"] = "PASS"
+        self.event(
+            record,
+            "BACKUP_VERIFIED",
+            f"Release point {record['backup_point']['snapshot_id'][:12]} verified.",
+        )
+
+    def step_migrate(self, record: dict[str, Any]) -> None:
+        added = record.get("added_migrations", [])
+        pending = [v for v in added if v not in self.database.applied()]
+        if pending:
+            if self.database.busy():
+                raise Block("Mutating work or a migration lock is active; migration waits.")
+            if record["writers_fenced"]:
+                self.services.stop("api")
+                self.event(
+                    record, "WRITERS_FENCED", "Stopped the API before an incompatible migration."
+                )
+            self.database.migrate(self.release_dir(record["sha"]))
+            applied = self.database.applied()
+            if any(v not in applied for v in added):
+                raise Fail(
+                    "Goose finished but the ledger does not contain every release migration."
+                )
+            self.state["schema_sha"] = record["sha"]
+            self.event(record, "MIGRATED", f"Applied {', '.join(map(str, pending))}.")
+        if added:
+            record["gates"]["migration"] = "PASS"
+            self.state["schema_sha"] = record["sha"]
+        record["migration_version"] = max(self.database.applied(), default=None)
+
+    def after_failed_migration(self, record: dict[str, Any]) -> None:
+        """Goose applies each file in its own transaction; restore service on what remains."""
+        applied = set(self.database.applied())
+        landed = [v for v in record.get("added_migrations", []) if v in applied]
+        record["migrations_landed"] = landed
+        effects = record.get("migration_effects", {})
+        if all(effects[str(v)]["previous_build_compatible"] for v in landed):
+            if record.get("writers_fenced"):
+                self.services.restart("api")
+            record["gates"]["recovery"] = "PREVIOUS_RELEASE_SERVING"
+        else:
+            self.state["schema_sha"] = record["sha"]
+            record["gates"]["recovery"] = "FORWARD_RECOVERY_REQUIRED"
+
+    def step_deploy(self, record: dict[str, Any]) -> None:
+        current = self.config.releases_root / "current"
+        point_symlink(current, self.release_dir(record["sha"]))
+        point_symlink(
+            self.config.releases_root / "previous", self.release_dir(self.state["running"]["sha"])
+        )
+        for name in ("api", "web"):
+            self.services.restart(name)
+        self.event(record, "DEPLOYED", "Services restarted from the release directory.")
+
+    def probe_all(self, sha: str) -> dict[str, dict[str, Any]] | None:
+        versions = {}
+        for name in ("api", "web"):
+            version = self.services.probe(name)
+            if version is None or version.get("code_commit_sha") != sha:
+                return None
+            versions[name] = version
+        return versions
+
+    def wait_for(self, sha: str) -> dict[str, dict[str, Any]] | None:
+        deadline = time.monotonic() + self.config.verify_timeout_seconds
+        while True:
+            versions = self.probe_all(sha)
+            if versions is not None or time.monotonic() >= deadline:
+                return versions
+            self.sleep(3)
+
+    def step_verify(self, record: dict[str, Any]) -> None:
+        versions = self.wait_for(record["sha"])
+        if versions is None:
+            raise Fail("The new release did not become ready with the expected commit.")
+        record["gates"]["service"] = "PASS"
+        self.state["previous"] = self.state["running"]
+        self.state["running"] = {
+            "sha": record["sha"],
+            "release_id": record["release_id"],
+            "verified": True,
+            "migration_version": record.get("migration_version"),
+            "deployed_at": versions["api"].get("deployed_at"),
+        }
+        self.finish(record, "SUCCEEDED", "Health, readiness and running commit verified.")
+
+    def recover(self, record: dict[str, Any], reason: str) -> None:
+        record["gates"]["service"] = "FAIL"
+        previous = self.state["running"]["sha"]
+        if record.get("rollback") != "APPLICATION_ROLLBACK" or not self.prepared(previous):
+            record["gates"]["recovery"] = "FORWARD_RECOVERY_REQUIRED"
+            self.finish(
+                record,
+                "FAILED",
+                f"{reason} Application rollback is unsafe on this schema; the next merged fix"
+                " is released automatically.",
+            )
+            return
+        point_symlink(self.config.releases_root / "current", self.release_dir(previous))
+        try:
+            for name in ("api", "web"):
+                self.services.restart(name)
+        except Retry:
+            pass
+        if self.wait_for(previous) is None:
+            record["gates"]["recovery"] = "ROLLBACK_FAILED"
+            self.state["running"]["verified"] = False
+            self.finish(
+                record, "FAILED", f"{reason} Rollback to {previous[:12]} did not become healthy."
+            )
+            return
+        record["gates"]["recovery"] = "ROLLED_BACK"
+        self.finish(
+            record,
+            "ROLLED_BACK",
+            f"{reason} Rolled back to {previous[:12]}; database writes and compatible"
+            " migrations kept.",
+        )
+
+    # -- recovery observations ----------------------------------------------
+
+    def observe_recovery(self) -> None:
+        recovery = self.state.setdefault("recovery", {"wal_samples": []})
+        try:
+            observed = self.database.observe()
+        except Exception as error:  # noqa: BLE001 - observation must not stop releases
+            recovery["observation_error"] = type(error).__name__
+            return
+        recovery.pop("observation_error", None)
+        now = self.clock()
+        samples = recovery["wal_samples"]
+        if (
+            not samples
+            or (now - parse_time(samples[-1]["at"])).total_seconds() >= WAL_SAMPLE_SECONDS
+        ):
+            samples.append({"at": iso(now), "lsn_bytes": observed["wal"]["lsn_bytes"]})
+            del samples[:-WAL_SAMPLE_LIMIT]
+        recovery["archive"] = observed["wal"]
+        recovery["governed_point"] = observed["governed_point"]
+        recovery["wal_rate_bytes_per_day"] = wal_rate(samples)
+        recovery["pitr"] = "DISABLED" if observed["wal"]["archive_mode"] == "off" else "ARCHIVING"
+
+
+def wal_rate(samples: list[dict[str, Any]]) -> int | None:
+    if len(samples) < 2:
+        return None
+    seconds = (parse_time(samples[-1]["at"]) - parse_time(samples[0]["at"])).total_seconds()
+    generated = samples[-1]["lsn_bytes"] - samples[0]["lsn_bytes"]
+    return int(generated * 86400 / seconds) if seconds > 0 and generated >= 0 else None
+
+
+LAUNCHD_LABELS = {
+    "agent": "com.matchforge.release-agent",
+    "api": "com.matchforge.api",
+    "web": "com.matchforge.web",
+}
+
+
+def launchd_jobs(config: Config, config_path: Path) -> dict[str, dict[str, Any]]:
+    """Property lists for the one-time service setup; every path is absolute."""
+    current = config.releases_root / "current"
+    logs = config.state_dir / "logs"
+    environment = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"}
+
+    def job(name: str, arguments: list[str], **extra: Any) -> dict[str, Any]:
+        return {
+            "Label": LAUNCHD_LABELS[name],
+            "ProgramArguments": ["/bin/sh", *arguments],
+            "EnvironmentVariables": environment,
+            "StandardOutPath": str(logs / f"{name}.log"),
+            "StandardErrorPath": str(logs / f"{name}.log"),
+            "RunAtLoad": True,
+            "ProcessType": "Background",
+            **extra,
+        }
+
+    service = {"KeepAlive": True, "ThrottleInterval": 10}
+    return {
+        "agent": job(
+            "agent",
+            [
+                str(current / "scripts/run_release_agent.sh"),
+                str(config_path),
+                str(config.releases_root),
+            ],
+            StartInterval=60,
+        ),
+        **{
+            name: job(
+                name,
+                [
+                    str(current / "scripts/start_release.sh"),
+                    name,
+                    str(current),
+                    str(config.runtime_env),
+                ],
+                **service,
+            )
+            for name in ("api", "web")
+        },
+    }
+
+
+PRIVACY_PROTECTED = ("Desktop", "Documents", "Downloads", "Library/Mobile Documents")
+
+
+def privacy_problem(config: Config, home: Path | None = None) -> str | None:
+    """launchd jobs cannot read files in macOS privacy-protected folders."""
+    home = home or Path.home()
+    folders = [(home / name).resolve() for name in PRIVACY_PROTECTED]
+    paths = [config.workspace, config.releases_root, config.runtime_env]
+    paths += [
+        Path(d["repository"])
+        for d in config.backup_destinations
+        if d.get("kind") == "LOCAL_REPOSITORY"
+    ]
+    for path in paths:
+        resolved = path.resolve()
+        for folder in folders:
+            if resolved == folder or folder in resolved.parents:
+                return (
+                    f"{path} is inside {folder}, which macOS privacy protection hides from"
+                    " launchd jobs. Move it outside Desktop, Documents and Downloads first."
+                )
+    return None
+
+
+def render_launchd(config: Config, config_path: Path, output: Path) -> None:
+    import plistlib
+
+    output.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (config.state_dir / "logs").mkdir(mode=0o700, parents=True, exist_ok=True)
+    for job in launchd_jobs(config, config_path).values():
+        path = output / f"{job['Label']}.plist"
+        path.write_bytes(plistlib.dumps(job))
+        path.chmod(0o600)
+        print(path)
+
+
+def build_agent(config: Config) -> Agent:
+    environment = load_environment(config.runtime_env)
+    mirror = config.state_dir / "mirror.git"
+    database = PostgresDatabase(environment, config.workspace / ".tools")
+    return Agent(
+        config=config,
+        github=GitHubCLI(config.repository, config.required_checks),
+        git=Git(mirror, config.remote_url, config.branch),
+        builder=ScriptBuilder(config, mirror),
+        database=database,
+        services=CommandServices(config.services),
+        backups=ResticBackups(config, environment, database),
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--config", type=Path, required=True)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("cycle", help="run one release cycle")
+    install = commands.add_parser("install", help="adopt a merged baseline commit once")
+    install.add_argument("--baseline", required=True)
+    commands.add_parser("status", help="print the recorded release state")
+    launchd = commands.add_parser("render-launchd", help="write the launchd jobs for setup")
+    launchd.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    config = Config.load(args.config)
+    if args.command in {"install", "render-launchd"} and (problem := privacy_problem(config)):
+        raise SystemExit(problem)
+    if args.command == "render-launchd":
+        render_launchd(config, args.config.resolve(), args.output)
+        return
+    if args.command == "status":
+        path = config.state_dir / "state.json"
+        print(path.read_text() if path.exists() else "{}")
+        return
+    agent = build_agent(config)
+    if args.command == "install":
+        agent.install(args.baseline)
+        print(f"Installed baseline {args.baseline}.")
+        return
+    print(agent.cycle())
+
+
+if __name__ == "__main__":
+    main()

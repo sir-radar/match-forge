@@ -137,6 +137,15 @@ def test_fallback_fixtures_require_exact_source_season(
         )
 
 
+def _resolution_writes(connection: psycopg.Connection[Any]) -> tuple[int, int]:
+    row = connection.execute(
+        "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables "
+        "WHERE schemaname='football' AND relname='fixture_identity_resolutions'"
+    ).fetchone()
+    assert row is not None
+    return int(row[0]), int(row[1])
+
+
 @pytest.mark.parametrize("scoped", [False, True])
 @pytest.mark.parametrize(
     "mismatch",
@@ -285,7 +294,11 @@ def test_explicit_crosswalk_resolves_only_verified_fixture_pairs(
         assert selected is not None
         scope = (selected[0],) if scoped else None
         assert reconcile_product_fixtures(connection, fixture_ids=scope) == expected
+        before_rerun = _resolution_writes(connection)
         assert reconcile_product_fixtures(connection, fixture_ids=scope) == expected
+        # A rerun with unchanged evidence writes no resolution row, so its triggers
+        # re-queue no settlement, report, history or product-event work.
+        assert _resolution_writes(connection) == before_rerun
         persist_resolutions(
             connection,
             audit_canonical_history(load_canonical_history(connection)).identities,

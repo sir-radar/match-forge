@@ -44,6 +44,19 @@ class FileReference:
             raise ValueError("invalid registered checksum")
 
 
+def repository_source_root(default: Path) -> Path:
+    """Find registered originals when application code runs from a release copy."""
+    configured = os.environ.get("MATCHFORGE_RUNTIME_WORKSPACE")
+    return Path(configured).resolve(strict=True) if configured else default
+
+
+def protected_recovery_file(path: Path, default: Path) -> Path:
+    root = repository_source_root(default)
+    if root != default and not path.is_absolute():
+        path = root / path
+    return regular_file(root, path.absolute().relative_to(root).as_posix())
+
+
 def regular_file(root: Path, relative: str) -> Path:
     validate_relative_posix_path(relative)
     current = root
