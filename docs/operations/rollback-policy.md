@@ -11,3 +11,23 @@
 - Restoration drills must verify backups, replay, RPO/RTO, artifact hash chain, target firewall and correct current capability flags. Record actual evidence and improvement actions.
 
 See [simulation failure runbook](runbooks/simulation-failure.md), and [capability registry](capability-registry.md).
+
+## Classify the exact release
+
+Run `python -m scripts.release_risk --deployed <sha> --candidate <sha>` from
+a trusted checkout. Both arguments are full Git commit SHAs. Use the deployed
+build identity, not a local branch name. An unknown release or non-descendant
+candidate cannot pass preflight.
+
+Prose changes are low risk. The classifier inspects Goose Up SQL and recognizes
+a narrow additive case. Destructive SQL and bulk data mutation are high risk;
+modified or removed deployed migrations and unresolved effects block. For
+executable and configuration changes, provide `--review <private-json>` from
+the release review. It contains `deployed_sha`, `candidate_sha`, an evidence
+`reference`, and `changes` (exact paths mapped to `effect` and `reason`).
+Review code and its reachable operations, including startup, schedules, writers,
+cache persistence, deployment config and filesystem effects. Use `READ_ONLY`,
+`DISPOSABLE_CACHE`, `COMPATIBLE_OPERATION`, `ADDITIVE_MIGRATION`,
+`DATA_MUTATION` or `DESTRUCTIVE`. Leave unresolved paths unclassified.
+Create this file outside candidate-controlled automation. Review is evidence of
+observed effects; it does not authorize operating changes.
