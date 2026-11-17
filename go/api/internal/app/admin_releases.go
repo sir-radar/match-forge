@@ -16,7 +16,7 @@ const (
 	releaseStreamPath      = "/v1/admin/releases/events"
 	releaseStateLimit      = 4 << 20
 	releaseHistoryLimit    = 50
-	releaseAgentStaleAfter = 5 * time.Minute
+	releaseAgentStaleAfter = 15 * time.Minute
 )
 
 var (
@@ -173,7 +173,8 @@ func projectReleases(body []byte, servingCommit string, now time.Time) ReleaseVi
 	view.Agent, view.Recovery = state.Agent, state.Recovery
 	view.ServingMatches = state.Running != nil && state.Running.SHA == servingCommit
 	view.Agent.Health = "CURRENT"
-	if last, err := time.Parse(time.RFC3339, state.Agent.LastCycleAt); err != nil || now.Sub(last) > releaseAgentStaleAfter {
+	// The agent saves state at every step, so a long build still shows activity.
+	if !recentRelease(now, state.Agent.LastCycleAt) && !recentRelease(now, state.UpdatedAt) {
 		view.Agent.Health = "STALE"
 	}
 	for index := len(state.Releases) - 1; index >= 0 && len(view.Releases) < releaseHistoryLimit; index-- {
@@ -185,6 +186,11 @@ func projectReleases(body []byte, servingCommit string, now time.Time) ReleaseVi
 		}
 	}
 	return view
+}
+
+func recentRelease(now time.Time, at string) bool {
+	parsed, err := time.Parse(time.RFC3339, at)
+	return err == nil && now.Sub(parsed) <= releaseAgentStaleAfter
 }
 
 func (application *App) releaseView() ReleaseView {
