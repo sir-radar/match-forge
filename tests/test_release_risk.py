@@ -2,7 +2,12 @@ import json
 import subprocess
 from pathlib import Path
 
-from scripts.release_risk import classify
+import pytest
+
+from scripts.release_risk import check_migrations, classify
+from scripts.release_sql import analyze
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def git(root: Path, *args: str) -> str:
@@ -67,7 +72,8 @@ def test_additive_and_destructive_migrations_inspect_up_sql(tmp_path: Path) -> N
         path,
         "-- +goose Up\nTRUNCATE TABLE football.matches;\n-- +goose Down\nSELECT 1;",
     )
-    assert classify(tmp_path, deployed, commit(tmp_path))["risk"] == "HIGH"
+    # Undeclared data-changing SQL is rejected outright.
+    assert classify(tmp_path, deployed, commit(tmp_path))["risk"] == "UNKNOWN"
     write(tmp_path, path, "-- +goose Up\nSELECT perform_backfill();\n-- +goose Down\nSELECT 1;")
     assert classify(tmp_path, deployed, commit(tmp_path))["risk"] == "UNKNOWN"
 
@@ -128,6 +134,247 @@ def test_reviewed_migration_declarations_cannot_understate_sql(tmp_path: Path) -
     write(tmp_path, path, declared("DESTRUCTIVE", "DROP TABLE football.t;", irreversible=True))
     assert classify(tmp_path, deployed, commit(tmp_path))["risk"] == "HIGH"
     write(tmp_path, path, "-- +goose Up\nTRUNCATE football.t;\n-- +goose Down\nSELECT 1;")
-    assert (
-        classify(tmp_path, deployed, commit(tmp_path))["migration_effects"]["202611170001"] is None
+    result = classify(tmp_path, deployed, commit(tmp_path))
+    assert result["risk"] == "UNKNOWN"
+    assert result["migration_effects"]["202611170001"] is None
+    write(tmp_path, path, declared("DATA_MUTATION", "DROP TABLE football.t;"))
+    result = classify(tmp_path, deployed, commit(tmp_path))
+    assert result["risk"] == "UNKNOWN"
+    assert "understates detected DESTRUCTIVE" in result["changes"][0]["reason"]
+
+
+PR_310 = "infrastructure/migrations/202611200300_mapping_seen_noop_enqueue.sql"
+
+
+def up_section(text: str) -> str:
+    return text.split("-- +goose Up\n", 1)[1].split("\n-- +goose Down\n", 1)[0]
+
+
+def test_pr_310_trigger_migration_is_behaviour_change_not_executed_dml() -> None:
+    analysis = analyze(up_section((ROOT / PR_310).read_text()))
+    assert analysis.effect == "BEHAVIOR_CHANGE"
+    assert not analysis.immediate_data_change
+    assert analysis.runtime_behavior_change
+    assert len(analysis.findings) == 7
+    assert all("Trigger" in f.reason for f in analysis.findings)
+
+
+def test_pr_310_migration_with_accurate_declaration_needs_only_checksum(tmp_path: Path) -> None:
+    deployed = baseline(tmp_path)
+    original = (ROOT / PR_310).read_text()
+    header, rest = original.split("\n", 1)
+    assert header.startswith("-- matchforge-release:")
+    path = "infrastructure/migrations/202611200300_test.sql"
+    write(tmp_path, path, rest)  # the merged migration body without its declaration
+    result = classify(tmp_path, deployed, commit(tmp_path))
+    assert result["risk"] == "UNKNOWN"
+    assert "detected BEHAVIOR_CHANGE" in result["changes"][0]["reason"]
+    accurate = json.dumps(
+        {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": True, "reason": "Guards."}
     )
+    write(tmp_path, path, f"-- matchforge-release: {accurate}\n{rest}")
+    result = classify(tmp_path, deployed, commit(tmp_path))
+    assert result["risk"] == "MODERATE"
+    assert result["migration_effects"]["202611200300"]["effect"] == "BEHAVIOR_CHANGE"
+    # The merged file's over-declaration is still honoured: more protection, never less.
+    write(tmp_path, path, original)
+    result = classify(tmp_path, deployed, commit(tmp_path))
+    assert result["risk"] == "HIGH"
+    analysis = result["changes"][0]["analysis"]
+    assert analysis["detected_effect"] == "BEHAVIOR_CHANGE"
+    assert analysis["immediate_data_change"] is False
+
+
+@pytest.mark.parametrize(
+    ("sql", "effect"),
+    [
+        (
+            "CREATE TABLE football.t (id int PRIMARY KEY, note text DEFAULT 'x');",
+            "ADDITIVE_MIGRATION",
+        ),
+        ("CREATE INDEX CONCURRENTLY t_note ON football.t (note);", "ADDITIVE_MIGRATION"),
+        ("ALTER TABLE football.t ADD COLUMN n int;", "ADDITIVE_MIGRATION"),
+        ("ALTER TYPE football.kind ADD VALUE 'NEW';", "ADDITIVE_MIGRATION"),
+        ("COMMENT ON TABLE football.t IS 'DELETE FROM football.t';", "ADDITIVE_MIGRATION"),
+        ("SELECT 1;", "ADDITIVE_MIGRATION"),
+        (
+            "CREATE TRIGGER t AFTER INSERT OR UPDATE OR DELETE ON football.t"
+            " FOR EACH ROW EXECUTE FUNCTION football.f();",
+            "BEHAVIOR_CHANGE",
+        ),
+        (
+            "CREATE OR REPLACE FUNCTION football.f() RETURNS trigger LANGUAGE plpgsql AS $$\n"
+            "BEGIN INSERT INTO football.q VALUES (NEW.id); RETURN NEW; END $$;",
+            "BEHAVIOR_CHANGE",
+        ),
+        (
+            "CREATE PROCEDURE football.p() LANGUAGE sql AS $p$ DELETE FROM football.q; $p$;",
+            "BEHAVIOR_CHANGE",
+        ),
+        ("ALTER TABLE football.t ADD CONSTRAINT c CHECK (id > 0) NOT VALID;", "BEHAVIOR_CHANGE"),
+        ("ALTER TABLE football.t ALTER COLUMN note SET NOT NULL;", "BEHAVIOR_CHANGE"),
+        (
+            "ALTER TABLE football.t ADD COLUMN d timestamptz NOT NULL DEFAULT now();",
+            "BEHAVIOR_CHANGE",
+        ),
+        ("DROP TRIGGER t ON football.t;", "BEHAVIOR_CHANGE"),
+        ("ALTER TABLE football.t DISABLE TRIGGER t;", "BEHAVIOR_CHANGE"),
+        ("CREATE OR REPLACE VIEW football.v AS SELECT id FROM football.t;", "BEHAVIOR_CHANGE"),
+        ("UPDATE football.t SET note = 'x' WHERE id = 1;", "DATA_MUTATION"),
+        ("INSERT INTO football.t (id) VALUES (1);", "DATA_MUTATION"),
+        ("DELETE FROM football.t WHERE id = 1;", "DATA_MUTATION"),
+        ("WITH moved AS (DELETE FROM football.t RETURNING id) SELECT 1;", "DATA_MUTATION"),
+        ("SELECT football.enqueue_refresh(id) FROM football.t;", "DATA_MUTATION"),
+        ("DO $$ BEGIN PERFORM football.backfill(); END $$;", "DATA_MUTATION"),
+        ("CALL football.backfill();", "DATA_MUTATION"),
+        ("ALTER TABLE football.t ALTER COLUMN id TYPE bigint;", "DATA_MUTATION"),
+        ("ALTER TABLE football.t ADD COLUMN u uuid DEFAULT gen_random_uuid();", "DATA_MUTATION"),
+        ("CREATE TABLE football.c AS SELECT * FROM football.t;", "DATA_MUTATION"),
+        ("CREATE MATERIALIZED VIEW football.m AS SELECT * FROM football.t;", "DATA_MUTATION"),
+        ("ALTER SEQUENCE football.s RESTART WITH 1;", "DATA_MUTATION"),
+        ("FROBNICATE football.t;", "DATA_MUTATION"),
+        (
+            "CREATE FUNCTION football.f(t text) RETURNS void LANGUAGE plpgsql AS $$\n"
+            "BEGIN EXECUTE format('DELETE FROM %I', t); END $$;",
+            "DATA_MUTATION",
+        ),
+        (
+            "CREATE FUNCTION football.f() RETURNS void LANGUAGE plpgsql AS $$\n"
+            "BEGIN TRUNCATE football.q; END $$;",
+            "DATA_MUTATION",
+        ),
+        ("DROP TABLE football.t;", "DESTRUCTIVE"),
+        ("ALTER TABLE football.t DROP COLUMN note;", "DESTRUCTIVE"),
+        ("DROP FUNCTION football.f() CASCADE;", "DESTRUCTIVE"),
+        ("TRUNCATE football.t;", "DESTRUCTIVE"),
+        ("DELETE FROM football.t;", "DESTRUCTIVE"),
+        ("DO $$ BEGIN DROP TABLE football.t; END $$;", "DESTRUCTIVE"),
+    ],
+)
+def test_sql_effects(sql: str, effect: str) -> None:
+    assert analyze(sql).effect == effect
+
+
+def test_hidden_mutations_inside_quotes_comments_and_bodies() -> None:
+    # DML words in comments, strings and identifiers are not statements...
+    assert analyze('-- DELETE FROM t;\n/* UPDATE t */ CREATE TABLE "delete" (id int);').effect == (
+        "ADDITIVE_MIGRATION"
+    )
+    # ...but a statement after a string containing a semicolon is still seen.
+    assert analyze("COMMENT ON TABLE t IS 'a; b'; DELETE FROM t;").effect == "DESTRUCTIVE"
+    # Nested dollar quotes and E-strings do not hide the outer statement.
+    sql = (
+        "CREATE FUNCTION f() RETURNS text AS $o$ SELECT $i$;$i$ $o$ LANGUAGE sql;"
+        " UPDATE t SET a=E'it\\'s; x'"
+    )
+    assert analyze(sql).effect == "DATA_MUTATION"
+    assert analyze("ALTER SYSTEM SET work_mem = '1GB';").unsupported
+
+
+def test_unterminated_sql_fails_closed(tmp_path: Path) -> None:
+    deployed = baseline(tmp_path)
+    path = "infrastructure/migrations/202611170001_test.sql"
+    write(tmp_path, path, declared("BEHAVIOR_CHANGE", "CREATE FUNCTION f() AS $$ SELECT 1;"))
+    result = classify(tmp_path, deployed, commit(tmp_path))
+    assert result["risk"] == "UNKNOWN"
+    assert "could not be parsed" in result["changes"][0]["reason"]
+
+
+@pytest.mark.parametrize(
+    ("header", "message"),
+    [
+        ('{"effect": "SAFE", "previous_build_compatible": true, "reason": "x"}', "effect must be"),
+        ('{"effect": "BEHAVIOR_CHANGE", "reason": "x"}', "previous_build_compatible"),
+        (
+            '{"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": " "}',
+            "reason",
+        ),
+        (
+            '{"effect": "DESTRUCTIVE", "previous_build_compatible": false, "reason": "x"}',
+            "irreversible",
+        ),
+        (
+            '{"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true,'
+            ' "reason": "x", "x": 1}',
+            "Unknown",
+        ),
+        ('{"effect": "BEHAVIOR_CHANGE",', "Invalid"),
+    ],
+)
+def test_invalid_declarations_name_the_correction(
+    tmp_path: Path, header: str, message: str
+) -> None:
+    deployed = baseline(tmp_path)
+    path = "infrastructure/migrations/202611170001_test.sql"
+    write(tmp_path, path, f"-- matchforge-release: {header}\n-- +goose Up\nDROP TRIGGER t ON x;\n")
+    reason = classify(tmp_path, deployed, commit(tmp_path))["changes"][0]["reason"]
+    assert message in reason
+
+
+def test_ci_check_rejects_then_accepts_after_correction(tmp_path: Path) -> None:
+    baseline(tmp_path)
+    write(
+        tmp_path,
+        "infrastructure/migrations/202611170001_first.sql",
+        declared("ADDITIVE_MIGRATION", "CREATE TABLE football.t (id int);"),
+    )
+    base = commit(tmp_path)
+    path = "infrastructure/migrations/202611170002_backfill.sql"
+    write(tmp_path, path, "-- +goose Up\nUPDATE football.t SET id = 1;\n")
+    head = commit(tmp_path)
+    problems = check_migrations(tmp_path, base, head)["problems"]
+    assert [p["path"] for p in problems] == [path]
+    assert "detected DATA_MUTATION (line 2" in problems[0]["message"]
+    assert '"effect": "DATA_MUTATION"' in problems[0]["message"]
+    assert problems[0]["line"] == 2
+    write(tmp_path, path, declared("DATA_MUTATION", "UPDATE football.t SET id = 1;"))
+    result = check_migrations(tmp_path, base, commit(tmp_path))
+    assert result["problems"] == []
+    assert result["accepted"][0]["backup"] == "VERIFIED_RESTORE"
+
+
+def test_ci_check_rejects_history_edits_ordering_and_duplicates(tmp_path: Path) -> None:
+    baseline(tmp_path)
+    first = "infrastructure/migrations/202611170005_first.sql"
+    write(tmp_path, first, declared("ADDITIVE_MIGRATION", "CREATE TABLE football.t (id int);"))
+    base = commit(tmp_path)
+    write(tmp_path, first, declared("ADDITIVE_MIGRATION", "CREATE TABLE football.u (id int);"))
+    problems = check_migrations(tmp_path, base, commit(tmp_path))["problems"]
+    assert "never edit an applied migration" in problems[0]["message"]
+    git(tmp_path, "checkout", "--quiet", base, "--", first)
+    early = "infrastructure/migrations/202611170001_early.sql"
+    write(tmp_path, early, declared("ADDITIVE_MIGRATION", "CREATE TABLE football.e (id int);"))
+    problems = check_migrations(tmp_path, base, commit(tmp_path))["problems"]
+    assert problems[0]["path"] == early and "sorts before" in problems[0]["message"]
+    (tmp_path / early).unlink()
+    write(
+        tmp_path,
+        "infrastructure/migrations/202611170005_twin.sql",
+        declared("ADDITIVE_MIGRATION", "SELECT 1;"),
+    )
+    problems = check_migrations(tmp_path, base, commit(tmp_path))["problems"]
+    assert "Duplicate" in problems[0]["message"]
+
+
+def test_ci_check_ignores_documentation_and_code(tmp_path: Path) -> None:
+    base = baseline(tmp_path)
+    write(tmp_path, "docs/guide.md", "DROP TABLE everything;")
+    write(tmp_path, "go/api/x.go", 'const q = "DELETE FROM t"')
+    result = check_migrations(tmp_path, base, commit(tmp_path))
+    assert result == {"problems": [], "accepted": [], "added_migrations": []}
+
+
+def test_ci_check_passes_on_repository_history() -> None:
+    """Every merged migration still passes, relative to the commit before it was added."""
+    head = git(ROOT, "rev-parse", "HEAD")
+    first = git(ROOT, "log", "--diff-filter=A", "--format=%H", "-1", "--", PR_310)
+    if not first or git(ROOT, "rev-parse", "--is-shallow-repository") == "true":
+        pytest.skip("Full history is unavailable.")
+    assert check_migrations(ROOT, f"{first}^", first)["problems"] == []
+    assert check_migrations(ROOT, head, head)["problems"] == []
+
+
+def test_main_migration_202611200310_is_a_behaviour_change() -> None:
+    path = ROOT / "infrastructure/migrations/202611200310_legacy_external_context_identity_wake.sql"
+    analysis = analyze(up_section(path.read_text()))
+    assert analysis.effect == "BEHAVIOR_CHANGE" and not analysis.immediate_data_change

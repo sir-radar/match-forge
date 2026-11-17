@@ -4,12 +4,12 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
-import { BUILD_CACHE_LABELS, RELEASE_GATES, gateLabel, releaseStateLabel, requestBuildCachePrune, shortSha, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, effectLabel, gateLabel, releaseStateLabel, requestBuildCachePrune, restoreBaseline, restoreModeLabel, seconds, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
 const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
 const gb = (value: number) => `${(value / 1_000_000_000).toLocaleString("en-GB", { maximumFractionDigits: 2 })} GB`;
-const ACTIVE = new Set(["PENDING", "WAITING_CI", "PREPARING", "ASSESSING", "BACKING_UP", "MIGRATING", "DEPLOYING", "VERIFYING", "BLOCKED"]);
+const ACTIVE = new Set(["PENDING", "WAITING_CI", "PREPARING", "ASSESSING", "BACKING_UP", "MIGRATING", "DEPLOYING", "VERIFYING", "BLOCKED", "BLOCKED_ENVIRONMENT"]);
 
 export function ReleaseAdmin({ page = 1, initial, initialError = null, createSource, requestPrune = requestBuildCachePrune }: { page?: number; initial: ReleaseView | null; initialError?: string | null; createSource?: Parameters<typeof watchReleases>[3]; requestPrune?: typeof requestBuildCachePrune }) {
   const [view, setView] = useState(initial), [error, setError] = useState(initialError);
@@ -21,6 +21,7 @@ export function ReleaseAdmin({ page = 1, initial, initialError = null, createSou
     {view?.installed && <>
       <RunningVersion view={view} />
       {view.latest_merged && ACTIVE.has(view.latest_merged.state) && <ActiveRelease record={view.latest_merged} />}
+      {view.latest_merged && <ReleaseDetail record={view.latest_merged} releases={view.releases} />}
       <RecoveryReadiness view={view} />
       <BackupStorage view={view} />
       {view.build_cache && <BuildCaches view={view} requestPrune={requestPrune} />}
@@ -55,9 +56,77 @@ function ActiveRelease({ record }: { record: ReleaseRecord }) {
   return <section className={panel} aria-labelledby="release-active">
     <h2 id="release-active">Release in progress: {shortSha(record.sha)}</h2>
     <p role="status">{releaseStateLabel(record.state)}{record.blocked_reason ? ` — ${record.blocked_reason}` : ""}</p>
+    {record.state === "BLOCKED_ENVIRONMENT" && <p>Nothing was built, migrated or restarted for this blocked check; the previous release keeps serving.</p>}
     {record.next_attempt_at && <p>Automatic retry {record.attempts} scheduled for {date(record.next_attempt_at)}.</p>}
     <GateList record={record} />
   </section>;
+}
+
+/** Read-only detail for the latest merge: configuration, migration safety and timings. */
+function ReleaseDetail({ record, releases }: { record: ReleaseRecord; releases: ReleaseRecord[] }) {
+  const migrations = record.added_migrations ?? [];
+  if (!record.environment && migrations.length === 0 && !record.timings) return null;
+  return <section className={panel} aria-labelledby="release-detail">
+    <h2 id="release-detail">Latest release: <code>{shortSha(record.sha)}</code> · {releaseStateLabel(record.state)}</h2>
+    {record.environment && <EnvironmentReadiness record={record} />}
+    {migrations.length > 0 && <MigrationSafety record={record} />}
+    {record.backup_point && <BackupTimeline record={record} baseline={restoreBaseline(releases, record)} />}
+    {record.timings && <StepTimings record={record} />}
+    {record.gates.recovery === "FORWARD_RECOVERY_REQUIRED" && <p role="alert">Application rollback is unsafe on this schema; the next merged fix is released automatically.</p>}
+  </section>;
+}
+
+function EnvironmentReadiness({ record }: { record: ReleaseRecord }) {
+  const environment = record.environment!;
+  const problems = environment.problems ?? [];
+  return <div aria-labelledby="release-environment">
+    <h3 id="release-environment">Configuration</h3>
+    <p>{environment.status === "READY" ? "All required variables are set and well formed." : environment.status === "NOT_DECLARED" ? "This commit declares no environment contract." : "Required configuration is missing or invalid."} Checked {date(environment.checked_at)}.{environment.retry && ` ${environment.retry}`}</p>
+    {problems.length > 0 && <>
+      <ul>{problems.map((problem) => <li key={`${problem.scope}-${problem.name}`}><code>{problem.name}</code> · {problem.problem.toLowerCase()} · {problem.scope} · affects {problem.services.join(", ") || "the release"} — {problem.instruction}</li>)}</ul>
+      <p>Edit the protected runtime.env or the workspace .env; values are never shown here. The same merged release resumes automatically.</p>
+    </>}
+  </div>;
+}
+
+function MigrationSafety({ record }: { record: ReleaseRecord }) {
+  return <div aria-labelledby="release-migrations">
+    <h3 id="release-migrations">Migrations</h3>
+    <p>Backup policy: {record.backup_requirement === "VERIFIED_RESTORE" ? "verified checksum and isolated restore rehearsal" : record.backup_requirement === "VERIFIED_CHECKSUM" ? "verified checksum" : gateLabel(record.backup_requirement)} · {record.rollback === "FORWARD_RECOVERY_ONLY" ? "forward recovery only; the API is stopped before migrating" : "application rollback available"}</p>
+    <ul>{(record.added_migrations ?? []).map((version) => {
+      const declared = record.migration_effects?.[String(version)];
+      const analysis = record.migration_analysis?.[String(version)];
+      return <li key={version}><code>{version}</code> · declared {effectLabel(declared?.effect)}{analysis && ` · detected ${effectLabel(analysis.detected_effect)}`}
+        {analysis && <> · {analysis.immediate_data_change ? "changes rows while migrating" : "no rows change while migrating"}{analysis.runtime_behavior_change && " · future write behaviour changes"}</>}
+        {declared && <> · {declared.previous_build_compatible ? "previous build compatible" : "not compatible with the previous build"}<p>{declared.reason}</p></>}
+      </li>;
+    })}</ul>
+  </div>;
+}
+
+function BackupTimeline({ record, baseline }: { record: ReleaseRecord; baseline: ReleaseRecord | null }) {
+  const point = record.backup_point!, timings = point.timings ?? {}, rehearsal = point.restore_rehearsal, plan = timings.restore_plan;
+  const previous = baseline?.backup_point?.restore_rehearsal;
+  return <div aria-labelledby="release-backup-timeline">
+    <h3 id="release-backup-timeline">Release point</h3>
+    <dl className="grid gap-3 sm:grid-cols-3">
+      <div><dt>Dump and encrypted upload</dt><dd>{seconds(timings.dump_and_upload_seconds)}{point.bytes !== undefined && ` · ${gb(point.bytes)}`}</dd></div>
+      <div><dt>Checksum verification</dt><dd>{timings.stage_and_checksum_seconds !== undefined ? `${seconds(timings.stage_and_checksum_seconds)} · one read, staged for restore` : seconds(timings.checksum_read_seconds)}</dd></div>
+      {rehearsal && <div><dt>Restore rehearsal</dt><dd>{rehearsal.status === "PASS" ? "Passed" : rehearsal.status} · {seconds(rehearsal.duration_seconds)} · {restoreModeLabel(rehearsal.mode)}{rehearsal.jobs && rehearsal.jobs > 1 ? ` · ${rehearsal.jobs} workers` : ""}</dd></div>}
+    </dl>
+    {plan?.reason && <p>Serial restore used: {plan.reason}</p>}
+    {rehearsal?.fallback && <p>{rehearsal.fallback}</p>}
+    {rehearsal && previous && baseline && <p>Previous rehearsal ({shortSha(baseline.sha)}{baseline.backup_point?.bytes ? `, ${gb(baseline.backup_point.bytes)}` : ""}): {seconds(previous.duration_seconds)} · {restoreModeLabel(previous.mode)}{previous.duration_seconds > 0 && ` · ${Math.round((1 - rehearsal.duration_seconds / previous.duration_seconds) * 100)} % ${rehearsal.duration_seconds <= previous.duration_seconds ? "faster" : "slower"}`}</p>}
+  </div>;
+}
+
+function StepTimings({ record }: { record: ReleaseRecord }) {
+  const timings = record.timings ?? {};
+  return <div aria-labelledby="release-step-timings">
+    <h3 id="release-step-timings">Step timings</h3>
+    <ul className="flex flex-wrap gap-2">{RELEASE_STEPS.filter((step) => timings[step] !== undefined).map((step) => <li key={step} className="rounded-sm border border-[var(--outline)] px-2 py-1 text-sm">{stepLabel(step)}: {seconds(timings[step])}</li>)}</ul>
+    {record.duration_seconds !== undefined && <p>Merge to finish: {seconds(record.duration_seconds)} (includes waiting for CI and blocked time).</p>}
+  </div>;
 }
 
 function RecoveryReadiness({ view }: { view: ReleaseView }) {

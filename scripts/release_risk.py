@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -10,6 +11,8 @@ import re
 import subprocess
 from pathlib import Path
 from typing import Any
+
+from scripts.release_sql import ORDER, Analysis, SQLSyntaxError, analyze, rank
 
 SHA = re.compile(r"[0-9a-f]{40}")
 MIGRATION = re.compile(r"infrastructure/migrations/([0-9]+)_[^/]+\.sql")
@@ -19,23 +22,20 @@ NULLABLE_COLUMN = re.compile(
     rf"{IDENTIFIER}\s+(?:text|boolean|integer|bigint|uuid|date|timestamptz)\s*;",
     re.IGNORECASE,
 )
-DANGEROUS_SQL = re.compile(
-    r"\b(?:DROP|TRUNCATE|UPDATE|DELETE|INSERT|COPY|MERGE|CALL|REINDEX|VACUUM)\b"
-    r"|\bALTER\s+(?:TYPE|SYSTEM|DATABASE|ROLE)\b"
-    r"|\bALTER\s+COLUMN\b|\bSET\s+NOT\s+NULL\b",
-    re.IGNORECASE,
-)
 # A Goose file may declare its release effect in a comment before "-- +goose Up":
 # -- matchforge-release: {"effect": "...", "previous_build_compatible": true, "reason": "..."}
-# The declaration is reviewed with the migration in its PR. It cannot lower the
-# risk the SQL inspection finds, and DESTRUCTIVE also needs "irreversible": true.
+# The declaration is reviewed with the migration in its PR. It cannot be lower
+# than the effect scripts/release_sql.py finds, and DESTRUCTIVE also needs
+# "irreversible": true. CI (check-migrations) and the release agent apply the
+# same rules.
 DECLARATION = re.compile(r"--\s*matchforge-release:\s*(\{.*\})\s*")
-MIGRATION_EFFECTS = {"ADDITIVE_MIGRATION", "DATA_MUTATION", "DESTRUCTIVE"}
+MIGRATION_EFFECTS = set(ORDER)
 EFFECTS = {
     "READ_ONLY": "LOW",
     "DISPOSABLE_CACHE": "LOW",
     "COMPATIBLE_OPERATION": "MODERATE",
     "ADDITIVE_MIGRATION": "MODERATE",
+    "BEHAVIOR_CHANGE": "MODERATE",
     "DATA_MUTATION": "HIGH",
     "DESTRUCTIVE": "HIGH",
 }
@@ -59,7 +59,7 @@ def migration_checksums(root: Path, commit: str) -> dict[int, str]:
         if match := MIGRATION.fullmatch(path):
             version = int(match[1])
             if version <= 0 or version in migrations:
-                raise ValueError("Duplicate or invalid Goose version.")
+                raise ValueError(f"Duplicate or invalid Goose version {version} ({path}).")
             migrations[version] = hashlib.sha256(git(root, "show", f"{commit}:{path}")).hexdigest()
     return migrations
 
@@ -71,7 +71,7 @@ def reviewed_effect(changes: dict[str, Any], path: str, *, migration: bool) -> t
     effect, reason = entry.get("effect"), entry.get("reason")
     if not isinstance(effect, str) or effect not in EFFECTS:
         return "UNKNOWN", "Reviewed effect is unsupported or unresolved."
-    if migration and effect not in {"ADDITIVE_MIGRATION", "DATA_MUTATION", "DESTRUCTIVE"}:
+    if migration and effect not in MIGRATION_EFFECTS:
         return (
             "UNKNOWN",
             "Migration needs a matchforge-release declaration or an explicit SQL review.",
@@ -84,64 +84,116 @@ def reviewed_effect(changes: dict[str, Any], path: str, *, migration: bool) -> t
 def release_declaration(header: str) -> dict[str, Any] | None:
     declarations = [m[1] for line in header.splitlines() if (m := DECLARATION.fullmatch(line))]
     if not declarations:
+        if "matchforge-release" in header:
+            raise ValueError("A matchforge-release comment is present but is not one JSON line.")
         return None
     if len(declarations) > 1:
         raise ValueError("Migration has more than one release declaration.")
     value = json.loads(declarations[0])
-    if (
-        not isinstance(value, dict)
-        or value.keys() - {"effect", "previous_build_compatible", "reason", "irreversible"}
-        or value.get("effect") not in MIGRATION_EFFECTS
-        or type(value.get("previous_build_compatible")) is not bool
-        or not isinstance(value.get("reason"), str)
-        or not value["reason"].strip()
-        or (value["effect"] == "DESTRUCTIVE") != (value.get("irreversible") is True)
-    ):
-        raise ValueError("Migration release declaration is incomplete or inconsistent.")
+    if not isinstance(value, dict):
+        raise ValueError("The declaration must be a JSON object.")
+    if unknown := value.keys() - {"effect", "previous_build_compatible", "reason", "irreversible"}:
+        raise ValueError(f"Unknown declaration field(s): {', '.join(sorted(unknown))}.")
+    if value.get("effect") not in MIGRATION_EFFECTS:
+        raise ValueError(f"effect must be one of {', '.join(ORDER)}.")
+    if type(value.get("previous_build_compatible")) is not bool:
+        raise ValueError("previous_build_compatible must be true or false.")
+    if not isinstance(value.get("reason"), str) or not value["reason"].strip():
+        raise ValueError("reason must state what the migration changes.")
+    if (value["effect"] == "DESTRUCTIVE") != (value.get("irreversible") is True):
+        raise ValueError('DESTRUCTIVE needs "irreversible": true, and only DESTRUCTIVE may set it.')
     return value
 
 
-def migration_risk(
+def correction(detected: str) -> str:
+    example = {
+        "effect": detected,
+        "previous_build_compatible": True,
+        "reason": "<what changes and why the previous build still works>",
+    }
+    if detected == "DESTRUCTIVE":
+        example["irreversible"] = True
+    return (
+        "Add before '-- +goose Up': -- matchforge-release: "
+        + json.dumps(example)
+        + " (set previous_build_compatible to false if the running build cannot use the"
+        " new schema)."
+    )
+
+
+def migration_risk(  # noqa: C901 - one ordered sequence of fail-closed checks
     root: Path, candidate: str, path: str, status: str, reviews: dict[str, Any]
-) -> tuple[str, str, dict[str, Any] | None]:
+) -> tuple[str, str, dict[str, Any] | None, Analysis | None]:
     if status != "A":
-        return "UNKNOWN", "Existing migration history changed; reconcile it before release.", None
+        return (
+            "UNKNOWN",
+            "Existing migration history changed; never edit an applied migration."
+            " Restore it and add a new forward migration.",
+            None,
+            None,
+        )
     sql = git(root, "show", f"{candidate}:{path}").decode()
     up, marker, body = sql.partition("-- +goose Up\n")
     if not marker or any(line.strip() and not line.startswith("--") for line in up.splitlines()):
-        return "UNKNOWN", "Goose Up statements could not be isolated.", None
+        return "UNKNOWN", "Goose Up statements could not be isolated.", None, None
     try:
         declared = release_declaration(up)
-    except ValueError as error:
-        return "UNKNOWN", str(error), None
-    forward = body.split("\n-- +goose Down\n", 1)[0].strip()
-    if DANGEROUS_SQL.search(forward):
-        if declared is not None and declared["effect"] == "ADDITIVE_MIGRATION":
-            return "UNKNOWN", "Declared additive migration contains data-changing SQL.", None
-        return (
-            "HIGH",
-            "Goose Up contains a potentially destructive or data-changing operation.",
-            declared,
-        )
-    if NULLABLE_COLUMN.fullmatch(forward):
+    except (ValueError, json.JSONDecodeError) as error:
+        return "UNKNOWN", f"Invalid matchforge-release declaration: {error}", None, None
+    forward = body.split("\n-- +goose Down\n", 1)[0]
+    try:
+        analysis = analyze(forward, up.count("\n") + 2)
+    except SQLSyntaxError as error:
+        return "UNKNOWN", f"Goose Up SQL could not be parsed: {error}", declared, None
+    if analysis.unsupported:
+        first = analysis.unsupported[0]
+        return "UNKNOWN", f"Line {first.line}: {first.reason}", declared, analysis
+    detected = analysis.effect
+    strongest = next((f for f in analysis.findings if f.effect == detected), None)
+    evidence = f" (line {strongest.line}: {strongest.reason})" if strongest else ""
+    if declared is not None:
+        if rank(declared["effect"]) < rank(detected):
+            return (
+                "UNKNOWN",
+                f"Declared {declared['effect']} understates detected {detected}{evidence}."
+                f" Declare at least {detected}.",
+                None,
+                analysis,
+            )
+        return EFFECTS[declared["effect"]], declared["reason"], declared, analysis
+    if NULLABLE_COLUMN.fullmatch(forward.strip()):
         automatic: dict[str, Any] = {
             "effect": "ADDITIVE_MIGRATION",
             "previous_build_compatible": True,
             "reason": "Adds one nullable column without a default or backfill.",
         }
-        return "MODERATE", str(automatic["reason"]), declared or automatic
-    if declared is not None:
-        return EFFECTS[declared["effect"]], declared["reason"], declared
-    risk, reason = reviewed_effect(reviews, path, migration=True)
-    return risk, reason, None
+        return "MODERATE", str(automatic["reason"]), automatic, analysis
+    entry = reviews.get(path)
+    if isinstance(entry, dict) and entry.get("effect") in MIGRATION_EFFECTS:
+        if rank(entry["effect"]) < rank(detected):
+            return (
+                "UNKNOWN",
+                f"Reviewed {entry['effect']} understates detected {detected}{evidence}.",
+                None,
+                analysis,
+            )
+        risk, reason = reviewed_effect(reviews, path, migration=True)
+        return risk, reason, None, analysis
+    return (
+        "UNKNOWN",
+        f"Migration has no matchforge-release declaration; detected {detected}{evidence}. "
+        + correction(detected),
+        None,
+        analysis,
+    )
 
 
 def path_risk(
     root: Path, candidate: str, path: str, metadata: str, reviews: dict[str, Any]
-) -> tuple[str, str, dict[str, Any] | None]:
+) -> tuple[str, str, dict[str, Any] | None, Analysis | None]:
     before, after, _, _, status = metadata.removeprefix(":").split()
     if {before, after} - {"000000", "100644", "100755"}:
-        return "UNKNOWN", "Symlink, submodule or unsupported file type changed.", None
+        return "UNKNOWN", "Symlink, submodule or unsupported file type changed.", None, None
     if MIGRATION.fullmatch(path):
         return migration_risk(root, candidate, path, status, reviews)
     if path.startswith("infrastructure/migrations/") or path.endswith(".sql"):
@@ -149,10 +201,30 @@ def path_risk(
             "UNKNOWN",
             "SQL outside the current Goose migration set needs reconciliation.",
             None,
+            None,
         )
     if path.startswith("docs/") and path.endswith(".md") and "100755" not in {before, after}:
-        return "LOW", "Prose documentation.", None
-    return (*reviewed_effect(reviews, path, migration=False), None)
+        return "LOW", "Prose documentation.", None, None
+    return (*reviewed_effect(reviews, path, migration=False), None, None)
+
+
+def merge_review(deployed: str, candidate: str, paths: list[str], reference: str) -> dict[str, Any]:
+    """The review a merge into main provides: code paths, never SQL or migrations."""
+    return {
+        "deployed_sha": deployed,
+        "candidate_sha": candidate,
+        "reference": reference,
+        "changes": {
+            path: {
+                "effect": "COMPATIBLE_OPERATION",
+                "reason": f"Reviewed and merged in {reference}; required CI passed.",
+            }
+            for path in paths
+            if path
+            and not path.startswith("infrastructure/migrations/")
+            and not path.endswith(".sql")
+        },
+    }
 
 
 def exact_reviews(
@@ -200,12 +272,15 @@ def classify(
             raise ValueError("Effect review covers paths outside the release diff.")
         before, after = (migration_checksums(root, sha) for sha in commits)
         added = sorted(after.keys() - before.keys())
-        if added and added[0] <= max(before, default=0):
-            raise ValueError("New migrations are ordered before the deployed migration head.")
+        if problem := ordering_problem(before, added):
+            raise ValueError(problem)
         findings, declarations = [], {}
         for path, metadata in paths.items():
-            risk, reason, declared = path_risk(root, candidate, path, metadata, reviews)
-            findings.append({"path": path, "risk": risk, "reason": reason})
+            risk, reason, declared, analysis = path_risk(root, candidate, path, metadata, reviews)
+            finding: dict[str, Any] = {"path": path, "risk": risk, "reason": reason}
+            if analysis is not None:
+                finding["analysis"] = analysis.describe()
+            findings.append(finding)
             if (match := MIGRATION.fullmatch(path)) and declared is not None:
                 declarations[int(match[1])] = declared
         result.update(
@@ -229,12 +304,103 @@ def classify(
     return result
 
 
+def ordering_problem(before: dict[int, str], added: list[int]) -> str | None:
+    head = max(before, default=0)
+    if added and added[0] <= head:
+        return (
+            f"New migration {added[0]} sorts before the existing migration head {head};"
+            " renumber it with a later version."
+        )
+    return None
+
+
+def check_migrations(root: Path, base: str, head: str) -> dict[str, Any]:
+    """Pre-merge check of a change's migrations with the release agent's own rules.
+
+    Needs only Git objects for both commits: no database, network or secrets.
+    """
+    problems: list[dict[str, Any]] = []
+    accepted: list[dict[str, Any]] = []
+    try:
+        before = migration_checksums(root, base)
+        after = migration_checksums(root, head)
+        paths = changed_paths(root, base, head)
+    except ValueError as error:
+        problems.append({"path": "infrastructure/migrations", "line": 1, "message": str(error)})
+        return {"problems": problems, "accepted": accepted}
+    except (OSError, subprocess.SubprocessError):
+        problems.append(
+            {"path": ".", "line": 1, "message": "Git could not compare the two commits."}
+        )
+        return {"problems": problems, "accepted": accepted}
+    added = sorted(after.keys() - before.keys())
+    if problem := ordering_problem(before, added):
+        path = next(p for p in paths if (m := MIGRATION.fullmatch(p)) and int(m[1]) == added[0])
+        problems.append({"path": path, "line": 1, "message": problem})
+    review = merge_review(base, head, list(paths), "the pull request")["changes"]
+    for path, metadata in sorted(paths.items()):
+        if not (path.startswith("infrastructure/migrations/") or path.endswith(".sql")):
+            continue
+        status = metadata.removeprefix(":").split()[-1]
+        if status == "D" and not MIGRATION.fullmatch(path):
+            continue  # removing SQL that Goose never runs cannot change the database
+        risk, reason, declared, analysis = path_risk(root, head, path, metadata, review)
+        if risk == "UNKNOWN":
+            line = 1
+            if analysis is not None and "line " in reason:
+                with contextlib.suppress(ValueError):
+                    line = int(reason.split("line ", 1)[1].split(":", 1)[0])
+            problems.append({"path": path, "line": line, "message": reason})
+        elif declared is not None:
+            accepted.append(
+                {
+                    "path": path,
+                    "effect": declared["effect"],
+                    "detected_effect": analysis.effect if analysis else None,
+                    "previous_build_compatible": declared["previous_build_compatible"],
+                    "backup": "VERIFIED_RESTORE"
+                    if declared["effect"] in {"DATA_MUTATION", "DESTRUCTIVE"}
+                    else "VERIFIED_CHECKSUM",
+                }
+            )
+    return {"problems": problems, "accepted": accepted, "added_migrations": added}
+
+
+def annotate(text: str) -> str:
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def main_check(base: str, head: str) -> None:
+    root = Path(__file__).resolve().parents[1]
+    result = check_migrations(root, base, head)
+    for item in result["accepted"]:
+        print(
+            f"{item['path']}: {item['effect']} (detected {item['detected_effect']});"
+            f" previous build compatible: {item['previous_build_compatible']};"
+            f" release backup {item['backup']}."
+        )
+    for problem in result["problems"]:
+        print(
+            f"::error file={problem['path']},line={problem['line']},"
+            f"title=Migration release safety::{annotate(problem['message'])}"
+        )
+    if not result["problems"]:
+        print(f"Migration release safety passed ({len(result['accepted'])} new migration(s)).")
+    raise SystemExit(1 if result["problems"] else 0)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--deployed", required=True)
-    parser.add_argument("--candidate", required=True)
+    parser.add_argument("--deployed")
+    parser.add_argument("--candidate")
     parser.add_argument("--review", type=Path)
+    parser.add_argument("--check-base", help="CI: target-branch commit to compare against")
+    parser.add_argument("--check-head", default="HEAD", help="CI: commit under review")
     args = parser.parse_args()
+    if args.check_base:
+        main_check(args.check_base, args.check_head)
+    if not (args.deployed and args.candidate):
+        parser.error("--deployed and --candidate are required")
     try:
         review = json.loads(args.review.read_bytes()) if args.review else None
         if args.review and not isinstance(review, dict):

@@ -1,0 +1,323 @@
+"""Release-point verification and restore rehearsal.
+
+Unit tests use the pinned Restic binary and no database. The real-component
+test at the end also needs Docker and runs only with
+``MATCHFORGE_RELEASE_REAL_TESTS=1``: it dumps a disposable PostgreSQL
+container into a temporary Restic repository and restores it in parallel. It
+never touches the operating database or services.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from scripts.release_agent import Config, ResticBackups, ResticDestination, Retry
+
+ROOT = Path(__file__).resolve().parents[1]
+RESTIC = ROOT / ".tools/bin/restic"
+GIB = 1024**3
+needs_restic = pytest.mark.skipif(not RESTIC.exists(), reason="pinned Restic is not installed")
+
+
+def restic(repo: Path, password: Path, *args: str, stdin: bytes | None = None) -> str:
+    return subprocess.run(
+        [str(RESTIC), "--repo", str(repo), "--password-file", str(password), "--no-cache", *args],
+        input=stdin,
+        capture_output=True,
+        check=True,
+    ).stdout.decode()
+
+
+class Observed:
+    def __init__(self, database_bytes: int = 1024, tables: int = 1) -> None:
+        self.value = {"database_bytes": database_bytes, "football_tables": tables}
+
+    def observe(self) -> dict[str, Any]:
+        return self.value
+
+
+def setup(tmp_path: Path, **config: Any) -> tuple[ResticBackups, ResticDestination, Path, Path]:
+    workspace = tmp_path / "workspace"
+    (workspace / ".tools/bin").mkdir(parents=True)
+    if RESTIC.exists():
+        (workspace / ".tools/bin/restic").symlink_to(RESTIC)
+    repo, password = tmp_path / "repo", tmp_path / "repo.password"
+    password.write_text(secrets.token_hex(16))
+    password.chmod(0o600)
+    settings = Config(
+        repository="o/r",
+        remote_url="unused",
+        workspace=workspace,
+        releases_root=tmp_path / "releases",
+        runtime_env=tmp_path / "runtime.env",
+        services={},
+        restore_reserve_bytes=0,
+        **config,
+    )
+    backups = ResticBackups(settings, {"POSTGRES_USER": "matchforge"}, Observed())  # type: ignore[arg-type]
+    target = ResticDestination("local", str(repo), {"RESTIC_PASSWORD_FILE": str(password)}, "id")
+    return backups, target, repo, password
+
+
+def store(repo: Path, password: Path, payload: bytes, filename: str = "p.dump") -> str:
+    report = restic(
+        repo, password, "backup", "--json", "--stdin", "--stdin-filename", filename, stdin=payload
+    )
+    return [json.loads(x) for x in report.splitlines() if '"summary"' in x][-1]["snapshot_id"]
+
+
+@needs_restic
+def test_staging_reads_once_hashes_everything_and_rejects_corruption(tmp_path: Path) -> None:
+    backups, target, repo, password = setup(tmp_path)
+    restic(repo, password, "init")
+    payload = secrets.token_bytes(3 << 20)
+    snapshot = store(repo, password, payload)
+    point = {
+        "snapshot_id": snapshot,
+        "filename": "p.dump",
+        "sha256": hashlib.sha256(payload).hexdigest(),
+        "bytes": len(payload),
+    }
+    backups.staging_dir.mkdir(parents=True)
+    staged = backups.staging_dir / "stage-good.dump"
+    backups.stage(target, point, staged)
+    assert staged.read_bytes() == payload
+    assert staged.stat().st_mode & 0o777 == 0o600
+
+    corrupt = backups.staging_dir / "stage-corrupt.dump"
+    with pytest.raises(Retry, match="checksum"):
+        backups.stage(target, point | {"sha256": "0" * 64}, corrupt)
+    assert not corrupt.exists()
+
+    truncated = backups.staging_dir / "stage-truncated.dump"
+    with pytest.raises(Retry, match="checksum"):
+        backups.stage(target, point | {"bytes": len(payload) + 1}, truncated)
+    assert not truncated.exists()
+
+    # A stored point that does not exist (damaged repository) fails the same way.
+    missing = backups.staging_dir / "stage-missing.dump"
+    with pytest.raises(Retry, match="checksum"):
+        backups.stage(target, point | {"snapshot_id": "f" * 64}, missing)
+    assert not missing.exists()
+
+
+def test_restore_plan_falls_back_to_serial_without_space_cpus_or_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scripts.release_agent.docker_cpus", lambda: 8)
+    monkeypatch.setattr("scripts.release_agent.os.cpu_count", lambda: 8)
+    usage = shutil._ntuple_diskusage  # type: ignore[attr-defined]
+    monkeypatch.setattr(
+        "scripts.release_agent.shutil.disk_usage", lambda _: usage(1000 * GIB, 900 * GIB, 100 * GIB)
+    )
+    backups, _, _, _ = setup(tmp_path)
+    observed = {"database_bytes": 10 * GIB}
+    plan = backups.restore_plan(30 * GIB, observed)
+    assert plan["mode"] == "STAGED_PARALLEL" and plan["jobs"] == 4
+    assert plan["required_bytes"] == 30 * GIB + 20 * GIB
+
+    # Archive plus twice the database must fit; otherwise the serial stream is used.
+    plan = backups.restore_plan(90 * GIB, observed)
+    assert plan["mode"] == "SERIAL_STREAM" and "Staging needs" in plan["reason"]
+
+    monkeypatch.setattr("scripts.release_agent.docker_cpus", lambda: 1)
+    assert backups.restore_plan(GIB, observed)["mode"] == "SERIAL_STREAM"
+
+    serial, _, _, _ = setup(tmp_path / "serial", restore_jobs=1)
+    assert serial.restore_plan(GIB, observed)["reason"] == "Parallel restore is disabled."
+
+
+def test_staged_rehearsal_reads_restic_once_and_always_removes_the_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backups, target, _, _ = setup(tmp_path)
+    calls: list[str] = []
+    point: dict[str, Any] = {
+        "snapshot_id": "s",
+        "filename": "p.dump",
+        "sha256": "d",
+        "bytes": 1,
+        "timings": {},
+    }
+
+    def stage(_target: Any, _point: Any, staged: Path) -> None:
+        calls.append("stage")
+        staged.write_bytes(b"archive")
+
+    def rehearse(_t: Any, _p: Any, _o: Any, archive: Path | None = None, jobs: int = 1) -> Any:
+        calls.append(f"rehearse:{'file' if archive and archive.exists() else 'restic'}:{jobs}")
+        return {"status": "PASS", "duration_seconds": 1.0}
+
+    monkeypatch.setattr(
+        backups, "restore_plan", lambda *_: {"mode": "STAGED_PARALLEL", "jobs": 4, "reason": None}
+    )
+    monkeypatch.setattr(backups, "stage", stage)
+    monkeypatch.setattr(backups, "list_archive", lambda _: 7)
+    monkeypatch.setattr(backups, "rehearse", rehearse)
+    monkeypatch.setattr(backups, "verify", lambda *_: calls.append("verify") or 7)
+    backups.staging_dir.mkdir(parents=True)
+    assert backups.verify_and_rehearse(target, point, {})["status"] == "PASS"
+    assert calls == ["stage", "rehearse:file:4"]  # no separate checksum read-back
+    assert point["toc_entries"] == 7 and point["verified_at"]
+    assert "stage_and_checksum_seconds" in point["timings"]
+    assert not list(backups.staging_dir.glob("stage-*"))
+
+    # A failed restore still removes the staged archive.
+    def broken(*_: Any, **__: Any) -> Any:
+        raise Retry("Isolated restore rehearsal failed: disk full")
+
+    monkeypatch.setattr(backups, "rehearse", broken)
+    with pytest.raises(Retry):
+        backups.verify_and_rehearse(target, point, {})
+    assert not list(backups.staging_dir.glob("stage-*"))
+
+    # Without capacity the original two-read serial path runs; nothing is skipped.
+    calls.clear()
+    monkeypatch.setattr(backups, "rehearse", rehearse)
+    monkeypatch.setattr(
+        backups, "restore_plan", lambda *_: {"mode": "SERIAL_STREAM", "jobs": 4, "reason": "x"}
+    )
+    backups.verify_and_rehearse(target, point, {})
+    assert calls == ["verify", "rehearse:restic:1"]
+
+
+def test_cleanup_removes_staged_archives_left_by_an_interrupted_cycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backups, _, _, _ = setup(tmp_path)
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        stdout = "abc123\n" if command[:2] == ["docker", "ps"] else ""
+        return subprocess.CompletedProcess(command, 0, stdout, "")
+
+    monkeypatch.setattr("scripts.release_agent.subprocess.run", run)
+    backups.staging_dir.mkdir(parents=True)
+    (backups.staging_dir / "stage-old.dump").write_bytes(b"x")
+    (backups.staging_dir / "unrelated.tmp").write_bytes(b"x")
+    removed = backups.clean_up()
+    assert removed == ["stage-old.dump", "container abc123"]
+    assert (backups.staging_dir / "unrelated.tmp").exists()
+    # Only this agent's labelled containers are listed and removed.
+    assert commands[0][-1] == f"label={backups.rehearsal_label}"
+    assert commands[1] == ["docker", "rm", "-f", "abc123"]
+    other, _, _, _ = setup(tmp_path / "other")
+    assert other.rehearsal_label != backups.rehearsal_label
+
+
+# -- disposable real components ----------------------------------------------------
+
+REAL = os.environ.get("MATCHFORGE_RELEASE_REAL_TESTS") == "1"
+IMAGE = "postgres:18.6-bookworm"
+
+
+def docker(*args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["docker", *args], capture_output=True, text=True, **kwargs)
+
+
+@pytest.mark.skipif(not (REAL and RESTIC.exists()), reason="set MATCHFORGE_RELEASE_REAL_TESTS=1")
+@pytest.mark.parametrize("jobs", [1, 4])
+def test_real_point_capture_verify_and_rehearsal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: int
+) -> None:
+    source = f"matchforge-release-test-{secrets.token_hex(4)}"
+    docker(
+        "run", "-d", "--rm", "--network", "none", "--name", source,
+        "-e", "POSTGRES_USER=matchforge", "-e", "POSTGRES_DB=football",
+        "-e", f"POSTGRES_PASSWORD={secrets.token_hex(8)}", IMAGE, check=True,
+    )  # fmt: skip
+    try:
+        for _ in range(60):
+            if (
+                docker(
+                    "exec", source, "pg_isready", "-U", "matchforge", "-d", "football"
+                ).returncode
+                == 0
+            ):  # noqa: E501
+                break
+            time.sleep(1)
+        time.sleep(2)  # the image restarts the server once after initialization
+        seed = (
+            "CREATE SCHEMA football;"
+            " CREATE TABLE public.goose_db_version (id serial PRIMARY KEY, version_id bigint,"
+            " is_applied boolean, tstamp timestamp DEFAULT now());"
+            " INSERT INTO public.goose_db_version (version_id, is_applied)"
+            " VALUES (0, true), (202611170001, true), (202611170002, true);"
+            + "".join(
+                f" CREATE TABLE football.t{i} AS SELECT g AS id, md5(g::text) AS v"
+                f" FROM generate_series(1, 20000) g; CREATE INDEX ON football.t{i} (v);"
+                for i in range(6)
+            )
+        )
+        for _ in range(30):
+            if (
+                docker(
+                    "exec", source, "psql", "-U", "matchforge", "-d", "football", "-c", seed
+                ).returncode
+                == 0
+            ):  # noqa: E501
+                break
+            time.sleep(1)
+        backups, _, repo, password = setup(tmp_path, restore_jobs=jobs)
+        restic(repo, password, "init")
+        identity = json.loads(restic(repo, password, "cat", "config"))["id"]
+        backups.config.state_dir.mkdir(parents=True)
+        monkeypatch.setattr(
+            backups,
+            "compose",
+            lambda program, *args: [
+                "docker",
+                "exec",
+                "-i",
+                source,
+                program,
+                "--username",
+                "matchforge",
+                *args,
+            ],  # noqa: E501
+        )
+        monkeypatch.setattr(backups, "rehearsal_image", lambda: IMAGE)
+        monkeypatch.setattr(
+            "scripts.release_agent.shutil.disk_usage",
+            lambda _: shutil._ntuple_diskusage(1000 * GIB, 0, 1000 * GIB),  # type: ignore[attr-defined]
+        )
+        target = ResticDestination(
+            "local", str(repo), {"RESTIC_PASSWORD_FILE": str(password)}, identity
+        )
+        digest, size, snapshot = backups.capture(target, "football", "p.dump", "r1")
+        point: dict[str, Any] = {
+            "snapshot_id": snapshot,
+            "filename": "p.dump",
+            "sha256": digest,
+            "bytes": size,
+            "applied_migrations": [202611170001, 202611170002],
+            "timings": {},
+        }
+        observed = {"database_bytes": 64 << 20, "football_tables": 6}
+        rehearsal = backups.verify_and_rehearse(target, point, observed)
+        assert rehearsal["status"] == "PASS" and rehearsal["network_isolated"]
+        assert rehearsal["mode"] == ("STAGED_PARALLEL" if jobs > 1 else "SERIAL_STREAM")
+        assert rehearsal["jobs"] == jobs
+        assert point["toc_entries"] > 6
+        assert not list(backups.staging_dir.glob("stage-*"))
+        # A mismatched ledger is detected after a real restore.
+        with pytest.raises(Retry, match="differs"):
+            backups.verify_and_rehearse(target, point | {"applied_migrations": [1]}, observed)
+        # A wrong recorded checksum is rejected before any restore starts.
+        with pytest.raises(Retry, match="checksum"):
+            backups.verify_and_rehearse(target, point | {"sha256": "0" * 64}, observed)
+        assert docker("ps", "-aq", "--filter", f"label={backups.rehearsal_label}").stdout == ""
+        print(json.dumps({"jobs": jobs, "bytes": size, **point["timings"]}, sort_keys=True))
+    finally:
+        docker("rm", "-f", source)

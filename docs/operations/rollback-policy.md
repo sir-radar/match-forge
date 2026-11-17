@@ -34,7 +34,7 @@ the release review. It contains `deployed_sha`, `candidate_sha`, an evidence
 Review code and its reachable operations, including startup, schedules, writers,
 cache persistence, deployment config and filesystem effects. Use `READ_ONLY`,
 `DISPOSABLE_CACHE`, `COMPATIBLE_OPERATION`, `ADDITIVE_MIGRATION`,
-`DATA_MUTATION` or `DESTRUCTIVE`. Leave unresolved paths unclassified.
+`BEHAVIOR_CHANGE`, `DATA_MUTATION` or `DESTRUCTIVE`. Leave unresolved paths unclassified.
 Create this file outside candidate-controlled automation. Review is evidence of
 observed effects; it does not authorize operating changes.
 
@@ -124,8 +124,8 @@ every step is idempotent.
 | Step | What runs | On failure |
 | --- | --- | --- |
 | CI | Required check runs for the merged SHA (`required_checks`) | Waits while pending; a failed check fails that commit |
-| Prepare | `prepare_release.sh` from the mirror; writes `.build/authorization.json` | Sets an incomplete build aside and retries with backoff, then fails |
-| Assess | `release_risk` with the merged PR as the code review; migration ledger check | Undeclared data changes fail; an unexplained ledger blocks |
+| Prepare | Build-variable check, then `prepare_release.sh` from the mirror; writes `.build/authorization.json` | Missing configuration blocks (`BLOCKED_ENVIRONMENT`); a failed build is set aside and retried with backoff, then fails |
+| Assess | `release_risk` with the merged PR as the code review; migration ledger check; runtime-variable check | Undeclared or understated migrations fail; an unexplained ledger or missing configuration blocks |
 | Backup | Encrypted, checksum-verified release point when migrations exist | Blocks while no destination is reachable or a capacity limit holds |
 | Migrate | Goose from the release copy. If work is running, the API is stopped first so its scheduled syncs drain (`drain_timeout_seconds`, 300) | Keeps or restarts the previous release; fails the commit. Work outside the API that outlasts the drain restarts the API and blocks until the next cycle |
 | Deploy | Points `current` at the release and restarts both services | Retries, then recovers as below |
@@ -156,8 +156,42 @@ release build its downloads and compilation again, and affects no data.
 
 A failed or blocked step is never recorded as successful. Admin → Releases
 streams the state over Server-Sent Events: running version, latest merge,
-gate results, retries, rollback outcomes, backup points and recovery readiness.
-Admin is for investigation only; releases do not wait for it.
+gate results, retries, rollback outcomes, backup points and recovery
+readiness. For the latest merge it also shows configuration readiness (missing
+variable names, affected services and how to fix them, never values), each
+migration's declared and detected effect with its backup policy and
+compatibility, the release point's per-stage timings with the restore mode and
+worker count compared with the previous rehearsal, per-step timings and the
+merge-to-finish duration. Admin is for investigation only; it has no release
+controls and releases do not wait for it.
+
+### Environment configuration
+
+`infrastructure/release/environment-contract.json` declares every variable in
+`.env.example` (a unit test keeps the two in step): its scope (`runtime`,
+`build` or `development`), whether it is `required`, `optional` or
+`conditional` (required only while a feature is enabled, such as
+`PITCH_API_TOKEN` with `MATCHFORGE_PITCHAPI_ENABLED=true`), the services it
+affects and its format. The agent reads the contract from the candidate commit
+and the configuration from `runtime.env`, which sources the workspace `.env`,
+each time it checks; nothing is cached.
+
+- Build variables (`NEXT_PUBLIC_*`) are checked before building. The validated
+  values, and nothing inherited from the agent's own environment, are passed to
+  the web build and fingerprinted in `.build/prepared.json`.
+- Runtime variables are checked before the backup is chosen and again before
+  migrating. If the build variables changed since the build, the unreleased
+  build is moved to `RELEASES_ROOT/.superseded` and rebuilt first.
+- A missing, empty, malformed or incompatible value marks the release
+  `BLOCKED_ENVIRONMENT`. Nothing is built, migrated or restarted, the previous
+  release keeps serving, and the ledger records the block once. Correct
+  `runtime.env` or the workspace `.env`; the next cycle (about a minute)
+  resumes the same merged release with no new PR, merge or restart.
+- Reports name variables only. The agent never writes, generates or commits
+  configuration or secrets. Commits from before the contract are not checked.
+- Disabled features and optional variables never block. Development-only
+  variables (local compose ports and passwords, the prototype database) are
+  not checked for releases.
 
 ### Migrations
 
@@ -168,15 +202,37 @@ its effect in a reviewed comment before `-- +goose Up`:
 -- matchforge-release: {"effect": "ADDITIVE_MIGRATION", "previous_build_compatible": true, "reason": "Adds a nullable reporting column."}
 ```
 
-`effect` is `ADDITIVE_MIGRATION`, `DATA_MUTATION` or `DESTRUCTIVE`;
-`DESTRUCTIVE` also needs `"irreversible": true`. A single nullable column needs
-no declaration. SQL inspection still applies: a data-changing statement cannot
-be declared additive, and data changes without a declaration fail closed.
+`scripts/release_sql.py` splits the Goose Up section into statements, ignoring
+comments, string literals, quoted identifiers and dollar-quoted bodies, and
+gives each statement one effect. Effects from least to most protective:
+
+| `effect` | Meaning | Examples | Release point |
+| --- | --- | --- | --- |
+| `ADDITIVE_MIGRATION` | New objects only; no row and no existing write changes | `CREATE TABLE`, `CREATE INDEX`, nullable `ADD COLUMN`, `ALTER TYPE ... ADD VALUE` | Checksum-verified |
+| `BEHAVIOR_CHANGE` | No row changes while migrating, but future writes or reads behave differently | `CREATE [OR REPLACE] TRIGGER`, functions and procedures, constraints, defaults, `SET NOT NULL`, replaced views, renames, dropping triggers, functions or indexes | Checksum-verified |
+| `DATA_MUTATION` | Rows change, are rewritten or may change while migrating | `INSERT`, `UPDATE`, `DELETE ... WHERE`, column type changes, volatile defaults, `SELECT f(...)`, `DO`, `CALL`, dynamic SQL in a body | Checksum-verified and restore rehearsal |
+| `DESTRUCTIVE` | Stored data is removed | `DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, `DELETE` without `WHERE`, `... CASCADE` | Checksum-verified and restore rehearsal; needs `"irreversible": true` |
+
+A trigger's event list (`AFTER INSERT OR UPDATE OR DELETE`) belongs to its
+`CREATE TRIGGER` statement and never counts as executed DML. Function, procedure
+and trigger bodies are runtime behaviour: writes in a body make the statement
+`BEHAVIOR_CHANGE`, while dynamic `EXECUTE` or DDL in a body fails closed to
+`DATA_MUTATION`. Unrecognised statements fail closed to `DATA_MUTATION` and
+`ALTER SYSTEM`, `ALTER DATABASE` and role changes are rejected. A declaration
+may be stronger than the detected effect, never weaker. A migration other than
+a single nullable column with no default must be declared. Migration
+`202611200300` (PR #310) is detected as `BEHAVIOR_CHANGE`. It stays declared
+`DATA_MUTATION` because applied migrations are never edited, so its release
+still took a restore rehearsal.
 New versions must sort after every applied version.
 
-- Additive migrations need a checksum-verified release point. Data mutation and
-  destructive migrations also need an isolated restore rehearsal in a
-  network-less PostgreSQL container that matches tables and the migration ledger.
+- `ADDITIVE_MIGRATION` and `BEHAVIOR_CHANGE` need a checksum-verified release
+  point. A behaviour change still alters future writes, so it is declared,
+  reviewed and shown in Admin; the point is taken before it runs, and a
+  rehearsal would only restore rows that the migration does not touch.
+  `DATA_MUTATION` and `DESTRUCTIVE` migrations also need an isolated restore
+  rehearsal in a network-less PostgreSQL container that matches tables and the
+  migration ledger.
 - Scheduled syncs run inside the API most of the time (91 % of one measured
   hour), so a migration never waits for a quiet moment. When work is running,
   the agent stops the API, which interrupts its runs as every deploy does (they
@@ -185,6 +241,17 @@ New versions must sort after every applied version.
   drain, the migration and the restart; the web app stays up. Before this, a
   release waited 52 minutes at the migrate step on 17 November 2026 until the
   API was stopped by hand.
+- CI runs the same rules before merge (`python -m scripts.release_risk
+  --check-base <target>` in the `Classify changes` job that `Deterministic
+  checks` requires). It uses Git objects only, needs no database or secrets,
+  and passes documentation-only and code-only changes. It rejects undeclared
+  or understated effects, invalid declarations, duplicate or out-of-order
+  versions and edits to committed migrations, naming the file, line and the
+  declaration to add.
+- A migration rejected before it ran (CI, or a release that failed at Assess)
+  is fixed by a follow-up PR that adds or corrects its declaration; merging it
+  releases automatically. Never rewrite a migration the operating database has
+  applied: add a new forward migration instead.
 - `previous_build_compatible: false` stops the API before migrating and makes
   application rollback unavailable. A failure then needs a forward fix, which
   the next merge releases automatically. Reverse migrations never run.
@@ -209,11 +276,49 @@ release ID and launch time. The API also reports the migration version.
 ### Backups and recovery readiness
 
 Code-only releases need no new backup: application rollback restores code and
-keeps every write. Before any migration, the agent streams a `pg_dump` into an
-encrypted Restic snapshot tagged `matchforge-release-point`. It then reads the
-snapshot back, compares its SHA-256 and lists the archive, which must include
-the Goose ledger. The point covers the database only and records the governed
-recovery point and its documented exclusions for files.
+keeps every write. Before any migration, the agent streams a `pg_dump` into a
+fresh encrypted Restic snapshot tagged `matchforge-release-point`, hashing every
+byte on the way. It then reads the snapshot back, compares the full-stream
+SHA-256 and lists the archive, which must include the Goose ledger. The point
+covers the database only and records the governed recovery point and its
+documented exclusions for files.
+
+When a restore rehearsal is required, the agent reads the snapshot back only
+once. It hashes the stream while writing it to an owner-only staged file in
+`.local/release-agent/tmp/`, rejects it unless the SHA-256 and size match the
+capture, lists the staged archive, and mounts it read-only into the
+network-less rehearsal container for `pg_restore --jobs N` (`restore_jobs`,
+default 4, limited by host and Docker CPUs). Staging needs free space for the
+archive, twice the database and `restore_reserve_bytes`. With less, with
+`restore_jobs` set to 1, or with fewer than two CPUs, the original path runs:
+the checksum read-back, then a second read streamed into a serial restore. If
+Docker refuses the mount, the verified staged file is streamed to a serial
+restore. Verification is never skipped. Docker's free space must also cover
+the database, or the rehearsal retries with the measured figures.
+
+Staged archives, rehearsal containers (labelled per workspace) and stale Restic
+locks are removed before each point and on idle cycles, so an interrupted
+cycle, a crash or a host restart leaves nothing behind for long. The agent
+turns launchd's SIGTERM into a normal exit so its own cleanup runs. Each point
+records per-stage timings (dump and upload, checksum or staging, listing,
+restore), the restore plan and the mode and worker count used.
+
+Restore reuse is not adopted. Treating a rehearsal of a point taken within the
+previous 24 hours as evidence for a new high-risk migration would prove only
+that an older point restores, not the fresh one that protects the migration.
+It stays disabled and unimplemented unless a reviewed recovery policy adopts it.
+
+The point that preceded migration `202611200300` on 17 November 2026
+(release `r20261117T143145-64aff324`, 30.3 GB) took 1,854 s for the backup
+step: about 582 s to dump, upload and read back for the checksum, and 1,241 s
+for the serial streamed restore. On the same Mac, a disposable 32.5 GB database (18.2 GB archive, eight indexed
+tables) took 903.8 s to verify and rehearse on the serial path (26.6 s checksum
+read-back, 877.1 s restore) and 652.2 s on the staged path with four workers
+(42.3 s single read and staging, 608.6 s restore): 27.8 % less. The dump and
+upload, unchanged, took 196.8 s. The
+[benchmark record](../evidence/release-rehearsal-benchmark-2026-11-17.json)
+holds the figures; `scripts/benchmark_release_rehearsal.py` reproduces them
+without touching the operating database.
 
 Destinations are tried in configured order, and the first reachable one takes
 the point:

@@ -44,6 +44,27 @@ type ReleasePullRequest struct {
 	URL    string `json:"url"`
 }
 
+// ReleaseRestorePlan records why a rehearsal staged the archive for a parallel
+// restore or kept the verified serial stream.
+type ReleaseRestorePlan struct {
+	Mode          string  `json:"mode"`
+	Jobs          int     `json:"jobs"`
+	Reason        *string `json:"reason"`
+	ArchiveBytes  int64   `json:"archive_bytes"`
+	FreeBytes     int64   `json:"free_bytes"`
+	RequiredBytes int64   `json:"required_bytes"`
+}
+
+// ReleaseBackupTimings are per-stage seconds for one release point.
+type ReleaseBackupTimings struct {
+	DumpAndUploadSeconds    *float64            `json:"dump_and_upload_seconds,omitempty"`
+	ChecksumReadSeconds     *float64            `json:"checksum_read_seconds,omitempty"`
+	StageAndChecksumSeconds *float64            `json:"stage_and_checksum_seconds,omitempty"`
+	ArchiveListSeconds      *float64            `json:"archive_list_seconds,omitempty"`
+	RestoreSeconds          *float64            `json:"restore_seconds,omitempty"`
+	RestorePlan             *ReleaseRestorePlan `json:"restore_plan,omitempty"`
+}
+
 type ReleaseBackupPoint struct {
 	Destination      string `json:"destination"`
 	SnapshotID       string `json:"snapshot_id"`
@@ -53,34 +74,89 @@ type ReleaseBackupPoint struct {
 	ScopeNote        string `json:"scope_note"`
 	CapturedAt       string `json:"captured_at"`
 	VerifiedAt       string `json:"verified_at"`
+	TOCEntries       *int   `json:"toc_entries,omitempty"`
 	RestoreRehearsal *struct {
 		Status          string  `json:"status"`
 		DurationSeconds float64 `json:"duration_seconds"`
+		Mode            string  `json:"mode,omitempty"`
+		Jobs            int     `json:"jobs,omitempty"`
+		Fallback        *string `json:"fallback,omitempty"`
 	} `json:"restore_rehearsal"`
+	Timings *ReleaseBackupTimings `json:"timings,omitempty"`
 }
 
+// ReleaseEnvironmentProblem names a variable and what is wrong. The agent never
+// records values, so nothing here can expose a credential.
+type ReleaseEnvironmentProblem struct {
+	Name        string   `json:"name"`
+	Scope       string   `json:"scope"`
+	Problem     string   `json:"problem"`
+	Services    []string `json:"services"`
+	Instruction string   `json:"instruction"`
+}
+
+type ReleaseEnvironment struct {
+	Status         string                      `json:"status"`
+	CheckedAt      string                      `json:"checked_at"`
+	Scopes         []string                    `json:"scopes,omitempty"`
+	Problems       []ReleaseEnvironmentProblem `json:"problems,omitempty"`
+	BuildVariables []string                    `json:"build_variables,omitempty"`
+	Retry          *string                     `json:"retry,omitempty"`
+}
+
+type ReleaseMigrationEffect struct {
+	Effect                  string `json:"effect"`
+	PreviousBuildCompatible bool   `json:"previous_build_compatible"`
+	Reason                  string `json:"reason"`
+	Irreversible            bool   `json:"irreversible,omitempty"`
+}
+
+type ReleaseMigrationFinding struct {
+	Line      int    `json:"line"`
+	Effect    string `json:"effect"`
+	Timing    string `json:"timing"`
+	Statement string `json:"statement"`
+	Reason    string `json:"reason"`
+}
+
+type ReleaseMigrationAnalysis struct {
+	DetectedEffect        string                    `json:"detected_effect"`
+	ImmediateDataChange   bool                      `json:"immediate_data_change"`
+	RuntimeBehaviorChange bool                      `json:"runtime_behavior_change"`
+	Findings              []ReleaseMigrationFinding `json:"findings"`
+}
+
+// releaseFindingLimit bounds the statements shown per migration.
+const releaseFindingLimit = 20
+
 type ReleaseRecord struct {
-	ReleaseID         string              `json:"release_id"`
-	SHA               string              `json:"sha"`
-	Kind              string              `json:"kind"`
-	State             string              `json:"state"`
-	Step              string              `json:"step"`
-	Attempts          int                 `json:"attempts"`
-	DiscoveredAt      string              `json:"discovered_at"`
-	FinishedAt        string              `json:"finished_at,omitempty"`
-	NextAttemptAt     *string             `json:"next_attempt_at,omitempty"`
-	Gates             ReleaseGates        `json:"gates"`
-	Risk              string              `json:"risk,omitempty"`
-	AddedMigrations   []int               `json:"added_migrations,omitempty"`
-	BackupRequirement string              `json:"backup_requirement,omitempty"`
-	BackupPoint       *ReleaseBackupPoint `json:"backup_point,omitempty"`
-	Rollback          string              `json:"rollback,omitempty"`
-	Outcome           string              `json:"outcome,omitempty"`
-	BlockedReason     *string             `json:"blocked_reason,omitempty"`
-	CIDetail          string              `json:"ci_detail,omitempty"`
-	PullRequest       *ReleasePullRequest `json:"pull_request,omitempty"`
-	MigrationVersion  *int64              `json:"migration_version,omitempty"`
-	Events            []ReleaseEvent      `json:"events,omitempty"`
+	ReleaseID         string                               `json:"release_id"`
+	SHA               string                               `json:"sha"`
+	Kind              string                               `json:"kind"`
+	State             string                               `json:"state"`
+	Step              string                               `json:"step"`
+	Attempts          int                                  `json:"attempts"`
+	DiscoveredAt      string                               `json:"discovered_at"`
+	FinishedAt        string                               `json:"finished_at,omitempty"`
+	NextAttemptAt     *string                              `json:"next_attempt_at,omitempty"`
+	Gates             ReleaseGates                         `json:"gates"`
+	Risk              string                               `json:"risk,omitempty"`
+	AddedMigrations   []int                                `json:"added_migrations,omitempty"`
+	MigrationEffects  map[string]*ReleaseMigrationEffect   `json:"migration_effects,omitempty"`
+	MigrationAnalysis map[string]*ReleaseMigrationAnalysis `json:"migration_analysis,omitempty"`
+	BackupRequirement string                               `json:"backup_requirement,omitempty"`
+	BackupPoint       *ReleaseBackupPoint                  `json:"backup_point,omitempty"`
+	WritersFenced     bool                                 `json:"writers_fenced,omitempty"`
+	Rollback          string                               `json:"rollback,omitempty"`
+	Outcome           string                               `json:"outcome,omitempty"`
+	BlockedReason     *string                              `json:"blocked_reason,omitempty"`
+	Environment       *ReleaseEnvironment                  `json:"environment,omitempty"`
+	Timings           map[string]float64                   `json:"timings,omitempty"`
+	DurationSeconds   *float64                             `json:"duration_seconds,omitempty"`
+	CIDetail          string                               `json:"ci_detail,omitempty"`
+	PullRequest       *ReleasePullRequest                  `json:"pull_request,omitempty"`
+	MigrationVersion  *int64                               `json:"migration_version,omitempty"`
+	Events            []ReleaseEvent                       `json:"events,omitempty"`
 }
 
 type ReleaseRunning struct {
@@ -223,6 +299,7 @@ func projectReleases(body []byte, servingCommit string, now time.Time) ReleaseVi
 	}
 	for index := len(state.Releases) - 1; index >= 0 && len(view.Releases) < releaseHistoryLimit; index-- {
 		record := state.Releases[index]
+		boundFindings(record.MigrationAnalysis)
 		view.Releases = append(view.Releases, record)
 		if view.LatestMerged == nil && record.Kind == "MERGE" {
 			latest := record
@@ -230,6 +307,15 @@ func projectReleases(body []byte, servingCommit string, now time.Time) ReleaseVi
 		}
 	}
 	return view
+}
+
+// boundFindings keeps the first statements of each migration's analysis.
+func boundFindings(analyses map[string]*ReleaseMigrationAnalysis) {
+	for _, analysis := range analyses {
+		if analysis != nil && len(analysis.Findings) > releaseFindingLimit {
+			analysis.Findings = analysis.Findings[:releaseFindingLimit]
+		}
+	}
 }
 
 func recentRelease(now time.Time, at string) bool {

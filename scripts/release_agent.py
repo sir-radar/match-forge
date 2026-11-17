@@ -22,6 +22,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -42,7 +43,15 @@ from scripts.release_backup_store import (
     location_problem,
     retention_plan,
 )
-from scripts.release_risk import SHA, classify, migration_checksums
+from scripts.release_environment import (
+    CONTRACT_PATH,
+    ContractError,
+    build_environment,
+    fingerprint,
+    load_contract,
+    validate,
+)
+from scripts.release_risk import SHA, classify, merge_review, migration_checksums
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_VERSION = 1
@@ -84,6 +93,15 @@ class Block(Exception):
 
 class Fail(Exception):
     """A permanent failure for this commit; a newer merge can supersede it."""
+
+
+class EnvironmentBlock(Block):
+    """Required configuration is missing or malformed. Nothing has changed: the
+    previous release keeps serving and the check runs again every cycle."""
+
+
+class Rebuild(Exception):  # noqa: N818 - a control signal, not an error
+    """Build-time configuration changed before migrating; build the release again."""
 
 
 def utcnow() -> datetime:
@@ -172,6 +190,8 @@ class Config:
     max_attempts: int = 3
     retry_seconds: int = 300
     restore_reserve_bytes: int = 20 * 1024**3
+    # Parallel restore workers for rehearsals; 1 keeps the serial streamed restore.
+    restore_jobs: int = 4
     backup_destinations: tuple[dict[str, Any], ...] = ()
     protected_paths: tuple[Path, ...] = ()
     backup_schedule_hours: int = 24
@@ -199,6 +219,7 @@ class Config:
             max_attempts=int(value.get("max_attempts", 3)),
             retry_seconds=int(value.get("retry_seconds", 300)),
             restore_reserve_bytes=int(value.get("restore_reserve_bytes", 20 * 1024**3)),
+            restore_jobs=max(1, int(value.get("restore_jobs", 4))),
             backup_destinations=tuple(value.get("backup_destinations", ())),
             protected_paths=tuple(Path(p) for p in value.get("protected_paths", ())),
             backup_schedule_hours=int(value.get("backup_schedule_hours", 24)),
@@ -350,14 +371,17 @@ class Git:
 
 
 class Builder(Protocol):
-    def prepare(self, sha: str, log: Path) -> Path: ...
+    def prepare(self, sha: str, log: Path, build_env: dict[str, str]) -> Path: ...
 
 
 class ScriptBuilder:
     def __init__(self, config: Config, mirror: Path) -> None:
         self.config, self.mirror = config, mirror
 
-    def prepare(self, sha: str, log: Path) -> Path:
+    def prepare(self, sha: str, log: Path, build_env: dict[str, str]) -> Path:
+        # Compile exactly the validated build variables into the web bundle;
+        # nothing inherited from the agent's own environment.
+        inherited = {k: v for k, v in os.environ.items() if not k.startswith("NEXT_PUBLIC_")}
         with log.open("ab") as output:
             result = subprocess.run(
                 [
@@ -370,7 +394,8 @@ class ScriptBuilder:
                 stderr=subprocess.STDOUT,
                 timeout=3600,
                 env={
-                    **os.environ,
+                    **inherited,
+                    **build_env,
                     "MATCHFORGE_RELEASE_SOURCE": str(self.mirror),
                     "MATCHFORGE_RELEASE_TOOLS": str(self.config.workspace / ".tools"),
                 },
@@ -791,6 +816,7 @@ class ResticBackups:
         self, record: dict[str, Any], requirement: str, kind: str = "RELEASE"
     ) -> dict[str, Any]:
         target, skipped = self.available()
+        self.clean_up(target)
         observed = self.database.observe()
         if requirement == "VERIFIED_RESTORE":
             needed = 2 * observed["database_bytes"] + self.config.restore_reserve_bytes
@@ -801,8 +827,10 @@ class ResticBackups:
         database = self.environment.get("POSTGRES_DB", "football")
         applied = self.database.applied()
         captured_at = utcnow()
+        timings: dict[str, Any] = {}
+        started = time.monotonic()
         digest, size, snapshot = self.capture(target, database, filename, record["release_id"])
-        verified = self.verify(target, snapshot, filename, digest)
+        timings["dump_and_upload_seconds"] = elapsed(started)
         point = {
             "kind": kind,
             "destination": target.name,
@@ -827,18 +855,24 @@ class ResticBackups:
             ),
             "applied_migrations": applied,
             "captured_at": iso(captured_at),
-            "verified_at": iso(utcnow()),
-            "toc_entries": verified,
+            "verified_at": None,
+            "toc_entries": None,
             "restore_rehearsal": None,
             "retention": "POLICY_PROTECTS_NEWEST_VERIFIED"
             if target.policy
             else "NO_AUTOMATIC_EXPIRY",
+            "timings": timings,
         }
         if target.kind == "LOCAL_REPOSITORY":
             point["protects_against"] = list(LOCAL_PROTECTS_AGAINST)
             point["does_not_protect_against"] = list(LOCAL_DOES_NOT_PROTECT_AGAINST)
         if requirement == "VERIFIED_RESTORE":
-            point["restore_rehearsal"] = self.rehearse(target, point, observed)
+            point["restore_rehearsal"] = self.verify_and_rehearse(target, point, observed)
+        else:
+            started = time.monotonic()
+            point["toc_entries"] = self.verify(target, snapshot, filename, digest)
+            point["verified_at"] = iso(utcnow())
+            timings["checksum_read_seconds"] = elapsed(started)
         if target.policy is not None:
             point["added_bytes"] = max(0, self.usage(target)[0] - before)
         catalog = self.catalog()
@@ -850,6 +884,176 @@ class ResticBackups:
             point["retention_result"] = {"status": "DEFERRED", "reason": str(reason)}
         point["copies"] = self.copy_points()
         return point
+
+    # -- restore rehearsal -----------------------------------------------------
+
+    REHEARSAL_LABEL = "matchforge.release-rehearsal"
+
+    @property
+    def rehearsal_label(self) -> str:
+        """Label rehearsal containers with this agent's state directory, so cleanup
+        never touches another workspace's (or a test's) rehearsal."""
+        owner = hashlib.sha256(str(self.config.state_dir).encode()).hexdigest()[:16]
+        return f"{self.REHEARSAL_LABEL}={owner}"
+
+    def rehearsal_image(self) -> str:
+        """The operating PostgreSQL image, so the restore uses the same server version."""
+        return subprocess.check_output(
+            [
+                "docker",
+                "inspect",
+                "-f",
+                "{{.Config.Image}}",
+                subprocess.check_output(
+                    ["docker", "compose", "ps", "-q", "postgres"],
+                    cwd=ROOT,
+                    text=True,
+                    env={**os.environ, **self.environment},
+                ).strip(),
+            ],
+            text=True,
+        ).strip()
+
+    @property
+    def staging_dir(self) -> Path:
+        return self.config.state_dir / "tmp"
+
+    def clean_up(self, target: ResticDestination | None = None) -> list[str]:
+        """Remove what an interrupted point left: staged archives, rehearsal containers, locks.
+
+        Cycles hold the agent lock, so nothing found here belongs to running work.
+        """
+        removed = []
+        if self.staging_dir.is_dir():
+            for leftover in self.staging_dir.glob("stage-*.dump"):
+                leftover.unlink(missing_ok=True)
+                removed.append(leftover.name)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            names = subprocess.run(
+                ["docker", "ps", "-aq", "--filter", f"label={self.rehearsal_label}"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            ).stdout.split()
+            for name in names:
+                subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+                removed.append(f"container {name[:12]}")
+        if target is not None:
+            with contextlib.suppress(Block):
+                self.clear_stale_locks(target)
+        return removed
+
+    def idle_clean_up(self, idle: bool) -> dict[str, Any]:
+        removed = self.clean_up() if idle else []
+        return {"cleaned_up": removed} if removed else {}
+
+    def restore_plan(self, archive_bytes: int, observed: dict[str, Any]) -> dict[str, Any]:
+        """Choose a staged parallel restore when workers, CPUs and disk all allow it.
+
+        Staging holds the whole archive on the workspace disk while the restored
+        database grows in Docker's disk on the same SSD, so both are counted with
+        the configured reserve. Anything short of that keeps the verified serial
+        stream, which needs no staging space.
+        """
+        jobs = min(self.config.restore_jobs, os.cpu_count() or 1, docker_cpus() or 1)
+        self.staging_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        free = shutil.disk_usage(self.staging_dir).free
+        required = (
+            archive_bytes + 2 * int(observed["database_bytes"]) + self.config.restore_reserve_bytes
+        )
+        plan: dict[str, Any] = {
+            "archive_bytes": archive_bytes,
+            "free_bytes": free,
+            "required_bytes": required,
+            "jobs": jobs,
+        }
+        if self.config.restore_jobs <= 1:
+            return plan | {"mode": "SERIAL_STREAM", "reason": "Parallel restore is disabled."}
+        if jobs < 2:
+            return plan | {"mode": "SERIAL_STREAM", "reason": "Fewer than two CPUs available."}
+        if free < required:
+            return plan | {
+                "mode": "SERIAL_STREAM",
+                "reason": f"Staging needs {required} bytes free; {free} available.",
+            }
+        return plan | {"mode": "STAGED_PARALLEL", "reason": None}
+
+    def verify_and_rehearse(
+        self, target: ResticDestination, point: dict[str, Any], observed: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Verify the stored point and rehearse its restore, reading Restic once if possible.
+
+        Staged: one read-back is hashed while it is written to an owner-only file;
+        the file is restored only after its SHA-256 matches the capture. Serial:
+        the original checksum read-back followed by a streamed restore.
+        """
+        timings = point["timings"]
+        plan = self.restore_plan(point["bytes"], observed)
+        timings["restore_plan"] = plan
+        if plan["mode"] == "STAGED_PARALLEL":
+            staged = self.staging_dir / f"stage-{secrets.token_hex(8)}.dump"
+            try:
+                started = time.monotonic()
+                self.stage(target, point, staged)
+                timings["stage_and_checksum_seconds"] = elapsed(started)
+                started = time.monotonic()
+                point["toc_entries"] = self.list_archive(staged)
+                timings["archive_list_seconds"] = elapsed(started)
+                point["verified_at"] = iso(utcnow())
+                rehearsal = self.rehearse(
+                    target, point, observed, archive=staged, jobs=plan["jobs"]
+                )
+            finally:
+                staged.unlink(missing_ok=True)
+        else:
+            started = time.monotonic()
+            point["toc_entries"] = self.verify(
+                target, point["snapshot_id"], point["filename"], point["sha256"]
+            )
+            point["verified_at"] = iso(utcnow())
+            timings["checksum_read_seconds"] = elapsed(started)
+            rehearsal = self.rehearse(target, point, observed)
+        timings["restore_seconds"] = rehearsal["duration_seconds"]
+        return rehearsal
+
+    def stage(self, target: ResticDestination, point: dict[str, Any], staged: Path) -> None:
+        """Read the stored point once into ``staged`` and require its full SHA-256."""
+        reader = self.read_back(target, point["snapshot_id"], point["filename"])
+        assert reader.stdout is not None
+        try:
+            descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "wb") as sink:
+                digest, size = stream_digest(reader.stdout, sink)
+                sink.flush()
+                os.fsync(sink.fileno())
+            failed = reader.wait(timeout=3600) != 0
+        finally:
+            if reader.poll() is None:
+                reader.kill()
+                reader.wait(timeout=60)
+        if failed or digest != point["sha256"] or size != point["bytes"]:
+            staged.unlink(missing_ok=True)
+            raise Retry("The stored release point failed checksum verification.")
+
+    def list_archive(self, staged: Path) -> int:
+        """Require a readable table of contents that includes the Goose ledger."""
+        with staged.open("rb") as source:
+            listing = subprocess.run(
+                self.compose("pg_restore", "--list"),
+                cwd=ROOT,
+                stdin=source,
+                capture_output=True,
+                timeout=600,
+                env={**os.environ, **self.environment},
+                check=False,
+            )
+        contents = listing.stdout.decode(errors="replace")
+        if listing.returncode != 0:
+            raise Retry("The stored release point is not a readable archive.")
+        if "TABLE DATA public goose_db_version" not in contents:
+            raise Retry("The stored release point is missing the migration ledger.")
+        return sum(1 for line in contents.splitlines() if line and not line.startswith(";"))
 
     def copy_points(self) -> dict[str, str]:
         """Copy every catalogued point to each reachable copy destination; never raises."""
@@ -904,6 +1108,7 @@ class ResticBackups:
         """
         now = self.clock()
         status: dict[str, Any] = {"observed_at": iso(now), "destinations": [], "message": ""}
+        status |= self.idle_clean_up(idle)
         catalog = self.catalog()
         points = [
             p for p in catalog["points"] if p.get("verified_at") and not p.get("forgotten_at")
@@ -1080,51 +1285,67 @@ class ResticBackups:
             raise Retry("The stored release point is missing the migration ledger.")
         return sum(1 for line in contents.splitlines() if line and not line.startswith(";"))
 
-    def rehearse(
-        self, target: ResticDestination, point: dict[str, Any], observed: dict[str, Any]
+    def rehearse(  # noqa: C901 - one container lifecycle with three input modes
+        self,
+        target: ResticDestination,
+        point: dict[str, Any],
+        observed: dict[str, Any],
+        archive: Path | None = None,
+        jobs: int = 1,
     ) -> dict[str, Any]:
-        """Restore into a disposable, network-less PostgreSQL container and compare."""
-        image = subprocess.check_output(
-            [
-                "docker",
-                "inspect",
-                "-f",
-                "{{.Config.Image}}",
-                subprocess.check_output(
-                    ["docker", "compose", "ps", "-q", "postgres"],
-                    cwd=ROOT,
-                    text=True,
-                    env={**os.environ, **self.environment},
-                ).strip(),
-            ],
-            text=True,
-        ).strip()
+        """Restore into a disposable, network-less PostgreSQL container and compare.
+
+        With ``archive`` (a staged, checksum-verified file) the file is mounted
+        read-only and restored with ``jobs`` workers; if the mount is refused the
+        same file is streamed to a serial restore. Without it, the point is read
+        from Restic again and streamed.
+        """
+        image = self.rehearsal_image()
         name = f"matchforge-release-rehearsal-{secrets.token_hex(4)}"
         user = self.environment["POSTGRES_USER"]
         started = time.monotonic()
-        subprocess.run(
-            [
-                "docker",
-                "run",
-                "-d",
-                "--rm",
-                "--network",
-                "none",
-                "--name",
-                name,
-                "-e",
-                f"POSTGRES_USER={user}",
-                "-e",
-                # Only the maintenance database exists, so --create restores the original.
-                "POSTGRES_DB=postgres",
-                "-e",
-                f"POSTGRES_PASSWORD={secrets.token_hex(16)}",
-                image,
-            ],
-            check=True,
-            capture_output=True,
-            timeout=120,
-        )
+        mode, fallback = "SERIAL_STREAM", None
+        mounted = "/rehearsal/archive.dump"
+
+        def start(mount: bool) -> subprocess.CompletedProcess[bytes]:
+            volume = ["--volume", f"{archive}:{mounted}:ro"] if mount else []
+            return subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "-d",
+                    "--rm",
+                    "--network",
+                    "none",
+                    "--label",
+                    self.rehearsal_label,
+                    "--name",
+                    name,
+                    *volume,
+                    "-e",
+                    f"POSTGRES_USER={user}",
+                    "-e",
+                    # Only the maintenance database exists, so --create restores the original.
+                    "POSTGRES_DB=postgres",
+                    "-e",
+                    f"POSTGRES_PASSWORD={secrets.token_hex(16)}",
+                    image,
+                ],
+                capture_output=True,
+                timeout=120,
+                check=False,
+            )
+
+        if archive is not None and jobs > 1 and start(mount=True).returncode == 0:
+            mode = "STAGED_PARALLEL"
+        else:
+            if archive is not None:
+                subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
+                mode = "STAGED_SERIAL"
+                fallback = "Docker refused the read-only archive mount; restored serially."
+            started_container = start(mount=False)
+            if started_container.returncode != 0:
+                raise Retry("The isolated restore container could not start.")
         try:
             for _ in range(60):
                 if (
@@ -1135,29 +1356,49 @@ class ResticBackups:
                 ):
                     break
                 time.sleep(2)
-            reader = self.read_back(target, point["snapshot_id"], point["filename"])
-            restore = subprocess.run(
-                [
-                    "docker",
-                    "exec",
-                    "-i",
-                    name,
-                    "pg_restore",
-                    "--username",
-                    user,
-                    "--dbname",
-                    "postgres",
-                    "--create",
-                    "--no-owner",
-                    "--no-acl",
-                    "--exit-on-error",
-                ],
-                stdin=reader.stdout,
-                capture_output=True,
-                timeout=7200,
-            )
-            if reader.wait(timeout=60) != 0 or restore.returncode != 0:
-                lines = restore.stderr.decode(errors="replace").strip().splitlines()
+            free = container_free_bytes(name)
+            if free is not None and free < int(observed["database_bytes"]):
+                raise Retry(
+                    f"Docker has {free} bytes free for the isolated restore;"
+                    f" the database needs {observed['database_bytes']}."
+                )
+            restore = [
+                "pg_restore",
+                "--username",
+                user,
+                "--dbname",
+                "postgres",
+                "--create",
+                "--no-owner",
+                "--no-acl",
+                "--exit-on-error",
+            ]
+            reader: subprocess.Popen[bytes] | None = None
+            if mode == "STAGED_PARALLEL":
+                result = subprocess.run(
+                    ["docker", "exec", name, *restore, "--jobs", str(jobs), mounted],
+                    capture_output=True,
+                    timeout=7200,
+                )
+            elif mode == "STAGED_SERIAL":
+                assert archive is not None
+                with archive.open("rb") as source:
+                    result = subprocess.run(
+                        ["docker", "exec", "-i", name, *restore],
+                        stdin=source,
+                        capture_output=True,
+                        timeout=7200,
+                    )
+            else:
+                reader = self.read_back(target, point["snapshot_id"], point["filename"])
+                result = subprocess.run(
+                    ["docker", "exec", "-i", name, *restore],
+                    stdin=reader.stdout,
+                    capture_output=True,
+                    timeout=7200,
+                )
+            if (reader is not None and reader.wait(timeout=60) != 0) or result.returncode != 0:
+                lines = result.stderr.decode(errors="replace").strip().splitlines()
                 raise Retry(
                     "Isolated restore rehearsal failed: "
                     + (lines[-1][:200] if lines else "no output")
@@ -1189,7 +1430,43 @@ class ResticBackups:
             "applied_migrations_match": True,
             "duration_seconds": round(time.monotonic() - started, 1),
             "network_isolated": True,
+            "mode": mode,
+            "jobs": jobs if mode == "STAGED_PARALLEL" else 1,
+            "fallback": fallback,
         }
+
+
+def elapsed(started: float) -> float:
+    return round(time.monotonic() - started, 1)
+
+
+def docker_cpus() -> int | None:
+    with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
+        return int(
+            subprocess.run(
+                ["docker", "info", "--format", "{{.NCPU}}"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=True,
+            ).stdout.strip()
+        )
+    return None
+
+
+def container_free_bytes(name: str) -> int | None:
+    """Free bytes on the rehearsal container's data filesystem (Docker's disk)."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError, IndexError):
+        output = subprocess.run(
+            # The data directory's parent exists in every image version (18 moved PGDATA).
+            ["docker", "exec", name, "df", "-Pk", "/var/lib/postgresql"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        ).stdout
+        return int(output.splitlines()[-1].split()[3]) * 1024
+    return None
 
 
 SNAPSHOT = re.compile(r"[0-9a-f]{64}")
@@ -1233,6 +1510,7 @@ class Agent:
     clock: Callable[[], datetime] = utcnow
     sleep: Callable[[float], None] = time.sleep
     state: dict[str, Any] = field(default_factory=dict)
+    read_environment: Callable[[], dict[str, str]] | None = None
 
     @property
     def state_path(self) -> Path:
@@ -1558,7 +1836,7 @@ class Agent:
         else:
             record["state"] = "WAITING_CI"
 
-    def advance(self, record: dict[str, Any]) -> None:
+    def advance(self, record: dict[str, Any]) -> None:  # noqa: C901 - one branch per outcome
         now = self.clock()
         if record.get("next_attempt_at") and parse_time(record["next_attempt_at"]) > now:
             return
@@ -1575,8 +1853,25 @@ class Agent:
             step = record["step"]
             record.update(state=STEP_STATE[step], updated_at=iso(self.clock()))
             self.save()
+            started = self.clock()
             try:
-                handlers[step](record)
+                try:
+                    handlers[step](record)
+                finally:
+                    timings = record.setdefault("timings", {})
+                    spent = (self.clock() - started).total_seconds()
+                    timings[step] = round(timings.get(step, 0) + spent, 1)
+            except EnvironmentBlock as reason:
+                # Log only changes: the check repeats every cycle until fixed.
+                if record.get("blocked_reason") != str(reason):
+                    self.event(record, "ENVIRONMENT_BLOCKED", str(reason))
+                record.update(state="BLOCKED_ENVIRONMENT", blocked_reason=str(reason))
+                return
+            except Rebuild as reason:
+                record.update(step="PREPARE", attempts=0, next_attempt_at=None)
+                self.event(record, "REBUILD_REQUIRED", str(reason))
+                self.save()
+                continue
             except Block as reason:
                 record.update(state="BLOCKED", blocked_reason=str(reason))
                 self.event(record, "BLOCKED", str(reason))
@@ -1613,7 +1908,11 @@ class Agent:
         self.finish(record, "FAILED", reason)
 
     def finish(self, record: dict[str, Any], state: str, outcome: str) -> None:
-        record.update(state=state, outcome=outcome, finished_at=iso(self.clock()))
+        now = self.clock()
+        record.update(state=state, outcome=outcome, finished_at=iso(now))
+        record["duration_seconds"] = round(
+            (now - parse_time(record["discovered_at"])).total_seconds(), 1
+        )
         self.event(record, state, outcome)
 
     # -- steps --------------------------------------------------------------
@@ -1631,8 +1930,92 @@ class Agent:
         )
         return check.returncode == 0 and json.loads(marker.read_text()).get("sha") == sha
 
+    def built_fingerprint(self, sha: str) -> str | None:
+        marker = self.release_dir(sha) / ".build/prepared.json"
+        with contextlib.suppress(OSError, ValueError):
+            value = json.loads(marker.read_text()).get("build_environment") or {}
+            return value.get("fingerprint")
+        return None
+
+    def effective_environment(self) -> dict[str, str]:
+        try:
+            if self.read_environment is not None:
+                return self.read_environment()
+            return load_environment(self.config.runtime_env)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise EnvironmentBlock(
+                "The runtime environment file could not be read. It must exist, be"
+                " owner-only (mode 600) and be valid shell; the release resumes when fixed."
+            ) from error
+
+    def check_environment(self, record: dict[str, Any], scopes: set[str]) -> dict[str, str] | None:
+        """Validate the candidate's contract against the configuration as it is now.
+
+        Never cached: every call reads both again, so a corrected file is seen on
+        the next cycle and a change is never hidden by an earlier result. Returns
+        the build variables, or None for commits without a contract.
+        """
+        raw = self.git.show(record["sha"], CONTRACT_PATH)
+        now = iso(self.clock())
+        if raw is None:
+            record["environment"] = {"status": "NOT_DECLARED", "checked_at": now}
+            return None
+        try:
+            contract = load_contract(raw)
+        except ContractError as error:
+            raise Fail(f"{CONTRACT_PATH}: {error}") from error
+        environment = self.effective_environment()
+        problems = validate(contract, environment, scopes)
+        build = build_environment(contract, environment)
+        previous = record.get("environment") or {}
+        record["environment"] = {
+            "status": "BLOCKED" if problems else "READY",
+            "checked_at": now,
+            "scopes": sorted(scopes),
+            "problems": [problem.describe() for problem in problems],
+            "build_variables": sorted(build),
+            "build_fingerprint": fingerprint(build),
+            "retry": "Checked again every release cycle (about 60 s)." if problems else None,
+        }
+        if problems:
+            names = ", ".join(sorted({problem.name for problem in problems}))
+            raise EnvironmentBlock(
+                f"Configuration needed before release: {names}. Update runtime.env or the"
+                " workspace .env; the release resumes automatically."
+            )
+        if previous.get("status") == "BLOCKED":
+            self.event(
+                record, "ENVIRONMENT_READY", "Configuration corrected; the release continues."
+            )
+        return build
+
+    def check_runtime(self, record: dict[str, Any]) -> None:
+        """Before migrating or deploying: runtime variables, and the build still current."""
+        build = self.check_environment(record, {"runtime", "build"})
+        if build is not None and self.built_fingerprint(record["sha"]) != fingerprint(build):
+            raise Rebuild("Build-time configuration changed after the build; rebuilding first.")
+
     def step_prepare(self, record: dict[str, Any]) -> None:
         sha, release = record["sha"], self.release_dir(record["sha"])
+        build = self.check_environment(record, {"build"})
+        wanted = fingerprint(build) if build is not None else None
+        running = (self.state.get("running") or {}).get("sha")
+        if (
+            wanted is not None
+            and sha != running
+            and self.prepared(sha)
+            and self.built_fingerprint(sha) != wanted
+        ):
+            # An unreleased build compiled other build-time values. Keep it for
+            # provenance and build again; the serving release is never touched.
+            superseded = self.config.releases_root / ".superseded"
+            superseded.mkdir(exist_ok=True)
+            release.rename(superseded / f"{sha}-{int(time.time())}")
+            self.event(
+                record,
+                "BUILD_CONFIGURATION_CHANGED",
+                "Build-time configuration changed; set the unreleased build aside to rebuild.",
+            )
         if not self.prepared(sha):
             if release.exists() or release.is_symlink():
                 quarantine = self.config.releases_root / ".incomplete"
@@ -1641,7 +2024,7 @@ class Agent:
                 self.event(record, "INCOMPLETE_BUILD_SET_ASIDE", "A previous build did not finish.")
             logs = self.config.state_dir / "logs"
             logs.mkdir(mode=0o700, exist_ok=True)
-            self.builder.prepare(sha, logs / f"{record['release_id']}-prepare.log")
+            self.builder.prepare(sha, logs / f"{record['release_id']}-prepare.log", build or {})
             pull = record.get("pull_request") or {}
             write_private(
                 release / ".build/authorization.json",
@@ -1656,7 +2039,15 @@ class Agent:
             )
             write_private(
                 release / ".build/prepared.json",
-                {"sha": sha, "release_id": record["release_id"], "prepared_at": iso(self.clock())},
+                {
+                    "sha": sha,
+                    "release_id": record["release_id"],
+                    "prepared_at": iso(self.clock()),
+                    "build_environment": {
+                        "variables": sorted(build or {}),
+                        "fingerprint": wanted,
+                    },
+                },
             )
         self.event(record, "PREPARED", f"Built {sha} with verified binary checksums.")
 
@@ -1679,21 +2070,7 @@ class Agent:
         ).split("\0")
         pull = record.get("pull_request") or {}
         reference = pull.get("url") or f"{self.config.repository}@{sha}"
-        review = {
-            "deployed_sha": running,
-            "candidate_sha": sha,
-            "reference": reference,
-            "changes": {
-                path: {
-                    "effect": "COMPATIBLE_OPERATION",
-                    "reason": f"Reviewed and merged in {reference}; required CI passed.",
-                }
-                for path in paths
-                if path
-                and not path.startswith("infrastructure/migrations/")
-                and not path.endswith(".sql")
-            },
-        }
+        review = merge_review(running, sha, paths, reference)
         classification = classify(mirror, running, sha, review)
         record["risk"] = classification["risk"]
         if classification["risk"] == "UNKNOWN":
@@ -1712,7 +2089,13 @@ class Agent:
                 f"Migration {undeclared[0]} changes data without a matchforge-release declaration."
             )
         self.check_ledger(sha)
+        self.check_runtime(record)
         record["added_migrations"] = added
+        record["migration_analysis"] = {
+            m[1]: change.get("analysis")
+            for change in classification["changes"]
+            if (m := re.fullmatch(r"infrastructure/migrations/([0-9]+)_[^/]+\.sql", change["path"]))
+        }
         record["migration_effects"] = effects
         kinds = {effects[str(v)]["effect"] for v in added}
         record["backup_requirement"] = (
@@ -1787,6 +2170,14 @@ class Agent:
         added = record.get("added_migrations", [])
         pending = [v for v in added if v not in self.database.applied()]
         if pending:
+            try:
+                self.check_runtime(record)
+            except (EnvironmentBlock, Rebuild):
+                # Nothing has migrated; never leave the previous API stopped.
+                if record.get("api_stopped"):
+                    self.services.restart("api")
+                    record["api_stopped"] = False
+                raise
             if record["writers_fenced"] and not record.get("api_stopped"):
                 self.services.stop("api")
                 record["api_stopped"] = True
@@ -2072,6 +2463,10 @@ def build_agent(config: Config) -> Agent:
     )
 
 
+def terminate(signum: int, _frame: object) -> None:
+    raise SystemExit(128 + signum)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", type=Path, required=True)
@@ -2093,6 +2488,10 @@ def main() -> None:
         path = config.state_dir / "state.json"
         print(path.read_text() if path.exists() else "{}")
         return
+    # launchd stops jobs with SIGTERM. Raise instead of dying so cleanup in
+    # finally blocks runs: readers are killed, staged archives and rehearsal
+    # containers removed, and the agent lock released.
+    signal.signal(signal.SIGTERM, terminate)
     agent = build_agent(config)
     if args.command == "install":
         agent.install(args.baseline)
