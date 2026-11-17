@@ -24,3 +24,11 @@ GOLANGCI_LINT_CACHE="$FOOTBALL_PROJECT_ROOT/.local/golangci-lint-cache"
 export FOOTBALL_PROJECT_ROOT FOOTBALL_TOOLS_DIR FOOTBALL_TOOLS_BIN
 export FOOTBALL_GO_ROOT FOOTBALL_RUSTUP_HOME FOOTBALL_RUST_BIN
 export PATH UV_CACHE_DIR GOCACHE GOMODCACHE GOBIN GOLANGCI_LINT_CACHE
+
+# Release builds also share one Cargo target directory. Cargo fingerprints
+# every unit by its inputs and locks the directory while building, so reuse is
+# safe. Development checkouts keep their own target/.
+if [ -n "${MATCHFORGE_CACHE_ROOT:-}" ]; then
+	CARGO_TARGET_DIR="$MATCHFORGE_CACHE_ROOT/cargo-target"
+	export CARGO_TARGET_DIR
+fi
