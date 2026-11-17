@@ -178,16 +178,24 @@ func (m *Manager) addDatabases(ctx context.Context, inv *Inventory, now time.Tim
 	return err
 }
 
+// liveCwds returns the process working directories, or "/" (everything in use)
+// when they cannot be read, so nothing on disk is shown as unused.
+func liveCwds(ctx context.Context) ([]string, bool) {
+	cwds, err := processDirectories(ctx)
+	if err != nil {
+		return []string{"/"}, false
+	}
+	return cwds, true
+}
+
 func (m *Manager) addFiles(ctx context.Context, inv *Inventory, now time.Time) error {
 	protections, err := Protections(ctx, m.Pool)
 	if err != nil {
 		return err
 	}
-	cwds, err := processDirectories(ctx)
-	if err != nil {
-		// Without process evidence nothing on disk can be shown as unused.
+	cwds, ok := liveCwds(ctx)
+	if !ok {
 		inv.Warnings = append(inv.Warnings, "Process working directories unavailable; filesystem and worktree actions are disabled.")
-		cwds = []string{"/"}
 	}
 	m.addWorktrees(ctx, inv, protections, cwds, now)
 	if m.Policy == nil {
@@ -577,7 +585,11 @@ func (m *Manager) executeOne(ctx context.Context, op operationRow) {
 
 // revalidate re-assesses the exact resource immediately before execution.
 func (m *Manager) revalidate(ctx context.Context, op operationRow) (ManagedResource, string) {
-	inv, err := m.Inventory(waitForMeasurements(ctx))
+	ctx = waitForMeasurements(ctx)
+	if op.Backend == "git" {
+		return m.revalidateWorktree(ctx, op)
+	}
+	inv, err := m.Inventory(ctx)
 	if err != nil {
 		return ManagedResource{}, "revalidation failed: " + err.Error()
 	}
@@ -585,21 +597,48 @@ func (m *Manager) revalidate(ctx context.Context, op operationRow) (ManagedResou
 		return ManagedResource{}, "authoritative database identity is unverified; database operations are disabled"
 	}
 	for _, r := range inv.Resources {
-		if r.ResourceID != op.ResourceID {
-			continue
+		if r.ResourceID == op.ResourceID {
+			return r, approvalStillHolds(r, op)
 		}
-		if r.IdentityKey != op.IdentityKey {
-			return r, "resource identity changed since approval"
-		}
-		if evidence, _ := op.Identity["evidence_sha256"].(string); evidence != r.EvidenceSHA256 {
-			return r, "evidence changed since approval; preview again"
-		}
-		if !r.Allows(op.Action) {
-			return r, "no longer eligible: " + strings.Join(r.Reasons, "; ")
-		}
-		return r, ""
 	}
 	return ManagedResource{}, "resource no longer exists"
+}
+
+// revalidateWorktree observes the same live facts the inventory would for this
+// worktree (Git listing, protections, process directories, status, remote
+// containment, ignored files and a measurement) but skips the Git checks of
+// every other worktree, which cost about a second per operation with dozens.
+func (m *Manager) revalidateWorktree(ctx context.Context, op operationRow) (ManagedResource, string) {
+	if m.Repository == "" {
+		return ManagedResource{}, "resource no longer exists"
+	}
+	protections, err := Protections(ctx, m.Pool)
+	if err != nil {
+		return ManagedResource{}, "revalidation failed: " + err.Error()
+	}
+	cwds, _ := liveCwds(ctx)
+	_, maxEntries := m.limits()
+	r, ok, err := AssessWorktree(ctx, m.Repository, op.Location, protections, cwds, maxEntries, m.now())
+	if err != nil {
+		return ManagedResource{}, "revalidation failed: worktree inventory incomplete: " + err.Error()
+	}
+	if !ok || r.ResourceID != op.ResourceID {
+		return ManagedResource{}, "resource no longer exists"
+	}
+	return r, approvalStillHolds(r, op)
+}
+
+func approvalStillHolds(r ManagedResource, op operationRow) string {
+	if r.IdentityKey != op.IdentityKey {
+		return "resource identity changed since approval"
+	}
+	if evidence, _ := op.Identity["evidence_sha256"].(string); evidence != r.EvidenceSHA256 {
+		return "evidence changed since approval; preview again"
+	}
+	if !r.Allows(op.Action) {
+		return "no longer eligible: " + strings.Join(r.Reasons, "; ")
+	}
+	return ""
 }
 
 type executor interface {

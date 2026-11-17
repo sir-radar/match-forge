@@ -29,6 +29,21 @@ describe("Storage lifecycle Admin", () => {
     expect(screen.getByText("2 GB")).toBeVisible();
     expect(screen.getByText("0 bytes")).toBeVisible();
   });
+  it("shows measured worktree sizes and counted links like Storage Management", () => {
+    const worktree = {
+      ...fixture.latest.resources[0],
+      resource_id: "f".repeat(64), backend: "git", location: "/repo/.claude/worktrees/task",
+      kind: "worktree", subsystem: "worktrees", logical_bytes: 2e9, allocated_bytes: 3e9, complete: true,
+      details: { measurement_state: "COMPLETE", symlinks: { total: 2, outside_tree: 1, broken: 0, examples: ["web/node_modules -> /shared"] } },
+    };
+    const view = parseStorageView({ ...fixture, latest: { ...fixture.latest, resources: [...fixture.latest.resources, worktree] } });
+    render(<StorageAdmin initial={view} />);
+    fireEvent.click(screen.getByText(/\/repo\/.claude\/worktrees\/task/));
+    expect(screen.getByText("2 GB")).toBeVisible();
+    expect(screen.getByText("3 GB")).toBeVisible();
+    expect(screen.getByText(/2 symbolic link\(s\) counted as links/)).toBeVisible();
+    expect(screen.queryByText(/task — Protected \(incomplete measurement\)/)).not.toBeInTheDocument();
+  });
   it.each([403, 404, 500])("retains prior measurements on HTTP %s and retries", async (status) => {
     const fetch = vi.fn().mockResolvedValueOnce(json({}, status)).mockResolvedValueOnce(json(fixture)); vi.stubGlobal("fetch", fetch);
     render(<StorageAdmin initial={parseStorageView(fixture)} />);

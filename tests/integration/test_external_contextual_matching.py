@@ -444,3 +444,30 @@ def test_catalogue_statements_that_change_nothing_do_not_requeue(database):
             (HOME,),
         )
     assert refresh_generation(database, prediction) > before
+
+
+def test_identical_fixture_rewrite_does_not_requeue_its_predictions(database):
+    """API-Football's upsert reassigns unchanged columns when a snapshot is replayed."""
+    prediction = imported(database, pick(), KICKOFF - timedelta(hours=5))
+    finish(database, 2, 1)
+    settle(database)
+    with psycopg.connect(database) as c:
+        assert c.execute(
+            "SELECT effective_fixture_id FROM football.external_prediction_effective "
+            "WHERE prediction_id=%s",
+            (prediction,),
+        ).fetchone() == (FIXTURE,)
+    before = refresh_generation(database, prediction)
+    with psycopg.connect(database) as c:
+        for _ in range(3):
+            c.execute(
+                "UPDATE football.product_fixtures SET status=status,home_score=home_score,"
+                "away_score=away_score,result_score_basis=result_score_basis,"
+                "identity_status=identity_status,kickoff_at=kickoff_at,updated_at=updated_at "
+                "WHERE fixture_id=%s",
+                (FIXTURE,),
+            )
+    assert refresh_generation(database, prediction) == before
+    # A real score correction still reaches the prediction's settlement.
+    finish(database, 2, 2)
+    assert refresh_generation(database, prediction) > before

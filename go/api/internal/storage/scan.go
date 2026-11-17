@@ -137,13 +137,15 @@ func (s *scanCount) visit(ctx context.Context, p Policy, entry fs.DirEntry, path
 func ScanRoot(ctx context.Context, p Policy, root RootPolicy) Resource {
 	r := Resource{ID: Identity("filesystem", root.Path), Backend: "filesystem", Location: root.Path, Kind: "directory", Subsystem: root.Subsystem, Protected: true, State: "PROTECTED", Blockers: []string{}, Details: json.RawMessage(`{}`)}
 	s := scanCount{Errors: []string{}, seen: map[[2]uint64]bool{}}
-	// Root pins pathname resolution. Symlinks are excluded, never followed by WalkDir.
+	// Root pins pathname resolution. A symbolic link counts as the link entry, as
+	// in tree measurements (walkTreeFS); WalkDir never follows it.
 	handle, err := os.OpenRoot(root.Path)
 	if err != nil {
 		r.Blockers = []string{err.Error()}
 		return r
 	}
 	defer handle.Close()
+	s.links = &linkCount{root: handle, Examples: []string{}}
 	err = fs.WalkDir(handle.FS(), ".", func(path string, entry fs.DirEntry, err error) error { return s.visit(ctx, p, entry, path, err) })
 	if err != nil {
 		s.recordError(err.Error())
@@ -152,7 +154,11 @@ func ScanRoot(ctx context.Context, p Policy, root RootPolicy) Resource {
 	r.AllocatedBytes = &s.Allocated
 	r.Complete = s.ErrorCount == 0
 	r.Blockers = s.Errors
-	r.Details, _ = json.Marshal(map[string]any{"entries": s.Entries, "measurement": "allocated file bytes; APFS shared extents unknown", "errors": s.Errors, "error_count": s.ErrorCount})
+	details := map[string]any{"entries": s.Entries, "measurement": "allocated file bytes; APFS shared extents unknown", "errors": s.Errors, "error_count": s.ErrorCount}
+	if s.links.Total > 0 {
+		details["symlinks"] = linkSummary(*s.links)
+	}
+	r.Details, _ = json.Marshal(details)
 	return r
 }
 
@@ -219,7 +225,7 @@ func Collect(ctx context.Context, p Policy, pool *pgxpool.Pool, repository strin
 		r.Resources = append(r.Resources, resource)
 		r.Alerts = append(r.Alerts, rootAlerts(resource, root)...)
 	}
-	worktrees, err := ScanWorktrees(limited, repository)
+	worktrees, err := ScanWorktrees(limited, repository, p.MaxEntries)
 	if err != nil {
 		r.Alerts = append(r.Alerts, "BLOCKED: incomplete worktree inventory")
 	} else {

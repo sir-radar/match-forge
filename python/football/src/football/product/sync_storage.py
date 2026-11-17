@@ -27,6 +27,7 @@ from football.product.fixture_schedule import (
     record_fixture_mapping_decision,
     regular_round,
 )
+from football.product.history_corrections import correct_stale_history
 from football.product.identity_crosswalks import FOOTBALL_DATA_COMPETITIONS
 from football.product.sync_identity import ProductIdentityMixin
 from football.product.sync_support import (
@@ -637,7 +638,11 @@ class ProductStorageMixin(ProductIdentityMixin):
                            h.source_provider_code = %s
                                AND (h.home_goals, h.away_goals)
                                    IS DISTINCT FROM (pf.home_score, pf.away_score)
-                               OR h.fixture_id IS NULL AS needs_write
+                               OR h.fixture_id IS NULL AS needs_write,
+                           h.source_provider_code <> %s
+                               AND (h.home_goals, h.away_goals)
+                                   IS DISTINCT FROM (pf.home_score, pf.away_score)
+                               AS other_provider_stale
                     FROM football.product_fixtures pf
                     JOIN football.match_provider_mappings mpm ON mpm.match_id = pf.fixture_id
                     JOIN football.providers p ON p.id = mpm.provider_id
@@ -647,7 +652,7 @@ class ProductStorageMixin(ProductIdentityMixin):
                       AND mpm.valid_to IS NULL
                       AND (mpm.valid_from IS NULL OR mpm.valid_from <= clock_timestamp())
                     """,
-                    (PROVIDER_CODE, PROVIDER_CODE, provider_fixture_id),
+                    (PROVIDER_CODE, PROVIDER_CODE, PROVIDER_CODE, provider_fixture_id),
                 )
                 stored = cursor.fetchone()
                 goals = _mapping(row, "goals")
@@ -663,6 +668,11 @@ class ProductStorageMixin(ProductIdentityMixin):
                 # score, or holds another provider's row that this one never
                 # replaces. Skipping it avoids a savepoint per row on replays.
                 if not stored[7]:
+                    # Another provider's row is replaced only when that provider has
+                    # itself published this corrected final.
+                    if stored[8] and correct_stale_history(self.connection, stored[0]):
+                        count += 1
+                        leagues.add(_mapping(row, "league").get("id"))
                     continue
                 try:
                     with self.connection.transaction():
