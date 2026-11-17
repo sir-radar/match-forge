@@ -19,7 +19,9 @@ export UV_CACHE_DIR := $(or $(MATCHFORGE_CACHE_ROOT),$(CURDIR)/.local)/uv-cache
 
 .PHONY: bootstrap doctor up down clean migrate migration-status migrations-current format format-check lint test test-coverage test-native build integration integration-check check project-status-check docs-check identity-check entity-crosswalk-review entity-crosswalk-apply canonical-history-audit pretraining-snapshot-check pretraining-check postgres-restore-test sprint2-evaluate h2h-context-evaluate full-coverage-v2-reevaluate full-coverage-v2-replacement-evaluate v2-final-readiness v2-final-evaluate model-fit model-forecast model-evaluate probability-benchmark dev dev-go dev-python dev-rust mvp-sync fotmob-sync pitchapi-sync openfootball-sync football-data-uk-sync history-backfill forecast-refresh all-data-sync external-predictions web-install web-lint web-test web-build web-e2e \
 	prototype-bootstrap prototype-up prototype-down prototype-test prototype-run \
-	prototype-gate-a prototype-clean codex-luna codex-terra codex-sol architecture-check
+	prototype-gate-a prototype-clean codex-luna codex-terra codex-sol architecture-check \
+	format-check-python format-check-rust format-check-go lint-python lint-rust lint-go \
+	lint-migrations lint-shell test-go test-rust build-python build-rust build-go
 
 bootstrap:
 	./scripts/bootstrap.sh
@@ -53,28 +55,50 @@ format:
 	@$(TOOL_ENV); cargo fmt --all
 	@$(TOOL_ENV); find go -type f -name '*.go' -exec gofmt -w {} +
 
-format-check:
+format-check: format-check-python format-check-rust format-check-go
+
+format-check-python:
 	@$(TOOL_ENV); uv run ruff format --check python tests experiments scripts
+
+format-check-rust:
 	@$(TOOL_ENV); cargo fmt --all --check
+
+format-check-go:
 	@$(TOOL_ENV); test -z "$$(find go -type f -name '*.go' -exec gofmt -l {} +)"
 
-lint:
+lint: lint-python lint-rust lint-go lint-migrations lint-shell
+
+lint-python:
 	@$(TOOL_ENV); uv run ruff check python tests experiments scripts
 	@$(TOOL_ENV); uv run mypy
 	@$(TOOL_ENV); uv run mypy --strict scripts/verify_code_intelligence.py tests/test_code_intelligence.py
 	@$(TOOL_ENV); uv run mypy --strict $(RECOVERY_SCRIPTS)
+
+lint-rust:
 	@$(TOOL_ENV); cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+lint-go:
 	@$(TOOL_ENV); cd go/api && go vet ./...
 	@$(TOOL_ENV); cd go/api && golangci-lint run ./...
+
+lint-migrations:
 	@$(TOOL_ENV); goose -dir $(MIGRATIONS_DIR) validate
+
+lint-shell:
+	@bash -n .github/scripts/classify-changes.sh
+	@sh -n scripts/storage-integration.sh
 	@sh -n scripts/bootstrap.sh scripts/doctor.sh scripts/integration.sh scripts/storage-integration.sh scripts/toolchain.sh scripts/code-intelligence.sh scripts/check-migrations-current.sh
 	@sh -n scripts/rehearse_pitr.sh
 	@sh -n scripts/prepare_release.sh && sh -n scripts/start_release.sh && sh -n scripts/release_service.sh scripts/run_release_agent.sh
 
 test: test-coverage test-native
 
-test-native:
+test-native: test-rust test-go
+
+test-rust:
 	@$(TOOL_ENV); cargo test --workspace --all-targets --all-features
+
+test-go:
 	@$(TOOL_ENV); cd go/api && go test ./...
 
 # Runs the unit suite once and fails below the floor in pyproject.toml.
@@ -82,10 +106,17 @@ test-coverage:
 	@$(TOOL_ENV); uv run coverage run -m pytest --ignore=tests/integration
 	@$(TOOL_ENV); uv run coverage report --skip-covered
 
-build:
-	@mkdir -p .local/dist .local/bin
+build: build-python build-rust build-go
+
+build-python:
+	@mkdir -p .local/dist
 	@$(TOOL_ENV); UV_CACHE_DIR="$${TMPDIR:-/tmp}/football-forecasting-uv-build-cache" uv build --no-build-isolation --out-dir .local/dist
+
+build-rust:
 	@$(TOOL_ENV); cargo build --workspace --all-targets --all-features
+
+build-go:
+	@mkdir -p .local/bin
 	@$(TOOL_ENV); cd go/api && go build -ldflags "-X main.version=$(API_BUILD_VERSION) -X football-forecasting/go/api/internal/app.buildCommitSHA=$(CODE_COMMIT_SHA) -X football-forecasting/go/api/internal/app.buildDependencyLockSHA256=$(DEPENDENCY_LOCK_SHA256) -X football-forecasting/go/api/internal/app.buildWorktreeState=$(BUILD_WORKTREE_STATE) -X football-forecasting/go/api/internal/app.buildTime=$(API_BUILD_TIME)" -o $(CURDIR)/.local/bin/football-api ./cmd/api
 	@$(TOOL_ENV); cd go/api && go build -o $(CURDIR)/.local/bin/matchforge-storage ./cmd/storage
 
@@ -95,7 +126,7 @@ integration: build
 integration integration-check:
 	docker compose up -d --wait
 	./scripts/storage-integration.sh
-	@if [ "$${INTEGRATION_SHARD:-all}" != browser ]; then ./scripts/integration.sh; fi
+	@case "$${INTEGRATION_SHARD:-all}" in all|storage-a) ./scripts/integration.sh ;; esac
 
 postgres-restore-test: up
 	./scripts/storage-integration.sh

@@ -376,14 +376,11 @@ Agents run steps 2–6 in the background with output captured to a log, as
 [AGENTS.md "Long-running commands"](../AGENTS.md#long-running-commands)
 requires.
 
-The CI workflow skips the full suites on pull requests and pushes to `main`
-when the diff changes only prose or documentation JSON. It still runs
-`git diff --check`. JSON under `docs/` requires the full suites when a tracked
-file other than prose references its filename in either revision. Project
-status, schemas, contracts, evaluation inputs, and evidence files discovered
-by the project-status and V4 qualification tools also require the full suites.
-When a tool builds input filenames at runtime, register the path pattern in
-`.github/scripts/classify-changes.sh` so CI can recognize it.
+Pull requests select checks by component. Unknown paths, high-risk changes
+and unavailable comparison commits run full CI. The push to `main` and the
+weekly scheduled run always run the complete suite. See
+[continuous integration](ci.md) for the selection rules and release gate.
+Run `make test-coverage` locally to include the full numerical regressions.
 
 ## Evidence
 
