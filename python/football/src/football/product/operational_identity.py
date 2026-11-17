@@ -909,10 +909,16 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                     else:
                         cursor.execute(
                             f"""UPDATE football.{table}
-                                   SET last_seen_at = GREATEST(last_seen_at, %s)
+                                   SET last_seen_at = %s
                                  WHERE provider_id = %s AND {identity_column} = %s
-                                   AND valid_to IS NULL {scope_filter}""",
-                            (row.observed_at, provider_id, provider_value, *scope_value),
+                                   AND valid_to IS NULL AND last_seen_at < %s {scope_filter}""",
+                            (
+                                row.observed_at,
+                                provider_id,
+                                provider_value,
+                                row.observed_at,
+                                *scope_value,
+                            ),
                         )
                         continue
                 cursor.execute(
