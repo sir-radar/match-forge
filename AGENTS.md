@@ -90,7 +90,7 @@ Never:
 - include unrelated work in a commit;
 - amend or rewrite commits unless explicitly requested.
 
-Use the existing checkout for a single task. Use a Git worktree only when two or more tasks are being worked on concurrently and separate checkouts are needed to prevent their changes or branch operations from clashing. Keep each task on its own branch.
+Start every new task in its own Git worktree, created detached from the latest `origin/main` under `.local/worktrees/<task>` (or `.claude/worktrees/<task>`), and keep each task on its own branch. Never edit, switch branches or commit in the primary checkout. See [docs/git-delivery.md](docs/git-delivery.md#one-worktree-per-task).
 
 ### Keep scope narrow
 
@@ -531,9 +531,9 @@ A task that leaves temporary documentation behind is not delivered.
 
 Use a dedicated task branch unless the user explicitly requests another delivery mode.
 
-If already on the correct task branch, continue there.
+If already in the task's worktree on the correct task branch, continue there.
 
-If on the base branch, create a task branch using the repository convention.
+Otherwise create a new detached worktree from `origin/main` for the task, then create a task branch in it using the repository convention before the first commit.
 
 Do not mix unrelated concerns.
 
