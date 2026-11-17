@@ -68,7 +68,7 @@ export function AssociationSummary({ item }: { item: ExternalPrediction }) {
   return <details className="text-[#bbcabf]">
     <summary className="cursor-pointer">{associationLabel(association)}</summary>
     <dl className="mt-1 grid max-w-md grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 whitespace-normal">
-      <dt className="text-[#86948a]">Source</dt><dd>{item.competition} · {item.prediction_date}</dd>
+      <dt className="text-[#86948a]">Source</dt><dd>{item.competition && `${item.competition} · `}{item.prediction_date}</dd>
       {linked && <><dt className="text-[#86948a]">MatchForge fixture</dt><dd>{association.fixture_home_team} vs {association.fixture_away_team}{association.fixture_competition ? ` · ${association.fixture_competition}` : ""}</dd></>}
       <dt className="text-[#86948a]">How</dt><dd>{EXPLANATIONS[association.reason] ?? readable(association.reason)}{association.candidate_count > 1 ? ` ${association.candidate_count} candidate fixtures retained.` : ""}</dd>
       <dt className="text-[#86948a]">Settlement</dt><dd>{association.settlement_eligible ? "Eligible" : association.settlement_blocker ? `Waiting: ${readable(association.settlement_blocker)}` : "Not eligible yet"}</dd>

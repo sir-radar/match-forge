@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, useTransition } from "react";
 import type { AdminResult } from "@/lib/admin-errors";
 import type { CaseDetail, CaseItem, ResolutionPage, ResolutionView } from "@/lib/resolution";
 import { KIND_OPTIONS, PROVIDER_FILTER, STATUS_OPTIONS, hasFilters, hrefFor, plainLabel, type ResolutionQuery } from "@/lib/resolution-url";
@@ -14,6 +14,7 @@ import { EmptyMessage, SectionFailure } from "@/components/resolution/section-st
 import { RetryButton } from "@/components/resolution/retry-button";
 
 const SEARCH_DELAY = 350;
+const subscribeToHydration = () => () => {};
 const BATCH_VIEWS: ResolutionView[] = ["identity", "fixtures"];
 const VIEW_NOTES: Partial<Record<ResolutionView, string>> = {
   external: "External prediction associations are external-only. Reviewing one never changes canonical fixtures, teams or provider mappings, and does not need an internal forecast.",
@@ -55,6 +56,8 @@ export function CaseWorkspace({ view, query, cases, detail }: { view: Resolution
 }
 
 function Filters({ view, query, go, pending }: { view: ResolutionView; query: ResolutionQuery; go: (next: Partial<ResolutionQuery>, replace?: boolean) => void; pending: boolean }) {
+  // Search needs its client handler before it can accept input.
+  const hydrated = useSyncExternalStore(subscribeToHydration, () => true, () => false);
   const [search, setSearch] = useState(query.q);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -66,7 +69,7 @@ function Filters({ view, query, go, pending }: { view: ResolutionView; query: Re
   };
   const kinds = KIND_OPTIONS[view];
   return <form role="search" aria-label="Filter cases" className="sync-controls flex-wrap" onSubmit={(event) => { event.preventDefault(); clearTimeout(timer.current); go({ q: search.trim(), page: 1, open: "" }); }}>
-    <label>Search<input type="search" value={search} placeholder={view === "history" ? "Case, action or reason" : "Team, fixture, provider or reason"} onChange={(event) => typed(event.target.value)} /></label>
+    <label>Search<input type="search" value={search} disabled={!hydrated} placeholder={view === "history" ? "Case, action or reason" : "Team, fixture, provider or reason"} onChange={(event) => typed(event.target.value)} /></label>
     <label>Status<select value={query.status} onChange={(event) => go({ status: event.target.value, page: 1, open: "" })}>
       <option value="">All statuses</option>
       {STATUS_OPTIONS[view].map((status) => <option key={status} value={status}>{plainLabel(status)}</option>)}

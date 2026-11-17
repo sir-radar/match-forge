@@ -74,9 +74,7 @@ func TestScannerReportsPartialMeasurementsAndNeverFollowsSymlinks(t *testing.T) 
 	}
 	p := testPolicy(root)
 	r := ScanRoot(context.Background(), p, p.Roots[0])
-	if r.Complete || r.LogicalBytes != 3 || !r.Protected {
-		t.Fatalf("unsafe scan %+v", r)
-	}
+	expect(t, r.Complete && r.LogicalBytes == 3 && r.Protected, "unsafe scan %+v", r)
 	p.MaxEntries = 1
 	r = ScanRoot(context.Background(), p, p.Roots[0])
 	if r.Complete {
@@ -88,6 +86,34 @@ func TestScannerReportsPartialMeasurementsAndNeverFollowsSymlinks(t *testing.T) 
 	if r.Complete {
 		t.Fatal("cancelled scan complete")
 	}
+}
+
+// The review scanner counts links as Storage Management does: as the link
+// entry, never measuring its target, so a link alone keeps a scan complete.
+func TestScannerCountsLinksLikeTreeMeasurements(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	must(t, os.WriteFile(filepath.Join(root, "small"), []byte("abc"), 0o600))
+	must(t, os.WriteFile(filepath.Join(outside, "big"), make([]byte, 1_000_000), 0o600))
+	must(t, os.Symlink(outside, filepath.Join(root, "link")))
+	p := testPolicy(root)
+	r := ScanRoot(context.Background(), p, p.Roots[0])
+	expect(t, r.Complete && r.LogicalBytes == 3 && *r.AllocatedBytes < 1_000_000, "link target measured or scan incomplete: %+v", r)
+	var details struct {
+		Symlinks struct {
+			Total   int `json:"total"`
+			Outside int `json:"outside_tree"`
+		} `json:"symlinks"`
+	}
+	must(t, json.Unmarshal(r.Details, &details))
+	expect(t, details.Symlinks.Total == 1 && details.Symlinks.Outside == 1, "link summary missing: %s", r.Details)
+	if os.Geteuid() == 0 {
+		return
+	}
+	locked := filepath.Join(root, "locked")
+	must(t, os.Mkdir(locked, 0))
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	r = ScanRoot(context.Background(), p, p.Roots[0])
+	expect(t, !r.Complete, "unreadable directory scanned as complete: %+v", r)
 }
 func archiveFixture(t *testing.T) (string, string) {
 	t.Helper()

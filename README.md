@@ -339,7 +339,7 @@ The [documentation index](docs/README.md) maps every document. Good starting poi
 Read [AGENTS.md](AGENTS.md) first; [CLAUDE.md](CLAUDE.md) adds the document-consistency rules.
 
 - **Phase-gated work.** Check the current phase and authorization in [docs/project-status.json](docs/project-status.json) before starting. A roadmap sequences work; only a recorded owner decision authorizes it.
-- **Branches.** Branch from `main` for each task (for example `docs/<topic>` or `ft/<topic>`). One concern per branch.
+- **Worktrees and branches.** Start each task in its own worktree detached from `origin/main`, then create a task branch in it (for example `docs/<topic>` or `ft/<topic>`). One concern per branch. See [docs/git-delivery.md](docs/git-delivery.md#one-worktree-per-task).
 - **Commits.** Small, one logical stage each, with a message that explains why. Never use `--no-verify`.
 - **Before a pull request.** Run `make check integration` when any code, schema or status file changed. For prose-only changes, run `git diff --check` and verify links. See [docs/git-delivery.md](docs/git-delivery.md).
 - **Pull requests.** Use the [PR template](docs/pr-template.md) and the [review checklist](docs/review-checklist.md).

@@ -90,7 +90,19 @@ Never:
 - include unrelated work in a commit;
 - amend or rewrite commits unless explicitly requested.
 
-Use the existing checkout for a single task. Use a Git worktree only when two or more tasks are being worked on concurrently and separate checkouts are needed to prevent their changes or branch operations from clashing. Keep each task on its own branch.
+Start every new task in its own Git worktree, created detached from the latest `origin/main` under `.local/worktrees/<task>` (or `.claude/worktrees/<task>`), and keep each task on its own branch. Never edit, switch branches or commit in the primary checkout. See [docs/git-delivery.md](docs/git-delivery.md#one-worktree-per-task).
+
+### Clean up temporary dumps and backups
+
+When a task creates a temporary dump or backup, set up automatic cleanup before
+creating it. Delete the task's copy as soon as it is no longer needed for the
+operation, verification, or rollback. Handle failed runs too: remove partial or
+unused copies, and keep any copy still needed for recovery until that need ends.
+Verify cleanup and report any copy that could not be removed.
+
+Apply cleanup only to temporary files created by the task. Backups kept under a
+retention policy, protected recovery copies, and evidence follow their existing
+rules. See [storage lifecycle management](docs/operations/storage-lifecycle.md).
 
 ### Keep scope narrow
 
@@ -531,9 +543,9 @@ A task that leaves temporary documentation behind is not delivered.
 
 Use a dedicated task branch unless the user explicitly requests another delivery mode.
 
-If already on the correct task branch, continue there.
+If already in the task's worktree on the correct task branch, continue there.
 
-If on the base branch, create a task branch using the repository convention.
+Otherwise create a new detached worktree from `origin/main` for the task, then create a task branch in it using the repository convention before the first commit.
 
 Do not mix unrelated concerns.
 
@@ -759,9 +771,64 @@ docs/engineering/code-intelligence.md
 - During development, run only relevant checks for modified files.
 - Run comprehensive validation once after the final code changes.
 - Do not repeat successful tests unless relevant code changes or a failure requires it.
-- Capture verbose logs, report concise summaries, and preserve full failure details.
-- Avoid unnecessary polling of long-running tests.
 - Never skip required validation or release gates just to save tokens.
+
+### Long-running commands
+
+This is the default execution policy for every task and every delegated agent.
+It applies to tests, builds, `make check`, `make integration`, migrations,
+evaluations, syncs, backfills and any command expected to take more than about
+30 seconds or print more than about 100 lines.
+
+1. **Run it in the background.** Start it with the agent's native background
+   execution (see the agent mappings below) and continue independent work.
+   Run in the foreground only when the command is short, or when the next step
+   cannot start without its result and nothing else can proceed.
+2. **Send output to a log.** Redirect stdout and stderr to a file under
+   `.local/logs/` (git-ignored), for example
+   `make check integration > .local/logs/check-integration.log 2>&1`, or rely on
+   the agent's native task-output file. Never stream a full test or build log
+   into the conversation.
+3. **Wait for completion, do not poll.** Use the agent's completion
+   notification or a blocking wait. Do not loop on `sleep`, `tail` or status
+   checks. If waiting must be polled, use one long wait per check, not many
+   short ones.
+4. **Summarize the result.** Report the command, exit status, test counts,
+   duration and each failure with its file, test name and error. Read the log
+   only when the exit status is non-zero or the summary is unclear, and then
+   read the failing section (`tail`, `rg -n 'FAIL|Error|panicked'`), not the
+   whole file.
+5. **Run independent work concurrently, safely.** Independent checks may run in
+   parallel when they share no state. Do not run two invocations that both
+   reach the same Docker PostgreSQL service, `.local/` build outputs or Cargo
+   and uv caches (for example two `make integration` runs, or `make build`
+   beside `make check`). Keep at most two heavy builds or suites running at
+   once.
+6. **Preserve correctness.** Never mask an exit code (`|| true`, `; exit 0`,
+   piping through `tail` without `set -o pipefail`), drop a required test,
+   lower a threshold or report a process as passed before it has exited with
+   status 0. A timed-out or killed process is a failure; report it as one. Keep
+   the log of any failed run until the failure is explained.
+7. **Isolate databases.** Integration suites use the disposable databases that
+   `scripts/integration.sh` and `scripts/storage-integration.sh` create and
+   drop. Never point a test, migration rehearsal or experiment at the
+   operating `DATABASE_URL`; follow `docs/testing.md` for isolated targets.
+8. **Delegate the same rules.** A brief to a subagent or another session must
+   require this policy and ask for the summary in rule 4, not raw logs.
+
+**Claude Code.** Use the Bash tool with `run_in_background: true`; the harness
+notifies you when the command exits, and its output is kept in a task-output
+file. Do not call `sleep`, poll the output file or check status while waiting.
+Use `Monitor` only to wait for a condition the harness cannot report, such as a
+service becoming healthy. Stop a hung task with `TaskStop`.
+
+**Codex.** Use `exec_command` (the `unified_exec` feature, on by default in
+Codex CLI 0.137) with a short `yield_time_ms`; a command still running returns
+a `session_id` instead of an exit code. Do other work, then wait with
+`write_stdin` on that session, empty `chars` and a long `yield_time_ms` (empty
+polls accept up to 300000 ms); the call returns the `exit_code` once the
+process ends. Repeat that long wait instead of issuing short polls, keep
+`max_output_tokens` small, and run independent checks as separate sessions.
 
 When a local `CURRENT_TASK.md` exists, implement that task from start to finish and track its status in `CURRENT_TASK_STATUS.md`. Both files are git-ignored task trackers and are never committed.
 

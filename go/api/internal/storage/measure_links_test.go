@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -179,4 +180,34 @@ func TestHeldBackResourceIsNotDescribedAsEligible(t *testing.T) {
 	r.classify(ReviewRequired, "uncommitted or untracked changes")
 	r.classify(Eligible, "clean, pushed and holds only regenerable ignored output")
 	expect(t, r.Classification == ReviewRequired && len(r.Reasons) == 1, "contradictory reasons: %+v", r)
+}
+
+func TestReviewWorktreesShareManagementMeasurements(t *testing.T) {
+	InvalidateMeasurements()
+	t.Cleanup(InvalidateMeasurements)
+	repo, _, paths := worktreeRepository(t)
+	outside, _ := filepath.EvalSymlinks(t.TempDir())
+	write(t, filepath.Join(outside, "big.bin"), 1_000_000)
+	must(t, os.Symlink(outside, filepath.Join(paths["merged"], "shared")))
+
+	reviewed, err := ScanWorktrees(context.Background(), repo, 1000)
+	must(t, err)
+	managed, err := ListWorktrees(context.Background(), repo, map[string][]string{}, nil, 1000, time.Now())
+	must(t, err)
+	sizes := map[string]int64{}
+	for _, r := range managed {
+		if r.AllocatedBytes != nil {
+			sizes[r.Location] = *r.AllocatedBytes
+		}
+	}
+	for _, r := range reviewed {
+		expect(t, r.Protected && r.AllocatedBytes != nil && r.Complete, "review worktree unmeasured: %+v", r)
+		expect(t, *r.AllocatedBytes < 1_000_000, "review followed a link: %+v", r)
+		if size, ok := sizes[r.Location]; ok {
+			expect(t, size == *r.AllocatedBytes, "review %d bytes, management %d bytes for %s", *r.AllocatedBytes, size, r.Location)
+		}
+		if r.Location == paths["merged"] {
+			expect(t, strings.Contains(string(r.Details), `"symlinks"`), "link not reported: %s", r.Details)
+		}
+	}
 }

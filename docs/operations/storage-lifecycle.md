@@ -19,7 +19,10 @@ exclusion and Work Orchestrator. Publication checks the current shared lease
 before and after its transaction. A work ID cannot bind a different review on
 retry. Reviews retain the actual policy, its hash, resource observations,
 capacity, alerts and proposed actions. Bounded scans report incomplete measurements
-as lower bounds; missing paths, symlinks and unreadable resources block eligibility.
+as lower bounds; missing paths and unreadable resources block eligibility. Review
+scans count symbolic links the way Storage Management does (see below), and the
+review measures each worktree with the same measurement and cache, so both views
+report the same bytes and link counts.
 Worktree discovery retains dirty, unmerged, unpushed or otherwise unverified work.
 Caches outside explicitly managed project roots are not touched.
 
@@ -149,8 +152,14 @@ that is detached from the request and report the size as pending
 required, cannot be previewed for an action and cannot take a disposition until
 a later reload shows a complete measurement. Only sizes are reused: Git status,
 protections and process directories are observed again on every request.
-Execution always revalidates against a fresh blocking inventory, and each
-executor measures its target again immediately before removing it.
+Execution always revalidates with fresh blocking observations, and each
+executor measures its target again immediately before removing it. A worktree
+operation re-observes only its target (Git listing, protections, process
+directories, status, remote containment, ignored files and measurement) instead
+of every worktree; database and file operations revalidate against a full
+inventory. Most of a worktree removal is the file system unlinking its files
+(about 4.5 seconds for 60,000 files on the development Mac), which no check can
+shorten.
 `refresh=1` drops every cached size; an action drops only the sizes of the trees
 it touched (the target, trees inside it and trees containing it). Either
 discards a measurement of an affected tree that started before it.
