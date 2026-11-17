@@ -106,6 +106,10 @@ type QuarantineInfo struct {
 func (r *ManagedResource) classify(class Classification, reason ...string) {
 	// Classes only ever tighten during one assessment.
 	rank := map[Classification]int{Eligible: 0, ReviewRequired: 1, Protected: 2}
+	if class == Eligible && r.Classification != "" && r.Classification != Eligible {
+		// A resource already held back is not described as eligible.
+		return
+	}
 	if r.Classification == "" || rank[class] > rank[r.Classification] {
 		r.Classification = class
 	}

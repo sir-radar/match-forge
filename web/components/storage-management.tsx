@@ -5,7 +5,7 @@ import { LifecyclePanel, MaintenancePanel } from "@/components/storage-lifecycle
 import { TableScroll } from "@/components/table-scroll";
 import { formatStorageBytes, formatStorageTime } from "@/lib/storage";
 import {
-  classificationLabel, recoveryLabel, storageManagement,
+  classificationLabel, measurementLabel, measurementState, recoveryLabel, storageManagement, watchMeasurements,
   type CompareStatus, type ManagedResource, type StorageActionName, type StorageInventory, type StorageManagementSnapshot, type StorageOperation, type StoragePlan,
 } from "@/lib/storage-management";
 
@@ -61,6 +61,14 @@ export function StorageManagement({ initial }: { initial?: StorageManagementSnap
     void Promise.resolve().then(() => { if (!cancelled) void load(); });
     return () => { cancelled = true; };
   }, [load]);
+  const measuring = inventory?.resources.filter((r) => measurementState(r) === "PENDING").length ?? 0;
+  const [measuringNow, setMeasuringNow] = useState<number | null>(null);
+  useEffect(() => {
+    // Sizes are measured in the background; the stream says when to reload, once.
+    if (!measuring) return;
+    const close = watchMeasurements((pending) => { if (mounted.current) setMeasuringNow(pending); }, () => { if (mounted.current) void load(); });
+    return () => { close(); setMeasuringNow(null); };
+  }, [measuring, load]);
   const active = operations.some((o) => o.state === "PENDING" || o.state === "RUNNING") || comparisons.some((c) => c.state === "QUEUED" || c.state === "RUNNING");
   useEffect(() => {
     if (!active) return;
@@ -95,6 +103,9 @@ export function StorageManagement({ initial }: { initial?: StorageManagementSnap
       <button type="button" className={button} disabled={busy} onClick={() => void run(() => load(true))}>Re-measure resources</button>
     </div>
     <Overview inventory={inventory} />
+    {measuring > 0 && <p className={`${panel} border-[var(--warning)] text-sm`} role="status">
+      Measuring sizes in the background ({String(measuringNow ?? measuring)} remaining). Those resources stay under review and cannot be selected until they are measured; this page updates when measurement finishes.
+    </p>}
     <div role="status" aria-live="polite">{notice}</div>
     {error && <p role="alert" className="text-[var(--error)]">{error}</p>}
     {plan && <PlanPanel plan={plan} onClose={() => setPlan(null)} onDone={async (message) => { setPlan(null); setSelected(new Set()); setNotice(message); setTab("operations"); await load(); }} />}
@@ -205,7 +216,7 @@ function ResourceRow({ r, databases, checked, onToggle, open, onOpen, compare, b
       <td><input type="checkbox" className="h-5 w-5" checked={checked} disabled={!r.actions.length} onChange={onToggle}
         aria-label={r.actions.length ? `Select ${r.name}` : `${r.name} cannot be selected: ${classificationLabel[r.classification]}`} /></td>
       <th scope="row" className="max-w-[22rem] whitespace-normal [overflow-wrap:anywhere]">{r.name}{r.role === "AUTHORITATIVE_OPERATING_DATABASE" && " (operating)"}{r.quarantine && " (quarantined)"}<br /><small>{r.purpose}</small></th>
-      <td>{!r.measurement_complete && "≥ "}{formatStorageBytes(r.allocated_bytes)}</td>
+      <td><SizeCell r={r} /></td>
       <td><Badge value={r.classification} /></td>
       <td className="whitespace-normal">{recoveryLabel[r.recovery] ?? r.recovery}</td>
       <td>{databases ? (compare && compare.state !== "SUCCEEDED" ? `Compare ${compare.state.toLowerCase()}` : String(unique)) : r.backend}</td>
@@ -214,6 +225,30 @@ function ResourceRow({ r, databases, checked, onToggle, open, onOpen, compare, b
     </tr>
     {open && <tr><td colSpan={8} className="whitespace-normal bg-[var(--low)]"><ResourceDetails r={r} busy={busy} onPreview={onPreview} onCompare={onCompare} onChanged={onChanged} /></td></tr>}
   </>;
+}
+
+function SizeCell({ r }: { r: ManagedResource }) {
+  const state = measurementState(r);
+  if (state === "PENDING") return <span className="text-[var(--warning)]">{measurementLabel.PENDING}</span>;
+  if (state === "NOT_MEASURED") return <>{measurementLabel.NOT_MEASURED}</>;
+  return <>{state === "INCOMPLETE" && <abbr title={measurementLabel.INCOMPLETE}>≥ </abbr>}{formatStorageBytes(r.allocated_bytes)}</>;
+}
+
+type LinkSummary = { total: number; outside_tree: number; broken: number; examples: string[] };
+
+function MeasurementDetails({ r }: { r: ManagedResource }) {
+  if (r.backend === "postgres") return null;
+  const state = measurementState(r);
+  const links = r.details.symlinks as LinkSummary | undefined;
+  const errors = Array.isArray(r.details.measurement_errors) ? (r.details.measurement_errors as string[]) : [];
+  return <div><h3 className="font-semibold">Size measurement</h3>
+    <p>{measurementLabel[state]}{state === "COMPLETE" && ` · ${formatStorageBytes(r.allocated_bytes)} allocated`}
+      {state === "INCOMPLETE" && " · the size shown is a lower bound and the resource stays under review"}
+      {state === "PENDING" && " · this resource stays under review until it is measured"}</p>
+    {errors.length > 0 && <ul className="list-disc pl-5">{errors.slice(0, 5).map((e, i) => <li key={i} className="[overflow-wrap:anywhere]">{e}</li>)}</ul>}
+    {links && links.total > 0 && <p>{String(links.total)} symbolic link(s) counted as links; their targets are never measured, followed or removed
+      ({String(links.outside_tree)} point outside, {String(links.broken)} broken){links.examples.length > 0 && `, e.g. ${links.examples.slice(0, 3).join("; ")}`}.</p>}
+  </div>;
 }
 
 function ResourceDetails({ r, busy, onPreview, onCompare, onChanged }: {
@@ -226,6 +261,7 @@ function ResourceDetails({ r, busy, onPreview, onCompare, onChanged }: {
     <p className="[overflow-wrap:anywhere]">{r.location}</p>
     <div><h3 className="font-semibold">{protectedResource ? "Why deletion is unavailable" : "Assessment"}</h3>
       <ul className="list-disc pl-5">{r.reasons.map((reason, i) => <li key={i}>{reason}</li>)}</ul></div>
+    <MeasurementDetails r={r} />
     {r.remediation.length > 0 && <div><h3 className="font-semibold">Required remediation</h3><ul className="list-disc pl-5">{r.remediation.map((x, i) => <li key={i}>{x}</li>)}</ul></div>}
     {r.evidence && <div><h3 className="font-semibold">Comparison with the authoritative database</h3>
       <p>{r.evidence.finding.replaceAll("_", " ").toLowerCase()} · {formatStorageTime(r.evidence.observed_at)}{!r.evidence.current && ` · stale: ${r.evidence.stale_reason ?? ""}`}</p>

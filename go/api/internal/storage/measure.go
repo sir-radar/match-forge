@@ -27,6 +27,7 @@ type treeMeasure struct {
 	// pending means no measurement is available yet; one is queued or running.
 	pending bool
 	errors  []string
+	links   linkCount
 	at      time.Time
 }
 
@@ -40,26 +41,60 @@ type measureJob struct {
 
 // measureCache keeps bounded tree measurements between inventories and runs the
 // single background measurement worker. A refresh (InvalidateMeasurements) drops
-// the entries and discards any measurement started before it.
+// every entry; an action drops only the trees it touched
+// (invalidateMeasurementsAt). Either discards a measurement of an affected tree
+// that started before it.
 type measureCache struct {
-	mu         sync.Mutex
-	entries    map[string]treeMeasure
-	generation uint64
-	queued     map[string]bool
-	queue      []measureJob
-	running    bool
+	mu      sync.Mutex
+	entries map[string]treeMeasure
+	// epoch counts invalidations; refreshed is the epoch of the last full
+	// refresh and touched the epoch at which each path was last invalidated.
+	epoch     uint64
+	refreshed uint64
+	touched   map[string]uint64
+	queued    map[string]bool
+	queue     []measureJob
+	running   bool
+	watchers  map[chan struct{}]struct{}
 }
 
-var measurements = measureCache{entries: map[string]treeMeasure{}, queued: map[string]bool{}}
+var measurements = measureCache{entries: map[string]treeMeasure{}, touched: map[string]uint64{}, queued: map[string]bool{}, watchers: map[chan struct{}]struct{}{}}
+
+// WatchMeasurements wakes the returned channel whenever a queued measurement
+// finishes or the cache is refreshed. Read PendingMeasurements after each wake.
+func WatchMeasurements() (<-chan struct{}, func()) {
+	wake := make(chan struct{}, 1)
+	measurements.mu.Lock()
+	measurements.watchers[wake] = struct{}{}
+	measurements.mu.Unlock()
+	return wake, func() {
+		measurements.mu.Lock()
+		delete(measurements.watchers, wake)
+		measurements.mu.Unlock()
+	}
+}
+
+// notify must be called with mu held. A watcher that has not read yet keeps its
+// single pending wake.
+func (c *measureCache) notify() {
+	for wake := range c.watchers {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+}
 
 // walkTree measures one tree; tests replace it to simulate slow trees.
 var walkTree = walkTreeFS
 
 type measureModeKey struct{}
 
-// withoutWaitingForMeasurements marks an inventory read that must answer within
-// a request deadline: tree sizes come from the cache or are reported as pending.
-func withoutWaitingForMeasurements(ctx context.Context) context.Context {
+// DeferMeasurements marks work that must answer within a request deadline
+// (inventory, preview, submission, comparison start, protections and
+// dispositions): tree sizes come from the cache or are reported as pending.
+// Execution always measures again, whatever context started it.
+func DeferMeasurements(ctx context.Context) context.Context {
 	return context.WithValue(ctx, measureModeKey{}, true)
 }
 
@@ -78,8 +113,27 @@ func measurementsDeferred(ctx context.Context) bool {
 func InvalidateMeasurements() {
 	measurements.mu.Lock()
 	measurements.entries = map[string]treeMeasure{}
-	measurements.generation++
+	measurements.epoch++
+	measurements.refreshed = measurements.epoch
+	measurements.touched = map[string]uint64{}
+	measurements.notify()
 	measurements.mu.Unlock()
+}
+
+// invalidateMeasurementsAt drops the measurements an action on path makes
+// stale: the tree itself, trees inside it and trees that contain it. Other
+// trees keep their sizes, so a preview right after an action stays usable.
+func invalidateMeasurementsAt(path string) {
+	measurements.mu.Lock()
+	defer measurements.mu.Unlock()
+	measurements.epoch++
+	measurements.touched[path] = measurements.epoch
+	for cached := range measurements.entries {
+		if overlaps(cached, path) {
+			delete(measurements.entries, cached)
+		}
+	}
+	measurements.notify()
 }
 
 // PendingMeasurements reports how many trees wait for a background measurement.
@@ -93,20 +147,26 @@ func (c *measureCache) cached(path string) (treeMeasure, uint64, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	m, ok := c.entries[path]
-	return m, c.generation, ok && time.Since(m.at) < measureTTL
+	return m, c.epoch, ok && time.Since(m.at) < measureTTL
 }
 
-// store keeps a measurement only if no refresh happened since it started.
-func (c *measureCache) store(path string, generation uint64, m treeMeasure) {
+// store keeps a measurement only if nothing invalidated its tree after it started.
+func (c *measureCache) store(path string, started uint64, m treeMeasure) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.generation == generation {
-		c.entries[path] = m
+	if c.refreshed > started {
+		return
 	}
+	for touched, epoch := range c.touched {
+		if epoch > started && overlaps(touched, path) {
+			return
+		}
+	}
+	c.entries[path] = m
 }
 
 func measureTree(ctx context.Context, path string, maxEntries int, budget time.Duration) treeMeasure {
-	cached, generation, ok := measurements.cached(path)
+	cached, started, ok := measurements.cached(path)
 	if ok {
 		return cached
 	}
@@ -120,7 +180,7 @@ func measureTree(ctx context.Context, path string, maxEntries int, budget time.D
 	// A measurement cut short by the caller, not by its own budget, says nothing
 	// about the tree and must not hide it for the cache lifetime.
 	if ctx.Err() == nil {
-		measurements.store(path, generation, m)
+		measurements.store(path, started, m)
 	}
 	return m
 }
@@ -151,14 +211,15 @@ func (c *measureCache) drain() {
 		}
 		job := c.queue[0]
 		c.queue = c.queue[1:]
-		generation := c.generation
+		started := c.epoch
 		c.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), job.budget)
 		m := walkTree(ctx, job.path, job.maxEntries)
 		cancel()
-		c.store(job.path, generation, m)
+		c.store(job.path, started, m)
 		c.mu.Lock()
 		delete(c.queued, job.path)
+		c.notify()
 		c.mu.Unlock()
 	}
 }
@@ -173,6 +234,7 @@ func walkTreeFS(ctx context.Context, path string, maxEntries int) treeMeasure {
 		return m
 	}
 	defer handle.Close()
+	s.links = &linkCount{root: handle, Examples: []string{}}
 	err = fs.WalkDir(handle.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
 		return s.visit(ctx, p, entry, name, err)
 	})
@@ -182,6 +244,8 @@ func walkTreeFS(ctx context.Context, path string, maxEntries int) treeMeasure {
 	m.logical, m.allocated, m.entries = s.Logical, s.Allocated, s.Entries
 	m.complete = s.ErrorCount == 0
 	m.errors = s.Errors
+	m.links = *s.links
+	m.links.root = nil
 	return m
 }
 
@@ -199,6 +263,11 @@ func recordMeasure(r *ManagedResource, m treeMeasure) {
 		r.classify(ReviewRequired, "measurement incomplete; size is a lower bound")
 	default:
 		r.Details["measurement_state"] = "COMPLETE"
+	}
+	if m.links.Total > 0 {
+		// Links are counted as entries; their targets are neither measured nor removed.
+		r.Details["symlinks"] = map[string]any{"total": m.links.Total, "outside_tree": m.links.External,
+			"broken": m.links.Broken, "examples": m.links.Examples}
 	}
 	logical, allocated := m.logical, m.allocated
 	r.LogicalBytes, r.AllocatedBytes = &logical, &allocated

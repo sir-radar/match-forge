@@ -92,7 +92,8 @@ func (m *Manager) StartCompare(ctx context.Context, ids []string) (int, error) {
 }
 
 func (m *Manager) resourcesByID(ctx context.Context) (map[string]ManagedResource, error) {
-	inv, err := m.Inventory(waitForMeasurements(ctx))
+	// Comparisons read databases only; tree sizes play no part in them.
+	inv, err := m.Inventory(ctx)
 	if err != nil {
 		return nil, err
 	}

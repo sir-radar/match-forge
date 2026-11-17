@@ -43,7 +43,7 @@ func (application *App) requestDeadline(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		// Streaming has its own shorter deadline and must write before it ends.
 		if request.Method == http.MethodGet && (externalSourceStreamPath.MatchString(request.URL.Path) ||
-			eventStreamPath(request.URL.Path)) {
+			eventStreamPath(request.URL.Path) || request.URL.Path == storageMeasurementStreamPath) {
 			handler.ServeHTTP(response, request)
 			return
 		}

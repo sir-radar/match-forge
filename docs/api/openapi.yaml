@@ -566,12 +566,22 @@ paths:
     get:
       operationId: storageResources
       summary: Live classified inventory of databases, worktrees and policy-managed files
-      description: Each resource carries a server-computed classification (PROTECTED, REVIEW_REQUIRED, ELIGIBLE), reasons, remediation and the actions currently allowed. The authoritative operating database is bound by cluster system identifier and OID and never exposes an action. Directory sizes come from a cache or a background measurement; an unmeasured resource is reported with measurement_state PENDING and null byte counts and stays REVIEW_REQUIRED until a later reload. refresh=1 drops cached sizes and queues new measurements.
+      description: Each resource carries a server-computed classification (PROTECTED, REVIEW_REQUIRED, ELIGIBLE), reasons, remediation and the actions currently allowed. The authoritative operating database is bound by cluster system identifier and OID and never exposes an action. Directory sizes come from a cache or a background measurement; an unmeasured resource is reported with measurement_state PENDING and null byte counts and stays REVIEW_REQUIRED until a later reload; details.symlinks counts links inside a measured tree (never followed). refresh=1 drops cached sizes and queues new measurements.
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       parameters:
         - { name: refresh, in: query, required: false, schema: { enum: ['1'] } }
       responses:
         '200': { description: Inventory, summary, warnings and queued database comparisons }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '409': { description: Storage management migration has not been deployed }
+  /v1/admin/storage/measurements/events:
+    get:
+      operationId: storageMeasurementEvents
+      summary: Server-Sent Events for background size measurement
+      description: Emits `progress` with {"pending":n} whenever the number of queued measurements changes and `complete` with {"pending":0} when none remain, then closes. Clients close their EventSource on `complete` and reload the inventory once. In-memory progress only; it grants nothing. Exempt from the JSON request deadline; the stream ends after at most ten minutes.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      responses:
+        '200': { description: text/event-stream of progress and complete events, content: { text/event-stream: { schema: { type: string } } } }
         '403': { $ref: '#/components/responses/AdminDenied' }
         '409': { description: Storage management migration has not been deployed }
   /v1/admin/storage/actions/preview:

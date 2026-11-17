@@ -265,7 +265,7 @@ func (x fileExecutor) Delete(ctx context.Context, r ManagedResource) (Measuremen
 	if _, err = x.verify(r, handle, name); err != nil {
 		return m, err
 	}
-	InvalidateMeasurements()
+	invalidateMeasurementsAt(path)
 	before := measureTree(ctx, path, 50_000_000, 10*time.Minute)
 	if !before.complete {
 		return m, errors.New("pre-deletion measurement incomplete; deletion refused")

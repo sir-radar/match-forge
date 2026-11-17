@@ -115,7 +115,7 @@ func (application *App) previewStorageAction(response http.ResponseWriter, reque
 		application.publicError(response, http.StatusBadRequest, "Select between 1 and 50 managed resources.")
 		return
 	}
-	plan, _, err := application.storage.Preview(request.Context(), body.Action, body.ResourceIDs)
+	plan, _, err := application.storage.Preview(storage.DeferMeasurements(request.Context()), body.Action, body.ResourceIDs)
 	if err != nil {
 		application.publicError(response, http.StatusBadRequest, err.Error())
 		return
@@ -137,7 +137,7 @@ func (application *App) executeStorageAction(response http.ResponseWriter, reque
 		application.publicError(response, http.StatusBadRequest, "Invalid storage action request.")
 		return
 	}
-	batch, err := application.storage.Submit(request.Context(), body, actor)
+	batch, err := application.storage.Submit(storage.DeferMeasurements(request.Context()), body, actor)
 	if err != nil {
 		application.writeStorageError(response, err)
 		return
@@ -216,7 +216,7 @@ func (application *App) compareStorageDatabases(response http.ResponseWriter, re
 		application.publicError(response, http.StatusBadRequest, "Select between 1 and 50 databases.")
 		return
 	}
-	queued, err := application.storage.StartCompare(request.Context(), body.ResourceIDs)
+	queued, err := application.storage.StartCompare(storage.DeferMeasurements(request.Context()), body.ResourceIDs)
 	if err != nil {
 		application.publicError(response, http.StatusConflict, err.Error())
 		return
@@ -239,9 +239,13 @@ func (application *App) recordStorageDisposition(response http.ResponseWriter, r
 		return
 	}
 	rationale := strings.TrimSpace(body.Rationale)
-	err := application.storage.Dispose(request.Context(), body.ResourceID, body.Evidence, body.Disposition, rationale, actor)
+	err := application.storage.Dispose(storage.DeferMeasurements(request.Context()), body.ResourceID, body.Evidence, body.Disposition, rationale, actor)
 	if errors.Is(err, storage.ErrStalePlan) {
 		application.publicError(response, http.StatusConflict, "Evidence changed since you reviewed it; refresh first.")
+		return
+	}
+	if errors.Is(err, storage.ErrMeasurementPending) {
+		application.publicError(response, http.StatusConflict, err.Error())
 		return
 	}
 	application.respondOperation(response, map[string]any{"recorded": err == nil}, err)
@@ -269,7 +273,7 @@ func (application *App) protectStorageResource(response http.ResponseWriter, req
 		application.publicError(response, http.StatusBadRequest, "Give a reason of 5 to 2000 characters.")
 		return
 	}
-	err := application.storage.Protect(request.Context(), body.ResourceID, reason, actor)
+	err := application.storage.Protect(storage.DeferMeasurements(request.Context()), body.ResourceID, reason, actor)
 	application.respondOperation(response, map[string]any{"protected": err == nil}, err)
 }
 
