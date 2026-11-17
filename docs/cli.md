@@ -233,11 +233,36 @@ Two read-only commands support canonical-team merges (contract
   copy unless only the absorbed copy is eligible history. The exit status is 3
   when the gate fails.
 
-Both thresholds are owner decisions and have no defaults. Neither command writes
-anything. A merge decision is append-only, resolves at its knowledge time through
-`football.product_team_merge_at`, refuses chains and is undone only by a later
-`REVERSED` decision. No product reader resolves through it yet, and there is no
-apply command.
+Both thresholds are owner decisions and have no defaults. The approved values
+are 3 pairs per season and 5 shared matches
+([decision](evidence/owner-decision-approve-team-merge-contract-2026-11-17.json)).
+Neither command writes anything.
+
+`team-merge-apply` takes the preview arguments and `--approval-reference`. It
+rebuilds the preview under the identity lock and prints the plan, then rolls
+back. With `--confirm` it records the `MERGED` decision and a
+`DUPLICATE_RESOLVED` resolution for each pair's retired copy, in one
+transaction:
+
+- It refuses a failed gate, a copy that another resolution already holds, and
+  an ID already merged elsewhere.
+- Rerunning an applied merge writes nothing.
+- `team-merge-reverse --absorbed ID --approval-reference REF [--confirm]`
+  records the `REVERSED` decision and deactivates that merge's resolutions.
+  Nothing is deleted.
+
+Each merge needs its own owner decision and a verified backup before
+`--confirm`.
+
+From a merge on, history and form name the survivor:
+
+- `football.product_fixture_team_at` resolves through the merge, so forecasts,
+  context reports and interpretations name the survivor.
+- History decisions are re-recorded with the survivor's ID, so eligible
+  history includes the absorbed club's matches, each once.
+- Form (`product_official_team_results_at`) covers the absorbed ID's fixtures.
+
+A cutoff before the decision still sees the separate IDs.
 
 Rivalry maintenance (`uv run --locked python -m football.product.cli
 rivalry-maintenance`) imports `data/rivalries/registry-v1.json` (or `--registry PATH`),
