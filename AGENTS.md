@@ -92,6 +92,18 @@ Never:
 
 Start every new task in its own Git worktree, created detached from the latest `origin/main` under `.local/worktrees/<task>` (or `.claude/worktrees/<task>`), and keep each task on its own branch. Never edit, switch branches or commit in the primary checkout. See [docs/git-delivery.md](docs/git-delivery.md#one-worktree-per-task).
 
+### Clean up temporary dumps and backups
+
+When a task creates a temporary dump or backup, set up automatic cleanup before
+creating it. Delete the task's copy as soon as it is no longer needed for the
+operation, verification, or rollback. Handle failed runs too: remove partial or
+unused copies, and keep any copy still needed for recovery until that need ends.
+Verify cleanup and report any copy that could not be removed.
+
+Apply cleanup only to temporary files created by the task. Backups kept under a
+retention policy, protected recovery copies, and evidence follow their existing
+rules. See [storage lifecycle management](docs/operations/storage-lifecycle.md).
+
 ### Keep scope narrow
 
 Do not add speculative:
