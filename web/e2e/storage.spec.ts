@@ -1,14 +1,17 @@
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import type { StorageHistoryEntry } from "../lib/storage";
 import fixture from "../test-fixtures/storage-status.json";
 
 const isStorageSummary = (url: URL) => url.pathname === "/v1/admin/storage" && url.searchParams.get("history") === "summary";
 const compactFixture = {
   ...fixture,
-  history: fixture.history.map((review) => ({
-    observed_at: review.observed_at, free_bytes: review.capacity.free_bytes,
-    resource_count: review.resources.length, alert_count: review.alerts.length,
-  })),
+  history: [{
+    observed_at: fixture.latest.observed_at,
+    free_bytes: fixture.latest.capacity.free_bytes,
+    resource_count: fixture.latest.resources.length,
+    alert_count: fixture.latest.alerts.length,
+  } satisfies StorageHistoryEntry],
 };
 
 function storageCors(baseURL: string | undefined) {
@@ -22,6 +25,8 @@ test("storage dry-run protections, keyboard, reflow and accessibility", async ({
   const refresh = page.getByRole("button", { name: "Refresh storage status" });
   await refresh.focus(); await page.keyboard.press("Enter");
   await expect(page.getByText("0 bytes")).toBeVisible();
+  const history = page.getByRole("table", { name: "Daily storage review history" });
+  await expect(history.getByRole("cell")).toHaveText(["250 GB", "1", "1"]);
   const resource = page.locator("summary").filter({ hasText: "cluster/football_rehearsal" });
   await resource.focus(); await page.keyboard.press("Enter");
   await expect(page.getByText("Current post-rehearsal recovery is unverified")).toBeVisible();
