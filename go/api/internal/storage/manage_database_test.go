@@ -320,3 +320,54 @@ func TestDatabaseAutomaticCleanupDeletesOnlyApprovedAgedDisposableFiles(t *testi
 	again, err := m.RunAutomaticCleanup(context.Background())
 	expect(t, err == nil && again == 0, "automatic cleanup ignored its interval: %d %v", again, err)
 }
+
+// Worktree revalidation re-assesses only the target, so it must reach exactly
+// the verdict the full inventory reaches and still see every live change.
+func TestDatabaseWorktreeRevalidationMatchesInventoryAndSeesLiveChanges(t *testing.T) {
+	pool := databasePool(t)
+	ctx := context.Background()
+	InvalidateMeasurements()
+	t.Cleanup(InvalidateMeasurements)
+	repo, _, paths := worktreeRepository(t)
+	m := &Manager{Pool: pool, Repository: repo}
+	byPath := func() map[string]ManagedResource {
+		inv, err := m.Inventory(ctx)
+		must(t, err)
+		result := map[string]ManagedResource{}
+		for _, r := range inv.Resources {
+			if r.Backend == "git" {
+				result[r.Location] = r
+			}
+		}
+		return result
+	}
+	opFor := func(r ManagedResource) operationRow {
+		return operationRow{ID: newUUID(), Action: ActionDelete, ResourceID: r.ResourceID, Backend: "git", Location: r.Location,
+			IdentityKey: r.IdentityKey, Identity: map[string]any{"git_dir": r.Identity["git_dir"], "evidence_sha256": r.EvidenceSHA256}}
+	}
+	inventory := byPath()
+	for path, want := range inventory {
+		got, reason := m.revalidate(ctx, opFor(want))
+		expect(t, got.ResourceID == want.ResourceID && got.Classification == want.Classification && got.EvidenceSHA256 == want.EvidenceSHA256 &&
+			strings.Join(got.Reasons, ";") == strings.Join(want.Reasons, ";"), "revalidation of %s differs from inventory: %+v vs %+v", path, got, want)
+		expect(t, (reason == "") == want.Allows(ActionDelete), "revalidation of %s: reason %q, inventory allows=%v", path, reason, want.Allows(ActionDelete))
+	}
+
+	merged := inventory[paths["merged"]]
+	expect(t, merged.Allows(ActionDelete), "fixture worktree not eligible: %+v", merged)
+	op := opFor(merged)
+	must(t, os.WriteFile(filepath.Join(paths["merged"], "late.txt"), []byte("new\n"), 0o644))
+	_, reason := m.revalidate(ctx, op)
+	expect(t, reason != "", "a change after approval was not seen")
+	must(t, os.Remove(filepath.Join(paths["merged"], "late.txt")))
+	_, reason = m.revalidate(ctx, op)
+	expect(t, reason == "", "clean worktree refused again: %s", reason)
+
+	must(t, m.Protect(ctx, merged.ResourceID, "kept by owner", "test"))
+	_, reason = m.revalidate(ctx, op)
+	expect(t, strings.Contains(reason, "no longer eligible"), "protection added after approval was not seen: %q", reason)
+
+	git(t, repo, "worktree", "remove", paths["unmerged"])
+	_, reason = m.revalidate(ctx, opFor(inventory[paths["unmerged"]]))
+	expect(t, reason == "resource no longer exists", "removed worktree revalidated: %q", reason)
+}
