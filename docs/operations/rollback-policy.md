@@ -140,8 +140,15 @@ directory, so a seeded cache missed: a rehearsal compiled in 6.2 s cold and
 5.9 s seeded. After the build the release drops `.next/cache/webpack`, `swc`
 and `.tsbuildinfo`, about 133 MB the server never reads, and keeps
 `.previewinfo` and `.rscinfo`, which hold the build's keys. Development
-checkouts keep their own caches in `.local/`, `target/` and `web/.next/`. The
-shared caches are not pruned automatically.
+checkouts keep their own caches in `.local/`, `target/` and `web/.next/`.
+
+The shared caches are not pruned automatically. Admin → Releases → Build
+caches shows their sizes, measured every ten minutes, and can clear any of
+them after a confirmation. The API only records the request
+(`POST /v1/admin/releases/build-cache/prune`). The agent clears the caches
+under its lock in its next cycle with no release open, reports the space freed,
+and writes `BUILD_CACHE_PRUNED` to the ledger. A cleared cache costs the next
+release build its downloads and compilation again, and affects no data.
 
 A failed or blocked step is never recorded as successful. Admin → Releases
 streams the state over Server-Sent Events: running version, latest merge,

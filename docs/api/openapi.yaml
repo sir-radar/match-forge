@@ -782,7 +782,7 @@ paths:
     get:
       operationId: releaseStatus
       summary: Automated release state recorded by the local release agent
-      description: Read-only projection of `.local/release-agent/state.json` under the API repository root. Returns the serving API commit and whether it matches the deployed release, the running and previous releases, the latest merged commit, up to 50 releases newest first with CI, backup, migration, service and recovery gates, retries, outcomes and recent events, agent freshness (`STALE` after 15 minutes without a cycle or state write), and recovery readiness (governed point, WAL rate, archive counters, PITR). `installed` is false with a message when no agent state is readable. Merges authorize releases; nothing here starts or approves one.
+      description: Read-only projection of `.local/release-agent/state.json` under the API repository root. Returns the serving API commit and whether it matches the deployed release, the running and previous releases, the latest merged commit, up to 50 releases newest first with CI, backup, migration, service and recovery gates, retries, outcomes and recent events, agent freshness (`STALE` after 15 minutes without a cycle or state write), recovery readiness (governed point, WAL rate, archive counters, PITR), backup destinations (`backups`) and shared release build caches (`build_cache`, with per-cache sizes, any pending prune request and the last prune result). `installed` is false with a message when no agent state is readable. Merges authorize releases; nothing here starts or approves one.
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       responses:
         '200': { description: Release state, content: { application/json: { schema: { type: object, required: [installed, serving_commit, serving_matches, running, previous, latest_merged, releases, agent, recovery] } } } }
@@ -796,6 +796,27 @@ paths:
       responses:
         '200': { description: text/event-stream of release events, content: { text/event-stream: { schema: { type: string } } } }
         '403': { $ref: '#/components/responses/AdminDenied' }
+  /v1/admin/releases/build-cache/prune:
+    post:
+      operationId: pruneReleaseBuildCaches
+      summary: Ask the release agent to clear shared release build caches
+      description: Records one request to clear the named caches under `RELEASES_ROOT/.cache`. The release agent clears them under its lock in its next cycle with no release open, so a running build never loses a cache, and reports the result in `build_cache.last_prune`. Clearing only frees disk space; the next release build downloads and compiles the cleared dependencies again. No data or running service is affected.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [caches]
+              properties:
+                caches: { type: array, minItems: 1, maxItems: 4, uniqueItems: true, items: { type: string, enum: [uv, go-build, go-modules, cargo-target] } }
+      responses:
+        '202': { description: Request recorded, content: { application/json: { schema: { type: object, required: [request_id, requested_at, caches], properties: { request_id: { type: string }, requested_at: { type: string, format: date-time }, caches: { type: array, items: { type: string } } } } } } }
+        '400': { description: Unknown, duplicate or missing cache names }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '409': { description: The release agent is not installed, or a request is already pending }
   /v1/admin/backup/preview:
     post:
       operationId: previewManualBackup
