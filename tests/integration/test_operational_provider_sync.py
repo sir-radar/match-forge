@@ -22,6 +22,7 @@ from football.product.competition_geography import refresh_competition_geography
 from football.product.domain import fixture_identity, sha256_json, stable_id
 from football.product.fixture_reconciliation import reconcile_product_fixtures
 from football.product.historical_backfill import HistoricalBackfillStore, HistoricalMatch
+from football.product.history_corrections import correct_stale_history
 from football.product.identity_admission import admit_provider_mappings
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.operational_support import SyncCounts, _fotmob_season_rows
@@ -2097,3 +2098,164 @@ def test_competition_first_discovery_admits_each_group_and_links_new_matches(
     )
     assert reevaluate_affected(connection, tmp_path, plan) == {}
     assert resolved == expected
+
+
+def _finished_with_history(
+    connection: Connection[Any], tmp_path: Path
+) -> tuple[OperationalProviderSync, UUID, UUID, PitchApiFixture]:
+    """A PitchAPI 2-1 final that has qualified as this fixture's history row."""
+    sync, fixture_id, _provisional, snapshot_id, live, kickoff, _acquired = (
+        seed_reviewed_operational_fixture(connection, tmp_path)
+    )
+    finished = replace(
+        live,
+        status="FINISHED",
+        provider_status="Finished",
+        home_score=2,
+        away_score=1,
+        minute=None,
+        period="FULL_TIME",
+        source_updated_at=kickoff + timedelta(hours=2),
+        observed_at=kickoff + timedelta(hours=2, minutes=1),
+        result_score_basis="REGULATION_90",
+    )
+    assert sync._store_observation(finished, snapshot_id, fixture_id)
+    assert sync._update_canonical_fixture(finished, fixture_id, snapshot_id) == 1
+    connection.execute(
+        """UPDATE football.product_team_match_history
+              SET home_goals = 2, away_goals = 1, source_provider_code = 'pitchapi',
+                  source_snapshot_id = %s
+            WHERE fixture_id = %s""",
+        (snapshot_id, fixture_id),
+    )
+    return sync, fixture_id, snapshot_id, finished
+
+
+def _result_state(connection: Connection[Any], fixture_id: UUID) -> tuple[Any, ...]:
+    return connection.execute(
+        """SELECT fixture.home_score, fixture.away_score, history.home_goals,
+                  history.away_goals, history.source_provider_code, history.source_snapshot_id,
+                  (SELECT count(*) FROM football.product_match_history_decisions decision
+                    WHERE decision.fixture_id = fixture.fixture_id),
+                  (SELECT count(*) FROM football.product_source_result_conflicts conflict
+                    WHERE conflict.canonical_match_id = fixture.fixture_id)
+             FROM football.product_fixtures fixture
+             JOIN football.product_team_match_history history USING (fixture_id)
+            WHERE fixture.fixture_id = %s""",
+        (fixture_id,),
+    ).fetchone()
+
+
+def test_same_provider_correction_waits_for_independent_agreement(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    sync, fixture_id, snapshot_id, finished = _finished_with_history(connection, tmp_path)
+    decisions = _result_state(connection, fixture_id)[6]
+    corrected = replace(
+        finished,
+        away_score=2,
+        source_updated_at=finished.observed_at + timedelta(minutes=30),
+        observed_at=finished.observed_at + timedelta(minutes=31),
+    )
+    corrected_snapshot = sync._record_response(
+        "fixtures-2026-10-09-corrected",
+        PitchApiResponse(
+            path="/v1/date/2026-10-09",
+            fetched_at=corrected.observed_at,
+            sha256="c" * 64,
+            raw=b"{}",
+            data={},
+        ),
+    )
+    assert sync._store_observation(corrected, corrected_snapshot, fixture_id)
+
+    # Uncorroborated: the fixture and history keep the first final, and repeated
+    # snapshots of the same correction record one review conflict, not one each.
+    for snapshot in (corrected_snapshot, snapshot_id, corrected_snapshot):
+        assert sync._update_canonical_fixture(corrected, fixture_id, snapshot) == 0
+    assert _result_state(connection, fixture_id) == (
+        2,
+        1,
+        2,
+        1,
+        "pitchapi",
+        snapshot_id,
+        decisions,
+        1,
+    )
+
+    # A second provider that still reports the superseded score blocks the correction.
+    fotmob = OperationalProviderSync(
+        connection, tmp_path, provider_code="fotmob", minimum_interval_seconds=0
+    )
+    assert fotmob._store_observation(
+        replace(finished, provider_match_id="9000001"), snapshot_id, fixture_id
+    )
+    assert sync._update_canonical_fixture(corrected, fixture_id, corrected_snapshot) == 0
+
+    # Once it independently publishes the corrected final, fixture and history follow,
+    # with provenance kept on the correcting provider's own snapshot.
+    assert fotmob._store_observation(
+        replace(
+            corrected,
+            provider_match_id="9000001",
+            observed_at=corrected.observed_at + timedelta(minutes=1),
+        ),
+        snapshot_id,
+        fixture_id,
+    )
+    assert sync._update_canonical_fixture(corrected, fixture_id, corrected_snapshot) == 1
+    assert _result_state(connection, fixture_id) == (
+        2,
+        2,
+        2,
+        2,
+        "pitchapi",
+        corrected_snapshot,
+        decisions + 1,
+        1,
+    )
+    # Replays are idempotent.
+    assert sync._update_canonical_fixture(corrected, fixture_id, corrected_snapshot) == 0
+    assert _result_state(connection, fixture_id)[6:] == (decisions + 1, 1)
+    # Earlier cutoffs still see the score known at the time.
+    assert [
+        row[0]
+        for row in connection.execute(
+            """SELECT away_goals FROM football.product_match_history_decisions
+                WHERE fixture_id = %s ORDER BY decided_at DESC, decision_id DESC LIMIT 2""",
+            (fixture_id,),
+        ).fetchall()
+    ] == [2, 1]
+
+
+def test_history_follows_a_fixture_corrected_by_another_provider(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    sync, fixture_id, snapshot_id, finished = _finished_with_history(connection, tmp_path)
+    decisions = _result_state(connection, fixture_id)[6]
+    # Another provider's fixture upsert (API-Football's path) corrected the score.
+    connection.execute(
+        "UPDATE football.product_fixtures SET away_score = 2 WHERE fixture_id = %s",
+        (fixture_id,),
+    )
+    # History's provider has not published that score itself: nothing changes.
+    assert correct_stale_history(connection, fixture_id) == 0
+    assert _result_state(connection, fixture_id)[:4] == (2, 2, 2, 1)
+
+    corrected = replace(
+        finished, away_score=2, observed_at=finished.observed_at + timedelta(minutes=31)
+    )
+    assert sync._store_observation(corrected, snapshot_id, fixture_id)
+    assert sync._update_canonical_fixture(corrected, fixture_id, snapshot_id) == 1
+    assert _result_state(connection, fixture_id) == (
+        2,
+        2,
+        2,
+        2,
+        "pitchapi",
+        snapshot_id,
+        decisions + 1,
+        0,
+    )
+    assert correct_stale_history(connection, fixture_id) == 0
