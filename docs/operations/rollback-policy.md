@@ -64,8 +64,12 @@ candidate. A successful worker record binds the enrolled Restic identity, verifi
 capture and isolated restoration; when mounted, preflight checks current
 snapshot metadata without acquiring a repository lock or recopying verified
 payloads. Measured database restore time does not establish an end-to-end RTO.
-Preflight observes jobs and database locks at a point in time. Recheck under the
-existing release and shared-work controls immediately before authorized execution.
+Preflight observes jobs and database locks at a point in time. A shared work
+item blocks migration while it has a live lease. Expired leases already prevent
+publication, and their work remains available for normal queue recovery.
+Queued or running syncs, storage operations, active write transactions and
+migration locks still block. Recheck under the existing release and shared-work
+controls immediately before authorized execution.
 
 ## Record the decision and choose the recovery operation
 
