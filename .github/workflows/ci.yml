@@ -55,6 +55,28 @@ jobs:
       - name: Check documentation hygiene
         run: python3 scripts/check_docs.py
 
+      # The release agent's own migration rules (scripts/release_risk.py and
+      # scripts/release_sql.py), run before merge. Git objects only: no
+      # database, network or secrets. A failure here fails Deterministic checks.
+      - name: Check migration release safety
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          zero_sha="0000000000000000000000000000000000000000"
+          if [[ -z "${BASE_SHA:-}" || "$BASE_SHA" == "$zero_sha" ]] ||
+            ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            if [[ "$EVENT_NAME" == pull_request ]]; then
+              printf '::error::The target-branch commit is unavailable; migrations cannot be checked.\n'
+              exit 1
+            fi
+            printf '::warning::No comparison commit; migration release safety not checked.\n'
+            exit 0
+          fi
+          python3 -m scripts.release_risk --check-base "$BASE_SHA" --check-head HEAD
+
   python-unit:
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'
