@@ -390,7 +390,7 @@ function Results({ predictions }: { predictions: Predictions }) {
               <tr key={item.id} data-row aria-rowindex={index + 2} className={`h-11 border-b border-[#262a34]/50 transition-colors hover:bg-[#262a34]/60 ${index % 2 ? "bg-[#181b25]/40" : "bg-[#0a0e17]"}`}>
                 <TD className="text-[#86948a]">{collected(item.collected_at)}</TD>
                 <TD><a href={item.source_page} target="_blank" rel="noreferrer" className="font-['Space_Grotesk',system-ui,sans-serif] font-semibold hover:text-[#7bd0ff]">{item.source}<span aria-hidden="true" className="ml-1 text-[#86948a]">↗</span><span className="sr-only"> (opens in new tab)</span></a></TD>
-                <TD className="text-[#bbcabf]">{item.competition}</TD>
+                <TD className="text-[#bbcabf]">{item.competition || "Not provided"}</TD>
                 <TD><strong className="font-['Space_Grotesk',system-ui,sans-serif] text-[15px] font-semibold">{item.home_team} <span className="font-normal text-[#86948a]">vs</span> {item.away_team}</strong>{item.rivalry && <> <RivalryBadge rivalry={item.rivalry} /></>}{item.source_revision_conflict && <p className="text-amber-300">Conflicting picks at the same capture time</p>}{item.fixture_association === "VERIFIED_PROVIDER_ONLY"
                   ? <p className="text-[#bbcabf]">Verified provider fixture</p>
                   : <AssociationSummary item={item} />}</TD>

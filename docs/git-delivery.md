@@ -37,9 +37,24 @@ Never:
 - include it in unrelated commits;
 - rewrite existing commits without authorization.
 
-Use a separate branch for each task. Use the existing checkout for a single task.
+Use a separate branch for each task.
 
-Use a Git worktree only when two or more tasks are being worked on concurrently and separate checkouts are needed to prevent their changes or branch operations from clashing. Do not create a worktree for a single task.
+## One worktree per task
+
+Start every new task in its own Git worktree, created detached from the latest `origin/main`. Do not edit, switch branches or commit in the primary checkout; it stays on `main` with the owner's local files.
+
+```bash
+git fetch origin
+git worktree add --detach .local/worktrees/<task> origin/main
+cd .local/worktrees/<task>
+git switch -c <type>/<short-name>   # before the first commit
+```
+
+- Create worktrees under `.local/worktrees/<task>` (or `.claude/worktrees/<task>` when Claude Code creates one). Both are worktree roots that [storage lifecycle](operations/storage-lifecycle.md) tracks; worktrees elsewhere, such as `/tmp` or a scratchpad, are not cleaned up.
+- Read-only work (analysis, review, investigation) may stay on the detached HEAD. Create the task branch before the first commit.
+- Continuing a task that already has a worktree means working in that worktree, not creating a second one.
+- The primary checkout's uncommitted files are not in the new worktree. Copy only the git-ignored local files the task needs (for example `.env`), and never commit them.
+- Leave a worktree in place until its PR is merged. Storage lifecycle removes clean, merged worktrees with `git worktree remove`, keeping the branch; do not remove one with `--force`.
 
 ## One concern per branch
 
@@ -69,9 +84,7 @@ Do not commit feature, fix, refactor, modelling, data, or migration work directl
 
 Do not mix tasks.
 
-Create an isolated task branch.
-
-If switching branches would interfere with another task in progress, use a Git worktree under the concurrent-task rule above. Preserve uncommitted work and never stash it without authorization.
+Create a new worktree for the task under the [one-worktree-per-task rule](#one-worktree-per-task) instead of switching the current checkout. Preserve uncommitted work and never stash it without authorization.
 
 ## Branch naming
 

@@ -372,6 +372,10 @@ Prefer:
 
 Do not run an authoritative evaluation merely because implementation tests pass.
 
+Agents run steps 2–6 in the background with output captured to a log, as
+[AGENTS.md "Long-running commands"](../AGENTS.md#long-running-commands)
+requires.
+
 The CI workflow skips the full suites on pull requests and pushes to `main`
 when the diff changes only prose or documentation JSON. It still runs
 `git diff --check`. JSON under `docs/` requires the full suites when a tracked

@@ -74,18 +74,42 @@ func parseWorktrees(output string) []worktreeEntry {
 	return result
 }
 
-// ListWorktrees assesses every Git worktree of the repository.
-func ListWorktrees(ctx context.Context, repository string, protections map[string][]string, cwds []string, maxEntries int, now time.Time) ([]ManagedResource, error) {
+func listWorktreeEntries(ctx context.Context, repository string) ([]worktreeEntry, string, error) {
 	output, err := gitRead(ctx, repository, "worktree", "list", "--porcelain")
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	common, err := gitRead(ctx, repository, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
+		return nil, "", err
+	}
+	return parseWorktrees(output), strings.TrimSpace(common), nil
+}
+
+// AssessWorktree assesses the one worktree at path exactly as ListWorktrees
+// would, without running Git checks for every other worktree. ok is false when
+// Git no longer lists a worktree there.
+func AssessWorktree(ctx context.Context, repository, path string, protections map[string][]string, cwds []string, maxEntries int, now time.Time) (ManagedResource, bool, error) {
+	entries, common, err := listWorktreeEntries(ctx, repository)
+	if err != nil {
+		return ManagedResource{}, false, err
+	}
+	for i, w := range entries {
+		if w.path == path {
+			r := assessWorktree(ctx, w, i == 0, common, repository, protections, cwds, maxEntries, now)
+			r.finish()
+			return r, true, nil
+		}
+	}
+	return ManagedResource{}, false, nil
+}
+
+// ListWorktrees assesses every Git worktree of the repository.
+func ListWorktrees(ctx context.Context, repository string, protections map[string][]string, cwds []string, maxEntries int, now time.Time) ([]ManagedResource, error) {
+	entries, common, err := listWorktreeEntries(ctx, repository)
+	if err != nil {
 		return nil, err
 	}
-	common = strings.TrimSpace(common)
-	entries := parseWorktrees(output)
 	result := make([]ManagedResource, len(entries))
 	// Git checks are observed live for every worktree, a few at a time: one by
 	// one they take several seconds with dozens of worktrees.
