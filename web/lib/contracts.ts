@@ -225,6 +225,11 @@ export type Standing = {
   goals_against: number;
   goal_difference: number;
   points: number;
+  // What the table means: a provider's table, or one calculated from results
+  // with assumed 3-1-0 points and no competition tie breaks or deductions.
+  source_provider?: string;
+  basis?: "PROVIDER_TABLE" | "CALCULATED_FROM_RESULTS";
+  rules?: "PROVIDER_REPORTED" | "DEFAULT_POINTS_UNVERIFIED_RULES";
 };
 
 export type MatchContext = {
@@ -1282,6 +1287,11 @@ function parseStanding(value: unknown): Standing {
     lost: numeric(item.lost, "lost"), goals_for: numeric(item.goals_for, "goals_for"),
     goals_against: numeric(item.goals_against, "goals_against"),
     goal_difference: numeric(item.goal_difference, "goal_difference"), points: numeric(item.points, "points"),
+    ...(item.basis === undefined ? {} : {
+      source_provider: text(item.source_provider, "source_provider"),
+      basis: oneOf(item.basis, "basis", ["PROVIDER_TABLE", "CALCULATED_FROM_RESULTS"] as const),
+      rules: oneOf(item.rules, "rules", ["PROVIDER_REPORTED", "DEFAULT_POINTS_UNVERIFIED_RULES"] as const),
+    }),
   };
 }
 

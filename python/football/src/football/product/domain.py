@@ -423,10 +423,12 @@ def _selection_probability(
         ("TOTAL_GOALS", "TOTAL_UNDER_2_5"): "total_under_2_5",
         ("TOTAL_GOALS", "TOTAL_UNDER_3_5"): "total_under_3_5",
     }
-    if selection == "HOME_OR_DRAW":
-        return values.get("home", 0.0) + values.get("draw", 0.0)
-    if selection == "DRAW_OR_AWAY":
-        return values.get("draw", 0.0) + values.get("away", 0.0)
+    # Double chance is the union of two disjoint results; a missing result
+    # probability makes it unknown, never zero.
+    unions = {"HOME_OR_DRAW": ("home", "draw"), "DRAW_OR_AWAY": ("draw", "away")}
+    if selection in unions:
+        first, second = (values.get(key) for key in unions[selection])
+        return None if first is None or second is None else first + second
     key = keys.get((market, selection))
     return values.get(key) if key is not None else None
 
