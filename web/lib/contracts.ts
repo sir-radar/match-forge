@@ -414,7 +414,15 @@ export type ProviderHistoryProgress = {
   remaining_requests: number | null; exhausted: boolean; deferred_until: string | null;
   completions_per_hour: number | null; estimated_drain_hours: number | null;
 };
-export type SyncRunsResponse = { runs: SyncRun[]; coverage: HistoricalCoverage; provider_configuration: ProviderConfiguration; checkpoint?: string };
+// coverage is null while the backend computes it for the first time
+// (coverage_status COMPUTING); the runs are complete without it.
+export type CoverageStatus = "CURRENT" | "REFRESHING" | "COMPUTING";
+// Every non-backup run requested in the last 24 hours, counted by the backend.
+export type SyncOperationCounts = { window_hours: number; since: string; queued: number; running: number; succeeded: number; failed: number; cancelled: number };
+export type SyncRunsResponse = {
+  runs: SyncRun[]; coverage: HistoricalCoverage | null; coverage_status?: CoverageStatus; coverage_computed_at?: string | null;
+  operations_24h?: SyncOperationCounts; provider_configuration: ProviderConfiguration; checkpoint?: string;
+};
 export type FixtureDay = { groups: FixtureGroup[]; checkpoint: string | null };
 
 export function parseCompetitions(value: unknown): Competition[] {
@@ -882,11 +890,15 @@ export function parseSyncRun(value: unknown): SyncRun {
 
 export function parseSyncRuns(value: unknown): SyncRunsResponse {
   const envelope = object(value, "sync runs response");
-  const coverage = object(envelope.coverage, "coverage");
   const providerConfiguration = envelope.provider_configuration === undefined ? null : object(envelope.provider_configuration, "provider_configuration");
   const checkpoint = parseCheckpoint(envelope.checkpoint);
+  const status = envelope.coverage_status;
+  if (status !== undefined && status !== "CURRENT" && status !== "REFRESHING" && status !== "COMPUTING") throw new Error("invalid coverage_status");
   return {
     ...(checkpoint ? { checkpoint } : {}),
+    ...(status === undefined ? {} : { coverage_status: status }),
+    ...(envelope.coverage_computed_at === undefined ? {} : { coverage_computed_at: nullableText(envelope.coverage_computed_at, "coverage_computed_at") }),
+    ...(envelope.operations_24h === undefined ? {} : { operations_24h: parseOperationCounts(envelope.operations_24h) }),
     runs: array(envelope.runs, "runs").map(parseSyncRun),
     provider_configuration: providerConfiguration ? {
       fotmob_enabled: boolean(providerConfiguration.fotmob_enabled, "fotmob_enabled"),
@@ -895,7 +907,23 @@ export function parseSyncRuns(value: unknown): SyncRunsResponse {
       history_sync_enabled: providerConfiguration.history_sync_enabled === undefined ? undefined : boolean(providerConfiguration.history_sync_enabled, "history_sync_enabled"),
       history_sync_interval: providerConfiguration.history_sync_interval === undefined ? undefined : text(providerConfiguration.history_sync_interval, "history_sync_interval"),
     } : { fotmob_enabled: false, pitchapi_enabled: false, operational_sync_interval: "0s" },
-    coverage: {
+    coverage: envelope.coverage === null ? null : parseHistoricalCoverage(envelope.coverage),
+  };
+}
+
+function parseOperationCounts(value: unknown): SyncOperationCounts {
+  const item = object(value, "operations_24h");
+  return {
+    window_hours: integer(item.window_hours, "window_hours", 1), since: text(item.since, "since"),
+    queued: integer(item.queued, "queued", 0), running: integer(item.running, "running", 0),
+    succeeded: integer(item.succeeded, "succeeded", 0), failed: integer(item.failed, "failed", 0),
+    cancelled: integer(item.cancelled, "cancelled", 0),
+  };
+}
+
+function parseHistoricalCoverage(value: unknown): HistoricalCoverage {
+  const coverage = object(value, "coverage");
+  return {
       provider_history: coverage.provider_history == null ? undefined : array(coverage.provider_history, "provider_history").map(parseProviderHistory),
       historical_matches: numeric(coverage.historical_matches, "historical_matches"),
       competitions_with_history: numeric(coverage.competitions_with_history, "competitions_with_history"),
@@ -923,7 +951,6 @@ export function parseSyncRuns(value: unknown): SyncRunsResponse {
       api_football_requests_used: numeric(coverage.api_football_requests_used, "api_football_requests_used"),
       api_football_remaining: numeric(coverage.api_football_remaining, "api_football_remaining"),
       api_football_exhausted: boolean(coverage.api_football_exhausted, "api_football_exhausted"),
-    },
   };
 }
 
@@ -1041,8 +1068,22 @@ export function parseSettlementPreview(value: unknown): SettlementPreview {
 export type MarketScopeSeason = { season_id: string; start_date: string | null; end_date: string | null };
 export type MarketScopeCompetition = { competition_id: string; name: string; country: string | null; seasons: MarketScopeSeason[] };
 
-export function parseMarketScopes(value: unknown): MarketScopeCompetition[] {
-  return array(object(value, "market scopes").competitions, "competitions").map((entry) => {
+// The selector shows the first matches; matched and has_more say whether the
+// search must be narrowed to reach the rest.
+export type MarketScopes = { competitions: MarketScopeCompetition[]; matched: number; has_more: boolean };
+
+export function parseMarketScopes(value: unknown): MarketScopes {
+  const envelope = object(value, "market scopes");
+  const competitions = parseMarketScopeCompetitions(envelope.competitions);
+  return {
+    competitions,
+    matched: envelope.matched === undefined ? competitions.length : integer(envelope.matched, "matched", competitions.length),
+    has_more: envelope.has_more === undefined ? false : boolean(envelope.has_more, "has_more"),
+  };
+}
+
+function parseMarketScopeCompetitions(value: unknown): MarketScopeCompetition[] {
+  return array(value, "competitions").map((entry) => {
     const item = object(entry, "competition");
     return {
       competition_id: text(item.competition_id, "competition_id"), name: text(item.name, "name"),
@@ -1365,6 +1406,26 @@ export function parsePredictionArchive(value: unknown): ExternalPredictionArchiv
   return { predictions, consensus, ...(checkpoint ? { checkpoint } : {}) };
 }
 
+// One bounded chunk of the selected archive scope. total counts the whole scope
+// at as_of; next_cursor continues it. Only the first chunk carries consensus.
+export type ExternalPredictionChunk = {
+  predictions: ExternalPrediction[]; consensus: ExternalConsensus[] | null; checkpoint?: string;
+  total: number; next_cursor: string | null; as_of: string;
+};
+
+export function parsePredictionChunk(value: unknown): ExternalPredictionChunk {
+  const envelope = object(value, "prediction chunk");
+  const first = envelope.consensus !== undefined;
+  const archive = parsePredictionArchive(first ? value : { ...envelope, consensus: [] });
+  const total = integer(envelope.total, "total", 0);
+  if (archive.predictions.length > total) throw new Error("chunk exceeds its total");
+  return {
+    predictions: archive.predictions, consensus: first ? archive.consensus : null,
+    ...(archive.checkpoint ? { checkpoint: archive.checkpoint } : {}),
+    total, next_cursor: nullableText(envelope.next_cursor, "next_cursor"), as_of: timestamp(envelope.as_of, "as_of"),
+  };
+}
+
 function parseExternalIdentity(item: Record<string, unknown>) {
   return {
     source_code: item.source_code === undefined ? undefined : text(item.source_code, "source_code"),
@@ -1454,7 +1515,8 @@ export type AdminRivalry = {
 export type RivalryReference = { kind: string; url: string | null; detail: string | null; retrieved_at: string | null };
 export type RivalryBinding = { club_key: string; team_id: string; team_name: string; country: string | null; status: "ACTIVE" | "REJECTED"; method: string; decided_by: string; decided_at: string };
 export type RivalryEvent = { id: number; action: string; actor: string; reason: string | null; created_at: string };
-export type AdminRivalryDetail = AdminRivalry & { notes: string | null; source_references: RivalryReference[]; bindings: RivalryBinding[]; events: RivalryEvent[] };
+// events holds the latest audit events; event_count is the total recorded.
+export type AdminRivalryDetail = AdminRivalry & { notes: string | null; source_references: RivalryReference[]; bindings: RivalryBinding[]; events: RivalryEvent[]; event_count: number };
 export type RivalryTeam = { team_id: string; name: string; country: string | null; bound_club: string | null };
 
 function parseAdminRivalry(value: unknown): AdminRivalry {
@@ -1513,6 +1575,7 @@ export function parseAdminRivalryDetail(value: unknown): AdminRivalryDetail {
       const event = object(entry, "event");
       return { id: integer(event.id, "event.id", 1), action: text(event.action, "action"), actor: text(event.actor, "actor"), reason: nullableText(event.reason, "reason"), created_at: timestamp(event.created_at, "created_at") };
     }),
+    event_count: item.event_count === undefined ? array(item.events, "events").length : integer(item.event_count, "event_count", 0),
   };
 }
 

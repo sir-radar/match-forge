@@ -80,7 +80,7 @@ uv run pytest -q "$@"
 
 uv run python -m tests.integration.database_isolation verify
 if [ "$shard" != browser ]; then
-	(cd go/api && go test ./internal/storage ./internal/app -run "TestDatabase|TestStorageDatabase|TestStorageAdmin")
+	(cd go/api && TEST_REDIS_ADDR="${REDIS_ADDR:-}" go test ./internal/storage ./internal/app -run "TestDatabase|TestStorageDatabase|TestStorageAdmin|TestReadCacheRedis")
 fi
 
 printf 'Fresh-database migration and canonical storage invariants passed\n'

@@ -27,6 +27,10 @@ export type ManagedSourceData = {
   versions: { version: number; origin: string; created_at: string }[];
   reviews: SourceReview[];
   events: { event_id: string; action: string; reason: string; recorded_at: string; configuration_version: number | null }[];
+  // Totals behind the recent windows above (latest 30 revisions, 10 checks, 30 actions).
+  version_count?: number;
+  review_count?: number;
+  event_count?: number;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {

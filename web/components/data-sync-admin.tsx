@@ -3,12 +3,12 @@
 import Link from "next/link";
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { api } from "@/lib/api";
-import type { HistoricalCoverage, ProviderConfiguration, SettlementPreview, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
+import type { HistoricalCoverage, ProviderConfiguration, SettlementPreview, SyncOperationCounts, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
 import { LiveUpdateStatus } from "@/components/live-update-status";
 import { ResultRecoveryPanel } from "@/components/result-recovery-panel";
 import { SettlementPanel } from "@/components/settlement-panel";
 import { SyncAuditLog, type AuditFilters } from "@/components/sync-audit-log";
-import { laneLabel, syncLane, useSyncAdminState, type HistoryProvider, type SyncFilters as Filters } from "@/hooks/use-sync-admin";
+import { laneLabel, syncLane, useSyncAdminState, type CoverageState, type HistoryProvider, type SyncFilters as Filters } from "@/hooks/use-sync-admin";
 import { countLabel, formatTime, plural, runLabel } from "@/lib/sync-labels";
 
 // Data Sync is the everyday operations page: are automatic updates working, are
@@ -35,13 +35,12 @@ const ADVANCED_ACTIONS: Action[] = [
 
 const AUDIT_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "MVP_SYNC", "RESULT_RECOVERY", "EXTERNAL_PREDICTION_SETTLEMENT", "PUBLIC_REPORTS", "FORECAST_REFRESH", "EXTERNAL_PREDICTIONS", "HISTORY_BACKFILL", "ALL_DATA", "OPENFOOTBALL", "FOOTBALL_DATA_UK", "RIVALRY_MAINTENANCE", "STORAGE_LIFECYCLE"];
 const LIVE_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC"];
-const DAY = 24 * 60 * 60 * 1000;
 
-type Props = { initialDate: string; initial?: SyncRunsResponse; initialHistory?: SyncRunHistory; initialAudit?: AuditFilters };
+type Props = { initialDate: string; initial?: SyncRunsResponse; initialHistory?: SyncRunHistory; initialAudit?: AuditFilters; initialSettlement?: SettlementPreview };
 
-export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAudit }: Props) {
+export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAudit, initialSettlement }: Props) {
   const state = useSyncAdminState(initialDate, initial);
-  const { accessDenied, active, clock, coverage, error, filters, laneErrors, laneBusy, loading, providerConfiguration, recover, retry, runs, setFilters, settle, start, stop, submitting, reload } = state;
+  const { accessDenied, active, clock, coverage, coverageState, error, filters, laneErrors, laneBusy, loading, operations, providerConfiguration, recover, retry, runs, setFilters, settle, start, stop, submitting, reload } = state;
   const [waiting, setWaiting] = useState<SettlementPreview | null>(null);
   const now = useMinuteClock(clock);
   const settlement = runs.find((run) => run.sync_type === "EXTERNAL_PREDICTION_SETTLEMENT");
@@ -59,8 +58,8 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
     </div></header>
     {error && <div className="sync-error" role="alert"><strong>Sync status unavailable</strong><span>{error}</span><button type="button" onClick={() => void reload()}>Retry status</button></div>}
     {Object.entries(laneErrors).filter(([, message]) => message).map(([lane, message]) => <div key={lane} className="sync-error" role="alert"><strong>{laneLabel(lane)} request failed</strong><span>{message}</span></div>)}
-    <Overview runs={runs} coverage={coverage} configuration={providerConfiguration} recovery={recovery} now={now} />
-    <Attention runs={runs} coverage={coverage} recovery={recovery} waiting={waiting} now={now} />
+    <Overview runs={runs} coverage={coverage} operations={operations} configuration={providerConfiguration} recovery={recovery} />
+    <Attention runs={runs} coverage={coverage} operations={operations} recovery={recovery} waiting={waiting} now={now} />
     {active.map((run) => <div key={run.run_id} className="sync-status" role="status" aria-live="polite">
       <strong>{run.status === "QUEUED" ? "Queued" : "Running"}</strong><span>{runLabel(run)}</span>
       {typeof run.summary.current_phase === "string" && <span>{run.summary.current_phase}</span>}
@@ -70,7 +69,7 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
     </div>)}
     <div className="grid gap-[14px] lg:grid-cols-2">
       <ResultRecoveryPanel date={filters.date} latest={recovery} disabled={loading || laneBusy("RESULT_RECOVERY")} onStart={(selection) => void recover(selection)} />
-      {!accessDenied && <SettlementPanel run={settlement} disabledReason={settlementBlocked} onSettle={settle} revision={settlement ? Date.parse(settlement.finished_at ?? settlement.requested_at) : 0} onPreview={setWaiting} />}
+      {!accessDenied && <SettlementPanel run={settlement} disabledReason={settlementBlocked} onSettle={settle} revision={settlement ? Date.parse(settlement.finished_at ?? settlement.requested_at) : 0} onPreview={setWaiting} initialPreview={initialSettlement} />}
     </div>
     <nav className="coverage-panel flex flex-wrap items-center justify-between gap-3 p-3" aria-label="Detailed diagnostics">
       <span>Provider activity, request budgets and fetch history are on Live Sync.</span>
@@ -78,7 +77,7 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
     </nav>
     <SyncAuditLog title="Recent operations" initial={initialHistory} initialFilters={initialAudit} typeOptions={AUDIT_TYPES} revision={revision}
       onRetry={async (run) => { await retry(run); }} retryBlocked={(run) => loading || laneBusy(run.sync_type)} />
-    <AdvancedOperations filters={filters} setFilters={setFilters} configuration={providerConfiguration} coverage={coverage} loading={loading}
+    <AdvancedOperations filters={filters} setFilters={setFilters} configuration={providerConfiguration} coverage={coverage} coverageState={coverageState} loading={loading}
       busy={(action) => submitting[syncLane(action.type)] === (action.historyProvider ?? action.type)}
       blocked={(action) => loading || laneBusy(action.type) || (action.historyProvider !== undefined && !providerConfiguration[`${action.historyProvider}_enabled`])}
       onStart={(action) => void start(action.type, action.start, action.historyProvider)} runs={runs} />
@@ -110,22 +109,24 @@ function headline(runs: SyncRun[], configuration: ProviderConfiguration, now: nu
   return `Automatic updates are running. Last successful update ${minutes <= 1 ? "a minute ago" : `${minutes} minutes ago`}.`;
 }
 
-function Overview({ runs, coverage, configuration, recovery, now }: { runs: SyncRun[]; coverage: HistoricalCoverage | null; configuration: ProviderConfiguration; recovery?: SyncRun; now: number | null }) {
-  const recent = now === null ? [] : runs.filter((run) => now - Date.parse(run.requested_at) <= DAY);
-  const failed = recent.filter((run) => run.status === "FAILED").length;
-  const succeeded = recent.filter((run) => run.status === "SUCCEEDED").length;
+type OverviewProps = { runs: SyncRun[]; coverage: HistoricalCoverage | null; operations: SyncOperationCounts | null; configuration: ProviderConfiguration; recovery?: SyncRun };
+
+function Overview({ runs, coverage, operations, configuration, recovery }: OverviewProps) {
   const overdue = typeof recovery?.summary.overdue === "number" ? recovery.summary.overdue : null;
   return <section className="coverage-panel" aria-label="Operational overview"><dl className="lg:grid-cols-4!">
     <Metric term="Automatic updates" value={configuration.operational_sync_interval === "0s" ? "Off" : `Every ${configuration.operational_sync_interval}`} detail={`Last success ${formatTime(lastSuccess(runs, LIVE_TYPES)?.finished_at)}`} />
     <Metric term="Live matches without a score" value={coverage ? countLabel(coverage.missing_live_scores) : "Unknown"} detail="In-play fixtures with no verified score" />
     <Metric term="Results awaiting recovery" value={countLabel(overdue)} detail={recovery ? `Checked ${formatTime(recovery.finished_at)}` : "No recovery run loaded"} />
-    <Metric term="Operations in the last 24 hours" value={`${succeeded} succeeded · ${failed} failed`} detail="Among recently loaded operations" />
+    <Metric term="Operations in the last 24 hours" value={operations ? `${countLabel(operations.succeeded)} succeeded · ${countLabel(operations.failed)} failed` : "Unknown"}
+      detail={operations ? `${countLabel(operations.cancelled)} cancelled · ${countLabel(operations.queued + operations.running)} queued or running` : "Counts are unavailable"} />
   </dl></section>;
 }
 
 type AttentionItem = { key: string; text: string; href: string; action: string };
 
-function Attention({ runs, coverage, recovery, waiting, now }: { runs: SyncRun[]; coverage: HistoricalCoverage | null; recovery?: SyncRun; waiting: SettlementPreview | null; now: number | null }) {
+type AttentionProps = { runs: SyncRun[]; coverage: HistoricalCoverage | null; operations: SyncOperationCounts | null; recovery?: SyncRun; waiting: SettlementPreview | null; now: number | null };
+
+function Attention({ runs, coverage, operations, recovery, waiting, now }: AttentionProps) {
   const items: AttentionItem[] = [];
   const overdue = typeof recovery?.summary.overdue === "number" ? recovery.summary.overdue : 0;
   if (overdue > 0) items.push({ key: "results", text: `${overdue.toLocaleString("en-GB")} finished matches still have no result.`, href: "#result-recovery-title", action: "Retry unresolved results" });
@@ -133,7 +134,7 @@ function Attention({ runs, coverage, recovery, waiting, now }: { runs: SyncRun[]
   if (live?.finished_at && now !== null && now - Date.parse(live.finished_at) > 15 * 60_000) items.push({ key: "delayed", text: "Live updates have not succeeded in the last 15 minutes.", href: "/admin/live-sync", action: "Check Live Sync" });
   const review = (coverage?.identity_conflicts ?? 0) + (coverage?.source_conflicts ?? 0);
   if (review > 0) items.push({ key: "identity", text: `${review.toLocaleString("en-GB")} identity or result conflicts need review.`, href: "/admin/resolution", action: "Open Resolution Center" });
-  const failed = now === null ? 0 : runs.filter((run) => run.status === "FAILED" && now - Date.parse(run.requested_at) <= DAY).length;
+  const failed = operations?.failed ?? 0;
   if (failed > 0) items.push({ key: "failed", text: `${plural(failed, "operation")} failed in the last 24 hours.`, href: "#audit-log-title", action: "Review and retry" });
   if (waiting && waiting.eligible > 0) items.push({ key: "settlement", text: `${plural(waiting.eligible, "prediction")} ${waiting.eligible === 1 ? "is" : "are"} ready to settle.`, href: "#settlement-title", action: "Settle predictions" });
   return <section className="coverage-panel" aria-labelledby="attention-title">
@@ -146,11 +147,11 @@ function Attention({ runs, coverage, recovery, waiting, now }: { runs: SyncRun[]
 }
 
 type AdvancedProps = {
-  filters: Filters; setFilters: Dispatch<SetStateAction<Filters>>; configuration: ProviderConfiguration; coverage: HistoricalCoverage | null; loading: boolean; runs: SyncRun[];
+  filters: Filters; setFilters: Dispatch<SetStateAction<Filters>>; configuration: ProviderConfiguration; coverage: HistoricalCoverage | null; coverageState: CoverageState; loading: boolean; runs: SyncRun[];
   busy: (action: Action) => boolean; blocked: (action: Action) => boolean; onStart: (action: Action) => void;
 };
 
-function AdvancedOperations({ filters, setFilters, configuration, coverage, loading, runs, busy, blocked, onStart }: AdvancedProps) {
+function AdvancedOperations({ filters, setFilters, configuration, coverage, coverageState, loading, runs, busy, blocked, onStart }: AdvancedProps) {
   return <details className="coverage-panel">
     <summary className="cursor-pointer p-3 font-semibold">Advanced operations</summary>
     <p className="px-3 pb-2 text-sm">Bulk synchronization, history acquisition and forecast maintenance. Routine updates run automatically.</p>
@@ -169,13 +170,15 @@ function AdvancedOperations({ filters, setFilters, configuration, coverage, load
         <button type="button" disabled={blocked(action)} aria-busy={busy(action)} onClick={() => onStart(action)}>{busy(action) ? "Starting…" : action.button}</button>
       </article>;
     })}</div>
-    <TechnicalCoverage coverage={coverage} configuration={configuration} loading={loading} />
+    <TechnicalCoverage coverage={coverage} state={coverageState} configuration={configuration} loading={loading} />
   </details>;
 }
 
-function TechnicalCoverage({ coverage, configuration, loading }: { coverage: HistoricalCoverage | null; configuration: ProviderConfiguration; loading: boolean }) {
+type CoverageProps = { coverage: HistoricalCoverage | null; state: CoverageState; configuration: ProviderConfiguration; loading: boolean };
+
+function TechnicalCoverage({ coverage, state, configuration, loading }: CoverageProps) {
   if (loading) return <p className="p-3">Loading coverage…</p>;
-  if (!coverage) return <p className="p-3">Coverage is unavailable.</p>;
+  if (!coverage) return <p className="p-3" role="status">{state.status === "COMPUTING" ? "Coverage is being calculated. It appears with the next status update." : "Coverage is unavailable."}</p>;
   const schedule = configuration.history_sync_enabled === undefined ? "Unknown" : configuration.history_sync_enabled ? `Every ${configuration.history_sync_interval ?? "unknown interval"}` : "Off";
   const metrics: [string, number | string | undefined][] = [
     ["Historical matches", coverage.historical_matches], ["Competitions with history", coverage.competitions_with_history],
@@ -189,7 +192,8 @@ function TechnicalCoverage({ coverage, configuration, loading }: { coverage: His
     ["Automatic history schedule", schedule],
   ];
   return <details className="p-3"><summary className="cursor-pointer font-semibold">Historical coverage</summary>
-    <p className="py-2 text-sm">Provisional, duplicate, quarantined and not-yet-known history does not count towards the ten-match forecast requirement.</p>
+    <p className="py-2 text-sm">Provisional, duplicate, quarantined and not-yet-known history does not count towards the ten-match forecast requirement.
+      {state.computedAt && ` Calculated ${formatTime(state.computedAt)}${state.status === "REFRESHING" ? "; a newer calculation is running" : ""}.`}</p>
     <dl>{metrics.filter(([, value]) => value !== undefined).map(([term, value]) => <Metric key={term} term={term} value={typeof value === "number" ? countLabel(value) : String(value)} />)}</dl>
   </details>;
 }

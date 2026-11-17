@@ -19,7 +19,9 @@ services:
 
   redis:
     image: redis:8.10.0-alpine3.23@sha256:978f0e01593e65eed801f2402944efcd936d43b5027e4908a7897baf88ed6241
-    command: ["redis-server", "--appendonly", "yes"]
+    # Redis holds disposable cache entries with TTLs (docs/architecture.md, Redis).
+    # Memory is bounded and only keys with a TTL are evicted.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-lru"]
     ports:
       - "127.0.0.1:${REDIS_PORT:?Set REDIS_PORT in .env}:6379"
     healthcheck:

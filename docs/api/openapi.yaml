@@ -181,8 +181,17 @@ paths:
   /v1/external-predictions/archive:
     get:
       operationId: listExternalPredictionArchive
-      description: Returns all matching retained captures, including superseded picks. Consensus uses current eligible selections.
+      description: >-
+        Returns all matching retained captures, including superseded picks. Consensus uses current eligible selections.
+        With `limit` the scope is read in bounded keyset chunks: newest first by prediction date, collection time and
+        prediction id, restricted to captures collected at or before the first chunk's `as_of`. Send `as_of` and
+        `next_cursor` back to continue; the total stays the same across the chunks of one read and no row repeats or is
+        skipped while new captures arrive. Each row shows its current settlement. Only the first chunk has `consensus`.
+        Without `limit` the whole scope returns in one response, as before.
       parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 10, maximum: 500 }, description: Chunk size; enables chunked reads. }
+        - { name: cursor, in: query, schema: { type: string }, description: '`next_cursor` of the previous chunk; requires `as_of` and `limit`.' }
+        - { name: as_of, in: query, schema: { type: string, format: date-time }, description: '`as_of` of the first chunk; requires `limit`.' }
         - { name: date, in: query, schema: { type: string, format: date } }
         - { name: date_from, in: query, schema: { type: string, format: date } }
         - { name: date_to, in: query, schema: { type: string, format: date } }
@@ -197,7 +206,22 @@ paths:
         - { name: fixture_id, in: query, schema: { type: string, format: uuid } }
         - { name: rivalry, in: query, schema: { type: string, enum: [exclude, only] }, description: 'Drop (exclude) or keep only (only) fixtures in the verified rivalry registry. Applied before pagination.' }
       responses:
-        '200': { description: Complete filtered archive in date and capture order, content: { application/json: { schema: { $ref: '#/components/schemas/ExternalPredictionArchive' } } } }
+        '200':
+          description: Complete filtered archive in date and capture order, or one chunk of it when `limit` is set
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/ExternalPredictionArchive' }
+                  - type: object
+                    required: [predictions, total, next_cursor, as_of]
+                    properties:
+                      predictions: { type: array, maxItems: 500, items: { $ref: '#/components/schemas/ExternalPrediction' } }
+                      consensus: { type: array, description: First chunk only. }
+                      checkpoint: { type: string }
+                      total: { type: integer, minimum: 0, description: Rows in the whole scope at `as_of`. }
+                      next_cursor: { type: [string, 'null'] }
+                      as_of: { type: string, format: date-time }
         '400': { $ref: '#/components/responses/BadRequest' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /v1/fixtures/{fixture_id}/external-predictions:
@@ -323,7 +347,7 @@ paths:
       operationId: readExternalSourceManagement
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       responses:
-        '200': { description: Lifecycle, version pointers, saved mapping, recent reviews and history }
+        '200': { description: 'Lifecycle, version pointers, saved mapping, the latest 30 versions, 10 reviews and 30 lifecycle events, and `version_count`, `review_count` and `event_count` totals for each of those histories' }
         '403': { $ref: '#/components/responses/AdminDenied' }
         '404': { description: Source not registered for management }
   /v1/admin/external-sources/{code}/actions:
@@ -410,6 +434,10 @@ paths:
         - { name: source, in: query, schema: { type: string } }
         - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
         - { name: page_size, in: query, schema: { type: integer, enum: [20, 50, 100], default: 20 } }
+        - name: as_of
+          in: query
+          description: Snapshot time from a previous response's `read_at`. Pages and counts then cover only attempts recorded at or before it, so moving between pages neither repeats nor skips rows while new attempts arrive. Omit for the current time.
+          schema: { type: string, format: date-time }
       responses:
         '200':
           description: Audit snapshot and retained attempts
@@ -421,7 +449,7 @@ paths:
                 required: [attempts, pagination, read_at, since, successful, partial, failed, skipped, last_success]
                 properties:
                   pagination: { $ref: '#/components/schemas/Pagination' }
-                  read_at: { type: string, format: date-time }
+                  read_at: { type: string, format: date-time, description: Snapshot time of this read; send it back as `as_of` for further pages. }
                   since: { type: string, format: date-time }
                   successful: { type: integer, minimum: 0 }
                   partial: { type: integer, minimum: 0 }
@@ -831,7 +859,7 @@ paths:
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       parameters: [ { name: rivalry_id, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,159}$' } } ]
       responses:
-        '200': { description: 'Definition, source references, team bindings of both clubs and the latest 50 audit events' }
+        '200': { description: 'Definition, source references, team bindings of both clubs, the latest 50 audit events and `event_count`, the total number of audit events' }
         '404': { description: Rivalry not found }
   /v1/admin/rivalries/{rivalry_id}/actions:
     post:
@@ -916,6 +944,36 @@ paths:
         '409': { description: Another bulk job is active }
         '415': { description: JSON content type required }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/admin/read-cache:
+    get:
+      operationId: readAdminReadCache
+      description: Counters of the Admin read cache since the API started, with Redis memory, eviction and entry figures. Redis figures are null when Redis cannot be reached; reads then come from PostgreSQL.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      responses:
+        '200':
+          description: Cache counters
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, redis_reachable, hits, stale_served, misses, computations, compute_errors, redis_errors, oversized, mean_compute_ms]
+                properties:
+                  enabled: { type: boolean }
+                  redis_reachable: { type: boolean }
+                  hits: { type: integer, minimum: 0 }
+                  stale_served: { type: integer, minimum: 0 }
+                  misses: { type: integer, minimum: 0 }
+                  computations: { type: integer, minimum: 0 }
+                  compute_errors: { type: integer, minimum: 0 }
+                  redis_errors: { type: integer, minimum: 0 }
+                  oversized: { type: integer, minimum: 0 }
+                  mean_compute_ms: { type: number, minimum: 0 }
+                  used_memory_bytes: { type: [integer, 'null'] }
+                  max_memory_bytes: { type: [integer, 'null'] }
+                  max_memory_policy: { type: [string, 'null'] }
+                  evicted_keys: { type: [integer, 'null'] }
+                  cached_entry_count: { type: [integer, 'null'] }
+        '403': { $ref: '#/components/responses/AdminDenied' }
   /v1/admin/sync-runs/history:
     get:
       operationId: listSyncRunHistory
@@ -960,12 +1018,12 @@ paths:
   /v1/admin/market-readiness/scopes:
     get:
       operationId: listMarketReadinessScopes
-      description: Up to 25 canonical competitions with their seasons for the Market Readiness selector. Every search word must appear in the competition name or country.
+      description: Up to 25 canonical competitions with their seasons for the Market Readiness selector. Every search word must appear in the competition name or country. `matched` counts every match and `has_more` says that more matched than are shown, so the operator narrows the search.
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       parameters:
         - { name: q, in: query, schema: { type: string, maxLength: 100 } }
       responses:
-        '200': { description: Competitions and seasons, content: { application/json: { schema: { type: object, required: [competitions], properties: { competitions: { type: array, items: { type: object, required: [competition_id, name, seasons], properties: { competition_id: { type: string, format: uuid }, name: { type: string }, country: { type: [string, 'null'] }, seasons: { type: array, items: { type: object, required: [season_id], properties: { season_id: { type: string, format: uuid }, start_date: { type: [string, 'null'], format: date }, end_date: { type: [string, 'null'], format: date } } } } } } } } } } } }
+        '200': { description: Competitions and seasons, content: { application/json: { schema: { type: object, required: [competitions, matched, has_more], properties: { matched: { type: integer, minimum: 0 }, has_more: { type: boolean }, competitions: { type: array, maxItems: 25, items: { type: object, required: [competition_id, name, seasons], properties: { competition_id: { type: string, format: uuid }, name: { type: string }, country: { type: [string, 'null'] }, seasons: { type: array, items: { type: object, required: [season_id], properties: { season_id: { type: string, format: uuid }, start_date: { type: [string, 'null'], format: date }, end_date: { type: [string, 'null'], format: date } } } } } } } } } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '403': { $ref: '#/components/responses/AdminDenied' }
   /v1/admin/external-settlement/preview:
@@ -1426,8 +1484,27 @@ components:
       required: [runs, coverage]
       properties:
         runs: { type: array, items: { $ref: '#/components/schemas/SyncRun' } }
-        coverage: { $ref: '#/components/schemas/HistoricalCoverage' }
+        coverage:
+          description: Null while a coverage computation that the cache cannot serve is still running (`coverage_status` COMPUTING); the runs are returned meanwhile.
+          oneOf: [ { $ref: '#/components/schemas/HistoricalCoverage' }, { type: 'null' } ]
+        coverage_status:
+          type: string
+          enum: [CURRENT, REFRESHING, COMPUTING]
+          description: CURRENT is the latest computation for the current admin:sync revision or less than a minute old; REFRESHING is an older computation served while a new one runs; COMPUTING means no computation could be served yet.
+        coverage_computed_at: { type: [string, 'null'], format: date-time, description: When the returned coverage was computed. }
         checkpoint: { type: string, description: 'admin:sync checkpoint read before the runs. Empty while live updates are off.' }
+        operations_24h:
+          type: object
+          description: Every non-backup run requested in the last 24 hours, counted by status. `runs` holds only the latest 50 plus active runs, so counts must come from here.
+          required: [window_hours, since, queued, running, succeeded, failed, cancelled]
+          properties:
+            window_hours: { type: integer, enum: [24] }
+            since: { type: string, format: date-time }
+            queued: { type: integer, minimum: 0 }
+            running: { type: integer, minimum: 0 }
+            succeeded: { type: integer, minimum: 0 }
+            failed: { type: integer, minimum: 0 }
+            cancelled: { type: integer, minimum: 0 }
     ForecastAvailability: { type: string, enum: [FORECAST_AVAILABLE, NOT_ENOUGH_HISTORY, SOURCE_DATA_INCOMPLETE, TEMPORARILY_UNAVAILABLE] }
     Availability:
       type: object

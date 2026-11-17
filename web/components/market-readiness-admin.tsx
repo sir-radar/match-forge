@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "@/lib/api";
-import { MARKET_GROUPS, type MarketCapabilitySummary, type MarketScope, type MarketScopeCompetition, type MarketScopeSeason } from "@/lib/contracts";
+import { MARKET_GROUPS, type MarketCapabilitySummary, type MarketScope, type MarketScopes, type MarketScopeSeason } from "@/lib/contracts";
 import { useResource } from "@/hooks/use-resource";
 import { useCoalesced } from "@/hooks/use-live-events";
 import { EmptyState, ResourceError, ResourceLoading } from "@/components/resource-state";
@@ -29,18 +29,25 @@ export function seasonLabel(season: MarketScopeSeason): string {
   return `${start}/${end.slice(2)}`;
 }
 
-export function MarketReadinessAdmin({ initialCompetitions }: { initialCompetitions: MarketScopeCompetition[] }) {
-  const [competitions, setCompetitions] = useState(initialCompetitions);
+export function MarketReadinessAdmin({ initialScopes }: { initialScopes: MarketScopes }) {
+  const [scopes, setScopes] = useState(initialScopes);
+  const { competitions } = scopes;
+  const searchRequest = useRef<AbortController | null>(null);
   const [search, setSearch] = useState("");
   const [searchError, setSearchError] = useState<string | null>(null);
   const [competitionId, setCompetitionId] = useState("");
   const [seasonId, setSeasonId] = useState("");
   const [cutoff, setCutoff] = useState("");
   const [scope, setScope] = useState<MarketScope | null>(null);
+  // A newer search cancels the older one, so a slow answer never replaces it.
   const lookup = useCoalesced(() => {
-    api.marketScopes(search.trim()).then((found) => { setCompetitions(found); setSearchError(null); })
-      .catch(() => setSearchError("Competitions could not be loaded."));
+    searchRequest.current?.abort();
+    const controller = new AbortController();
+    searchRequest.current = controller;
+    api.marketScopes(search.trim(), controller.signal).then((found) => { setScopes(found); setSearchError(null); })
+      .catch(() => { if (!controller.signal.aborted) setSearchError("Competitions could not be loaded."); });
   }, 300);
+  useEffect(() => () => searchRequest.current?.abort(), []);
   const competition = competitions.find((item) => item.competition_id === competitionId);
   useEffect(() => {
     if (competition && !competition.seasons.some((season) => season.season_id === seasonId)) queueMicrotask(() => setSeasonId(competition.seasons[0]?.season_id ?? ""));
@@ -68,6 +75,7 @@ export function MarketReadinessAdmin({ initialCompetitions }: { initialCompetiti
       </form>
       {searchError && <p role="alert" className="p-3">{searchError}</p>}
       {competitions.length === 0 && <p className="p-3">No competitions with seasons match this search.</p>}
+      {scopes.has_more && <p className="p-3" role="status">Showing {competitions.length} of {scopes.matched.toLocaleString("en-GB")} matching competitions. Add a word from the name or country to find the rest.</p>}
     </section>
     {scope ? <ScopedReadiness scope={scope} /> : <p className="p-3">Choose a competition and season to see which markets have the data they need.</p>}
   </div>;

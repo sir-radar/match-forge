@@ -62,6 +62,8 @@ type ExternalPredictionFilters struct {
 	Agreement      string
 	FixtureID      string
 	Rivalry        string
+	// Chunk reads the archive in bounded keyset chunks; nil reads it whole.
+	Chunk *ExternalPredictionChunk
 }
 
 type PerformanceFilters struct {
@@ -90,7 +92,7 @@ type ProductStore interface {
 	ExternalPredictions(context.Context, ExternalPredictionFilters) (ExternalPredictionPage, error)
 	ExternalPredictionSources(context.Context, ExternalPredictionFilters) ([]ExternalPredictionSource, error)
 	ExternalSourceRegistry(context.Context, string, ExternalPredictionFilters) (ExternalSourceRegistry, error)
-	ExternalCollectionActivity(context.Context, string, int, int) (ExternalCollectionActivity, error)
+	ExternalCollectionActivity(context.Context, string, int, int, time.Time) (ExternalCollectionActivity, error)
 }
 
 type unavailableProductStore struct{}
@@ -139,7 +141,7 @@ func (unavailableProductStore) ExternalSourceRegistry(context.Context, string, E
 	return ExternalSourceRegistry{}, errProductUnavailable
 }
 
-func (unavailableProductStore) ExternalCollectionActivity(context.Context, string, int, int) (ExternalCollectionActivity, error) {
+func (unavailableProductStore) ExternalCollectionActivity(context.Context, string, int, int, time.Time) (ExternalCollectionActivity, error) {
 	return ExternalCollectionActivity{}, errProductUnavailable
 }
 
@@ -686,9 +688,10 @@ type PerformancePage struct {
 }
 
 type ExternalPredictionPage struct {
-	Predictions []ExternalPrediction `json:"predictions"`
-	Pagination  Pagination           `json:"pagination"`
-	Consensus   []ExternalConsensus  `json:"consensus"`
+	Predictions []ExternalPrediction     `json:"predictions"`
+	Pagination  Pagination               `json:"pagination"`
+	Consensus   []ExternalConsensus      `json:"consensus"`
+	Chunk       *ExternalPredictionChunk `json:"-"`
 }
 
 type ExternalConsensus struct {
@@ -1010,13 +1013,22 @@ func (application *App) externalPredictionArchive(response http.ResponseWriter, 
 		application.publicError(response, http.StatusBadRequest, err.Error())
 		return
 	}
+	if filters.Chunk, err = parseExternalChunk(request); err != nil {
+		application.publicError(response, http.StatusBadRequest, err.Error())
+		return
+	}
 	filters.Archive = true
 	checkpoint := application.eventCheckpoint(request.Context(), "predictions")
 	page, err := application.product.ExternalPredictions(request.Context(), filters)
 	response.Header().Set("Cache-Control", "no-store")
-	application.respondProduct(response, map[string]any{
-		"predictions": page.Predictions, "consensus": page.Consensus, "checkpoint": checkpoint,
-	}, err)
+	body := map[string]any{"predictions": page.Predictions, "consensus": page.Consensus, "checkpoint": checkpoint}
+	if page.Chunk != nil {
+		body["total"], body["next_cursor"], body["as_of"] = page.Chunk.Total, page.Chunk.Next, page.Chunk.AsOf
+		if page.Chunk.After != nil {
+			delete(body, "consensus")
+		}
+	}
+	application.respondProduct(response, body, err)
 }
 
 func (application *App) fixtureExternalPredictions(response http.ResponseWriter, request *http.Request) {

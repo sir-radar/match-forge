@@ -31,6 +31,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const view = typeof query.view === "string" && SECTIONS.some((section) => section.view === query.view) ? query.view : "";
   const scope = readPerformanceScope(query, day);
   const run = typeof query.run === "string" && /^[0-9a-f-]{36}$/.test(query.run) ? query.run : undefined;
+  const asOf = typeof query.as_of === "string" && !Number.isNaN(Date.parse(query.as_of)) ? query.as_of : undefined;
   const manage = typeof query.manage === "string" && /^[a-z][a-z0-9_]{0,62}$/.test(query.manage) ? query.manage : "";
   const expiry = ownerSessionExpiry((await cookies()).get(OWNER_SESSION_COOKIE)?.value);
   // Moving between sections keeps the prediction day and the selected source.
@@ -46,8 +47,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
       </Suspense> : view === "performance" ? <>
         <PerformanceFilters day={day} scope={scope} />
         <Suspense key={JSON.stringify(scope)} fallback={<SectionLoading label="Loading prediction performance…" />}><SourcePerformance scope={scope} day={day} /></Suspense>
-      </> : view === "activity" ? <Suspense key={`${source}:${page}`} fallback={<SectionLoading label="Loading collection activity…" />}>
-        <CollectionActivity day={day} source={source} page={page} />
+      </> : view === "activity" ? <Suspense key={`${source}:${page}:${asOf ?? ""}`} fallback={<SectionLoading label="Loading collection activity…" />}>
+        <CollectionActivity day={day} source={source} page={page} asOf={asOf} />
       </Suspense> : <>
         <AddExternalSource day={day} />
         {manage && <Suspense fallback={<SectionLoading label="Loading source details…" />}>

@@ -164,6 +164,7 @@ Probability Filter remains excluded.
 | [Machine-readable register](registers.json) | Source-bound discrepancies, requirement/ticket maps and receipt hashes |
 | [ADR 0005](../../adr/0005-unified-architecture-evolution.md) | Proposed decision and alternatives; not accepted rollout authority |
 | [Verification memo](verification.md) | Actual final checks, preservation, limitations and Git handoff |
+| [P06 Admin tables and markets](p06-admin-tables-and-markets.md) | P06 working record: measured baseline, table inventory, cache and market contracts |
 
 Genuine unresolved inputs: original separate 40-item audit wording; selected
 first implementation cohort; complete original-byte recovery/identity/parity

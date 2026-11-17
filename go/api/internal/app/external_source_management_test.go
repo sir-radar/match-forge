@@ -94,10 +94,18 @@ func verifyExternalManagementReady(t *testing.T, store *PostgresProductStore, co
 		t.Fatal(err)
 	}
 	var state struct {
-		Ready bool `json:"activation_ready"`
+		Ready        bool              `json:"activation_ready"`
+		Versions     []json.RawMessage `json:"versions"`
+		VersionCount int               `json:"version_count"`
+		Events       []json.RawMessage `json:"events"`
+		EventCount   int               `json:"event_count"`
 	}
 	if err := json.Unmarshal(details, &state); err != nil || state.Ready != ready {
 		t.Fatalf("activation eligibility: got %v want %v (parse error %v)", state.Ready, ready, err)
+	}
+	// Totals let the page say how much history the recent windows leave out.
+	if state.VersionCount < len(state.Versions) || state.EventCount < len(state.Events) || state.VersionCount == 0 {
+		t.Fatalf("history totals %d/%d versions, %d/%d events", len(state.Versions), state.VersionCount, len(state.Events), state.EventCount)
 	}
 }
 

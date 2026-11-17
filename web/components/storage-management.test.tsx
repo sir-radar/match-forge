@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StorageManagement } from "@/components/storage-management";
-import { parseResource } from "@/lib/storage-management";
+import { parseInventory, parseResource } from "@/lib/storage-management";
 
 const id = (c: string) => c.repeat(64);
 const resource = (over: Record<string, unknown>) => ({
@@ -53,6 +53,14 @@ describe("Storage resource management", () => {
     fireEvent.click(within(row).getByRole("button", { name: /Details/ }));
     expect(screen.getByRole("button", { name: "Delete…" })).toBeDisabled();
     expect(screen.getAllByText(/Deletion is permanently disabled through Storage Management/).length).toBeGreaterThan(0);
+  });
+
+  it("renders a server snapshot without requesting it again on mount", async () => {
+    const fetch = api();
+    render(<StorageManagement initial={{ ...parseInventory(inventory), operations: [] }} />);
+    expect(screen.getByText("football (operating)")).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("select all only selects actionable resources", async () => {

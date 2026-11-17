@@ -123,7 +123,7 @@ func (store *PostgresProductStore) ExternalPredictions(ctx context.Context, filt
 		return ExternalPredictionPage{}, err
 	}
 	pagination := externalPagination(total, filters.Page, filters.PageSize)
-	items, err := externalPredictionRows(ctx, tx, query, args, &pagination)
+	items, err := externalPredictionRows(ctx, tx, query, args, &pagination, 0)
 	if err != nil {
 		return ExternalPredictionPage{}, err
 	}
@@ -135,8 +135,11 @@ func (store *PostgresProductStore) ExternalPredictions(ctx context.Context, filt
 }
 
 func readExternalArchive(ctx context.Context, tx pgx.Tx, filters ExternalPredictionFilters) (ExternalPredictionPage, error) {
+	if filters.Chunk != nil {
+		return readExternalArchiveChunk(ctx, tx, filters)
+	}
 	query, args := filteredExternalPredictions(filters)
-	items, err := externalPredictionRows(ctx, tx, query, args, nil)
+	items, err := externalPredictionRows(ctx, tx, query, args, nil, 0)
 	if err != nil {
 		return ExternalPredictionPage{}, err
 	}
@@ -149,7 +152,9 @@ func readExternalArchive(ctx context.Context, tx pgx.Tx, filters ExternalPredict
 	return ExternalPredictionPage{Predictions: items, Consensus: consensus}, tx.Commit(ctx)
 }
 
-func externalPredictionRows(ctx context.Context, tx pgx.Tx, query string, args []any, page *Pagination) ([]ExternalPrediction, error) {
+// externalPredictionRows reads rows in archive order: one page, or with page nil
+// archive rows bounded by limit when it is positive.
+func externalPredictionRows(ctx context.Context, tx pgx.Tx, query string, args []any, page *Pagination, limit int) ([]ExternalPrediction, error) {
 	columns := `SELECT ep.prediction_id::text,eps.name,ep.source_page,ep.prediction_date::text,
         ep.original_date_text,ep.collected_at,ep.effective_fixture_id::text,pf.kickoff_at,
         ep.competition_text,ep.home_team_text,ep.away_team_text,ep.market,ep.selection,
@@ -163,6 +168,10 @@ func externalPredictionRows(ctx context.Context, tx pgx.Tx, query string, args [
 	columns += rivalryColumns + ","
 	if page == nil {
 		columns += "COALESCE(current_selection.source_revision_conflict,false)"
+		if limit > 0 {
+			args = append(args, limit)
+			query += fmt.Sprintf(" LIMIT $%d", len(args))
+		}
 	} else {
 		columns += "ep.source_revision_conflict"
 		args = append(args, page.PageSize, (page.Page-1)*page.PageSize)

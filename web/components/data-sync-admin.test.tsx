@@ -58,6 +58,25 @@ describe("DataSyncAdmin", () => {
     await waitFor(() => expect(screen.getByText("Live matches without a score").nextElementSibling).toHaveTextContent("3"));
   });
 
+  // The loaded page holds only the latest runs; 24-hour counts come from the backend.
+  it("counts the last 24 hours from the backend, not from the loaded runs", async () => {
+    const operations = { window_hours: 24, since: "2026-09-29T10:00:00Z", queued: 1, running: 3, succeeded: 1280, failed: 28, cancelled: 40 };
+    serve({ status: json({ runs: [run("one", "FOTMOB_SYNC", "SUCCEEDED")], coverage: null, coverage_status: "COMPUTING", coverage_computed_at: null, operations_24h: operations, provider_configuration: config }) });
+    render(<DataSyncAdmin initialDate="2026-09-30" />);
+    await waitFor(() => expect(screen.getByText("Operations in the last 24 hours").nextElementSibling).toHaveTextContent("1,280 succeeded · 28 failed"));
+    expect(screen.getByText("40 cancelled · 4 queued or running")).toBeInTheDocument();
+    expect(screen.getByText("28 operations failed in the last 24 hours.")).toBeInTheDocument();
+    expect(screen.getByText(/Coverage is being calculated/)).toBeInTheDocument();
+  });
+
+  it("uses the server-rendered settlement counts without requesting them on mount", async () => {
+    const { calls } = serve();
+    render(<DataSyncAdmin initialDate="2026-09-30" initialSettlement={preview} />);
+    expect(await screen.findByText("2 predictions are ready to settle.")).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls.some((call) => call.url.includes("/external-settlement/preview"))).toBe(false);
+  });
+
   it("lists what needs attention with a link to act on it", async () => {
     serve({ runs: [run("recovery", "RESULT_RECOVERY", "SUCCEEDED", { summary: { overdue: 7, runnable: 2, recovered: 1, identity_pending: 3 } })] });
     render(<DataSyncAdmin initialDate="2026-09-30" />);

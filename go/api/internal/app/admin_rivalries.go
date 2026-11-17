@@ -97,6 +97,7 @@ type RivalryDetail struct {
 	References json.RawMessage  `json:"source_references"`
 	Bindings   []RivalryBinding `json:"bindings"`
 	Events     []RivalryEvent   `json:"events"`
+	EventCount int              `json:"event_count"`
 }
 
 type rivalryChanges struct {
@@ -204,8 +205,10 @@ func (store *PostgresProductStore) Rivalry(ctx context.Context, rivalryID string
 		return detail, err
 	}
 	detail.RivalrySummary = summary
-	err = store.pool.QueryRow(ctx, `SELECT notes,source_references FROM football.rivalry_definitions WHERE rivalry_id=$1`,
-		rivalryID).Scan(&detail.Notes, &detail.References)
+	err = store.pool.QueryRow(ctx, `SELECT notes,source_references,
+		    (SELECT count(*) FROM football.rivalry_events WHERE subject_type='RIVALRY' AND subject_id=$1)
+		FROM football.rivalry_definitions WHERE rivalry_id=$1`,
+		rivalryID).Scan(&detail.Notes, &detail.References, &detail.EventCount)
 	if err != nil {
 		return detail, err
 	}

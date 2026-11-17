@@ -24,6 +24,7 @@ type App struct {
 	storage    *storage.Manager
 	events     *eventHub
 	eventPool  *pgxpool.Pool
+	cache      *readCache
 }
 
 // New constructs the operational API without starting network listeners.
@@ -47,6 +48,7 @@ func NewWithSyncRunner(
 	application := &App{
 		config: config, logger: logger, readiness: readiness,
 		product: product, syncRunner: syncRunner,
+		cache: newReadCache(config.RedisAddress, logger),
 	}
 	application.storage = storageManagerFor(syncRunner, logger)
 	if store, ok := product.(*PostgresProductStore); ok && config.EventStreamsEnabled {
@@ -88,6 +90,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/work/{work_id}/retry", application.controlWork("retry"))
 	mux.HandleFunc("GET /v1/admin/sync-runs", application.listSyncRuns)
 	mux.HandleFunc("GET /v1/admin/sync-runs/history", application.syncRunHistory)
+	mux.HandleFunc("GET /v1/admin/read-cache", application.readCacheStatus)
 	mux.HandleFunc("GET /v1/admin/live-sync/providers", application.liveSyncProviders)
 	mux.HandleFunc("GET /v1/admin/storage", application.storageView)
 	mux.HandleFunc("POST /v1/admin/storage/reviews", application.startStorageReview)

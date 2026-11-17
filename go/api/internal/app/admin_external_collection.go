@@ -66,21 +66,27 @@ type ExternalActiveRun struct {
 	RequestedAt time.Time `json:"requested_at"`
 }
 
+// externalActivityFrom limits attempts to the source ($1) and to the snapshot
+// time ($2). Attempts are append-only and stamped when inserted, so later pages
+// read with the same snapshot neither repeat nor skip rows when new attempts arrive.
 const externalActivityFrom = ` FROM football.external_prediction_collection_attempts attempt
 	JOIN football.external_prediction_sources source USING(source_code)
-	WHERE ($1='' OR source_code=$1)`
+	WHERE ($1='' OR source_code=$1) AND attempt.collected_at <= $2`
 
-func (store *PostgresProductStore) ExternalCollectionActivity(ctx context.Context, source string, page, size int) (ExternalCollectionActivity, error) {
+// ExternalCollectionActivity reads one page of collection attempts as of asOf,
+// or as of the read when asOf is zero. The response's read_at is the snapshot
+// time to send back as as_of for further pages.
+func (store *PostgresProductStore) ExternalCollectionActivity(ctx context.Context, source string, page, size int, asOf time.Time) (ExternalCollectionActivity, error) {
 	tx, err := store.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return ExternalCollectionActivity{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	activity, err := readExternalCollectionSummary(ctx, tx, source, page, size)
+	activity, err := readExternalCollectionSummary(ctx, tx, source, page, size, asOf)
 	if err != nil {
 		return activity, err
 	}
-	activity.Attempts, err = readExternalCollectionAttempts(ctx, tx, source, activity.Pagination)
+	activity.Attempts, err = readExternalCollectionAttempts(ctx, tx, source, activity.ReadAt, activity.Pagination)
 	if err != nil {
 		return activity, err
 	}
@@ -95,32 +101,38 @@ func (store *PostgresProductStore) ExternalCollectionActivity(ctx context.Contex
 	return activity, tx.Commit(ctx)
 }
 
-func readExternalCollectionSummary(ctx context.Context, tx pgx.Tx, source string, page, size int) (ExternalCollectionActivity, error) {
+func readExternalCollectionSummary(ctx context.Context, tx pgx.Tx, source string, page, size int, asOf time.Time) (ExternalCollectionActivity, error) {
 	var activity ExternalCollectionActivity
 	var total int
-	const recent = `attempt.collected_at BETWEEN transaction_timestamp() - interval '168 hours' AND transaction_timestamp()`
+	if err := tx.QueryRow(ctx, `SELECT transaction_timestamp()`).Scan(&activity.ReadAt); err != nil {
+		return activity, err
+	}
+	if !asOf.IsZero() {
+		activity.ReadAt = asOf
+	}
+	const recent = `attempt.collected_at > $2::timestamptz - interval '168 hours'`
 	const success = `attempt.attempted AND attempt.status IN ('ENABLED','NO_PREDICTIONS')`
-	err := tx.QueryRow(ctx, `SELECT count(*), transaction_timestamp(), transaction_timestamp() - interval '168 hours',
+	err := tx.QueryRow(ctx, `SELECT count(*), $2::timestamptz - interval '168 hours',
 		count(*) FILTER (WHERE `+recent+` AND `+success+`),
 		count(*) FILTER (WHERE `+recent+` AND attempt.attempted AND attempt.status='PARTIAL'),
 		count(*) FILTER (WHERE `+recent+` AND attempt.attempted AND attempt.status NOT IN ('ENABLED','NO_PREDICTIONS','PARTIAL')),
 		count(*) FILTER (WHERE `+recent+` AND NOT attempt.attempted),
 		max(attempt.collected_at) FILTER (WHERE `+success+`),
 		percentile_cont(0.5) WITHIN GROUP (ORDER BY elapsed_ms) FILTER (WHERE `+recent+` AND attempt.attempted),
-		count(elapsed_ms) FILTER (WHERE `+recent+` AND attempt.attempted)`+externalActivityFrom, source).
-		Scan(&total, &activity.ReadAt, &activity.Since, &activity.Successful, &activity.Partial, &activity.Failed, &activity.Skipped, &activity.LastSuccess, &activity.MedianElapsed, &activity.MeasuredElapsed)
+		count(elapsed_ms) FILTER (WHERE `+recent+` AND attempt.attempted)`+externalActivityFrom, source, activity.ReadAt).
+		Scan(&total, &activity.Since, &activity.Successful, &activity.Partial, &activity.Failed, &activity.Skipped, &activity.LastSuccess, &activity.MedianElapsed, &activity.MeasuredElapsed)
 	activity.Pagination = externalPagination(total, page, size)
 	return activity, err
 }
 
-func readExternalCollectionAttempts(ctx context.Context, tx pgx.Tx, source string, pagination Pagination) ([]ExternalCollectionAttempt, error) {
+func readExternalCollectionAttempts(ctx context.Context, tx pgx.Tx, source string, asOf time.Time, pagination Pagination) ([]ExternalCollectionAttempt, error) {
 	rows, err := tx.Query(ctx, `SELECT attempt.attempt_id::text,source.name,source_code,
 		coalesce((SELECT lifecycle FROM football.external_source_settings WHERE source_code=attempt.source_code),'UNKNOWN'), to_char(attempt.prediction_date,'YYYY-MM-DD'),
 		attempt.collected_at,attempt.status,attempt.attempted,attempt.parsed,nullif(attempt.error_message,''),
 		attempt.configuration_version,attempt.elapsed_ms,attempt.requests,attempt.response_bytes,
 		attempt.pages,attempt.detected,attempt.accepted,attempt.duplicates,attempt.conflicts,attempt.rejected`+
-		externalActivityFrom+` ORDER BY attempt.collected_at DESC,attempt.attempt_id DESC LIMIT $2 OFFSET $3`,
-		source, pagination.PageSize, (pagination.Page-1)*pagination.PageSize)
+		externalActivityFrom+` ORDER BY attempt.collected_at DESC,attempt.attempt_id DESC LIMIT $3 OFFSET $4`,
+		source, asOf, pagination.PageSize, (pagination.Page-1)*pagination.PageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +151,7 @@ func readExternalCollectionDays(ctx context.Context, tx pgx.Tx, source string, s
 	    count(*) FILTER (WHERE attempted AND status='PARTIAL'),
 	    count(*) FILTER (WHERE attempted AND status NOT IN ('ENABLED','NO_PREDICTIONS','PARTIAL')),
 	    count(*) FILTER (WHERE NOT attempted)`+externalActivityFrom+
-		` AND collected_at BETWEEN $2 AND $3 GROUP BY day ORDER BY day`, source, since, end)
+		` AND collected_at > $3 GROUP BY day ORDER BY day`, source, end, since)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +169,14 @@ func (application *App) externalCollectionActivity(response http.ResponseWriter,
 		application.publicError(response, http.StatusBadRequest, err.Error())
 		return
 	}
-	activity, err := application.product.ExternalCollectionActivity(request.Context(), request.URL.Query().Get("source"), page, size)
+	var asOf time.Time
+	if value := request.URL.Query().Get("as_of"); value != "" {
+		if asOf, err = time.Parse(time.RFC3339Nano, value); err != nil || asOf.After(time.Now().Add(time.Minute)) {
+			application.publicError(response, http.StatusBadRequest, "as_of must be an RFC 3339 time that is not in the future")
+			return
+		}
+	}
+	activity, err := application.product.ExternalCollectionActivity(request.Context(), request.URL.Query().Get("source"), page, size, asOf)
 	application.respondProduct(response, activity, err)
 }
 

@@ -18,6 +18,7 @@ func TestExternalPredictionReadersDatabase(t *testing.T) {
 	verifyExternalSourceMetrics(t, store, counter)
 	verifyExternalRegistry(t, store)
 	verifyExternalCollectionActivity(t, store)
+	verifyExternalArchiveChunks(t, store)
 	verifyExternalPerformanceCohorts(t, store)
 	verifyExternalPendingCorrection(t, store)
 }
@@ -115,7 +116,7 @@ func verifyExternalCollectionActivity(t *testing.T, store *PostgresProductStore)
 	if err != nil {
 		t.Fatal(err)
 	}
-	activity, err := store.ExternalCollectionActivity(ctx, "r2bet", 1, 20)
+	activity, err := store.ExternalCollectionActivity(ctx, "r2bet", 1, 20, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +130,35 @@ func verifyExternalCollectionActivity(t *testing.T, store *PostgresProductStore)
 	if len(activity.Attempts) != 5 || activity.LastSuccess == nil ||
 		!activity.Attempts[0].RecordedAt.Equal(*activity.LastSuccess) {
 		t.Fatalf("unexpected activity ordering: %+v", activity)
+	}
+	verifyCollectionActivitySnapshot(t, store, activity.ReadAt)
+}
+
+// Pages read with the first page's snapshot keep their rows and total when new
+// attempts are recorded between page loads; a fresh read includes them.
+func verifyCollectionActivitySnapshot(t *testing.T, store *PostgresProductStore, snapshot time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	first, err := store.ExternalCollectionActivity(ctx, "r2bet", 1, 20, snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.pool.Exec(ctx, `INSERT INTO football.external_prediction_collection_attempts
+		(source_code,prediction_date,source_page,status,attempted,parsed)
+		VALUES ('r2bet',DATE '2026-09-30','https://r2bet.com','ENABLED',true,1)`); err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.ExternalCollectionActivity(ctx, "r2bet", 1, 20, snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Pagination.TotalItems != first.Pagination.TotalItems || second.Attempts[0].ID != first.Attempts[0].ID ||
+		!second.ReadAt.Equal(snapshot) {
+		t.Fatalf("snapshot page changed: %d then %d items", first.Pagination.TotalItems, second.Pagination.TotalItems)
+	}
+	fresh, err := store.ExternalCollectionActivity(ctx, "r2bet", 1, 20, time.Time{})
+	if err != nil || fresh.Pagination.TotalItems != first.Pagination.TotalItems+1 {
+		t.Fatalf("fresh read = %+v, %v", fresh.Pagination, err)
 	}
 }
 
@@ -303,4 +333,51 @@ func TestExternalContextualAssociationDatabase(t *testing.T) {
 	if err != nil || len(sources) != 1 || sources[0].SettledSelections != 1 || sources[0].ProspectiveSelections != 1 {
 		t.Fatalf("contextual prospective settlement not counted: %+v error=%v", sources, err)
 	}
+}
+
+// Reading the archive in chunks returns exactly the rows of one whole read, in
+// the same order, with one total; a snapshot before every collection is empty.
+func verifyExternalArchiveChunks(t *testing.T, store *PostgresProductStore) {
+	t.Helper()
+	ctx := context.Background()
+	whole, err := store.ExternalPredictions(ctx, ExternalPredictionFilters{Archive: true})
+	if err != nil || len(whole.Predictions) <= 10 {
+		t.Fatalf("whole archive = %d rows, %v", len(whole.Predictions), err)
+	}
+	ids := readArchiveInChunks(t, store, len(whole.Predictions))
+	for index, item := range whole.Predictions {
+		if index >= len(ids) || ids[index] != item.ID {
+			t.Fatalf("chunked rows differ at %d: %d chunked of %d", index, len(ids), len(whole.Predictions))
+		}
+	}
+	early, err := store.ExternalPredictions(ctx, ExternalPredictionFilters{Archive: true,
+		Chunk: &ExternalPredictionChunk{Size: 10, AsOf: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)}})
+	if err != nil || early.Chunk.Total != 0 || len(early.Predictions) != 0 {
+		t.Fatalf("snapshot before collection = %d rows, %v", len(early.Predictions), err)
+	}
+}
+
+// readArchiveInChunks follows the cursors of chunks of 10 and returns the ids.
+func readArchiveInChunks(t *testing.T, store *PostgresProductStore, total int) []string {
+	t.Helper()
+	chunk := &ExternalPredictionChunk{Size: 10}
+	var ids []string
+	for reads := 0; chunk != nil && reads < 10; reads++ {
+		page, err := store.ExternalPredictions(context.Background(), ExternalPredictionFilters{Archive: true, Chunk: chunk})
+		if err != nil || page.Chunk.Total != total || (reads == 0) != (page.Consensus != nil) {
+			t.Fatalf("chunk %d = total %d of %d, consensus %v, %v", reads, page.Chunk.Total, total, page.Consensus != nil, err)
+		}
+		for _, item := range page.Predictions {
+			ids = append(ids, item.ID)
+		}
+		chunk = nil
+		if page.Chunk.Next != nil {
+			after, err := decodeExternalCursor(*page.Chunk.Next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			chunk = &ExternalPredictionChunk{Size: 10, After: after, AsOf: page.Chunk.AsOf}
+		}
+	}
+	return ids
 }

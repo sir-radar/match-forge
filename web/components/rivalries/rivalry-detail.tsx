@@ -59,6 +59,7 @@ export async function RivalryDetail({ id }: { id: string }) {
       : <ReviewButtons id={rivalry.id} name={rivalry.name} />}
     <div>
       <h3>Audit history</h3>
+      {rivalry.event_count > rivalry.events.length && <p className="mf-muted">Latest {rivalry.events.length} of {rivalry.event_count.toLocaleString("en-GB")} recorded changes.</p>}
       {rivalry.events.length === 0 ? <p className="mf-muted">No recorded changes.</p> : <ol className="space-y-1">{rivalry.events.map((event) => <li key={event.id}><time dateTime={event.created_at}>{event.created_at.slice(0, 16).replace("T", " ")}</time> · {event.action.toLowerCase().replaceAll("_", " ")} by {event.actor}{event.reason ? ` — ${event.reason}` : ""}</li>)}</ol>}
     </div>
   </section>;

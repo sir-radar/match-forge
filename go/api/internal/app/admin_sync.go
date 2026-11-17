@@ -1467,14 +1467,14 @@ func (application *App) listSyncRuns(response http.ResponseWriter, request *http
 		application.writeSyncError(response, err)
 		return
 	}
-	coverage, err := application.syncRunner.Coverage(request.Context())
+	coverage, err := application.syncCoverage(request.Context(), checkpoint)
 	if err != nil {
 		application.writeSyncError(response, err)
 		return
 	}
-	calculateHistoryThroughput(coverage.ProviderHistory, application.config.HistorySyncInterval)
-	application.writeJSON(response, http.StatusOK, map[string]interface{}{
-		"runs": runs, "coverage": coverage, "checkpoint": checkpoint,
+	body := map[string]interface{}{
+		"runs": runs, "coverage": coverage.Coverage, "checkpoint": checkpoint,
+		"coverage_status": coverage.Status, "coverage_computed_at": coverage.ComputedAt,
 		"provider_configuration": map[string]interface{}{
 			"fotmob_enabled":            application.config.FotMobEnabled,
 			"pitchapi_enabled":          application.config.PitchAPIEnabled,
@@ -1482,7 +1482,16 @@ func (application *App) listSyncRuns(response http.ResponseWriter, request *http
 			"history_sync_enabled":      application.config.HistorySyncEnabled,
 			"history_sync_interval":     application.config.HistorySyncInterval.String(),
 		},
-	})
+	}
+	if counter, ok := application.syncRunner.(syncOperationCounter); ok {
+		counts, err := counter.RecentOperations(request.Context())
+		if err != nil {
+			application.writeSyncError(response, err)
+			return
+		}
+		body["operations_24h"] = counts
+	}
+	application.writeJSON(response, http.StatusOK, body)
 }
 
 func (application *App) getSyncRun(response http.ResponseWriter, request *http.Request) {

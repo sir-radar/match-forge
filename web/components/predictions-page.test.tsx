@@ -48,7 +48,7 @@ describe("PredictionsPage", () => {
       const url = String(input);
       const payload = url.includes("external-prediction-sources")
         ? { sources: [source] }
-        : { ...predictionPage([prediction]), checkpoint: "v1;predictions=3" };
+        : { ...predictionPage([prediction], url), checkpoint: "v1;predictions=3" };
       return new Response(JSON.stringify(payload), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -64,7 +64,7 @@ describe("PredictionsPage", () => {
     const derby = { id: "north-london-derby", name: "North London derby", kind: "DERBY", types: ["SAME_CITY"], summary: "Same-city derby." };
     vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input);
-      const payload = url.includes("external-prediction-sources") ? { sources: [source] } : predictionPage([{ ...prediction, rivalry: derby }]);
+      const payload = url.includes("external-prediction-sources") ? { sources: [source] } : predictionPage([{ ...prediction, rivalry: derby }], url);
       return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
     });
     render(<PredictionsPage initialDate="2026-09-28" />);
@@ -119,7 +119,7 @@ describe("PredictionsPage", () => {
     vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
       const payload = String(input).includes("external-prediction-sources")
         ? { sources: [source] }
-        : predictionPage(dailyPredictions);
+        : predictionPage(dailyPredictions, String(input));
       return new Response(JSON.stringify(payload), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -135,10 +135,52 @@ describe("PredictionsPage", () => {
     expect(screen.queryByLabelText("Rows per page")).toBeNull();
   });
 
+  it("reads a large day in chunks with one snapshot, renders a window of rows and can show them all", async () => {
+    const rows = manyPredictions(450);
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      return new Response(JSON.stringify(url.includes("external-prediction-sources") ? { sources: [source] } : predictionPage(rows, url)), { status: 200 });
+    });
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    const table = await screen.findByLabelText("External selection records table");
+    expect(table.parentElement).toHaveTextContent("450 matching selections · 200 loaded");
+    fireEvent.click(screen.getByRole("button", { name: "Load more now" }));
+    await waitFor(() => expect(table.parentElement).toHaveTextContent("400 loaded"));
+    fireEvent.click(screen.getByRole("button", { name: "Load more now" }));
+    await waitFor(() => expect(table.parentElement).not.toHaveTextContent(/\d+ loaded/));
+    const continued = vi.mocked(fetch).mock.calls.map(([input]) => String(input)).filter((url) => url.includes("cursor="));
+    expect(continued).toHaveLength(2);
+    expect(continued.every((url) => url.includes("as_of=2026-09-28T20%3A00%3A00Z") && url.includes("limit=200"))).toBe(true);
+    expect(table.querySelectorAll("tbody tr[data-row]").length).toBeLessThan(450);
+    fireEvent.click(screen.getByLabelText(/Show every loaded row/));
+    expect(table.querySelectorAll("tbody tr[data-row]")).toHaveLength(450);
+    expect(table.querySelector("table")).toHaveAttribute("aria-rowcount", "451");
+  }, 20_000);
+
+  it("keeps loaded rows when a later chunk fails and retries that chunk", async () => {
+    const rows = manyPredictions(250);
+    let fail = true;
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("external-prediction-sources")) return new Response(JSON.stringify({ sources: [source] }), { status: 200 });
+      if (url.includes("cursor=") && fail) return new Response(JSON.stringify({ error: "request timed out" }), { status: 504 });
+      return new Response(JSON.stringify(predictionPage(rows, url)), { status: 200 });
+    });
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    const table = await screen.findByLabelText("External selection records table");
+    fireEvent.click(screen.getByRole("button", { name: "Load more now" }));
+    expect(await screen.findByText(/Loading more selections failed/)).toBeInTheDocument();
+    expect(table.querySelectorAll("tbody tr[data-row]")).toHaveLength(200);
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(table.querySelectorAll("tbody tr[data-row]")).toHaveLength(250));
+    expect(table.parentElement).toHaveTextContent("250 matching selections");
+  }, 20_000);
+
   it("uses the server consensus for the filtered archive", async () => {
     vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
       const payload = String(input).includes("external-prediction-sources") ? { sources: [source] } : {
-        ...predictionPage([prediction]),
+        ...predictionPage([prediction], String(input)),
         consensus: [{ id: "other:RESULT_1X2", fixture: "Verified Home vs Verified Away", market: "RESULT_1X2", kickoff: "2026-09-28T15:00:00Z", selection: "HOME_WIN", count: 2, total: 3, agreement: "AGREES" }],
       };
       return new Response(JSON.stringify(payload), { status: 200 });
@@ -155,7 +197,7 @@ describe("PredictionsPage", () => {
     fireEvent.change(screen.getByLabelText("Search predictions"), { target: { value: "Arsenal" } });
     fireEvent.change(screen.getByLabelText("Settlement"), { target: { value: "WON" } });
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(
-      expect.stringMatching(/archive\?date=2026-09-28&settlement=WON&search=Arsenal$/), expect.any(Object),
+      expect.stringMatching(/archive\?date=2026-09-28&settlement=WON&search=Arsenal&limit=200$/), expect.any(Object),
     ));
     vi.mocked(fetch).mockClear();
     await waitFor(() => expect(FakeEventSource.latest()?.url).toContain("scopes=predictions"));
@@ -208,6 +250,24 @@ describe("PredictionsPage", () => {
   });
 });
 
-function predictionPage(items: Record<string, unknown>[]) {
-  return { predictions: items, consensus: [] };
+// Serves the archive like the backend: the requested day, in chunks of `limit`
+// after the cursor (a row index here), with the scope total and snapshot time.
+function predictionPage(items: Record<string, unknown>[], url = "") {
+  const query = new URL(url, "http://local").searchParams;
+  const day = query.get("date");
+  const scoped = day ? items.filter((item) => item.prediction_date === day) : items;
+  const limit = Number(query.get("limit") ?? scoped.length);
+  const start = Number(query.get("cursor") ?? 0);
+  const next = start + limit < scoped.length ? String(start + limit) : null;
+  return {
+    predictions: scoped.slice(start, start + limit), ...(start === 0 ? { consensus: [] } : {}),
+    total: scoped.length, next_cursor: next, as_of: "2026-09-28T20:00:00Z",
+  };
+}
+
+function manyPredictions(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    ...prediction, id: `prediction-${index + 1}`, fixture_id: `fixture-${index + 1}`,
+    home_team: `Home ${index + 1}`, away_team: `Away ${index + 1}`,
+  }));
 }

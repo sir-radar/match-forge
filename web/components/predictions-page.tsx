@@ -1,13 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { RivalryBadge } from "@/components/rivalry-badge";
 import { useRivalryFilter } from "@/hooks/use-rivalry-filter";
 import { parseRivalryFilter, RIVALRY_FILTER_OPTIONS, type RivalryFilter } from "@/lib/rivalry-filter";
 import { Icon } from "@/components/icon";
 import { Logo } from "@/components/logo";
 import { useResource } from "@/hooks/use-resource";
+import { usePredictionChunks } from "@/hooks/use-prediction-chunks";
+import { useWindowedRows } from "@/hooks/use-windowed-rows";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { api } from "@/lib/api";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
@@ -67,32 +69,25 @@ export function PredictionsPage({ initialDate }: { initialDate: string }) {
     (signal: AbortSignal) => api.sources(new URLSearchParams(sourceQuery), signal),
     [sourceQuery],
   );
-  const loadPredictions = useCallback(
-    (signal: AbortSignal) => api.predictionArchive(new URLSearchParams(predictionQuery), signal),
-    [predictionQuery],
-  );
   const sources = useResource(`external-sources-${sourceQuery}`, loadSources);
-  const predictions = useResource(`external-predictions-${predictionQuery}`, loadPredictions);
+  // The whole selected scope, read in bounded chunks without page controls.
+  const predictions = usePredictionChunks(predictionQuery);
   const { retry: retrySources } = sources;
-  const { retry: retryPredictions } = predictions;
+  const { refresh: refreshPredictions } = predictions;
   const refresh = useCallback(() => {
     retrySources();
-    retryPredictions();
-  }, [retrySources, retryPredictions]);
+    refreshPredictions();
+  }, [retrySources, refreshPredictions]);
 
   // Captures, settlement revisions and comparison reports arrive as committed
   // changes; a burst reloads the archive and sources once. Settlement does not
   // depend on any MatchForge forecast.
   const reload = useCoalesced(refresh, 1000);
-  useLiveScope("predictions", predictions.data?.checkpoint ?? null, { onChange: reload, onReset: reload });
+  useLiveScope("predictions", predictions.checkpoint, { onChange: reload, onReset: reload });
 
   const sourceItems = sources.data ?? [];
-  const predictionItems = useMemo(
-    () => (predictions.data?.predictions ?? []).filter((item) => item.prediction_date === day),
-    [day, predictions.data],
-  );
-  const consensus = predictions.data?.consensus ?? [];
-  const totalSelections = predictionItems.length;
+  const consensus = predictions.consensus;
+  const totalSelections = predictions.total ?? predictions.items.length;
   const reviewed = sourceItems.length;
   const tracked = sourceItems.reduce((sum, item) => sum + item.tracked_selections, 0);
 
@@ -128,15 +123,7 @@ export function PredictionsPage({ initialDate }: { initialDate: string }) {
         <SourceFailure error={sources.error} retry={sources.retry} />
         <ConsensusResource loading={predictions.loading} error={predictions.error} rows={consensus} />
 
-        <PredictionTableResource
-          day={day}
-          items={predictionItems}
-          loading={predictions.loading}
-          refreshing={predictions.refreshing}
-          error={predictions.error}
-          retry={predictions.retry}
-          reset={resetFilters}
-        />
+        <PredictionTableResource day={day} predictions={predictions} reset={resetFilters} />
 
       </main>
       <PredictionsFooter />
@@ -158,24 +145,19 @@ function ConsensusResource({ loading, error, rows }: {
   return <Consensus rows={rows} />;
 }
 
-function PredictionTableResource({ day, items, loading, refreshing, error, retry, reset }: {
-  day: string;
-  items: ExternalPrediction[];
-  loading: boolean;
-  refreshing: boolean;
-  error: string | null;
-  retry: () => void;
-  reset: () => void;
-}) {
+type Predictions = ReturnType<typeof usePredictionChunks>;
+
+function PredictionTableResource({ day, predictions, reset }: { day: string; predictions: Predictions; reset: () => void }) {
+  const { loading, error, items } = predictions;
   let content: ReactNode;
   if (loading) {
     content = <Loading />;
-  } else if (error) {
-    content = <ErrorState label="External selections unavailable" message={error} retry={retry} />;
+  } else if (error && items.length === 0) {
+    content = <ErrorState label="External selections unavailable" message={error} retry={predictions.retry} />;
   } else if (items.length === 0) {
     content = <EmptyState day={day} reset={reset} />;
   } else {
-    content = <Results items={items} refreshing={refreshing} />;
+    content = <Results predictions={predictions} />;
   }
   return <section className="w-full bg-[#0f131c] px-4 py-3" aria-label="External prediction records"><div className="mx-auto max-w-[1720px]">{content}</div></section>;
 }
@@ -389,15 +371,23 @@ function Consensus({ rows }: { rows: ExternalConsensus[] }) {
   );
 }
 
-function Results({ items, refreshing }: { items: ExternalPrediction[]; refreshing: boolean }) {
+function Results({ predictions }: { predictions: Predictions }) {
+  const { items, total, refreshing, loadingMore, hasMore, error, complete } = predictions;
+  const body = useRef<HTMLTableSectionElement>(null);
+  const [showAll, setShowAll] = useState(false);
+  const { loadMore } = predictions;
+  const nearEnd = useCallback(() => { if (hasMore && !error) void loadMore(); }, [hasMore, error, loadMore]);
+  const rows = useWindowedRows(items.length, body, showAll, nearEnd);
+  const count = total ?? items.length;
   return (
-    <div className="overflow-hidden rounded-sm border border-[#262a34] bg-[#0a0e17]" aria-busy={refreshing}>
+    <div className="overflow-hidden rounded-sm border border-[#262a34] bg-[#0a0e17]" aria-busy={refreshing || loadingMore}>
       <div className="overflow-x-auto" tabIndex={0} aria-label="External selection records table">
-        <table className={`w-full min-w-[1180px] border-collapse text-left text-[10px] ${mono}`}>
+        <table aria-rowcount={count + 1} className={`w-full min-w-[1180px] border-collapse text-left text-[10px] ${mono}`}>
           <thead><tr className="h-10 border-b border-[#262a34] bg-[#181b25] text-[9px] font-semibold uppercase tracking-wider text-[#bbcabf]"><TH><span className="flex items-center justify-between">First capture ({DISPLAY_TIME_ZONE})<span aria-hidden="true">↓</span></span></TH><TH>Source Provider</TH><TH>Competition</TH><TH>Fixture / Match</TH><TH className="text-center">Kickoff ({DISPLAY_TIME_ZONE})</TH><TH>Target Market</TH><TH>External Pick</TH><TH className="text-center">Result</TH><TH className="text-center">Settlement</TH><TH className="text-right">MF Prob. (%)</TH><TH className="text-center">Consensus Status</TH></tr></thead>
-          <tbody>
-            {items.map((item, index) => (
-              <tr key={item.id} className={`h-11 border-b border-[#262a34]/50 transition-colors hover:bg-[#262a34]/60 ${index % 2 ? "bg-[#181b25]/40" : "bg-[#0a0e17]"}`}>
+          <tbody ref={body}>
+            {rows.before > 0 && <tr aria-hidden="true" style={{ height: rows.before }}><td colSpan={11} /></tr>}
+            {items.slice(rows.start, rows.end).map((item, offset) => ({ item, index: rows.start + offset })).map(({ item, index }) => (
+              <tr key={item.id} data-row aria-rowindex={index + 2} className={`h-11 border-b border-[#262a34]/50 transition-colors hover:bg-[#262a34]/60 ${index % 2 ? "bg-[#181b25]/40" : "bg-[#0a0e17]"}`}>
                 <TD className="text-[#86948a]">{collected(item.collected_at)}</TD>
                 <TD><a href={item.source_page} target="_blank" rel="noreferrer" className="font-['Space_Grotesk',system-ui,sans-serif] font-semibold hover:text-[#7bd0ff]">{item.source}<span aria-hidden="true" className="ml-1 text-[#86948a]">↗</span><span className="sr-only"> (opens in new tab)</span></a></TD>
                 <TD className="text-[#bbcabf]">{item.competition}</TD>
@@ -413,11 +403,15 @@ function Results({ items, refreshing }: { items: ExternalPrediction[]; refreshin
                 <TD className="text-center"><Badge value={item.comparison_status && item.comparison_status !== "READY" ? item.comparison_status : item.agreement} /></TD>
               </tr>
             ))}
+            {rows.after > 0 && <tr aria-hidden="true" style={{ height: rows.after }}><td colSpan={11} /></tr>}
           </tbody>
         </table>
       </div>
       <div className={`flex flex-col items-center justify-between gap-2 border-t border-[#262a34] bg-[#181b25] px-4 py-1.5 text-[9px] text-[#86948a] sm:flex-row ${mono}`}>
-        <span><strong className="text-[#dfe2ef]">{fmt(items.length)}</strong> matching selections</span>
+        <span role="status"><strong className="text-[#dfe2ef]">{fmt(count)}</strong> matching selections{complete ? "" : ` · ${fmt(items.length)} loaded${loadingMore ? ", loading more…" : ""}`}</span>
+        {error && <span role="alert" className="text-[#ffb4ab]">Loading more selections failed: {error} <button type="button" onClick={predictions.retry} className="underline">Retry</button></span>}
+        {hasMore && !loadingMore && !error && <button type="button" onClick={() => void predictions.loadMore()} className="underline">Load more now</button>}
+        {(rows.windowed || showAll) && <label className="flex items-center gap-1"><input type="checkbox" checked={showAll} onChange={(event) => setShowAll(event.target.checked)} /> Show every loaded row (for screen readers and printing)</label>}
       </div>
     </div>
   );
@@ -538,8 +532,8 @@ function tone(value: ExternalPrediction["agreement"]) {
   return "text-[#86948a]";
 }
 
-function requestState(resource: { loading: boolean; refreshing: boolean; error: string | null }): string {
-  if (resource.error) return "Unavailable";
+function requestState(resource: { loading: boolean; refreshing: boolean; error: string | null; items?: unknown[] }): string {
+  if (resource.error) return resource.items?.length ? "Partial" : "Unavailable";
   if (resource.loading) return "Loading";
   return resource.refreshing ? "Refreshing" : "Loaded";
 }
