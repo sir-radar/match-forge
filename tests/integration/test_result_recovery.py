@@ -231,7 +231,7 @@ def test_result_queue_reports_current_route_evidence(
     recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     connection = recovery_connection
-    world = ApiFootballWorld(connection, tmp_path, monkeypatch, {811: (OLD, "NS")})
+    world = ApiFootballWorld(connection, tmp_path, monkeypatch, {811: (RETRYING, "NS")})
     fixture = world.fixture(811)
     world.run(window_days=1)
     assert results_page(connection, {})["items"][0]["status"] == "PROVIDER_WINDOW_EXPIRED"
