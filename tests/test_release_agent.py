@@ -539,3 +539,55 @@ def test_config_rejects_whitespace_in_build_paths(tmp_path: Path) -> None:
     config.chmod(0o600)
     with pytest.raises(ValueError, match="whitespace"):
         Config.load(config)
+
+
+def write_cache_request(harness: Harness, caches: list[str]) -> Path:
+    path = harness.config.state_dir / "requests" / "build-cache-prune.json"
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {"request_id": "req-1", "requested_at": "2026-11-17T14:00:00Z", "caches": caches}
+        )
+    )
+    path.chmod(0o600)
+    return path
+
+
+def test_build_cache_prune_waits_for_releases_and_clears_only_requested_caches(
+    harness: Harness,
+) -> None:
+    cache = harness.config.releases_root / ".cache"
+    modules = cache / "go-mod-cache" / "example.com" / "m@v1"
+    modules.mkdir(parents=True)
+    (modules / "go.mod").write_text("module m\n")
+    (modules / "go.mod").chmod(0o444)
+    modules.chmod(0o555)
+    (cache / "uv-cache").mkdir()
+    (cache / "uv-cache" / "wheel").write_bytes(b"x" * 4096)
+    request = write_cache_request(harness, ["go-modules"])
+
+    sha = harness.merge(ci="PENDING")
+    state = harness.cycle()
+    assert state["build_cache"]["pending"]["waiting_for"] == "the release in progress"
+    assert modules.exists() and request.exists()
+
+    harness.github.status[sha] = "SUCCESS"
+    harness.cycle()
+    state = harness.cycle()
+    result = state["build_cache"]["last_prune"]
+    assert result["status"] == "SUCCEEDED" and result["cleared"] == ["go-modules"]
+    assert result["freed_bytes"] > 0 and state["build_cache"]["pending"] is None
+    assert not (cache / "go-mod-cache").exists() and (cache / "uv-cache" / "wheel").exists()
+    assert not request.exists()
+    sizes = {e["name"]: e["bytes"] for e in state["build_cache"]["entries"]}
+    assert sizes["go-modules"] == 0 and sizes["uv"] > 0
+    ledger = (harness.config.state_dir / "ledger.jsonl").read_text()
+    assert "BUILD_CACHE_PRUNED" in ledger
+
+
+def test_invalid_build_cache_request_is_discarded(harness: Harness) -> None:
+    request = write_cache_request(harness, ["uv", "../../workspace"])
+    state = harness.cycle()
+    assert state["build_cache"]["pending"] is None and "last_prune" not in state["build_cache"]
+    assert not request.exists()
+    assert "BUILD_CACHE_REQUEST_REJECTED" in (harness.config.state_dir / "ledger.jsonl").read_text()

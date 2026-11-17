@@ -61,6 +61,15 @@ STEP_STATE = {
     "VERIFY": "VERIFYING",
 }
 TERMINAL = {"SUCCEEDED", "FAILED", "ROLLED_BACK", "SUPERSEDED"}
+# Shared release build caches under RELEASES_ROOT/.cache (scripts/toolchain.sh).
+BUILD_CACHES = {
+    "uv": "uv-cache",
+    "go-build": "go-cache",
+    "go-modules": "go-mod-cache",
+    "cargo-target": "cargo-target",
+}
+BUILD_CACHE_REQUEST = "requests/build-cache-prune.json"
+BUILD_CACHE_SAMPLE_SECONDS = 600
 GATES = ("ci", "backup", "migration", "service", "recovery")
 RESTORE_EFFECTS = {"DATA_MUTATION", "DESTRUCTIVE"}
 
@@ -110,6 +119,20 @@ def write_private(path: Path, value: Any) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(temporary, path)
+
+
+def remove_tree(path: Path) -> None:
+    """Delete a tree, including Go's read-only module cache files."""
+
+    def writable(function: Callable[..., Any], name: str, _: Any) -> None:
+        os.chmod(name, stat.S_IRWXU)
+        parent = os.path.dirname(name)
+        os.chmod(parent, stat.S_IRWXU)
+        function(name)
+
+    for directory, _, _ in os.walk(path):
+        os.chmod(directory, stat.S_IRWXU)
+    shutil.rmtree(path, onexc=writable)
 
 
 def point_symlink(link: Path, target: Path) -> None:
@@ -1321,8 +1344,111 @@ class Agent:
                 agent["message"] = str(reason)
             self.observe_recovery()
             self.save()
-            self.maintain_backups(idle=record is None and not self.open_records())
+            idle = record is None and not self.open_records()
+            self.maintain_build_cache(idle)
+            self.maintain_backups(idle)
             return "OK"
+
+    # -- shared build caches ------------------------------------------------
+
+    @property
+    def build_cache_root(self) -> Path:
+        return self.config.releases_root / ".cache"
+
+    @property
+    def build_cache_request(self) -> Path:
+        return self.config.state_dir / BUILD_CACHE_REQUEST
+
+    def maintain_build_cache(self, idle: bool) -> None:
+        """Report cache sizes and carry out an Admin prune request between releases.
+
+        The API only records the request. Clearing runs here, under the agent
+        lock and with no release open, so it can never remove a cache that a
+        build is using. A cleared cache is refilled by the next build.
+        """
+        cache = self.state.setdefault("build_cache", {})
+        request = self.read_cache_request()
+        cache["pending"] = request
+        if request is not None and idle:
+            cache["last_prune"] = self.prune_build_cache(request)
+            self.build_cache_request.unlink(missing_ok=True)
+            cache["pending"] = None
+            cache.pop("observed_at", None)
+        elif request is not None:
+            cache["pending"] = request | {"waiting_for": "the release in progress"}
+        observed = cache.get("observed_at")
+        if (
+            observed is None
+            or (self.clock() - parse_time(observed)).total_seconds() >= BUILD_CACHE_SAMPLE_SECONDS
+        ):
+            root = self.build_cache_root
+            cache.update(
+                root=str(root),
+                observed_at=iso(self.clock()),
+                entries=[
+                    {"name": name, "bytes": directory_bytes(root / folder)}
+                    for name, folder in BUILD_CACHES.items()
+                ],
+            )
+        self.save()
+
+    def read_cache_request(self) -> dict[str, Any] | None:
+        path = self.build_cache_request
+        if not path.exists():
+            return None
+        try:
+            value = json.loads(owner_only(path).read_text())
+            caches = value["caches"]
+            if (
+                not isinstance(caches, list)
+                or not caches
+                or len(set(caches)) != len(caches)
+                or not set(caches) <= set(BUILD_CACHES)
+            ):
+                raise ValueError("unknown cache")
+            return {
+                "request_id": str(value["request_id"]),
+                "requested_at": str(value["requested_at"]),
+                "caches": caches,
+            }
+        except (OSError, ValueError, KeyError, TypeError):
+            path.unlink(missing_ok=True)
+            self.event(None, "BUILD_CACHE_REQUEST_REJECTED", "Discarded an invalid prune request.")
+            return None
+
+    def prune_build_cache(self, request: dict[str, Any]) -> dict[str, Any]:
+        started, freed, cleared = self.clock(), 0, []
+        status, detail = "SUCCEEDED", ""
+        for name in request["caches"]:
+            folder = self.build_cache_root / BUILD_CACHES[name]
+            if not folder.exists():
+                cleared.append(name)
+                continue
+            # Rename first so no partly deleted cache is ever visible by its name.
+            doomed = folder.with_name(f".pruning-{folder.name}-{secrets.token_hex(4)}")
+            try:
+                size = directory_bytes(folder)
+                folder.rename(doomed)
+                remove_tree(doomed)
+            except OSError as error:
+                status, detail = "FAILED", f"{name}: {error.strerror or type(error).__name__}"
+                break
+            freed += size
+            cleared.append(name)
+        result = request | {
+            "status": status,
+            "detail": detail,
+            "cleared": cleared,
+            "freed_bytes": freed,
+            "started_at": iso(started),
+            "finished_at": iso(self.clock()),
+        }
+        self.event(
+            None,
+            "BUILD_CACHE_PRUNED" if status == "SUCCEEDED" else "BUILD_CACHE_PRUNE_FAILED",
+            f"Cleared {', '.join(cleared) or 'nothing'}; freed {freed} bytes. {detail}".strip(),
+        )
+        return result
 
     def maintain_backups(self, idle: bool) -> None:
         """Scheduled points, integrity checks and copies run only between releases."""
