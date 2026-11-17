@@ -44,6 +44,11 @@ built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 make build CODE_COMMIT_SHA="$commit" API_BUILD_VERSION="matchforge-$commit" API_BUILD_TIME="$built_at"
 make web-install
 NEXT_PUBLIC_MATCHFORGE_BUILD_SHA="$commit" NEXT_PUBLIC_MATCHFORGE_BUILD_TIME="$built_at" make web-build
+# The webpack, SWC and type-check caches serve only the build and would miss
+# in the next release anyway: webpack keys them to absolute paths, and each
+# release builds in its own directory. Keep .previewinfo and .rscinfo, which
+# hold this build's keys.
+rm -rf web/.next/cache/webpack web/.next/cache/swc web/.next/cache/.tsbuildinfo
 
 test "$(cat web/.next/BUILD_ID)" = "$commit"
 dirty=$(git status --porcelain)

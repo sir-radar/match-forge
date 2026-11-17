@@ -134,9 +134,14 @@ already download into their global stores. A build therefore downloads and
 compiles only new or changed dependencies, as each lockfile (`uv.lock`,
 `go.sum`, `pnpm-lock.yaml`, `Cargo.lock`) requires, and verifies every
 download against it. Go and Cargo key cached builds by their inputs, so a
-shared cache cannot change what is built. Development checkouts keep their own
-caches in `.local/` and `target/`. The shared caches are not pruned
-automatically.
+shared cache cannot change what is built. The Next.js build cache is not
+shared. Webpack keys it to absolute paths, and each release builds in its own
+directory, so a seeded cache missed: a rehearsal compiled in 6.2 s cold and
+5.9 s seeded. After the build the release drops `.next/cache/webpack`, `swc`
+and `.tsbuildinfo`, about 133 MB the server never reads, and keeps
+`.previewinfo` and `.rscinfo`, which hold the build's keys. Development
+checkouts keep their own caches in `.local/`, `target/` and `web/.next/`. The
+shared caches are not pruned automatically.
 
 A failed or blocked step is never recorded as successful. Admin → Releases
 streams the state over Server-Sent Events: running version, latest merge,
