@@ -59,7 +59,7 @@ it("offers only the external-only actions the backend lists, with retained candi
     actions: [action("APPROVE", "Confirm prediction fixture", [{ value: { fixture_id: "f1" }, label: "Everton vs Chelsea", basis: "Verified" }, { value: { fixture_id: "f2" }, label: "Everton vs Spurs", basis: "Verified" }]), action("REJECT", "Reject candidate"), action("REVALIDATE", "Re-run fixture matching")],
     missing_evidence: [], blockers: [], auto_recoverable: false, approval_required: true, expected_impact: "External-only: canonical fixtures are unchanged.", downstream: "Settlement refreshes.",
   };
-  render(<CaseReview caseKey={key} go={() => undefined} detail={{ ok: true, fetchedAt: "", data: { case_key: key, status: "NEEDS_REVIEW", evidence_version: "a".repeat(64), guidance } }} />);
+  render(<CaseReview caseKey={key} go={() => undefined} onApplied={() => undefined} detail={{ ok: true, fetchedAt: "", data: { case_key: key, status: "NEEDS_REVIEW", evidence_version: "a".repeat(64), guidance } }} />);
   expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Confirm prediction fixture", "Reject candidate", "Re-run fixture matching"]);
   expect(screen.getAllByRole("radio")).toHaveLength(2);
   expect(screen.getByText(/Handled by External prediction association/)).toHaveTextContent("canonical fixtures are unchanged");

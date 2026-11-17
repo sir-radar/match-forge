@@ -2,11 +2,11 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import type { AdminResult } from "@/lib/admin-errors";
 import type { CaseDetail, CaseItem, ResolutionPage, ResolutionView } from "@/lib/resolution";
 import { KIND_OPTIONS, PROVIDER_FILTER, STATUS_OPTIONS, hasFilters, hrefFor, plainLabel, type ResolutionQuery } from "@/lib/resolution-url";
-import { CaseReview } from "@/components/resolution/case-review";
+import { CaseReview, type Recorded } from "@/components/resolution/case-review";
 import { associationExplanation } from "@/components/external-association";
 import { BatchReview } from "@/components/resolution/batch-review";
 import { ResultRecovery } from "@/components/resolution/result-recovery";
@@ -39,6 +39,13 @@ export function CaseWorkspace({ view, query, cases, detail }: { view: Resolution
   if (cases.ok && cases.data !== lastGood) setLastGood(cases.data);
   const shown = cases.ok ? cases.data : lastGood;
   const [selected, setSelected] = useState<string[]>([]);
+  // Recovery can remove the row during refresh and remount its review as a linked case.
+  const [recorded, setRecorded] = useState<{ caseKey: string; outcome: Recorded }>();
+  if (recorded && recorded.caseKey !== query.open) setRecorded(undefined);
+  const review = query.open && detail ? <CaseReview key={query.open} caseKey={query.open} detail={detail} go={go}
+    recorded={recorded?.caseKey === query.open ? recorded.outcome : undefined}
+    onApplied={(outcome) => { setRecorded({ caseKey: query.open, outcome }); start(() => router.refresh()); }} /> : null;
+  const listed = shown?.items.some((item) => item.case_key === query.open);
 
   return <section aria-labelledby="cases-heading" className="grid gap-3" aria-busy={pending}>
     <h2 id="cases-heading" className="sr-only">Cases</h2>
@@ -49,7 +56,11 @@ export function CaseWorkspace({ view, query, cases, detail }: { view: Resolution
     {VIEW_NOTES[view] && <p className="mf-muted text-sm">{VIEW_NOTES[view]}</p>}
     <Filters key={`${view}:${query.q}`} view={view} query={query} go={go} pending={pending} />
     {!cases.ok && <SectionFailure failure={cases.error} what={shown ? "Showing the last loaded results" : "Cases"} />}
-    {shown && <Results view={view} query={query} data={shown} detail={detail} go={go} pending={pending} stale={!cases.ok} selected={selected} setSelected={setSelected} />}
+    {review && !listed && <section aria-label="Linked case" className="mf-notice">
+      <div className="flex justify-end"><button type="button" className="mf-button" onClick={() => go({ open: "" })}>Close</button></div>
+      {review}
+    </section>}
+    {shown && <Results view={view} query={query} data={shown} review={review} go={go} pending={pending} stale={!cases.ok} selected={selected} setSelected={setSelected} />}
     {!!selected.length && <BatchReview key={selected.join(",")} keys={selected} clear={() => setSelected([])} onApplied={() => start(() => router.refresh())} />}
   </section>;
 }
@@ -80,7 +91,7 @@ function Filters({ view, query, go, pending }: { view: ResolutionView; query: Re
   </form>;
 }
 
-function Results({ view, query, data, detail, go, pending, stale, selected, setSelected }: { view: ResolutionView; query: ResolutionQuery; data: ResolutionPage; detail: AdminResult<CaseDetail> | null; go: (next: Partial<ResolutionQuery>) => void; pending: boolean; stale: boolean; selected: string[]; setSelected: (value: string[]) => void }) {
+function Results({ view, query, data, review, go, pending, stale, selected, setSelected }: { view: ResolutionView; query: ResolutionQuery; data: ResolutionPage; review: ReactNode; go: (next: Partial<ResolutionQuery>) => void; pending: boolean; stale: boolean; selected: string[]; setSelected: (value: string[]) => void }) {
   const first = (data.page - 1) * data.page_size + 1, last = first + data.items.length - 1;
   const selectable = BATCH_VIEWS.includes(view);
   if (!data.total) {
@@ -95,10 +106,6 @@ function Results({ view, query, data, detail, go, pending, stale, selected, setS
     {!!data.blockers?.length && <details className="mf-notice"><summary>Migration blockers ({data.blockers.length})</summary><ul className="list-disc pl-5">{data.blockers.map((blocker) => <li key={blocker}>{blocker}</li>)}</ul></details>}
     {!!data.groups.length && <RootCauses groups={data.groups} go={go} />}
     {stale && <p className="mf-notice mf-notice-warning">These results may be out of date. <RetryButton label="Check again" /></p>}
-    {query.open && detail && !data.items.some((item) => item.case_key === query.open) && <section aria-label="Linked case" className="mf-notice">
-      <div className="flex justify-end"><button type="button" className="mf-button" onClick={() => go({ open: "" })}>Close</button></div>
-      <CaseReview key={query.open} caseKey={query.open} detail={detail} go={go} />
-    </section>}
     <ul aria-label="Resolution cases" className="grid gap-px bg-[var(--high)]">
       {data.items.map((item) => {
         const key = item.case_key, open = query.open === key, region = `case-${cssId(key)}`;
@@ -115,8 +122,7 @@ function Results({ view, query, data, detail, go, pending, stale, selected, setS
           {open && <div id={region} className="border-t border-[var(--high)] px-3">
             {view === "results" ? <ResultRecovery item={item} />
               : view === "history" ? <HistoryEntry item={item} />
-              : pending && !detail ? <p role="status" className="py-3">Loading case…</p>
-              : detail ? <CaseReview key={key} caseKey={key} detail={detail} go={go} /> : null}
+              : pending && !review ? <p role="status" className="py-3">Loading case…</p> : review}
           </div>}
         </li>;
       })}
