@@ -1,0 +1,265 @@
+package app
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// The release agent owns this state; the API only projects it for Admin.
+// Nothing here authorizes or starts a release: merges do that automatically.
+const (
+	releaseStatePath       = ".local/release-agent/state.json"
+	releaseStreamPath      = "/v1/admin/releases/events"
+	releaseStateLimit      = 4 << 20
+	releaseHistoryLimit    = 50
+	releaseAgentStaleAfter = 5 * time.Minute
+)
+
+var (
+	releaseStreamCheck    = 2 * time.Second
+	releaseStreamLifetime = 10 * time.Minute
+)
+
+type ReleaseGates struct {
+	CI        string `json:"ci"`
+	Backup    string `json:"backup"`
+	Migration string `json:"migration"`
+	Service   string `json:"service"`
+	Recovery  string `json:"recovery"`
+}
+
+type ReleaseEvent struct {
+	At     string `json:"at"`
+	Event  string `json:"event"`
+	Detail string `json:"detail"`
+}
+
+type ReleasePullRequest struct {
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+}
+
+type ReleaseBackupPoint struct {
+	Destination      string `json:"destination"`
+	SnapshotID       string `json:"snapshot_id"`
+	SHA256           string `json:"sha256"`
+	Bytes            int64  `json:"bytes"`
+	Scope            string `json:"scope"`
+	ScopeNote        string `json:"scope_note"`
+	CapturedAt       string `json:"captured_at"`
+	VerifiedAt       string `json:"verified_at"`
+	RestoreRehearsal *struct {
+		Status          string  `json:"status"`
+		DurationSeconds float64 `json:"duration_seconds"`
+	} `json:"restore_rehearsal"`
+}
+
+type ReleaseRecord struct {
+	ReleaseID         string              `json:"release_id"`
+	SHA               string              `json:"sha"`
+	Kind              string              `json:"kind"`
+	State             string              `json:"state"`
+	Step              string              `json:"step"`
+	Attempts          int                 `json:"attempts"`
+	DiscoveredAt      string              `json:"discovered_at"`
+	FinishedAt        string              `json:"finished_at,omitempty"`
+	NextAttemptAt     *string             `json:"next_attempt_at,omitempty"`
+	Gates             ReleaseGates        `json:"gates"`
+	Risk              string              `json:"risk,omitempty"`
+	AddedMigrations   []int               `json:"added_migrations,omitempty"`
+	BackupRequirement string              `json:"backup_requirement,omitempty"`
+	BackupPoint       *ReleaseBackupPoint `json:"backup_point,omitempty"`
+	Rollback          string              `json:"rollback,omitempty"`
+	Outcome           string              `json:"outcome,omitempty"`
+	BlockedReason     *string             `json:"blocked_reason,omitempty"`
+	CIDetail          string              `json:"ci_detail,omitempty"`
+	PullRequest       *ReleasePullRequest `json:"pull_request,omitempty"`
+	MigrationVersion  *int64              `json:"migration_version,omitempty"`
+	Events            []ReleaseEvent      `json:"events,omitempty"`
+}
+
+type ReleaseRunning struct {
+	SHA              string  `json:"sha"`
+	ReleaseID        string  `json:"release_id"`
+	Verified         bool    `json:"verified"`
+	MigrationVersion *int64  `json:"migration_version"`
+	DeployedAt       *string `json:"deployed_at"`
+}
+
+type ReleaseRecovery struct {
+	PITR               string `json:"pitr"`
+	WALRateBytesPerDay *int64 `json:"wal_rate_bytes_per_day"`
+	Archive            *struct {
+		ArchiveMode   string  `json:"archive_mode"`
+		ArchivedCount int64   `json:"archived_count"`
+		FailedCount   int64   `json:"failed_count"`
+		LastFailedAt  *string `json:"last_failed_at"`
+	} `json:"archive,omitempty"`
+	GovernedPoint *struct {
+		SnapshotID           string `json:"snapshot_id"`
+		Scope                string `json:"scope"`
+		CapturedAt           string `json:"captured_at"`
+		VerifiedAt           string `json:"verified_at"`
+		ExcludedDependencies int    `json:"excluded_dependencies"`
+	} `json:"governed_point,omitempty"`
+}
+
+type ReleaseAgentStatus struct {
+	LastCycleAt string `json:"last_cycle_at"`
+	Remote      string `json:"remote"`
+	Message     string `json:"message"`
+	Health      string `json:"health"`
+}
+
+type releaseState struct {
+	UpdatedAt string             `json:"updated_at"`
+	Running   *ReleaseRunning    `json:"running"`
+	Previous  *ReleaseRunning    `json:"previous"`
+	Releases  []ReleaseRecord    `json:"releases"`
+	Agent     ReleaseAgentStatus `json:"agent"`
+	Recovery  ReleaseRecovery    `json:"recovery"`
+}
+
+// ReleaseView is the Admin projection of release state plus the serving build.
+type ReleaseView struct {
+	Installed      bool               `json:"installed"`
+	Message        string             `json:"message,omitempty"`
+	UpdatedAt      string             `json:"updated_at,omitempty"`
+	ServingCommit  string             `json:"serving_commit"`
+	ServingMatches bool               `json:"serving_matches"`
+	Running        *ReleaseRunning    `json:"running"`
+	Previous       *ReleaseRunning    `json:"previous"`
+	LatestMerged   *ReleaseRecord     `json:"latest_merged"`
+	Releases       []ReleaseRecord    `json:"releases"`
+	Agent          ReleaseAgentStatus `json:"agent"`
+	Recovery       ReleaseRecovery    `json:"recovery"`
+}
+
+func readReleaseState(root string) ([]byte, os.FileInfo, bool) {
+	path := filepath.Join(root, releaseStatePath)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() > releaseStateLimit {
+		return nil, nil, false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, nil, false
+	}
+	defer file.Close()
+	if opened, statErr := file.Stat(); statErr != nil || !os.SameFile(info, opened) {
+		return nil, nil, false
+	}
+	body, err := io.ReadAll(io.LimitReader(file, releaseStateLimit))
+	return body, info, err == nil
+}
+
+func projectReleases(body []byte, servingCommit string, now time.Time) ReleaseView {
+	view := ReleaseView{ServingCommit: servingCommit, Releases: []ReleaseRecord{}}
+	var state releaseState
+	if body == nil {
+		view.Message = "The release agent is not installed for this API. Releases are not automated yet."
+		return view
+	}
+	if json.Unmarshal(body, &state) != nil {
+		view.Message = "The recorded release state could not be read."
+		return view
+	}
+	view.Installed = state.Running != nil
+	view.UpdatedAt, view.Running, view.Previous = state.UpdatedAt, state.Running, state.Previous
+	view.Agent, view.Recovery = state.Agent, state.Recovery
+	view.ServingMatches = state.Running != nil && state.Running.SHA == servingCommit
+	view.Agent.Health = "CURRENT"
+	if last, err := time.Parse(time.RFC3339, state.Agent.LastCycleAt); err != nil || now.Sub(last) > releaseAgentStaleAfter {
+		view.Agent.Health = "STALE"
+	}
+	for index := len(state.Releases) - 1; index >= 0 && len(view.Releases) < releaseHistoryLimit; index-- {
+		record := state.Releases[index]
+		view.Releases = append(view.Releases, record)
+		if view.LatestMerged == nil && record.Kind == "MERGE" {
+			latest := record
+			view.LatestMerged = &latest
+		}
+	}
+	return view
+}
+
+func (application *App) releaseView() ReleaseView {
+	body, _, _ := readReleaseState(application.config.RepoRoot)
+	serving := ""
+	if buildWorktreeState == "clean" {
+		serving = buildCommitSHA
+	}
+	return projectReleases(body, serving, time.Now())
+}
+
+func (application *App) releases(response http.ResponseWriter, _ *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	application.writeJSON(response, http.StatusOK, application.releaseView())
+}
+
+// releaseEvents pushes the release view whenever the agent rewrites its state,
+// so Admin follows a deployment without polling. Checking the file's metadata
+// here is a per-connection server check, not a background schedule.
+func (application *App) releaseEvents(response http.ResponseWriter, request *http.Request) {
+	header := response.Header()
+	header.Set("Content-Type", "text/event-stream")
+	header.Set("Cache-Control", "private, no-store")
+	header.Set("X-Accel-Buffering", "no")
+	response.WriteHeader(http.StatusOK)
+	stream := releaseStream{
+		measurementStream: measurementStream{response: response, controller: http.NewResponseController(response)},
+		application:       application, size: -1,
+	}
+	if !stream.write("retry: 5000\n\n") {
+		return
+	}
+	lifetime := time.NewTimer(releaseStreamLifetime)
+	defer lifetime.Stop()
+	for stream.tick() && stream.wait(request, lifetime.C) {
+	}
+}
+
+// wait pauses one check interval with a per-wait timer (a response check, not
+// a background schedule); false ends the stream.
+func (stream *releaseStream) wait(request *http.Request, lifetime <-chan time.Time) bool {
+	check := time.NewTimer(releaseStreamCheck)
+	defer check.Stop()
+	select {
+	case <-check.C:
+		return true
+	case <-lifetime:
+		return false
+	case <-request.Context().Done():
+		return false
+	}
+}
+
+type releaseStream struct {
+	measurementStream
+	application *App
+	size        int64
+	changed     time.Time
+	quiet       time.Duration
+}
+
+// tick sends the view when the state file changed, or a keep-alive when quiet.
+func (stream *releaseStream) tick() bool {
+	size, changed := int64(0), time.Time{}
+	if _, info, _ := readReleaseState(stream.application.config.RepoRoot); info != nil {
+		size, changed = info.Size(), info.ModTime()
+	}
+	if size != stream.size || !changed.Equal(stream.changed) {
+		stream.size, stream.changed, stream.quiet = size, changed, 0
+		data, _ := json.Marshal(stream.application.releaseView())
+		return stream.write("event: release\ndata: " + string(data) + "\n\n")
+	}
+	if stream.quiet += releaseStreamCheck; stream.quiet < storageMeasurementHeartbeat {
+		return true
+	}
+	stream.quiet = 0
+	return stream.write(": keep-alive\n\n")
+}

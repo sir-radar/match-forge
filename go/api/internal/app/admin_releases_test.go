@@ -1,0 +1,138 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const releaseTestState = `{
+  "updated_at": "2026-11-17T10:00:00Z",
+  "running": {"sha": "%[1]s", "release_id": "r1", "verified": true, "migration_version": 202611190400, "deployed_at": "2026-11-17T09:59:00Z"},
+  "previous": null,
+  "agent": {"last_cycle_at": "%[2]s", "remote": "AVAILABLE", "message": ""},
+  "recovery": {"pitr": "DISABLED", "wal_rate_bytes_per_day": 3790000000,
+    "governed_point": {"snapshot_id": "abc", "scope": "GOVERNED_SCOPE", "captured_at": "2026-11-12T19:18:53Z", "verified_at": "2026-11-12T20:23:16Z", "excluded_dependencies": 159}},
+  "releases": [
+    {"release_id": "base", "sha": "%[1]s", "kind": "BASELINE", "state": "SUCCEEDED", "step": "VERIFY", "gates": {"ci": "PASS"}},
+    {"release_id": "r2", "sha": "%[3]s", "kind": "MERGE", "state": "BLOCKED", "step": "BACKUP",
+     "gates": {"ci": "PASS", "backup": "BLOCKED", "migration": "PENDING", "service": "PENDING", "recovery": "PENDING"},
+     "blocked_reason": "No independent backup destination is available.", "unknown_field": "ignored",
+     "events": [{"at": "2026-11-17T10:00:00Z", "event": "BLOCKED", "detail": "No independent backup destination is available."}]}
+  ]
+}`
+
+func writeReleaseState(t *testing.T, root, serving, lastCycle string) {
+	t.Helper()
+	dir := filepath.Join(root, ".local", "release-agent")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := strings.NewReplacer("%[1]s", serving, "%[2]s", lastCycle, "%[3]s", strings.Repeat("b", 40)).Replace(releaseTestState)
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func projectedTestReleases(t *testing.T, serving string) ([]byte, time.Time) {
+	t.Helper()
+	root := t.TempDir()
+	writeReleaseState(t, root, serving, "2026-11-17T10:00:30Z")
+	body, _, ok := readReleaseState(root)
+	if !ok {
+		t.Fatal("state not readable")
+	}
+	return body, time.Date(2026, 11, 17, 10, 1, 0, 0, time.UTC)
+}
+
+func TestReleaseProjectionReportsServingBuildAndHistory(t *testing.T) {
+	serving := strings.Repeat("a", 40)
+	body, now := projectedTestReleases(t, serving)
+	view := projectReleases(body, serving, now)
+	if !view.Installed || !view.ServingMatches || view.Agent.Health != "CURRENT" {
+		t.Fatalf("view: %+v", view)
+	}
+	if len(view.Releases) != 2 || view.Releases[0].ReleaseID != "r2" || view.LatestMerged == nil || view.LatestMerged.State != "BLOCKED" {
+		t.Fatalf("history newest first with latest merge: %+v", view.Releases)
+	}
+	if view.Recovery.GovernedPoint == nil || view.Recovery.GovernedPoint.ExcludedDependencies != 159 {
+		t.Fatalf("recovery: %+v", view.Recovery)
+	}
+}
+
+func TestReleaseProjectionFlagsMismatchedBuildAndStaleAgent(t *testing.T) {
+	body, now := projectedTestReleases(t, strings.Repeat("a", 40))
+	if stale := projectReleases(body, strings.Repeat("c", 40), now.Add(time.Hour)); stale.ServingMatches || stale.Agent.Health != "STALE" {
+		t.Fatalf("stale: %+v", stale)
+	}
+}
+
+func TestReleaseStateRejectsUnsafeFilesAndExplainsAbsence(t *testing.T) {
+	root := t.TempDir()
+	if view := projectReleases(nil, "", time.Now()); view.Installed || view.Message == "" {
+		t.Fatalf("absent: %+v", view)
+	}
+	writeReleaseState(t, root, strings.Repeat("a", 40), "2026-11-17T10:00:00Z")
+	path := filepath.Join(root, releaseStatePath)
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := readReleaseState(root); ok {
+		t.Fatal("group-readable state accepted")
+	}
+	if view := projectReleases([]byte("{"), "", time.Now()); view.Installed || view.Message == "" {
+		t.Fatalf("corrupt: %+v", view)
+	}
+}
+
+func TestReleaseRoutesAreAdminOnlyAndStreamChanges(t *testing.T) {
+	root, serving := t.TempDir(), strings.Repeat("a", 40)
+	writeReleaseState(t, root, serving, time.Now().UTC().Format(time.RFC3339))
+	application := NewWithSyncRunner(
+		Config{AllowedOrigin: "http://127.0.0.1:3000", RepoRoot: root},
+		slog.New(slog.NewTextHandler(io.Discard, nil)), readinessStub{}, unavailableProductStore{}, &storageStub{},
+	)
+	forbidden := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/v1/admin/releases", nil)
+	forbidden.RemoteAddr = "127.0.0.1:12345"
+	forbidden.Header.Set("Origin", "http://evil.invalid")
+	recorder := httptest.NewRecorder()
+	application.Handler().ServeHTTP(recorder, forbidden)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("foreign origin: %d", recorder.Code)
+	}
+	allowed := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/v1/admin/releases", nil)
+	allowed.RemoteAddr = "127.0.0.1:12345"
+	allowed.Header.Set("Origin", "http://127.0.0.1:3000")
+	recorder = httptest.NewRecorder()
+	application.Handler().ServeHTTP(recorder, allowed)
+	var view ReleaseView
+	if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &view) != nil || !view.Installed {
+		t.Fatalf("releases: %d %s", recorder.Code, recorder.Body.String())
+	}
+
+	previousCheck := releaseStreamCheck
+	releaseStreamCheck = 10 * time.Millisecond
+	t.Cleanup(func() { releaseStreamCheck = previousCheck })
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	stream := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+releaseStreamPath, nil).WithContext(ctx)
+	recorder = httptest.NewRecorder()
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		writeReleaseState(t, root, strings.Repeat("d", 40), time.Now().UTC().Format(time.RFC3339))
+		later := time.Now().Add(time.Second)
+		_ = os.Chtimes(filepath.Join(root, releaseStatePath), later, later)
+	}()
+	application.releaseEvents(recorder, stream)
+	if recorder.Header().Get("Content-Type") != "text/event-stream" || strings.Count(recorder.Body.String(), "event: release\n") != 2 {
+		t.Fatalf("stream: %q", recorder.Body.String())
+	}
+}
