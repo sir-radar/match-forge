@@ -1,3 +1,5 @@
+import { parsePagination, type Pagination } from "@/lib/contracts";
+
 const base = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8080";
 
 export type ReleaseGates = { ci: string; backup: string; migration: string; service: string; recovery: string };
@@ -33,6 +35,7 @@ export type ReleaseView = {
   installed: boolean; message?: string; updated_at?: string; serving_commit: string; serving_matches: boolean;
   running: ReleaseRunning | null; previous: ReleaseRunning | null; latest_merged: ReleaseRecord | null;
   releases: ReleaseRecord[];
+  pagination: Pagination;
   agent: { last_cycle_at: string; remote: string; message: string; health: string };
   recovery: {
     pitr: string; wal_rate_bytes_per_day: number | null;
@@ -58,7 +61,12 @@ export function parseReleaseView(value: unknown): ReleaseView {
     throw new Error("Invalid release view");
   }
   const releases = value.releases.map(record);
-  return { ...(value as unknown as ReleaseView), releases, latest_merged: value.latest_merged == null ? null : record(value.latest_merged) };
+  const pagination = parsePagination(value.pagination);
+  const first = (pagination.page - 1) * pagination.page_size;
+  if (pagination.page_size !== 20 || releases.length !== Math.min(20, pagination.total_items - first)) {
+    throw new Error("Invalid release history page");
+  }
+  return { ...(value as unknown as ReleaseView), releases, pagination, latest_merged: value.latest_merged == null ? null : record(value.latest_merged) };
 }
 
 const STATE_LABELS: Record<string, string> = {
@@ -81,8 +89,8 @@ export const shortSha = (sha: string | undefined | null) => (sha ? sha.slice(0, 
 type ReleaseSource = Pick<EventSource, "addEventListener" | "close">;
 
 /** Follows release state over Server-Sent Events instead of polling. Returns a closer. */
-export function watchReleases(onView: (view: ReleaseView) => void, onError: () => void, createSource?: (url: string) => ReleaseSource): () => void {
-  const url = `${base}/v1/admin/releases/events`;
+export function watchReleases(page: number, onView: (view: ReleaseView) => void, onError: () => void, createSource?: (url: string) => ReleaseSource): () => void {
+  const url = `${base}/v1/admin/releases/events?page=${page}`;
   if (!createSource && typeof EventSource === "undefined") return () => undefined;
   const source = createSource ? createSource(url) : new EventSource(url);
   source.addEventListener("release", (event) => {
@@ -91,9 +99,9 @@ export function watchReleases(onView: (view: ReleaseView) => void, onError: () =
   return () => source.close();
 }
 
-export async function fetchReleases(origin?: string): Promise<{ view: ReleaseView | null; error: string | null }> {
+export async function fetchReleases(page: number, origin?: string): Promise<{ view: ReleaseView | null; error: string | null }> {
   try {
-    const response = await fetch(`${base}/v1/admin/releases`, {
+    const response = await fetch(`${base}/v1/admin/releases?page=${page}`, {
       cache: "no-store", signal: AbortSignal.timeout(10_000),
       headers: { Accept: "application/json", ...(origin ? { Origin: origin } : {}) },
     });

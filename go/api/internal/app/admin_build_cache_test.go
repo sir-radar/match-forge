@@ -50,7 +50,7 @@ func TestBuildCachePruneRecordsOneOwnerOnlyRequest(t *testing.T) {
 	if again := postPrune(application, "http://127.0.0.1:3000", `{"caches":["uv"]}`); again.Code != http.StatusConflict {
 		t.Fatalf("second request: %d", again.Code)
 	}
-	view := application.releaseView()
+	view := application.releaseView(0)
 	if view.BuildCache == nil || view.BuildCache.Pending == nil || view.BuildCache.Pending.RequestID != record.RequestID {
 		t.Fatalf("pending not projected: %+v", view.BuildCache)
 	}

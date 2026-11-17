@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ReleaseAdmin } from "@/components/release-admin";
 import { parseReleaseView, type ReleaseView } from "@/lib/releases";
@@ -10,6 +10,7 @@ const view = (): ReleaseView => parseReleaseView({
   installed: true, serving_commit: serving, serving_matches: true, updated_at: "2026-11-17T10:00:00Z",
   running: { sha: serving, release_id: "r1", verified: true, migration_version: 202611190400, deployed_at: "2026-11-17T09:00:00Z" },
   previous: null, latest_merged: blocked, releases: [blocked],
+  pagination: { page: 1, page_size: 20, total_items: 1, total_pages: 1 },
   agent: { last_cycle_at: "2026-11-17T10:00:00Z", remote: "AVAILABLE", message: "", health: "CURRENT" },
   recovery: { pitr: "DISABLED", wal_rate_bytes_per_day: 3_790_000_000, governed_point: { snapshot_id: "c".repeat(64), scope: "GOVERNED_SCOPE", captured_at: "2026-11-12T19:18:53Z", verified_at: "2026-11-12T20:23:16Z", excluded_dependencies: 159 } },
 });
@@ -32,6 +33,25 @@ describe("release Admin", () => {
     expect(screen.getByText("3.79 GB per day")).toBeVisible();
     expect(screen.getByRole("link", { name: "PR #301" })).toHaveAttribute("href", blocked.pull_request.url);
     expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Release history pages" })).toBeNull();
+  });
+
+  it("shows a 20-release page with links to adjacent pages", () => {
+    const releases = Array.from({ length: 20 }, (_, index) => ({ ...blocked, release_id: `new-${index}`, pull_request: null }));
+    const { source, emit } = fakeSource();
+    const createSource = vi.fn(() => source);
+    const initial: ReleaseView = { ...view(), releases, pagination: { page: 2, page_size: 20, total_items: 42, total_pages: 3 } };
+    render(<ReleaseAdmin page={2} initial={initial} createSource={createSource} />);
+    expect(createSource).toHaveBeenCalledWith(expect.stringMatching(/\/events\?page=2$/));
+    const history = within(screen.getByRole("heading", { name: "Release history" }).closest("section")!);
+    expect(history.getAllByRole("row")).toHaveLength(21);
+    expect(history.getByText("Page 2 of 3")).toBeVisible();
+    expect(history.getByRole("link", { name: "Previous" })).toHaveAttribute("href", "/admin/releases?page=1#release-history");
+    expect(history.getByRole("link", { name: "Next" })).toHaveAttribute("href", "/admin/releases?page=3#release-history");
+    act(() => emit({ ...initial, releases: releases.slice(0, 2), pagination: { page: 2, page_size: 20, total_items: 22, total_pages: 2 } }));
+    expect(history.getAllByRole("row")).toHaveLength(3);
+    expect(history.getByText("Page 2 of 2")).toBeVisible();
+    expect(history.queryByRole("link", { name: "Next" })).toBeNull();
   });
 
   it("applies server-sent updates and reports incompatible ones", () => {
@@ -91,7 +111,7 @@ describe("release Admin", () => {
   });
 
   it("explains when automated releases are not installed", () => {
-    render(<ReleaseAdmin initial={parseReleaseView({ installed: false, message: "The release agent is not installed for this API.", serving_commit: "", serving_matches: false, running: null, previous: null, latest_merged: null, releases: [], agent: { last_cycle_at: "", remote: "", message: "", health: "STALE" }, recovery: { pitr: "", wal_rate_bytes_per_day: null } })} createSource={() => fakeSource().source} />);
+    render(<ReleaseAdmin initial={parseReleaseView({ installed: false, message: "The release agent is not installed for this API.", serving_commit: "", serving_matches: false, running: null, previous: null, latest_merged: null, releases: [], pagination: { page: 1, page_size: 20, total_items: 0, total_pages: 0 }, agent: { last_cycle_at: "", remote: "", message: "", health: "STALE" }, recovery: { pitr: "", wal_rate_bytes_per_day: null } })} createSource={() => fakeSource().source} />);
     expect(screen.getByText("The release agent is not installed for this API.")).toBeVisible();
   });
 });

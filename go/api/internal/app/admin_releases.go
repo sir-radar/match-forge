@@ -16,6 +16,7 @@ const (
 	releaseStreamPath      = "/v1/admin/releases/events"
 	releaseStateLimit      = 4 << 20
 	releaseHistoryLimit    = 50
+	releaseHistoryPageSize = 20
 	releaseAgentStaleAfter = 15 * time.Minute
 )
 
@@ -174,6 +175,7 @@ type ReleaseView struct {
 	Previous       *ReleaseRunning    `json:"previous"`
 	LatestMerged   *ReleaseRecord     `json:"latest_merged"`
 	Releases       []ReleaseRecord    `json:"releases"`
+	Pagination     *Pagination        `json:"pagination,omitempty"`
 	Agent          ReleaseAgentStatus `json:"agent"`
 	Recovery       ReleaseRecovery    `json:"recovery"`
 	Backups        *ReleaseBackups    `json:"backups"`
@@ -235,13 +237,25 @@ func recentRelease(now time.Time, at string) bool {
 	return err == nil && now.Sub(parsed) <= releaseAgentStaleAfter
 }
 
-func (application *App) releaseView() ReleaseView {
+func (view *ReleaseView) paginateHistory(page int) {
+	if page == 0 {
+		return
+	}
+	pagination := externalPagination(len(view.Releases), page, releaseHistoryPageSize)
+	first := (pagination.Page - 1) * pagination.PageSize
+	last := min(first+pagination.PageSize, pagination.TotalItems)
+	view.Releases = view.Releases[first:last]
+	view.Pagination = &pagination
+}
+
+func (application *App) releaseView(page int) ReleaseView {
 	body, _, _ := readReleaseState(application.config.RepoRoot)
 	serving := ""
 	if buildWorktreeState == "clean" {
 		serving = buildCommitSHA
 	}
 	view := projectReleases(body, serving, time.Now())
+	view.paginateHistory(page)
 	// A request recorded since the agent's last cycle shows as pending at once.
 	if pending := readBuildCacheRequest(application.config.RepoRoot); pending != nil && view.Installed {
 		if view.BuildCache == nil {
@@ -254,15 +268,25 @@ func (application *App) releaseView() ReleaseView {
 	return view
 }
 
-func (application *App) releases(response http.ResponseWriter, _ *http.Request) {
+func (application *App) releases(response http.ResponseWriter, request *http.Request) {
 	response.Header().Set("Cache-Control", "no-store")
-	application.writeJSON(response, http.StatusOK, application.releaseView())
+	page, err := positiveQueryInteger(request, "page", 0)
+	if err != nil {
+		application.publicError(response, http.StatusBadRequest, err.Error())
+		return
+	}
+	application.writeJSON(response, http.StatusOK, application.releaseView(page))
 }
 
 // releaseEvents pushes the release view whenever the agent rewrites its state,
 // so Admin follows a deployment without polling. Checking the file's metadata
 // here is a per-connection server check, not a background schedule.
 func (application *App) releaseEvents(response http.ResponseWriter, request *http.Request) {
+	page, err := positiveQueryInteger(request, "page", 0)
+	if err != nil {
+		application.publicError(response, http.StatusBadRequest, err.Error())
+		return
+	}
 	header := response.Header()
 	header.Set("Content-Type", "text/event-stream")
 	header.Set("Cache-Control", "private, no-store")
@@ -270,7 +294,7 @@ func (application *App) releaseEvents(response http.ResponseWriter, request *htt
 	response.WriteHeader(http.StatusOK)
 	stream := releaseStream{
 		measurementStream: measurementStream{response: response, controller: http.NewResponseController(response)},
-		application:       application, size: -1,
+		application:       application, page: page, size: -1,
 	}
 	if !stream.write("retry: 5000\n\n") {
 		return
@@ -299,6 +323,7 @@ func (stream *releaseStream) wait(request *http.Request, lifetime <-chan time.Ti
 type releaseStream struct {
 	measurementStream
 	application *App
+	page        int
 	size        int64
 	changed     time.Time
 	quiet       time.Duration
@@ -312,7 +337,7 @@ func (stream *releaseStream) tick() bool {
 	}
 	if size != stream.size || !changed.Equal(stream.changed) {
 		stream.size, stream.changed, stream.quiet = size, changed, 0
-		data, _ := json.Marshal(stream.application.releaseView())
+		data, _ := json.Marshal(stream.application.releaseView(stream.page))
 		return stream.write("event: release\ndata: " + string(data) + "\n\n")
 	}
 	if stream.quiet += releaseStreamCheck; stream.quiet < storageMeasurementHeartbeat {

@@ -613,7 +613,7 @@ export function parsePerformance(value: unknown): Performance {
   };
 }
 
-function parsePagination(value: unknown): Pagination {
+export function parsePagination(value: unknown): Pagination {
   const pagination = object(value, "pagination");
   const page = integer(pagination.page, "page", 1);
   const pageSize = integer(pagination.page_size, "page_size", 1);

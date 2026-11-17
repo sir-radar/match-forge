@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
@@ -10,9 +11,9 @@ const date = (value: unknown) => typeof value === "string" && Number.isFinite(Da
 const gb = (value: number) => `${(value / 1_000_000_000).toLocaleString("en-GB", { maximumFractionDigits: 2 })} GB`;
 const ACTIVE = new Set(["PENDING", "WAITING_CI", "PREPARING", "ASSESSING", "BACKING_UP", "MIGRATING", "DEPLOYING", "VERIFYING", "BLOCKED"]);
 
-export function ReleaseAdmin({ initial, initialError = null, createSource, requestPrune = requestBuildCachePrune }: { initial: ReleaseView | null; initialError?: string | null; createSource?: Parameters<typeof watchReleases>[2]; requestPrune?: typeof requestBuildCachePrune }) {
+export function ReleaseAdmin({ page = 1, initial, initialError = null, createSource, requestPrune = requestBuildCachePrune }: { page?: number; initial: ReleaseView | null; initialError?: string | null; createSource?: Parameters<typeof watchReleases>[3]; requestPrune?: typeof requestBuildCachePrune }) {
   const [view, setView] = useState(initial), [error, setError] = useState(initialError);
-  useEffect(() => watchReleases((next) => { setView(next); setError(null); }, () => setError("Live release updates returned an incompatible record."), createSource), [createSource]);
+  useEffect(() => watchReleases(page, (next) => { setView(next); setError(null); }, () => setError("Live release updates returned an incompatible record."), createSource), [page, createSource]);
   return <div className="page sync-admin space-y-6">
     <header className="page-heading"><div><small>Local operations</small><h1>Releases</h1><p>Every merge into main is released automatically once CI, backup, migration and health gates pass. Normal releases need no action here.</p></div></header>
     {error && <p role="alert">{error}</p>}
@@ -23,7 +24,7 @@ export function ReleaseAdmin({ initial, initialError = null, createSource, reque
       <RecoveryReadiness view={view} />
       <BackupStorage view={view} />
       {view.build_cache && <BuildCaches view={view} requestPrune={requestPrune} />}
-      <ReleaseHistory releases={view.releases} />
+      <ReleaseHistory releases={view.releases} pagination={view.pagination} />
     </>}
   </div>;
 }
@@ -141,7 +142,9 @@ function BuildCaches({ view, requestPrune }: { view: ReleaseView; requestPrune: 
   </section>;
 }
 
-function ReleaseHistory({ releases }: { releases: ReleaseRecord[] }) {
+function ReleaseHistory({ releases, pagination }: Pick<ReleaseView, "releases" | "pagination">) {
+  const { page, total_pages: totalPages } = pagination;
+  const href = (number: number) => `/admin/releases?page=${number}#release-history`;
   return <section aria-labelledby="release-history"><h2 id="release-history">Release history</h2>
     {releases.length === 0 ? <p>No releases recorded yet.</p> : <TableScroll label="Release history"><table>
       <caption className="sr-only">Merged commits, newest first, with gate results and the reason for each outcome</caption>
@@ -154,5 +157,10 @@ function ReleaseHistory({ releases }: { releases: ReleaseRecord[] }) {
         <td>{record.blocked_reason ?? record.outcome ?? record.ci_detail ?? ""}</td>
       </tr>)}</tbody>
     </table></TableScroll>}
+    {totalPages > 1 && <nav className="resolution-pagination flex-wrap" aria-label="Release history pages">
+      {page > 1 && <Link href={href(page - 1)} prefetch={false} className="mf-button">Previous</Link>}
+      <span>Page {page} of {totalPages}</span>
+      {page < totalPages && <Link href={href(page + 1)} prefetch={false} className="mf-button">Next</Link>}
+    </nav>}
   </section>;
 }
