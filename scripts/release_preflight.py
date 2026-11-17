@@ -40,7 +40,8 @@ SCOPES = {
     ),
 }
 BLOCKING_WORK = """
-SELECT EXISTS (SELECT FROM football.work_items WHERE state='RUNNING')
+SELECT EXISTS (SELECT FROM football.work_items
+               WHERE state='RUNNING' AND lease_until > statement_timestamp())
  OR EXISTS (SELECT FROM football.storage_operations WHERE state IN ('PENDING','RUNNING'))
  OR EXISTS (SELECT FROM football.storage_lifecycle_resources WHERE state='DELETING')
  OR EXISTS (SELECT FROM football.product_sync_runs WHERE status IN ('QUEUED','RUNNING'))
