@@ -28,7 +28,8 @@ printf '%s\n' '/.tools' '/.local' '/.build' >> .git/info/exclude
 FOOTBALL_PROJECT_ROOT="$release"
 export FOOTBALL_PROJECT_ROOT
 . ./scripts/toolchain.sh
-uv sync --locked
+uv sync --locked --compile-bytecode
+uv run --locked --no-sync python -c 'import scripts.manual_backup'
 make build CODE_COMMIT_SHA="$commit" API_BUILD_VERSION="matchforge-$commit"
 make web-install
 NEXT_PUBLIC_MATCHFORGE_BUILD_SHA="$commit" make web-build

@@ -75,6 +75,7 @@ case "$service" in
         ;;
     web)
         cd web
-        exec pnpm start
+        # Keep the production server as the process the operator starts and stops.
+        exec ./node_modules/.bin/next start --hostname 127.0.0.1
         ;;
 esac
