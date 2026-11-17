@@ -122,7 +122,7 @@ every step is idempotent.
 | CI | Required check runs for the merged SHA (`required_checks`) | Waits while pending; a failed check fails that commit |
 | Prepare | `prepare_release.sh` from the mirror; writes `.build/authorization.json` | Sets an incomplete build aside and retries with backoff, then fails |
 | Assess | `release_risk` with the merged PR as the code review; migration ledger check | Undeclared data changes fail; an unexplained ledger blocks |
-| Backup | Encrypted, checksum-verified release point when migrations exist | Blocks while no independent destination is reachable |
+| Backup | Encrypted, checksum-verified release point when migrations exist | Blocks while no destination is reachable or a capacity limit holds |
 | Migrate | Goose from the release copy, after a busy-work check | Keeps or restarts the previous release; fails the commit |
 | Deploy | Points `current` at the release and restarts both services | Retries, then recovers as below |
 | Verify | `/readyz`, API `/version` and web `/api/version` report the SHA | Rolls back when safe, otherwise requires a forward fix |
@@ -155,7 +155,15 @@ New versions must sort after every applied version.
   the next merge releases automatically. Reverse migrations never run.
 - Applied versions that the source does not contain block releases until
   `infrastructure/release/applied-only-migrations.json` lists each version
-  with a `reason` and `reference`, reviewed in a PR.
+  with a `reason` and `reference`, reviewed in a PR. The one such version,
+  `202610220100`, was written by an agent session in the operating checkout
+  on 22 October 2026, applied and never committed. Its source was recovered
+  verbatim and matched against the live database; see the
+  [provenance record](../evidence/applied-only-migration-202610220100-2026-11-17.json).
+  The ledger row and its effects are kept. The operating
+  `product_serving_fixtures` view therefore also hides quarantined fixtures,
+  which the repository's migrations do not; a reviewed forward migration is
+  needed to align them.
 
 `start_release.sh` refuses to start a build while its migrations are pending,
 or when the database has applied versions the build does not ship. The only
@@ -172,17 +180,79 @@ snapshot back, compares its SHA-256 and lists the archive, which must include
 the Goose ledger. The point covers the database only and records the governed
 recovery point and its documented exclusions for files.
 
-Destinations are tried in configured order. `RESTIC_REPOSITORY` destinations
-(for example SFTP, S3 or REST servers) must be marked independent, match their
-enrolled repository ID and must not share a filesystem with the operating
-workspace. `ENROLLED_DRIVE` uses the existing NTC drive enrollment. When none is
-reachable, migration releases block and code-only releases continue. The agent
-never expires or deletes snapshots and checks free space before a rehearsal.
+Destinations are tried in configured order, and the first reachable one takes
+the point:
+
+- `LOCAL_REPOSITORY` is the primary: an owner-only (mode 700) directory on the
+  Mac's internal SSD, so a destination is always attached. It must not overlap
+  the workspace, the releases root or any `protected_paths` entry (the Docker
+  data directory), and its password file must live outside it. It is logically
+  isolated from PostgreSQL and application data, but it shares their disk: it
+  protects against database corruption and operational mistakes, **not**
+  against disk failure or loss of the Mac.
+- `ENROLLED_DRIVE` reuses the NTC drive enrollment. With `"copy": true` it is a
+  secondary: after each verified point, and every idle cycle while the drive is
+  mounted, `restic copy` brings it up to date with the points it lacks. A
+  disconnected drive is reported as waiting and never blocks a release.
+- `RESTIC_REPOSITORY` destinations (SFTP, S3 or REST) must be marked
+  independent, match their enrolled ID and must not share a filesystem with the
+  workspace.
+
+When none is reachable, migration releases block and code-only releases
+continue.
+
+Capacity and retention apply to each `LOCAL_REPOSITORY`:
+
+| Setting | Operating value | Effect |
+| --- | --- | --- |
+| `max_repository_bytes` | 60 GiB | A point that could take the repository past this is refused |
+| `min_free_bytes` | 40 GiB | A point that could leave less free disk than this is refused |
+| `retention` | last 7, 14 daily, 8 weekly | Older tagged points are forgotten, then the repository is pruned and checked |
+
+Before a point, the agent estimates its size from recent repository growth (the
+database size for the first point). If a limit would be crossed it applies
+retention first and blocks only if the limit still holds. Retention never
+forgets anything unless a verified point is present, and it always keeps the
+newest verified point, the newest point with a passing restore rehearsal and
+the newest pre-migration point. Dumps are written uncompressed so Restic's
+compression and deduplication keep daily points small.
+
+Between releases the agent also:
+
+- takes a scheduled, checksum-verified point every `backup_schedule_hours`
+  (24), with an isolated restore rehearsal every `restore_rehearsal_days` (7)
+  when free space allows;
+- reads a twentieth of each local repository's data every
+  `integrity_check_days` (7) with `restic check --read-data-subset`;
+- records each point in `.local/release-agent/backup-catalog.json`.
+
+Admin → Releases shows each destination: availability, latest point and its
+rehearsal, retained points, usage against the allocation and floor, the
+retention policy and what the store does not protect against.
+
+Keep a copy of the local repository password
+(`~/.config/matchforge/release-backup-password`) in the owner's password
+manager. Without it the internal-SSD points cannot be read; NTC copies stay
+readable with the NTC enrollment's own key.
 
 Each cycle samples the WAL position, archive counters and the latest governed
 recovery point, and publishes the measured WAL rate. Archive mode is not
-changed by the agent; PITR stays disabled until an independent WAL archive
-destination, measured peak capacity and a verified restore chain exist.
+changed by the agent.
+
+PITR is a separately governed enhancement and never blocks a release. Enabling
+it still needs:
+
+1. a WAL archive destination independent of the database disk, sized from the
+   measured WAL rate at peak;
+2. a base backup taken with archiving on, whose chain to the archive is
+   verified;
+3. a restore of that chain to a chosen time in an isolated instance, with the
+   ledger and table counts compared;
+4. monitoring of archive failures, and an owner decision recorded in
+   `docs/project-status.json`.
+
+Until then the recovery points are the scheduled and pre-migration logical
+points above, at most `backup_schedule_hours` apart.
 
 ### Rollback
 
@@ -198,8 +268,9 @@ to isolated roots first, following [the recovery runbook](../recovery.md).
 1. Copy `infrastructure/release/release-agent.example.json` to an owner-only
    file outside any checkout and fill in absolute paths. The runtime
    environment is the trusted owner-only file the services source.
-2. Enroll at least one always-available independent Restic destination. The NTC
-   drive can be a second destination.
+2. Create the local repository: an owner-only directory outside every protected
+   path, an owner-only password file outside it, `restic init`, and its ID in
+   the config. Add the NTC enrollment as a `copy` destination.
 3. Run `python -m scripts.release_agent --config CONFIG install --baseline SHA`
    from a trusted checkout with a merged, CI-passing `main` commit. It prepares
    that release and points `current` at it.
