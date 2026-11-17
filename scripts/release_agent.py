@@ -1027,8 +1027,9 @@ class ResticBackups:
             env={**os.environ, **self.environment},
         )
         assert reader.stdout is not None and listing.stdin is not None
-        copied, _ = stream_digest(reader.stdout, listing.stdin)
-        listing.stdin.close()
+        copied, _ = stream_digest(reader.stdout, listing.stdin, sink_may_stop=True)
+        with contextlib.suppress(BrokenPipeError):
+            listing.stdin.close()
         failed = reader.wait(timeout=3600) != 0 or listing.wait(timeout=600) != 0
         output.seek(0)
         contents = output.read().decode()
@@ -1153,12 +1154,25 @@ class ResticBackups:
 SNAPSHOT = re.compile(r"[0-9a-f]{64}")
 
 
-def stream_digest(source: IO[bytes], sink: IO[bytes]) -> tuple[str, int]:
-    digest, size = hashlib.sha256(), 0
+def stream_digest(
+    source: IO[bytes], sink: IO[bytes], sink_may_stop: bool = False
+) -> tuple[str, int]:
+    """Hash every byte of ``source`` while copying it to ``sink``.
+
+    ``pg_restore --list`` stops reading once it has the table of contents; with
+    ``sink_may_stop`` the rest of the stream is still read and hashed.
+    """
+    digest, size, open_sink = hashlib.sha256(), 0, True
     while chunk := source.read(1 << 20):
         digest.update(chunk)
-        sink.write(chunk)
         size += len(chunk)
+        if open_sink:
+            try:
+                sink.write(chunk)
+            except BrokenPipeError:
+                if not sink_may_stop:
+                    raise
+                open_sink = False
     return digest.hexdigest(), size
 
 

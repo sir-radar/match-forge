@@ -209,3 +209,21 @@ def test_local_repository_capacity_retention_and_copies(
     primary.chmod(0o750)
     with pytest.raises(Block, match="owner-only"):
         backups.available()
+
+
+def test_verification_hashes_the_whole_stream_after_the_lister_stops(tmp_path: Path) -> None:
+    import hashlib
+
+    from scripts.release_agent import stream_digest
+
+    payload = secrets.token_bytes(8 << 20)
+    source = tmp_path / "dump"
+    source.write_bytes(payload)
+    lister = subprocess.Popen(
+        ["head", "-c", "16"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL
+    )
+    assert lister.stdin is not None
+    with source.open("rb") as handle:
+        digest, size = stream_digest(handle, lister.stdin, sink_may_stop=True)
+    assert lister.wait(timeout=10) == 0
+    assert (digest, size) == (hashlib.sha256(payload).hexdigest(), len(payload))
