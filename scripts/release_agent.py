@@ -168,6 +168,7 @@ class Config:
     required_checks: tuple[str, ...] = ()
     branch: str = "main"
     verify_timeout_seconds: int = 240
+    drain_timeout_seconds: int = 300
     max_attempts: int = 3
     retry_seconds: int = 300
     restore_reserve_bytes: int = 20 * 1024**3
@@ -194,6 +195,7 @@ class Config:
             required_checks=tuple(value.get("required_checks", ())),
             branch=value.get("branch", "main"),
             verify_timeout_seconds=int(value.get("verify_timeout_seconds", 240)),
+            drain_timeout_seconds=int(value.get("drain_timeout_seconds", 300)),
             max_attempts=int(value.get("max_attempts", 3)),
             retry_seconds=int(value.get("retry_seconds", 300)),
             restore_reserve_bytes=int(value.get("restore_reserve_bytes", 20 * 1024**3)),
@@ -1470,7 +1472,7 @@ class Agent:
         running = self.state["running"]
         if running.get("verified"):
             return
-        versions = self.probe_all(running["sha"])
+        versions = self.probe_all(running["sha"], running["release_id"])
         if versions is None:
             raise Block(
                 "The services are not yet running the adopted baseline release from the"
@@ -1481,7 +1483,11 @@ class Agent:
             if record["kind"] == "BASELINE" and record["sha"] == running["sha"]:
                 record["gates"]["service"] = "PASS"
         running["migration_version"] = max(self.database.applied(), default=None)
-        self.event(None, "BASELINE_VERIFIED", f"Services report {running['sha']}.")
+        self.event(
+            None,
+            "BASELINE_VERIFIED",
+            f"Services report {running['sha']} ({running['release_id']}).",
+        )
 
     def new_record(self, sha: str, kind: str = "MERGE") -> dict[str, Any]:
         now = self.clock()
@@ -1781,13 +1787,14 @@ class Agent:
         added = record.get("added_migrations", [])
         pending = [v for v in added if v not in self.database.applied()]
         if pending:
-            if self.database.busy():
-                raise Block("Mutating work or a migration lock is active; migration waits.")
-            if record["writers_fenced"]:
+            if record["writers_fenced"] and not record.get("api_stopped"):
                 self.services.stop("api")
+                record["api_stopped"] = True
                 self.event(
                     record, "WRITERS_FENCED", "Stopped the API before an incompatible migration."
                 )
+            if self.database.busy():
+                self.drain_writers(record)
             self.database.migrate(self.release_dir(record["sha"]))
             applied = self.database.applied()
             if any(v not in applied for v in added):
@@ -1801,6 +1808,37 @@ class Agent:
             self.state["schema_sha"] = record["sha"]
         record["migration_version"] = max(self.database.applied(), default=None)
 
+    def drain_writers(self, record: dict[str, Any]) -> None:
+        """Pause the API's background work so a migration is never starved.
+
+        Scheduled syncs run inside the API most of the time, so waiting for a
+        quiet moment can wait forever. Stopping the API interrupts its runs the
+        same way every deploy does, and they run again on schedule. The deploy
+        step starts the API on the new release. If other work keeps the
+        database busy past the drain timeout, the API is restarted on the
+        current release and the step retries next cycle.
+        """
+        if not record.get("api_stopped"):
+            self.services.stop("api")
+            record["api_stopped"] = True
+            self.event(
+                record, "WRITERS_PAUSED", "Stopped the API so running work drains before migrating."
+            )
+            self.save()
+        for _ in range(max(1, self.config.drain_timeout_seconds // 5)):
+            if not self.database.busy():
+                return
+            self.sleep(5)
+        if self.database.busy():
+            if not record["writers_fenced"]:
+                self.services.restart("api")
+                record["api_stopped"] = False
+            raise Block(
+                "Database work outside the API is still active"
+                f" {self.config.drain_timeout_seconds} s after pausing the API;"
+                " migration retries next cycle."
+            )
+
     def after_failed_migration(self, record: dict[str, Any]) -> None:
         """Goose applies each file in its own transaction; restore service on what remains."""
         applied = set(self.database.applied())
@@ -1808,8 +1846,9 @@ class Agent:
         record["migrations_landed"] = landed
         effects = record.get("migration_effects", {})
         if all(effects[str(v)]["previous_build_compatible"] for v in landed):
-            if record.get("writers_fenced"):
+            if record.get("api_stopped") or record.get("writers_fenced"):
                 self.services.restart("api")
+                record["api_stopped"] = False
             record["gates"]["recovery"] = "PREVIOUS_RELEASE_SERVING"
         else:
             self.state["schema_sha"] = record["sha"]
@@ -1825,27 +1864,33 @@ class Agent:
             self.services.restart(name)
         self.event(record, "DEPLOYED", "Services restarted from the release directory.")
 
-    def probe_all(self, sha: str) -> dict[str, dict[str, Any]] | None:
+    def probe_all(self, sha: str, release_id: str) -> dict[str, dict[str, Any]] | None:
         versions = {}
         for name in ("api", "web"):
             version = self.services.probe(name)
-            if version is None or version.get("code_commit_sha") != sha:
+            if version is None or (version.get("code_commit_sha"), version.get("release_id")) != (
+                sha,
+                release_id,
+            ):
                 return None
             versions[name] = version
         return versions
 
-    def wait_for(self, sha: str) -> dict[str, dict[str, Any]] | None:
+    def wait_for(self, sha: str, release_id: str) -> dict[str, dict[str, Any]] | None:
         deadline = time.monotonic() + self.config.verify_timeout_seconds
         while True:
-            versions = self.probe_all(sha)
+            versions = self.probe_all(sha, release_id)
             if versions is not None or time.monotonic() >= deadline:
                 return versions
             self.sleep(3)
 
     def step_verify(self, record: dict[str, Any]) -> None:
-        versions = self.wait_for(record["sha"])
+        versions = self.wait_for(record["sha"], record["release_id"])
         if versions is None:
-            raise Fail("The new release did not become ready with the expected commit.")
+            raise Fail(
+                f"API and web did not both become ready with commit {record['sha']}"
+                f" and release ID {record['release_id']}."
+            )
         record["gates"]["service"] = "PASS"
         self.state["previous"] = self.state["running"]
         self.state["running"] = {
@@ -1855,7 +1900,9 @@ class Agent:
             "migration_version": record.get("migration_version"),
             "deployed_at": versions["api"].get("deployed_at"),
         }
-        self.finish(record, "SUCCEEDED", "Health, readiness and running commit verified.")
+        self.finish(
+            record, "SUCCEEDED", "Health, readiness, running commit and release ID verified."
+        )
 
     def recover(self, record: dict[str, Any], reason: str) -> None:
         record["gates"]["service"] = "FAIL"
@@ -1875,7 +1922,7 @@ class Agent:
                 self.services.restart(name)
         except Retry:
             pass
-        if self.wait_for(previous) is None:
+        if self.wait_for(previous, self.state["running"]["release_id"]) is None:
             record["gates"]["recovery"] = "ROLLBACK_FAILED"
             self.state["running"]["verified"] = False
             self.finish(

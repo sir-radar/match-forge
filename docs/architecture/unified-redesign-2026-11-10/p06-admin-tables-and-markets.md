@@ -468,7 +468,7 @@ project (`docker compose down -v` there) only after that session ends and with
 an owner go-ahead; the copy holds no unique data, since the post-deployment
 dump is newer.
 
-### Outstanding
+### Outstanding at the time of PR #289
 
 - Owner approval of the supervision design above before any `launchd` agent is
   installed or the `make dev` trees are stopped.
@@ -480,3 +480,86 @@ dump is newer.
   changing it needs an owner decision record.
 - Unchanged and outside P06: the storage inventory timeout and Resolution
   Center latency.
+
+
+## Phase 9 — managed release verification (17 November 2026)
+
+The one-time [launchd cutover](../../evidence/release-agent-installation-2026-11-17.json)
+superseded the proposal above. [PR #297](https://github.com/sir-radar/match-forge/pull/297)
+owns [automated release and recovery](../../operations/rollback-policy.md#automated-releases).
+A merge to main authorizes the unattended release. This follow-up uses the
+same agent, and its verifier requires both the commit and release ID from
+each service before accepting the baseline, a new release, or a rollback.
+
+- **Operating provenance.** The initial audit found one listener per service,
+  independent launchd jobs with KeepAlive, and no operating development
+  watcher. The API, web and agent ledger agreed on commit 7031bfe6 and release
+  r20261117T143145-7031bfe6 with migration 202611200200. The ledger recorded
+  CI, prepare, assess, deploy and verify for that commit without an operator
+  command. Expected process replacements are recorded in the agent ledger;
+  no operating service was deliberately stopped to test recovery.
+- **Operating reads.** Health and readiness returned 200. Release Admin
+  returned 403 without the trusted local Origin and 200 with it; the release
+  event stream emitted a release event. Data Sync, Market Readiness and Live
+  Sync completed server rendering in 0.94 s, 0.10 s and 0.71 s respectively
+  on the sampled reads. The API returned two 10-row pages of successful sync
+  runs with no overlap. Market Readiness returned 25 of 1,660 competitions
+  unfiltered and 25 of 115 matching “Premier”. The standings API returned
+  20 rows as PROVIDER_TABLE / PROVIDER_REPORTED for a football-data.org
+  competition and 9 as CALCULATED_FROM_RESULTS /
+  DEFAULT_POINTS_UNVERIFIED_RULES for a calculated competition. The
+  settlement preview for 16 November returned 200 with 1,740 selections; it
+  did not run settlement.
+- **Recovery evidence.** The retained post-deployment logical dump still
+  matches its SHA-256. All 169 table names and the sorted data census match
+  the recorded restore, excluding each query's capture timestamp. The
+  recorded restore log is empty. This is post-deployment logical recovery
+  evidence; the missed pre-release check remains part of the incident.
+  Operating archive mode and PITR were off at the audit. The agent's encrypted
+  internal SSD backup repository, its NTC copy and the governed recovery point
+  have the separate scopes described in the rollback policy.
+- **Cache and cost.** One operating sample returned sync runs in 0.12 s while
+  serving stale coverage during refresh. The process reported 11 hits,
+  6 stale responses, 7 computations averaging 7.1 s, no computation errors,
+  and one Redis error. Redis was reachable, using about 1.6 MB of 128 MiB with
+  volatile-lru and zero evictions. Neither this snapshot nor the disposable
+  restore reproduces the conditions of the earlier 41 s operating
+  computation. The same SQL took 4.1 s and 6.7 s on the disposable restore
+  (916,723 history decisions, 359,921 eligible rows). The latest-decision
+  scan dominated; projecting only the two columns used later cut temporary
+  writes from 7,765 to 3,412 blocks but took 6.2 s and 16.9 s. No query change
+  is justified by those timings.
+
+### Observation and acceptance
+
+Read-only sampling began at 15:04 UTC on 17 November. It records the running
+SHA and ID, launchd PIDs, readiness, sample HTTP status and latency, cache
+counters, provider runs and Data Sync SSR in the task worktree's
+.local/logs/p06-observation.jsonl. Correlate samples with the operating
+agent ledger and service logs. Sampled requests do not establish a system-wide
+HTTP error rate, and a host sleep or stopped collector can leave gaps.
+
+For closure, retain 24 hours of comparable observations. Verify matching
+provenance around each planned replacement, investigate unplanned restarts,
+readiness failures, 5xx responses or sync-runs timeouts, and verify enabled
+providers continue at their configured cadence. Check coverage is available
+within one minute when recalculation is required, that cache compute errors
+and evictions do not increase on a healthy interval, and that Redis stays
+within 128 MiB. Record recoverable failures and their duration separately.
+Compare latency by release and cache state before attributing a regression.
+A release that changes a measured behavior starts a new baseline for that
+behavior. Normal merges continue to release during observation.
+
+**Disposition: partially verified.** The 24-hour window and acceptance
+decision are pending. Submit the completed observation and remaining recovery
+limits to the owner for a status decision under [ADR 0004](../../adr/0004-project-status-v2-owner-decisions.md).
+The audit does not change the tracked P06-01 authorization or enable later
+work. Storage inventory timeouts and Resolution Center latency remain separate.
+
+The legacy P06 worktrees were already
+[archived or removed](../../operations/storage-cleanup-2026-11-17.md).
+The 12 GB football_p06_restore still exists in the matchforge-p06-wt
+PostgreSQL volume; this audit used it for a read-only query plan and did not
+remove it. Retain the logical dump, restore evidence and Gate A–D point.
+Verify active consumers and obtain a separate cleanup decision before
+removing the legacy database or its Compose volumes.
