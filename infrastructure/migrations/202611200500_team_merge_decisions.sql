@@ -138,8 +138,13 @@ DO $$ BEGIN
     END IF;
 END $$;
 -- +goose StatementEnd
-DROP TABLE football.product_team_merge_decisions CASCADE;
-DROP FUNCTION football.product_team_merge_at(uuid, timestamptz);
-DROP FUNCTION football.product_team_merge_current(uuid, timestamptz);
+-- Dependants first: the table's row type is the return type of
+-- product_team_merge_current, so the table cannot go before it.
+DROP TRIGGER validate_product_team_merge ON football.product_team_merge_decisions;
+DROP TRIGGER reject_product_team_merge_change ON football.product_team_merge_decisions;
+DROP TRIGGER reject_product_team_merge_truncate ON football.product_team_merge_decisions;
 DROP FUNCTION football.validate_product_team_merge();
 DROP FUNCTION football.reject_product_team_merge_change();
+DROP FUNCTION football.product_team_merge_at(uuid, timestamptz);
+DROP FUNCTION football.product_team_merge_current(uuid, timestamptz);
+DROP TABLE football.product_team_merge_decisions;
