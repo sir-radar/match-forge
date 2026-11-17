@@ -102,7 +102,7 @@ jobs:
         run: pnpm exec playwright install --only-shell chromium
 
       - name: Install checksum-pinned Restic
-        if: inputs.shard == 'storage-a'
+        if: inputs.shard == 'storage'
         run: python3 scripts/install_restic.py
 
       - name: Create ephemeral CI environment

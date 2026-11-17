@@ -140,12 +140,33 @@ jobs:
         env:
           NUMERICAL: ${{ needs.changes.outputs.numerical }}
         run: |
+          set -euo pipefail
+          export PYTEST_ADDOPTS='--durations=10 -rs'
           case "$NUMERICAL" in
-            true) export PYTEST_ADDOPTS='--durations=10 -rs' ;;
-            false) export PYTEST_ADDOPTS='--durations=10 -rs -m "not numerical"' ;;
+            false)
+              export PYTEST_ADDOPTS="$PYTEST_ADDOPTS -m 'not numerical'"
+              make test-coverage
+              exit
+              ;;
+            true) ;;
             *) exit 1 ;;
           esac
-          make test-coverage
+
+          # Use separate coverage data and pytest caches on the same runner.
+          coverage_dir=$(mktemp -d "$PWD/.local/ci-coverage.XXXXXX")
+          trap 'rm -rf "$coverage_dir"' EXIT
+          export COVERAGE_FILE="$coverage_dir/.coverage"
+          uv run --locked --no-sync coverage run --parallel-mode -m pytest \
+            --ignore=tests/integration -m 'not numerical' -o "cache_dir=$coverage_dir/ordinary" &
+          ordinary_pid=$!
+          numerical_status=0
+          uv run --locked --no-sync coverage run --parallel-mode -m pytest \
+            --ignore=tests/integration -m numerical -o "cache_dir=$coverage_dir/numerical" ||
+            numerical_status=$?
+          wait "$ordinary_pid"
+          test "$numerical_status" -eq 0
+          uv run --locked --no-sync coverage combine
+          uv run --locked --no-sync coverage report --skip-covered
 
   go:
     name: Go checks and integration build
@@ -191,7 +212,7 @@ jobs:
         run: ':'
 
       - name: Restore pinned Goose
-        if: (contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-a') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-b') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live'))
+        if: (contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'go-serving') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live'))
         id: goose-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -199,7 +220,7 @@ jobs:
           key: go-tools-${{ runner.os }}-${{ runner.arch }}-go-1.27.3-goose-3.27.1
 
       - name: Install pinned Goose
-        if: (contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-a') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-b') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live')) && steps.goose-cache.outputs.cache-hit != 'true'
+        if: (contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'go-serving') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live')) && steps.goose-cache.outputs.cache-hit != 'true'
         env:
           GOBIN: ${{ github.workspace }}/.tools/bin
         run: go install github.com/pressly/goose/v3/cmd/goose@v3.27.1
@@ -222,15 +243,15 @@ jobs:
         run: make build-go
 
       - name: Validate migration files
-        if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-a')
+        if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage')
         run: make lint-migrations
 
       - name: Package integration build
-        if: (contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-a') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-b') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live'))
+        if: (contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'go-serving') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live'))
         run: tar -czf .local/ci-integration.tar.gz .local/bin/football-api .local/bin/matchforge-storage .tools/bin/goose
 
       - name: Upload integration build
-        if: (contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-a') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-b') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live'))
+        if: (contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'go-serving') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live'))
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ci-integration
@@ -350,15 +371,33 @@ jobs:
           path: .local/dependency-audit
           retention-days: 7
 
-      - name: Check frontend lint, types, unit tests and build
-        run: make web-lint web-test web-build
+      - name: Check frontend and install Chromium and WebKit
+        timeout-minutes: 24
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .local
+          (
+            cd web
+            bash ../.github/scripts/install-playwright-deps.sh chromium webkit
+            pnpm exec playwright install --only-shell chromium webkit
+          ) > .local/playwright-setup.log 2>&1 &
+          browser_setup=$!
+          build_status=0
+          make web-lint web-test web-build || build_status=$?
+          browser_status=0
+          wait "$browser_setup" || browser_status=$?
+          cat .local/playwright-setup.log
+          test "$build_status" -eq 0 && test "$browser_status" -eq 0
 
       - name: Package frontend build
+        if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live')
         run: |
           mkdir -p .local
           tar --exclude=web/.next/cache -czf .local/ci-frontend.tar.gz web/.next
 
       - name: Upload frontend build
+        if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ci-frontend
@@ -369,64 +408,25 @@ jobs:
           overwrite: true
           retention-days: 7
 
-  browser:
-    needs: [changes, frontend]
-    if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'browser')
-    name: Standalone browser and accessibility checks
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-
-      - name: Set up locked frontend environment
-        id: frontend-setup
-        uses: ./.github/actions/setup-frontend
-
-      - name: "Cache (pnpm): ${{ steps.frontend-setup.outputs.cache-hit == 'true' && 'hit' || 'miss' }}"
-        run: ':'
-
-      - name: Download frontend build
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: ci-frontend
-          path: .local
-
-      - name: Unpack frontend build
-        run: tar -xzf .local/ci-frontend.tar.gz
-
-      - name: Install Playwright system packages
-        timeout-minutes: 15
-        working-directory: web
-        run: bash ../.github/scripts/install-playwright-deps.sh chromium webkit
-
-      - name: Install Playwright browsers
-        timeout-minutes: 4
-        working-directory: web
-        run: pnpm exec playwright install --only-shell chromium webkit
-
       - name: Run standalone browser and accessibility checks
         working-directory: web
         run: pnpm test:e2e
 
-  storage-a:
-    name: Integration (storage-a)
+  storage:
+    name: Integration (storage)
     needs: [changes, go]
-    if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-a')
+    if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage')
     uses: ./.github/workflows/ci-integration.yml
     with:
-      shard: storage-a
+      shard: storage
 
-  storage-b:
-    name: Integration (storage-b)
+  go-serving:
+    name: Integration (Go serving)
     needs: [changes, go]
-    if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-b')
+    if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'go-serving')
     uses: ./.github/workflows/ci-integration.yml
     with:
-      shard: storage-b
+      shard: serving
 
   live:
     name: Integration (live)
@@ -466,7 +466,7 @@ jobs:
   check:
     # Scheduled results must never satisfy the release agent's check on main.
     name: ${{ github.event_name == 'schedule' && 'Scheduled verification' || 'Deterministic checks' }}
-    needs: [changes, python, go, rust, frontend, browser, live, storage-a, storage-b, rehearsal]
+    needs: [changes, python, go, rust, frontend, live, storage, go-serving, rehearsal]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2

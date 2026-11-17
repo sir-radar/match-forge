@@ -12,8 +12,8 @@ class Job(TypedDict):
     outputs: dict[str, str]
 
 
-FULL = frozenset({"python", "go", "rust", "frontend", "browser", "live", "storage-a", "storage-b"})
-JOBS = FULL | {"rehearsal"}
+FULL = frozenset({"python", "go", "rust", "frontend", "live", "storage"})
+JOBS = FULL | {"go-serving", "rehearsal"}
 
 
 def verify(needs: dict[str, Job], event: str) -> bool:
@@ -64,7 +64,7 @@ def verify_selection(outputs: dict[str, str], selected: set[str], event: str) ->
         "documentation-only",
         "component-selection",
     }
-    required = JOBS if event == "schedule" else FULL
+    required = FULL | {"rehearsal"} if event == "schedule" else FULL
     if require_full and selected != required:
         raise ValueError("Full CI plan is missing required jobs")
     verify_options(outputs, selected, require_full)
