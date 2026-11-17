@@ -18,7 +18,7 @@ const BATCH_VIEWS: ResolutionView[] = ["identity", "fixtures"];
 const VIEW_NOTES: Partial<Record<ResolutionView, string>> = {
   external: "External prediction associations are external-only. Reviewing one never changes canonical fixtures, teams or provider mappings, and does not need an internal forecast.",
   results: "Missing results are recovered by the result-recovery worker through authorized providers, reusing retained evidence first. A finished request is not a recovered result: each row shows the verified outcome.",
-  missing: "Registered source files are checked for presence and size here; opening a case verifies the checksum. Recovery only accepts bytes that match the original registration.",
+  missing: "Registered source files are checked for presence and size here; opening a case verifies the checksum. Recovery requires bytes that match the original registration. Recorded synthetic retirements stay out of this queue.",
   parity: "Rechecks verify retained comparison evidence. They never establish full production-scope parity and never change cutover readiness.",
   cutover: "Production switching is blocked for every stage. Only isolated rehearsals on a disposable database are available, and a rehearsal is never acceptance.",
   history: "Every decision, mapping change and recovery request is kept. Open an entry for its evidence and outcome.",

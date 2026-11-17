@@ -1158,11 +1158,16 @@ paths:
         Read-only current cases and recorded decisions from existing identity,
         fixture, source, result-recovery and migration owners. Each row carries
         a plain-language problem and next step. File listings check registered
-        file presence and size; case details verify checksums and full dataset
-        integrity and add the action-discovery guidance. results lists missing
-        final results from the result-recovery owner. overview returns
-        authoritative counts by category and prioritized next actions; a failed
-        section is listed in errors and its counts are null, never zero.
+        file presence and size and omit exact registrations with recorded
+        synthetic retirements. Case details verify checksums and full dataset
+        integrity and add the action-discovery guidance. External cases omit
+        predictions with a current verified association. Results use current
+        provider routes and distinguish a postponed fixture, an unpublished
+        result, a missing provider record, and an access restriction. Overview
+        counts describe the generated_at snapshot; a complete snapshot may be
+        reused for up to one minute. A failed section is listed in errors and
+        its counts are null, never zero. Case lists, details and approval
+        previews do not use the overview cache.
         Migration results report checksum-verified tracked evidence, not a new
         parity run. Errors carry a stable code and a retryable flag.
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]

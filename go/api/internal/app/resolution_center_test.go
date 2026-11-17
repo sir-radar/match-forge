@@ -147,3 +147,56 @@ func TestResolutionBatchRejectsOverflow(t *testing.T) {
 		t.Fatal("unbounded batch accepted")
 	}
 }
+
+type overviewResolutionStub struct {
+	syncRunnerStub
+	results []resolutionResult
+	views   []string
+}
+
+func (runner *overviewResolutionStub) Resolution(_ context.Context, request resolutionRequest) (resolutionResult, error) {
+	result := runner.results[len(runner.views)]
+	runner.views = append(runner.views, request.View)
+	return result, nil
+}
+
+func TestReadCacheRedisResolutionOverviewLeavesCasesFresh(t *testing.T) {
+	cache, _ := testRedisCache(t)
+	key := resolutionOverviewPolicy.key()
+	ctx := context.Background()
+	if err := cache.client.Del(ctx, key).Err(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cache.client.Del(ctx, key).Err() })
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	partial := resolutionResult{StatusCode: http.StatusOK, Data: json.RawMessage(
+		`{"generated_at":"` + at + `","errors":{"fixtures":{"code":"timeout"}}}`)}
+	complete := resolutionResult{StatusCode: http.StatusOK, Data: json.RawMessage(
+		`{"generated_at":"` + at + `","errors":{},"categories":[],"sections":{},"priorities":[]}`)}
+	detail := resolutionResult{StatusCode: http.StatusNotFound, Code: "case_not_found"}
+	runner := &overviewResolutionStub{results: []resolutionResult{partial, complete, detail, detail}}
+	application := NewWithSyncRunner(Config{AllowedOrigin: "http://127.0.0.1:3000"},
+		quietLogger(), readinessStub{}, unavailableProductStore{}, runner)
+	application.cache = cache
+
+	for _, check := range []struct {
+		path   string
+		status int
+		field  string
+	}{
+		{"overview", http.StatusOK, `"timeout"`},
+		{"overview?page_size=50", http.StatusOK, `"categories"`},
+		{"overview", http.StatusOK, `"categories"`},
+		{"detail", http.StatusNotFound, `"case_not_found"`},
+		{"detail", http.StatusNotFound, `"case_not_found"`},
+	} {
+		response := httptest.NewRecorder()
+		application.Handler().ServeHTTP(response, localAdminTestRequest(http.MethodGet, "/v1/admin/resolution/"+check.path, nil))
+		if response.Code != check.status || !strings.Contains(response.Body.String(), check.field) {
+			t.Fatalf("%s: %d %s", check.path, response.Code, response.Body)
+		}
+	}
+	if got := strings.Join(runner.views, ","); got != "overview,overview,detail,detail" {
+		t.Fatalf("bridge calls: %s", got)
+	}
+}

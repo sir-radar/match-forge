@@ -98,7 +98,9 @@ export function parseOverview(value: unknown): Overview {
     return { priority: integer(item.priority), tab, filters: Object.fromEntries(Object.entries(record(item.filters)).map(([key, entry]) => [key, string(entry, "filter")])), count: integer(item.count), title: string(item.title, "title"), action: string(item.action, "action"), why: string(item.why, "why") };
   });
   const errors = Object.fromEntries(Object.entries(record(data.errors)).map(([key, entry]) => { const error = record(entry); return [key, { code: string(error.code, "code"), error: string(error.error, "error"), retryable: Boolean(error.retryable) }]; }));
-  return { generated_at: string(data.generated_at, "generated_at"), scope: string(data.scope, "scope"), categories, priorities, errors };
+  const generated_at = string(data.generated_at, "generated_at");
+  if (!Number.isFinite(Date.parse(generated_at))) fail("invalid overview timestamp");
+  return { generated_at, scope: string(data.scope, "scope"), categories, priorities, errors };
 }
 
 function parsePreview(value: unknown): Preview {

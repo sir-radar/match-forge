@@ -17,6 +17,7 @@ from football.product.external_prediction_recovery import (
     settle_pending_predictions,
 )
 from football.product.external_predictions import ImportedPrediction, import_predictions
+from football.product.resolution_cases import case_page
 from psycopg.errors import RaiseException
 from psycopg.rows import dict_row
 
@@ -277,6 +278,22 @@ def test_verified_binding_is_never_replaced(database):
         c.execute("SELECT football.authorize_worker_publication()")
         assert not refresh_contextual_association(c, UUID(int=8191))
     assert decisions(database, UUID(int=8191)) == []
+
+    # A stale diagnostic can precede a verified binding in production. Retain
+    # its history while keeping it off the current resolution list.
+    prediction = UUID(int=8191)
+    with psycopg.connect(database) as c:
+        c.execute("SELECT football.authorize_worker_publication()")
+        c.execute(
+            """INSERT INTO football.external_prediction_context_matches
+            (prediction_id,policy_version,basis,classification,reason,candidate_fixture_ids,
+             evidence,evidence_sha256)
+            VALUES(%s,'V','POLICY','UNMATCHED','NO_CORRESPONDING_FIXTURE','{}','{}',%s)""",
+            (prediction, "d" * 64),
+        )
+    with psycopg.connect(database) as c:
+        assert case_page(c, "external", {"status": "UNMATCHED"})["total"] == 0
+    assert decisions(database, prediction)[0]["classification"] == "UNMATCHED"
 
 
 def test_contextual_match_cannot_name_a_quarantined_fixture(database):
