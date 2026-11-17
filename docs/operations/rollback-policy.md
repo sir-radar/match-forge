@@ -14,6 +14,12 @@ See [simulation failure runbook](runbooks/simulation-failure.md), and [capabilit
 
 ## Classify the exact release
 
+The owner's 17 November 2026 instruction makes a merge into `main` the complete
+authorization to release that commit. The [release agent](#automated-releases)
+runs the classification below automatically. `release_preflight` remains a
+read-only diagnostic for operators; its owner-approval outcomes no longer gate
+normal releases.
+
 Run `python -m scripts.release_risk --deployed <sha> --candidate <sha>` from
 a trusted checkout. Both arguments are full Git commit SHAs. Use the deployed
 build identity, not a local branch name. An unknown release or non-descendant
@@ -96,51 +102,114 @@ reason and PITR observation. It blocks a ready record for a different running
 build and labels all results as recorded observations. The release decision
 and the full evidence stay in the protected operator release records.
 
-## Prepare and start a controlled application release
+## Automated releases
 
-Keep the operating processes outside the development checkout. `make dev` is a
-development command. Its Go watcher and Next development server can reload
-changed files immediately. Until an approved cutover replaces both operating
-processes, do Git work that changes files in an isolated checkout.
+`scripts/release_agent.py` releases every merge into `main` without manual
+approval, commands or restarts. A launchd job runs one cycle a minute. A file
+lock serializes cycles, and the state, append-only ledger and logs live in
+`.local/release-agent/` of the operating workspace.
 
-From a trusted checkout with the pinned toolchain installed, run
-`scripts/prepare_release.sh FULL_COMMIT RELEASES_ROOT RUNTIME_WORKSPACE`. Use
-the existing protected releases directory and pass the operating workspace
-that contains the existing `.local` state as the third argument. It builds
-a detached copy at `RELEASES_ROOT/FULL_COMMIT` and leaves an incomplete copy unusable if
-the build fails. It does not read operating secrets or start any service.
-Keep prepared copies under operator control. Never pull into a release copy.
-Backups continue to read previously registered originals and private policy
-files from the operating workspace. Their application archive comes from the
-detached release, and the backup still verifies every captured checksum.
-Storage inventory and cleanup review continue to use the operating workspace.
-Retain the previous approved copy until application rollback has been verified.
+Each cycle fetches `main` into a private mirror and records every new
+first-parent commit, so release history is never lost. It deploys the newest
+commit whose required CI checks passed for that exact SHA and marks older
+pending commits superseded. Newer merges queue until the running release
+finishes. GitHub or network outages are recorded and retried. A release
+interrupted by a crash or host restart resumes at its recorded step because
+every step is idempotent.
 
-Run the documented preflight against the intended database. An unidentified
-legacy binary blocks the normal gate. An initial cutover from that binary
-requires an explicit owner decision and a separately identified, compatible
-rollback artifact. A checkout SHA or process start time cannot establish the
-legacy build's identity.
+| Step | What runs | On failure |
+| --- | --- | --- |
+| CI | Required check runs for the merged SHA (`required_checks`) | Waits while pending; a failed check fails that commit |
+| Prepare | `prepare_release.sh` from the mirror; writes `.build/authorization.json` | Sets an incomplete build aside and retries with backoff, then fails |
+| Assess | `release_risk` with the merged PR as the code review; migration ledger check | Undeclared data changes fail; an unexplained ledger blocks |
+| Backup | Encrypted, checksum-verified release point when migrations exist | Blocks while no independent destination is reachable |
+| Migrate | Goose from the release copy, after a busy-work check | Keeps or restarts the previous release; fails the commit |
+| Deploy | Points `current` at the release and restarts both services | Retries, then recovers as below |
+| Verify | `/readyz`, API `/version` and web `/api/version` report the SHA | Rolls back when safe, otherwise requires a forward fix |
 
-After approval, run `scripts/start_release.sh api RELEASE_DIR RUNTIME_ENV
-OWNER_APPROVAL` and `scripts/start_release.sh web RELEASE_DIR RUNTIME_ENV
-OWNER_APPROVAL` as the operating service user. Start one instance of each on
-the designated operating ports. Use the existing absolute data and storage
-policy paths in the protected runtime environment. Keep the existing Compose
-project identity so the backup worker resolves the same database and volume.
-The runtime environment is a trusted owner-only shell file. The separate
-owner-only JSON approval includes `operation` set to `DEPLOY_APPLICATION`,
-the full `candidate_sha`, the owner decision `reference` and an offset-aware
-`expires_at`. The launcher authorizes starting that artifact within the
-recorded window. Arrange any later restart under the approved operating
-procedure. The launcher does not migrate the database, apply a backup or
-change archive settings.
+A failed or blocked step is never recorded as successful. Admin → Releases
+streams the state over Server-Sent Events: running version, latest merge,
+gate results, retries, rollback outcomes, backup points and recovery readiness.
+Admin is for investigation only; releases do not wait for it.
 
-Immediately check API `/healthz`, `/readyz`, and `/version`, plus web
-`/api/version` and the Admin Backup & Recovery page. Both version responses
-must report the approved SHA and version. Each reports its own UTC launch
-timestamp in `deployed_at`. Record the responses with the release manifest.
-Check the applied migration set, verified backup scope and sync health against
-the preflight. Stop on mismatch or regression. For application rollback, use
-an independently approved prior prepared release and the same checks with the
-current schema.
+### Migrations
+
+The merge authorizes the migrations it contains. Each new Goose file declares
+its effect in a reviewed comment before `-- +goose Up`:
+
+```sql
+-- matchforge-release: {"effect": "ADDITIVE_MIGRATION", "previous_build_compatible": true, "reason": "Adds a nullable reporting column."}
+```
+
+`effect` is `ADDITIVE_MIGRATION`, `DATA_MUTATION` or `DESTRUCTIVE`;
+`DESTRUCTIVE` also needs `"irreversible": true`. A single nullable column needs
+no declaration. SQL inspection still applies: a data-changing statement cannot
+be declared additive, and data changes without a declaration fail closed.
+New versions must sort after every applied version.
+
+- Additive migrations need a checksum-verified release point. Data mutation and
+  destructive migrations also need an isolated restore rehearsal in a
+  network-less PostgreSQL container that matches tables and the migration ledger.
+- `previous_build_compatible: false` stops the API before migrating and makes
+  application rollback unavailable. A failure then needs a forward fix, which
+  the next merge releases automatically. Reverse migrations never run.
+- Applied versions that the source does not contain block releases until
+  `infrastructure/release/applied-only-migrations.json` lists each version
+  with a `reason` and `reference`, reviewed in a PR.
+
+`start_release.sh` refuses to start a build while its migrations are pending,
+or when the database has applied versions the build does not ship. The only
+exceptions are versions the agent recorded as compatible with that build and
+reviewed dispositions. Both services report the commit, version, build time,
+release ID and launch time. The API also reports the migration version.
+
+### Backups and recovery readiness
+
+Code-only releases need no new backup: application rollback restores code and
+keeps every write. Before any migration, the agent streams a `pg_dump` into an
+encrypted Restic snapshot tagged `matchforge-release-point`. It then reads the
+snapshot back, compares its SHA-256 and lists the archive, which must include
+the Goose ledger. The point covers the database only and records the governed
+recovery point and its documented exclusions for files.
+
+Destinations are tried in configured order. `RESTIC_REPOSITORY` destinations
+(for example SFTP, S3 or REST servers) must be marked independent, match their
+enrolled repository ID and must not share a filesystem with the operating
+workspace. `ENROLLED_DRIVE` uses the existing NTC drive enrollment. When none is
+reachable, migration releases block and code-only releases continue. The agent
+never expires or deletes snapshots and checks free space before a rehearsal.
+
+Each cycle samples the WAL position, archive counters and the latest governed
+recovery point, and publishes the measured WAL rate. Archive mode is not
+changed by the agent; PITR stays disabled until an independent WAL archive
+destination, measured peak capacity and a verified restore chain exist.
+
+### Rollback
+
+Verification failure rolls the application back to the previous prepared
+release when every applied migration is compatible with it. The database and
+all writes are kept. Otherwise the release fails with
+`FORWARD_RECOVERY_REQUIRED` and the next merged fix is released. Data
+recovery from a release point or governed point is never automatic; restore it
+to isolated roots first, following [the recovery runbook](../recovery.md).
+
+### One-time setup
+
+1. Copy `infrastructure/release/release-agent.example.json` to an owner-only
+   file outside any checkout and fill in absolute paths. The runtime
+   environment is the trusted owner-only file the services source.
+2. Enroll at least one always-available independent Restic destination. The NTC
+   drive can be a second destination.
+3. Run `python -m scripts.release_agent --config CONFIG install --baseline SHA`
+   from a trusted checkout with a merged, CI-passing `main` commit. It prepares
+   that release and points `current` at it.
+4. Run `render-launchd --output DIR`, copy the three property lists to
+   `~/Library/LaunchAgents`, stop the development watchers that serve the
+   operating ports, and bootstrap the jobs once with `launchctl bootstrap`.
+5. The first cycle verifies that both services report the baseline SHA. Later
+   releases need no further action.
+
+After setup, `make dev` refuses to run in the operating workspace. Develop in a
+separate worktree whose `.env` uses its own database and ports
+(`MATCHFORGE_DEV_ISOLATED=true`). Git pulls in any checkout do not affect the
+services, which run from immutable per-SHA copies.

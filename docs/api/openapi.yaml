@@ -778,6 +778,24 @@ paths:
         '403': { description: Administrative access denied }
         '409': { description: Preflight blocked or conflicting bulk work }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/admin/releases:
+    get:
+      operationId: releaseStatus
+      summary: Automated release state recorded by the local release agent
+      description: Read-only projection of `.local/release-agent/state.json` under the API repository root. Returns the serving API commit and whether it matches the deployed release, the running and previous releases, the latest merged commit, up to 50 releases newest first with CI, backup, migration, service and recovery gates, retries, outcomes and recent events, agent freshness (`STALE` after five minutes without a cycle), and recovery readiness (governed point, WAL rate, archive counters, PITR). `installed` is false with a message when no agent state is readable. Merges authorize releases; nothing here starts or approves one.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      responses:
+        '200': { description: Release state, content: { application/json: { schema: { type: object, required: [installed, serving_commit, serving_matches, running, previous, latest_merged, releases, agent, recovery] } } } }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+  /v1/admin/releases/events:
+    get:
+      operationId: releaseEvents
+      summary: Server-Sent Events for release state
+      description: Emits `release` with the same body as `GET /v1/admin/releases` on connect and whenever the agent rewrites its state, with keep-alive comments while quiet. Exempt from the JSON request deadline; the stream ends after at most ten minutes and the browser reconnects.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      responses:
+        '200': { description: text/event-stream of release events, content: { text/event-stream: { schema: { type: string } } } }
+        '403': { $ref: '#/components/responses/AdminDenied' }
   /v1/admin/backup/preview:
     post:
       operationId: previewManualBackup
