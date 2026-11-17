@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
@@ -19,65 +18,6 @@ import (
 // QuarantineDirectory is created inside each managed root so that quarantine is
 // an atomic same-device rename that never leaves the declared root.
 const QuarantineDirectory = ".matchforge-quarantine"
-
-// measureCache keeps bounded tree measurements between requests. A refresh drops it.
-type measureCache struct {
-	mu      sync.Mutex
-	entries map[string]treeMeasure
-}
-
-type treeMeasure struct {
-	logical, allocated int64
-	entries            int
-	complete           bool
-	errors             []string
-	at                 time.Time
-}
-
-var measurements = measureCache{entries: map[string]treeMeasure{}}
-
-const measureTTL = 15 * time.Minute
-
-// InvalidateMeasurements forces the next listing to re-measure every tree.
-func InvalidateMeasurements() {
-	measurements.mu.Lock()
-	measurements.entries = map[string]treeMeasure{}
-	measurements.mu.Unlock()
-}
-
-func measureTree(ctx context.Context, path string, maxEntries int, budget time.Duration) treeMeasure {
-	key := path
-	measurements.mu.Lock()
-	cached, ok := measurements.entries[key]
-	measurements.mu.Unlock()
-	if ok && time.Since(cached.at) < measureTTL {
-		return cached
-	}
-	limited, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	p := Policy{MaxEntries: maxEntries}
-	s := scanCount{Errors: []string{}, seen: map[[2]uint64]bool{}}
-	m := treeMeasure{at: time.Now()}
-	handle, err := os.OpenRoot(path)
-	if err != nil {
-		m.errors = []string{err.Error()}
-		return m
-	}
-	defer handle.Close()
-	err = fs.WalkDir(handle.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
-		return s.visit(limited, p, entry, name, err)
-	})
-	if err != nil {
-		s.recordError(err.Error())
-	}
-	m.logical, m.allocated, m.entries = s.Logical, s.Allocated, s.Entries
-	m.complete = s.ErrorCount == 0
-	m.errors = s.Errors
-	measurements.mu.Lock()
-	measurements.entries[key] = m
-	measurements.mu.Unlock()
-	return m
-}
 
 // processDirectories returns the working directories of the current user's
 // processes, so a worktree or directory in active use is never removed.
@@ -147,7 +87,7 @@ func ListFilesystem(ctx context.Context, p Policy, protections map[string][]stri
 			r.finish()
 			result = append(result, r)
 		}
-		result = append(result, quarantinedFiles(root, quarantined, now)...)
+		result = append(result, quarantinedFiles(ctx, root, quarantined, now)...)
 	}
 	return result
 }
@@ -165,11 +105,10 @@ func assessFile(ctx context.Context, p Policy, root ManagedRoot, path string, ro
 	}
 	protectFile(&r, p, protections, cwds)
 	m := measureFile(ctx, info, path, p.MaxEntries, budget)
-	r.LogicalBytes, r.AllocatedBytes, r.Complete = &m.logical, &m.allocated, m.complete
+	recordMeasure(&r, m)
 	r.Details["entries"] = m.entries
 	r.Details["measurement"] = "allocated bytes, hard links once; APFS clones may share extents"
-	if !m.complete {
-		r.classify(ReviewRequired, "measurement incomplete; size is a lower bound")
+	if !m.complete && !m.pending {
 		r.Details["measurement_errors"] = m.errors
 	}
 	r.Details["modified_at"] = info.ModTime().UTC()
@@ -233,7 +172,7 @@ func measureFile(ctx context.Context, info os.FileInfo, path string, maxEntries 
 	return treeMeasure{logical: info.Size(), allocated: blocks * 512, entries: 1, complete: true}
 }
 
-func quarantinedFiles(root ManagedRoot, quarantined map[string]QuarantineInfo, now time.Time) []ManagedResource {
+func quarantinedFiles(ctx context.Context, root ManagedRoot, quarantined map[string]QuarantineInfo, now time.Time) []ManagedResource {
 	var result []ManagedResource
 	for key, q := range quarantined {
 		if !strings.HasPrefix(key, "filesystem:") || !strings.HasPrefix(q.QuarantineLocation, filepath.Join(root.Path, QuarantineDirectory)+string(filepath.Separator)) {
@@ -244,15 +183,21 @@ func quarantinedFiles(root ManagedRoot, quarantined map[string]QuarantineInfo, n
 			IdentityKey: key, ObservedAt: now, Purpose: "QUARANTINED", Quarantine: &q, Complete: true,
 			Details: map[string]any{"managed_root": root.Path}}
 		if info, err := os.Lstat(q.QuarantineLocation); err == nil {
-			m := treeMeasure{}
+			m := treeMeasure{complete: true}
 			if info.IsDir() {
-				m = measureTree(context.Background(), q.QuarantineLocation, 5_000_000, 30*time.Second)
+				m = measureTree(ctx, q.QuarantineLocation, 5_000_000, 30*time.Second)
 			} else {
 				m.allocated = info.Sys().(*syscall.Stat_t).Blocks * 512
 				m.logical = info.Size()
 			}
-			r.LogicalBytes, r.AllocatedBytes = &m.logical, &m.allocated
-			r.classify(Eligible, "quarantined; restorable until purged")
+			if m.pending {
+				r.Complete = false
+				r.Details["measurement_state"] = "PENDING"
+				r.classify(ReviewRequired, "size measurement in progress; reload the inventory shortly")
+			} else {
+				r.LogicalBytes, r.AllocatedBytes = &m.logical, &m.allocated
+				r.classify(Eligible, "quarantined; restorable until purged")
+			}
 		} else {
 			r.classify(ReviewRequired, "quarantined copy is missing: "+err.Error())
 		}

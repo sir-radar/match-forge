@@ -538,7 +538,7 @@ paths:
     get:
       operationId: storageResources
       summary: Live classified inventory of databases, worktrees and policy-managed files
-      description: Each resource carries a server-computed classification (PROTECTED, REVIEW_REQUIRED, ELIGIBLE), reasons, remediation and the actions currently allowed. The authoritative operating database is bound by cluster system identifier and OID and never exposes an action. refresh=1 re-measures directory trees.
+      description: Each resource carries a server-computed classification (PROTECTED, REVIEW_REQUIRED, ELIGIBLE), reasons, remediation and the actions currently allowed. The authoritative operating database is bound by cluster system identifier and OID and never exposes an action. Directory sizes come from a cache or a background measurement; an unmeasured resource is reported with measurement_state PENDING and null byte counts and stays REVIEW_REQUIRED until a later reload. refresh=1 drops cached sizes and queues new measurements.
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       parameters:
         - { name: refresh, in: query, required: false, schema: { enum: ['1'] } }

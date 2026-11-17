@@ -138,8 +138,18 @@ server-computed class:
 | Class | Meaning | Actions |
 | --- | --- | --- |
 | Protected | Authoritative or required database, active consumers, managed rehearsal lease, primary or locked worktree, protected path, owner protection, or an unverifiable authoritative identity | None. Not selectable. No override exists. |
-| Review required | Not yet compared, stale evidence, unique rows, uncommitted or unpushed work, unknown ignored files, incomplete measurement, symlink | None until remediated or resolved by an owner disposition |
+| Review required | Not yet compared, stale evidence, unique rows, uncommitted or unpushed work, unknown ignored files, incomplete or pending measurement, symlink | None until remediated or resolved by an owner disposition |
 | Eligible | Database with current evidence of no unique canonical identities; worktree that is clean, pushed and holds only regenerable ignored output; child of an owner-declared disposable root | Delete; Quarantine (databases and files) |
+
+The resource inventory request (`GET /v1/admin/storage/resources`) never walks a
+directory tree itself. It uses a size measured in the last 15 minutes, or queues
+the tree for one background worker that is detached from the request and reports
+the size as pending (`measurement_state` `PENDING`, no byte counts). A pending
+resource stays review required until a later reload shows a complete measurement.
+Only sizes are reused: Git status, protections and process directories are
+observed again on every inventory, and revalidation before an action measures
+with blocking. `refresh=1` drops the cached sizes and discards any measurement
+that started before it.
 
 Identity is immutable: databases by cluster system identifier and OID (renaming
 keeps protection), files by device and inode, worktrees by their Git directory.
