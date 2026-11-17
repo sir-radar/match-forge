@@ -165,14 +165,21 @@ Hoffenheim is the first case:
 - Accepting the result after the window.
 - Any continued enablement, which is a separate decision.
 
-## Release-policy note
+## Release policy
 
-[PR #297](https://github.com/sir-radar/match-forge/pull/297) added a merge-triggered
-release agent at 08:16 on 17 November. It is not merged, and no release agent runs
-in the operating environment. Merged commits are fast-forwarded into the
-development checkout, but their migrations are not applied automatically.
-`docs/project-status.json` still records
-`release_recovery_readiness.release_policy = OWNER_APPROVAL_REQUIRED`. The
-17 November remediation deployments ran under an explicit owner instruction.
-The automatic policy takes effect only after #297 lands and a recorded owner
-decision changes the status file.
+A merge into `main` authorizes its release. The release agent added by
+[PR #297](https://github.com/sir-radar/match-forge/pull/297) (merged 17 November)
+deploys each merged commit once its required CI checks pass, with no manual
+approval, command or restart. It is the only deployment path; see
+[Automated releases](rollback-policy.md#automated-releases). Each implementation
+PR from these plans is therefore deployed by merging it.
+
+The merge authorizes code and declared migrations only. The data operations and
+activations above keep their own owner decisions:
+
+- each team-merge apply and batch;
+- the FotMob bindings and the abandoned status;
+- the Gate E activation and its acceptance.
+
+The operating state of the agent and of the release policy is recorded in
+`docs/project-status.json` under `release_recovery_readiness`.
