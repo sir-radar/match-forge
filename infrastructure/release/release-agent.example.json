@@ -13,6 +13,7 @@
   "max_attempts": 3,
   "retry_seconds": 300,
   "restore_reserve_bytes": 21474836480,
+  "restore_jobs": 4,
   "services": {
     "api": {
       "version_url": "http://127.0.0.1:8080/version",

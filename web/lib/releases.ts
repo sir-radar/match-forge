@@ -4,13 +4,30 @@ const base = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8080";
 
 export type ReleaseGates = { ci: string; backup: string; migration: string; service: string; recovery: string };
 export type ReleaseEvent = { at: string; event: string; detail: string };
+export type ReleaseEnvironmentProblem = { name: string; scope: string; problem: string; services: string[]; instruction: string };
+export type ReleaseEnvironment = { status: string; checked_at: string; scopes?: string[]; problems?: ReleaseEnvironmentProblem[]; build_variables?: string[]; retry?: string | null };
+export type ReleaseMigrationEffect = { effect: string; previous_build_compatible: boolean; reason: string; irreversible?: boolean };
+export type ReleaseMigrationFinding = { line: number; effect: string; timing: string; statement: string; reason: string };
+export type ReleaseMigrationAnalysis = { detected_effect: string; immediate_data_change: boolean; runtime_behavior_change: boolean; findings: ReleaseMigrationFinding[] };
+export type ReleaseRestorePlan = { mode: string; jobs: number; reason: string | null; archive_bytes: number; free_bytes: number; required_bytes: number };
+export type ReleaseBackupTimings = {
+  dump_and_upload_seconds?: number; checksum_read_seconds?: number; stage_and_checksum_seconds?: number;
+  archive_list_seconds?: number; restore_seconds?: number; restore_plan?: ReleaseRestorePlan;
+};
+export type ReleaseBackupPoint = {
+  destination: string; snapshot_id: string; scope: string; scope_note: string; captured_at: string; verified_at: string; bytes?: number; toc_entries?: number;
+  restore_rehearsal: { status: string; duration_seconds: number; mode?: string; jobs?: number; fallback?: string | null } | null;
+  timings?: ReleaseBackupTimings;
+};
 export type ReleaseRecord = {
   release_id: string; sha: string; kind: string; state: string; step: string; attempts: number;
   discovered_at: string; finished_at?: string; next_attempt_at?: string | null; gates: ReleaseGates;
-  risk?: string; added_migrations?: number[]; backup_requirement?: string; rollback?: string;
+  risk?: string; added_migrations?: number[]; backup_requirement?: string; rollback?: string; writers_fenced?: boolean;
+  migration_effects?: Record<string, ReleaseMigrationEffect | null>; migration_analysis?: Record<string, ReleaseMigrationAnalysis | null>;
   outcome?: string; blocked_reason?: string | null; ci_detail?: string;
+  environment?: ReleaseEnvironment | null; timings?: Record<string, number>; duration_seconds?: number;
   pull_request?: { number: number; url: string } | null; migration_version?: number | null;
-  backup_point?: { destination: string; snapshot_id: string; scope: string; scope_note: string; captured_at: string; verified_at: string; restore_rehearsal: { status: string; duration_seconds: number } | null } | null;
+  backup_point?: ReleaseBackupPoint | null;
   events?: ReleaseEvent[];
 };
 export type ReleaseRunning = { sha: string; release_id: string; verified: boolean; migration_version: number | null; deployed_at: string | null };
@@ -72,7 +89,7 @@ export function parseReleaseView(value: unknown): ReleaseView {
 const STATE_LABELS: Record<string, string> = {
   PENDING: "Pending", WAITING_CI: "Waiting for CI", PREPARING: "Building", ASSESSING: "Assessing",
   BACKING_UP: "Backing up", MIGRATING: "Migrating", DEPLOYING: "Deploying", VERIFYING: "Verifying health",
-  BLOCKED: "Blocked", SUCCEEDED: "Succeeded", FAILED: "Failed", ROLLED_BACK: "Rolled back", SUPERSEDED: "Superseded",
+  BLOCKED: "Blocked", BLOCKED_ENVIRONMENT: "Waiting for configuration", SUCCEEDED: "Succeeded", FAILED: "Failed", ROLLED_BACK: "Rolled back", SUPERSEDED: "Superseded",
 };
 export const releaseStateLabel = (state: string) => STATE_LABELS[state] ?? state;
 export const RELEASE_GATES: [keyof ReleaseGates, string][] = [
@@ -84,6 +101,25 @@ const GATE_LABELS: Record<string, string> = {
   PREVIOUS_RELEASE_SERVING: "Previous release serving",
 };
 export const gateLabel = (value: string | undefined) => (value && GATE_LABELS[value]) ?? "Not recorded";
+export const RELEASE_STEPS = ["PREPARE", "ASSESS", "BACKUP", "MIGRATE", "DEPLOY", "VERIFY"] as const;
+const STEP_LABELS: Record<string, string> = { PREPARE: "Build", ASSESS: "Assess", BACKUP: "Backup", MIGRATE: "Migrate", DEPLOY: "Deploy", VERIFY: "Verify" };
+export const stepLabel = (step: string) => STEP_LABELS[step] ?? step;
+const EFFECT_LABELS: Record<string, string> = {
+  ADDITIVE_MIGRATION: "Additive schema", BEHAVIOR_CHANGE: "Changes future writes", DATA_MUTATION: "Changes data", DESTRUCTIVE: "Removes data",
+};
+export const effectLabel = (effect: string | undefined) => (effect && EFFECT_LABELS[effect]) ?? effect ?? "Not recorded";
+const RESTORE_MODES: Record<string, string> = {
+  STAGED_PARALLEL: "Staged archive, parallel restore", STAGED_SERIAL: "Staged archive, serial restore", SERIAL_STREAM: "Serial streamed restore",
+};
+export const restoreModeLabel = (mode: string | undefined) => (mode && RESTORE_MODES[mode]) ?? "Serial streamed restore";
+export const seconds = (value: number | undefined) => value === undefined ? "Not recorded" : value >= 120 ? `${Math.floor(value / 60)} min ${Math.round(value % 60)} s` : `${value.toLocaleString("en-GB", { maximumFractionDigits: 1 })} s`;
+
+/** The most recent earlier rehearsed point, to compare restore time with. */
+export function restoreBaseline(releases: ReleaseRecord[], record: ReleaseRecord): ReleaseRecord | null {
+  const index = releases.findIndex((item) => item.release_id === record.release_id);
+  return releases.slice(index + 1).find((item) => item.backup_point?.restore_rehearsal?.status === "PASS") ?? null;
+}
+
 export const shortSha = (sha: string | undefined | null) => (sha ? sha.slice(0, 12) : "Unknown");
 
 type ReleaseSource = Pick<EventSource, "addEventListener" | "close">;

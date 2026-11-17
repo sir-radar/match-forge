@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ReleaseAdmin } from "@/components/release-admin";
 import { parseReleaseView, type ReleaseView } from "@/lib/releases";
@@ -113,5 +113,36 @@ describe("release Admin", () => {
   it("explains when automated releases are not installed", () => {
     render(<ReleaseAdmin initial={parseReleaseView({ installed: false, message: "The release agent is not installed for this API.", serving_commit: "", serving_matches: false, running: null, previous: null, latest_merged: null, releases: [], pagination: { page: 1, page_size: 20, total_items: 0, total_pages: 0 }, agent: { last_cycle_at: "", remote: "", message: "", health: "STALE" }, recovery: { pitr: "", wal_rate_bytes_per_day: null } })} createSource={() => fakeSource().source} />);
     expect(screen.getByText("The release agent is not installed for this API.")).toBeVisible();
+  });
+
+  it("shows a configuration block by variable name only, and migration safety with backup timings", () => {
+    const environment = { status: "BLOCKED", checked_at: "2026-11-17T10:00:30Z", scopes: ["build", "runtime"], retry: "Checked again every release cycle (about 60 s).",
+      problems: [{ name: "DATABASE_URL", scope: "runtime", problem: "MISSING", services: ["api", "workers"], instruction: "Set DATABASE_URL." }] };
+    const waiting = { ...blocked, state: "BLOCKED_ENVIRONMENT", step: "ASSESS", blocked_reason: "Configuration needed before release: DATABASE_URL.", environment,
+      added_migrations: [202611200300], backup_requirement: "VERIFIED_CHECKSUM", rollback: "APPLICATION_ROLLBACK",
+      migration_effects: { "202611200300": { effect: "BEHAVIOR_CHANGE", previous_build_compatible: true, reason: "Adds WHEN guards to re-queue triggers." } },
+      migration_analysis: { "202611200300": { detected_effect: "BEHAVIOR_CHANGE", immediate_data_change: false, runtime_behavior_change: true, findings: [] } },
+      timings: { PREPARE: 312.4, ASSESS: 2.1 } };
+    render(<ReleaseAdmin initial={parseReleaseView({ ...view(), latest_merged: waiting, releases: [waiting] })} createSource={() => fakeSource().source} />);
+    expect(screen.getAllByText(/Waiting for configuration/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/the previous release keeps serving/)).toBeVisible();
+    expect(screen.getByText("DATABASE_URL", { selector: "code" })).toBeVisible();
+    expect(screen.getByText(/affects api, workers — Set DATABASE_URL\./)).toBeVisible();
+    expect(screen.getByText(/values are never shown here/)).toBeVisible();
+    expect(screen.getByText(/declared Changes future writes · detected Changes future writes/)).toBeVisible();
+    expect(screen.getByText(/no rows change while migrating/)).toBeVisible();
+    expect(screen.getByText(/Backup policy: verified checksum ·/)).toBeVisible();
+    expect(screen.getByText("Build: 5 min 12 s")).toBeVisible();
+    expect(screen.queryByRole("button")).toBeNull();
+    cleanup();
+
+    const baseline = { ...blocked, release_id: "r0", sha: "c".repeat(40), state: "SUCCEEDED", backup_point: { destination: "internal-ssd", snapshot_id: "e".repeat(64), scope: "DATABASE_ONLY", scope_note: "", captured_at: "2026-11-17T15:06:50Z", verified_at: "2026-11-17T15:16:32Z", bytes: 30_341_515_266, restore_rehearsal: { status: "PASS", duration_seconds: 1240.9 } } };
+    const restored = { ...blocked, state: "SUCCEEDED", blocked_reason: null, added_migrations: [202611200400], backup_requirement: "VERIFIED_RESTORE", timings: { BACKUP: 900 },
+      backup_point: { ...baseline.backup_point, snapshot_id: "f".repeat(64), restore_rehearsal: { status: "PASS", duration_seconds: 400, mode: "STAGED_PARALLEL", jobs: 4, fallback: null },
+        timings: { dump_and_upload_seconds: 300, stage_and_checksum_seconds: 250, restore_seconds: 400, restore_plan: { mode: "STAGED_PARALLEL", jobs: 4, reason: null, archive_bytes: 1, free_bytes: 2, required_bytes: 1 } } } };
+    render(<ReleaseAdmin initial={parseReleaseView({ ...view(), latest_merged: restored, releases: [restored, baseline], pagination: { page: 1, page_size: 20, total_items: 2, total_pages: 1 } })} createSource={() => fakeSource().source} />);
+    expect(screen.getByText(/6 min 40 s · Staged archive, parallel restore · 4 workers/)).toBeVisible();
+    expect(screen.getByText(/4 min 10 s · one read, staged for restore/)).toBeVisible();
+    expect(screen.getByText(/Previous rehearsal .*20 min 41 s · Serial streamed restore · 68 % faster/)).toBeVisible();
   });
 });
