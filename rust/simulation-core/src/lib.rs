@@ -1089,3 +1089,4 @@ fn err(code: &'static str, message: impl Into<String>) -> SimulationError {
 
 #[cfg(test)]
 mod tests;
+// CI performance measurement.
