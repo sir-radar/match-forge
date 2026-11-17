@@ -11,6 +11,7 @@ import fcntl
 import hashlib
 import json
 import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -510,3 +511,13 @@ def test_backup_maintenance_runs_only_between_releases(harness: Harness) -> None
     assert harness.record(sha)["state"] == "SUCCEEDED"
     assert harness.backups.maintained[-1] is True
     assert harness.state()["backups"]["activity"] == "IDLE"
+
+
+def test_launchd_setup_refuses_privacy_protected_folders(harness: Harness, tmp_path: Path) -> None:
+    from scripts.release_agent import privacy_problem
+
+    home = harness.config.workspace.parent
+    assert privacy_problem(harness.config, home=tmp_path / "elsewhere") is None
+    (home / "Desktop").mkdir(exist_ok=True)
+    moved = replace(harness.config, workspace=home / "Desktop" / "workspace")
+    assert "privacy protection" in (privacy_problem(moved, home=home) or "")

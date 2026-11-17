@@ -1818,6 +1818,30 @@ def launchd_jobs(config: Config, config_path: Path) -> dict[str, dict[str, Any]]
     }
 
 
+PRIVACY_PROTECTED = ("Desktop", "Documents", "Downloads", "Library/Mobile Documents")
+
+
+def privacy_problem(config: Config, home: Path | None = None) -> str | None:
+    """launchd jobs cannot read files in macOS privacy-protected folders."""
+    home = home or Path.home()
+    folders = [(home / name).resolve() for name in PRIVACY_PROTECTED]
+    paths = [config.workspace, config.releases_root, config.runtime_env]
+    paths += [
+        Path(d["repository"])
+        for d in config.backup_destinations
+        if d.get("kind") == "LOCAL_REPOSITORY"
+    ]
+    for path in paths:
+        resolved = path.resolve()
+        for folder in folders:
+            if resolved == folder or folder in resolved.parents:
+                return (
+                    f"{path} is inside {folder}, which macOS privacy protection hides from"
+                    " launchd jobs. Move it outside Desktop, Documents and Downloads first."
+                )
+    return None
+
+
 def render_launchd(config: Config, config_path: Path, output: Path) -> None:
     import plistlib
 
@@ -1857,6 +1881,8 @@ def main() -> None:
     launchd.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     config = Config.load(args.config)
+    if args.command in {"install", "render-launchd"} and (problem := privacy_problem(config)):
+        raise SystemExit(problem)
     if args.command == "render-launchd":
         render_launchd(config, args.config.resolve(), args.output)
         return

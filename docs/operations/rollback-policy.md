@@ -265,7 +265,12 @@ to isolated roots first, following [the recovery runbook](../recovery.md).
 
 ### One-time setup
 
-1. Copy `infrastructure/release/release-agent.example.json` to an owner-only
+1. Keep the operating workspace, releases root, runtime environment and local
+   backup repository outside `~/Desktop`, `~/Documents`, `~/Downloads` and
+   iCloud Drive. macOS privacy protection stops launchd jobs reading files
+   there (verified on the operating Mac: `Operation not permitted`), and
+   `install` and `render-launchd` refuse such paths.
+   Copy `infrastructure/release/release-agent.example.json` to an owner-only
    file outside any checkout and fill in absolute paths. The runtime
    environment is the trusted owner-only file the services source.
 2. Create the local repository: an owner-only directory outside every protected
