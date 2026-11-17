@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 )
@@ -27,7 +28,7 @@ func (application *App) executeResolution(ctx context.Context, runner resolution
 		return runner.Resolution(ctx, input)
 	}
 	revision := strconv.FormatInt(time.Now().Unix()/int64(resolutionOverviewRefresh/time.Second), 10)
-	cached, err := application.cache.Read(ctx, resolutionOverviewPolicy, revision, nil,
+	cached, err := application.cache.Read(ctx, resolutionOverviewPolicy, revision, application.resolutionOverviewScope(),
 		func(computeCtx context.Context) (json.RawMessage, error) {
 			result, failure := runner.Resolution(computeCtx, resolutionRequest{Operation: "read", View: "overview"})
 			if failure != nil {
@@ -43,6 +44,12 @@ func (application *App) executeResolution(ctx context.Context, runner resolution
 		return uncached.resolutionResult, nil
 	}
 	return resolutionResult{StatusCode: http.StatusOK, Data: cached.Value}, err
+}
+
+// readCache hashes the scope before using it in Redis. The database and retained
+// files can differ between app instances even when they share a Redis server.
+func (application *App) resolutionOverviewScope() []string {
+	return []string{application.config.DatabaseURL, application.config.RepoRoot, os.Getenv("FOOTBALL_DATA_ROOT")}
 }
 
 func completeResolutionOverview(result resolutionResult) bool {

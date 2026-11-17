@@ -161,42 +161,41 @@ func (runner *overviewResolutionStub) Resolution(_ context.Context, request reso
 }
 
 func TestReadCacheRedisResolutionOverviewLeavesCasesFresh(t *testing.T) {
-	cache, _ := testRedisCache(t)
-	key := resolutionOverviewPolicy.key()
-	ctx := context.Background()
-	if err := cache.client.Del(ctx, key).Err(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cache.client.Del(ctx, key).Err() })
+	cache, unique := testRedisCache(t)
 	at := time.Now().UTC().Format(time.RFC3339Nano)
 	partial := resolutionResult{StatusCode: http.StatusOK, Data: json.RawMessage(
 		`{"generated_at":"` + at + `","errors":{"fixtures":{"code":"timeout"}}}`)}
 	complete := resolutionResult{StatusCode: http.StatusOK, Data: json.RawMessage(
 		`{"generated_at":"` + at + `","errors":{},"categories":[],"sections":{},"priorities":[]}`)}
 	detail := resolutionResult{StatusCode: http.StatusNotFound, Code: "case_not_found"}
-	runner := &overviewResolutionStub{results: []resolutionResult{partial, complete, detail, detail}}
-	application := NewWithSyncRunner(Config{AllowedOrigin: "http://127.0.0.1:3000"},
+	runner := &overviewResolutionStub{results: []resolutionResult{partial, complete, detail, detail, partial}}
+	application := NewWithSyncRunner(Config{AllowedOrigin: "http://127.0.0.1:3000", DatabaseURL: unique.Name},
 		quietLogger(), readinessStub{}, unavailableProductStore{}, runner)
 	application.cache = cache
 
 	for _, check := range []struct {
-		path   string
-		status int
-		field  string
+		database string
+		path     string
+		status   int
+		field    string
 	}{
-		{"overview", http.StatusOK, `"timeout"`},
-		{"overview?page_size=50", http.StatusOK, `"categories"`},
-		{"overview", http.StatusOK, `"categories"`},
-		{"detail", http.StatusNotFound, `"case_not_found"`},
-		{"detail", http.StatusNotFound, `"case_not_found"`},
+		{unique.Name, "overview", http.StatusOK, `"timeout"`},
+		{unique.Name, "overview?page_size=50", http.StatusOK, `"categories"`},
+		{unique.Name, "overview", http.StatusOK, `"categories"`},
+		{unique.Name, "detail", http.StatusNotFound, `"case_not_found"`},
+		{unique.Name, "detail", http.StatusNotFound, `"case_not_found"`},
+		{unique.Name + "-other", "overview", http.StatusOK, `"timeout"`},
 	} {
+		application.config.DatabaseURL = check.database
+		key := resolutionOverviewPolicy.key(application.resolutionOverviewScope()...)
+		t.Cleanup(func() { _ = cache.client.Del(context.Background(), key).Err() })
 		response := httptest.NewRecorder()
 		application.Handler().ServeHTTP(response, localAdminTestRequest(http.MethodGet, "/v1/admin/resolution/"+check.path, nil))
 		if response.Code != check.status || !strings.Contains(response.Body.String(), check.field) {
 			t.Fatalf("%s: %d %s", check.path, response.Code, response.Body)
 		}
 	}
-	if got := strings.Join(runner.views, ","); got != "overview,overview,detail,detail" {
+	if got := strings.Join(runner.views, ","); got != "overview,overview,detail,detail,overview" {
 		t.Fatalf("bridge calls: %s", got)
 	}
 }
