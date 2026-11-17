@@ -109,6 +109,7 @@ Any unresolved required issue returns the task to implementation or owner review
 
 ## Git delivery
 
+- Was the task done in its own worktree created from `origin/main`, not in the primary checkout?
 - Is the work on the correct task branch?
 - Are unrelated user changes preserved?
 - Are all task changes committed when the delivery mode requires it?
