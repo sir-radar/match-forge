@@ -1470,7 +1470,7 @@ class Agent:
         running = self.state["running"]
         if running.get("verified"):
             return
-        versions = self.probe_all(running["sha"])
+        versions = self.probe_all(running["sha"], running["release_id"])
         if versions is None:
             raise Block(
                 "The services are not yet running the adopted baseline release from the"
@@ -1481,7 +1481,11 @@ class Agent:
             if record["kind"] == "BASELINE" and record["sha"] == running["sha"]:
                 record["gates"]["service"] = "PASS"
         running["migration_version"] = max(self.database.applied(), default=None)
-        self.event(None, "BASELINE_VERIFIED", f"Services report {running['sha']}.")
+        self.event(
+            None,
+            "BASELINE_VERIFIED",
+            f"Services report {running['sha']} ({running['release_id']}).",
+        )
 
     def new_record(self, sha: str, kind: str = "MERGE") -> dict[str, Any]:
         now = self.clock()
@@ -1825,27 +1829,33 @@ class Agent:
             self.services.restart(name)
         self.event(record, "DEPLOYED", "Services restarted from the release directory.")
 
-    def probe_all(self, sha: str) -> dict[str, dict[str, Any]] | None:
+    def probe_all(self, sha: str, release_id: str) -> dict[str, dict[str, Any]] | None:
         versions = {}
         for name in ("api", "web"):
             version = self.services.probe(name)
-            if version is None or version.get("code_commit_sha") != sha:
+            if version is None or (version.get("code_commit_sha"), version.get("release_id")) != (
+                sha,
+                release_id,
+            ):
                 return None
             versions[name] = version
         return versions
 
-    def wait_for(self, sha: str) -> dict[str, dict[str, Any]] | None:
+    def wait_for(self, sha: str, release_id: str) -> dict[str, dict[str, Any]] | None:
         deadline = time.monotonic() + self.config.verify_timeout_seconds
         while True:
-            versions = self.probe_all(sha)
+            versions = self.probe_all(sha, release_id)
             if versions is not None or time.monotonic() >= deadline:
                 return versions
             self.sleep(3)
 
     def step_verify(self, record: dict[str, Any]) -> None:
-        versions = self.wait_for(record["sha"])
+        versions = self.wait_for(record["sha"], record["release_id"])
         if versions is None:
-            raise Fail("The new release did not become ready with the expected commit.")
+            raise Fail(
+                f"API and web did not both become ready with commit {record['sha']}"
+                f" and release ID {record['release_id']}."
+            )
         record["gates"]["service"] = "PASS"
         self.state["previous"] = self.state["running"]
         self.state["running"] = {
@@ -1855,7 +1865,9 @@ class Agent:
             "migration_version": record.get("migration_version"),
             "deployed_at": versions["api"].get("deployed_at"),
         }
-        self.finish(record, "SUCCEEDED", "Health, readiness and running commit verified.")
+        self.finish(
+            record, "SUCCEEDED", "Health, readiness, running commit and release ID verified."
+        )
 
     def recover(self, record: dict[str, Any], reason: str) -> None:
         record["gates"]["service"] = "FAIL"
@@ -1875,7 +1887,7 @@ class Agent:
                 self.services.restart(name)
         except Retry:
             pass
-        if self.wait_for(previous) is None:
+        if self.wait_for(previous, self.state["running"]["release_id"]) is None:
             record["gates"]["recovery"] = "ROLLBACK_FAILED"
             self.state["running"]["verified"] = False
             self.finish(

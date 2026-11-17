@@ -125,7 +125,7 @@ every step is idempotent.
 | Backup | Encrypted, checksum-verified release point when migrations exist | Blocks while no destination is reachable or a capacity limit holds |
 | Migrate | Goose from the release copy, after a busy-work check | Keeps or restarts the previous release; fails the commit |
 | Deploy | Points `current` at the release and restarts both services | Retries, then recovers as below |
-| Verify | `/readyz`, API `/version` and web `/api/version` report the SHA | Rolls back when safe, otherwise requires a forward fix |
+| Verify | `/readyz`, API `/version` and web `/api/version` report the SHA and release ID | Rolls back when safe, otherwise requires a forward fix |
 
 Each build starts from a fresh clone of the merged commit. The uv, Go module
 and Go build caches and the Cargo target directory are shared by every
