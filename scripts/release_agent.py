@@ -780,7 +780,8 @@ class ResticBackups:
             if reader.wait(timeout=60) != 0 or restore.returncode != 0:
                 lines = restore.stderr.decode(errors="replace").strip().splitlines()
                 raise Retry(
-                    "Isolated restore rehearsal failed: " + (lines[-1][:200] if lines else "no output")
+                    "Isolated restore rehearsal failed: "
+                    + (lines[-1][:200] if lines else "no output")
                 )
             database = self.environment.get("POSTGRES_DB", "football")
             query = (
@@ -902,7 +903,8 @@ class Agent:
             if status != "SUCCESS":
                 raise SystemExit(f"Baseline CI is not successful: {detail}")
             record = self.new_record(baseline, "BASELINE")
-            record["gates"]["ci"] = "PASS"
+            # Adopting the baseline changes no data; the first cycle verifies the services.
+            record["gates"].update(ci="PASS", backup="NOT_REQUIRED", migration="NOT_REQUIRED")
             self.state["releases"].append(record)
             self.step_prepare(record)
             point_symlink(
@@ -964,6 +966,9 @@ class Agent:
                 " release directory. Complete the one-time service setup."
             )
         running.update(verified=True, deployed_at=versions["api"].get("deployed_at"))
+        for record in self.state["releases"]:
+            if record["kind"] == "BASELINE" and record["sha"] == running["sha"]:
+                record["gates"]["service"] = "PASS"
         running["migration_version"] = max(self.database.applied(), default=None)
         self.event(None, "BASELINE_VERIFIED", f"Services report {running['sha']}.")
 
