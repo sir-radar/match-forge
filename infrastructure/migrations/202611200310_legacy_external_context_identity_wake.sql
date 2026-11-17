@@ -1,3 +1,4 @@
+-- matchforge-release: {"effect": "DATA_MUTATION", "previous_build_compatible": true, "reason": "Replaces the external context resolution trigger function so resolution-only changes also wake legacy unmatched predictions; no rows change on release. Declared DATA_MUTATION because the function body contains UPDATE and INSERT."}
 -- +goose Up
 
 -- Older matchers could omit both member and representative from an unmatched
