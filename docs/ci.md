@@ -8,13 +8,16 @@ check diff whitespace when GitHub supplies the comparison commit.
 | PR change | Required checks |
 | --- | --- |
 | Prose or unreferenced documentation JSON | Documentation and diff only |
-| Python unit tests, except the two numerical test modules | Python format, lint, types, project status, package, dependency audit, and branch coverage |
-| Pure Dixon–Coles code or either numerical test module | All Python checks including full numerical tests |
-| Other Python source | Python checks, the Go integration build, both storage shards, and browser checks for the state read by Go and the frontend; forecasting, dataset and temporal changes also run full numerical tests |
-| Go tests | Go format, lint, unit tests and build, migration validation, and both storage shards |
-| Go API source or Go lint/dependency configuration | Go and storage checks plus both browser suites |
-| Rust source or workspace/toolchain files | Rust format, Clippy, tests and build |
-| Next.js source, tests or configuration | Frontend lint, types, dependency audit, unit test, build and both browser suites; the live browser tests need Go binaries and migrations |
+| Python unit tests, normalization, or report formatting | Python format, lint, types, project status, package, dependency audit, and branch coverage |
+| Pure Dixon–Coles code or either numerical test module | Python checks including the full numerical tests |
+| Other Python source | Python, the Go integration build, storage, and live browser checks. Forecasting, dataset, and temporal changes also run the full numerical tests. |
+| Go HTTP limits | Go format, lint, unit tests, build, database-backed serving tests, and API smoke checks |
+| Go linter configuration | Go checks |
+| Other Go tests | Go and storage checks |
+| Other Go API source or Go dependencies | Go, storage, and frontend checks including live browser scenarios |
+| Rust source or workspace/toolchain files | Rust format, Clippy, tests, and build |
+| Next.js pages, components, styles, and ordinary frontend tests | Frontend lint, types, dependency audit, unit tests, build, standalone Chromium and WebKit, and accessibility checks |
+| Frontend API adapters, live-browser fixtures, dependency files, and runtime configuration | Frontend checks, the Go integration build, and live Chromium scenarios |
 | Migrations, shared contracts/data, storage/backup/recovery/release code, CI/build infrastructure, Python dependency changes, integration harness, uncertain paths or missing comparison commit | Full cross-component verification |
 
 The [classifier](../.github/scripts/classify-changes.sh) takes the union for
@@ -33,36 +36,34 @@ in a networkless PostgreSQL/pgBackRest container without host mounts. Its
 aggregate check is named `Scheduled verification` so it cannot satisfy the
 release gate on the same SHA.
 
-The aggregate check lists planned and observed results and the selection
-reason. Each selected job must succeed; all other jobs must be reported as
-skipped. Missing results, unexpected jobs, and invalid full plans fail the
-check. The coverage floor stays at 67%. The fast Python suite retains fixed
-censored-grid cases and the existing deterministic model regressions. The
-full suite also runs three real fits for repeatability and order independence
-and all 60 Hypothesis examples with the existing generation settings. Local
-`make test-coverage` runs both by default. To reproduce the fast selection locally, run
-`PYTEST_ADDOPTS='-m "not numerical"' make test-coverage`.
+The aggregate lists planned and observed results and why the plan was selected.
+Every selected job must succeed. Missing results, unexpected jobs, and invalid
+full plans fail the check. The coverage floor stays at 67%. The fast Python
+suite includes the fixed censored-grid cases and deterministic model
+regressions. For full Python runs, the ordinary and numerical suites run
+concurrently on one runner and must both pass before their coverage is combined.
+The numerical suite retains three real fits and all 60 Hypothesis examples.
+Use `make test-coverage` to run both locally or set
+`PYTEST_ADDOPTS='-m "not numerical"'` to run the fast suite.
 
 [The integration test list](../scripts/storage-integration-tests.txt) assigns
-each Python file exactly once. Storage A includes the Restic-dependent tests,
-Go database and Redis checks, and the API smoke test. Storage B includes the
-large identity qualification and serving cancellation tests. Only the live
-shard installs Chromium: it runs the eight files that launch a browser
-against a real API. Standalone Playwright still runs Chromium and WebKit
-with accessibility checks. Each shard has a separate Compose project and
-disposable database, replays migrations twice, verifies database isolation,
-and removes its Compose volumes. The standalone browser job starts no
-database.
+each Python file exactly once. One storage runner executes the storage files,
+including recovery, backup, and stress tests. It retains the Go database and
+Redis checks and starts the API against a fresh disposable database for its
+smoke test. The live job uses a separate stack and runs the eight files
+that launch Chromium against a real API. Both jobs replay migrations twice to
+verify idempotence and remove their own Compose volumes. The focused Go serving
+job uses the existing API smoke harness with its own database and runs the
+database-backed Go serving tests. When storage is selected, it already covers
+that serving group and the smoke check.
 
-Python, Go, Rust, and frontend checks can start together. The Go and Next.js
-jobs package each build once; only the jobs that consume it download it.
-Artifacts are scoped to the workflow run and contain no credentials or
-database state. Dependency advisory artifacts for Python and the frontend
-are retained for seven days. Existing lock-keyed uv, Go, Rust and pnpm caches
-remain in use; Playwright times system package and browser installs separately.
-For local verification, run `make check integration web-e2e` with a disposable
-Compose stack. The local integration target still runs the full list in its
-original order.
+Standalone Chromium and WebKit run where the frontend was built and reuse its
+installed dependencies. Browser installation overlaps the frontend build. The frontend archives its build when the live job needs
+it. Go similarly packages the binaries and Goose only for integration consumers.
+Artifacts are scoped to the workflow run. Dependency advisory artifacts for
+Python and the frontend are retained for seven days. Lock-keyed uv, Go, Rust,
+and pnpm caches remain in use. For local verification, run
+`make check integration web-e2e` with a disposable Compose stack.
 
 The authoritative `make sprint2-evaluate` remains separate. CI does not change
 the retained Sprint 2 `FAIL` or authorize Phase 3.
@@ -195,7 +196,7 @@ spent 100s on the fitting test and 40s on the censored-grid property test.
 Storage integration was 585s at the PR median, including a 551s integration
 step. uv and pnpm setup in the build job took 9s and 11s respectively; the
 pinned Go tools cache hit on all 17 successful PR runs that restored it.
-The shard split uses median per-file sums of reported test durations of at
+The initial two-runner storage experiment used median per-file sums of reported test durations of at
 least one second from [that PR run](https://github.com/sir-radar/match-forge/actions/runs/44139747767)
 and two main runs ([#316](https://github.com/sir-radar/match-forge/actions/runs/44135576164),
 [#315](https://github.com/sir-radar/match-forge/actions/runs/44124975409)).
