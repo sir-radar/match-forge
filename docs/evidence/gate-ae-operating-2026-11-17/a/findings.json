@@ -1,0 +1,7 @@
+{"recorded_at":"2026-11-17T00:30:00Z",
+ "hoffenheim_lyon":{"fixtures":["33d6d77c-394c-5fed-86c3-721d8abbfe93","92b3d48a-582c-50c7-a2fd-403f31461067"],"both":"VERIFIED FINISHED 3-0, 2026-10-22 19:00 UTC, UEFA Europa League",
+  "teams":{"33d6d77c":"1c9a00ff TSG 1899 Hoffenheim (pitchapi t_3xyER9, openfootball)","92b3d48a":"25a7b6c5 1899 Hoffenheim (api_football 167; fotmob 8226 since Gate A)"},
+  "predictions_won_to_pending":["2bad79e3-505f-5a61-8e98-248ac4744312","f8e9d364-7217-5ff1-8df6-91084c96203d"],
+  "status":"OWNER_DECISION_REQUIRED: canonical team merge; no existing Resolution Center action merges two VERIFIED fixtures"},
+ "gate_a_fotmob_team_remaps":{"count":36,"old_canonical_still_mapped_by_other_providers":36,"upcoming_fotmob_fixtures_on_old_team":12,"new_ingestion_conflicts":0,
+  "status":"OWNER_DECISION_REQUIRED: by-design effect of apply_reviewed_mapping; duplicate canonical teams persist"}}

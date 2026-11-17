@@ -1,0 +1,554 @@
+[
+ {
+  "case_key": "fixture:fotmob:1000012615",
+  "admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1,
+   "team:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 2
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "1630",
+    "old": "865570c1-6b20-5fcb-b706-1ef04d70d827",
+    "new": "7de5acb3-9cc5-57e9-a3b9-a3070107f306",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:fotmob:6551226",
+  "admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 2
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "10095",
+    "old": "5d10b0c1-b071-5802-873f-dc546c5dccad",
+    "new": "5d10b0c1-b071-5802-873f-dc546c5dccad",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "fotmob",
+    "team": "207874",
+    "old": "e8d425e9-4bbf-5b41-b9f4-f522c7cf59c4",
+    "new": "293e53f7-3548-5f32-b18a-f9acf991a952",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:fotmob:1000016757",
+  "admissions": {
+   "competition:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 2,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 2
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "1402055",
+    "old": "4789ce6e-1a2e-54dd-95fa-a9b4f7d0c932",
+    "new": "7a2a936a-65dd-5475-89e7-c89dafe611f6",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:fotmob:5105445",
+  "admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1,
+   "team:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 3
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "4486",
+    "old": "89a55579-3175-5426-8c70-f667f61fad27",
+    "new": "5d528463-729a-5bda-ae3c-6447b0604844",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "fotmob",
+    "team": "4182",
+    "old": "433c9cef-a592-571c-b6f9-b1bd286e2056",
+    "new": "433c9cef-a592-571c-b6f9-b1bd286e2056",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:fotmob:5874514",
+  "admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "competition:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "1818162",
+    "old": "f0eef48a-87dc-5d85-aafd-590cb845cf7e",
+    "new": "6cb2f755-6666-5197-8cdb-1cc958d47144",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:fotmob:1000022369",
+  "admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "805913",
+    "old": "03cd138e-936d-525e-bb96-e10c34766bfb",
+    "new": "8696bce1-27b6-5723-bede-fbf2ae0bc398",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:pitchapi:m_0smEef",
+  "admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "pitchapi",
+    "team": "t_2txXQc",
+    "old": "5cc08e50-4d08-55a3-baf0-b60fb5d5718b",
+    "new": "1257dd6e-d0f2-5a7c-b341-4143a546d89d",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "pitchapi",
+    "team": "t_0GiY2M",
+    "old": "4ea2eded-cca9-5e86-a943-fdc71e2e0f08",
+    "new": "8696bce1-27b6-5723-bede-fbf2ae0bc398",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:fotmob:1000022376",
+  "admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "2527",
+    "old": "6522d5c4-d9b7-5dbd-a9f6-b512418e4cc2",
+    "new": "6522d5c4-d9b7-5dbd-a9f6-b512418e4cc2",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:pitchapi:m_3XA1RL",
+  "admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2,
+   "team:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 1
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "pitchapi",
+    "team": "t_1jcxsO",
+    "old": "de7f9002-0a58-5535-8fac-5eaefbc89def",
+    "new": "de7f9002-0a58-5535-8fac-5eaefbc89def",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "pitchapi",
+    "team": "t_3mlLHR",
+    "old": "6522d5c4-d9b7-5dbd-a9f6-b512418e4cc2",
+    "new": "6522d5c4-d9b7-5dbd-a9f6-b512418e4cc2",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:fotmob:5833832",
+  "admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 2
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "6607",
+    "old": "60d70dcb-d9de-5c97-a1c2-f2852868289a",
+    "new": "4b25339e-316c-5aea-9094-9b615a200976",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "fotmob",
+    "team": "9935",
+    "old": "da7f6ce1-f12a-5d01-93fa-093d7fd845c4",
+    "new": "6298773e-7f96-551d-9756-a8469150933c",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:fotmob:6546051",
+  "admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "1335914",
+    "old": "1234da0b-349e-5700-9bdd-8ef06482998c",
+    "new": "a3b78ceb-bb25-5744-9bf2-7e9dd36086dd",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:pitchapi:m_1FwCGv",
+  "admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2,
+   "team:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 1
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "pitchapi",
+    "team": "t_3NIiXl",
+    "old": "befcc852-4ce1-5872-9a90-3b730fcc578e",
+    "new": "946a4015-6f59-54e2-b6b5-c31291d7ceb2",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "pitchapi",
+    "team": "t_32jSEF",
+    "old": "8634bc56-cc60-54ff-a6b8-54733eaf31e5",
+    "new": "2ba95686-80aa-560a-8b9e-c46f6fdbf053",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:fotmob:6567720",
+  "admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "competition:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "213539",
+    "old": "e857d353-ac31-5340-b2a8-cff0907fc6bc",
+    "new": "2f8695e3-77c5-588b-9c0a-1a83dae18dba",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:fotmob:1000022377",
+  "admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "49678",
+    "old": "1e7e0030-bac9-5d70-af50-25824cbc0532",
+    "new": "1e7e0030-bac9-5d70-af50-25824cbc0532",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:pitchapi:m_3eJKmP",
+  "admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2,
+   "team:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 1
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "pitchapi",
+    "team": "t_4VgACE",
+    "old": "1e7e0030-bac9-5d70-af50-25824cbc0532",
+    "new": "1e7e0030-bac9-5d70-af50-25824cbc0532",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "pitchapi",
+    "team": "t_23gU3Q",
+    "old": "7517e473-cc73-5d16-85e6-ef0e6c4f87fd",
+    "new": "6bb0215a-477c-5b65-bb25-1ae1ccffad7d",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:fotmob:1000020331",
+  "admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "675728",
+    "old": "f1dbf052-bd0e-5eeb-b96e-79c4a489edf7",
+    "new": "dcb410ba-14e2-59bd-8b61-341df15a584a",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:fotmob:6255283",
+  "admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 2,
+   "team:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 1
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "613373",
+    "old": "eefce816-d925-5002-b0e5-29d525f1f75e",
+    "new": "711fbb15-df2b-558c-8f1a-baef715daf3d",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "fotmob",
+    "team": "613370",
+    "old": "19281deb-4693-5559-a519-86bd8e6effa9",
+    "new": "c00942dc-84da-5492-90b0-c85739e9ad6f",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:fotmob:1000016771",
+  "admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 2
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "1402055",
+    "old": "4789ce6e-1a2e-54dd-95fa-a9b4f7d0c932",
+    "new": "7a2a936a-65dd-5475-89e7-c89dafe611f6",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:fotmob:5874517",
+  "admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "competition:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:UNRESOLVED:VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED": 1
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "1818162",
+    "old": "f0eef48a-87dc-5d85-aafd-590cb845cf7e",
+    "new": "6cb2f755-6666-5197-8cdb-1cc958d47144",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:fotmob:6558854",
+  "admissions": {
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "8508",
+    "old": "None",
+    "new": "877d6c1c-7df4-5b9a-9fc3-4c1d4fe9d58d",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "fotmob",
+    "team": "127864",
+    "old": "None",
+    "new": "6ceef60c-27c9-52b4-8f94-ec9cc8a0b9f4",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:fotmob:6546956",
+  "admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 2
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "161733",
+    "old": "9586e053-d2bf-56b3-acff-5b7d09ebe5fb",
+    "new": "9586e053-d2bf-56b3-acff-5b7d09ebe5fb",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "fotmob",
+    "team": "276511",
+    "old": "21dcbe06-9b43-55ac-85ff-4aa07e89fe75",
+    "new": "21dcbe06-9b43-55ac-85ff-4aa07e89fe75",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:fotmob:6645199",
+  "admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:REVOKED:MAPPING_CHANGED_REVALIDATION_REQUIRED": 1
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "fotmob",
+    "team": "1223580",
+    "old": "3c6d1a6b-0f5e-5d22-8dde-ff88c0165548",
+    "new": "3c6d1a6b-0f5e-5d22-8dde-ff88c0165548",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:pitchapi:m_3PJfjK",
+  "admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "pitchapi",
+    "team": "t_4aSn3l",
+    "old": "9a704f21-d2e7-5ddb-a46f-b747141bd131",
+    "new": "4bf21449-e046-5861-984f-71ea41d006bb",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "pitchapi",
+    "team": "t_3idn4G",
+    "old": "bd772040-73be-5586-bd61-d04b10589dea",
+    "new": "451f3514-effe-5fd2-957b-19c94450ffe7",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:pitchapi:m_2GcM29",
+  "admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "pitchapi",
+    "team": "t_3EuOhI",
+    "old": "b5ce52e6-62c5-54e3-9a56-8b24c67057ce",
+    "new": "39aae414-47ad-5ac0-b0e9-b958cb3fa052",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "pitchapi",
+    "team": "t_0QtHWr",
+    "old": "52f77b7f-1d63-5291-b6a5-7391476e3304",
+    "new": "b26b4005-fa4a-592a-afd8-6cdec2779387",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:pitchapi:m_3553GR",
+  "admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "pitchapi",
+    "team": "t_1WFtlA",
+    "old": "afb2c5b1-91bd-51b5-b72c-6f9db11b831b",
+    "new": "964d39ad-fcaa-52c1-b9f2-28c37164ec45",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "pitchapi",
+    "team": "t_1i2qBQ",
+    "old": "a6ce6bff-455b-5e6d-bd1c-9990beb95efe",
+    "new": "2ce79453-1ab7-5330-b24b-87649491154c",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ },
+ {
+  "case_key": "fixture:pitchapi:m_1w9EeS",
+  "admissions": {
+   "competition:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 1,
+   "team:CROSSWALK:VERIFIED_OPERATOR_REVIEW": 2
+  },
+  "status": "OK",
+  "team_moves": [
+   {
+    "provider": "pitchapi",
+    "team": "t_23WHUQ",
+    "old": "0c8ff14d-e2a0-5898-b86a-d16ba0ced8b2",
+    "new": "089310b3-5694-5193-8489-ebd29259dafa",
+    "upcoming_same_provider_on_old": 0
+   },
+   {
+    "provider": "pitchapi",
+    "team": "t_0Dw9Zt",
+    "old": "1465b438-a8ce-55f1-b8dd-39dff7caffaa",
+    "new": "08cedfda-e2a1-5c7d-9f87-1a3c9a25d966",
+    "upcoming_same_provider_on_old": 0
+   }
+  ]
+ }
+]

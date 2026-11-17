@@ -1,0 +1,8 @@
+batch 0 200 18 2 None
+  BLOCKED fixture:fotmob:5881205 Database rejected decision (P0001); recheck before retry
+  BLOCKED fixture:fotmob:5881202 Database rejected decision (P0001); recheck before retry
+batch 1 200 20 0 None
+batch 2 200 20 0 None
+batch 3 200 20 0 None
+batch 4 200 20 0 None
+batch 5 200 9 0 None

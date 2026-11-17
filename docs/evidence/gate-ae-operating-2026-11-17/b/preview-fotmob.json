@@ -1,0 +1,1769 @@
+[
+ {
+  "request": {
+   "case_key": "fixture:fotmob:1000012615",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "8c39afb7-08e2-568b-b187-bf80ebb6c260",
+    "source_snapshot_id": "35ed8ad9-7766-5dac-b21c-7d68a5f13f12"
+   },
+   "reason": "fotmob match Buckie Thistle v Wick Academy (Highland League), 2026-11-14 15:00 UTC, FINISHED 1-3 is the verified fixture Buckie Thistle v Wick Academy (Football League - Highland League, Scotland), 2026-11-14 15:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:fotmob:1000012615",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:fotmob:1000012615",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-14T15:00:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "9545"
+      },
+      "created_at": "2026-11-15T07:54:56.29934+00:00",
+      "decision_id": "01a1de33-c1ab-755e-a6c8-da14db3ea6ce",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-15T07:54:28.830257+00:00",
+      "provider_code": "fotmob",
+      "semantic_sha256": "4980704c79335ce3370b7324a2ea4d9ccac4af9a152d671ac072139a37a62769",
+      "provider_match_id": "1000012615",
+      "source_snapshot_id": "921af8a7-585e-5ce8-91ff-fe60eb8cf42a",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": "FT",
+      "added_time": null,
+      "away_score": 3,
+      "home_score": 1,
+      "kickoff_at": "2026-11-14T15:00:00+00:00",
+      "observed_at": "2026-11-14T17:00:07.871111+00:00",
+      "stale_after": "2026-11-15T22:03:35.864063+00:00",
+      "match_minute": null,
+      "provider_code": "fotmob",
+      "observation_id": "01a1db01-796d-7d42-8ee6-53a44a200014",
+      "last_fetched_at": "2026-11-15T22:00:35.864063+00:00",
+      "provider_status": "FT",
+      "semantic_sha256": "d14174353db5b69d11a1946cbb1ebeafdb3cdc1af39fc8b511f52f5ba9af91c4",
+      "cache_expires_at": "2026-11-15T22:00:45.864063+00:00",
+      "canonical_status": "FINISHED",
+      "provider_match_id": "1000012615",
+      "source_updated_at": null,
+      "result_score_basis": "REGULATION_90",
+      "source_snapshot_id": "35ed8ad9-7766-5dac-b21c-7d68a5f13f12",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "1776",
+      "provider_home_team_id": "1630",
+      "provider_away_team_name": "Wick Academy",
+      "provider_competition_id": "9545",
+      "provider_home_team_name": "Buckie Thistle",
+      "provider_competition_name": "Highland League"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "9887598951d079c8e69df6bfbe6abd1daa09bafbba04d6d8136efeb46143ab0e"
+    },
+    "candidate": {
+     "fixture_id": "8c39afb7-08e2-568b-b187-bf80ebb6c260",
+     "source_snapshot_id": "35ed8ad9-7766-5dac-b21c-7d68a5f13f12"
+    },
+    "reason": "fotmob match Buckie Thistle v Wick Academy (Highland League), 2026-11-14 15:00 UTC, FINISHED 1-3 is the verified fixture Buckie Thistle v Wick Academy (Football League - Highland League, Scotland), 2026-11-14 15:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "fotmob",
+      "provider_match_id": "1000012615",
+      "fixture_id": "8c39afb7-08e2-568b-b187-bf80ebb6c260",
+      "source_snapshot_id": "35ed8ad9-7766-5dac-b21c-7d68a5f13f12",
+      "input_sha256": "0438a831c7f56b986155da4cb485c6b3e74c41d3d99f2fc9da07b0c74d07b1a5",
+      "source_bytes_verified": 190380
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "1457fa155691fbb3c250b2e6b8d6570708ef9909c31e7b48da4fd6166274c7a5"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:fotmob:6551226",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "c3a19c47-1008-5966-8e06-04bbf0b73680",
+    "source_snapshot_id": "b4a3ace1-8086-586d-91cc-2b870d80df24"
+   },
+   "reason": "fotmob match Gimnasia Jujuy v Almirante Brown (Primera Nacional Promotion Playoff), 2026-11-14 23:00 UTC, FINISHED 2-0 is the verified fixture Gimnasia Jujuy v Almirante Brown (Primera Nacional, Argentina), 2026-11-14 23:00 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:fotmob:6551226",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:fotmob:6551226",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-14T23:00:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "8965"
+      },
+      "created_at": "2026-11-15T07:54:53.217604+00:00",
+      "decision_id": "01a1de33-b5a1-7992-a156-3bbb461b3f18",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-15T07:54:28.830257+00:00",
+      "provider_code": "fotmob",
+      "semantic_sha256": "e309813bd8e4b38718f03b1461ea4ddf7f7ce0f0fbe210d5a123e20f9d7cfdfe",
+      "provider_match_id": "6551226",
+      "source_snapshot_id": "921af8a7-585e-5ce8-91ff-fe60eb8cf42a",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": "FT",
+      "added_time": null,
+      "away_score": 0,
+      "home_score": 2,
+      "kickoff_at": "2026-11-14T23:00:00+00:00",
+      "observed_at": "2026-11-15T01:08:28.632199+00:00",
+      "stale_after": "2026-11-15T22:03:35.864063+00:00",
+      "match_minute": null,
+      "provider_code": "fotmob",
+      "observation_id": "01a1dcbf-ff10-7321-9023-8b85057c8959",
+      "last_fetched_at": "2026-11-15T22:00:35.864063+00:00",
+      "provider_status": "FT",
+      "semantic_sha256": "a45fea7d53cd3ea841e0e404871fc73ce958fe0e40123e10cf8afd50f905a078",
+      "cache_expires_at": "2026-11-15T22:00:45.864063+00:00",
+      "canonical_status": "FINISHED",
+      "provider_match_id": "6551226",
+      "source_updated_at": null,
+      "result_score_basis": "REGULATION_90",
+      "source_snapshot_id": "b4a3ace1-8086-586d-91cc-2b870d80df24",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "207874",
+      "provider_home_team_id": "10095",
+      "provider_away_team_name": "Almirante Brown",
+      "provider_competition_id": "8965",
+      "provider_home_team_name": "Gimnasia Jujuy",
+      "provider_competition_name": "Primera Nacional Promotion Playoff"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "9fc2c0b722d64ccca9422644d2955b0786a4a0239b2b2d88721ca8377611a9ff"
+    },
+    "candidate": {
+     "fixture_id": "c3a19c47-1008-5966-8e06-04bbf0b73680",
+     "source_snapshot_id": "b4a3ace1-8086-586d-91cc-2b870d80df24"
+    },
+    "reason": "fotmob match Gimnasia Jujuy v Almirante Brown (Primera Nacional Promotion Playoff), 2026-11-14 23:00 UTC, FINISHED 2-0 is the verified fixture Gimnasia Jujuy v Almirante Brown (Primera Nacional, Argentina), 2026-11-14 23:00 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "fotmob",
+      "provider_match_id": "6551226",
+      "fixture_id": "c3a19c47-1008-5966-8e06-04bbf0b73680",
+      "source_snapshot_id": "b4a3ace1-8086-586d-91cc-2b870d80df24",
+      "input_sha256": "78f571567751779e3d5371760ece08798cecc2267c217152c221bb57806f065d",
+      "source_bytes_verified": 204620
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "308754169af1863b18bb20c2a3ecc9afaf2bf8e2563237f0284413b618f14bbe"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:fotmob:1000016757",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "3e9909a7-27de-591c-b434-0fdc28b136ba",
+    "source_snapshot_id": "b9e77fb9-0329-56c1-8bd1-12098e0b41c5"
+   },
+   "reason": "fotmob match Newton Stewart v Kilwinning Rangers (Lowland League West), 2026-10-31 15:00 UTC, FINISHED 1-3 is the verified fixture Newton Stewart v Kilwinning Rangers (Football League - Lowland League, Scotland), 2026-10-31 15:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:fotmob:1000016757",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:fotmob:1000016757",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "no exact canonical candidate",
+      "evidence": {
+       "rule": "unique_exact_competition_home_away_utc_kickoff_v1",
+       "exact_candidates": [],
+       "nearby_candidates": 350,
+       "provider_away_team": "Kilwinning Rangers",
+       "provider_home_team": "Newton Stewart",
+       "provider_competition": "Lowland League West",
+       "kickoff_tolerance_seconds": 1800
+      },
+      "created_at": "2026-11-01T14:17:24.705455+00:00",
+      "decision_id": "01a19778-e3e1-76fc-a9ae-128de1741d24",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-01T14:16:03.359047+00:00",
+      "provider_code": "fotmob",
+      "semantic_sha256": "6f283d59d7fc1ec073a3852b1b95d643790de1f67dbf44f2eb3ec9d2164a19b0",
+      "provider_match_id": "1000016757",
+      "source_snapshot_id": "c4b993d2-61d2-5e9b-b730-6160950f1fb4",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": "FT",
+      "added_time": null,
+      "away_score": 3,
+      "home_score": 1,
+      "kickoff_at": "2026-10-31T15:00:00+00:00",
+      "observed_at": "2026-10-31T16:54:07.781494+00:00",
+      "stale_after": "2026-11-01T20:56:00.685402+00:00",
+      "match_minute": null,
+      "provider_code": "fotmob",
+      "observation_id": "01a192e2-8c91-74d2-a492-efd5e5d6ac0f",
+      "last_fetched_at": "2026-11-01T20:53:00.685402+00:00",
+      "provider_status": "FT",
+      "semantic_sha256": "6dcbf686b36e1d53e82e89f91c3c11329b58f5f145600bc44cc57134638a3424",
+      "cache_expires_at": "2026-11-01T20:53:10.685402+00:00",
+      "canonical_status": "FINISHED",
+      "provider_match_id": "1000016757",
+      "source_updated_at": null,
+      "result_score_basis": "REGULATION_90",
+      "source_snapshot_id": "b9e77fb9-0329-56c1-8bd1-12098e0b41c5",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "1402055",
+      "provider_home_team_id": "97913",
+      "provider_away_team_name": "Kilwinning Rangers",
+      "provider_competition_id": "9545",
+      "provider_home_team_name": "Newton Stewart",
+      "provider_competition_name": "Lowland League West"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "23b47ad28311303c4dda840132d6cb6aa80630071c691ad2833b503aa617ee90"
+    },
+    "candidate": {
+     "fixture_id": "3e9909a7-27de-591c-b434-0fdc28b136ba",
+     "source_snapshot_id": "b9e77fb9-0329-56c1-8bd1-12098e0b41c5"
+    },
+    "reason": "fotmob match Newton Stewart v Kilwinning Rangers (Lowland League West), 2026-10-31 15:00 UTC, FINISHED 1-3 is the verified fixture Newton Stewart v Kilwinning Rangers (Football League - Lowland League, Scotland), 2026-10-31 15:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "fotmob",
+      "provider_match_id": "1000016757",
+      "fixture_id": "3e9909a7-27de-591c-b434-0fdc28b136ba",
+      "source_snapshot_id": "b9e77fb9-0329-56c1-8bd1-12098e0b41c5",
+      "input_sha256": "e46d4960e204cdf566a940704954e045c5f61f41bdfdf1834668d267811339a0",
+      "source_bytes_verified": 473040
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "f75acd46034af911dd2a98b1288dcf10b6fa1c91724f575db8daae0da7cf5ee4"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:fotmob:5105445",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "266e0840-28a7-5e80-b025-a49ee4f5acaa",
+    "source_snapshot_id": "10bf6fc6-7ab9-5494-9341-5d999e35e0a2"
+   },
+   "reason": "fotmob match LSK Kvinner (W) v Brann (W) (Toppserien), 2026-11-01 11:00 UTC, FINISHED 1-4 is the verified fixture LSK Kvinner W v Brann W (Toppserien, Norway), 2026-11-01 11:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:fotmob:5105445",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:fotmob:5105445",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-01T11:00:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "331"
+      },
+      "created_at": "2026-11-02T11:35:53.50904+00:00",
+      "decision_id": "01a19c0b-5fa5-708f-adb1-364233952f9a",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-02T11:35:28.744674+00:00",
+      "provider_code": "fotmob",
+      "semantic_sha256": "85a1fa3fe87f591297211db3194f42278a8e4b819a500547ab46df2624229dfc",
+      "provider_match_id": "5105445",
+      "source_snapshot_id": "f1161990-7ceb-5c2f-ad64-665e7d13e95c",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": "FT",
+      "added_time": null,
+      "away_score": 4,
+      "home_score": 1,
+      "kickoff_at": "2026-11-01T11:00:00+00:00",
+      "observed_at": "2026-11-01T13:08:12.568773+00:00",
+      "stale_after": "2026-11-02T21:12:50.993471+00:00",
+      "match_minute": null,
+      "provider_code": "fotmob",
+      "observation_id": "01a1973a-0380-7cf9-bee4-7a4ccb8abc74",
+      "last_fetched_at": "2026-11-02T21:09:50.993471+00:00",
+      "provider_status": "FT",
+      "semantic_sha256": "e5853b8412f2b33649509484403c266023dc14c892d862def7ae795d1579185c",
+      "cache_expires_at": "2026-11-02T21:10:00.993471+00:00",
+      "canonical_status": "FINISHED",
+      "provider_match_id": "5105445",
+      "source_updated_at": null,
+      "result_score_basis": "REGULATION_90",
+      "source_snapshot_id": "10bf6fc6-7ab9-5494-9341-5d999e35e0a2",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "4182",
+      "provider_home_team_id": "4486",
+      "provider_away_team_name": "Brann (W)",
+      "provider_competition_id": "331",
+      "provider_home_team_name": "LSK Kvinner (W)",
+      "provider_competition_name": "Toppserien"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "dc590d49a16666a9952d1256c72c5361ac6958dc2a45eccde681341ce42bdcd9"
+    },
+    "candidate": {
+     "fixture_id": "266e0840-28a7-5e80-b025-a49ee4f5acaa",
+     "source_snapshot_id": "10bf6fc6-7ab9-5494-9341-5d999e35e0a2"
+    },
+    "reason": "fotmob match LSK Kvinner (W) v Brann (W) (Toppserien), 2026-11-01 11:00 UTC, FINISHED 1-4 is the verified fixture LSK Kvinner W v Brann W (Toppserien, Norway), 2026-11-01 11:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "fotmob",
+      "provider_match_id": "5105445",
+      "fixture_id": "266e0840-28a7-5e80-b025-a49ee4f5acaa",
+      "source_snapshot_id": "10bf6fc6-7ab9-5494-9341-5d999e35e0a2",
+      "input_sha256": "d4a1363cd43997fac0cfae123073ea5f7c4d546751fda480286c0e45d1eb34cc",
+      "source_bytes_verified": 298874
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "d2cb4a8ec89e9c158aafc8ac058ad06552b9c873d2e590f4d3467bfab1eff121"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:fotmob:5874514",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "2b6cd5e4-3916-59cb-9fea-03270a22fbbb",
+    "source_snapshot_id": "9f642009-90e5-5490-83ae-3c3e8bc174bb"
+   },
+   "reason": "fotmob match FC Utrecht (W) v De Graafschap (W) (Eredivisie Vrouwen), 2026-11-01 15:45 UTC, FINISHED 1-2 is the verified fixture Utrecht W v De Graafschap W (Eredivisie Women, Netherlands), 2026-11-01 15:45 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:fotmob:5874514",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:fotmob:5874514",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-01T15:45:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "10289"
+      },
+      "created_at": "2026-11-02T11:35:45.684423+00:00",
+      "decision_id": "01a19c0b-4114-76b6-aa5a-d3231657cfe5",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-02T11:35:28.744674+00:00",
+      "provider_code": "fotmob",
+      "semantic_sha256": "eebc2a077df101d5f56a8d0cb5edec9e07f7eb0b052d7629c76bdaed3bf1281f",
+      "provider_match_id": "5874514",
+      "source_snapshot_id": "f1161990-7ceb-5c2f-ad64-665e7d13e95c",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": "FT",
+      "added_time": null,
+      "away_score": 2,
+      "home_score": 1,
+      "kickoff_at": "2026-11-01T15:45:00+00:00",
+      "observed_at": "2026-11-01T18:43:04.499783+00:00",
+      "stale_after": "2026-11-02T21:12:50.993471+00:00",
+      "match_minute": null,
+      "provider_code": "fotmob",
+      "observation_id": "01a1986c-8360-73ed-86b2-e1211f50ad91",
+      "last_fetched_at": "2026-11-02T21:09:50.993471+00:00",
+      "provider_status": "FT",
+      "semantic_sha256": "8bf4823f8ef1198ae775a4ad37e0b4a1ad5e022893ed91fc09b7c66ea6289882",
+      "cache_expires_at": "2026-11-02T21:10:00.993471+00:00",
+      "canonical_status": "FINISHED",
+      "provider_match_id": "5874514",
+      "source_updated_at": null,
+      "result_score_basis": "REGULATION_90",
+      "source_snapshot_id": "9f642009-90e5-5490-83ae-3c3e8bc174bb",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "1818162",
+      "provider_home_team_id": "1515299",
+      "provider_away_team_name": "De Graafschap (W)",
+      "provider_competition_id": "10289",
+      "provider_home_team_name": "FC Utrecht (W)",
+      "provider_competition_name": "Eredivisie Vrouwen"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "8bd3b4aa45484344760849815bccde090393bf88a2432543816b8000b6e04d37"
+    },
+    "candidate": {
+     "fixture_id": "2b6cd5e4-3916-59cb-9fea-03270a22fbbb",
+     "source_snapshot_id": "9f642009-90e5-5490-83ae-3c3e8bc174bb"
+    },
+    "reason": "fotmob match FC Utrecht (W) v De Graafschap (W) (Eredivisie Vrouwen), 2026-11-01 15:45 UTC, FINISHED 1-2 is the verified fixture Utrecht W v De Graafschap W (Eredivisie Women, Netherlands), 2026-11-01 15:45 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "fotmob",
+      "provider_match_id": "5874514",
+      "fixture_id": "2b6cd5e4-3916-59cb-9fea-03270a22fbbb",
+      "source_snapshot_id": "9f642009-90e5-5490-83ae-3c3e8bc174bb",
+      "input_sha256": "bd66b08ff930d8111d926dd98eaceec472d5a2c1c524054de5763d7f41a6528b",
+      "source_bytes_verified": 337406
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "bd1fac4a31e59c5eeb67f062178ad1e0d2b337cd9d72dbf4015cd9756e8d4266"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:fotmob:1000022369",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "c87dcb3b-42ca-5e74-bb97-4de092937038",
+    "source_snapshot_id": "761aee35-ad78-5a57-99fb-9c0a1ace52af"
+   },
+   "reason": "fotmob match Universitario de Vinto v Always Ready (Primera Divisi\u00f3n), 2026-11-01 23:30 UTC, FINISHED 1-3 is the verified fixture Universitario de Vinto v Always Ready (Primera Divisi\u00f3n, Bolivia), 2026-11-01 23:30 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:fotmob:1000022369",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:fotmob:1000022369",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-01T23:30:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "144"
+      },
+      "created_at": "2026-11-02T11:35:55.304087+00:00",
+      "decision_id": "01a19c0b-66a8-7155-89d6-e9aa82470d63",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-02T11:35:28.744674+00:00",
+      "provider_code": "fotmob",
+      "semantic_sha256": "00eaeb2d105f7220ce377cdf15106f5750156e70e4709a5d50f41074badaed2a",
+      "provider_match_id": "1000022369",
+      "source_snapshot_id": "f1161990-7ceb-5c2f-ad64-665e7d13e95c",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": "FT",
+      "added_time": null,
+      "away_score": 3,
+      "home_score": 1,
+      "kickoff_at": "2026-11-01T23:30:00+00:00",
+      "observed_at": "2026-11-02T01:25:15.253588+00:00",
+      "stale_after": "2026-11-02T21:12:50.993471+00:00",
+      "match_minute": null,
+      "provider_code": "fotmob",
+      "observation_id": "01a199dc-da63-7f32-9801-2ac22fd6f19b",
+      "last_fetched_at": "2026-11-02T21:09:50.993471+00:00",
+      "provider_status": "FT",
+      "semantic_sha256": "849356e577bacab8ab93075279694f52f543d40f2841bdf30152e036082241cf",
+      "cache_expires_at": "2026-11-02T21:10:00.993471+00:00",
+      "canonical_status": "FINISHED",
+      "provider_match_id": "1000022369",
+      "source_updated_at": null,
+      "result_score_basis": "REGULATION_90",
+      "source_snapshot_id": "761aee35-ad78-5a57-99fb-9c0a1ace52af",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "805913",
+      "provider_home_team_id": "879029",
+      "provider_away_team_name": "Always Ready",
+      "provider_competition_id": "144",
+      "provider_home_team_name": "Universitario de Vinto",
+      "provider_competition_name": "Primera Divisi\u00f3n"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "ece74c860772f7511e84abdeb29502eaefeb4b13406bd2f5c16864e1f74b1d2d"
+    },
+    "candidate": {
+     "fixture_id": "c87dcb3b-42ca-5e74-bb97-4de092937038",
+     "source_snapshot_id": "761aee35-ad78-5a57-99fb-9c0a1ace52af"
+    },
+    "reason": "fotmob match Universitario de Vinto v Always Ready (Primera Divisi\u00f3n), 2026-11-01 23:30 UTC, FINISHED 1-3 is the verified fixture Universitario de Vinto v Always Ready (Primera Divisi\u00f3n, Bolivia), 2026-11-01 23:30 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "fotmob",
+      "provider_match_id": "1000022369",
+      "fixture_id": "c87dcb3b-42ca-5e74-bb97-4de092937038",
+      "source_snapshot_id": "761aee35-ad78-5a57-99fb-9c0a1ace52af",
+      "input_sha256": "d2379dfb002d505d76d7d0829efbf9ebe3e3de5e8dcc5c2a486bbb15c0a24593",
+      "source_bytes_verified": 347548
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "098c555e60f2c87fec9231203088215ac1d275e7f84ca0e0454311c160c17854"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:fotmob:1000022376",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "479dfd02-ab3c-5c9f-b277-4d230039f7ce",
+    "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+   },
+   "reason": "fotmob match Bol\u00edvar v The Strongest (Primera Divisi\u00f3n), 2026-11-08 21:15 UTC, FINISHED 1-0 is the verified fixture Bol\u00edvar v The Strongest (Primera Divisi\u00f3n, Bolivia), 2026-11-08 21:15 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:fotmob:1000022376",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:fotmob:1000022376",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-08T21:15:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "144"
+      },
+      "created_at": "2026-11-09T20:10:31.596439+00:00",
+      "decision_id": "01a1c1ef-0d2c-76a1-8ed1-17d7e8970167",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-09T20:09:51.427722+00:00",
+      "provider_code": "fotmob",
+      "semantic_sha256": "5a1b0ffa99b90bdac57151ebb5f12089c1c1757f9621535de8c8b2a2cd1629c8",
+      "provider_match_id": "1000022376",
+      "source_snapshot_id": "c4736d99-b2f4-5cc6-bf24-83d400708dab",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": "FT",
+      "added_time": null,
+      "away_score": 0,
+      "home_score": 1,
+      "kickoff_at": "2026-11-08T21:15:00+00:00",
+      "observed_at": "2026-11-09T05:00:02.927433+00:00",
+      "stale_after": "2026-11-09T23:02:45.810807+00:00",
+      "match_minute": null,
+      "provider_code": "fotmob",
+      "observation_id": "01a1bead-f1e5-7d12-9c40-4dcbc2af7d74",
+      "last_fetched_at": "2026-11-09T22:59:45.810807+00:00",
+      "provider_status": "FT",
+      "semantic_sha256": "eb6994808418d5b35e4c6ac188c9a1584efdc1d6fd3520be09fd2fa2d3430490",
+      "cache_expires_at": "2026-11-09T22:59:55.810807+00:00",
+      "canonical_status": "FINISHED",
+      "provider_match_id": "1000022376",
+      "source_updated_at": null,
+      "result_score_basis": "REGULATION_90",
+      "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "2527",
+      "provider_home_team_id": "5983",
+      "provider_away_team_name": "The Strongest",
+      "provider_competition_id": "144",
+      "provider_home_team_name": "Bol\u00edvar",
+      "provider_competition_name": "Primera Divisi\u00f3n"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "b2612245fe44b6255a0fb3db668af302e638d506dfe32db8e88a5a6c7570a7a0"
+    },
+    "candidate": {
+     "fixture_id": "479dfd02-ab3c-5c9f-b277-4d230039f7ce",
+     "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+    },
+    "reason": "fotmob match Bol\u00edvar v The Strongest (Primera Divisi\u00f3n), 2026-11-08 21:15 UTC, FINISHED 1-0 is the verified fixture Bol\u00edvar v The Strongest (Primera Divisi\u00f3n, Bolivia), 2026-11-08 21:15 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "fotmob",
+      "provider_match_id": "1000022376",
+      "fixture_id": "479dfd02-ab3c-5c9f-b277-4d230039f7ce",
+      "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b",
+      "input_sha256": "9c1afc8ad95e1a8bce23d627f8a173aff5196b1dc16932a38adffd31fce4e60f",
+      "source_bytes_verified": 320288
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "18d2a86da5b904b94d40b7f2fa05ac9ba08ecae55e2403a5d14f54b72f592de0"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:fotmob:5833832",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "68e43196-b0cd-5c62-a4d6-9b8826ed3911",
+    "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+   },
+   "reason": "fotmob match Deportivo Saprissa v Puntarenas FC (Primera Division Apertura), 2026-11-08 22:00 UTC, FINISHED 2-1 is the verified fixture Deportivo Saprissa v Puntarenas FC (Primera Divisi\u00f3n, Costa-Rica), 2026-11-08 22:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:fotmob:5833832",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:fotmob:5833832",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-08T22:00:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "121"
+      },
+      "created_at": "2026-11-09T20:10:21.655369+00:00",
+      "decision_id": "01a1c1ee-e657-75d6-ad7d-55b19b4f5913",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-09T20:09:51.427722+00:00",
+      "provider_code": "fotmob",
+      "semantic_sha256": "b02550dc224f8db54c36f807503738087747aa8d6939665b715702198e328a9c",
+      "provider_match_id": "5833832",
+      "source_snapshot_id": "c4736d99-b2f4-5cc6-bf24-83d400708dab",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": "FT",
+      "added_time": null,
+      "away_score": 1,
+      "home_score": 2,
+      "kickoff_at": "2026-11-08T22:00:00+00:00",
+      "observed_at": "2026-11-09T05:00:02.927433+00:00",
+      "stale_after": "2026-11-09T23:02:45.810807+00:00",
+      "match_minute": null,
+      "provider_code": "fotmob",
+      "observation_id": "01a1bead-da7b-7a6e-ac63-67b71d12b1b2",
+      "last_fetched_at": "2026-11-09T22:59:45.810807+00:00",
+      "provider_status": "FT",
+      "semantic_sha256": "94f687fb9b2d7a9a370e8d102447ee3f463c467bf4b5d00c6c41fdcc569a6995",
+      "cache_expires_at": "2026-11-09T22:59:55.810807+00:00",
+      "canonical_status": "FINISHED",
+      "provider_match_id": "5833832",
+      "source_updated_at": null,
+      "result_score_basis": "REGULATION_90",
+      "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "9935",
+      "provider_home_team_id": "6607",
+      "provider_away_team_name": "Puntarenas FC",
+      "provider_competition_id": "121",
+      "provider_home_team_name": "Deportivo Saprissa",
+      "provider_competition_name": "Primera Division Apertura"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "153d59669ba396ff83e8d06c7f2b497fecbe170175d22b94c05a9aab7f9dcb1c"
+    },
+    "candidate": {
+     "fixture_id": "68e43196-b0cd-5c62-a4d6-9b8826ed3911",
+     "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+    },
+    "reason": "fotmob match Deportivo Saprissa v Puntarenas FC (Primera Division Apertura), 2026-11-08 22:00 UTC, FINISHED 2-1 is the verified fixture Deportivo Saprissa v Puntarenas FC (Primera Divisi\u00f3n, Costa-Rica), 2026-11-08 22:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "fotmob",
+      "provider_match_id": "5833832",
+      "fixture_id": "68e43196-b0cd-5c62-a4d6-9b8826ed3911",
+      "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b",
+      "input_sha256": "3d3c3903aa2f50f23d0e58130195d6be98efbf0ac98bb121f66008525904b1f3",
+      "source_bytes_verified": 320288
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "752e23f2500320b13438c27828eb521d41494db5bf7baf24f4fb6c008f0522ee"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:fotmob:6546051",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "49155c39-ae0b-542b-9e15-d346072fed38",
+    "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+   },
+   "reason": "fotmob match Kansas City Current (W) v Angel City FC (W) (NWSL Playoff), 2026-11-07 17:00 UTC, FINISHED 1-0 is the verified fixture Kansas City W v Angel City W (NWSL Women, USA), 2026-11-07 17:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:fotmob:6546051",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:fotmob:6546051",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-07T17:00:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "9134"
+      },
+      "created_at": "2026-11-08T20:48:03.598589+00:00",
+      "decision_id": "01a1bceb-0e0e-795c-97f6-937bc7923cad",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-08T20:47:24.952204+00:00",
+      "provider_code": "fotmob",
+      "semantic_sha256": "fc751784d8af78ac6347dcb32689f009ea15e5c216632c8e6074e6bc0f60e645",
+      "provider_match_id": "6546051",
+      "source_snapshot_id": "608961f2-d000-5a97-a6a5-d267f08eca3d",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": null,
+      "added_time": null,
+      "away_score": 0,
+      "home_score": 1,
+      "kickoff_at": "2026-11-07T17:00:00+00:00",
+      "observed_at": "2026-11-08T03:24:16.196061+00:00",
+      "stale_after": "2026-11-08T21:05:02.442646+00:00",
+      "match_minute": null,
+      "provider_code": "fotmob",
+      "observation_id": "01a1b930-752e-7175-af59-b25ce8bdc36d",
+      "last_fetched_at": "2026-11-08T21:02:02.442646+00:00",
+      "provider_status": "AET",
+      "semantic_sha256": "09f322c6b4ee7820999942d81bd79e2912a44362337db5586c2819374c4170cf",
+      "cache_expires_at": "2026-11-08T21:02:12.442646+00:00",
+      "canonical_status": "FINISHED",
+      "provider_match_id": "6546051",
+      "source_updated_at": null,
+      "result_score_basis": "EXTRA_TIME",
+      "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "1335914",
+      "provider_home_team_id": "1237561",
+      "provider_away_team_name": "Angel City FC (W)",
+      "provider_competition_id": "9134",
+      "provider_home_team_name": "Kansas City Current (W)",
+      "provider_competition_name": "NWSL Playoff"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "568dadac6ab10f49affb7ce1f27be8bce8d0dc4d7bd88e6c0791d619024343e9"
+    },
+    "candidate": {
+     "fixture_id": "49155c39-ae0b-542b-9e15-d346072fed38",
+     "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c"
+    },
+    "reason": "fotmob match Kansas City Current (W) v Angel City FC (W) (NWSL Playoff), 2026-11-07 17:00 UTC, FINISHED 1-0 is the verified fixture Kansas City W v Angel City W (NWSL Women, USA), 2026-11-07 17:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "fotmob",
+      "provider_match_id": "6546051",
+      "fixture_id": "49155c39-ae0b-542b-9e15-d346072fed38",
+      "source_snapshot_id": "6c99870b-ecff-5990-84a3-87e203ace88c",
+      "input_sha256": "65c597443956a93cab6d960111e400427313a0c48633ea090ddfe0e7d0039a7e",
+      "source_bytes_verified": 403946
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "00626d77409b27b178cca82a4d5c7cd9ac0ed8eb9ff14e3bca517b693ab4592a"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:fotmob:6567720",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "77cdb275-37e9-5d60-9722-0f9c4d1c769d",
+    "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+   },
+   "reason": "fotmob match Juventud Antoniana v Club Cipolletti (Federal A Promotion Playoff), 2026-11-08 20:00 UTC, FINISHED 0-1 is the verified fixture Juventud Antoniana v Cipolletti (Torneo Federal A, Argentina), 2026-11-08 20:00 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:fotmob:6567720",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:fotmob:6567720",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-08T20:00:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "9213"
+      },
+      "created_at": "2026-11-09T20:10:17.876159+00:00",
+      "decision_id": "01a1c1ee-d794-7270-ab67-4045d9eb8320",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-09T20:09:51.427722+00:00",
+      "provider_code": "fotmob",
+      "semantic_sha256": "48026d8abd40fa1507e7c1eacd5f4d2c36f7172eb5108ebdb72ddb18acd9df2d",
+      "provider_match_id": "6567720",
+      "source_snapshot_id": "c4736d99-b2f4-5cc6-bf24-83d400708dab",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": "FT",
+      "added_time": null,
+      "away_score": 1,
+      "home_score": 0,
+      "kickoff_at": "2026-11-08T20:00:00+00:00",
+      "observed_at": "2026-11-09T05:00:02.927433+00:00",
+      "stale_after": "2026-11-09T23:02:45.810807+00:00",
+      "match_minute": null,
+      "provider_code": "fotmob",
+      "observation_id": "01a1bead-cc6d-730b-af18-059a2024ab0f",
+      "last_fetched_at": "2026-11-09T22:59:45.810807+00:00",
+      "provider_status": "FT",
+      "semantic_sha256": "9227ace9b01e517df6fc709fc178ff25ae550e10701a883ccfd1e59cdb81c669",
+      "cache_expires_at": "2026-11-09T22:59:55.810807+00:00",
+      "canonical_status": "FINISHED",
+      "provider_match_id": "6567720",
+      "source_updated_at": null,
+      "result_score_basis": "REGULATION_90",
+      "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "213539",
+      "provider_home_team_id": "213600",
+      "provider_away_team_name": "Club Cipolletti",
+      "provider_competition_id": "9213",
+      "provider_home_team_name": "Juventud Antoniana",
+      "provider_competition_name": "Federal A Promotion Playoff"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "08ec9804f4185ebbb583c9221d1b899c4dfcce4c601d8c8ab5f78b18b5b862e2"
+    },
+    "candidate": {
+     "fixture_id": "77cdb275-37e9-5d60-9722-0f9c4d1c769d",
+     "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+    },
+    "reason": "fotmob match Juventud Antoniana v Club Cipolletti (Federal A Promotion Playoff), 2026-11-08 20:00 UTC, FINISHED 0-1 is the verified fixture Juventud Antoniana v Cipolletti (Torneo Federal A, Argentina), 2026-11-08 20:00 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "fotmob",
+      "provider_match_id": "6567720",
+      "fixture_id": "77cdb275-37e9-5d60-9722-0f9c4d1c769d",
+      "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b",
+      "input_sha256": "4e068ba1ff00926a536ff99f11e229540399fe84190df35f8051421a4045e5cb",
+      "source_bytes_verified": 320288
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "5251c9aa59f5db781fd2f75990c246ea6dea3b3b808db94db51b1cd1b566f447"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:fotmob:1000022377",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "8d01630f-a557-55df-bc00-c1be3ad8ae48",
+    "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+   },
+   "reason": "fotmob match Blooming v Oriente Petrolero (Primera Divisi\u00f3n), 2026-11-08 23:30 UTC, FINISHED 0-1 is the verified fixture Blooming v Oriente Petrolero (Primera Divisi\u00f3n, Bolivia), 2026-11-08 23:30 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:fotmob:1000022377",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:fotmob:1000022377",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-08T23:30:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "144"
+      },
+      "created_at": "2026-11-09T20:10:31.615265+00:00",
+      "decision_id": "01a1c1ef-0d3f-740f-a955-3b3e581b3f3c",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-09T20:09:51.427722+00:00",
+      "provider_code": "fotmob",
+      "semantic_sha256": "3a4ce93b31111d152d9a27576d05954b8f36f470421befc5ec9576389cc483cf",
+      "provider_match_id": "1000022377",
+      "source_snapshot_id": "c4736d99-b2f4-5cc6-bf24-83d400708dab",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": "FT",
+      "added_time": null,
+      "away_score": 1,
+      "home_score": 0,
+      "kickoff_at": "2026-11-08T23:30:00+00:00",
+      "observed_at": "2026-11-09T05:00:02.927433+00:00",
+      "stale_after": "2026-11-09T23:02:45.810807+00:00",
+      "match_minute": null,
+      "provider_code": "fotmob",
+      "observation_id": "01a1bead-f1ef-7d90-ab25-504d023ed459",
+      "last_fetched_at": "2026-11-09T22:59:45.810807+00:00",
+      "provider_status": "FT",
+      "semantic_sha256": "b5f63213358d269f88925ceedb1c6d23435cac9b1c8c6cdb1a05c144828de197",
+      "cache_expires_at": "2026-11-09T22:59:55.810807+00:00",
+      "canonical_status": "FINISHED",
+      "provider_match_id": "1000022377",
+      "source_updated_at": null,
+      "result_score_basis": "REGULATION_90",
+      "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "1844",
+      "provider_home_team_id": "49678",
+      "provider_away_team_name": "Oriente Petrolero",
+      "provider_competition_id": "144",
+      "provider_home_team_name": "Blooming",
+      "provider_competition_name": "Primera Divisi\u00f3n"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "9900da6d394495027f66023b8a390f41e0163b1ee0a9e40a397b95c8b9c7534e"
+    },
+    "candidate": {
+     "fixture_id": "8d01630f-a557-55df-bc00-c1be3ad8ae48",
+     "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b"
+    },
+    "reason": "fotmob match Blooming v Oriente Petrolero (Primera Divisi\u00f3n), 2026-11-08 23:30 UTC, FINISHED 0-1 is the verified fixture Blooming v Oriente Petrolero (Primera Divisi\u00f3n, Bolivia), 2026-11-08 23:30 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "fotmob",
+      "provider_match_id": "1000022377",
+      "fixture_id": "8d01630f-a557-55df-bc00-c1be3ad8ae48",
+      "source_snapshot_id": "d49ccb3a-c8eb-5523-a7cd-89a1d042cd5b",
+      "input_sha256": "db7efac1a6a7c307a768dbfd6b068b0daab8ce49efb72e69badbb65dc0b05ac7",
+      "source_bytes_verified": 320288
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "27b58e90aeafbd7789e5e453e59c23ea3413dd3d9ea955898f20bc3cd7d54838"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:fotmob:1000020331",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "6dbf0458-6c3a-5f31-b7cb-8c66126eba53",
+    "source_snapshot_id": "d585239e-1f0b-51f5-b426-6f960788d820"
+   },
+   "reason": "fotmob match Melbourne City FC (W) v Newcastle Jets (W) (A-League Women), 2026-11-14 04:00 UTC, FINISHED 1-1 is the verified fixture Melbourne City W v Newcastle Jets FC W (A-League Women, Australia), 2026-11-14 04:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:fotmob:1000020331",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:fotmob:1000020331",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-14T04:00:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "9495"
+      },
+      "created_at": "2026-11-15T07:54:55.972477+00:00",
+      "decision_id": "01a1de33-c064-7795-b7ca-168adac9f1a4",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-15T07:54:28.830257+00:00",
+      "provider_code": "fotmob",
+      "semantic_sha256": "ca12a9aa6f36306bb9033be01833a0d9c1208cd364d551f9cf547d47bf87541c",
+      "provider_match_id": "1000020331",
+      "source_snapshot_id": "921af8a7-585e-5ce8-91ff-fe60eb8cf42a",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": "FT",
+      "added_time": null,
+      "away_score": 1,
+      "home_score": 1,
+      "kickoff_at": "2026-11-14T04:00:00+00:00",
+      "observed_at": "2026-11-14T06:56:12.938293+00:00",
+      "stale_after": "2026-11-15T22:03:35.864063+00:00",
+      "match_minute": null,
+      "provider_code": "fotmob",
+      "observation_id": "01a1d8d8-1c73-7bd7-8409-56facee05720",
+      "last_fetched_at": "2026-11-15T22:00:35.864063+00:00",
+      "provider_status": "FT",
+      "semantic_sha256": "9bad5f53735fb041294495596d89a676e1815ee63157ef35958b8dc59e0043c9",
+      "cache_expires_at": "2026-11-15T22:00:45.864063+00:00",
+      "canonical_status": "FINISHED",
+      "provider_match_id": "1000020331",
+      "source_updated_at": null,
+      "result_score_basis": "REGULATION_90",
+      "source_snapshot_id": "d585239e-1f0b-51f5-b426-6f960788d820",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "675729",
+      "provider_home_team_id": "675728",
+      "provider_away_team_name": "Newcastle Jets (W)",
+      "provider_competition_id": "9495",
+      "provider_home_team_name": "Melbourne City FC (W)",
+      "provider_competition_name": "A-League Women"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "d2b3f6893366dbfe316d48f395ded3ec2ed4d7f89479a7685b8a8c0d472a2904"
+    },
+    "candidate": {
+     "fixture_id": "6dbf0458-6c3a-5f31-b7cb-8c66126eba53",
+     "source_snapshot_id": "d585239e-1f0b-51f5-b426-6f960788d820"
+    },
+    "reason": "fotmob match Melbourne City FC (W) v Newcastle Jets (W) (A-League Women), 2026-11-14 04:00 UTC, FINISHED 1-1 is the verified fixture Melbourne City W v Newcastle Jets FC W (A-League Women, Australia), 2026-11-14 04:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "fotmob",
+      "provider_match_id": "1000020331",
+      "fixture_id": "6dbf0458-6c3a-5f31-b7cb-8c66126eba53",
+      "source_snapshot_id": "d585239e-1f0b-51f5-b426-6f960788d820",
+      "input_sha256": "161b055c0c2efca32f9abf1ee4bb3506476b2902b63ec005969da726346b0f44",
+      "source_bytes_verified": 157526
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "b676589f174a38871c6a7fe5e0e9213b13dd6f71f3d4ebf707929806664c3c81"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:fotmob:6255283",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "22268e27-1f94-5e35-9cca-2ef2c838a62d",
+    "source_snapshot_id": "62adbe3a-f3cc-5c00-9b68-579a5cc560ba"
+   },
+   "reason": "fotmob match Cashmere Technical v Wellington Olympic (National League Championship), 2026-11-14 23:30 UTC, FINISHED 3-0 is the verified fixture Cashmere Technical v Wellington Olympic (National League - National, New-Zealand), 2026-11-14 23:30 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:fotmob:6255283",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:fotmob:6255283",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-14T23:30:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "8870"
+      },
+      "created_at": "2026-11-15T07:54:52.285122+00:00",
+      "decision_id": "01a1de33-b1fd-71e1-9ece-8e3900a6737d",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-15T07:54:28.830257+00:00",
+      "provider_code": "fotmob",
+      "semantic_sha256": "1b12a85fa87a7edcf868b139850a68d13504989b5d790660d51060d2baa61fcf",
+      "provider_match_id": "6255283",
+      "source_snapshot_id": "921af8a7-585e-5ce8-91ff-fe60eb8cf42a",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": "FT",
+      "added_time": null,
+      "away_score": 0,
+      "home_score": 3,
+      "kickoff_at": "2026-11-14T23:30:00+00:00",
+      "observed_at": "2026-11-15T01:28:16.257789+00:00",
+      "stale_after": "2026-11-15T22:03:35.864063+00:00",
+      "match_minute": null,
+      "provider_code": "fotmob",
+      "observation_id": "01a1dcd2-3d55-7362-b1d3-2cf08e1a071e",
+      "last_fetched_at": "2026-11-15T22:00:35.864063+00:00",
+      "provider_status": "FT",
+      "semantic_sha256": "03c32d96b2ab22e505850b90ee370794fb8ed230cd6e438817f15107510b8998",
+      "cache_expires_at": "2026-11-15T22:00:45.864063+00:00",
+      "canonical_status": "FINISHED",
+      "provider_match_id": "6255283",
+      "source_updated_at": null,
+      "result_score_basis": "REGULATION_90",
+      "source_snapshot_id": "62adbe3a-f3cc-5c00-9b68-579a5cc560ba",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "613370",
+      "provider_home_team_id": "613373",
+      "provider_away_team_name": "Wellington Olympic",
+      "provider_competition_id": "8870",
+      "provider_home_team_name": "Cashmere Technical",
+      "provider_competition_name": "National League Championship"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "376e25f17ee056ab317eeb3135f89480e579669e3f8193973aa1ad25b9377aa5"
+    },
+    "candidate": {
+     "fixture_id": "22268e27-1f94-5e35-9cca-2ef2c838a62d",
+     "source_snapshot_id": "62adbe3a-f3cc-5c00-9b68-579a5cc560ba"
+    },
+    "reason": "fotmob match Cashmere Technical v Wellington Olympic (National League Championship), 2026-11-14 23:30 UTC, FINISHED 3-0 is the verified fixture Cashmere Technical v Wellington Olympic (National League - National, New-Zealand), 2026-11-14 23:30 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "fotmob",
+      "provider_match_id": "6255283",
+      "fixture_id": "22268e27-1f94-5e35-9cca-2ef2c838a62d",
+      "source_snapshot_id": "62adbe3a-f3cc-5c00-9b68-579a5cc560ba",
+      "input_sha256": "5bed90d38d23b262555501f6b40e10ad3cd874eca6c5bebeeaeabc6ca5670eab",
+      "source_bytes_verified": 204564
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "b926ce0c7effc0aea11e2aea17ec9079c6a25b31c5ab686bb1cddd6e9272fdd2"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:fotmob:1000016771",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "73483549-8e3f-52db-9a96-6960be9d3ac5",
+    "source_snapshot_id": "35ed8ad9-7766-5dac-b21c-7d68a5f13f12"
+   },
+   "reason": "fotmob match Kilwinning Rangers v Cumnock Juniors (Lowland League West), 2026-11-14 15:00 UTC, FINISHED 2-2 is the verified fixture Kilwinning Rangers v Cumnock Juniors (Football League - Lowland League, Scotland), 2026-11-14 15:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:fotmob:1000016771",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:fotmob:1000016771",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-14T15:00:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "9545"
+      },
+      "created_at": "2026-11-15T07:54:57.558536+00:00",
+      "decision_id": "01a1de33-c696-7885-868c-20209e660aea",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-15T07:54:28.830257+00:00",
+      "provider_code": "fotmob",
+      "semantic_sha256": "8e05983af044c2f99d67d4ada6da3ea380ecb918dbb436e867319bc3e6f25676",
+      "provider_match_id": "1000016771",
+      "source_snapshot_id": "921af8a7-585e-5ce8-91ff-fe60eb8cf42a",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": "FT",
+      "added_time": null,
+      "away_score": 2,
+      "home_score": 2,
+      "kickoff_at": "2026-11-14T15:00:00+00:00",
+      "observed_at": "2026-11-14T17:00:07.871111+00:00",
+      "stale_after": "2026-11-15T22:03:35.864063+00:00",
+      "match_minute": null,
+      "provider_code": "fotmob",
+      "observation_id": "01a1db01-87b6-75a0-ae04-d88cc3bf85ec",
+      "last_fetched_at": "2026-11-15T22:00:35.864063+00:00",
+      "provider_status": "FT",
+      "semantic_sha256": "1d4b66a87048f980344ba96ded894eb3aba496f7d4f56d24b3f898c286143922",
+      "cache_expires_at": "2026-11-15T22:00:45.864063+00:00",
+      "canonical_status": "FINISHED",
+      "provider_match_id": "1000016771",
+      "source_updated_at": null,
+      "result_score_basis": "REGULATION_90",
+      "source_snapshot_id": "35ed8ad9-7766-5dac-b21c-7d68a5f13f12",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "1292397",
+      "provider_home_team_id": "1402055",
+      "provider_away_team_name": "Cumnock Juniors",
+      "provider_competition_id": "9545",
+      "provider_home_team_name": "Kilwinning Rangers",
+      "provider_competition_name": "Lowland League West"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "c67b2e0dcbdb675893805bedeb7b337bd22576672f291942e7b1edc47f631f04"
+    },
+    "candidate": {
+     "fixture_id": "73483549-8e3f-52db-9a96-6960be9d3ac5",
+     "source_snapshot_id": "35ed8ad9-7766-5dac-b21c-7d68a5f13f12"
+    },
+    "reason": "fotmob match Kilwinning Rangers v Cumnock Juniors (Lowland League West), 2026-11-14 15:00 UTC, FINISHED 2-2 is the verified fixture Kilwinning Rangers v Cumnock Juniors (Football League - Lowland League, Scotland), 2026-11-14 15:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "fotmob",
+      "provider_match_id": "1000016771",
+      "fixture_id": "73483549-8e3f-52db-9a96-6960be9d3ac5",
+      "source_snapshot_id": "35ed8ad9-7766-5dac-b21c-7d68a5f13f12",
+      "input_sha256": "70cdec9c710d1d2b8a0367378938a2ceaf1ab8694748b2261bb4bfb1ce07cba1",
+      "source_bytes_verified": 190380
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "c264dc26b04c28cc24f485ab177092d40482c22b98a2cbf1338330db92f26cbe"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:fotmob:5874517",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "3d1a4b88-16ca-57a9-aee1-9802f940eb2a",
+    "source_snapshot_id": "562199d7-c209-5eef-851a-ab8a166bcdd8"
+   },
+   "reason": "fotmob match ADO Den Haag (W) v De Graafschap (W) (Eredivisie Vrouwen), 2026-11-15 11:15 UTC, FINISHED 0-2 is the verified fixture ADO Den Haag W v De Graafschap W (Eredivisie Women, Netherlands), 2026-11-15 11:15 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:fotmob:5874517",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:fotmob:5874517",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-15T11:15:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "10289"
+      },
+      "created_at": "2026-11-16T22:34:43.116446+00:00",
+      "decision_id": "01a1e67f-942c-76e1-97ba-3e965a25d7b4",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-16T22:34:13.146351+00:00",
+      "provider_code": "fotmob",
+      "semantic_sha256": "210264444da81ef1de008e93ae3a0614511a5733f59886ebebf3855ecc923990",
+      "provider_match_id": "5874517",
+      "source_snapshot_id": "817403c3-063b-5e79-b8ae-c59f96498d96",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": "FT",
+      "added_time": null,
+      "away_score": 2,
+      "home_score": 0,
+      "kickoff_at": "2026-11-15T11:15:00+00:00",
+      "observed_at": "2026-11-15T14:08:04.10574+00:00",
+      "stale_after": "2026-11-16T23:02:47.461069+00:00",
+      "match_minute": null,
+      "provider_code": "fotmob",
+      "observation_id": "01a1df89-a9e6-7e9f-bd9a-c2a5e4f9e128",
+      "last_fetched_at": "2026-11-16T22:59:47.461069+00:00",
+      "provider_status": "FT",
+      "semantic_sha256": "4a9773371fffc783630eb05dc5e93fa6829cf257c4d6b65c40a616bd30cdd78c",
+      "cache_expires_at": "2026-11-16T22:59:57.461069+00:00",
+      "canonical_status": "FINISHED",
+      "provider_match_id": "5874517",
+      "source_updated_at": null,
+      "result_score_basis": "REGULATION_90",
+      "source_snapshot_id": "562199d7-c209-5eef-851a-ab8a166bcdd8",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "1818162",
+      "provider_home_team_id": "401654",
+      "provider_away_team_name": "De Graafschap (W)",
+      "provider_competition_id": "10289",
+      "provider_home_team_name": "ADO Den Haag (W)",
+      "provider_competition_name": "Eredivisie Vrouwen"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "3827d2c83afc1c1aa132f132738394d63baf25101854765a8ef9a1915259dfe6"
+    },
+    "candidate": {
+     "fixture_id": "3d1a4b88-16ca-57a9-aee1-9802f940eb2a",
+     "source_snapshot_id": "562199d7-c209-5eef-851a-ab8a166bcdd8"
+    },
+    "reason": "fotmob match ADO Den Haag (W) v De Graafschap (W) (Eredivisie Vrouwen), 2026-11-15 11:15 UTC, FINISHED 0-2 is the verified fixture ADO Den Haag W v De Graafschap W (Eredivisie Women, Netherlands), 2026-11-15 11:15 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "fotmob",
+      "provider_match_id": "5874517",
+      "fixture_id": "3d1a4b88-16ca-57a9-aee1-9802f940eb2a",
+      "source_snapshot_id": "562199d7-c209-5eef-851a-ab8a166bcdd8",
+      "input_sha256": "6708779ac382d7f9695930f6c57729e2850343dc6a6bd377d88d1505b79e02b4",
+      "source_bytes_verified": 130581
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "e54c0475aa4ce071cdcef476c907928f7120e6b2b9909cd618fd6d3afae149e3"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:fotmob:6558854",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "ff7a3dee-775e-54bb-9e05-7d181edfe972",
+    "source_snapshot_id": "1e8df1f6-ac88-5812-8514-183a334d758e"
+   },
+   "reason": "fotmob match Scotland U21 v USA U21 (Friendlies U21), 2026-11-15 14:00 UTC, FINISHED 1-1 is the verified fixture Scotland U21 v USA U21 (Friendlies, International), 2026-11-15 14:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:fotmob:6558854",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:fotmob:6558854",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-15T14:00:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "344"
+      },
+      "created_at": "2026-11-16T22:34:43.790776+00:00",
+      "decision_id": "01a1e67f-96ce-7c19-99ee-6e3872e0d9ab",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-16T22:34:13.146351+00:00",
+      "provider_code": "fotmob",
+      "semantic_sha256": "7bf08671e1deab34194af2a266bba232f5635ac5440a29d9e194d02508af11f3",
+      "provider_match_id": "6558854",
+      "source_snapshot_id": "817403c3-063b-5e79-b8ae-c59f96498d96",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": "FT",
+      "added_time": null,
+      "away_score": 1,
+      "home_score": 1,
+      "kickoff_at": "2026-11-15T14:00:00+00:00",
+      "observed_at": "2026-11-15T15:57:58.710704+00:00",
+      "stale_after": "2026-11-16T23:02:47.461069+00:00",
+      "match_minute": null,
+      "provider_code": "fotmob",
+      "observation_id": "01a1dfee-5b46-7af0-9ea1-056b89242454",
+      "last_fetched_at": "2026-11-16T22:59:47.461069+00:00",
+      "provider_status": "FT",
+      "semantic_sha256": "491430a8bd09a0f52dfe1d9f178cca9eb3ef4ab20e6bf78853b62e7ae7ac06e6",
+      "cache_expires_at": "2026-11-16T22:59:57.461069+00:00",
+      "canonical_status": "FINISHED",
+      "provider_match_id": "6558854",
+      "source_updated_at": null,
+      "result_score_basis": "REGULATION_90",
+      "source_snapshot_id": "1e8df1f6-ac88-5812-8514-183a334d758e",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "127864",
+      "provider_home_team_id": "8508",
+      "provider_away_team_name": "USA U21",
+      "provider_competition_id": "344",
+      "provider_home_team_name": "Scotland U21",
+      "provider_competition_name": "Friendlies U21"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "76314e24f965e58f397f5de9ce3e69879a5d3e2f1434f0a2eaf099247738b92e"
+    },
+    "candidate": {
+     "fixture_id": "ff7a3dee-775e-54bb-9e05-7d181edfe972",
+     "source_snapshot_id": "1e8df1f6-ac88-5812-8514-183a334d758e"
+    },
+    "reason": "fotmob match Scotland U21 v USA U21 (Friendlies U21), 2026-11-15 14:00 UTC, FINISHED 1-1 is the verified fixture Scotland U21 v USA U21 (Friendlies, International), 2026-11-15 14:00 UTC, SCHEDULED by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "fotmob",
+      "provider_match_id": "6558854",
+      "fixture_id": "ff7a3dee-775e-54bb-9e05-7d181edfe972",
+      "source_snapshot_id": "1e8df1f6-ac88-5812-8514-183a334d758e",
+      "input_sha256": "dff706507fbce5df561481cb1e4cb32a8bf473585be14346d1a0805ca9865d14",
+      "source_bytes_verified": 136327
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "7f7056fd3c754baf7daf7057e59ad19f9b4abb6326627b070ebf3fb9d6b5a284"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:fotmob:6546956",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "6a7562d7-e4c1-51a1-9d59-3c5983a11eb4",
+    "source_snapshot_id": "52991bc2-ac14-5025-a346-20eb9b33d981"
+   },
+   "reason": "fotmob match Ferro Carril Oeste v Gimnasia y Tiro (Primera Nacional Promotion Playoff), 2026-11-15 23:30 UTC, FINISHED 0-1 is the verified fixture Ferro Carril Oeste v Gimnasia Y Tiro (Primera Nacional, Argentina), 2026-11-15 23:30 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:fotmob:6546956",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:fotmob:6546956",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-15T23:30:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "8965"
+      },
+      "created_at": "2026-11-16T22:34:46.124825+00:00",
+      "decision_id": "01a1e67f-9fec-7ce8-a9bb-3dc0397c7804",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-16T22:34:13.146351+00:00",
+      "provider_code": "fotmob",
+      "semantic_sha256": "693ee1fc251bdee30b2146f105e864a9ecbf3557bbd22e020b5eb8c5034e202d",
+      "provider_match_id": "6546956",
+      "source_snapshot_id": "817403c3-063b-5e79-b8ae-c59f96498d96",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": "FT",
+      "added_time": null,
+      "away_score": 1,
+      "home_score": 0,
+      "kickoff_at": "2026-11-15T23:30:00+00:00",
+      "observed_at": "2026-11-16T01:39:52.855259+00:00",
+      "stale_after": "2026-11-16T23:02:47.461069+00:00",
+      "match_minute": null,
+      "provider_code": "fotmob",
+      "observation_id": "01a1e203-5d24-7df5-b889-dcb31a88b57e",
+      "last_fetched_at": "2026-11-16T22:59:47.461069+00:00",
+      "provider_status": "FT",
+      "semantic_sha256": "d93febd5ebf736d4835356852b799c6b552c9e085484737110789f1347c85fdf",
+      "cache_expires_at": "2026-11-16T22:59:57.461069+00:00",
+      "canonical_status": "FINISHED",
+      "provider_match_id": "6546956",
+      "source_updated_at": null,
+      "result_score_basis": "REGULATION_90",
+      "source_snapshot_id": "52991bc2-ac14-5025-a346-20eb9b33d981",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "276511",
+      "provider_home_team_id": "161733",
+      "provider_away_team_name": "Gimnasia y Tiro",
+      "provider_competition_id": "8965",
+      "provider_home_team_name": "Ferro Carril Oeste",
+      "provider_competition_name": "Primera Nacional Promotion Playoff"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "864c0e0caddbfed1a559b5735ce838318923cd285ddf4bb0edee93542b4a6243"
+    },
+    "candidate": {
+     "fixture_id": "6a7562d7-e4c1-51a1-9d59-3c5983a11eb4",
+     "source_snapshot_id": "52991bc2-ac14-5025-a346-20eb9b33d981"
+    },
+    "reason": "fotmob match Ferro Carril Oeste v Gimnasia y Tiro (Primera Nacional Promotion Playoff), 2026-11-15 23:30 UTC, FINISHED 0-1 is the verified fixture Ferro Carril Oeste v Gimnasia Y Tiro (Primera Nacional, Argentina), 2026-11-15 23:30 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "fotmob",
+      "provider_match_id": "6546956",
+      "fixture_id": "6a7562d7-e4c1-51a1-9d59-3c5983a11eb4",
+      "source_snapshot_id": "52991bc2-ac14-5025-a346-20eb9b33d981",
+      "input_sha256": "1bef1d4aa8b260383ffc988a88186f32589418847738a0068f07205b08d05eee",
+      "source_bytes_verified": 148599
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "e6500da36bcbbb6804c852632da613a0224bc887b74887f18867166a543b4ef1"
+   }
+  }
+ },
+ {
+  "request": {
+   "case_key": "fixture:fotmob:6645199",
+   "action": "RESOLVE_DUPLICATE",
+   "purpose": "GATE5_OVERDUE_ALTERNATIVE",
+   "candidate": {
+    "fixture_id": "297647f6-22d6-59f2-8c8a-99b549bbd318",
+    "source_snapshot_id": "049d32db-ea9f-5b81-8f1b-cee8dde82872"
+   },
+   "reason": "fotmob match Oriental v Colon (Segunda Division Promotion Playoff), 2026-11-15 23:30 UTC, FINISHED 1-2 is the verified fixture Oriental v Col\u00f3n (Segunda Divisi\u00f3n, Uruguay), 2026-11-15 23:30 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result"
+  },
+  "response": {
+   "status_code": 200,
+   "data": {
+    "case_key": "fixture:fotmob:6645199",
+    "action": "RESOLVE_DUPLICATE",
+    "detail": {
+     "case_key": "fixture:fotmob:6645199",
+     "status": "REVIEW_REQUIRED",
+     "decision": {
+      "reason": "provider season label unavailable",
+      "evidence": {
+       "kickoff_at": "2026-11-15T23:30:00+00:00",
+       "reason_code": "PROVIDER_SEASON_UNAVAILABLE",
+       "season_label": null,
+       "provider_competition_id": "9122"
+      },
+      "created_at": "2026-11-16T22:34:46.596562+00:00",
+      "decision_id": "01a1e67f-a1c4-78e7-a40b-c8f8a8049f47",
+      "disposition": "REVIEW_REQUIRED",
+      "observed_at": "2026-11-16T22:34:13.146351+00:00",
+      "provider_code": "fotmob",
+      "semantic_sha256": "4660566dec2a59be83269a41ab769ccde4783c1813c4cbb0fe4ec83365feb696",
+      "provider_match_id": "6645199",
+      "source_snapshot_id": "817403c3-063b-5e79-b8ae-c59f96498d96",
+      "candidate_fixture_id": null
+     },
+     "observation": {
+      "period": "FT",
+      "added_time": null,
+      "away_score": 2,
+      "home_score": 1,
+      "kickoff_at": "2026-11-15T23:30:00+00:00",
+      "observed_at": "2026-11-16T01:28:23.953227+00:00",
+      "stale_after": "2026-11-16T23:02:47.461069+00:00",
+      "match_minute": null,
+      "provider_code": "fotmob",
+      "observation_id": "01a1e1f9-123d-7ba8-8dc0-30233e6646db",
+      "last_fetched_at": "2026-11-16T22:59:47.461069+00:00",
+      "provider_status": "FT",
+      "semantic_sha256": "58f8dea5578645181f281391a4071b9a8f6b7e103e752dd0f209dc1218fee13e",
+      "cache_expires_at": "2026-11-16T22:59:57.461069+00:00",
+      "canonical_status": "FINISHED",
+      "provider_match_id": "6645199",
+      "source_updated_at": null,
+      "result_score_basis": "REGULATION_90",
+      "source_snapshot_id": "049d32db-ea9f-5b81-8f1b-cee8dde82872",
+      "canonical_fixture_id": null,
+      "provider_away_team_id": "1223580",
+      "provider_home_team_id": "688270",
+      "provider_away_team_name": "Colon",
+      "provider_competition_id": "9122",
+      "provider_home_team_name": "Oriental",
+      "provider_competition_name": "Segunda Division Promotion Playoff"
+     },
+     "proposed_action": "Review native IDs and fixture context before choosing a target.",
+     "recovery_work": [],
+     "parity_work": [],
+     "downstream_work": {
+      "status": "NOT_REQUESTED"
+     },
+     "latest_review": null,
+     "evidence_version": "07f6410241c956cd444e02bf478776e8de74d4e942e888857abf21d9aa94084f"
+    },
+    "candidate": {
+     "fixture_id": "297647f6-22d6-59f2-8c8a-99b549bbd318",
+     "source_snapshot_id": "049d32db-ea9f-5b81-8f1b-cee8dde82872"
+    },
+    "reason": "fotmob match Oriental v Colon (Segunda Division Promotion Playoff), 2026-11-15 23:30 UTC, FINISHED 1-2 is the verified fixture Oriental v Col\u00f3n (Segunda Divisi\u00f3n, Uruguay), 2026-11-15 23:30 UTC, LIVE by trusted or exact-name teams at the exact kickoff; the reviewed-mapping rules qualify it; it carries a final result",
+    "qualification": {
+     "status": "QUALIFIED",
+     "reason": "EXISTING_REVIEWED_FIXTURE_RULES",
+     "proof": {
+      "provider": "fotmob",
+      "provider_match_id": "6645199",
+      "fixture_id": "297647f6-22d6-59f2-8c8a-99b549bbd318",
+      "source_snapshot_id": "049d32db-ea9f-5b81-8f1b-cee8dde82872",
+      "input_sha256": "9bf63c7b2955c05c825bee1b6140f9a8815c45bc1d6c5836066b6e937c5f94dc",
+      "source_bytes_verified": 148619
+     }
+    },
+    "allowed": true,
+    "downstream_status": "NOT_APPLIED",
+    "approval_required": true,
+    "evidence_version": "c77035284ea7381568283ce5ace1a0cae8937411195f43146e91d46a14d3ddd3"
+   }
+  }
+ }
+]
