@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ReleaseAdmin } from "@/components/release-admin";
 import { parseReleaseView, type ReleaseView } from "@/lib/releases";
@@ -58,6 +58,36 @@ describe("release Admin", () => {
     expect(screen.getByText(/not against disk failure and device loss/)).toBeVisible();
     expect(screen.getByText(/releases continue; copies catch up/)).toBeVisible();
     expect(screen.getByText(/waiting for the drive/)).toBeVisible();
+  });
+
+  it("clears selected build caches only after confirmation and shows the queued request", async () => {
+    const build_cache = { root: "/r/.cache", observed_at: "2026-11-17T14:00:00Z", pending: null, entries: [
+      { name: "uv", bytes: 817_000_000 }, { name: "go-build", bytes: 331_000_000 }, { name: "go-modules", bytes: 64_000_000 }, { name: "cargo-target", bytes: 336_000_000 },
+    ] };
+    const requestPrune = vi.fn(async () => ({ ok: true as const, request: { request_id: "abc", requested_at: "2026-11-17T14:01:00Z", caches: ["cargo-target" as const] } }));
+    render(<ReleaseAdmin initial={parseReleaseView({ ...view(), build_cache })} createSource={() => fakeSource().source} requestPrune={requestPrune} />);
+    expect(screen.getByText(/1.55 GB in total/)).toBeVisible();
+    const clear = screen.getByRole("button", { name: "Clear selected caches" });
+    expect(clear).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Rust build output/ }));
+    fireEvent.click(clear);
+    expect(requestPrune).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm clear" }));
+    await waitFor(() => expect(requestPrune).toHaveBeenCalledWith(["cargo-target"]));
+    expect(await screen.findByText(/Rust build output \(Cargo\) is queued/)).toBeVisible();
+    expect(screen.getByRole("checkbox", { name: /Python packages/ })).toBeDisabled();
+  });
+
+  it("reports a refused prune request and the last result", async () => {
+    const build_cache = { root: "/r/.cache", observed_at: "2026-11-17T14:00:00Z", pending: null, entries: [{ name: "uv", bytes: 1_000_000_000 }],
+      last_prune: { request_id: "old", requested_at: "2026-11-17T13:00:00Z", caches: ["uv"], status: "SUCCEEDED", detail: "", cleared: ["uv"], freed_bytes: 2_000_000_000, started_at: "2026-11-17T13:01:00Z", finished_at: "2026-11-17T13:01:05Z" } };
+    const requestPrune = vi.fn(async () => ({ ok: false as const, error: "A prune request is already waiting for the release agent." }));
+    render(<ReleaseAdmin initial={parseReleaseView({ ...view(), build_cache })} createSource={() => fakeSource().source} requestPrune={requestPrune} />);
+    expect(screen.getByText(/2 GB freed/)).toBeVisible();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Python packages/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear selected caches" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm clear" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("already waiting");
   });
 
   it("explains when automated releases are not installed", () => {

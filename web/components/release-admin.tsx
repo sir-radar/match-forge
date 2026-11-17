@@ -3,14 +3,14 @@
 import { useEffect, useState } from "react";
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
-import { RELEASE_GATES, gateLabel, releaseStateLabel, shortSha, watchReleases, type ReleaseBackupDestination, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { BUILD_CACHE_LABELS, RELEASE_GATES, gateLabel, releaseStateLabel, requestBuildCachePrune, shortSha, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
 const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
 const gb = (value: number) => `${(value / 1_000_000_000).toLocaleString("en-GB", { maximumFractionDigits: 2 })} GB`;
 const ACTIVE = new Set(["PENDING", "WAITING_CI", "PREPARING", "ASSESSING", "BACKING_UP", "MIGRATING", "DEPLOYING", "VERIFYING", "BLOCKED"]);
 
-export function ReleaseAdmin({ initial, initialError = null, createSource }: { initial: ReleaseView | null; initialError?: string | null; createSource?: Parameters<typeof watchReleases>[2] }) {
+export function ReleaseAdmin({ initial, initialError = null, createSource, requestPrune = requestBuildCachePrune }: { initial: ReleaseView | null; initialError?: string | null; createSource?: Parameters<typeof watchReleases>[2]; requestPrune?: typeof requestBuildCachePrune }) {
   const [view, setView] = useState(initial), [error, setError] = useState(initialError);
   useEffect(() => watchReleases((next) => { setView(next); setError(null); }, () => setError("Live release updates returned an incompatible record."), createSource), [createSource]);
   return <div className="page sync-admin space-y-6">
@@ -22,6 +22,7 @@ export function ReleaseAdmin({ initial, initialError = null, createSource }: { i
       {view.latest_merged && ACTIVE.has(view.latest_merged.state) && <ActiveRelease record={view.latest_merged} />}
       <RecoveryReadiness view={view} />
       <BackupStorage view={view} />
+      {view.build_cache && <BuildCaches view={view} requestPrune={requestPrune} />}
       <ReleaseHistory releases={view.releases} />
     </>}
   </div>;
@@ -98,6 +99,45 @@ function BackupStorage({ view }: { view: ReleaseView }) {
       {backups.activity === "MAINTAINING" && <p role="status">Taking or checking a scheduled backup.</p>}
       {backups.message && <p role="status">{backups.message}</p>}
     </>}
+  </section>;
+}
+
+function BuildCaches({ view, requestPrune }: { view: ReleaseView; requestPrune: typeof requestBuildCachePrune }) {
+  const cache = view.build_cache!;
+  const [selected, setSelected] = useState<BuildCacheName[]>([]);
+  const [confirming, setConfirming] = useState(false), [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null), [requested, setRequested] = useState<BuildCacheRequest | null>(null);
+  const pending = cache.pending ?? (requested && cache.last_prune?.request_id !== requested.request_id ? requested : null);
+  const last = cache.last_prune;
+  const toggle = (name: BuildCacheName) => { setConfirming(false); setSelected((current) => current.includes(name) ? current.filter((item) => item !== name) : [...current, name]); };
+  const submit = async () => {
+    setBusy(true); setMessage(null);
+    const result = await requestPrune(selected);
+    setBusy(false); setConfirming(false);
+    if (result.ok) { setRequested(result.request); setSelected([]); } else setMessage(result.error);
+  };
+  const total = cache.entries.reduce((sum, entry) => sum + entry.bytes, 0);
+  return <section className={panel} aria-labelledby="release-build-caches">
+    <h2 id="release-build-caches">Build caches</h2>
+    <p>Release builds reuse these caches so they download and compile only what changed. Clearing one frees disk space; the next release build downloads and compiles it again and takes several minutes longer. Data and running services are not affected.</p>
+    <fieldset disabled={busy || pending !== null}>
+      <legend className="sr-only">Caches to clear</legend>
+      <ul className="space-y-2">{cache.entries.map((entry) => <li key={entry.name}><label className="flex gap-2">
+        <input type="checkbox" checked={selected.includes(entry.name)} onChange={() => toggle(entry.name)} />
+        <span>{BUILD_CACHE_LABELS[entry.name] ?? entry.name} · {gb(entry.bytes)}</span>
+      </label></li>)}</ul>
+      <p>{gb(total)} in total · measured {date(cache.observed_at)}</p>
+      {!confirming
+        ? <button type="button" className="mt-3" disabled={selected.length === 0} onClick={() => setConfirming(true)}>Clear selected caches</button>
+        : <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Confirm clearing caches">
+            <p>Clear {selected.map((name) => BUILD_CACHE_LABELS[name]).join(", ")}? The next release build will be slower.</p>
+            <button type="button" onClick={submit}>Confirm clear</button>
+            <button type="button" onClick={() => setConfirming(false)}>Cancel</button>
+          </div>}
+    </fieldset>
+    {pending && <p role="status">Clearing {pending.caches.map((name) => BUILD_CACHE_LABELS[name]).join(", ")} is queued{pending.waiting_for ? ` and waits for ${pending.waiting_for}` : " for the release agent's next cycle"}.</p>}
+    {message && <p role="alert">{message}</p>}
+    {last && !pending && <p role="status">{last.status === "SUCCEEDED" ? `Last cleared ${date(last.finished_at)}: ${last.cleared.map((name) => BUILD_CACHE_LABELS[name]).join(", ")}, ${gb(last.freed_bytes)} freed.` : `Last clear failed ${date(last.finished_at)}: ${last.detail}`}</p>}
   </section>;
 }
 

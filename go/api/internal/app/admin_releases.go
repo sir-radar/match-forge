@@ -153,13 +153,14 @@ type ReleaseAgentStatus struct {
 }
 
 type releaseState struct {
-	UpdatedAt string             `json:"updated_at"`
-	Running   *ReleaseRunning    `json:"running"`
-	Previous  *ReleaseRunning    `json:"previous"`
-	Releases  []ReleaseRecord    `json:"releases"`
-	Agent     ReleaseAgentStatus `json:"agent"`
-	Recovery  ReleaseRecovery    `json:"recovery"`
-	Backups   *ReleaseBackups    `json:"backups"`
+	UpdatedAt  string             `json:"updated_at"`
+	Running    *ReleaseRunning    `json:"running"`
+	Previous   *ReleaseRunning    `json:"previous"`
+	Releases   []ReleaseRecord    `json:"releases"`
+	Agent      ReleaseAgentStatus `json:"agent"`
+	Recovery   ReleaseRecovery    `json:"recovery"`
+	Backups    *ReleaseBackups    `json:"backups"`
+	BuildCache *ReleaseBuildCache `json:"build_cache"`
 }
 
 // ReleaseView is the Admin projection of release state plus the serving build.
@@ -176,6 +177,7 @@ type ReleaseView struct {
 	Agent          ReleaseAgentStatus `json:"agent"`
 	Recovery       ReleaseRecovery    `json:"recovery"`
 	Backups        *ReleaseBackups    `json:"backups"`
+	BuildCache     *ReleaseBuildCache `json:"build_cache"`
 }
 
 func readReleaseState(root string) ([]byte, os.FileInfo, bool) {
@@ -210,6 +212,7 @@ func projectReleases(body []byte, servingCommit string, now time.Time) ReleaseVi
 	view.Installed = state.Running != nil
 	view.UpdatedAt, view.Running, view.Previous = state.UpdatedAt, state.Running, state.Previous
 	view.Agent, view.Recovery, view.Backups = state.Agent, state.Recovery, state.Backups
+	view.BuildCache = state.BuildCache
 	view.ServingMatches = state.Running != nil && state.Running.SHA == servingCommit
 	view.Agent.Health = "CURRENT"
 	// The agent saves state at every step, so a long build still shows activity.
@@ -238,7 +241,17 @@ func (application *App) releaseView() ReleaseView {
 	if buildWorktreeState == "clean" {
 		serving = buildCommitSHA
 	}
-	return projectReleases(body, serving, time.Now())
+	view := projectReleases(body, serving, time.Now())
+	// A request recorded since the agent's last cycle shows as pending at once.
+	if pending := readBuildCacheRequest(application.config.RepoRoot); pending != nil && view.Installed {
+		if view.BuildCache == nil {
+			view.BuildCache = &ReleaseBuildCache{Entries: []BuildCacheEntry{}}
+		}
+		if view.BuildCache.Pending == nil {
+			view.BuildCache.Pending = pending
+		}
+	}
+	return view
 }
 
 func (application *App) releases(response http.ResponseWriter, _ *http.Request) {

@@ -127,6 +127,29 @@ every step is idempotent.
 | Deploy | Points `current` at the release and restarts both services | Retries, then recovers as below |
 | Verify | `/readyz`, API `/version` and web `/api/version` report the SHA | Rolls back when safe, otherwise requires a forward fix |
 
+Each build starts from a fresh clone of the merged commit. The uv, Go module
+and Go build caches and the Cargo target directory are shared by every
+release in `RELEASES_ROOT/.cache` (`MATCHFORGE_CACHE_ROOT`). pnpm and Cargo
+already download into their global stores. A build therefore downloads and
+compiles only new or changed dependencies, as each lockfile (`uv.lock`,
+`go.sum`, `pnpm-lock.yaml`, `Cargo.lock`) requires, and verifies every
+download against it. Go and Cargo key cached builds by their inputs, so a
+shared cache cannot change what is built. The Next.js build cache is not
+shared. Webpack keys it to absolute paths, and each release builds in its own
+directory, so a seeded cache missed: a rehearsal compiled in 6.2 s cold and
+5.9 s seeded. After the build the release drops `.next/cache/webpack`, `swc`
+and `.tsbuildinfo`, about 133 MB the server never reads, and keeps
+`.previewinfo` and `.rscinfo`, which hold the build's keys. Development
+checkouts keep their own caches in `.local/`, `target/` and `web/.next/`.
+
+The shared caches are not pruned automatically. Admin → Releases → Build
+caches shows their sizes, measured every ten minutes, and can clear any of
+them after a confirmation. The API only records the request
+(`POST /v1/admin/releases/build-cache/prune`). The agent clears the caches
+under its lock in its next cycle with no release open, reports the space freed,
+and writes `BUILD_CACHE_PRUNED` to the ledger. A cleared cache costs the next
+release build its downloads and compilation again, and affects no data.
+
 A failed or blocked step is never recorded as successful. Admin → Releases
 streams the state over Server-Sent Events: running version, latest merge,
 gate results, retries, rollback outcomes, backup points and recovery readiness.
