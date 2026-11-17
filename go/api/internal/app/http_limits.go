@@ -91,3 +91,4 @@ func (writer *timeoutResponseWriter) Write(value []byte) (int, error) {
 	writer.bodyWritten = true
 	return writer.ResponseWriter.Write(value)
 }
+// CI performance measurement.
