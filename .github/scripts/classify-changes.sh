@@ -20,7 +20,7 @@ select_checks() {
 
 full_ci() {
   reason=$1
-  select_checks python go rust frontend browser live storage-a storage-b
+  select_checks python go rust frontend live storage
   go_checks=true
   numerical=true
 }
@@ -56,28 +56,40 @@ select_path() {
     python/football/src/football/storage/*)
       full_ci storage-operations ;;
     python/football/src/football/forecasting/*|python/football/src/football/datasets/*|python/football/src/football/temporal/*)
-      select_checks python go frontend browser live storage-a storage-b
+      select_checks python go frontend live storage
       numerical=true ;;
+    python/football/src/football/normalization/*|python/football/src/football/reports/*)
+      select_checks python ;;
     python/football/src/*)
       # Python workers write the state the Go API and browser serve. Keep
       # live compatibility checks unless this is a pure forecasting module.
-      select_checks python go frontend browser live storage-a storage-b ;;
+      select_checks python go frontend live storage ;;
     python/football/tests/*|tests/test_*.py)
       select_checks python ;;
     tests/integration/*)
       full_ci integration-harness ;;
     go/api/internal/storage/*|go/api/cmd/storage/*)
       full_ci storage-operations ;;
-    go/api/*_test.go)
-      select_checks go storage-a storage-b
+    go/api/internal/testdb/*|go/api/internal/app/admin_backup*|go/api/internal/app/admin_storage*|go/api/internal/app/admin_release*|go/api/internal/app/migration_*)
+      full_ci storage-operations ;;
+    go/api/internal/app/http_limits*.go)
+      select_checks go go-serving
       go_checks=true ;;
-    go/api/*|.golangci.yml)
-      select_checks go frontend browser live storage-a storage-b
+    .golangci.yml)
+      select_checks go
+      go_checks=true ;;
+    go/api/*_test.go)
+      select_checks go storage
+      go_checks=true ;;
+    go/api/*)
+      select_checks go frontend live storage
       go_checks=true ;;
     rust/*|Cargo.toml|Cargo.lock|rust-toolchain.toml)
       select_checks rust ;;
+    web/app/api/*|web/lib/api.ts|web/lib/admin-server.ts|web/lib/contracts.ts|web/lib/live-events.ts|web/lib/*resolution*.ts|web/lib/owner-session.ts|web/package.json|web/pnpm-lock.yaml|web/next.config.*|web/playwright*.config.*|web/e2e/*backend*|web/e2e/*real*)
+      select_checks frontend live go ;;
     web/*)
-      select_checks frontend browser live go ;;
+      select_checks frontend ;;
     *)
       full_ci unclassified-path ;;
   esac
@@ -110,6 +122,10 @@ else
   fi
 fi
 
+# The storage suite includes the serving tests and API smoke checks.
+case ",$selected," in
+  *',"storage",'*) selected=${selected//,\"go-serving\"/} ;;
+esac
 plan="[$selected]"
 if [[ -z "$reason" ]]; then
   if [[ "$plan" == '[]' ]]; then reason=documentation-only; else reason=component-selection; fi

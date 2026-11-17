@@ -125,8 +125,12 @@ integration: build
 # CI times build separately; local integration still builds its prerequisites.
 integration integration-check:
 	docker compose up -d --wait
-	./scripts/storage-integration.sh
-	@case "$${INTEGRATION_SHARD:-all}" in all|storage-a) ./scripts/integration.sh ;; esac
+	@case "$${INTEGRATION_SHARD:-all}" in \
+	  all|storage) ./scripts/storage-integration.sh && ./scripts/integration.sh ;; \
+	  live) ./scripts/storage-integration.sh ;; \
+	  serving) ./scripts/integration.sh serving ;; \
+	  *) printf 'Invalid integration shard\n' >&2; exit 8 ;; \
+	esac
 
 postgres-restore-test: up
 	./scripts/storage-integration.sh

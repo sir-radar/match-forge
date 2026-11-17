@@ -7,8 +7,8 @@ import pytest
 from scripts.check_ci_plan import FULL, JOBS, Job, verify
 
 CLASSIFIER = Path(__file__).resolve().parents[1] / ".github/scripts/classify-changes.sh"
-STORAGE = {"go", "storage-a", "storage-b"}
-FRONTEND = {"go", "frontend", "browser", "live"}
+STORAGE = {"go", "storage"}
+FRONTEND = {"go", "frontend", "live"}
 
 
 @pytest.fixture
@@ -129,7 +129,8 @@ def test_ci_checks_whitespace_for_documentation_json(repository: Path) -> None:
 @pytest.mark.parametrize(
     ("paths", "expected", "go_checks", "numerical"),
     [
-        (("web/app/page.tsx",), FRONTEND, False, False),
+        (("web/app/page.tsx",), {"frontend"}, False, False),
+        (("web/lib/api.ts",), FRONTEND, False, False),
         (("python/football/tests/test_elo.py",), {"python"}, False, False),
         (("python/football/src/football/forecasting/dixon_coles.py",), {"python"}, False, True),
         (
@@ -145,6 +146,19 @@ def test_ci_checks_whitespace_for_documentation_json(repository: Path) -> None:
             True,
         ),
         (("go/api/internal/app/list_test.go",), STORAGE, True, False),
+        (("go/api/internal/app/http_limits.go",), {"go", "go-serving"}, True, False),
+        ((".golangci.yml",), {"go"}, True, False),
+        (("go/api/internal/app/admin_backup.go",), FULL, True, True),
+        (("python/football/src/football/normalization/score.py",), {"python"}, False, False),
+        (
+            (
+                "go/api/internal/app/http_limits.go",
+                "python/football/src/football/product/runtime.py",
+            ),
+            FRONTEND | STORAGE | {"python"},
+            True,
+            False,
+        ),
         (("go/api/internal/app/list.go",), FRONTEND | STORAGE, True, False),
         (("rust/simulation/src/lib.rs",), {"rust"}, False, False),
         (("infrastructure/migrations/999999_change.sql",), FULL, True, True),
@@ -153,7 +167,7 @@ def test_ci_checks_whitespace_for_documentation_json(repository: Path) -> None:
         (("docs/a b.md", "docs/unreferenced.json"), set(), False, False),
         (
             ("web/app/page.tsx", "python/football/tests/test_elo.py"),
-            FRONTEND | {"python"},
+            {"frontend", "python"},
             False,
             False,
         ),
@@ -181,7 +195,9 @@ def test_full_selection_and_gate(repository: Path, mode: str, event: str, missin
     commit(repository, {"README.md": "# Updated\n"})
     base = "f" * 40 if missing else original
     result = classify(repository, base, mode)
-    assert set(json.loads(result["plan"])) == (JOBS if mode == "scheduled" else FULL)
+    assert set(json.loads(result["plan"])) == (
+        FULL | {"rehearsal"} if mode == "scheduled" else FULL
+    )
     assert verify(job_results(result), event)
 
 

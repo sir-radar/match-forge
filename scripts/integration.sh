@@ -50,10 +50,12 @@ goose -dir infrastructure/migrations postgres "$API_TEST_DATABASE_URL" up
 TEST_DATABASE_URL="$API_TEST_DATABASE_URL" DATABASE_URL="$API_TEST_DATABASE_URL" \
 	uv run python -m tests.integration.database_isolation verify
 
-(
-	cd "$FOOTBALL_PROJECT_ROOT/go/api"
-	TEST_DATABASE_URL="$API_TEST_DATABASE_URL" go test ./internal/app -run '^(TestServingDatabaseFixtureHTTPFiltersUnknownSeasons|TestServingDatabaseFixtureScoreBasis|TestServingDatabaseFixtureLifecycleAndScoreAvailability|TestUnknownSeasonFixtureRepairRequiresUniqueExactProviderIdentity|TestServingDatabaseFixtureRivalryAndFilters|TestServingDatabaseRivalryAdminActionsAreAudited|TestServingDatabaseRivalryQueuesAndBulkActions|TestSyncLaneClaimsDatabase[A-Za-z]*|TestExternalSource[A-Za-z]+Database|TestProductEventsDatabase[A-Za-z]+|TestProductEventStreamDatabase[A-Za-z]+)$'
-)
+if [ "${1:-}" != serving ]; then
+	(
+		cd "$FOOTBALL_PROJECT_ROOT/go/api"
+		TEST_DATABASE_URL="$API_TEST_DATABASE_URL" go test ./internal/app -run '^(TestServingDatabaseFixtureHTTPFiltersUnknownSeasons|TestServingDatabaseFixtureScoreBasis|TestServingDatabaseFixtureLifecycleAndScoreAvailability|TestUnknownSeasonFixtureRepairRequiresUniqueExactProviderIdentity|TestServingDatabaseFixtureRivalryAndFilters|TestServingDatabaseRivalryAdminActionsAreAudited|TestServingDatabaseRivalryQueuesAndBulkActions|TestSyncLaneClaimsDatabase[A-Za-z]*|TestExternalSource[A-Za-z]+Database|TestProductEventsDatabase[A-Za-z]+|TestProductEventStreamDatabase[A-Za-z]+)$'
+	)
+fi
 
 MATCHFORGE_OPERATIONAL_SYNC_INTERVAL=0 MATCHFORGE_HISTORY_SYNC_ENABLED=false \
     MATCHFORGE_STORAGE_POLICY= DATABASE_URL="$API_TEST_DATABASE_URL" API_ADDR=127.0.0.1:0 \
@@ -86,5 +88,14 @@ uv run python -c 'import json,os,re; v=json.loads(os.environ["version_result"]);
 kill -TERM "$API_PID"
 wait "$API_PID"
 API_PID=
+
+# One serving test intentionally removes a function from this disposable
+# database. Run it after the API has verified readiness and stopped.
+if [ "${1:-}" = serving ]; then
+	(
+		cd "$FOOTBALL_PROJECT_ROOT/go/api"
+		TEST_DATABASE_URL="$API_TEST_DATABASE_URL" go test ./internal/app -run '^TestServingDatabase' -count=1
+	)
+fi
 
 printf 'PostgreSQL 18.6, Redis 8.10, and Go operational API integration checks passed\n'
