@@ -27,6 +27,12 @@ git -C "$release" fetch -q --no-tags --depth=1 "$source" "$commit"
 git -C "$release" -c advice.detachedHead=false checkout -q --detach "$commit"
 ln -s "$tools" "$release/.tools"
 
+# One dependency and build cache for all releases, beside them and outside any
+# checkout. Dev builds keep their own caches in the workspace.
+MATCHFORGE_CACHE_ROOT="$releases/.cache"
+mkdir -p "$MATCHFORGE_CACHE_ROOT"
+export MATCHFORGE_CACHE_ROOT
+
 cd "$release"
 printf '%s\n' '/.tools' '/.local' '/.build' >> .git/info/exclude
 FOOTBALL_PROJECT_ROOT="$release"
