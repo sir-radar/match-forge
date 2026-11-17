@@ -376,7 +376,12 @@ jobs:
           retention-days: 7
 
       - name: Check frontend lint, types, unit tests and build
-        run: make web-lint web-test web-build
+        working-directory: web
+        run: |
+          pnpm lint
+          pnpm typecheck
+          pnpm test
+          pnpm build
 
       - name: Package frontend build
         if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live')
