@@ -5,7 +5,7 @@ Operating execution of the Gate 5 owner gates A–D recorded in
 on the owner's instruction of 16–17 November 2026. The checkout was `main` at
 `f3b1e5d1` (PR #284 merged, CI green). Times are UTC.
 
-This is a dated log. Gate E and Gate F are recorded separately.
+This is a dated log. Gate E readiness and the follow-up remediation are in [post-gate-report.md](post-gate-report.md); Gate F is recorded separately.
 
 ## Backup and restore rehearsal
 

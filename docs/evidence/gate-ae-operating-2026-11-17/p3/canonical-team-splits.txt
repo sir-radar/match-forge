@@ -1,0 +1,68 @@
+BEGIN
+code|provider_team_id|old_name|country|new_name|old_team_providers|new_team_providers|old_fixtures|new_fixtures|old_team|new_team
+fotmob|8587|Amiens SC|France|Amiens|football_data_uk,openfootball|api_football,fotmob|361|18|8f235a04-983d-5f35-aaac-fe28527b84b8|00a566d0-29ea-5f4c-9330-edfd19d23b1b
+fotmob|8121|Angers SCO|France|Angers|openfootball|api_football,fotmob|195|8|7cd55fe5-4b53-59d3-982d-c5ab7648380a|5c56fa6e-ec79-5723-9ba3-d2681a82f69c
+fotmob|8311|Clermont Foot 63|France|Clermont Foot|openfootball|api_football,fotmob,pitchapi|206|22|8019ab5a-28e0-570c-a9e5-63871c85f211|017a5a43-6d1f-502b-9a7d-271faffc6bbd
+fotmob|10242|ESTAC Troyes|France|Estac Troyes|openfootball|api_football,fotmob|169|20|ffa1d20d-a882-58ea-8daf-633f6d71710c|a42f46dd-6fb9-5b22-832f-72450402f3f0
+fotmob|8550|FC Metz|France|Metz|football_data_uk,openfootball|api_football,fotmob|410|20|1bb4d454-5b9b-5f3d-85fe-a631ff2579cf|dacb57ca-3c56-5ff1-9214-1d480a9af2ac
+fotmob|6390|Red Star FC|France|RED Star FC 93|football_data_uk,openfootball|api_football,fotmob,pitchapi|179|19|1d918431-d835-5b3e-8dbc-a197f27ba085|f3c4b93e-a190-52f4-bef9-8cf40dbef27e
+fotmob|7794|SC Bastia|France|Bastia|football_data_uk,openfootball|api_football,fotmob|294|17|88f648e1-1a44-5cdb-a3cf-c5870f732de0|bb5b40ad-7704-58ce-bfef-738c2bd70968
+fotmob|8521|Stade Brestois 29|France|Stade Brestois 29|openfootball|api_football,fotmob|230|19|3456ee94-22d8-5523-83f6-b299cc38dd9e|7ed6a6b6-3cce-5d9e-ab8a-a5e59d44b0d3
+fotmob|94937|1. FC Heidenheim 1846|Germany|1. FC Heidenheim|openfootball|api_football,fotmob|222|30|30fcd6d4-35d4-52cb-a51b-f95fa60557e7|2759f9f2-2b96-5e5a-bf51-0d539644e653
+fotmob|9905|1. FSV Mainz 05|Germany|FSV Mainz 05|openfootball|api_football,fotmob,pitchapi|260|21|f8467646-5cc6-50ce-a879-41d34de4179e|125d0608-fd8c-576d-80bc-db91ad82a793
+fotmob|9912|Arminia Bielefeld|Germany|Arminia Bielefeld|openfootball|api_football,fotmob|165|35|dafa758c-d084-53ad-bf74-adf34d074a24|1f5748a1-ed82-5275-ae85-7128cdfcfc9b
+fotmob|9790|Hamburger SV|Germany|Hamburger SV|openfootball|api_football,fotmob|256|54|8270489a-7dc2-561d-92ee-9c773f50a4ba|198ed53b-b8c8-5701-92a2-a9c734927875
+fotmob|8177|Hertha BSC|Germany|Hertha BSC|openfootball|api_football,fotmob|200|53|72090606-9d9e-5c62-82b8-7621053ea684|d5a9f019-1da0-51e0-ae34-714d61239d58
+fotmob|8262|SV Darmstadt 98|Germany|SV Darmstadt 98|openfootball|api_football,fotmob|201|30|a397de2c-3d87-5e02-8054-bfd3d675848c|7d74bf2d-0665-5cfe-b8f9-83ef2ee6f866
+fotmob|8226|TSG 1899 Hoffenheim|Germany|1899 Hoffenheim|openfootball,pitchapi|api_football,fotmob|251|30|1c9a00ff-8955-5a45-9ebf-2cc87be528be|25a7b6c5-46a6-5d1d-ae31-143e65f213a7
+fotmob|10269|VfB Stuttgart|Germany|VfB Stuttgart|openfootball|api_football,fotmob,pitchapi|262|32|3f1163fa-ddab-57a0-a675-cebbe81a8311|97520c15-01ea-5e86-a40b-19e2a920850e
+fotmob|9911|VfL Bochum 1848|Germany|VfL Bochum|openfootball|api_football,fotmob|167|24|306e202f-23f0-557e-9eb0-231d2b0f5743|3c7794ab-72bd-5b2a-897c-9460699b2d25
+fotmob|8721|VfL Wolfsburg|Germany|VfL Wolfsburg|openfootball|api_football,fotmob|225|21|e2d570b6-5d17-508b-b36a-b44f89704870|7284b8ba-beb3-5bee-8983-737fe4bc4a71
+fotmob|165191|Persija Jakarta|Indonesia|Persija|api_football|api_football,fotmob|126|6|76ca948a-7dd3-5b2d-8fb5-edda7a47438b|55cc29ec-9f67-50d3-8200-b6c345417935
+fotmob|8564|AC Milan|Italy|AC Milan|openfootball|api_football,fotmob,pitchapi|259|42|1aa2531a-e7b5-5905-8b8d-799bfe4fa6e1|092fa60a-25ae-5230-a4c9-5122309fbe16
+fotmob|9804|Torino FC|Italy|Torino|openfootball|api_football,fotmob,pitchapi|251|31|882ae753-77c2-5af5-8426-b04f4978d267|5ea123cf-7677-5f36-8a6f-9a71d9ffacda
+fotmob|7881|Venezia FC|Italy|Venezia|football_data_uk,openfootball|api_football,fotmob|404|18|0946a56c-d3ac-581b-8a01-5737f2a75103|5690ec32-b8ce-5cdc-8047-98e6ce450299
+fotmob|9772|Benfica|Portugal|Benfica|football_data_uk|api_football,fotmob|237|41|2eaa3574-6c3b-5c48-8359-d2ee8ee6a1a6|0269ce04-85f8-5d0f-a45f-4b9d6e16db6d
+fotmob|212821|Casa Pia AC|Portugal|Casa Pia|openfootball|api_football,fotmob|199|23|53db49aa-6a8c-5cb9-a0df-1079de0f219d|6a1bafb0-cd0a-5040-9bd1-c028586a2024
+fotmob|1074320|CF Estrela da Amadora|Portugal|Estrela|openfootball|api_football,fotmob|169|21|9534663e-a051-5cf3-ad18-51717189141b|2b9bd617-b35b-5b7a-9c30-4eeb55754d87
+fotmob|158085|FC Arouca|Portugal|Arouca|football_data_uk,openfootball|api_football,fotmob|314|22|414278e0-aaa0-57eb-928a-5a79e0eca529|40678ff5-6fa1-5da7-aa0b-ffa62fe57950
+fotmob|7844|Vitória Guimarães|Portugal|Vitória SC|openfootball|api_football,fotmob|230|37|26937151-1960-55f0-b08e-1ddf46812663|cb131e58-98ba-5866-b4c3-b3e10052769e
+fotmob|9906|Club Atlético de Madrid|Spain|Atletico Madrid|openfootball|api_football,fotmob,pitchapi|235|40|1353a3e6-d9d5-5334-a182-4ba59618a8c5|946a4015-6f59-54e2-b6b5-c31291d7ceb2
+fotmob|9866|Deportivo Alavés|Spain|Alaves|openfootball|api_football,fotmob|195|22|1b26695b-c603-5998-93af-50b9ae07f784|632b481c-686b-50b2-99f0-06fc36385129
+fotmob|8581|Levante UD|Spain|Levante|openfootball|api_football,fotmob,pitchapi|177|8|4872835a-f2cb-576b-8320-42c91df47cef|bd89b331-7480-5327-8842-1833d397cf14
+fotmob|9783|RC Deportivo La Coruña|Spain|Deportivo La Coruna|openfootball|api_football,fotmob|8|9|06a4ce29-6be8-5233-91b3-7075347b08a9|af4e7189-2a4b-5a1d-824f-32ec382623e1
+fotmob|8560|Real Sociedad de Fútbol|Spain|Real Sociedad|openfootball,pitchapi|api_football,fotmob|243|40|8a7474a3-602d-5e45-a4a9-8cd65ccad276|681d0f90-8750-5427-8e5a-9313c2c11eb2
+fotmob|8302|Sevilla FC|Spain|Sevilla|openfootball|api_football,fotmob|255|24|f0e23e1d-2c99-56a3-984c-5c698d1cd655|c582622a-9cc7-5249-a79b-7012bf10f35b
+fotmob|4681|Eyüpspor|Turkey|Eyüpspor|openfootball|api_football,fotmob,pitchapi|45|8|5767008c-2482-5c9b-946d-38479f09ff60|b6ca3050-976b-50e3-a9dd-3b11bc96d77c
+fotmob|7800|Gençlerbirliği|Turkey|Gençlerbirliği S.K.|openfootball|api_football,fotmob,pitchapi|69|44|fd6bd2b5-8779-5ec4-b46c-067c602f1858|a450801b-04e7-5173-a1ac-61f97e8fa47d
+fotmob|1925|Göztepe|Turkey|Göztepe|openfootball|api_football,fotmob,pitchapi|102|9|ba2515cb-73a5-5237-95a1-5e3cc4442c97|02063677-5f86-542a-bcc4-d22021cc22a4
+pitchapi|t_3EuOhI|Águilas Doradas||Águilas Doradas||api_football,fotmob,pitchapi|3|50|b5ce52e6-62c5-54e3-9a56-8b24c67057ce|39aae414-47ad-5ac0-b0e9-b958cb3fa052
+fotmob|207874|Almirante Brown||Almirante Brown||api_football,fotmob|2|43|e8d425e9-4bbf-5b41-b9f4-f522c7cf59c4|293e53f7-3548-5f32-b18a-f9acf991a952
+pitchapi|t_0GiY2M|Always Ready||Always Ready||api_football,fotmob,pitchapi|2|58|4ea2eded-cca9-5e86-a943-fdc71e2e0f08|8696bce1-27b6-5723-bede-fbf2ae0bc398
+fotmob|805913|Always Ready||Always Ready||api_football,fotmob,pitchapi|2|58|03cd138e-936d-525e-bb96-e10c34766bfb|8696bce1-27b6-5723-bede-fbf2ae0bc398
+pitchapi|t_0Dw9Zt|América de Cali||America de Cali||api_football,fotmob,pitchapi|2|61|1465b438-a8ce-55f1-b8dd-39dff7caffaa|08cedfda-e2a1-5c7d-9f87-1a3c9a25d966
+fotmob|1335914|Angel City FC (W)||Angel City W||api_football,fotmob|1|30|1234da0b-349e-5700-9bdd-8ef06482998c|a3b78ceb-bb25-5744-9bf2-7e9dd36086dd
+pitchapi|t_3NIiXl|Atlético Madrid||Atletico Madrid||api_football,fotmob,pitchapi|3|40|befcc852-4ce1-5872-9a90-3b730fcc578e|946a4015-6f59-54e2-b6b5-c31291d7ceb2
+pitchapi|t_4aSn3l|Atlético Nacional||Atletico Nacional||api_football,fotmob,pitchapi|2|70|9a704f21-d2e7-5ddb-a46f-b747141bd131|4bf21449-e046-5861-984f-71ea41d006bb
+pitchapi|t_32jSEF|Barcelona||Barcelona||api_football,fotmob,pitchapi|3|291|8634bc56-cc60-54ff-a6b8-54733eaf31e5|2ba95686-80aa-560a-8b9e-c46f6fdbf053
+fotmob|1630|Buckie Thistle||Buckie Thistle||api_football,fotmob|2|43|865570c1-6b20-5fcb-b706-1ef04d70d827|7de5acb3-9cc5-57e9-a3b9-a3070107f306
+fotmob|613373|Cashmere Technical||Cashmere Technical||api_football,fotmob|2|15|eefce816-d925-5002-b0e5-29d525f1f75e|711fbb15-df2b-558c-8f1a-baef715daf3d
+fotmob|213539|Club Cipolletti||Cipolletti||api_football,fotmob|2|33|e857d353-ac31-5340-b2a8-cff0907fc6bc|2f8695e3-77c5-588b-9c0a-1a83dae18dba
+fotmob|1818162|De Graafschap (W)||De Graafschap W||api_football,fotmob|2|3|f0eef48a-87dc-5d85-aafd-590cb845cf7e|6cb2f755-6666-5197-8cdb-1cc958d47144
+pitchapi|t_1i2qBQ|Deportes Tolima||Deportes Tolima||api_football,fotmob,pitchapi|2|62|a6ce6bff-455b-5e6d-bd1c-9990beb95efe|2ce79453-1ab7-5330-b24b-87649491154c
+pitchapi|t_1WFtlA|Deportivo Cali||Deportivo Cali||api_football,fotmob,pitchapi|2|52|afb2c5b1-91bd-51b5-b72c-6f9db11b831b|964d39ad-fcaa-52c1-b9f2-28c37164ec45
+pitchapi|t_23WHUQ|Deportivo Pereira||Deportivo Pereira||api_football,fotmob,pitchapi|2|61|0c8ff14d-e2a0-5898-b86a-d16ba0ced8b2|089310b3-5694-5193-8489-ebd29259dafa
+fotmob|6607|Deportivo Saprissa||Deportivo Saprissa||api_football,fotmob|3|59|60d70dcb-d9de-5c97-a1c2-f2852868289a|4b25339e-316c-5aea-9094-9b615a200976
+pitchapi|t_0QtHWr|Independiente Medellín||Independiente Medellin||api_football,fotmob,pitchapi|3|61|52f77b7f-1d63-5291-b6a5-7391476e3304|b26b4005-fa4a-592a-afd8-6cdec2779387
+fotmob|1402055|Kilwinning Rangers||Kilwinning Rangers||api_football,fotmob|1|5|4789ce6e-1a2e-54dd-95fa-a9b4f7d0c932|7a2a936a-65dd-5475-89e7-c89dafe611f6
+fotmob|4486|LSK Kvinner (W)||LSK Kvinner W||api_football,fotmob|2|31|89a55579-3175-5426-8c70-f667f61fad27|5d528463-729a-5bda-ae3c-6447b0604844
+pitchapi|t_3pp390|Mainz 05||FSV Mainz 05||api_football,fotmob,pitchapi|18|21|6d7efd5e-d18a-5a8a-8d67-0e5a71b4589c|125d0608-fd8c-576d-80bc-db91ad82a793
+fotmob|675728|Melbourne City FC||Melbourne City W||api_football,fotmob|1|30|f1dbf052-bd0e-5eeb-b96e-79c4a489edf7|dcb410ba-14e2-59bd-8b61-341df15a584a
+pitchapi|t_3idn4G|Once Caldas||Once Caldas||api_football,fotmob,pitchapi|2|66|bd772040-73be-5586-bd61-d04b10589dea|451f3514-effe-5fd2-957b-19c94450ffe7
+pitchapi|t_23gU3Q|Oriente Petrolero||Oriente Petrolero||api_football,fotmob,pitchapi|1|47|7517e473-cc73-5d16-85e6-ef0e6c4f87fd|6bb0215a-477c-5b65-bb25-1ae1ccffad7d
+fotmob|9935|Puntarenas FC||Puntarenas FC||api_football,fotmob|3|52|da7f6ce1-f12a-5d01-93fa-093d7fd845c4|6298773e-7f96-551d-9756-a8469150933c
+pitchapi|t_2txXQc|Universitario de Vinto||Universitario de Vinto||api_football,fotmob,pitchapi|1|51|5cc08e50-4d08-55a3-baf0-b60fb5d5718b|1257dd6e-d0f2-5a7c-b341-4143a546d89d
+pitchapi|t_0iJNOA|VfB Stuttgart||VfB Stuttgart||api_football,fotmob,pitchapi|19|32|dacf330f-19d7-58b7-b577-e1aa45e8abf9|97520c15-01ea-5e86-a40b-19e2a920850e
+fotmob|613370|Wellington Olympic||Wellington Olympic||api_football,fotmob|3|14|19281deb-4693-5559-a519-86bd8e6effa9|c00942dc-84da-5492-90b0-c85739e9ad6f
+(64 rows)
+ROLLBACK
