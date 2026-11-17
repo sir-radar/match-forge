@@ -36,6 +36,7 @@ import psycopg
 from psycopg import Connection
 
 from football.product.competition_identity import (
+    CompetitionNameKey,
     competition_markers,
     competition_name_key,
     competition_scope,
@@ -46,7 +47,7 @@ from football.product.identity_admission import (
     RetainedIdentityVerifier,
     verify_source_identifier,
 )
-from football.product.identity_evidence import MIN_OPPONENTS, MIN_SUPPORT
+from football.product.identity_evidence import MIN_OPPONENTS, MIN_SUPPORT, load_verified_fixtures
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 
 POLICY_VERSION = "ProviderMappingEvidenceV2"
@@ -352,16 +353,6 @@ WHERE o.provider_code = %s AND o.provider_competition_name IS NOT NULL
 ORDER BY o.provider_match_id, o.observed_at DESC, o.observation_id DESC
 """
 
-_FIXTURES = """
-SELECT f.fixture_id, f.competition_id, c.name, f.home_team_id, h.name, f.away_team_id, a.name,
-       f.kickoff_at, f.status, f.home_score, f.away_score
-FROM football.product_effective_fixtures f
-JOIN football.product_competitions c ON c.competition_id = f.competition_id
-JOIN football.product_teams h ON h.team_id = f.home_team_id
-JOIN football.product_teams a ON a.team_id = f.away_team_id
-WHERE f.identity_status = 'VERIFIED' AND f.kickoff_at = ANY(%s)
-"""
-
 _COMPETITION_MAPPINGS = """
 SELECT m.provider_competition_id, m.provider_competition_scope, m.id, m.competition_id,
        football.product_mapping_trusted('competition', m.id, m.competition_id)
@@ -378,10 +369,6 @@ JOIN football.providers p ON p.id = m.provider_id
 WHERE p.code = %s AND m.valid_to IS NULL
 """
 
-_VERIFIED_COMPETITIONS = """
-SELECT competition_id, name FROM football.product_competitions WHERE metadata_status='VERIFIED'
-"""
-
 
 def discover(connection: Connection[Any], provider: str) -> dict[str, Any]:
     """Read-only V2 plan for one provider; run in one REPEATABLE READ snapshot."""
@@ -395,13 +382,7 @@ def discover(connection: Connection[Any], provider: str) -> dict[str, Any]:
     }
     trusted = {key for key, mapping in competitions.items() if mapping.trusted}
     observations = [Observation(*row) for row in connection.execute(_OBSERVATIONS, (provider,))]
-    fixtures: dict[datetime, list[Fixture]] = defaultdict(list)
-    kickoffs = sorted({item.kickoff_at for item in observations})
-    for row in connection.execute(_FIXTURES, (kickoffs,)):
-        fixtures[row[7]].append(Fixture(*row))
-    keys = {
-        row[0]: competition_name_key(row[1]) for row in connection.execute(_VERIFIED_COMPETITIONS)
-    }
+    fixtures, keys = _discovery_fixtures(connection, observations)
     evidence = collect(observations, fixtures)
 
     def already_trusted(key: tuple[str, str]) -> bool:
@@ -433,6 +414,45 @@ def discover(connection: Connection[Any], provider: str) -> dict[str, Any]:
             "trusted_scopes_reused": sum(1 for key in evidence if already_trusted(key)),
         },
     }
+
+
+def _discovery_fixtures(
+    connection: Connection[Any], observations: Sequence[Observation]
+) -> tuple[dict[datetime, list[Fixture]], dict[UUID, CompetitionNameKey]]:
+    competitions = connection.execute(
+        "SELECT competition_id, name, metadata_status FROM football.product_competitions"
+    ).fetchall()
+    competition_names = {identifier: name for identifier, name, _ in competitions}
+    keys = {
+        identifier: competition_name_key(name)
+        for identifier, name, status in competitions
+        if status == "VERIFIED"
+    }
+    team_names = dict(connection.execute("SELECT team_id, name FROM football.product_teams"))
+    fixtures: dict[datetime, list[Fixture]] = defaultdict(list)
+    for row in load_verified_fixtures(connection, (item.kickoff_at for item in observations)):
+        competition_name = competition_names.get(row.competition_id)
+        home_name = team_names.get(row.home)
+        away_name = team_names.get(row.away)
+        # Match the former inner joins: a missing effective team is not evidence.
+        if competition_name is None or home_name is None or away_name is None:
+            continue
+        fixtures[row.kickoff_at].append(
+            Fixture(
+                row.fixture_id,
+                row.competition_id,
+                competition_name,
+                row.home,
+                home_name,
+                row.away,
+                away_name,
+                row.kickoff_at,
+                row.status,
+                row.home_score,
+                row.away_score,
+            )
+        )
+    return fixtures, keys
 
 
 # -- Applying an owner-approved plan ------------------------------------------------------

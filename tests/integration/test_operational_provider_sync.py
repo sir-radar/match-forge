@@ -23,6 +23,7 @@ from football.product.domain import fixture_identity, sha256_json, stable_id
 from football.product.fixture_reconciliation import reconcile_product_fixtures
 from football.product.historical_backfill import HistoricalBackfillStore, HistoricalMatch
 from football.product.history_corrections import correct_stale_history
+from football.product.history_coverage import history_coverage
 from football.product.identity_admission import admit_provider_mappings
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.operational_support import SyncCounts, _fotmob_season_rows
@@ -2122,14 +2123,17 @@ def _double_round_robin(
 
 
 def test_competition_first_discovery_admits_each_group_and_links_new_matches(
-    connection: Connection[Any], tmp_path: Path
+    connection: Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from football.product import identity_evidence
     from football.product.competition_discovery import (
         apply_plan,
         discover,
         reevaluate_affected,
     )
 
+    # Each group needs evidence from several kickoff batches to clear the same threshold.
+    monkeypatch.setattr(identity_evidence, "_FIXTURE_KICKOFF_BATCH_SIZE", 2)
     groups = {
         "Serie C Grp. A": ((138, "Serie C - Girone A"), GROUP_A + ((5005, 70107, "Pineto"),)),
         "Serie C Grp. B": ((942, "Serie C - Girone B"), GROUP_B + ((5006, 70108, "Trento"),)),
@@ -2183,6 +2187,34 @@ def test_competition_first_discovery_admits_each_group_and_links_new_matches(
     )
     assert reevaluate_affected(connection, tmp_path, plan) == {}
     assert resolved == expected
+
+    # A third label on the same native league remains inventory only.
+    (other,), other_snapshot = fotmob_daily(
+        fotmob,
+        [("Serie C Grp. B Women", [(9999, GROUP_A[0][1:], GROUP_A[1][1:])])],
+        SCOPED_KICKOFF + timedelta(hours=3),
+        SCOPED_KICKOFF,
+        (1, 0),
+    )
+    assert fotmob._store_observation(other, other_snapshot, None)
+    enqueue_seasons(fotmob, "147", ["2025/2026"])
+    coverage = history_coverage(connection)
+    assert {
+        row["competition"]: row["provider_fixtures"]
+        for row in coverage["provider_history_depth"]
+        if row["provider"] == "fotmob" and row["provider_competition_id"] == "147"
+    } == {"Serie C - Girone A": 6, "Serie C - Girone B": 6}
+    native = [
+        (row["provider_fixtures"], row["advertised_scopes"])
+        for row in coverage["provider_history_native_inventory"]
+        if row["provider"] == "fotmob" and row["provider_competition_id"] == "147"
+    ]
+    assert native == [(13, 1)]
+    assert all(
+        row["advertised_scopes"] == 0
+        for row in coverage["provider_history_depth"]
+        if row["provider"] == "fotmob" and row["provider_competition_id"] == "147"
+    )
 
 
 def _finished_with_history(

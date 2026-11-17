@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -10,6 +10,7 @@ from uuid import UUID
 from psycopg import Connection
 from psycopg.rows import dict_row
 
+from football.product.competition_identity import competition_scope
 from football.product.domain import MINIMUM_HISTORY_MATCHES
 from football.product.identity_admission import fixture_identity_blockers
 
@@ -156,6 +157,7 @@ def history_coverage(
             fixture["reason"] = "HISTORY_PREREQUISITE_MET"
     pitchapi_unmatched = [row for row in unmatched if row["provider_code"] == "pitchapi"]
     unmatched_matches = {(row["provider_code"], row["provider_match_id"]) for row in unmatched}
+    depth, native_inventory = provider_history_depth(connection, cutoff)
     return {
         "knowledge_cutoff": cutoff.isoformat(),
         "minimum_history_matches": MINIMUM_HISTORY_MATCHES,
@@ -167,14 +169,17 @@ def history_coverage(
         "pitchapi_unmatched": pitchapi_unmatched,
         "pitchapi_unmatched_matches": len({row["provider_match_id"] for row in pitchapi_unmatched}),
         "pitchapi_unmatched_reasons": dict(Counter(row["reason"] for row in pitchapi_unmatched)),
-        "provider_history_depth": provider_history_depth(connection, cutoff),
+        "provider_history_depth": depth,
+        "provider_history_native_inventory": native_inventory,
     }
 
 
-def provider_history_depth(connection: Connection[Any], cutoff: datetime) -> list[dict[str, Any]]:
-    """Report qualification separately from advertised depth and request failures."""
+def provider_history_depth(
+    connection: Connection[Any], cutoff: datetime
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Separate canonical competition coverage from the inventory of native resources."""
     with connection.cursor(row_factory=dict_row) as cursor:
-        return cursor.execute(
+        rows = cursor.execute(
             """WITH eligible AS MATERIALIZED (
                  SELECT * FROM football.product_eligible_history_at(%s)
                ), history AS (
@@ -209,7 +214,8 @@ def provider_history_depth(connection: Connection[Any], cutoff: datetime) -> lis
                        'first_blocker',last_error,'summary',summary)
                        ORDER BY season_label DESC) season_states
                  FROM football.product_provider_history_scopes GROUP BY 1,2
-               ) SELECT p.code provider,m.provider_competition_id,c.name competition,
+               ) SELECT p.code provider,m.provider_competition_id,m.provider_competition_scope,
+                 c.name competition,
                  m.competition_id::text,COALESCE(h.retained_results,0) retained_results,
                  COALESCE(h.qualified_results,0) qualified_results,
                  h.earliest_retained_result,h.earliest_qualified_result,
@@ -236,6 +242,79 @@ def provider_history_depth(connection: Connection[Any], cutoff: datetime) -> lis
                  AND o.provider_competition_id=m.provider_competition_id
                LEFT JOIN scopes s ON s.provider_code=p.code
                  AND s.provider_competition_id=m.provider_competition_id
-               WHERE m.valid_to IS NULL ORDER BY p.code,m.provider_competition_id""",
+               WHERE m.valid_to IS NULL
+               ORDER BY p.code,m.provider_competition_id,m.provider_competition_scope""",
             (cutoff,),
         ).fetchall()
+    native_inventory: dict[tuple[str, str], dict[str, Any]] = {}
+    scoped_fixtures = _verified_scope_fixtures(connection, cutoff)
+    for row in rows:
+        native = row["provider"], row["provider_competition_id"]
+        native_inventory.setdefault(
+            native,
+            {
+                "provider": native[0],
+                "provider_competition_id": native[1],
+                **{
+                    field: row[field]
+                    for field in (
+                        "provider_fixtures",
+                        "advertised_scopes",
+                        "completed_scopes",
+                        "season_states",
+                    )
+                },
+            },
+        )
+        scope = row["provider_competition_scope"]
+        if not scope:
+            continue
+        row["provider_fixtures"] = (
+            0
+            if row["first_blocker"] == "COMPETITION_CROSSWALK_UNRESOLVED"
+            else len(scoped_fixtures.get((*native, scope, row["competition_id"]), ()))
+        )
+        row.update(advertised_scopes=0, completed_scopes=0, season_states=[])
+        if row["first_blocker"] not in {"QUALIFIED", "COMPETITION_CROSSWALK_UNRESOLVED"}:
+            row["first_blocker"] = (
+                "HISTORY_NOT_ADMITTED"
+                if row["retained_results"] or row["provider_fixtures"]
+                else "NO_VERIFIED_SCOPE_FIXTURES"
+            )
+    return rows, list(native_inventory.values())
+
+
+def _verified_scope_fixtures(
+    connection: Connection[Any], cutoff: datetime
+) -> dict[tuple[str, str, str, str], set[UUID]]:
+    """A provider name may select a scope only after the fixture identity is verified."""
+    rows = connection.execute(
+        """WITH scoped AS MATERIALIZED (
+             SELECT DISTINCT p.id,p.code,m.provider_competition_id
+             FROM football.competition_provider_mappings m
+             JOIN football.providers p ON p.id=m.provider_id
+             WHERE m.valid_to IS NULL AND m.provider_competition_scope<>''
+           )
+           SELECT DISTINCT s.code,s.provider_competition_id,o.provider_competition_name,
+                  f.competition_id::text,f.fixture_id
+           FROM scoped s
+           JOIN football.product_provider_fixture_observations o
+             ON (o.provider_code,o.provider_competition_id)=(s.code,s.provider_competition_id)
+           JOIN football.match_provider_mappings binding
+             ON binding.provider_id=s.id AND binding.provider_match_id=o.provider_match_id
+             AND binding.match_id=o.canonical_fixture_id AND binding.valid_to IS NULL
+             AND binding.mapping_confidence=1
+             AND binding.mapping_method IN ('explicit_crosswalk','manual','deterministic')
+           LEFT JOIN football.fixture_identity_resolutions r
+             ON r.member_fixture_id=binding.match_id AND r.active
+             AND r.resolution_status='DUPLICATE_RESOLVED'
+           JOIN football.product_serving_fixtures f
+             ON f.fixture_id=COALESCE(r.representative_fixture_id,binding.match_id)
+             AND f.identity_status='VERIFIED'
+           WHERE o.observed_at<=%s""",
+        (cutoff,),
+    )
+    fixtures: dict[tuple[str, str, str, str], set[UUID]] = defaultdict(set)
+    for provider, native, name, competition, fixture in rows:
+        fixtures[provider, native, competition_scope(name), competition].add(fixture)
+    return fixtures
