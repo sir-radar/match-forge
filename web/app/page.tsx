@@ -12,3 +12,4 @@ export default function Home() {
     <FixtureExplorer initialDate={displayDay()} />
   </>;
 }
+// CI performance measurement.
