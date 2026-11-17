@@ -2,8 +2,9 @@ import { ApiError } from "@/lib/api";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 
 type ArchiveSizes = { packed_bytes: number; unique_bytes: number; verified_at: string };
+type LinkCounts = { total: number; outside_tree: number; broken: number };
 type StorageAction = { resource_id: string; action: "PRESERVE" | "QUARANTINE_REVIEW_REQUIRED"; expected_physical_savings: number | null; rollback: string };
-export type StorageResource = { resource_id: string; backend: "filesystem" | "postgres" | "git"; location: string; kind: string; subsystem: string; owner: string; logical_bytes: number; allocated_bytes: number | null; protected: boolean; complete: boolean; state: string; blockers: string[]; archive?: ArchiveSizes };
+export type StorageResource = { resource_id: string; backend: "filesystem" | "postgres" | "git"; location: string; kind: string; subsystem: string; owner: string; logical_bytes: number; allocated_bytes: number | null; protected: boolean; complete: boolean; state: string; blockers: string[]; archive?: ArchiveSizes; links?: LinkCounts };
 export type StorageReview = { observed_at: string; dry_run: true; reclaimed_bytes: 0; capacity: { total_bytes: number; free_bytes: number }; resources: StorageResource[]; alerts: string[]; actions: StorageAction[]; policy_sha256: string };
 export type StorageView = { state: "READY" | "EMPTY" | "MIGRATION_PENDING"; message: string; destructive_cleanup_enabled: false; latest: StorageReview | null; work_id: string | null; manifest_sha256: string | null; history: StorageReview[]; approvals: Record<string, unknown>[] };
 
@@ -20,6 +21,14 @@ function archiveSizes(value: unknown, logical: number): ArchiveSizes {
   if (packed >= unique || unique > logical) throw new Error("Invalid archive sizes");
   return { packed_bytes: packed, unique_bytes: unique, verified_at: date(details.verified_at) };
 }
+// Symbolic links counted inside a measured tree, as Storage Management reports them.
+function linkCounts(value: unknown): LinkCounts | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const links = (value as Record<string, unknown>).symlinks;
+  if (links === undefined) return undefined;
+  const l = object(links);
+  return { total: count(l.total), outside_tree: count(l.outside_tree), broken: count(l.broken) };
+}
 function storageAction(value: unknown): StorageAction {
   const action = object(value);
   if (action.action !== "PRESERVE" && action.action !== "QUARANTINE_REVIEW_REQUIRED") throw new Error("Invalid storage action");
@@ -34,7 +43,7 @@ function resource(value: unknown): StorageResource {
   if (!["filesystem", "postgres", "git"].includes(backend)) throw new Error("Invalid storage backend");
   if (!["PROTECTED", "ACTIVE", "ELIGIBLE", "VERIFIED", "QUARANTINED", "DELETED"].includes(text(r.state))) throw new Error("Invalid storage lifecycle state");
   const kind = text(r.kind), logical = count(r.logical_bytes);
-  return { resource_id: hash(r.resource_id), backend: backend as StorageResource["backend"], location: text(r.location), kind, subsystem: text(r.subsystem), owner: text(r.owner), logical_bytes: logical, allocated_bytes: r.allocated_bytes === null ? null : count(r.allocated_bytes), protected: flag(r.protected), complete: flag(r.complete), state: text(r.state), blockers: strings(r.blockers), archive: kind === "archive" ? archiveSizes(r.details, logical) : undefined };
+  return { resource_id: hash(r.resource_id), backend: backend as StorageResource["backend"], location: text(r.location), kind, subsystem: text(r.subsystem), owner: text(r.owner), logical_bytes: logical, allocated_bytes: r.allocated_bytes === null ? null : count(r.allocated_bytes), protected: flag(r.protected), complete: flag(r.complete), state: text(r.state), blockers: strings(r.blockers), archive: kind === "archive" ? archiveSizes(r.details, logical) : undefined, links: linkCounts(r.details) };
 }
 function reviewActions(value: unknown): StorageAction[] {
   if (value == null) return [];
