@@ -164,7 +164,7 @@ export const api = {
   startFotMobSync: (body: Record<string, string>) => startSync("fotmob", body),
   startPitchAPISync: (body: Record<string, string>) => startSync("pitchapi", body),
   startAllDataSync: (body: Record<string, string>) => startSync("all", body),
-  syncRuns: (signal?: AbortSignal) => request("/v1/admin/sync-runs", parseSyncRuns, { signal }),
+  syncRuns: (signal?: AbortSignal, includeCoverage = true) => request(includeCoverage ? "/v1/admin/sync-runs" : "/v1/admin/sync-runs?include_coverage=false", parseSyncRuns, { signal }),
   syncRun: (id: string, signal?: AbortSignal) => request(`/v1/admin/sync-runs/${encodeURIComponent(id)}`, parseSyncRun, { signal }),
   stopSyncRun: (id: string, signal?: AbortSignal) => request(`/v1/admin/sync-runs/${encodeURIComponent(id)}/stop`, parseSyncRun, { method: "POST", signal }),
   retrySyncRun: (id: string) => request(`/v1/admin/sync-runs/${encodeURIComponent(id)}/retry`, parseSyncRun, { method: "POST" }),

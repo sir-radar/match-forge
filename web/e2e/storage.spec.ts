@@ -2,13 +2,22 @@ import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import fixture from "../test-fixtures/storage-status.json";
 
+const isStorageSummary = (url: URL) => url.pathname === "/v1/admin/storage" && url.searchParams.get("history") === "summary";
+const compactFixture = {
+  ...fixture,
+  history: fixture.history.map((review) => ({
+    observed_at: review.observed_at, free_bytes: review.capacity.free_bytes,
+    resource_count: review.resources.length, alert_count: review.alerts.length,
+  })),
+};
+
 function storageCors(baseURL: string | undefined) {
   if (!baseURL) throw new Error("Storage tests require a Playwright base URL");
   return { "Access-Control-Allow-Origin": new URL(baseURL).origin };
 }
 
 test("storage dry-run protections, keyboard, reflow and accessibility", async ({ page, baseURL }, info) => {
-  await page.route("**/v1/admin/storage", (route) => route.fulfill({ json: fixture, headers: storageCors(baseURL) }));
+  await page.route(isStorageSummary, (route) => route.fulfill({ json: compactFixture, headers: storageCors(baseURL) }));
   await page.goto("/admin/storage");
   const refresh = page.getByRole("button", { name: "Refresh storage status" });
   await refresh.focus(); await page.keyboard.press("Enter");
@@ -51,7 +60,7 @@ const managementInventory = { comparisons: [], inventory: {
 
 test("resource management protects the operating database and gates deletion", async ({ page, baseURL }) => {
   const cors = storageCors(baseURL);
-  await page.route("**/v1/admin/storage", (route) => route.fulfill({ json: fixture, headers: cors }));
+  await page.route(isStorageSummary, (route) => route.fulfill({ json: compactFixture, headers: cors }));
   await page.route("**/v1/admin/storage/resources**", (route) => route.fulfill({ json: managementInventory, headers: cors }));
   await page.route("**/v1/admin/storage/operations", (route) => route.fulfill({ json: { operations: [] }, headers: cors }));
   await page.route("**/v1/admin/storage/actions/preview", (route) => route.fulfill({ headers: cors, json: {
@@ -77,7 +86,7 @@ test("resource management protects the operating database and gates deletion", a
 
 test("five-hour cleanup and maintenance views are accessible and reflow", async ({ page, baseURL }) => {
   const cors = storageCors(baseURL);
-  await page.route("**/v1/admin/storage", (route) => route.fulfill({ json: fixture, headers: cors }));
+  await page.route(isStorageSummary, (route) => route.fulfill({ json: compactFixture, headers: cors }));
   await page.route("**/v1/admin/storage/resources**", (route) => route.fulfill({ json: managementInventory, headers: cors }));
   await page.route("**/v1/admin/storage/operations", (route) => route.fulfill({ json: { operations: [] }, headers: cors }));
   await page.route("**/v1/admin/storage/lifecycle", (route) => route.fulfill({ headers: cors, json: {

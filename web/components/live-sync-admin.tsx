@@ -23,7 +23,7 @@ export function LiveSyncAdmin({ initial, initialStatus, initialHistory, initialD
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const request = useRef(0);
-  const sync = useSyncAdminState(initialDate, initialStatus);
+  const sync = useSyncAdminState(initialDate, initialStatus, false);
 
   const load = useCallback(async (window: string) => {
     const generation = ++request.current;

@@ -157,7 +157,7 @@ export const storageManagement = {
   execute: (plan: StoragePlan, confirmation: string, token: string) => request("actions", (v) => object(v) as { batch_id: string; operations: number }, {
     body: { action: plan.action, resource_ids: plan.items.map((i) => i.resource_id), plan_sha256: plan.plan_sha256, confirmation, confirmed: true }, token,
   }),
-  operations: () => request("operations", parseOperations),
+  operations: (signal?: AbortSignal) => request("operations", parseOperations, { signal }),
   cancel: (batch: string) => request(`operations/${batch}/cancel`, object, { body: {} }),
   compare: (ids: string[]) => request("compare", object, { body: { resource_ids: ids } }),
   dispose: (resource: ManagedResource, disposition: "UNIQUE_DATA_NOT_REQUIRED" | "PRESERVE", rationale: string, token: string) =>

@@ -515,6 +515,8 @@ paths:
       operationId: storageStatus
       summary: Current non-destructive storage review and capacity history
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: history, in: query, description: Request summary rows with capacity and counts. The default returns full historical manifests., schema: { type: string, enum: [summary] } }
       responses:
         '200': { description: Latest immutable review, up to 30 prior reviews and owner review receipts, content: { application/json: { schema: { $ref: '../../schemas/contracts/storage-status.schema.json' } } } }
         '403': { $ref: '#/components/responses/AdminDenied' }
@@ -809,6 +811,8 @@ paths:
     get:
       summary: Local operational/admin endpoint
       operationId: listSyncRuns
+      parameters:
+        - { name: include_coverage, in: query, description: Set false to skip the historical coverage query and return coverage as null., schema: { type: boolean, default: true } }
       responses:
         '200': { description: Recent persisted sync runs and current coverage, content: { application/json: { schema: { $ref: '#/components/schemas/SyncRunPage' } } } }
         '503': { $ref: '#/components/responses/Unavailable' }
