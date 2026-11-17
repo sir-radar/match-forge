@@ -172,6 +172,42 @@ export function parseOperations(value: unknown): StorageOperation[] {
 // The inventory, comparisons and operations the page starts with.
 export type StorageManagementSnapshot = { inventory: StorageInventory; comparisons: CompareStatus[]; operations: StorageOperation[] };
 
+export type MeasurementState = "PENDING" | "INCOMPLETE" | "COMPLETE" | "NOT_MEASURED";
+export const measurementLabel: Record<MeasurementState, string> = {
+  PENDING: "Measuring…", INCOMPLETE: "Incomplete (lower bound)", COMPLETE: "Measured", NOT_MEASURED: "Not measured",
+};
+
+/**
+ * The server's measurement state. Databases report none and are measured by PostgreSQL;
+ * a primary checkout or a missing worktree is never measured.
+ */
+export function measurementState(r: ManagedResource): MeasurementState {
+  const state = r.details.measurement_state;
+  if (state === "PENDING" || state === "INCOMPLETE" || state === "COMPLETE") return state;
+  if (r.measurement_complete) return "COMPLETE";
+  return r.allocated_bytes === null ? "NOT_MEASURED" : "INCOMPLETE";
+}
+
+type MeasurementSource = Pick<EventSource, "addEventListener" | "close">;
+
+/**
+ * Follows background size measurement over Server-Sent Events, so the page reloads
+ * its inventory once when sizes are ready instead of polling. Returns a closer.
+ */
+export function watchMeasurements(onProgress: (pending: number) => void, onComplete: () => void,
+  createSource?: (url: string) => MeasurementSource): () => void {
+  const url = `${base}/v1/admin/storage/measurements/events`;
+  // Without EventSource the page keeps its explicit reload control.
+  if (!createSource && typeof EventSource === "undefined") return () => undefined;
+  const source = createSource ? createSource(url) : new EventSource(url);
+  const pending = (event: Event) => {
+    try { return Number((JSON.parse((event as MessageEvent<string>).data) as { pending?: unknown }).pending) || 0; } catch { return 0; }
+  };
+  source.addEventListener("progress", (event) => onProgress(pending(event)));
+  source.addEventListener("complete", () => { source.close(); onComplete(); });
+  return () => source.close();
+}
+
 export const classificationLabel: Record<Classification, string> = {
   PROTECTED: "Protected", REVIEW_REQUIRED: "Review required", ELIGIBLE: "Eligible",
 };

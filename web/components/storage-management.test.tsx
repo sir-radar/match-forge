@@ -113,6 +113,41 @@ describe("Storage resource management", () => {
     expect(() => parseResource({ ...review, actions: ["DELETE"] })).toThrow(/Unreviewed/);
   });
 
+  it("keeps unmeasured worktrees under review and reloads once when measurement completes", async () => {
+    const pending = resource({ resource_id: id("d"), backend: "git", kind: "worktree", name: "wt-pending", location: "/w/wt-pending", identity_key: "git:/w/.git/worktrees/p",
+      purpose: "WORKTREE", logical_bytes: null, allocated_bytes: null, measurement_complete: false, classification: "REVIEW_REQUIRED", actions: [],
+      recovery: "RECOVERY_VERIFICATION_PENDING", evidence: null, reasons: ["size measurement in progress; reload the inventory shortly"], details: { measurement_state: "PENDING" } });
+    const measured = { ...pending, logical_bytes: 1000, allocated_bytes: 4096, measurement_complete: true, classification: "ELIGIBLE", actions: ["DELETE"],
+      reasons: ["clean, pushed and holds only regenerable ignored output"], details: { measurement_state: "COMPLETE", symlinks: { total: 2, outside_tree: 1, broken: 0, examples: ["web/node_modules/next -> ../../x"] } } };
+    let inventoryCalls = 0;
+    api((url) => {
+      if (!url.includes("/resources")) return undefined;
+      inventoryCalls++;
+      return json({ ...inventory, inventory: { ...inventory.inventory, resources: [inventoryCalls === 1 ? pending : measured] } });
+    });
+    const listeners: Record<string, (event: Event) => void> = {};
+    const close = vi.fn();
+    const sources: string[] = [];
+    vi.stubGlobal("EventSource", vi.fn(function (this: unknown, url: string) {
+      sources.push(url);
+      return { addEventListener: (name: string, fn: (event: Event) => void) => { listeners[name] = fn; }, close };
+    }));
+    render(<StorageManagement />);
+    fireEvent.click(await screen.findByRole("tab", { name: "All resources" }));
+    const row = (await screen.findByText("wt-pending")).closest("tr")!;
+    expect(within(row).getByText("Measuring…")).toBeVisible();
+    expect(within(row).getByRole("checkbox")).toBeDisabled();
+    expect(screen.getByText(/Measuring sizes in the background \(1 remaining\)/)).toBeVisible();
+    await waitFor(() => expect(sources).toEqual(["http://127.0.0.1:8080/v1/admin/storage/measurements/events"]));
+    listeners.complete(new MessageEvent("complete", { data: JSON.stringify({ pending: 0 }) }));
+    await waitFor(() => expect(within(screen.getByText("wt-pending").closest("tr")!).getByRole("checkbox")).toBeEnabled());
+    expect(inventoryCalls).toBe(2);
+    expect(close).toHaveBeenCalled();
+    expect(screen.queryByText(/Measuring sizes in the background/)).toBeNull();
+    fireEvent.click(within(screen.getByText("wt-pending").closest("tr")!).getByRole("button", { name: /Details/ }));
+    expect(screen.getByText(/2 symbolic link\(s\) counted as links/)).toBeVisible();
+  });
+
   it("shows server errors without hiding the page", async () => {
     api((url) => url.includes("resources") ? json({ error: "Storage management migration has not been deployed." }, 409) : undefined);
     render(<StorageManagement />);
