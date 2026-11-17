@@ -299,11 +299,7 @@ func projectReleases(body []byte, servingCommit string, now time.Time) ReleaseVi
 	}
 	for index := len(state.Releases) - 1; index >= 0 && len(view.Releases) < releaseHistoryLimit; index-- {
 		record := state.Releases[index]
-		for _, analysis := range record.MigrationAnalysis {
-			if analysis != nil && len(analysis.Findings) > releaseFindingLimit {
-				analysis.Findings = analysis.Findings[:releaseFindingLimit]
-			}
-		}
+		boundFindings(record.MigrationAnalysis)
 		view.Releases = append(view.Releases, record)
 		if view.LatestMerged == nil && record.Kind == "MERGE" {
 			latest := record
@@ -311,6 +307,15 @@ func projectReleases(body []byte, servingCommit string, now time.Time) ReleaseVi
 		}
 	}
 	return view
+}
+
+// boundFindings keeps the first statements of each migration's analysis.
+func boundFindings(analyses map[string]*ReleaseMigrationAnalysis) {
+	for _, analysis := range analyses {
+		if analysis != nil && len(analysis.Findings) > releaseFindingLimit {
+			analysis.Findings = analysis.Findings[:releaseFindingLimit]
+		}
+	}
 }
 
 func recentRelease(now time.Time, at string) bool {

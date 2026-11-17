@@ -230,22 +230,40 @@ func TestReleaseProjectionReportsEnvironmentMigrationAnalysisAndTimings(t *testi
 	body := strings.NewReplacer("%[1]s", serving, "%[2]s", findings).Replace(releaseObservabilityState)
 	view := projectReleases([]byte(body), serving, time.Date(2026, 11, 17, 10, 1, 0, 0, time.UTC))
 	record := view.Releases[0]
+	assertEnvironmentProjection(t, record)
+	assertMigrationProjection(t, record)
+	assertTimingProjection(t, record)
+	encoded, _ := json.Marshal(view)
+	if strings.Contains(string(encoded), "build_fingerprint") {
+		t.Fatal("the build fingerprint is agent-internal and must not be projected")
+	}
+}
+
+func assertEnvironmentProjection(t *testing.T, record ReleaseRecord) {
+	t.Helper()
 	if record.State != "BLOCKED_ENVIRONMENT" || record.Environment == nil || record.Environment.Problems[0].Name != "DATABASE_URL" {
 		t.Fatalf("environment block not projected: %+v", record.Environment)
 	}
+}
+
+func assertMigrationProjection(t *testing.T, record ReleaseRecord) {
+	t.Helper()
 	analysis := record.MigrationAnalysis["202611200300"]
 	if analysis == nil || analysis.ImmediateDataChange || len(analysis.Findings) != releaseFindingLimit {
 		t.Fatalf("migration analysis not projected or bounded: %+v", analysis)
 	}
-	if record.MigrationEffects["202611200300"].Effect != "BEHAVIOR_CHANGE" || record.Timings["PREPARE"] != 312.4 || *record.DurationSeconds != 1500.2 {
-		t.Fatalf("effects or timings not projected: %+v", record)
+	if record.MigrationEffects["202611200300"].Effect != "BEHAVIOR_CHANGE" {
+		t.Fatalf("declared effect not projected: %+v", record.MigrationEffects)
+	}
+}
+
+func assertTimingProjection(t *testing.T, record ReleaseRecord) {
+	t.Helper()
+	if record.Timings["PREPARE"] != 312.4 || *record.DurationSeconds != 1500.2 {
+		t.Fatalf("step timings not projected: %+v", record.Timings)
 	}
 	point := record.BackupPoint
 	if point.Timings == nil || point.Timings.RestorePlan.Jobs != 4 || point.RestoreRehearsal.Mode != "STAGED_PARALLEL" || point.Timings.ChecksumReadSeconds != nil {
 		t.Fatalf("backup timings not projected: %+v", point.Timings)
-	}
-	encoded, _ := json.Marshal(view)
-	if strings.Contains(string(encoded), "build_fingerprint") {
-		t.Fatal("the build fingerprint is agent-internal and must not be projected")
 	}
 }
