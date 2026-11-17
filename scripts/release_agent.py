@@ -43,6 +43,14 @@ from scripts.release_backup_store import (
     location_problem,
     retention_plan,
 )
+from scripts.release_environment import (
+    CONTRACT_PATH,
+    ContractError,
+    build_environment,
+    fingerprint,
+    load_contract,
+    validate,
+)
 from scripts.release_risk import SHA, classify, merge_review, migration_checksums
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,6 +93,15 @@ class Block(Exception):
 
 class Fail(Exception):
     """A permanent failure for this commit; a newer merge can supersede it."""
+
+
+class EnvironmentBlock(Block):
+    """Required configuration is missing or malformed. Nothing has changed: the
+    previous release keeps serving and the check runs again every cycle."""
+
+
+class Rebuild(Exception):  # noqa: N818 - a control signal, not an error
+    """Build-time configuration changed before migrating; build the release again."""
 
 
 def utcnow() -> datetime:
@@ -354,14 +371,17 @@ class Git:
 
 
 class Builder(Protocol):
-    def prepare(self, sha: str, log: Path) -> Path: ...
+    def prepare(self, sha: str, log: Path, build_env: dict[str, str]) -> Path: ...
 
 
 class ScriptBuilder:
     def __init__(self, config: Config, mirror: Path) -> None:
         self.config, self.mirror = config, mirror
 
-    def prepare(self, sha: str, log: Path) -> Path:
+    def prepare(self, sha: str, log: Path, build_env: dict[str, str]) -> Path:
+        # Compile exactly the validated build variables into the web bundle;
+        # nothing inherited from the agent's own environment.
+        inherited = {k: v for k, v in os.environ.items() if not k.startswith("NEXT_PUBLIC_")}
         with log.open("ab") as output:
             result = subprocess.run(
                 [
@@ -374,7 +394,8 @@ class ScriptBuilder:
                 stderr=subprocess.STDOUT,
                 timeout=3600,
                 env={
-                    **os.environ,
+                    **inherited,
+                    **build_env,
                     "MATCHFORGE_RELEASE_SOURCE": str(self.mirror),
                     "MATCHFORGE_RELEASE_TOOLS": str(self.config.workspace / ".tools"),
                 },
@@ -1488,6 +1509,7 @@ class Agent:
     clock: Callable[[], datetime] = utcnow
     sleep: Callable[[float], None] = time.sleep
     state: dict[str, Any] = field(default_factory=dict)
+    read_environment: Callable[[], dict[str, str]] | None = None
 
     @property
     def state_path(self) -> Path:
@@ -1813,7 +1835,7 @@ class Agent:
         else:
             record["state"] = "WAITING_CI"
 
-    def advance(self, record: dict[str, Any]) -> None:
+    def advance(self, record: dict[str, Any]) -> None:  # noqa: C901 - one branch per outcome
         now = self.clock()
         if record.get("next_attempt_at") and parse_time(record["next_attempt_at"]) > now:
             return
@@ -1838,6 +1860,17 @@ class Agent:
                     timings = record.setdefault("timings", {})
                     spent = (self.clock() - started).total_seconds()
                     timings[step] = round(timings.get(step, 0) + spent, 1)
+            except EnvironmentBlock as reason:
+                # Log only changes: the check repeats every cycle until fixed.
+                if record.get("blocked_reason") != str(reason):
+                    self.event(record, "ENVIRONMENT_BLOCKED", str(reason))
+                record.update(state="BLOCKED_ENVIRONMENT", blocked_reason=str(reason))
+                return
+            except Rebuild as reason:
+                record.update(step="PREPARE", attempts=0, next_attempt_at=None)
+                self.event(record, "REBUILD_REQUIRED", str(reason))
+                self.save()
+                continue
             except Block as reason:
                 record.update(state="BLOCKED", blocked_reason=str(reason))
                 self.event(record, "BLOCKED", str(reason))
@@ -1896,8 +1929,92 @@ class Agent:
         )
         return check.returncode == 0 and json.loads(marker.read_text()).get("sha") == sha
 
+    def built_fingerprint(self, sha: str) -> str | None:
+        marker = self.release_dir(sha) / ".build/prepared.json"
+        with contextlib.suppress(OSError, ValueError):
+            value = json.loads(marker.read_text()).get("build_environment") or {}
+            return value.get("fingerprint")
+        return None
+
+    def effective_environment(self) -> dict[str, str]:
+        try:
+            if self.read_environment is not None:
+                return self.read_environment()
+            return load_environment(self.config.runtime_env)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise EnvironmentBlock(
+                "The runtime environment file could not be read. It must exist, be"
+                " owner-only (mode 600) and be valid shell; the release resumes when fixed."
+            ) from error
+
+    def check_environment(self, record: dict[str, Any], scopes: set[str]) -> dict[str, str] | None:
+        """Validate the candidate's contract against the configuration as it is now.
+
+        Never cached: every call reads both again, so a corrected file is seen on
+        the next cycle and a change is never hidden by an earlier result. Returns
+        the build variables, or None for commits without a contract.
+        """
+        raw = self.git.show(record["sha"], CONTRACT_PATH)
+        now = iso(self.clock())
+        if raw is None:
+            record["environment"] = {"status": "NOT_DECLARED", "checked_at": now}
+            return None
+        try:
+            contract = load_contract(raw)
+        except ContractError as error:
+            raise Fail(f"{CONTRACT_PATH}: {error}") from error
+        environment = self.effective_environment()
+        problems = validate(contract, environment, scopes)
+        build = build_environment(contract, environment)
+        previous = record.get("environment") or {}
+        record["environment"] = {
+            "status": "BLOCKED" if problems else "READY",
+            "checked_at": now,
+            "scopes": sorted(scopes),
+            "problems": [problem.describe() for problem in problems],
+            "build_variables": sorted(build),
+            "build_fingerprint": fingerprint(build),
+            "retry": "Checked again every release cycle (about 60 s)." if problems else None,
+        }
+        if problems:
+            names = ", ".join(sorted({problem.name for problem in problems}))
+            raise EnvironmentBlock(
+                f"Configuration needed before release: {names}. Update runtime.env or the"
+                " workspace .env; the release resumes automatically."
+            )
+        if previous.get("status") == "BLOCKED":
+            self.event(
+                record, "ENVIRONMENT_READY", "Configuration corrected; the release continues."
+            )
+        return build
+
+    def check_runtime(self, record: dict[str, Any]) -> None:
+        """Before migrating or deploying: runtime variables, and the build still current."""
+        build = self.check_environment(record, {"runtime", "build"})
+        if build is not None and self.built_fingerprint(record["sha"]) != fingerprint(build):
+            raise Rebuild("Build-time configuration changed after the build; rebuilding first.")
+
     def step_prepare(self, record: dict[str, Any]) -> None:
         sha, release = record["sha"], self.release_dir(record["sha"])
+        build = self.check_environment(record, {"build"})
+        wanted = fingerprint(build) if build is not None else None
+        running = (self.state.get("running") or {}).get("sha")
+        if (
+            wanted is not None
+            and sha != running
+            and self.prepared(sha)
+            and self.built_fingerprint(sha) != wanted
+        ):
+            # An unreleased build compiled other build-time values. Keep it for
+            # provenance and build again; the serving release is never touched.
+            superseded = self.config.releases_root / ".superseded"
+            superseded.mkdir(exist_ok=True)
+            release.rename(superseded / f"{sha}-{int(time.time())}")
+            self.event(
+                record,
+                "BUILD_CONFIGURATION_CHANGED",
+                "Build-time configuration changed; set the unreleased build aside to rebuild.",
+            )
         if not self.prepared(sha):
             if release.exists() or release.is_symlink():
                 quarantine = self.config.releases_root / ".incomplete"
@@ -1906,7 +2023,7 @@ class Agent:
                 self.event(record, "INCOMPLETE_BUILD_SET_ASIDE", "A previous build did not finish.")
             logs = self.config.state_dir / "logs"
             logs.mkdir(mode=0o700, exist_ok=True)
-            self.builder.prepare(sha, logs / f"{record['release_id']}-prepare.log")
+            self.builder.prepare(sha, logs / f"{record['release_id']}-prepare.log", build or {})
             pull = record.get("pull_request") or {}
             write_private(
                 release / ".build/authorization.json",
@@ -1921,7 +2038,15 @@ class Agent:
             )
             write_private(
                 release / ".build/prepared.json",
-                {"sha": sha, "release_id": record["release_id"], "prepared_at": iso(self.clock())},
+                {
+                    "sha": sha,
+                    "release_id": record["release_id"],
+                    "prepared_at": iso(self.clock()),
+                    "build_environment": {
+                        "variables": sorted(build or {}),
+                        "fingerprint": wanted,
+                    },
+                },
             )
         self.event(record, "PREPARED", f"Built {sha} with verified binary checksums.")
 
@@ -1963,7 +2088,13 @@ class Agent:
                 f"Migration {undeclared[0]} changes data without a matchforge-release declaration."
             )
         self.check_ledger(sha)
+        self.check_runtime(record)
         record["added_migrations"] = added
+        record["migration_analysis"] = {
+            m[1]: change.get("analysis")
+            for change in classification["changes"]
+            if (m := re.fullmatch(r"infrastructure/migrations/([0-9]+)_[^/]+\.sql", change["path"]))
+        }
         record["migration_effects"] = effects
         kinds = {effects[str(v)]["effect"] for v in added}
         record["backup_requirement"] = (
@@ -2038,6 +2169,14 @@ class Agent:
         added = record.get("added_migrations", [])
         pending = [v for v in added if v not in self.database.applied()]
         if pending:
+            try:
+                self.check_runtime(record)
+            except (EnvironmentBlock, Rebuild):
+                # Nothing has migrated; never leave the previous API stopped.
+                if record.get("api_stopped"):
+                    self.services.restart("api")
+                    record["api_stopped"] = False
+                raise
             if record["writers_fenced"] and not record.get("api_stopped"):
                 self.services.stop("api")
                 record["api_stopped"] = True

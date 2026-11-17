@@ -1,0 +1,760 @@
+{
+  "version": 1,
+  "description": "Environment the release services need. The release agent validates the candidate's copy against the effective runtime.env (which sources the workspace .env) before building and before migrating; scripts/release_environment.py. Keep every key in .env.example here.",
+  "variables": {
+    "API_ADDR": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "format": "host_port",
+      "description": "Defaults to 127.0.0.1:8080."
+    },
+    "API_FOOTBALL_API_KEY": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ],
+      "secret": true
+    },
+    "API_FOOTBALL_PREDICTIONS_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "DATABASE_URL": {
+      "scope": "runtime",
+      "requirement": "required",
+      "services": [
+        "api",
+        "workers",
+        "release-agent"
+      ],
+      "format": "postgres_url",
+      "secret": true,
+      "forbid_substrings": [
+        "pool_max_conns"
+      ],
+      "description": "PostgreSQL connection URL. Set the API pool size with MATCHFORGE_API_DB_MAX_CONNS, not in the URL."
+    },
+    "EXTERNAL_PREDICTION_USAGE_MODE": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ],
+      "format": "enum",
+      "values": [
+        "PRIVATE_LOCAL"
+      ]
+    },
+    "FOOTBALL_DATA_DOT_ORG_API_TOKEN": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ],
+      "secret": true
+    },
+    "FOOTBALL_DATA_ROOT": {
+      "scope": "runtime",
+      "requirement": "required",
+      "services": [
+        "api",
+        "workers"
+      ],
+      "format": "absolute_path",
+      "description": "Release services refuse a relative data root."
+    },
+    "FOOTBALL_PROTOTYPE_DATABASE_URL": {
+      "scope": "development",
+      "requirement": "optional",
+      "services": [
+        "local-compose"
+      ],
+      "secret": true
+    },
+    "HANDLER_TIMEOUT": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "format": "duration",
+      "minimum_seconds": 1e-06
+    },
+    "IDLE_TIMEOUT": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "format": "duration",
+      "minimum_seconds": 1e-06
+    },
+    "MATCHFORGE_ADMIN_CLI_TOKEN": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ],
+      "secret": true
+    },
+    "MATCHFORGE_API_DB_MAX_CONNS": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "format": "integer",
+      "minimum": 4,
+      "maximum": 200
+    },
+    "MATCHFORGE_API_FOOTBALL_DAILY_RESERVE": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_API_FOOTBALL_RECOVERY_RESERVE": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_API_FOOTBALL_RECOVERY_WINDOW_DAYS": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_ARCHIVE_COMPRESSED_BYTES": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_ARCHIVE_ENTRIES": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_ARCHIVE_EXTRACTED_BYTES": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_ARCHIVE_EXTRACTION_SECONDS": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_ARCHIVE_FILE_BYTES": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_ARCHIVE_RATIO": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_BACKUP_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_BACKUP_KEYCHAIN_SERVICE": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_BACKUP_MOUNT": {
+      "scope": "runtime",
+      "requirement": "conditional",
+      "services": [
+        "api",
+        "release-agent"
+      ],
+      "required_when": {
+        "MATCHFORGE_BACKUP_ENABLED": "true"
+      }
+    },
+    "MATCHFORGE_BACKUP_PASSWORD_FILE": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "release-agent"
+      ],
+      "secret": false
+    },
+    "MATCHFORGE_BACKUP_PRIOR_RECEIPT": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_BACKUP_RECOVERABLE_INVENTORY": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_BACKUP_RECOVERY_KEY_RETAINED": {
+      "scope": "runtime",
+      "requirement": "conditional",
+      "services": [
+        "api",
+        "release-agent"
+      ],
+      "required_when": {
+        "MATCHFORGE_BACKUP_ENABLED": "true"
+      },
+      "format": "enum",
+      "values": [
+        "true",
+        "false"
+      ],
+      "description": "Must be true once a separate recovery password is retained.",
+      "required_value": "true"
+    },
+    "MATCHFORGE_BACKUP_REPOSITORY_ID": {
+      "scope": "runtime",
+      "requirement": "conditional",
+      "services": [
+        "api",
+        "release-agent"
+      ],
+      "required_when": {
+        "MATCHFORGE_BACKUP_ENABLED": "true"
+      }
+    },
+    "MATCHFORGE_BACKUP_SCOPE": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_BACKUP_VOLUME_UUID": {
+      "scope": "runtime",
+      "requirement": "conditional",
+      "services": [
+        "api",
+        "release-agent"
+      ],
+      "required_when": {
+        "MATCHFORGE_BACKUP_ENABLED": "true"
+      }
+    },
+    "MATCHFORGE_CONTEXT_REQUEST_CAP": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_CONTEXT_SYNC_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_ENSEMBLE_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_FOTMOB_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_FOTMOB_HISTORY_SCOPE_LIMIT": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_HISTORY_DISCOVERY_LIMIT": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_HISTORY_SYNC_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_HISTORY_SYNC_INTERVAL": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "format": "duration",
+      "minimum_seconds": 1e-06
+    },
+    "MATCHFORGE_INJURY_SYNC_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_LINEUP_SYNC_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_LIVE_STALE_AFTER_SECONDS": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_MODEL_ARTIFACT_ROOT": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_MODEL_CONTROL_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_MODEL_DIXON_COLES_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_MODEL_HIERARCHICAL_BAYES_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_MODEL_NEGATIVE_BINOMIAL_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_MODEL_WEIBULL_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_OPERATIONAL_SYNC_INTERVAL": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "format": "schedule",
+      "description": "0 turns the schedule off; otherwise at least 30s."
+    },
+    "MATCHFORGE_PITCHAPI_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_PITCHAPI_HISTORY_SCOPE_LIMIT": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_PITCHAPI_LIVE_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_PITCHAPI_LIVE_FALLBACK_AFTER_SECONDS": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_PITCHAPI_LIVE_MAX_MATCHES": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_PITCHAPI_LIVE_MODE": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ],
+      "format": "enum",
+      "values": [
+        "fallback",
+        "all"
+      ]
+    },
+    "MATCHFORGE_PROVIDER_CONNECTION_TIMEOUT_SECONDS": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_PROVIDER_DETAILS_LIMIT": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_PROVIDER_MIN_INTERVAL_SECONDS": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_PROVIDER_REQUEST_TIMEOUT_SECONDS": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_RESULT_RECOVERY_INTERVAL": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "format": "schedule",
+      "description": "0 turns the schedule off; otherwise at least 30s."
+    },
+    "MATCHFORGE_RIVALRY_MAINTENANCE_INTERVAL": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "format": "schedule",
+      "description": "0 turns the schedule off; otherwise at least 30s."
+    },
+    "MATCHFORGE_SEASON_CALENDAR_INFERENCE": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_STORAGE_POLICY": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MVP_EXTERNAL_PREDICTIONS_IMPORT_FILE": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MVP_HISTORY_SYNC_CONCURRENCY": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "NEXT_PUBLIC_API_BASE_URL": {
+      "scope": "build",
+      "requirement": "optional",
+      "services": [
+        "web"
+      ],
+      "format": "http_url",
+      "description": "Compiled into the web bundle; defaults to http://127.0.0.1:8080."
+    },
+    "NEXT_PUBLIC_MATCHFORGE_LIVE_EVENTS": {
+      "scope": "build",
+      "requirement": "optional",
+      "services": [
+        "web"
+      ],
+      "format": "enum",
+      "values": [
+        "on",
+        "off"
+      ],
+      "description": "off compiles live updates out of the web bundle (rollback switch)."
+    },
+    "NEXT_PUBLIC_TIME_ZONE": {
+      "scope": "build",
+      "requirement": "optional",
+      "services": [
+        "web"
+      ],
+      "format": "time_zone",
+      "description": "Compiled into the web bundle; defaults to Africa/Lagos."
+    },
+    "PITCH_API_TOKEN": {
+      "scope": "runtime",
+      "requirement": "conditional",
+      "services": [
+        "workers"
+      ],
+      "required_when": {
+        "MATCHFORGE_PITCHAPI_ENABLED": "true"
+      },
+      "secret": true
+    },
+    "POSTGRES_ADDR": {
+      "scope": "runtime",
+      "requirement": "required",
+      "services": [
+        "api"
+      ],
+      "format": "host_port"
+    },
+    "POSTGRES_DB": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "release-agent"
+      ],
+      "description": "Database name for release points; defaults to football."
+    },
+    "POSTGRES_PASSWORD": {
+      "scope": "development",
+      "requirement": "optional",
+      "services": [
+        "local-compose"
+      ],
+      "secret": true
+    },
+    "POSTGRES_PORT": {
+      "scope": "development",
+      "requirement": "optional",
+      "services": [
+        "local-compose"
+      ]
+    },
+    "POSTGRES_USER": {
+      "scope": "runtime",
+      "requirement": "required",
+      "services": [
+        "release-agent"
+      ],
+      "description": "Database role the release agent uses for pg_dump and restore rehearsals."
+    },
+    "PROTOTYPE_POSTGRES_DB": {
+      "scope": "development",
+      "requirement": "optional",
+      "services": [
+        "local-compose"
+      ]
+    },
+    "PROTOTYPE_POSTGRES_PASSWORD": {
+      "scope": "development",
+      "requirement": "optional",
+      "services": [
+        "local-compose"
+      ],
+      "secret": true
+    },
+    "PROTOTYPE_POSTGRES_PORT": {
+      "scope": "development",
+      "requirement": "optional",
+      "services": [
+        "local-compose"
+      ]
+    },
+    "PROTOTYPE_POSTGRES_USER": {
+      "scope": "development",
+      "requirement": "optional",
+      "services": [
+        "local-compose"
+      ]
+    },
+    "READ_TIMEOUT": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "format": "duration",
+      "minimum_seconds": 1e-06
+    },
+    "REDIS_ADDR": {
+      "scope": "runtime",
+      "requirement": "required",
+      "services": [
+        "api"
+      ],
+      "format": "host_port"
+    },
+    "REDIS_PORT": {
+      "scope": "development",
+      "requirement": "optional",
+      "services": [
+        "local-compose"
+      ]
+    },
+    "SPORTMONKS_API_TOKEN": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ],
+      "secret": true
+    },
+    "SPORTMONKS_PREDICTIONS_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "WEB_ORIGIN": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "format": "http_url"
+    },
+    "WRITE_TIMEOUT": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "format": "duration",
+      "minimum_seconds": 1e-06
+    }
+  },
+  "provided_by_release": [
+    "NEXT_PUBLIC_MATCHFORGE_BUILD_SHA",
+    "NEXT_PUBLIC_MATCHFORGE_BUILD_TIME"
+  ],
+  "rules": [
+    {
+      "rule": "duration_greater_than",
+      "name": "WRITE_TIMEOUT",
+      "other": "HANDLER_TIMEOUT",
+      "default": "35s",
+      "other_default": "30s",
+      "services": [
+        "api"
+      ]
+    }
+  ]
+}

@@ -90,9 +90,11 @@ class FakeBuilder:
         self.releases, self.mirror = releases, mirror
         self.failures: dict[str, int] = {}
         self.calls: list[str] = []
+        self.build_envs: list[dict[str, str]] = []
 
-    def prepare(self, sha: str, log: Path) -> Path:
+    def prepare(self, sha: str, log: Path, build_env: dict[str, str]) -> Path:
         self.calls.append(sha)
+        self.build_envs.append(dict(build_env))
         log.write_text("build log\n")
         if self.failures.get(sha, 0) > 0:
             self.failures[sha] -= 1
@@ -234,6 +236,7 @@ class Harness:
         self.services = FakeServices(releases)
         self.backups = FakeBackups()
         self.git = Git(mirror, self.config.remote_url, "main")
+        self.environment: dict[str, str] = {}
         self.github.status[self.origin.baseline] = "SUCCESS"
         self.agent().install(self.origin.baseline)
         # One-time setup: the supervisor starts the adopted baseline.
@@ -660,3 +663,185 @@ def test_failed_migration_after_pausing_restarts_the_previous_api(harness: Harne
     record = harness.record(sha)
     assert record["state"] == "FAILED" and record["gates"]["recovery"] == "PREVIOUS_RELEASE_SERVING"
     assert harness.services.serving["api"] == harness.origin.baseline
+
+
+# -- environment validation ---------------------------------------------------------
+
+CONTRACT = json.dumps(
+    {
+        "version": 1,
+        "variables": {
+            "DATABASE_URL": {
+                "scope": "runtime",
+                "requirement": "required",
+                "services": ["api"],
+                "format": "postgres_url",
+                "secret": True,
+            },
+            "PITCH_API_TOKEN": {
+                "scope": "runtime",
+                "requirement": "conditional",
+                "required_when": {"MATCHFORGE_PITCHAPI_ENABLED": "true"},
+                "services": ["workers"],
+                "secret": True,
+            },
+            "MATCHFORGE_PITCHAPI_ENABLED": {"scope": "runtime", "requirement": "optional"},
+            "NEXT_PUBLIC_API_BASE_URL": {
+                "scope": "build",
+                "requirement": "required",
+                "services": ["web"],
+                "format": "http_url",
+            },
+        },
+    }
+)
+SECRET = "postgresql://matchforge:do-not-display@127.0.0.1/football"
+
+
+def configured(harness: Harness, **values: str) -> dict[str, str]:
+    environment = {"DATABASE_URL": SECRET, "NEXT_PUBLIC_API_BASE_URL": "http://127.0.0.1:8080"}
+    environment.update(values)
+    harness.environment = environment
+    return environment
+
+
+def env_agent(harness: Harness) -> None:
+    original = harness.agent
+
+    def agent() -> Agent:
+        built = original()
+        built.read_environment = lambda: dict(harness.environment)
+        return built
+
+    harness.agent = agent  # type: ignore[method-assign]
+
+
+def test_missing_build_variable_blocks_before_building_and_resumes_when_fixed(
+    harness: Harness,
+) -> None:
+    env_agent(harness)
+    environment = configured(harness)
+    del environment["NEXT_PUBLIC_API_BASE_URL"]
+    sha = harness.merge({"infrastructure/release/environment-contract.json": CONTRACT})
+    for _ in range(3):
+        harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED_ENVIRONMENT" and record["step"] == "PREPARE"
+    assert record["environment"]["problems"] == [
+        {
+            "name": "NEXT_PUBLIC_API_BASE_URL",
+            "scope": "build",
+            "problem": "MISSING",
+            "services": ["web"],
+            "instruction": "Set NEXT_PUBLIC_API_BASE_URL.",
+        }
+    ]
+    assert sha not in harness.builder.calls  # nothing built, migrated or restarted
+    assert harness.state()["running"]["sha"] == harness.origin.baseline
+    assert harness.services.serving["api"] == harness.origin.baseline
+    ledger = (harness.config.state_dir / "ledger.jsonl").read_text()
+    assert ledger.count('"ENVIRONMENT_BLOCKED"') == 1  # repeated checks are not re-logged
+    assert record["gates"]["ci"] == "PASS" and record.get("outcome") is None
+
+    environment["NEXT_PUBLIC_API_BASE_URL"] = "http://127.0.0.1:8080"
+    state = harness.cycle()  # no new merge, PR or restart needed
+    assert state["running"]["sha"] == sha
+    assert harness.builder.build_envs[-1] == {"NEXT_PUBLIC_API_BASE_URL": "http://127.0.0.1:8080"}
+    events = [e["event"] for e in harness.record(sha)["events"]]
+    assert "ENVIRONMENT_READY" in events and events[-1] == "SUCCEEDED"
+    assert SECRET not in (harness.config.state_dir / "state.json").read_text()
+    assert SECRET not in ledger
+
+
+def test_missing_runtime_variable_blocks_before_backup_and_migration(harness: Harness) -> None:
+    env_agent(harness)
+    environment = configured(harness, DATABASE_URL="")
+    sha = harness.merge(
+        {
+            "infrastructure/release/environment-contract.json": CONTRACT,
+            "infrastructure/migrations/202611200100_example.sql": ADDITIVE,
+        }
+    )
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED_ENVIRONMENT" and record["step"] == "ASSESS"
+    assert record["environment"]["problems"][0]["problem"] == "EMPTY"
+    assert harness.backups.created == [] and harness.database.migrations == []
+    assert harness.services.serving["api"] == harness.origin.baseline
+    environment["DATABASE_URL"] = "mysql://wrong"
+    harness.cycle()
+    assert harness.record(sha)["environment"]["problems"][0]["problem"] == "MALFORMED"
+    assert "wrong" not in (harness.config.state_dir / "state.json").read_text()
+    environment["DATABASE_URL"] = SECRET
+    assert harness.cycle()["running"]["sha"] == sha
+    assert harness.database.versions == [202611200100]
+
+
+def test_disabled_features_do_not_block_and_enabled_ones_need_their_credentials(
+    harness: Harness,
+) -> None:
+    env_agent(harness)
+    environment = configured(harness, MATCHFORGE_PITCHAPI_ENABLED="false")
+    sha = harness.merge({"infrastructure/release/environment-contract.json": CONTRACT})
+    assert harness.cycle()["running"]["sha"] == sha
+    environment["MATCHFORGE_PITCHAPI_ENABLED"] = "true"
+    blocked = harness.merge({"go/next.go": "package x\n"})
+    harness.cycle()
+    problem = harness.record(blocked)["environment"]["problems"][0]
+    assert problem["name"] == "PITCH_API_TOKEN"
+    assert "because MATCHFORGE_PITCHAPI_ENABLED=true" in problem["instruction"]
+    environment["PITCH_API_TOKEN"] = "token"
+    assert harness.cycle()["running"]["sha"] == blocked
+
+
+def test_changed_build_configuration_rebuilds_the_unreleased_build(harness: Harness) -> None:
+    env_agent(harness)
+    environment = configured(harness)
+    harness.backups.available = False  # hold the release after its build, before migrating
+    sha = harness.merge(
+        {
+            "infrastructure/release/environment-contract.json": CONTRACT,
+            "infrastructure/migrations/202611200100_example.sql": ADDITIVE,
+        }
+    )
+    harness.cycle()
+    assert harness.record(sha)["state"] == "BLOCKED" and harness.builder.calls.count(sha) == 1
+    environment["NEXT_PUBLIC_API_BASE_URL"] = "https://matchforge.example"
+    harness.backups.available = True
+    harness.cycle()  # backup passes; the migrate step sees the new build value
+    record = harness.record(sha)
+    assert harness.builder.calls.count(sha) == 2
+    assert (
+        harness.builder.build_envs[-1]["NEXT_PUBLIC_API_BASE_URL"] == "https://matchforge.example"
+    )
+    events = [e["event"] for e in record["events"]]
+    assert "REBUILD_REQUIRED" in events and "BUILD_CONFIGURATION_CHANGED" in events
+    assert record["state"] == "SUCCEEDED" and harness.state()["running"]["sha"] == sha
+    assert list((harness.config.releases_root / ".superseded").iterdir())
+    prepared = json.loads((harness.config.releases_root / sha / ".build/prepared.json").read_text())
+    assert prepared["build_environment"]["variables"] == ["NEXT_PUBLIC_API_BASE_URL"]
+
+
+def test_unreadable_runtime_environment_blocks_without_stopping_anything(
+    harness: Harness,
+) -> None:
+    env_agent(harness)
+    configured(harness)
+
+    def unreadable() -> dict[str, str]:
+        raise ValueError("runtime.env must be an absolute, owner-only regular file.")
+
+    sha = harness.merge({"infrastructure/release/environment-contract.json": CONTRACT})
+    original = harness.agent
+
+    def agent() -> Agent:
+        built = original()
+        built.read_environment = unreadable
+        return built
+
+    harness.agent = agent  # type: ignore[method-assign]
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED_ENVIRONMENT"
+    assert "owner-only (mode 600)" in record["blocked_reason"]
+    assert ("stop", "api") not in harness.services.log
