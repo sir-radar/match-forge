@@ -269,7 +269,9 @@ to isolated roots first, following [the recovery runbook](../recovery.md).
    backup repository outside `~/Desktop`, `~/Documents`, `~/Downloads` and
    iCloud Drive. macOS privacy protection stops launchd jobs reading files
    there (verified on the operating Mac: `Operation not permitted`), and
-   `install` and `render-launchd` refuse such paths.
+   `install` and `render-launchd` refuse such paths. The workspace and
+   releases root must also contain no whitespace, because `make build` passes
+   them unquoted; the configuration loader refuses them.
    Copy `infrastructure/release/release-agent.example.json` to an owner-only
    file outside any checkout and fill in absolute paths. The runtime
    environment is the trusted owner-only file the services source.
@@ -284,6 +286,20 @@ to isolated roots first, following [the recovery runbook](../recovery.md).
    operating ports, and bootstrap the jobs once with `launchctl bootstrap`.
 5. The first cycle verifies that both services report the baseline SHA. Later
    releases need no further action.
+
+The operating Mac was set up this way on 17 November 2026
+([installation record](../evidence/release-agent-installation-2026-11-17.json)):
+
+| Item | Location |
+| --- | --- |
+| Operating workspace | `~/Developer/match-forge` (moved from `~/Desktop`; the old path is a symlink) |
+| Releases root | `~/.local/share/matchforge/releases` |
+| Agent config, runtime environment, backup password | `~/.config/matchforge/` (owner-only) |
+| Local backup repository | `~/Library/Application Support/MatchForge/release-backups/restic` |
+| launchd jobs | `com.matchforge.api`, `com.matchforge.web`, `com.matchforge.release-agent` |
+
+To stop automated releases, run `launchctl bootout gui/$(id -u)/com.matchforge.release-agent`;
+the services keep serving the current release.
 
 After setup, `make dev` refuses to run in the operating workspace. Develop in a
 separate worktree whose `.env` uses its own database and ports

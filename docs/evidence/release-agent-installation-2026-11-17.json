@@ -1,0 +1,40 @@
+{
+  "recorded_at": "2026-11-17T12:50:00Z",
+  "scope": "One-time installation of the unattended release agent on the operating Mac.",
+  "workspace_relocation": {
+    "from": "~/Desktop/football-simutation",
+    "to": "~/Developer/match-forge",
+    "reason": "A launchd probe job could not read files under ~/Desktop (Operation not permitted). The same probe from the new path read .env and the runtime environment and ran restic, docker compose and gh.",
+    "method": "Atomic rename on the same APFS volume; symlink left at the old path.",
+    "services_during_move": "PostgreSQL, Redis, API (/readyz 200) and web (200) kept serving.",
+    "data": "No data copied or deleted. The operating database uses named Docker volumes, and no database rows store absolute workspace paths.",
+    "updated_references": [".env MATCHFORGE_STORAGE_POLICY", ".local/storage-policy.json (21 roots)", "25 git worktrees (both link directions)", "agent config and runtime environment"]
+  },
+  "baseline": {
+    "sha": "9f9c8db5a7b0fd06257e4c350e81618f880951fb",
+    "source": "Merge of PR #297",
+    "ci": "All 7 checks succeeded on the merge commit, including Deterministic checks.",
+    "migration_ledger": "Matches the source apart from 202610220100, which has a recorded disposition.",
+    "first_install_attempt": "Failed safely in the build: the releases root under ~/Library/Application Support contained a space, which make build passes unquoted. The releases root moved to ~/.local/share/matchforge/releases, and the configuration loader now refuses whitespace."
+  },
+  "cutover": {
+    "stopped": "Development watchers (scripts/dev.sh Go API watcher and pnpm dev web server)",
+    "started": ["com.matchforge.api", "com.matchforge.web", "com.matchforge.release-agent"],
+    "ports_free_after_seconds": 1,
+    "services_ready_after_seconds": 4,
+    "approximate_unavailability_seconds": 7,
+    "fallback": "Prepared: on failure the script would boot the jobs out and restart the watchers. Not needed."
+  },
+  "verification": {
+    "api_version": {"code_commit_sha": "9f9c8db5a7b0fd06257e4c350e81618f880951fb", "worktree_state": "clean", "migration_version": "202611200200", "release_id": "r20261117T124114-9f9c8db5", "deployed_at": "2026-11-17T12:44:45Z"},
+    "web_version": {"code_commit_sha": "9f9c8db5a7b0fd06257e4c350e81618f880951fb", "release_id": "r20261117T124114-9f9c8db5"},
+    "agent_first_cycle": "Baseline verified under launchd; remote AVAILABLE.",
+    "admin_releases": "GET /v1/admin/releases 200 with installed=true and serving_matches=true; the SSE stream emitted a release event; /admin/releases page 200.",
+    "backup_maintenance_under_launchd": "internal-ssd available (1 verified point, 2.97 GB of a 60 GiB allocation, 291 GB free); NTC copy CURRENT.",
+    "development_watchers_remaining": 0
+  },
+  "not_exercised_on_the_operating_host": [
+    "An automatic rollback; it was rehearsed in the disposable environment in PR #297 and was not triggered deliberately on the operating services.",
+    "A migration release; the backup path it needs was verified separately (docs/evidence/release-backup-activation-2026-11-17.json)."
+  ]
+}

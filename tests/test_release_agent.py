@@ -521,3 +521,21 @@ def test_launchd_setup_refuses_privacy_protected_folders(harness: Harness, tmp_p
     (home / "Desktop").mkdir(exist_ok=True)
     moved = replace(harness.config, workspace=home / "Desktop" / "workspace")
     assert "privacy protection" in (privacy_problem(moved, home=home) or "")
+
+
+def test_config_rejects_whitespace_in_build_paths(tmp_path: Path) -> None:
+    from scripts.release_agent import Config
+
+    config = tmp_path / "agent.json"
+    value = {
+        "repository": "o/r",
+        "remote_url": "https://example.invalid/o/r.git",
+        "workspace": str(tmp_path / "workspace"),
+        "releases_root": str(tmp_path / "Application Support" / "releases"),
+        "runtime_env": str(tmp_path / "runtime.env"),
+        "services": {"api": {}, "web": {}},
+    }
+    config.write_text(json.dumps(value))
+    config.chmod(0o600)
+    with pytest.raises(ValueError, match="whitespace"):
+        Config.load(config)
