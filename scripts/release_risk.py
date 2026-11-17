@@ -25,6 +25,12 @@ DANGEROUS_SQL = re.compile(
     r"|\bALTER\s+COLUMN\b|\bSET\s+NOT\s+NULL\b",
     re.IGNORECASE,
 )
+# A Goose file may declare its release effect in a comment before "-- +goose Up":
+# -- matchforge-release: {"effect": "...", "previous_build_compatible": true, "reason": "..."}
+# The declaration is reviewed with the migration in its PR. It cannot lower the
+# risk the SQL inspection finds, and DESTRUCTIVE also needs "irreversible": true.
+DECLARATION = re.compile(r"--\s*matchforge-release:\s*(\{.*\})\s*")
+MIGRATION_EFFECTS = {"ADDITIVE_MIGRATION", "DATA_MUTATION", "DESTRUCTIVE"}
 EFFECTS = {
     "READ_ONLY": "LOW",
     "DISPOSABLE_CACHE": "LOW",
@@ -66,42 +72,87 @@ def reviewed_effect(changes: dict[str, Any], path: str, *, migration: bool) -> t
     if not isinstance(effect, str) or effect not in EFFECTS:
         return "UNKNOWN", "Reviewed effect is unsupported or unresolved."
     if migration and effect not in {"ADDITIVE_MIGRATION", "DATA_MUTATION", "DESTRUCTIVE"}:
-        return "UNKNOWN", "Migration review must address SQL effects explicitly."
+        return (
+            "UNKNOWN",
+            "Migration needs a matchforge-release declaration or an explicit SQL review.",
+        )
     if not isinstance(reason, str) or not reason.strip():
         return "UNKNOWN", "Reviewed effect is missing a concrete reason."
     return EFFECTS[effect], reason
 
 
+def release_declaration(header: str) -> dict[str, Any] | None:
+    declarations = [m[1] for line in header.splitlines() if (m := DECLARATION.fullmatch(line))]
+    if not declarations:
+        return None
+    if len(declarations) > 1:
+        raise ValueError("Migration has more than one release declaration.")
+    value = json.loads(declarations[0])
+    if (
+        not isinstance(value, dict)
+        or value.keys() - {"effect", "previous_build_compatible", "reason", "irreversible"}
+        or value.get("effect") not in MIGRATION_EFFECTS
+        or type(value.get("previous_build_compatible")) is not bool
+        or not isinstance(value.get("reason"), str)
+        or not value["reason"].strip()
+        or (value["effect"] == "DESTRUCTIVE") != (value.get("irreversible") is True)
+    ):
+        raise ValueError("Migration release declaration is incomplete or inconsistent.")
+    return value
+
+
 def migration_risk(
     root: Path, candidate: str, path: str, status: str, reviews: dict[str, Any]
-) -> tuple[str, str]:
+) -> tuple[str, str, dict[str, Any] | None]:
     if status != "A":
-        return "UNKNOWN", "Existing migration history changed; reconcile it before release."
+        return "UNKNOWN", "Existing migration history changed; reconcile it before release.", None
     sql = git(root, "show", f"{candidate}:{path}").decode()
     up, marker, body = sql.partition("-- +goose Up\n")
     if not marker or any(line.strip() and not line.startswith("--") for line in up.splitlines()):
-        return "UNKNOWN", "Goose Up statements could not be isolated."
+        return "UNKNOWN", "Goose Up statements could not be isolated.", None
+    try:
+        declared = release_declaration(up)
+    except ValueError as error:
+        return "UNKNOWN", str(error), None
     forward = body.split("\n-- +goose Down\n", 1)[0].strip()
     if DANGEROUS_SQL.search(forward):
-        return "HIGH", "Goose Up contains a potentially destructive or data-changing operation."
+        if declared is not None and declared["effect"] == "ADDITIVE_MIGRATION":
+            return "UNKNOWN", "Declared additive migration contains data-changing SQL.", None
+        return (
+            "HIGH",
+            "Goose Up contains a potentially destructive or data-changing operation.",
+            declared,
+        )
     if NULLABLE_COLUMN.fullmatch(forward):
-        return "MODERATE", "Adds one nullable column without a default or backfill."
-    return reviewed_effect(reviews, path, migration=True)
+        automatic: dict[str, Any] = {
+            "effect": "ADDITIVE_MIGRATION",
+            "previous_build_compatible": True,
+            "reason": "Adds one nullable column without a default or backfill.",
+        }
+        return "MODERATE", str(automatic["reason"]), declared or automatic
+    if declared is not None:
+        return EFFECTS[declared["effect"]], declared["reason"], declared
+    risk, reason = reviewed_effect(reviews, path, migration=True)
+    return risk, reason, None
 
 
 def path_risk(
     root: Path, candidate: str, path: str, metadata: str, reviews: dict[str, Any]
-) -> tuple[str, str]:
+) -> tuple[str, str, dict[str, Any] | None]:
     before, after, _, _, status = metadata.removeprefix(":").split()
     if {before, after} - {"000000", "100644", "100755"}:
-        return "UNKNOWN", "Symlink, submodule or unsupported file type changed."
+        return "UNKNOWN", "Symlink, submodule or unsupported file type changed.", None
     if MIGRATION.fullmatch(path):
         return migration_risk(root, candidate, path, status, reviews)
     if path.startswith("infrastructure/migrations/") or path.endswith(".sql"):
-        return "UNKNOWN", "SQL outside the current Goose migration set needs reconciliation."
+        return (
+            "UNKNOWN",
+            "SQL outside the current Goose migration set needs reconciliation.",
+            None,
+        )
     if path.startswith("docs/") and path.endswith(".md") and "100755" not in {before, after}:
-        return "LOW", "Prose documentation."
-    return reviewed_effect(reviews, path, migration=False)
+        return "LOW", "Prose documentation.", None
+    return (*reviewed_effect(reviews, path, migration=False), None)
 
 
 def exact_reviews(
@@ -151,11 +202,18 @@ def classify(
         added = sorted(after.keys() - before.keys())
         if added and added[0] <= max(before, default=0):
             raise ValueError("New migrations are ordered before the deployed migration head.")
-        findings = []
+        findings, declarations = [], {}
         for path, metadata in paths.items():
-            risk, reason = path_risk(root, candidate, path, metadata, reviews)
+            risk, reason, declared = path_risk(root, candidate, path, metadata, reviews)
             findings.append({"path": path, "risk": risk, "reason": reason})
-        result.update(changes=findings, added_migrations=added, review_reference=reference)
+            if (match := MIGRATION.fullmatch(path)) and declared is not None:
+                declarations[int(match[1])] = declared
+        result.update(
+            changes=findings,
+            added_migrations=added,
+            migration_effects={str(version): declarations.get(version) for version in added},
+            review_reference=reference,
+        )
         risks = {finding["risk"] for finding in findings}
         result["risk"] = next(
             risk

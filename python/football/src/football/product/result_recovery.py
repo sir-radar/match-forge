@@ -61,6 +61,24 @@ _EXACT_MAPPING = """m.valid_to IS NULL AND m.mapping_confidence=1
     AND m.mapping_method IN ('deterministic','explicit_crosswalk','manual')"""
 
 
+# Use the same proof to wake a deferred route and to select the retained replay.
+_REPLAYABLE_FINAL = """snapshot.acquired_at<=statement_timestamp()
+          AND o.observed_at<=statement_timestamp()
+          AND (o.source_updated_at IS NULL OR o.source_updated_at<=o.observed_at)
+          AND o.canonical_status='FINISHED'
+          AND o.result_score_basis IN ('REGULATION_90','EXTRA_TIME','PENALTY_SHOOTOUT')
+          AND o.home_score IS NOT NULL AND o.away_score IS NOT NULL
+          AND o.provider_home_team_id IS NOT NULL AND o.provider_away_team_id IS NOT NULL
+          AND o.provider_home_team_name IS NOT NULL AND o.provider_away_team_name IS NOT NULL"""
+_RETAINED_EVIDENCE_WAKE = f"""EXISTS (
+    SELECT 1 FROM football.product_provider_fixture_observations o
+    JOIN football.source_snapshots snapshot
+      ON snapshot.id=o.source_snapshot_id AND snapshot.status='validated'
+    WHERE o.provider_code=p.code AND o.provider_match_id=m.provider_match_id
+      AND o.observed_at>s.last_checked_at AND {_REPLAYABLE_FINAL}
+)"""
+
+
 @dataclass(frozen=True, slots=True)
 class DueFixture:
     fixture_id: UUID
@@ -231,7 +249,9 @@ def due_fixtures(
         WHERE f.identity_status='VERIFIED'
           AND (%(manual)s OR s.fixture_id IS NULL OR s.next_check_at<=statement_timestamp()
                OR s.purpose<>t.purpose OR m.created_at>s.last_checked_at
-               OR (s.outcome='IDENTITY_UNRESOLVED' AND ({_IDENTITY_WAKE})))
+               OR (s.outcome='IDENTITY_UNRESOLVED' AND ({_IDENTITY_WAKE}))
+               OR (t.purpose='RECOVERY' AND p.code IN ('fotmob','pitchapi')
+                   AND {_RETAINED_EVIDENCE_WAKE}))
         ORDER BY f.kickoff_at,f.fixture_id""",
         {
             "provider": provider,
@@ -795,22 +815,17 @@ def _replay_retained(
     regulation-time result.
     """
     sources = sync.connection.execute(
-        """SELECT DISTINCT ON (o.provider_match_id)
+        f"""SELECT DISTINCT ON (o.provider_match_id)
             o.provider_match_id,o.provider_competition_id,o.provider_home_team_id,
             o.provider_away_team_id,o.provider_home_team_name,o.provider_away_team_name,
             o.kickoff_at,o.canonical_status,o.provider_status,o.home_score,o.away_score,
             o.match_minute,o.added_time,o.period,o.source_updated_at,o.observed_at,
             o.provider_competition_name,o.source_snapshot_id,o.result_score_basis
         FROM football.product_provider_fixture_observations o
-        JOIN football.source_snapshots s ON s.id=o.source_snapshot_id AND s.status='validated'
+        JOIN football.source_snapshots snapshot
+          ON snapshot.id=o.source_snapshot_id AND snapshot.status='validated'
         WHERE o.provider_code=%s AND o.provider_match_id=ANY(%s)
-          AND s.acquired_at<=statement_timestamp() AND o.observed_at<=statement_timestamp()
-          AND (o.source_updated_at IS NULL OR o.source_updated_at<=o.observed_at)
-          AND o.canonical_status='FINISHED'
-          AND o.result_score_basis IN ('REGULATION_90','EXTRA_TIME','PENALTY_SHOOTOUT')
-          AND o.home_score IS NOT NULL AND o.away_score IS NOT NULL
-          AND o.provider_home_team_id IS NOT NULL AND o.provider_away_team_id IS NOT NULL
-          AND o.provider_home_team_name IS NOT NULL AND o.provider_away_team_name IS NOT NULL
+          AND {_REPLAYABLE_FINAL}
         ORDER BY o.provider_match_id,o.source_updated_at DESC NULLS LAST,o.observed_at DESC,
                  o.observation_id DESC""",
         (sync.provider_code, list(provider_ids)),

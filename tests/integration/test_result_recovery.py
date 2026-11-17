@@ -21,6 +21,7 @@ from football.product.api_football import (
     CapabilityStatus,
 )
 from football.product.operational_provider_sync import OperationalProviderSync
+from football.product.resolution_results import results_page
 from football.product.result_recovery import (
     RecoveryRequest,
     _explain_declined_replay,
@@ -219,6 +220,63 @@ def test_provider_plan_refusal_is_a_durable_scope_disposition(
     assert "Free plans do not have access" in detail[0]
     # Not retried hourly: the next automatic run spends no request.
     assert world.run()["selected_dates"] == 0 and len(world.calls) == 1
+
+
+def test_result_queue_reports_current_route_evidence(
+    recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connection = recovery_connection
+    world = ApiFootballWorld(connection, tmp_path, monkeypatch, {811: (OLD, "NS")})
+    fixture = world.fixture(811)
+    world.run(window_days=1)
+    assert results_page(connection, {})["items"][0]["status"] == "PROVIDER_WINDOW_EXPIRED"
+
+    connection.execute(
+        """INSERT INTO football.providers(code,name,source_type)
+           VALUES ('pitchapi','PitchAPI','http_api') ON CONFLICT (code) DO NOTHING"""
+    )
+    connection.execute(
+        """WITH snapshot AS (
+               INSERT INTO football.source_snapshots (
+                   provider_id,source_identity,source_revision,acquired_at,manifest_path,
+                   manifest_sha256,status)
+               SELECT id,'fixtures-test','v1',now(),'test.json',repeat('b',64),'validated'
+               FROM football.providers WHERE code='pitchapi'
+               RETURNING id,provider_id
+           )
+           INSERT INTO football.match_provider_mappings (
+               match_id,provider_id,provider_match_id,valid_from,first_seen_at,last_seen_at,
+               mapping_method,mapping_confidence,source_snapshot_id)
+           SELECT %s,provider_id,'m_Test001',now(),now(),now(),'explicit_crosswalk',1,id
+           FROM snapshot""",
+        (fixture,),
+    )
+    connection.execute(
+        """INSERT INTO football.product_result_recovery_state
+           (fixture_id,provider_code,purpose,outcome,first_checked_at,last_checked_at,next_check_at)
+           VALUES (%s,'pitchapi','CORRECTION','VERIFIED_UNCHANGED',
+                   now(),now(),now()+interval '1 day')""",
+        (fixture,),
+    )
+    connection.commit()
+    item = results_page(connection, {})["items"][0]
+    assert item["status"] == "RECHECK_DUE"
+    assert item["due"] and item["providers"] == ["api_football", "pitchapi"]
+    assert set(item["detail"]) == {"api_football"}
+
+    connection.execute(
+        """UPDATE football.product_result_recovery_state
+           SET purpose='RECOVERY',outcome='NOT_YET_PUBLISHED'
+           WHERE fixture_id=%s AND provider_code='pitchapi'""",
+        (fixture,),
+    )
+    assert results_page(connection, {})["items"][0]["status"] == "RESULT_NOT_PUBLISHED"
+
+    connection.execute(
+        "UPDATE football.product_fixtures SET status='POSTPONED' WHERE fixture_id=%s", (fixture,)
+    )
+    item = results_page(connection, {})["items"][0]
+    assert item["status"] == "AWAITING_RESCHEDULE" and not item["due"]
 
 
 def test_declined_retained_replay_names_a_rescheduled_kickoff(
@@ -858,6 +916,19 @@ def test_retained_evidence_recovers_without_a_provider_request(
     sync, fixture, _provisional, snapshot, live, kickoff, acquired = (
         seed_reviewed_operational_fixture(connection, tmp_path)
     )
+    checked = datetime.now(UTC)
+    connection.execute(
+        """INSERT INTO football.product_result_recovery_state
+           (fixture_id,provider_code,purpose,outcome,first_checked_at,last_checked_at,next_check_at)
+           VALUES (%s,'pitchapi','RECOVERY','NOT_RETURNED',%s,%s,%s)""",
+        (fixture, checked, checked, checked + timedelta(days=7)),
+    )
+    connection.commit()
+    request = RecoveryRequest(2)
+    assert fixture not in {
+        item.fixture_id for item in due_fixtures(connection, "pitchapi", request)
+    }
+
     final = replace(
         live,
         status="FINISHED",
@@ -867,7 +938,7 @@ def test_retained_evidence_recovers_without_a_provider_request(
         minute=None,
         period=None,
         source_updated_at=kickoff + timedelta(hours=2),
-        observed_at=kickoff + timedelta(hours=2, minutes=1),
+        observed_at=checked + timedelta(microseconds=1),
         result_score_basis="REGULATION_90",
     )
     # Evidence captured before the identity was trusted, never reconciled.
@@ -878,6 +949,7 @@ def test_retained_evidence_recovers_without_a_provider_request(
     def fetch(day: object) -> PitchApiResponse:
         raise AssertionError("retained evidence must not trigger a provider request")
 
+    assert fixture in {item.fixture_id for item in due_fixtures(connection, "pitchapi", request)}
     result = recover_provider_results(sync, fetch, normalize_pitchapi_matches, limit=2)
     assert result["attempted_requests"] == 0
     assert result["outcomes"] == {"RECOVERED": 1}

@@ -1,0 +1,426 @@
+{
+ "contract": "LocalStorageCleanupV1",
+ "owner_instruction": "Owner instruction of 17 November 2026 in the Claude Code session: fresh encrypted backup with integrity check and isolated restore before any deletion; remove three verified safe worktrees; archive and verify the two large worktrees before removing them; audit the rest without deleting.",
+ "completed_at": "2026-11-17T12:50:00Z",
+ "backup": {
+  "scope": "GOVERNED_SCOPE",
+  "status": "VERIFIED_GOVERNED_SCOPE",
+  "snapshot_id": "929132e4c15418343f9e17e723e3359464e2c6f715b474663627630ae39e8a4c",
+  "repository_id": "44aa85e3bbbf737d5852d9b7666ca84d8260b8027e318b32067d278878d4c0b8",
+  "volume_uuid": "988F99A7-D7C1-329C-9AFF-941D5D8B934C",
+  "captured_at": "2026-11-17T07:56:04.571324+00:00",
+  "verified_at": "2026-11-17T09:56:32.824742+00:00",
+  "governed_sha256": "11fac889b5e3eb830138f52b359c2a0dd3123986df5f065dfa01fb8d93884a42",
+  "unavailable_dependencies": 0,
+  "excluded_dependencies": 159,
+  "verified_files": 133337,
+  "repository_file_bytes": 11095134656,
+  "data_added_packed_bytes": 2071818293,
+  "isolated_restore": {
+   "status": "PASS_GOVERNED_SCOPE",
+   "database_isolated": true,
+   "duration_seconds": 2787.395164792004,
+   "verified_at": "2026-11-17T09:38:46.619241+00:00",
+   "full_recovery": false
+  },
+  "path": "scripts.manual_backup run --governed (the Admin page could not reach the API from the in-app browser: cross-origin request to 127.0.0.1:8080 failed)",
+  "capture_manifest_sha256": "25e8ceb5a31b7898ef061cd65a1925954b35000d3078637a1189d4ccdfed3430"
+ },
+ "restored_registered_files": {
+  "reason": "Governed preflight failed closed: 6 registered dependencies were deleted by the 13 November cleanup (phase-22, phase-26, phase-33 under .local/remediation/matchforge-architecture-v2).",
+  "source_snapshot": "02376823fb7e10ece806430361a68274473c6933340ef307646735e51e0ed400",
+  "files": [
+   {
+    "path": ".local/remediation/matchforge-architecture-v2/phase-22/NEW_CHAMPION_DISTRIBUTIONS.jsonl",
+    "sha256": "2b21fc9416dd8a52d5e9cdf2b7f5d4aaf2c965fcfbd57efd03c13cf1098144f6",
+    "verified": true
+   },
+   {
+    "path": ".local/remediation/matchforge-architecture-v2/phase-22/NEW_CHAMPION_INPUT.jsonl",
+    "sha256": "37b883a898c64841062d36c4fdeda8009bda9bbe399919b434f6265795f63b7c",
+    "verified": true
+   },
+   {
+    "path": ".local/remediation/matchforge-architecture-v2/phase-22/OLD_CHAMPION_DISTRIBUTIONS.jsonl",
+    "sha256": "2b21fc9416dd8a52d5e9cdf2b7f5d4aaf2c965fcfbd57efd03c13cf1098144f6",
+    "verified": true
+   },
+   {
+    "path": ".local/remediation/matchforge-architecture-v2/phase-22/OLD_CHAMPION_INPUT.jsonl",
+    "sha256": "37b883a898c64841062d36c4fdeda8009bda9bbe399919b434f6265795f63b7c",
+    "verified": true
+   },
+   {
+    "path": ".local/remediation/matchforge-architecture-v2/phase-26/wire-parity.json",
+    "sha256": "2286815383f5ad546dcff073736f25bdf84f07ca44926e1c6a854a44b6869af8",
+    "verified": true
+   },
+   {
+    "path": ".local/remediation/matchforge-architecture-v2/phase-33/canonical-replay-verification.json",
+    "sha256": "5f75334b297abe9ffd5fae77f48de9a2f4e7b62fe596fc94492b86e6e81ea748",
+    "verified": true
+   }
+  ]
+ },
+ "removed_worktrees": [
+  {
+   "path": ".claude/worktrees/storage-lifecycle",
+   "head": "76762afd572322f2790703f869cf8bf8a40dbfff",
+   "branch": "ft/storage-cache-lifecycle",
+   "dirty_entries": 0,
+   "head_in_origin_main": true,
+   "branch_on_origin": 1,
+   "process_cwd": 0,
+   "bytes": 665280512,
+   "ignored": ".mypy_cache/,.pytest_cache/,.ruff_cache/,web/.next/,web/next-env.d.ts,web/node_modules/,web/tsconfig.tsbuildinfo,",
+   "branch_retained": true,
+   "result": "REMOVED"
+  },
+  {
+   "path": ".local/worktrees/worktree-per-task",
+   "head": "6110b5f55a285ec67109320546747e75b4cc7f4d",
+   "branch": "docs/worktree-per-task",
+   "dirty_entries": 0,
+   "head_in_origin_main": true,
+   "branch_on_origin": 1,
+   "process_cwd": 0,
+   "bytes": 75165696,
+   "ignored": "",
+   "branch_retained": true,
+   "result": "REMOVED"
+  },
+  {
+   "path": ".claude/worktrees/resolution-center-redesign-0a961f",
+   "head": "25e847a4dc4cc01f3cf0b2746351f75c78a34b84",
+   "head_unchanged": true,
+   "dirty_entries": 0,
+   "process_cwd": 0,
+   "changed_after_manifest": 0,
+   "bytes": 16238047232,
+   "archive_snapshot": "b8eb21029dd98932625aabe95c59b715b2c984792b747af3cff8eb81c90b9d1f",
+   "archive_verified": true,
+   "result": "REMOVED",
+   "removal_note": "git worktree remove unregistered the worktree, then stopped at read-only Go module cache directories; the remaining directory was made writable (go-mod-cache only) and deleted after confirming it was unregistered."
+  },
+  {
+   "path": ".claude/worktrees/identity-mapping-evidence-529dd9",
+   "head": "19adb4034fd2ded15a07f23ca966ec82f20528c7",
+   "head_unchanged": true,
+   "dirty_entries": 0,
+   "process_cwd": 0,
+   "changed_after_manifest": 0,
+   "bytes": 15565627392,
+   "archive_snapshot": "df8f386b55bd2cdc18f65427203c01ecaa6365aedb21b6e81b7583bb84184a6a",
+   "archive_verified": true,
+   "result": "REMOVED",
+   "removal_note": "git worktree remove unregistered the worktree, then stopped at read-only Go module cache directories; the remaining directory was made writable (go-mod-cache only) and deleted after confirming it was unregistered."
+  }
+ ],
+ "not_removed": [
+  {
+   "path": ".local/worktrees/score-integrity",
+   "reason": "became active during the task (new branch fix/result-quarantine, running session, PR 301)"
+  },
+  {
+   "path": ".claude/worktrees/p06-release-record",
+   "reason": "already removed by another process before this task reached it"
+  }
+ ],
+ "archives": {
+  "resolution-center-redesign-0a961f": {
+   "snapshot_id": "b8eb21029dd98932625aabe95c59b715b2c984792b747af3cff8eb81c90b9d1f",
+   "tags": [
+    "matchforge",
+    "matchforge-worktree-archive-2026-11-17",
+    "worktree:resolution-center-redesign-0a961f"
+   ],
+   "head": "25e847a4dc4cc01f3cf0b2746351f75c78a34b84",
+   "excluded_regenerable": [
+    ".hypothesis",
+    ".local/go-cache",
+    ".local/go-mod-cache",
+    ".local/golangci-lint-cache",
+    ".local/uv-cache",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tools",
+    ".venv",
+    "target",
+    "web/.next",
+    "web/node_modules"
+   ],
+   "files": 144922,
+   "bytes": 11601491738,
+   "source_manifest_digest": "dbd75bc4344f4be4ecba521baab4ae0dce40e979bb4216e8e1e24a301dcd2f28",
+   "restored_manifest_digest": "dbd75bc4344f4be4ecba521baab4ae0dce40e979bb4216e8e1e24a301dcd2f28",
+   "match": true,
+   "restic_check": "check --read-data-subset=5%: no errors were found",
+   "data_added_packed_bytes": 252156435
+  },
+  "identity-mapping-evidence-529dd9": {
+   "snapshot_id": "df8f386b55bd2cdc18f65427203c01ecaa6365aedb21b6e81b7583bb84184a6a",
+   "tags": [
+    "matchforge",
+    "matchforge-worktree-archive-2026-11-17",
+    "worktree:identity-mapping-evidence-529dd9"
+   ],
+   "head": "19adb4034fd2ded15a07f23ca966ec82f20528c7",
+   "excluded_regenerable": [
+    ".hypothesis",
+    ".local/go-cache",
+    ".local/go-mod-cache",
+    ".local/golangci-lint-cache",
+    ".local/uv-cache",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tools",
+    ".venv",
+    "target",
+    "web/.next",
+    "web/node_modules"
+   ],
+   "files": 144983,
+   "bytes": 12093356984,
+   "source_manifest_digest": "ca635dfeb157d8f9464bb18de802a550c7394ffde074e8fa19a15a195e580a3a",
+   "restored_manifest_digest": "ca635dfeb157d8f9464bb18de802a550c7394ffde074e8fa19a15a195e580a3a",
+   "match": true,
+   "restic_check": "check --read-data-subset=5%: no errors were found",
+   "data_added_packed_bytes": 227060924
+  }
+ },
+ "logical_bytes_removed": 32544120832,
+ "host_free_bytes": {
+  "before_removals": 269470040064,
+  "after_removals": 268856950784,
+  "note": "Other sessions wrote to the same volume throughout (new worktrees, builds, a 20 GB restore-drill root from this backup), so the free-space change does not isolate this cleanup. No APFS local snapshots were present."
+ },
+ "post_checks": {
+  "git_fsck": "git fsck --no-dangling: exit 0, no errors",
+  "worktree_prune_dry_run": "nothing to prune",
+  "registered_worktrees": 37,
+  "missing_worktree_directories": 0,
+  "api_healthz": "ok",
+  "api_readyz": "ready",
+  "web": "/ 200, /admin/storage 200",
+  "removed_heads_in_origin_main": true,
+  "branches_retained": [
+   "ft/storage-cache-lifecycle",
+   "docs/worktree-per-task"
+  ]
+ },
+ "temporary_copies_removed": [
+  {
+   "path": ".local/storage-cleanup/2026-11-17/restore-drill",
+   "bytes_approx": 20000000000,
+   "reason": "completed restore-drill root of backup 929132e4; result recorded; AGENTS.md temporary backup cleanup",
+   "host_free_bytes_before": 265699196928,
+   "host_free_bytes_after": 285585727488
+  }
+ ],
+ "second_batch": {
+  "owner_instruction": "Owner approved in the session ('Yes, archive them') archiving and removing the 12 proposed worktrees the same way.",
+  "removed_worktrees": [
+   {
+    "name": "p06-01",
+    "path": ".claude/worktrees/p06-01",
+    "head": "c9097a271a28daf5e1f715a7281e677111dd172d",
+    "branch": "ft/p06-01-backend-tables",
+    "bytes": 69734400,
+    "archive_snapshot": "70f7c1ee564447453b0e4408c6e58cbd18a04ff95be62b068a22575092f76469",
+    "archive_verified": true,
+    "result": "REMOVED",
+    "archived_files": 2013,
+    "archived_bytes": 65395814,
+    "source_manifest_digest": "a03752e90530ab175082db81859481bc207a39fcbe8f8b96e5553188aca72969",
+    "restored_manifest_digest": "a03752e90530ab175082db81859481bc207a39fcbe8f8b96e5553188aca72969",
+    "branch_retained": true
+   },
+   {
+    "name": "p06-admin-ssr-cache-markets",
+    "path": ".claude/worktrees/p06-admin-ssr-cache-markets",
+    "head": "b031a41627c0394acf108d8ac16fea9f575c1795",
+    "branch": "ft/p06-admin-ssr-cache-markets",
+    "bytes": 4241248256,
+    "archive_snapshot": "9fb4d875b42924174b1f919a2e1686ca2a2a6202c721fecab30f0ea2601a3366",
+    "archive_verified": true,
+    "result": "REMOVED",
+    "archived_files": 2323,
+    "archived_bytes": 127811838,
+    "source_manifest_digest": "03366bd6dd69d864cf5ff77bbb73c7a090fe51ca57cc41e52909fbab938f08f8",
+    "restored_manifest_digest": "03366bd6dd69d864cf5ff77bbb73c7a090fe51ca57cc41e52909fbab938f08f8",
+    "branch_retained": true
+   },
+   {
+    "name": "p04-event-delivery",
+    "path": ".claude/worktrees/p04-event-delivery",
+    "head": "458861a17aeb2baafb53e327b2279858e290a5a2",
+    "branch": "fix/api-database-pool-size",
+    "bytes": 3381194752,
+    "archive_snapshot": "9ff23e935648ddf5cdbf52db0cbfc7053e53d6041a38d9f15b6c58bacc8a7574",
+    "archive_verified": true,
+    "result": "REMOVED",
+    "archived_files": 2231,
+    "archived_bytes": 123491734,
+    "source_manifest_digest": "a00d7c3c4ebae1300d186281b0cd5a8c736b7f70d9c2850f969f57d04c22f9c1",
+    "restored_manifest_digest": "a00d7c3c4ebae1300d186281b0cd5a8c736b7f70d9c2850f969f57d04c22f9c1",
+    "branch_retained": true
+   },
+   {
+    "name": "forecast-interpretation",
+    "path": ".claude/worktrees/forecast-interpretation",
+    "head": "ca21614616b990fe370acd2f93c77c6d58290fcc",
+    "branch": "ft/forecast-interpretation-markets",
+    "bytes": 2777853952,
+    "archive_snapshot": "d5f160e586caf77de0f13f3091cd813636361c6e008efd9b47d399565c1b33bf",
+    "archive_verified": true,
+    "result": "REMOVED",
+    "archived_files": 2064,
+    "archived_bytes": 120103583,
+    "source_manifest_digest": "e184d5baf0c4a79377e3874f90b29e8a16c1df23ee9f42ede0c7b4dbf0415b32",
+    "restored_manifest_digest": "e184d5baf0c4a79377e3874f90b29e8a16c1df23ee9f42ede0c7b4dbf0415b32",
+    "branch_retained": true
+   },
+   {
+    "name": "p05-live-sync-settlement",
+    "path": ".claude/worktrees/p05-live-sync-settlement",
+    "head": "dfeaec6621b22f7c9a81d6b82a067c011c5616cd",
+    "branch": "ft/p05-live-sync-settlement",
+    "bytes": 2427355136,
+    "archive_snapshot": "2d130ce18b904c79f16f21fc6c5f22b7e0a60c0dcb49e366346c87a78c576e2e",
+    "archive_verified": true,
+    "result": "REMOVED",
+    "archived_files": 2259,
+    "archived_bytes": 129470103,
+    "source_manifest_digest": "07081a05a5fb37bf306a14e8d9066b8d1ac56ded273ac5c9a26d4978f1f37fc1",
+    "restored_manifest_digest": "07081a05a5fb37bf306a14e8d9066b8d1ac56ded273ac5c9a26d4978f1f37fc1",
+    "branch_retained": true
+   },
+   {
+    "name": "global-identity-recovery",
+    "path": ".claude/worktrees/global-identity-recovery",
+    "head": "514c3a2979fd804c9c41d64d2366081d1767a761",
+    "branch": "docs/global-identity-release-rollout",
+    "bytes": 2354810880,
+    "archive_snapshot": "e26961526ca4315e7a77aa178ceb59aa453d86ff0bc8e4a393afd4ee4222e8f5",
+    "archive_verified": true,
+    "result": "REMOVED",
+    "archived_files": 2314,
+    "archived_bytes": 135299738,
+    "source_manifest_digest": "012149129acc7fba1156f4309a90d4826c529770799a881bf82b1cf42d8117f6",
+    "restored_manifest_digest": "012149129acc7fba1156f4309a90d4826c529770799a881bf82b1cf42d8117f6",
+    "branch_retained": true
+   },
+   {
+    "name": "result-recovery",
+    "path": ".claude/worktrees/result-recovery",
+    "head": "04de30c1aa8b18487af1bbef23dbb567bd423ba6",
+    "branch": "fix/historical-result-recovery",
+    "bytes": 2268037120,
+    "archive_snapshot": "fca3c243de386902c3e22be73970625e59fdf8c82708a9695d516571244cb2be",
+    "archive_verified": true,
+    "result": "REMOVED",
+    "archived_files": 1960,
+    "archived_bytes": 119370793,
+    "source_manifest_digest": "ca68e2de8a2a5d0bf2215c00b757bdbc6fc5a3da3841a5eb3220dc8d95f4e573",
+    "restored_manifest_digest": "ca68e2de8a2a5d0bf2215c00b757bdbc6fc5a3da3841a5eb3220dc8d95f4e573",
+    "branch_retained": true
+   },
+   {
+    "name": "p03-operating-rollout",
+    "path": ".claude/worktrees/p03-operating-rollout",
+    "head": "e17c58ddab0cbf5b13077633a952b1d3c19c680f",
+    "branch": "docs/p03-operating-rollout",
+    "bytes": 1781616640,
+    "archive_snapshot": "5926ca56b32126410d67526e659ccaa0f3f90427c6f5665909cb4cc176bd29a0",
+    "archive_verified": true,
+    "result": "REMOVED",
+    "archived_files": 1953,
+    "archived_bytes": 64840665,
+    "source_manifest_digest": "fd6ab9878d2aeef33dc28dffa221c2bff54241530a4112c89c360ed538af3d29",
+    "restored_manifest_digest": "fd6ab9878d2aeef33dc28dffa221c2bff54241530a4112c89c360ed538af3d29",
+    "branch_retained": true
+   },
+   {
+    "name": "p06-02-market-standings",
+    "path": ".claude/worktrees/p06-02-market-standings",
+    "head": "ee009fe6e32a7bea0154c0021511b5a275c0d783",
+    "branch": "ft/p06-02-market-standings",
+    "bytes": 1776271360,
+    "archive_snapshot": "d5869a2442d96e2ba1d5d8763a2d492870af3591c37730b42369269e6607b4b3",
+    "archive_verified": true,
+    "result": "REMOVED",
+    "archived_files": 2188,
+    "archived_bytes": 68394132,
+    "source_manifest_digest": "c023135558848fc8bcc78bba30212f220f0d92864dc65923d69c1bd16f1d4856",
+    "restored_manifest_digest": "c023135558848fc8bcc78bba30212f220f0d92864dc65923d69c1bd16f1d4856",
+    "branch_retained": true
+   },
+   {
+    "name": "pitchapi-live",
+    "path": ".claude/worktrees/pitchapi-live",
+    "head": "f65a81abc33604cb59bcd0633ae2543af47cdc49",
+    "branch": "ft/pitchapi-live-scheduling",
+    "bytes": 1506525184,
+    "archive_snapshot": "95a1af5a9d3db826c343963e4fa474253f060a71839b0dedd5891c26dfddf0ea",
+    "archive_verified": true,
+    "result": "REMOVED",
+    "archived_files": 2186,
+    "archived_bytes": 68328881,
+    "source_manifest_digest": "cac4924e11f69b770bf09065e61bfb2b9acecd867590baa5fd9a38bf1ebc3f95",
+    "restored_manifest_digest": "cac4924e11f69b770bf09065e61bfb2b9acecd867590baa5fd9a38bf1ebc3f95",
+    "branch_retained": true
+   },
+   {
+    "name": "identity-admissions",
+    "path": ".claude/worktrees/identity-admissions",
+    "head": "cdb7c905e5c5732770816e55a46e0ef384a5266d",
+    "branch": "fix/season-inference-crosswalk",
+    "bytes": 954097664,
+    "archive_snapshot": "4d61dce89aff6af036672aeb74eaf9885247170856f8f7df605ffbe79bde662d",
+    "archive_verified": true,
+    "result": "REMOVED",
+    "archived_files": 2198,
+    "archived_bytes": 68773761,
+    "source_manifest_digest": "b167648d9a23496250a7bb739b7a0b749757164d8370cf42951f33d59397cc13",
+    "restored_manifest_digest": "b167648d9a23496250a7bb739b7a0b749757164d8370cf42951f33d59397cc13",
+    "branch_retained": true
+   },
+   {
+    "name": "codex-external-prediction-settlement",
+    "path": "~/.codex/worktrees/external-prediction-settlement/football-simutation",
+    "head": "887acb86ad44bd817c6dcca5b6558069cec29f72",
+    "branch": "ft/external-prediction-settlement",
+    "bytes": 3939033088,
+    "archive_snapshot": "0d737027971566bca1c62ed2e43c619846de3ad220584692f1ef7b12e191361c",
+    "archive_verified": true,
+    "result": "REMOVED",
+    "archived_files": 31645,
+    "archived_bytes": 1727511548,
+    "source_manifest_digest": "b6c6635f64864cef5054e56c921be97f2bb0820a8471bfac986101be2d57608b",
+    "restored_manifest_digest": "b6c6635f64864cef5054e56c921be97f2bb0820a8471bfac986101be2d57608b",
+    "branch_retained": true
+   }
+  ],
+  "logical_bytes_removed": 27477778432,
+  "host_free_bytes": {
+   "before": 283026255872,
+   "after": 300280889344
+  },
+  "notes": [
+   "The first scripted run archived and verified all 12 but removed none: with pipefail, grep -v exited 1 when no file had changed, and set -e stopped the script. Removal then ran separately against the verified archives with the same rechecks.",
+   "p06-01 has two identical archive snapshots because a traced diagnostic rerun archived it again; the later one (70f7c1ee) is recorded."
+  ],
+  "post_checks": {
+   "git_fsck": "exit 0",
+   "worktree_prune_dry_run": "nothing to prune",
+   "registered_worktrees": 25,
+   "missing_worktree_directories": 0,
+   "removed_heads_in_origin_main": true,
+   "api_healthz": "ok",
+   "api_readyz": "ready",
+   "web": "/ 200, /admin/storage 200"
+  }
+ }
+}

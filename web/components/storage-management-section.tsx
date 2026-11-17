@@ -13,6 +13,6 @@ export async function StorageManagementSection() {
     adminGet("/v1/admin/storage/resources", parseInventory, INVENTORY_WAIT_MS),
     adminGet("/v1/admin/storage/operations", parseOperations, INVENTORY_WAIT_MS),
   ]);
-  const initial = inventory.ok && operations.ok ? { ...inventory.data, operations: operations.data } : undefined;
+  const initial = { ...(inventory.ok ? inventory.data : {}), ...(operations.ok ? { operations: operations.data } : {}) };
   return <StorageManagement initial={initial} />;
 }

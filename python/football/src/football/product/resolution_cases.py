@@ -55,25 +55,28 @@ WITH mappings AS (
 )
 """
 
-# The latest decision per native fixture uses a skip scan over the match index:
-# one probe per distinct fixture (~100k) instead of sorting every decision (3.4M),
-# which took 27s. Results are identical to DISTINCT ON over the same ordering.
+# Advance by native key using the match index and return its latest decision in
+# that same probe. The status filter must still run after finding the latest row.
 FIXTURE_CASES = """
-WITH RECURSIVE native AS (
-    (SELECT provider_code,provider_match_id FROM football.product_provider_mapping_decisions
-     ORDER BY provider_code,provider_match_id LIMIT 1)
+WITH RECURSIVE latest AS (
+    (SELECT provider_code,provider_match_id,disposition,reason,candidate_fixture_id,
+            source_snapshot_id,decision_id,observed_at
+     FROM football.product_provider_mapping_decisions
+     WHERE created_at<=transaction_timestamp()
+       AND (%(provider)s='' OR provider_code=%(provider)s)
+     ORDER BY provider_code,provider_match_id,observed_at DESC,decision_id DESC LIMIT 1)
     UNION ALL
-    SELECT next.* FROM native CROSS JOIN LATERAL (
-        SELECT d.provider_code,d.provider_match_id
+    SELECT next.* FROM latest CROSS JOIN LATERAL (
+        SELECT d.provider_code,d.provider_match_id,d.disposition,d.reason,d.candidate_fixture_id,
+               d.source_snapshot_id,d.decision_id,d.observed_at
         FROM football.product_provider_mapping_decisions d
-        WHERE (d.provider_code,d.provider_match_id)>(native.provider_code,native.provider_match_id)
-        ORDER BY d.provider_code,d.provider_match_id LIMIT 1) next
-), latest AS (
-    SELECT d.* FROM native CROSS JOIN LATERAL (
-        SELECT * FROM football.product_provider_mapping_decisions d
-        WHERE d.provider_code=native.provider_code AND d.provider_match_id=native.provider_match_id
-          AND d.created_at<=transaction_timestamp()
-        ORDER BY d.observed_at DESC,d.decision_id DESC LIMIT 1) d
+        WHERE d.created_at<=transaction_timestamp()
+          AND ((%(provider)s='' AND (d.provider_code,d.provider_match_id)>
+                                   (latest.provider_code,latest.provider_match_id))
+               OR (%(provider)s<>'' AND d.provider_code=%(provider)s
+                                    AND d.provider_match_id>latest.provider_match_id))
+        ORDER BY d.provider_code,d.provider_match_id,d.observed_at DESC,d.decision_id DESC LIMIT 1
+    ) next
 ), cases AS (
     SELECT 'fixture:'||provider_code||':'||provider_match_id AS case_key,'fixture' AS kind,
            provider_code AS provider,provider_match_id AS name,

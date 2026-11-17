@@ -23,9 +23,9 @@ export async function OverviewPanel() {
   return <section aria-labelledby="overview-heading" className="grid gap-3">
     <div className="flex flex-wrap items-baseline justify-between gap-2">
       <h2 id="overview-heading" className="text-lg font-semibold">What needs attention</h2>
-      <p className="mf-muted text-xs">All current cases · checked {checkedAt(overview.generated_at)}</p>
+      <p className="mf-muted text-xs">Case snapshot · checked {checkedAt(overview.generated_at)}</p>
     </div>
-    {!!unavailable.length && <p role="status" className="mf-notice mf-notice-warning">Some counts are unavailable ({unavailable.join(", ")}). Other figures are current.</p>}
+    {!!unavailable.length && <p role="status" className="mf-notice mf-notice-warning">Some counts are unavailable ({unavailable.join(", ")}). Other figures are from this snapshot.</p>}
     <dl className="grid grid-cols-2 gap-px bg-[var(--high)] md:grid-cols-4">
       {overview.categories.map((category) => <div key={category.key} className="grid gap-1 bg-[var(--container)] p-3">
         <dt className="mf-muted text-xs">{category.label}</dt>
@@ -42,6 +42,6 @@ export async function OverviewPanel() {
         </div>
         <Link prefetch={false} className="mf-button mf-button-primary" href={hrefFor({ ...tabForView(item.tab), ...item.filters })}>{item.action}</Link>
       </li>)}
-    </ol> : <p role="status" className="mf-notice">There are currently no issues requiring attention.</p>}
+    </ol> : <p role="status" className="mf-notice">{unavailable.length ? "No attention items were found in the sections that answered." : "There are currently no issues requiring attention."}</p>}
   </section>;
 }

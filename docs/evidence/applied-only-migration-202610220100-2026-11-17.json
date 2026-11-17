@@ -1,0 +1,29 @@
+{
+  "recorded_at": "2026-11-17",
+  "version": 202610220100,
+  "file_name": "202610220100_fixture_identity_quarantine_serving.sql",
+  "finding": "Applied-only migration with established provenance: authored by an agent session in the primary checkout on branch ft/fix-provider-sync, applied to the operating database, never committed or pushed.",
+  "provenance": {
+    "authoring_session": "Codex rollout 01a1612a-8add-7360-9e49-bc2bd213c390 (owner's machine, retained locally)",
+    "file_added_at": "2026-10-22T01:22:58Z",
+    "file_updated_at": "2026-10-22T01:34:43Z",
+    "file_state_in_session": "untracked (?? in git status at 01:42:35Z)",
+    "git_history": "No commit on any local or remote ref has ever contained the file (git log --all).",
+    "integration_runs_in_session": "Applied to disposable integration databases at 01:29, 01:32, 01:38 and 01:42 UTC.",
+    "operating_application": "goose_db_version id 100, tstamp 2026-10-22 03:39:35.831012 UTC; no agent command in the session ran at that time, so it was applied by a later operating migrate run from the same checkout while the file was present."
+  },
+  "recovered_source": {
+    "path": "docs/evidence/recovered/202610220100_fixture_identity_quarantine_serving.sql.recovered",
+    "sha256": "b73b236edfca242696efb37521a4e6e78d805406da1cc8d01d70e00e3e94be92",
+    "method": "Initial add content plus the single recorded unified-diff update, applied with patch(1). Not edited."
+  },
+  "verification_against_operating_database": {
+    "view_definition": "pg_get_viewdef of the recovered CREATE VIEW (as a temporary view in a rolled-back transaction) is identical to football.product_serving_fixtures.",
+    "backfill_rows": "527 football.fixture_identity_resolutions rows with resolution_version OperationalFixtureReviewBackfillV1 and rule provisional_provider_fixture_exact_context_review_v1, all created_at 2026-10-22 03:39:35.831584+00 (same transaction as the ledger row); 82 remain active.",
+    "repository_references": "OperationalFixtureReviewBackfillV1 appears nowhere in origin/main."
+  },
+  "disposition": "RECOVERED_UNTRACKED_LOCAL_MIGRATION_RETAINED",
+  "rationale": "Keep the ledger row and its effects; altering or deleting applied history without need would lose data and evidence. The SQL is not re-added under infrastructure/migrations because an out-of-order version would change fresh-database schema without review and trip goose missing-migration checks.",
+  "known_drift": "The operating football.product_serving_fixtures view also hides AMBIGUOUS_QUARANTINED and IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED fixtures; the view built from repository migrations hides only non-representative DUPLICATE_RESOLVED members. Bringing the repository in line needs a reviewed forward migration and is outside this record.",
+  "database_changes_made": "None. Read-only queries and one rolled-back temporary view."
+}

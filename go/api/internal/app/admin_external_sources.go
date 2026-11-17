@@ -105,7 +105,23 @@ func externalSourceCodes(ctx context.Context, tx pgx.Tx, search string, paginati
 }
 
 func sourceRuntime(ctx context.Context, tx pgx.Tx, codes []string, day time.Time) (map[string]ExternalSourceRuntime, error) {
-	rows, err := tx.Query(ctx, `SELECT source.source_code,coalesce(settings.engine,'UNKNOWN'),
+	rows, err := tx.Query(ctx, `
+	    WITH assessment AS (
+	        SELECT prediction.source_code,
+	            count(*) FILTER (WHERE fixture.identity_status='VERIFIED'
+	                OR result.evidence->>'fixture_association'='VERIFIED_PROVIDER_ONLY') AS associated,
+	            count(*) FILTER (WHERE result.evidence->>'fixture_association' IN
+	                ('VERIFIED_CANONICAL','VERIFIED_PROVIDER_ONLY','CONTEXTUAL_MATCH')
+	                AND prediction.market<>'UNMAPPED'
+	                AND result.evidence->>'blocker' IS DISTINCT FROM 'UNSUPPORTED_MARKET') AS eligible
+	        FROM football.external_prediction_current prediction
+	        LEFT JOIN football.product_fixtures fixture ON fixture.fixture_id=prediction.effective_fixture_id
+	        LEFT JOIN football.external_prediction_current_results result USING(prediction_id)
+	        WHERE prediction.source_code=ANY($1)
+	          AND ($2::date IS NULL OR prediction.prediction_date=$2)
+	        GROUP BY prediction.source_code
+	    )
+	    SELECT source.source_code,coalesce(settings.engine,'UNKNOWN'),
 	    coalesce(settings.lifecycle,'UNKNOWN'),settings.approved_version,settings.candidate_version,
 	    coalesce(settings.reviewed_at IS NOT NULL
 	        AND (settings.engine='CUSTOM' OR (settings.engine='DECLARATIVE' AND settings.candidate_version IS NOT NULL))
@@ -115,7 +131,7 @@ func sourceRuntime(ctx context.Context, tx pgx.Tx, codes []string, day time.Time
 	        AND NOT EXISTS (SELECT 1 FROM football.external_source_reviews WHERE source_code=source.source_code)
 	        AND NOT EXISTS (SELECT 1 FROM football.external_source_lifecycle_events WHERE source_code=source.source_code)
 	        AND NOT EXISTS (SELECT 1 FROM football.external_prediction_collection_attempts WHERE source_code=source.source_code),
-	    latest.collected_at,assessment.associated,assessment.eligible
+	    latest.collected_at,coalesce(assessment.associated,0),coalesce(assessment.eligible,0)
 		FROM football.external_prediction_sources source
 		LEFT JOIN football.external_source_settings settings USING(source_code)
 		LEFT JOIN LATERAL (
@@ -123,19 +139,8 @@ func sourceRuntime(ctx context.Context, tx pgx.Tx, codes []string, day time.Time
 		    WHERE source_code=source.source_code AND attempted AND status IN ('ENABLED','NO_PREDICTIONS')
 		    ORDER BY collected_at DESC,attempt_id DESC LIMIT 1
 		) latest ON true
-		LEFT JOIN LATERAL (
-		    SELECT count(*) FILTER (WHERE fixture.identity_status='VERIFIED'
-		        OR result.evidence->>'fixture_association'='VERIFIED_PROVIDER_ONLY') AS associated,
-		        count(*) FILTER (WHERE result.evidence->>'fixture_association' IN
-		            ('VERIFIED_CANONICAL','VERIFIED_PROVIDER_ONLY','CONTEXTUAL_MATCH')
-		            AND prediction.market<>'UNMAPPED'
-		            AND result.evidence->>'blocker' IS DISTINCT FROM 'UNSUPPORTED_MARKET') AS eligible
-		    FROM football.external_prediction_current prediction
-		    LEFT JOIN football.product_fixtures fixture ON fixture.fixture_id=prediction.effective_fixture_id
-		    LEFT JOIN football.external_prediction_current_results result USING(prediction_id)
-		    WHERE prediction.source_code=source.source_code
-		      AND ($2::date IS NULL OR prediction.prediction_date=$2)
-		) assessment ON true WHERE source.source_code=ANY($1)`, codes, nullableExternalDay(day))
+		LEFT JOIN assessment ON assessment.source_code=source.source_code
+		WHERE source.source_code=ANY($1)`, codes, nullableExternalDay(day))
 	if err != nil {
 		return nil, err
 	}

@@ -749,3 +749,26 @@ func verifySettlementJobs(t *testing.T, started []SyncRequest) {
 		t.Fatalf("retry lost the settlement scope: %+v", retried)
 	}
 }
+
+type noCoverageRunner struct{ syncRunnerStub }
+
+func (noCoverageRunner) Coverage(context.Context) (Coverage, error) {
+	panic("Live Sync must not run the history coverage query")
+}
+
+func TestLiveSyncReadsRunsWithoutHistoricalCoverage(t *testing.T) {
+	runner := &noCoverageRunner{syncRunnerStub{runs: []SyncRun{{ID: "live"}}}}
+	response := httptest.NewRecorder()
+	newAdminTestApp(runner).Handler().ServeHTTP(response, localAdminTestRequest(
+		http.MethodGet, "/v1/admin/sync-runs?include_coverage=false", nil))
+	var body struct {
+		Runs           []SyncRun       `json:"runs"`
+		Coverage       json.RawMessage `json:"coverage"`
+		CoverageStatus string          `json:"coverage_status"`
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil ||
+		len(body.Runs) != 1 || body.Runs[0].ID != "live" ||
+		string(body.Coverage) != "null" || body.CoverageStatus != "" {
+		t.Fatalf("Live Sync status: %d %s", response.Code, response.Body.String())
+	}
+}

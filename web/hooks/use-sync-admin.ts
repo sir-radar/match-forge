@@ -73,7 +73,7 @@ function useSyncRunEvents(
 }
 
 // initial is the server-rendered status; without it the island loads on mount.
-function useSyncStatus(initial?: SyncRunsResponse) {
+function useSyncStatus(initial: SyncRunsResponse | undefined, includeCoverage: boolean) {
   const [runs, setRuns] = useState<SyncRun[]>(initial?.runs ?? []);
   const [coverage, setCoverage] = useState<HistoricalCoverage | null>(initial?.coverage ?? null);
   const [coverageState, setCoverageState] = useState<CoverageState>(coverageStateOf(initial));
@@ -101,13 +101,12 @@ function useSyncStatus(initial?: SyncRunsResponse) {
     const generation = request.current.generation;
     const controller = new AbortController(); request.current.controller = controller;
     try {
-      const response = await api.syncRuns(controller.signal);
+      const response = await api.syncRuns(controller.signal, includeCoverage);
       // A long bulk run can leave the recent-list page while live jobs complete.
       const incoming = [...response.runs];
       const ids = new Set(response.runs.map((run) => run.run_id));
-      for (const run of latestRuns.current.filter((run) => runActive(run) && !ids.has(run.run_id))) {
-        incoming.push(await api.syncRun(run.run_id, controller.signal));
-      }
+      const missing = latestRuns.current.filter((run) => runActive(run) && !ids.has(run.run_id));
+      incoming.push(...await Promise.all(missing.map((run) => api.syncRun(run.run_id, controller.signal))));
       if (!currentRequest(generation, controller.signal)) return;
       // A coverage still being computed keeps the last one shown.
       publish(incoming); setCoverage((previous) => response.coverage ?? previous); setOperations(response.operations_24h ?? null);
@@ -123,7 +122,7 @@ function useSyncStatus(initial?: SyncRunsResponse) {
     } finally {
       if (currentRequest(generation, controller.signal)) setLoading(false);
     }
-  }, [currentRequest, invalidate, publish]);
+  }, [currentRequest, includeCoverage, invalidate, publish]);
   const serverRendered = useRef(Boolean(initial));
   useEffect(() => {
     mounted.current = true;
@@ -151,8 +150,8 @@ function coverageStateOf(response?: SyncRunsResponse): CoverageState {
   return { status: response?.coverage_status ?? null, computedAt: response?.coverage_computed_at ?? null };
 }
 
-export function useSyncAdminState(initialDate: string, initial?: SyncRunsResponse) {
-  const { accessDenied, active, checkpoint, clock, coverage, coverageState, error, loading, operations, providerConfiguration, runs, latestRuns, mounted, publish, reload, invalidate, setClock } = useSyncStatus(initial);
+export function useSyncAdminState(initialDate: string, initial?: SyncRunsResponse, includeCoverage = true) {
+  const { accessDenied, active, checkpoint, clock, coverage, coverageState, error, loading, operations, providerConfiguration, runs, latestRuns, mounted, publish, reload, invalidate, setClock } = useSyncStatus(initial, includeCoverage);
   const [filters, setFilters] = useState<SyncFilters>({ date: initialDate, from_date: "", season: "", competition: "", country: "" });
   const [submitting, setSubmitting] = useState<Record<string, string | undefined>>({});
   const [laneErrors, setLaneErrors] = useState<Record<string, string | undefined>>({});
