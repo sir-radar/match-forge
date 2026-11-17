@@ -6,7 +6,10 @@ umask 077
 commit=${1:?usage: prepare_release.sh COMMIT RELEASES_ROOT RUNTIME_WORKSPACE}
 releases=$(cd "${2:?Specify a release directory}" && pwd -P)
 workspace=$(cd "${3:?Specify the existing runtime workspace}" && pwd -P)
-test -d "$workspace/.local" && test ! -L "$workspace/.local"
+if [ ! -d "$workspace/.local" ] || [ -L "$workspace/.local" ]; then
+    echo "Runtime workspace must have a real .local directory." >&2
+    exit 2
+fi
 source=$(cd "$(dirname "$0")/.." && pwd -P)
 tools=$(cd "$source/.tools" && pwd -P)
 
@@ -35,7 +38,8 @@ make web-install
 NEXT_PUBLIC_MATCHFORGE_BUILD_SHA="$commit" make web-build
 
 test "$(cat web/.next/BUILD_ID)" = "$commit"
-test -z "$(git status --porcelain)"
+dirty=$(git status --porcelain)
+test -z "$dirty"
 mv .local .build
 ln -s "$workspace/.local" .local
 shasum -a 256 .build/bin/football-api .build/bin/matchforge-storage > .build/sha256

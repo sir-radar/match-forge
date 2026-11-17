@@ -77,3 +77,21 @@ def test_release_backup_uses_protected_runtime_workspace(
     (source / ".local/alias.json").symlink_to(source / private_path)
     with pytest.raises(ValueError, match="symlink recovery dependency"):
         load_plan(Path(".local/alias.json"))
+
+
+def test_prepare_release_requires_existing_workspace_state(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    releases = tmp_path / "releases"
+    releases.mkdir()
+
+    result = subprocess.run(
+        [str(ROOT / "scripts/prepare_release.sh"), "a" * 40, releases, workspace],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 2
+    assert "Runtime workspace must have a real .local directory." in result.stderr
+    assert list(releases.iterdir()) == []

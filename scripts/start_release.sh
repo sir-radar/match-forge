@@ -44,7 +44,8 @@ PY
 
 cd "$release"
 test "$(git rev-parse HEAD)" = "$commit"
-test -z "$(git status --porcelain)"
+dirty=$(git status --porcelain)
+test -z "$dirty"
 test "$(cat web/.next/BUILD_ID)" = "$commit"
 shasum -a 256 -c .build/sha256 >&2
 set -a
