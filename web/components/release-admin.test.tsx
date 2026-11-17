@@ -140,7 +140,7 @@ describe("release Admin", () => {
     const restored = { ...blocked, state: "SUCCEEDED", blocked_reason: null, added_migrations: [202611200400], backup_requirement: "VERIFIED_RESTORE", timings: { BACKUP: 900 },
       backup_point: { ...baseline.backup_point, snapshot_id: "f".repeat(64), restore_rehearsal: { status: "PASS", duration_seconds: 400, mode: "STAGED_PARALLEL", jobs: 4, fallback: null },
         timings: { dump_and_upload_seconds: 300, stage_and_checksum_seconds: 250, restore_seconds: 400, restore_plan: { mode: "STAGED_PARALLEL", jobs: 4, reason: null, archive_bytes: 1, free_bytes: 2, required_bytes: 1 } } } };
-    render(<ReleaseAdmin initial={parseReleaseView({ ...view(), latest_merged: restored, releases: [restored, baseline] })} createSource={() => fakeSource().source} />);
+    render(<ReleaseAdmin initial={parseReleaseView({ ...view(), latest_merged: restored, releases: [restored, baseline], pagination: { page: 1, page_size: 20, total_items: 2, total_pages: 1 } })} createSource={() => fakeSource().source} />);
     expect(screen.getByText(/6 min 40 s · Staged archive, parallel restore · 4 workers/)).toBeVisible();
     expect(screen.getByText(/4 min 10 s · one read, staged for restore/)).toBeVisible();
     expect(screen.getByText(/Previous rehearsal .*20 min 41 s · Serial streamed restore · 68 % faster/)).toBeVisible();
