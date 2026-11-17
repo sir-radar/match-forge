@@ -107,6 +107,9 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/storage/dispositions", application.recordStorageDisposition)
 	mux.HandleFunc("POST /v1/admin/storage/protections", application.protectStorageResource)
 	mux.HandleFunc("GET /v1/admin/backup", application.backupView(false))
+	mux.HandleFunc("GET /v1/admin/releases", application.releases)
+	mux.HandleFunc("GET "+releaseStreamPath, application.releaseEvents)
+	mux.HandleFunc("POST /v1/admin/releases/build-cache/prune", application.pruneBuildCaches)
 	mux.HandleFunc("POST /v1/admin/backup/preview", application.backupView(true))
 	mux.HandleFunc("POST /v1/admin/backup", application.startBackup)
 	mux.HandleFunc("GET /v1/admin/sync-runs/{run_id}", application.getSyncRun)
@@ -406,11 +409,15 @@ func (application *App) ready(response http.ResponseWriter, request *http.Reques
 var buildCommitSHA = "unknown"
 var buildDependencyLockSHA256 = "unknown"
 var buildWorktreeState = "unknown"
+var buildTime = "unknown"
 
 func (application *App) version(response http.ResponseWriter, _ *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
 	application.writeJSON(response, http.StatusOK, map[string]string{
 		"version": application.config.Version, "code_commit_sha": buildCommitSHA,
 		"dependency_lock_sha256": buildDependencyLockSHA256, "worktree_state": buildWorktreeState,
+		"deployed_at": application.config.DeployedAt, "built_at": buildTime,
+		"release_id": application.config.ReleaseID, "migration_version": application.config.MigrationVersion,
 	})
 }
 

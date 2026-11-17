@@ -25,11 +25,13 @@ const tabLabel: Record<Exclude<Tab, "operations">, string> = {
 };
 
 // initial is the server-rendered snapshot; without it the inventory loads on mount.
-export function StorageManagement({ initial }: { initial?: StorageManagementSnapshot }) {
+export function StorageManagement({ initial }: { initial?: Partial<StorageManagementSnapshot> }) {
   const [inventory, setInventory] = useState<StorageInventory | null>(initial?.inventory ?? null);
   const [comparisons, setComparisons] = useState<CompareStatus[]>(initial?.comparisons ?? []);
   const [operations, setOperations] = useState<StorageOperation[]>(initial?.operations ?? []);
-  const serverRendered = useRef(initial !== undefined);
+  const missing = useRef<"all" | "inventory" | "operations" | null>(!initial?.inventory && !initial?.operations ? "all" :
+    !initial?.inventory ? "inventory" : !initial?.operations ? "operations" : null);
+  const inFlight = useRef<AbortController | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -39,26 +41,33 @@ export function StorageManagement({ initial }: { initial?: StorageManagementSnap
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true; // Re-arm after a StrictMode or Suspense remount.
-    return () => { mounted.current = false; };
+    return () => { mounted.current = false; inFlight.current?.abort(); };
   }, []);
 
-  const load = useCallback(async (refresh = false) => {
-    try {
-      const [next, ops] = await Promise.all([storageManagement.inventory(refresh), storageManagement.operations()]);
-      if (!mounted.current) return;
-      setInventory(next.inventory); setComparisons(next.comparisons); setOperations(ops); setError(null);
-      const actionable = new Set(next.inventory.resources.filter((r) => r.actions.length).map((r) => r.resource_id));
+  const load = useCallback(async (refresh = false, section: "all" | "inventory" | "operations" = "all") => {
+    inFlight.current?.abort();
+    const request = new AbortController();
+    inFlight.current = request;
+    const [next, ops] = await Promise.allSettled([
+      section === "operations" ? null : storageManagement.inventory(refresh, request.signal),
+      section === "inventory" ? null : storageManagement.operations(request.signal),
+    ]);
+    if (!mounted.current || request.signal.aborted) return;
+    inFlight.current = null;
+    if (next.status === "fulfilled" && next.value) {
+      setInventory(next.value.inventory); setComparisons(next.value.comparisons);
+      const actionable = new Set(next.value.inventory.resources.filter((r) => r.actions.length).map((r) => r.resource_id));
       setSelected((current) => new Set([...current].filter((id) => actionable.has(id))));
-    } catch (cause) {
-      if (mounted.current) setError(cause instanceof Error ? cause.message : "Storage management unavailable.");
     }
+    if (ops.status === "fulfilled" && ops.value) setOperations(ops.value);
+    const failure = next.status === "rejected" ? next.reason : ops.status === "rejected" ? ops.reason : null;
+    setError(failure instanceof Error ? failure.message : failure ? "Storage management unavailable." : null);
   }, []);
   useEffect(() => {
-    // Server-rendered data needs no duplicate request on hydration.
-    if (serverRendered.current) { serverRendered.current = false; return; }
-    // A microtask, not a timer: background tabs throttle timers for minutes.
+    const section = missing.current;
+    if (!section) return;
     let cancelled = false;
-    void Promise.resolve().then(() => { if (!cancelled) void load(); });
+    void Promise.resolve().then(() => { if (!cancelled) void load(false, section); });
     return () => { cancelled = true; };
   }, [load]);
   const measuring = inventory?.resources.filter((r) => measurementState(r) === "PENDING").length ?? 0;
@@ -72,7 +81,9 @@ export function StorageManagement({ initial }: { initial?: StorageManagementSnap
   const active = operations.some((o) => o.state === "PENDING" || o.state === "RUNNING") || comparisons.some((c) => c.state === "QUEUED" || c.state === "RUNNING");
   useEffect(() => {
     if (!active) return;
-    const timer = setInterval(() => void load(), 4000);
+    const timer = setInterval(() => {
+      if (!document.hidden && !inFlight.current) void load();
+    }, 4000);
     return () => clearInterval(timer);
   }, [active, load]);
 

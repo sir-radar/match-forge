@@ -11,12 +11,24 @@ FOOTBALL_RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 FOOTBALL_RUST_BIN="$FOOTBALL_RUSTUP_HOME/toolchains/1.97.1-aarch64-apple-darwin/bin"
 
 PATH="$FOOTBALL_TOOLS_BIN:$FOOTBALL_GO_ROOT/bin:$FOOTBALL_RUST_BIN:$PATH"
-UV_CACHE_DIR="$FOOTBALL_PROJECT_ROOT/.local/uv-cache"
-GOCACHE="$FOOTBALL_PROJECT_ROOT/.local/go-cache"
-GOMODCACHE="$FOOTBALL_PROJECT_ROOT/.local/go-mod-cache"
+# Release builds set MATCHFORGE_CACHE_ROOT so every release reuses one cache.
+# uv.lock hashes and go.sum verify each download, and Go keys its build cache
+# by content, so a shared cache cannot change what is built.
+FOOTBALL_CACHE_ROOT="${MATCHFORGE_CACHE_ROOT:-$FOOTBALL_PROJECT_ROOT/.local}"
+UV_CACHE_DIR="$FOOTBALL_CACHE_ROOT/uv-cache"
+GOCACHE="$FOOTBALL_CACHE_ROOT/go-cache"
+GOMODCACHE="$FOOTBALL_CACHE_ROOT/go-mod-cache"
 GOBIN="$FOOTBALL_TOOLS_BIN"
 GOLANGCI_LINT_CACHE="$FOOTBALL_PROJECT_ROOT/.local/golangci-lint-cache"
 
 export FOOTBALL_PROJECT_ROOT FOOTBALL_TOOLS_DIR FOOTBALL_TOOLS_BIN
 export FOOTBALL_GO_ROOT FOOTBALL_RUSTUP_HOME FOOTBALL_RUST_BIN
 export PATH UV_CACHE_DIR GOCACHE GOMODCACHE GOBIN GOLANGCI_LINT_CACHE
+
+# Release builds also share one Cargo target directory. Cargo fingerprints
+# every unit by its inputs and locks the directory while building, so reuse is
+# safe. Development checkouts keep their own target/.
+if [ -n "${MATCHFORGE_CACHE_ROOT:-}" ]; then
+	CARGO_TARGET_DIR="$MATCHFORGE_CACHE_ROOT/cargo-target"
+	export CARGO_TARGET_DIR
+fi

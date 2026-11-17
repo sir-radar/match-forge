@@ -43,8 +43,8 @@ function SourceDetails({ source, day }: { source: ExternalSource; day: string })
     </dl>
     {source.known_issues && <p className="mt-2 max-w-md whitespace-normal">{source.known_issues}</p>}
     {source.collection_error && <p className="mt-2 max-w-md whitespace-normal">{source.collection_error}</p>}
-    <Link className="mt-2 inline-flex min-h-11 items-center underline" href={`${basePath}?${auditQuery}`}>View audit<span className="sr-only"> for {source.name}</span></Link>
-    <Link className="ml-3 inline-flex min-h-11 items-center underline" href={`${basePath}?${activityQuery}`}>Collection history<span className="sr-only"> for {source.name}</span></Link>
+    <Link prefetch={false} className="mt-2 inline-flex min-h-11 items-center underline" href={`${basePath}?${auditQuery}`}>View audit<span className="sr-only"> for {source.name}</span></Link>
+    <Link prefetch={false} className="ml-3 inline-flex min-h-11 items-center underline" href={`${basePath}?${activityQuery}`}>Collection history<span className="sr-only"> for {source.name}</span></Link>
   </details>;
 }
 

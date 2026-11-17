@@ -128,7 +128,12 @@ def item_summary(view: str, item: dict[str, Any]) -> dict[str, str]:
             "name": f"{source}{provider}",
         }
     if view == "results":
-        return {"problem": humanize(reason), "next_step": result_step(item)}
+        problem = (
+            "The fixture is recorded as postponed; a final result is not expected yet."
+            if status == "AWAITING_RESCHEDULE"
+            else humanize(reason)
+        )
+        return {"problem": problem, "next_step": result_step(item)}
     if kind in {"resource", "dataset"}:
         return {"problem": humanize(reason), "next_step": "Review unavailable file"}
     if kind == "external_prediction":
@@ -162,6 +167,8 @@ def item_summary(view: str, item: dict[str, Any]) -> dict[str, str]:
 
 
 def result_step(item: dict[str, Any]) -> str:
+    if item.get("status") == "AWAITING_RESCHEDULE":
+        return "Inspect postponed fixture"
     if item.get("identity_status") != "VERIFIED":
         return "Verify fixture identity first"
     if item.get("in_progress"):
@@ -169,7 +176,7 @@ def result_step(item: dict[str, Any]) -> str:
     if item.get("next_check_at") and not item.get("due"):
         return "Waiting for next provider check"
     if not item.get("routed"):
-        return "No authorized provider covers this fixture"
+        return "No exact provider route for a manual check"
     return "Recover missing result"
 
 

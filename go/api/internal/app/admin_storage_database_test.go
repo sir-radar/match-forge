@@ -102,3 +102,38 @@ func TestStorageDatabaseSchedulesUsePersistentAttemptsAndStableIDs(t *testing.T)
 		t.Fatal("schedule identities conflate work types")
 	}
 }
+
+func TestStorageDatabaseCompactHistoryPreservesLatestManifest(t *testing.T) {
+	ctx := context.Background()
+	runner, id, _ := storageDatabaseSetup(t)
+	if _, err := runner.storageReview(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	detailed, err := runner.StorageView(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compact, err := runner.StorageSummary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if compact.Latest == nil || len(compact.History) != len(detailed.History) {
+		t.Fatal("compact response lost the latest review or historical entries")
+	}
+	if *compact.ManifestSHA256 != *detailed.ManifestSHA256 {
+		t.Fatal("compact response changed the latest manifest")
+	}
+	type historyCounts struct {
+		FreeBytes     int64 `json:"free_bytes"`
+		ResourceCount int   `json:"resource_count"`
+		AlertCount    int   `json:"alert_count"`
+	}
+	var capacities historyCounts
+	if err := json.Unmarshal(compact.History[0], &capacities); err != nil {
+		t.Fatal(err)
+	}
+	want := historyCounts{int64(detailed.Latest.Capacity.FreeBytes), len(detailed.Latest.Resources), len(detailed.Latest.Alerts)}
+	if capacities != want || len(compact.History[0]) >= len(detailed.History[0]) {
+		t.Fatalf("incorrect compact history: %+v", capacities)
+	}
+}

@@ -1,3 +1,4 @@
+import { cache } from "react";
 import Link from "next/link";
 import { EmptyMessage, SectionFailure } from "@/components/resolution/section-state";
 import { BulkApprove, CorrectType, DisableButton, FindTeam, LinkButtons, ReviewButtons } from "@/components/rivalries/rivalry-actions";
@@ -27,8 +28,10 @@ export const RIVALRY_VIEWS: { view: RivalryView; label: string }[] = [
   { view: "status", label: "Automation status" },
 ];
 
+const readRivalryOverview = cache(() => adminGet("/v1/admin/rivalry-overview", contract(parseRivalryOverview)));
+
 export async function RivalryTabs({ current }: { current: RivalryView }) {
-  const result = await adminGet("/v1/admin/rivalry-overview", contract(parseRivalryOverview));
+  const result = await readRivalryOverview();
   const counts: Partial<Record<RivalryView, number>> = result.ok
     ? { review: result.data.needs_review, links: result.data.missing_team_links, verified: result.data.verified } : {};
   return <nav className="resolution-nav" aria-label="Rivalry sections">
@@ -136,7 +139,7 @@ function RunLine({ label, run, describe }: { label: string; run: RivalryRun | nu
 const plural = (count: unknown, word: string) => `${typeof count === "number" ? count : Array.isArray(count) ? count.length : 0} ${word}`;
 
 export async function AutomationStatus() {
-  const result = await adminGet("/v1/admin/rivalry-overview", contract(parseRivalryOverview));
+  const result = await readRivalryOverview();
   if (!result.ok) return <SectionFailure what="Automation status" failure={result.error} />;
   const overview = result.data;
   return <section className="space-y-3" aria-labelledby="status-heading">

@@ -515,6 +515,8 @@ paths:
       operationId: storageStatus
       summary: Current non-destructive storage review and capacity history
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: history, in: query, description: Request summary rows with capacity and counts. The default returns full historical manifests., schema: { type: string, enum: [summary] } }
       responses:
         '200': { description: Latest immutable review, up to 30 prior reviews and owner review receipts, content: { application/json: { schema: { $ref: '../../schemas/contracts/storage-status.schema.json' } } } }
         '403': { $ref: '#/components/responses/AdminDenied' }
@@ -778,6 +780,45 @@ paths:
         '403': { description: Administrative access denied }
         '409': { description: Preflight blocked or conflicting bulk work }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/admin/releases:
+    get:
+      operationId: releaseStatus
+      summary: Automated release state recorded by the local release agent
+      description: Read-only projection of `.local/release-agent/state.json` under the API repository root. Returns the serving API commit and whether it matches the deployed release, the running and previous releases, the latest merged commit, up to 50 releases newest first with CI, backup, migration, service and recovery gates, retries, outcomes and recent events, agent freshness (`STALE` after 15 minutes without a cycle or state write), recovery readiness (governed point, WAL rate, archive counters, PITR), backup destinations (`backups`) and shared release build caches (`build_cache`, with per-cache sizes, any pending prune request and the last prune result). `installed` is false with a message when no agent state is readable. Merges authorize releases; nothing here starts or approves one.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      responses:
+        '200': { description: Release state, content: { application/json: { schema: { type: object, required: [installed, serving_commit, serving_matches, running, previous, latest_merged, releases, agent, recovery] } } } }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+  /v1/admin/releases/events:
+    get:
+      operationId: releaseEvents
+      summary: Server-Sent Events for release state
+      description: Emits `release` with the same body as `GET /v1/admin/releases` on connect and whenever the agent rewrites its state, with keep-alive comments while quiet. Exempt from the JSON request deadline; the stream ends after at most ten minutes and the browser reconnects.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      responses:
+        '200': { description: text/event-stream of release events, content: { text/event-stream: { schema: { type: string } } } }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+  /v1/admin/releases/build-cache/prune:
+    post:
+      operationId: pruneReleaseBuildCaches
+      summary: Ask the release agent to clear shared release build caches
+      description: Records one request to clear the named caches under `RELEASES_ROOT/.cache`. The release agent clears them under its lock in its next cycle with no release open, so a running build never loses a cache, and reports the result in `build_cache.last_prune`. Clearing only frees disk space; the next release build downloads and compiles the cleared dependencies again. No data or running service is affected.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [caches]
+              properties:
+                caches: { type: array, minItems: 1, maxItems: 4, uniqueItems: true, items: { type: string, enum: [uv, go-build, go-modules, cargo-target] } }
+      responses:
+        '202': { description: Request recorded, content: { application/json: { schema: { type: object, required: [request_id, requested_at, caches], properties: { request_id: { type: string }, requested_at: { type: string, format: date-time }, caches: { type: array, items: { type: string } } } } } } }
+        '400': { description: Unknown, duplicate or missing cache names }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '409': { description: The release agent is not installed, or a request is already pending }
   /v1/admin/backup/preview:
     post:
       operationId: previewManualBackup
@@ -791,6 +832,8 @@ paths:
     get:
       summary: Local operational/admin endpoint
       operationId: listSyncRuns
+      parameters:
+        - { name: include_coverage, in: query, description: Set false to skip the historical coverage query and return coverage as null., schema: { type: boolean, default: true } }
       responses:
         '200': { description: Recent persisted sync runs and current coverage, content: { application/json: { schema: { $ref: '#/components/schemas/SyncRunPage' } } } }
         '503': { $ref: '#/components/responses/Unavailable' }
@@ -1158,11 +1201,16 @@ paths:
         Read-only current cases and recorded decisions from existing identity,
         fixture, source, result-recovery and migration owners. Each row carries
         a plain-language problem and next step. File listings check registered
-        file presence and size; case details verify checksums and full dataset
-        integrity and add the action-discovery guidance. results lists missing
-        final results from the result-recovery owner. overview returns
-        authoritative counts by category and prioritized next actions; a failed
-        section is listed in errors and its counts are null, never zero.
+        file presence and size and omit exact registrations with recorded
+        synthetic retirements. Case details verify checksums and full dataset
+        integrity and add the action-discovery guidance. External cases omit
+        predictions with a current verified association. Results use current
+        provider routes and distinguish a postponed fixture, an unpublished
+        result, a missing provider record, and an access restriction. Overview
+        counts describe the generated_at snapshot; a complete snapshot may be
+        reused for up to one minute. A failed section is listed in errors and
+        its counts are null, never zero. Case lists, details and approval
+        previews do not use the overview cache.
         Migration results report checksum-verified tracked evidence, not a new
         parity run. Errors carry a stable code and a retryable flag.
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]

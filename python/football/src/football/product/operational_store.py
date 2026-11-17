@@ -20,6 +20,7 @@ from football.product.domain import (
     stable_id,
 )
 from football.product.fixture_schedule import record_fixture_mapping_decision
+from football.product.history_corrections import correct_stale_history
 from football.product.live_resources import (
     LiveUpdate,
     live_update_order,
@@ -337,13 +338,34 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                 and existing_home is not None
                 and (existing_home, existing_away) != (row.home_score, row.away_score)
             ):
+                if self._independently_corroborated(row, fixture_id, existing_home, existing_away):
+                    cursor.execute(
+                        """UPDATE football.product_fixtures
+                              SET home_score = %s, away_score = %s,
+                                  result_score_basis = %s, updated_at = %s
+                            WHERE fixture_id = %s AND status = 'FINISHED'
+                              AND (home_score, away_score) = (%s, %s)""",
+                        (
+                            row.home_score,
+                            row.away_score,
+                            row.result_score_basis,
+                            incoming_at,
+                            fixture_id,
+                            existing_home,
+                            existing_away,
+                        ),
+                    )
+                    updated = cursor.rowcount
+                    corrected = correct_stale_history(self.connection, fixture_id)
+                    return updated or corrected
+                # One review record per disagreement: repeated snapshots of the same
+                # superseded final add no evidence.
                 conflict = sha256_json(
                     {
                         "fixture_id": str(fixture_id),
                         "existing": [existing_home, existing_away],
                         "incoming": [row.home_score, row.away_score],
                         "provider": self.provider_code,
-                        "snapshot": str(snapshot_id),
                     }
                 )
                 cursor.execute(
@@ -401,7 +423,35 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                     row.away_score,
                 ),
             )
-            return cursor.rowcount
+            return cursor.rowcount or correct_stale_history(self.connection, fixture_id)
+
+    def _independently_corroborated(
+        self, row: FixtureObservation, fixture_id: UUID, existing_home: int, existing_away: int
+    ) -> bool:
+        """Whether another provider's latest regulation-time final confirms this correction.
+
+        No other provider may still report the superseded score; a same-provider
+        correction without independent agreement stays a review conflict.
+        """
+        if row.result_score_basis != "REGULATION_90":
+            return False
+        finals = {
+            (home, away)
+            for home, away in self.connection.execute(
+                """SELECT DISTINCT ON (provider_code) home_score, away_score
+                     FROM football.product_provider_fixture_observations
+                    WHERE canonical_fixture_id = %s AND provider_code <> %s
+                      AND canonical_status = 'FINISHED'
+                      AND result_score_basis = 'REGULATION_90'
+                    ORDER BY provider_code, last_fetched_at DESC, observed_at DESC,
+                             observation_id DESC""",
+                (fixture_id, self.provider_code),
+            ).fetchall()
+        }
+        return (row.home_score, row.away_score) in finals and (
+            existing_home,
+            existing_away,
+        ) not in finals
 
     def _load_geographic_scopes(self) -> None:
         if self._geographic_scopes is None:

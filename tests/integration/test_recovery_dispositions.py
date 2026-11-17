@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from football.product.resolution_data import missing_page
 from psycopg import Connection
 from psycopg.errors import CheckViolation, RaiseException
 
@@ -175,6 +176,22 @@ def test_dispositions_shrink_recovery_scope_without_changing_registrations(
             (),
             Approval("another decision", NOW, "a" * 40),
         )
+
+
+def test_resolution_excludes_only_exact_retired_resources(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    snapshot, retired = _synthetic(connection)
+    other = _resource(connection, UUID(snapshot.registration_id), "still-needed.json", "d" * 64, 2)
+    expected = {f"resource:{retired.registration_id}", f"resource:{other}"}
+    before = missing_page(connection, tmp_path, {"page_size": 100})
+    assert expected <= {row["case_key"] for row in before["items"]}
+
+    record_dispositions(connection, (snapshot, retired), (), APPROVAL)
+
+    after = missing_page(connection, tmp_path, {"page_size": 100})
+    assert expected & {row["case_key"] for row in after["items"]} == {f"resource:{other}"}
+    assert after["total"] == before["total"] - 1
 
 
 def test_database_rejects_unproven_dispositions(connection: Connection[Any]) -> None:

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { TableScroll } from "@/components/table-scroll";
 import {
   formatStorageBytes, formatStorageTime, startStorageReview, storageStatus,
-  type StorageResource, type StorageReview, type StorageView,
+  type StorageHistoryEntry, type StorageResource, type StorageReview, type StorageView,
 } from "@/lib/storage";
 
 const button = "min-h-11 rounded-sm border border-[var(--outline)] px-4 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--secondary)] disabled:opacity-50";
@@ -137,10 +137,12 @@ function ResourceDetails({ resource, action }: { resource: StorageResource; acti
     <dl className="mt-4 grid gap-2 text-sm sm:grid-cols-2">
       <div><dt>Subsystem</dt><dd>{resource.subsystem}</dd></div>
       <div><dt>Owner</dt><dd>{resource.owner || "Unknown"}</dd></div>
-      <div><dt>Logical size</dt><dd>{formatStorageBytes(resource.backend === "git" ? null : resource.logical_bytes)}</dd></div>
+      <div><dt>Logical size</dt><dd>{formatStorageBytes(resource.backend === "git" && resource.allocated_bytes === null ? null : resource.logical_bytes)}</dd></div>
       <div><dt>Allocated size</dt><dd>{formatStorageBytes(resource.allocated_bytes)}</dd></div>
       {resource.archive && <ArchiveSizes resource={resource} archive={resource.archive} />}
     </dl>
+    {resource.links && resource.links.total > 0 && <p className="mt-3">{String(resource.links.total)} symbolic link(s) counted as links; their targets are never measured, followed or removed
+      ({String(resource.links.outside_tree)} point outside, {String(resource.links.broken)} broken).</p>}
     <ul className="mt-3 list-disc space-y-1 pl-5">{resource.blockers.map((blocker, i) => <li key={i}>{blocker}</li>)}</ul>
     {action && <div className="mt-3 space-y-1">
       <p>{action.action === "PRESERVE" ? "Preserve" : "Quarantine review required"}. Expected physical savings: {formatStorageBytes(action.expected_physical_savings)}.</p>
@@ -158,15 +160,15 @@ function ArchiveSizes({ resource, archive }: { resource: StorageResource; archiv
   </>;
 }
 
-function CapacityHistory({ history }: { history: StorageReview[] }) {
+function CapacityHistory({ history }: { history: StorageHistoryEntry[] }) {
   return <section aria-labelledby="storage-history">
     <h2 id="storage-history" className="text-xl font-semibold">Capacity history</h2>
     {history.length ? <TableScroll label="Storage capacity history"><table>
       <caption className="sr-only">Daily storage review history</caption>
       <thead><tr><th scope="col">Measured</th><th scope="col">Free capacity</th><th scope="col">Resources</th><th scope="col">Alerts</th></tr></thead>
       <tbody>{history.map((entry, i) => <tr key={`${entry.observed_at}-${i}`}>
-        <th scope="row">{formatStorageTime(entry.observed_at)}</th><td>{formatStorageBytes(entry.capacity.free_bytes)}</td>
-        <td>{entry.resources.length}</td><td>{entry.alerts.length}</td>
+        <th scope="row">{formatStorageTime(entry.observed_at)}</th><td>{formatStorageBytes(entry.free_bytes)}</td>
+        <td>{entry.resource_count}</td><td>{entry.alert_count}</td>
       </tr>)}</tbody>
     </table></TableScroll> : <p>No completed reviews yet.</p>}
   </section>;

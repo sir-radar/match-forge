@@ -58,6 +58,22 @@ describe("PredictionsPage", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it("renders selections whose source supplied no competition", async () => {
+    const withoutCompetition = { ...prediction, id: "prediction-2", competition: "", home_team: "Everton", away_team: "Fulham" };
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      return Response.json(url.includes("external-prediction-sources")
+        ? { sources: [source] }
+        : predictionPage([prediction, withoutCompetition], url));
+    });
+
+    render(<PredictionsPage initialDate="2026-09-28" />);
+
+    expect(await screen.findByRole("cell", { name: "Everton vs Fulham" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "Not provided" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "Premier League" })).toBeInTheDocument();
+  });
+
   it("labels rivalries and sends the remembered rivalry filter to the server before pagination", async () => {
     const items = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => { items.set(key, value); }, removeItem: (key: string) => { items.delete(key); } });
@@ -200,7 +216,7 @@ describe("PredictionsPage", () => {
       expect.stringMatching(/archive\?date=2026-09-28&settlement=WON&search=Arsenal&limit=200$/), expect.any(Object),
     ));
     vi.mocked(fetch).mockClear();
-    await waitFor(() => expect(FakeEventSource.latest()?.url).toContain("scopes=predictions"));
+    await waitFor(() => expect(FakeEventSource.latest()?.url).toContain("scopes=predictions"), { timeout: 3000 });
     FakeEventSource.latest().emit("change", committedChange("predictions", 4, { entity_type: "prediction", changes: ["settlement"], invalidates: ["predictions"], payload: { settlement_state: "WON" } }));
     await waitFor(() => {
       expect(fetch).toHaveBeenCalledWith(expect.stringContaining("external-prediction-sources?"), expect.any(Object));

@@ -17,6 +17,7 @@ from football.product.external_prediction_recovery import (
     settle_pending_predictions,
 )
 from football.product.external_predictions import ImportedPrediction, import_predictions
+from football.product.resolution_cases import case_page
 from psycopg.errors import RaiseException
 from psycopg.rows import dict_row
 
@@ -278,6 +279,22 @@ def test_verified_binding_is_never_replaced(database):
         assert not refresh_contextual_association(c, UUID(int=8191))
     assert decisions(database, UUID(int=8191)) == []
 
+    # A stale diagnostic can precede a verified binding in production. Retain
+    # its history while keeping it off the current resolution list.
+    prediction = UUID(int=8191)
+    with psycopg.connect(database) as c:
+        c.execute("SELECT football.authorize_worker_publication()")
+        c.execute(
+            """INSERT INTO football.external_prediction_context_matches
+            (prediction_id,policy_version,basis,classification,reason,candidate_fixture_ids,
+             evidence,evidence_sha256)
+            VALUES(%s,'V','POLICY','UNMATCHED','NO_CORRESPONDING_FIXTURE','{}','{}',%s)""",
+            (prediction, "d" * 64),
+        )
+    with psycopg.connect(database) as c:
+        assert case_page(c, "external", {"status": "UNMATCHED"})["total"] == 0
+    assert decisions(database, prediction)[0]["classification"] == "UNMATCHED"
+
 
 def test_contextual_match_cannot_name_a_quarantined_fixture(database):
     prediction = imported(database, pick(), KICKOFF - timedelta(hours=5))
@@ -443,4 +460,31 @@ def test_catalogue_statements_that_change_nothing_do_not_requeue(database):
             "normalized_name,team_id) VALUES ('fotmob','9','home side',%s)",
             (HOME,),
         )
+    assert refresh_generation(database, prediction) > before
+
+
+def test_identical_fixture_rewrite_does_not_requeue_its_predictions(database):
+    """API-Football's upsert reassigns unchanged columns when a snapshot is replayed."""
+    prediction = imported(database, pick(), KICKOFF - timedelta(hours=5))
+    finish(database, 2, 1)
+    settle(database)
+    with psycopg.connect(database) as c:
+        assert c.execute(
+            "SELECT effective_fixture_id FROM football.external_prediction_effective "
+            "WHERE prediction_id=%s",
+            (prediction,),
+        ).fetchone() == (FIXTURE,)
+    before = refresh_generation(database, prediction)
+    with psycopg.connect(database) as c:
+        for _ in range(3):
+            c.execute(
+                "UPDATE football.product_fixtures SET status=status,home_score=home_score,"
+                "away_score=away_score,result_score_basis=result_score_basis,"
+                "identity_status=identity_status,kickoff_at=kickoff_at,updated_at=updated_at "
+                "WHERE fixture_id=%s",
+                (FIXTURE,),
+            )
+    assert refresh_generation(database, prediction) == before
+    # A real score correction still reaches the prediction's settlement.
+    finish(database, 2, 2)
     assert refresh_generation(database, prediction) > before

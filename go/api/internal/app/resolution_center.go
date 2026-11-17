@@ -70,7 +70,7 @@ func (application *App) runResolution(response http.ResponseWriter, request *htt
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), resolutionDeadline)
 	defer cancel()
-	result, err := runner.Resolution(ctx, input)
+	result, err := application.executeResolution(ctx, runner, input)
 	if err != nil {
 		application.resolutionBridgeFailure(response, input, err)
 		return

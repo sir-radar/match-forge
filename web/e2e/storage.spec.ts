@@ -1,6 +1,18 @@
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import type { StorageHistoryEntry } from "../lib/storage";
 import fixture from "../test-fixtures/storage-status.json";
+
+const isStorageSummary = (url: URL) => url.pathname === "/v1/admin/storage" && url.searchParams.get("history") === "summary";
+const compactFixture = {
+  ...fixture,
+  history: [{
+    observed_at: fixture.latest.observed_at,
+    free_bytes: fixture.latest.capacity.free_bytes,
+    resource_count: fixture.latest.resources.length,
+    alert_count: fixture.latest.alerts.length,
+  } satisfies StorageHistoryEntry],
+};
 
 function storageCors(baseURL: string | undefined) {
   if (!baseURL) throw new Error("Storage tests require a Playwright base URL");
@@ -8,11 +20,13 @@ function storageCors(baseURL: string | undefined) {
 }
 
 test("storage dry-run protections, keyboard, reflow and accessibility", async ({ page, baseURL }, info) => {
-  await page.route("**/v1/admin/storage", (route) => route.fulfill({ json: fixture, headers: storageCors(baseURL) }));
+  await page.route(isStorageSummary, (route) => route.fulfill({ json: compactFixture, headers: storageCors(baseURL) }));
   await page.goto("/admin/storage");
   const refresh = page.getByRole("button", { name: "Refresh storage status" });
   await refresh.focus(); await page.keyboard.press("Enter");
   await expect(page.getByText("0 bytes")).toBeVisible();
+  const history = page.getByRole("table", { name: "Daily storage review history" });
+  await expect(history.getByRole("cell")).toHaveText(["250 GB", "1", "1"]);
   const resource = page.locator("summary").filter({ hasText: "cluster/football_rehearsal" });
   await resource.focus(); await page.keyboard.press("Enter");
   await expect(page.getByText("Current post-rehearsal recovery is unverified")).toBeVisible();
@@ -51,7 +65,7 @@ const managementInventory = { comparisons: [], inventory: {
 
 test("resource management protects the operating database and gates deletion", async ({ page, baseURL }) => {
   const cors = storageCors(baseURL);
-  await page.route("**/v1/admin/storage", (route) => route.fulfill({ json: fixture, headers: cors }));
+  await page.route(isStorageSummary, (route) => route.fulfill({ json: compactFixture, headers: cors }));
   await page.route("**/v1/admin/storage/resources**", (route) => route.fulfill({ json: managementInventory, headers: cors }));
   await page.route("**/v1/admin/storage/operations", (route) => route.fulfill({ json: { operations: [] }, headers: cors }));
   await page.route("**/v1/admin/storage/actions/preview", (route) => route.fulfill({ headers: cors, json: {
@@ -77,7 +91,7 @@ test("resource management protects the operating database and gates deletion", a
 
 test("five-hour cleanup and maintenance views are accessible and reflow", async ({ page, baseURL }) => {
   const cors = storageCors(baseURL);
-  await page.route("**/v1/admin/storage", (route) => route.fulfill({ json: fixture, headers: cors }));
+  await page.route(isStorageSummary, (route) => route.fulfill({ json: compactFixture, headers: cors }));
   await page.route("**/v1/admin/storage/resources**", (route) => route.fulfill({ json: managementInventory, headers: cors }));
   await page.route("**/v1/admin/storage/operations", (route) => route.fulfill({ json: { operations: [] }, headers: cors }));
   await page.route("**/v1/admin/storage/lifecycle", (route) => route.fulfill({ headers: cors, json: {

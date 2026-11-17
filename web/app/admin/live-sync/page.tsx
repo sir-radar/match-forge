@@ -13,7 +13,7 @@ export const metadata = { title: "Live Sync · MatchForge" };
 export default async function Page() {
   const [providers, status, history] = await Promise.all([
     adminGet("/v1/admin/live-sync/providers?window=24h", parseLiveSyncProviders),
-    adminGet("/v1/admin/sync-runs", parseSyncRuns),
+    adminGet("/v1/admin/sync-runs?include_coverage=false", parseSyncRuns),
     adminGet(`/v1/admin/sync-runs/history?page_size=25&type=${LIVE_HISTORY_TYPES.join(",")}`, parseSyncRunHistory),
   ]);
   if (!providers.ok) return <div className="page"><SectionFailure failure={providers.error} what="Live Sync" /></div>;

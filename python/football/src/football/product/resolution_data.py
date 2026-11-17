@@ -239,14 +239,17 @@ def dataset_detail(connection: Connection[Any], root: Path, key: UUID) -> dict[s
     }
 
 
-def missing_page(connection: Connection[Any], root: Path, query: dict[str, Any]) -> dict[str, Any]:
+def missing_cases(connection: Connection[Any], root: Path) -> list[dict[str, Any]]:
     # The full registered inventory is checked; results are never inferred from an older report.
     # Listing checks presence and size so it stays interactive; hashing every
     # registered file (gigabytes) on each read timed out. Case detail hashes.
     items = []
+    retired = retired_registrations(connection)
     manifests: dict[tuple[Any, ...], Any] = {}
     resolved = str(root.resolve())
     for row in connection.execute(RESOURCE_SELECT + " ORDER BY r.id").fetchall():
+        if retired.get(("source_resources", row[6])) == (row[7], row[8]):
+            continue
         problem = quick_resource_check(resolved, row, manifests)
         if problem is not None:
             items.append(
@@ -262,7 +265,11 @@ def missing_page(connection: Connection[Any], root: Path, query: dict[str, Any])
                     "source_snapshot_id": str(row[11]),
                 }
             )
-    for (key,) in connection.execute("SELECT id FROM football.dataset_versions ORDER BY id"):
+    for key, path, digest in connection.execute(
+        "SELECT id,manifest_path,manifest_sha256 FROM football.dataset_versions ORDER BY id"
+    ):
+        if retired.get(("dataset_versions", key)) == (path, digest):
+            continue
         dataset_check = next(
             (
                 item
@@ -285,6 +292,31 @@ def missing_page(connection: Connection[Any], root: Path, query: dict[str, Any])
                     "reason": dataset_check.failure_reason,
                 }
             )
+    return items
+
+
+def retired_registrations(
+    connection: Connection[Any],
+) -> dict[tuple[str, UUID], tuple[str, str]]:
+    """Only recorded retirements tied to these exact registrations remove active cases."""
+    ready = connection.execute(
+        "SELECT to_regclass('football.recovery_scope_retirements')"
+    ).fetchone()
+    if not ready or not ready[0]:
+        return {}
+    return {
+        (table, key): (path, digest)
+        for table, key, path, digest in connection.execute(
+            """SELECT registration_table,registration_id,registered_path,registered_sha256
+               FROM football.recovery_scope_retirements
+               WHERE registration_table IN ('source_resources','dataset_versions')
+                 AND recorded_at<=transaction_timestamp()"""
+        )
+    }
+
+
+def missing_page(connection: Connection[Any], root: Path, query: dict[str, Any]) -> dict[str, Any]:
+    items = missing_cases(connection, root)
     dispositions = data_dispositions(connection)
     for item in items:
         item["disposition"] = dispositions.get(item["case_key"], "UNREVIEWED")
@@ -298,7 +330,7 @@ def missing_page(connection: Connection[Any], root: Path, query: dict[str, Any])
         "counts": {"BLOCKED": len(filtered)},
         "groups": [],
         "scope": "REGISTERED_FILE_PRESENCE_AND_SIZE; checksums and full dataset integrity "
-        "are verified when a case is opened",
+        "are verified when a case is opened; recorded synthetic retirements are omitted",
     }
 
 

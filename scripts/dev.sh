@@ -3,6 +3,14 @@ set -eu
 
 . ./scripts/toolchain.sh
 
+# Operating services run from release copies managed by the release agent. A
+# development server here would share their ports and database.
+if [ -e .local/release-agent/state.json ] && [ "${MATCHFORGE_DEV_ISOLATED:-}" != true ]; then
+	echo "error: this checkout hosts the operating release state; run make dev in a separate" >&2
+	echo "worktree whose .env uses its own database and ports (MATCHFORGE_DEV_ISOLATED=true)." >&2
+	exit 1
+fi
+
 if [ -f .env ]; then
 	set -a
 	. ./.env

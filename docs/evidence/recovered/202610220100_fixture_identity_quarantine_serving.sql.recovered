@@ -1,0 +1,154 @@
+-- +goose Up
+
+WITH review_candidates AS MATERIALIZED (
+    SELECT DISTINCT ON (fixture.fixture_id)
+           fixture.fixture_id AS member_fixture_id,
+           decision.decision_id,
+           decision.source_snapshot_id,
+           decision.provider_code,
+           decision.provider_match_id,
+           ARRAY(
+               SELECT candidate.fixture_id::uuid
+               FROM jsonb_array_elements_text(
+                   CASE
+                       WHEN decision.candidate_fixture_id IS NOT NULL
+                           THEN jsonb_build_array(decision.candidate_fixture_id::text)
+                       WHEN jsonb_typeof(decision.evidence->'exact_candidates') = 'array'
+                           THEN decision.evidence->'exact_candidates'
+                       ELSE '[]'::jsonb
+                   END
+               ) AS candidate(fixture_id)
+               WHERE candidate.fixture_id::uuid <> fixture.fixture_id
+               ORDER BY candidate.fixture_id::uuid
+           ) AS candidate_fixture_ids
+    FROM football.product_provider_mapping_decisions decision
+    JOIN football.product_provider_fixture_observations observation
+      ON observation.provider_code = decision.provider_code
+     AND observation.provider_match_id = decision.provider_match_id
+     AND observation.source_snapshot_id = decision.source_snapshot_id
+    JOIN football.product_fixtures fixture
+      ON fixture.fixture_id = observation.canonical_fixture_id
+     AND fixture.identity_status = 'PROVISIONAL'
+    WHERE decision.disposition = 'REVIEW_REQUIRED'
+      AND decision.reason IN (
+          'explicit cross-provider evidence required', 'ambiguous exact candidates'
+      )
+      AND NOT EXISTS (
+          SELECT 1
+          FROM football.product_provider_mapping_decisions accepted
+          WHERE accepted.provider_code = decision.provider_code
+            AND accepted.provider_match_id = decision.provider_match_id
+            AND accepted.disposition = 'MANUAL_ACCEPTED'
+            AND accepted.created_at > decision.created_at
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM football.fixture_identity_resolutions resolution
+          WHERE resolution.member_fixture_id = fixture.fixture_id AND resolution.active
+      )
+    ORDER BY fixture.fixture_id, decision.observed_at DESC, decision.decision_id DESC
+), quarantine_evidence AS (
+    SELECT member_fixture_id,
+           jsonb_build_object(
+               'provider_mapping_decision_id', decision_id::text,
+               'source_snapshot_id', source_snapshot_id::text,
+               'provider_code', provider_code,
+               'provider_match_id', provider_match_id,
+               'candidate_fixture_ids', to_jsonb(candidate_fixture_ids::text[]),
+               'member_fixture_ids', jsonb_build_array(member_fixture_id::text),
+               'rule', 'provisional_provider_fixture_exact_context_review_v1'
+           ) AS evidence
+    FROM review_candidates
+    WHERE cardinality(candidate_fixture_ids) > 0
+)
+INSERT INTO football.fixture_identity_resolutions (
+    canonical_real_fixture_id, member_fixture_id, representative_fixture_id,
+    resolution_status, resolution_reason, evidence_json, evidence_sha256,
+    resolution_version, active, created_at
+)
+SELECT member_fixture_id, member_fixture_id, member_fixture_id,
+       'AMBIGUOUS_QUARANTINED', 'PROVISIONAL_PROVIDER_IDENTITY', evidence,
+       encode(sha256(convert_to(evidence::text, 'UTF8')), 'hex'),
+       'OperationalFixtureReviewBackfillV1', true, statement_timestamp()
+FROM quarantine_evidence
+ON CONFLICT (canonical_real_fixture_id, member_fixture_id, resolution_version) DO NOTHING;
+
+CREATE OR REPLACE VIEW football.product_serving_fixtures AS
+SELECT f.fixture_id,
+       COALESCE(competition.competition_id, f.competition_id) AS competition_id,
+       f.home_team_id, f.away_team_id, f.kickoff_at, f.status,
+       f.home_score, f.away_score, f.venue, f.round_name,
+       f.forecast_availability, f.updated_at, f.result_score_basis, f.identity_status
+FROM football.product_effective_fixtures f
+LEFT JOIN LATERAL (
+    SELECT min(cm.competition_id::text)::uuid AS competition_id
+    FROM football.match_provider_mappings mm
+    JOIN football.providers p ON p.id = mm.provider_id
+    JOIN football.product_provider_fixture_observations o
+      ON o.provider_code = p.code AND o.provider_match_id = mm.provider_match_id
+     AND o.canonical_fixture_id = f.fixture_id
+    JOIN football.competition_provider_mappings cm
+      ON cm.provider_id = p.id AND cm.provider_competition_id = o.provider_competition_id
+     AND cm.valid_to IS NULL AND cm.mapping_confidence = 1
+     AND football.product_mapping_trusted('competition', cm.id, cm.competition_id)
+    WHERE f.identity_status = 'PROVISIONAL'
+      AND mm.match_id = f.fixture_id AND mm.valid_to IS NULL
+      AND mm.mapping_confidence = 1
+    HAVING count(DISTINCT cm.competition_id) = 1
+) competition ON true
+WHERE (f.identity_status <> 'PROVISIONAL' OR EXISTS (
+    SELECT 1 FROM football.match_provider_mappings mapping
+    WHERE mapping.match_id = f.fixture_id AND mapping.valid_to IS NULL
+))
+AND NOT EXISTS (
+    SELECT 1 FROM football.fixture_identity_resolutions resolution
+    WHERE resolution.member_fixture_id = f.fixture_id AND resolution.active
+      AND resolution.created_at <= statement_timestamp()
+      AND (
+          (resolution.resolution_status = 'DUPLICATE_RESOLVED'
+           AND resolution.member_fixture_id <> resolution.representative_fixture_id)
+          OR resolution.resolution_status IN (
+              'AMBIGUOUS_QUARANTINED', 'IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'
+          )
+      )
+);
+
+-- +goose Down
+
+UPDATE football.fixture_identity_resolutions
+SET active = false
+WHERE resolution_version = 'OperationalFixtureReviewBackfillV1' AND active;
+
+CREATE OR REPLACE VIEW football.product_serving_fixtures AS
+SELECT f.fixture_id,
+       COALESCE(competition.competition_id, f.competition_id) AS competition_id,
+       f.home_team_id, f.away_team_id, f.kickoff_at, f.status,
+       f.home_score, f.away_score, f.venue, f.round_name,
+       f.forecast_availability, f.updated_at, f.result_score_basis, f.identity_status
+FROM football.product_effective_fixtures f
+LEFT JOIN LATERAL (
+    SELECT min(cm.competition_id::text)::uuid AS competition_id
+    FROM football.match_provider_mappings mm
+    JOIN football.providers p ON p.id = mm.provider_id
+    JOIN football.product_provider_fixture_observations o
+      ON o.provider_code = p.code AND o.provider_match_id = mm.provider_match_id
+     AND o.canonical_fixture_id = f.fixture_id
+    JOIN football.competition_provider_mappings cm
+      ON cm.provider_id = p.id AND cm.provider_competition_id = o.provider_competition_id
+     AND cm.valid_to IS NULL AND cm.mapping_confidence = 1
+     AND football.product_mapping_trusted('competition', cm.id, cm.competition_id)
+    WHERE f.identity_status = 'PROVISIONAL'
+      AND mm.match_id = f.fixture_id AND mm.valid_to IS NULL
+      AND mm.mapping_confidence = 1
+    HAVING count(DISTINCT cm.competition_id) = 1
+) competition ON true
+WHERE (f.identity_status <> 'PROVISIONAL' OR EXISTS (
+    SELECT 1 FROM football.match_provider_mappings mapping
+    WHERE mapping.match_id = f.fixture_id AND mapping.valid_to IS NULL
+))
+AND NOT EXISTS (
+    SELECT 1 FROM football.fixture_identity_resolutions resolution
+    WHERE resolution.member_fixture_id = f.fixture_id AND resolution.active
+      AND resolution.resolution_status = 'DUPLICATE_RESOLVED'
+      AND resolution.member_fixture_id <> resolution.representative_fixture_id
+      AND resolution.created_at <= statement_timestamp()
+);

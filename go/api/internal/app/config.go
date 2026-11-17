@@ -20,13 +20,18 @@ const (
 
 // Config contains the operational API settings owned by this process.
 type Config struct {
-	Address                 string
-	DatabaseURL             string
-	AllowedOrigin           string
-	AdminCLIToken           string
-	PostgresAddress         string
-	RedisAddress            string
-	Version                 string
+	Address         string
+	DatabaseURL     string
+	AllowedOrigin   string
+	AdminCLIToken   string
+	PostgresAddress string
+	RedisAddress    string
+	Version         string
+	DeployedAt      string
+	// ReleaseID and MigrationVersion identify the release agent's deployment;
+	// both are empty outside a controlled release.
+	ReleaseID               string
+	MigrationVersion        string
 	RepoRoot                string
 	DependencyTimeout       time.Duration
 	ReadHeaderTimeout       time.Duration
@@ -100,6 +105,9 @@ func ConfigFromEnv(version string) (Config, error) {
 		PostgresAddress:            postgresAddress,
 		RedisAddress:               redisAddress,
 		Version:                    version,
+		DeployedAt:                 os.Getenv("MATCHFORGE_DEPLOYED_AT"),
+		ReleaseID:                  os.Getenv("MATCHFORGE_RELEASE_ID"),
+		MigrationVersion:           os.Getenv("MATCHFORGE_MIGRATION_VERSION"),
 		RepoRoot:                   repoRoot,
 		DependencyTimeout:          dependencyTimeout,
 		ReadHeaderTimeout:          readHeaderTimeout,

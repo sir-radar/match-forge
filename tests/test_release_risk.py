@@ -1,3 +1,4 @@
+import json
 import subprocess
 from pathlib import Path
 
@@ -98,4 +99,35 @@ def test_review_marks_bulk_backfill_high(tmp_path: Path) -> None:
             },
         )["risk"]
         == "HIGH"
+    )
+
+
+def declared(effect: str, sql: str, **extra: object) -> str:
+    header = {"effect": effect, "previous_build_compatible": True, "reason": "Reviewed.", **extra}
+    header_line = f"-- matchforge-release: {json.dumps(header)}\n"
+    return f"{header_line}-- +goose Up\n{sql}\n-- +goose Down\nSELECT 1;\n"
+
+
+def test_reviewed_migration_declarations_cannot_understate_sql(tmp_path: Path) -> None:
+    deployed = baseline(tmp_path)
+    path = "infrastructure/migrations/202611170001_test.sql"
+    write(tmp_path, path, declared("ADDITIVE_MIGRATION", "CREATE TABLE football.t (id int);"))
+    result = classify(tmp_path, deployed, commit(tmp_path))
+    assert result["risk"] == "MODERATE"
+    assert result["migration_effects"]["202611170001"]["effect"] == "ADDITIVE_MIGRATION"
+    write(tmp_path, path, declared("ADDITIVE_MIGRATION", "UPDATE football.t SET id = 1;"))
+    assert classify(tmp_path, deployed, commit(tmp_path))["risk"] == "UNKNOWN"
+    write(tmp_path, path, declared("DATA_MUTATION", "UPDATE football.t SET id = 1;"))
+    result = classify(tmp_path, deployed, commit(tmp_path))
+    assert (
+        result["risk"] == "HIGH"
+        and result["migration_effects"]["202611170001"]["effect"] == "DATA_MUTATION"
+    )
+    write(tmp_path, path, declared("DESTRUCTIVE", "DROP TABLE football.t;"))
+    assert classify(tmp_path, deployed, commit(tmp_path))["risk"] == "UNKNOWN"
+    write(tmp_path, path, declared("DESTRUCTIVE", "DROP TABLE football.t;", irreversible=True))
+    assert classify(tmp_path, deployed, commit(tmp_path))["risk"] == "HIGH"
+    write(tmp_path, path, "-- +goose Up\nTRUNCATE football.t;\n-- +goose Down\nSELECT 1;")
+    assert (
+        classify(tmp_path, deployed, commit(tmp_path))["migration_effects"]["202611170001"] is None
     )
