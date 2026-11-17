@@ -5,13 +5,15 @@ on:
   push:
     branches:
       - main
+  schedule:
+    - cron: '13 3 * * 0'
 
 permissions:
   contents: read
 
 concurrency:
   # Only newer revisions of the same PR can supersede a run.
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -19,18 +21,24 @@ jobs:
     name: Classify changes
     runs-on: ubuntu-24.04
     outputs:
-      code_changed: ${{ steps.classify.outputs.code_changed }}
+      plan: ${{ steps.classify.outputs.plan }}
+      go_checks: ${{ steps.classify.outputs.go_checks }}
+      numerical: ${{ steps.classify.outputs.numerical }}
+      reason: ${{ steps.classify.outputs.reason }}
 
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Fetch comparison commit
+        if: github.event_name != 'schedule'
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
@@ -41,7 +49,8 @@ jobs:
           fi
 
           if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-            git fetch --no-tags --depth=1 origin "$BASE_SHA" ||
+            git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+              fetch --no-tags --depth=1 origin "$BASE_SHA" ||
               printf '::warning::Comparison commit unavailable; running full CI.\n'
           fi
 
@@ -50,15 +59,32 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: bash .github/scripts/classify-changes.sh "$BASE_SHA" >> "$GITHUB_OUTPUT"
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          case "$EVENT_NAME" in
+            pull_request) mode=pr ;;
+            push) mode=main ;;
+            schedule) mode=scheduled ;;
+            *) exit 1 ;;
+          esac
+          bash .github/scripts/classify-changes.sh "$BASE_SHA" "$mode" >> "$GITHUB_OUTPUT"
 
       - name: Check documentation hygiene
         run: python3 scripts/check_docs.py
 
-  python-unit:
+      # The Python suite already runs the repository boundary check.
+      - name: Check architecture boundaries
+        if: steps.classify.outputs.plan != '[]' && !contains(fromJSON(steps.classify.outputs.plan), 'python')
+        run: python3 -m scripts.check_architecture_boundaries
+
+      - name: Check shell script syntax
+        if: steps.classify.outputs.plan != '[]'
+        run: make lint-shell
+
+  python:
+    name: Python checks
     needs: changes
-    if: needs.changes.outputs.code_changed == 'true'
-    name: Python unit and coverage
+    if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'python')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
 
@@ -69,27 +95,66 @@ jobs:
           persist-credentials: false
 
       - name: Set up locked Python environment
+        id: python-setup
         uses: ./.github/actions/setup-python
+
+      - name: "Cache (uv packages): ${{ steps.python-setup.outputs.cache-hit == 'true' && 'hit' || 'miss' }}"
+        run: ':'
+
+      - name: "Cache (uv Python): ${{ steps.python-setup.outputs.python-cache-hit == 'true' && 'hit' || 'miss' }}"
+        run: ':'
+
+      # Same policy as the frontend inventory below: advisories are recorded and
+      # surfaced as warnings; only a failed audit run stops the job.
+      - name: Record locked Python dependency advisory inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .local/dependency-audit
+          set +e
+          uv audit --locked --output-format json > .local/dependency-audit/python.json
+          audit_exit=$?
+          set -e
+          printf '%s\n' "$audit_exit" > .local/dependency-audit/python-exit-code.txt
+          if [[ "$audit_exit" -gt 1 ]]; then
+            exit "$audit_exit"
+          fi
+          jq -r '.vulnerabilities[] | "::warning title=Dependency advisory::\(.id): \(.dependency.name) \(.dependency.version); see retained audit artifact and reviewed operational disposition."' .local/dependency-audit/python.json
+          jq -c '.summary' .local/dependency-audit/python.json
+
+      - name: Retain dependency advisory inventory
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          save-cache: 'false'
+          name: dependency-audit-python
+          path: .local/dependency-audit
+          retention-days: 7
+
+      - name: Check Python formatting, types and project status
+        run: make format-check-python lint-python project-status-check
+
+      - name: Build Python distribution
+        run: make build-python
 
       - name: Run Python unit tests and enforce coverage
         env:
-          PYTEST_ADDOPTS: --durations=10
-        run: make test-coverage
+          NUMERICAL: ${{ needs.changes.outputs.numerical }}
+        run: |
+          case "$NUMERICAL" in
+            true) export PYTEST_ADDOPTS='--durations=10 -rs' ;;
+            false) export PYTEST_ADDOPTS='--durations=10 -rs -m "not numerical"' ;;
+            *) exit 1 ;;
+          esac
+          make test-coverage
 
-  build:
+  go:
+    name: Go checks and integration build
     needs: changes
-    if: needs.changes.outputs.code_changed == 'true'
-    name: Build and static checks
+    if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'go')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
 
     env:
-      # rust-toolchain.toml pins the macOS arm64 target.
-      # Override only the channel selector on Linux CI.
-      RUSTUP_TOOLCHAIN: 1.97.1
-      # Match scripts/toolchain.sh for both tool installation and checks.
       GOCACHE: ${{ github.workspace }}/.local/go-cache
       GOMODCACHE: ${{ github.workspace }}/.local/go-mod-cache
       GOLANGCI_LINT_CACHE: ${{ github.workspace }}/.local/golangci-lint-cache
@@ -110,6 +175,7 @@ jobs:
       # Save refreshed build results per revision; restore dependencies first
       # from the same lock files, then from the same toolchain.
       - name: Restore project Go caches
+        id: go-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -121,43 +187,80 @@ jobs:
             project-go-${{ runner.os }}-${{ runner.arch }}-1.27.3-${{ hashFiles('go/api/go.mod', 'go/api/go.sum') }}-
             project-go-${{ runner.os }}-${{ runner.arch }}-1.27.3-
 
-      - name: Install checksum-pinned Restic
-        run: python3 scripts/install_restic.py
+      - name: "Cache (Go project): ${{ steps.go-cache.outputs.cache-hit == 'true' && 'hit' || steps.go-cache.outputs.cache-hit == 'false' && 'fallback' || 'miss' }}"
+        run: ':'
 
-      - name: Restore pinned Go tools
-        id: go-tools-cache
+      - name: Restore pinned Goose
+        if: (contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-a') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-b') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live'))
+        id: goose-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: |
-            .tools/bin/goose
-            .tools/bin/golangci-lint
-          key: go-tools-${{ runner.os }}-${{ runner.arch }}-go-1.27.3-goose-3.27.1-golangci-lint-2.11.4
+          path: .tools/bin/goose
+          key: go-tools-${{ runner.os }}-${{ runner.arch }}-go-1.27.3-goose-3.27.1
 
-      - name: Install pinned Go tools
-        if: steps.go-tools-cache.outputs.cache-hit != 'true'
-        shell: bash
+      - name: Install pinned Goose
+        if: (contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-a') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-b') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live')) && steps.goose-cache.outputs.cache-hit != 'true'
         env:
           GOBIN: ${{ github.workspace }}/.tools/bin
-        run: |
-          set -euo pipefail
+        run: go install github.com/pressly/goose/v3/cmd/goose@v3.27.1
 
-          mkdir -p "$GOBIN"
+      - name: Restore pinned Go linter
+        if: needs.changes.outputs.go_checks == 'true'
+        id: go-lint-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .tools/bin/golangci-lint
+          key: go-tools-${{ runner.os }}-${{ runner.arch }}-go-1.27.3-golangci-lint-2.11.4
 
-          go install github.com/pressly/goose/v3/cmd/goose@v3.27.1 &
-          goose_pid=$!
+      - name: Install pinned Go linter
+        if: needs.changes.outputs.go_checks == 'true' && steps.go-lint-cache.outputs.cache-hit != 'true'
+        env:
+          GOBIN: ${{ github.workspace }}/.tools/bin
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4
 
-          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4 &
-          lint_pid=$!
+      - name: Build Go binaries
+        run: make build-go
 
-          goose_status=0
-          lint_status=0
+      - name: Validate migration files
+        if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-a')
+        run: make lint-migrations
 
-          wait "$goose_pid" || goose_status=$?
-          wait "$lint_pid" || lint_status=$?
+      - name: Package integration build
+        if: (contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-a') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-b') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live'))
+        run: tar -czf .local/ci-integration.tar.gz .local/bin/football-api .local/bin/matchforge-storage .tools/bin/goose
 
-          if (( goose_status != 0 || lint_status != 0 )); then
-            exit 1
-          fi
+      - name: Upload integration build
+        if: (contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-a') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-b') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live'))
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ci-integration
+          path: .local/ci-integration.tar.gz
+          if-no-files-found: error
+          include-hidden-files: true
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+
+      - name: Check Go formatting, lint and unit tests
+        if: needs.changes.outputs.go_checks == 'true'
+        run: make format-check-go lint-go test-go
+
+  rust:
+    name: Rust checks
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'rust')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    env:
+      # rust-toolchain.toml pins the macOS arm64 target.
+      RUSTUP_TOOLCHAIN: 1.97.1
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install Rust 1.97.1 when needed
         shell: bash
@@ -183,34 +286,37 @@ jobs:
           fi
 
       - name: Restore Rust build cache
+        id: rust-cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           shared-key: rust-1.97.1
           cache-on-failure: true
 
-      - name: Set up locked Python environment
-        uses: ./.github/actions/setup-python
+      - name: "Cache (Rust exact): ${{ steps.rust-cache.outputs.cache-hit == 'true' && 'hit' || 'miss' }}"
+        run: ':'
 
-      # Same policy as the frontend inventory below: advisories are recorded and
-      # surfaced as warnings; only a failed audit run stops the job.
-      - name: Record locked Python dependency advisory inventory
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p .local/dependency-audit
-          set +e
-          uv audit --locked --output-format json > .local/dependency-audit/python.json
-          audit_exit=$?
-          set -e
-          printf '%s\n' "$audit_exit" > .local/dependency-audit/python-exit-code.txt
-          if [[ "$audit_exit" -gt 1 ]]; then
-            exit "$audit_exit"
-          fi
-          jq -r '.vulnerabilities[] | "::warning title=Dependency advisory::\(.id): \(.dependency.name) \(.dependency.version); see retained audit artifact and reviewed operational disposition."' .local/dependency-audit/python.json
-          jq -c '.summary' .local/dependency-audit/python.json
+      - name: Check Rust formatting, lint, unit tests and build
+        run: make format-check-rust lint-rust test-rust build-rust
+
+  frontend:
+    name: Frontend checks and build
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'frontend')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Set up locked frontend environment
+        id: frontend-setup
         uses: ./.github/actions/setup-frontend
+
+      - name: "Cache (pnpm): ${{ steps.frontend-setup.outputs.cache-hit == 'true' && 'hit' || 'miss' }}"
+        run: ':'
 
       - name: Record locked dependency advisory inventory
         shell: bash
@@ -240,35 +346,17 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: dependency-audit
+          name: dependency-audit-frontend
           path: .local/dependency-audit
           retention-days: 7
 
-      - name: Check format, lint, architecture and project status
-        run: make format-check lint architecture-check project-status-check web-lint
+      - name: Check frontend lint, types, unit tests and build
+        run: make web-lint web-test web-build
 
-      - name: Run Rust, Go and frontend unit tests
-        run: make test-native web-test
-
-      - name: Build Python, Rust, Go and frontend
-        run: make build web-build
-
-      - name: Package integration and frontend builds
+      - name: Package frontend build
         run: |
-          tar -czf .local/ci-integration.tar.gz \
-            .local/bin/football-api .local/bin/matchforge-storage .tools/bin/goose .tools/bin/restic
+          mkdir -p .local
           tar --exclude=web/.next/cache -czf .local/ci-frontend.tar.gz web/.next
-
-      - name: Upload integration build
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ci-integration
-          path: .local/ci-integration.tar.gz
-          if-no-files-found: error
-          include-hidden-files: true
-          compression-level: 0
-          overwrite: true
-          retention-days: 7
 
       - name: Upload frontend build
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -281,113 +369,9 @@ jobs:
           overwrite: true
           retention-days: 7
 
-  integration:
-    needs: build
-    name: Integration (${{ matrix.shard }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [storage, browser]
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-
-      - name: Install Go 1.27.3
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version: '1.27.3'
-          cache: false
-
-      - name: Restore project Go caches
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            .local/go-cache
-            .local/go-mod-cache
-            .local/golangci-lint-cache
-          key: project-go-${{ runner.os }}-${{ runner.arch }}-1.27.3-${{ hashFiles('go/api/go.mod', 'go/api/go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            project-go-${{ runner.os }}-${{ runner.arch }}-1.27.3-${{ hashFiles('go/api/go.mod', 'go/api/go.sum') }}-
-            project-go-${{ runner.os }}-${{ runner.arch }}-1.27.3-
-
-      - name: Set up locked Python environment
-        uses: ./.github/actions/setup-python
-        with:
-          save-cache: 'false'
-
-      - name: Download integration build
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: ci-integration
-          path: .local
-
-      - name: Unpack integration build
-        run: tar -xzf .local/ci-integration.tar.gz
-
-      - name: Set up locked frontend environment
-        if: matrix.shard == 'browser'
-        uses: ./.github/actions/setup-frontend
-
-      - name: Download frontend build
-        if: matrix.shard == 'browser'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: ci-frontend
-          path: .local
-
-      - name: Unpack frontend build
-        if: matrix.shard == 'browser'
-        run: tar -xzf .local/ci-frontend.tar.gz
-
-      - name: Install Playwright system packages
-        if: matrix.shard == 'browser'
-        timeout-minutes: 15
-        working-directory: web
-        run: bash ../.github/scripts/install-playwright-deps.sh chromium
-
-      - name: Install Playwright browsers
-        if: matrix.shard == 'browser'
-        timeout-minutes: 4
-        working-directory: web
-        run: pnpm exec playwright install --only-shell chromium
-
-      - name: Create ephemeral CI environment
-        id: integration-env
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-
-          postgres_password="$(openssl rand -hex 24)"
-          printf '::add-mask::%s\n' "$postgres_password"
-          {
-            printf 'POSTGRES_DB=football_ci\n'
-            printf 'POSTGRES_USER=football_ci\n'
-            printf 'POSTGRES_PASSWORD=%s\n' "$postgres_password"
-            printf 'POSTGRES_PORT=55433\n'
-            printf 'REDIS_PORT=56379\n'
-            printf 'DATABASE_URL=postgresql://football_ci:%s@127.0.0.1:55433/football_ci?sslmode=disable\n' "$postgres_password"
-            printf 'POSTGRES_ADDR=127.0.0.1:55433\n'
-            printf 'REDIS_ADDR=127.0.0.1:56379\n'
-          } > .env
-
-      - name: Run isolated database integration shard
-        env:
-          INTEGRATION_SHARD: ${{ matrix.shard }}
-          PYTEST_ADDOPTS: --durations=0 --durations-min=1.0
-        run: make integration-check
-
-      - name: Tear down integration services
-        if: always() && steps.integration-env.outcome == 'success'
-        run: docker compose down --volumes
-
   browser:
-    needs: build
+    needs: [changes, frontend]
+    if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'browser')
     name: Standalone browser and accessibility checks
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -399,7 +383,11 @@ jobs:
           persist-credentials: false
 
       - name: Set up locked frontend environment
+        id: frontend-setup
         uses: ./.github/actions/setup-frontend
+
+      - name: "Cache (pnpm): ${{ steps.frontend-setup.outputs.cache-hit == 'true' && 'hit' || 'miss' }}"
+        run: ':'
 
       - name: Download frontend build
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -424,31 +412,72 @@ jobs:
         working-directory: web
         run: pnpm test:e2e
 
+  storage-a:
+    name: Integration (storage-a)
+    needs: [changes, go]
+    if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-a')
+    uses: ./.github/workflows/ci-integration.yml
+    with:
+      shard: storage-a
+
+  storage-b:
+    name: Integration (storage-b)
+    needs: [changes, go]
+    if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-b')
+    uses: ./.github/workflows/ci-integration.yml
+    with:
+      shard: storage-b
+
+  live:
+    name: Integration (live)
+    needs: [changes, go, frontend]
+    if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live')
+    uses: ./.github/workflows/ci-integration.yml
+    with:
+      shard: live
+
+  rehearsal:
+    name: Scheduled PITR and retention rehearsal
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'rehearsal')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Run the retention and archive-failure rehearsal in a disposable container
+        shell: bash
+        run: |
+          set -euo pipefail
+          postgres_image=$(awk '/image: postgres:/ { print $2 }' compose.yaml)
+          test -n "$postgres_image"
+          {
+            printf 'FROM %s\n' "$postgres_image"
+            printf '%s\n' 'RUN apt-get update && apt-get install -y --no-install-recommends pgbackrest=2.60.0-1.pgdg12+1 && rm -rf /var/lib/apt/lists/*'
+          } | docker build -t matchforge-pitr-ci -
+          docker run --rm --network none --tmpfs /tmp:rw,size=1g,mode=1777 \
+            --user postgres --entrypoint sh -i matchforge-pitr-ci \
+            -s -- --retention < scripts/rehearse_pitr.sh
+
   check:
-    name: Deterministic checks
-    needs: [changes, python-unit, build, integration, browser]
-    if: always()
+    # Scheduled results must never satisfy the release agent's check on main.
+    name: ${{ github.event_name == 'schedule' && 'Scheduled verification' || 'Deterministic checks' }}
+    needs: [changes, python, go, rust, frontend, browser, live, storage-a, storage-b, rehearsal]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Verify required jobs
-        shell: bash
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Verify required jobs (${{ needs.changes.outputs.reason }})
         env:
-          CLASSIFICATION: ${{ needs.changes.result }}
-          CODE_CHANGED: ${{ needs.changes.outputs.code_changed }}
-          PYTHON_RESULT: ${{ needs.python-unit.result }}
-          BUILD_RESULT: ${{ needs.build.result }}
-          INTEGRATION_RESULT: ${{ needs.integration.result }}
-          BROWSER_RESULT: ${{ needs.browser.result }}
-        run: |
-          if [[ "$CLASSIFICATION" != success ]]; then
-            exit 1
-          fi
-          case "$CODE_CHANGED" in
-            true) expected=success ;;
-            false) expected=skipped ;;
-            *)     exit 1 ;;
-          esac
-          for result in "$PYTHON_RESULT" "$BUILD_RESULT" "$INTEGRATION_RESULT" "$BROWSER_RESULT"; do
-            [[ "$result" == "$expected" ]] || exit 1
-          done
+          CI_NEEDS: ${{ toJSON(needs) }}
+          CI_EVENT: ${{ github.event_name }}
+        run: python3 scripts/check_ci_plan.py

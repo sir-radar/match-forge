@@ -1,5 +1,9 @@
 name: Set up locked frontend environment
 description: Install pinned Node.js, pnpm, and locked frontend dependencies
+outputs:
+  cache-hit:
+    description: Cache result from the pinned setup action
+    value: ${{ steps.setup.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -9,6 +13,7 @@ runs:
         version: 10.19.0
 
     - name: Install Node.js 24
+      id: setup
       uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
         node-version: '24'

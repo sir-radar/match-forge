@@ -272,13 +272,7 @@ def test_parameters_stay_within_the_exhaustive_bound() -> None:
                 assert abs(value) <= 10
 
 
-@settings(max_examples=60, deadline=None)
-@given(
-    st.lists(st.floats(min_value=0.0, max_value=1.0), min_size=36, max_size=36).filter(
-        lambda values: sum(values) > 0.1
-    )
-)
-def test_random_censored_grids_keep_probability_invariants(values: list[float]) -> None:
+def _assert_censored_grid_invariants(values: list[float]) -> None:
     total = math.fsum(values)
     cells = []
     for index, value in enumerate(values):
@@ -291,6 +285,29 @@ def test_random_censored_grids_keep_probability_invariants(values: list[float]) 
             assert all(0 <= b["lower"] <= b["upper"] <= 1 + 1e-12 for b in settlements.values())
             assert math.fsum(b["lower"] for b in settlements.values()) <= 1 + 1e-9
             assert math.fsum(b["upper"] for b in settlements.values()) >= 1 - 1e-9
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        [1.0] * 36,
+        # Concentrate unequal mass into an exact cell and one- and two-sided open buckets.
+        [float({0: 1, 5: 2, 30: 3, 35: 7}.get(index, 0)) for index in range(36)],
+    ],
+)
+def test_fixed_censored_grids_keep_probability_invariants(values: list[float]) -> None:
+    _assert_censored_grid_invariants(values)
+
+
+@pytest.mark.numerical
+@settings(max_examples=60, deadline=None)
+@given(
+    st.lists(st.floats(min_value=0.0, max_value=1.0), min_size=36, max_size=36).filter(
+        lambda values: sum(values) > 0.1
+    )
+)
+def test_random_censored_grids_keep_probability_invariants(values: list[float]) -> None:
+    _assert_censored_grid_invariants(values)
 
 
 def test_team_markets_use_their_own_side() -> None:
