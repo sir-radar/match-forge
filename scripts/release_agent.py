@@ -168,6 +168,7 @@ class Config:
     required_checks: tuple[str, ...] = ()
     branch: str = "main"
     verify_timeout_seconds: int = 240
+    drain_timeout_seconds: int = 300
     max_attempts: int = 3
     retry_seconds: int = 300
     restore_reserve_bytes: int = 20 * 1024**3
@@ -194,6 +195,7 @@ class Config:
             required_checks=tuple(value.get("required_checks", ())),
             branch=value.get("branch", "main"),
             verify_timeout_seconds=int(value.get("verify_timeout_seconds", 240)),
+            drain_timeout_seconds=int(value.get("drain_timeout_seconds", 300)),
             max_attempts=int(value.get("max_attempts", 3)),
             retry_seconds=int(value.get("retry_seconds", 300)),
             restore_reserve_bytes=int(value.get("restore_reserve_bytes", 20 * 1024**3)),
@@ -1785,13 +1787,14 @@ class Agent:
         added = record.get("added_migrations", [])
         pending = [v for v in added if v not in self.database.applied()]
         if pending:
-            if self.database.busy():
-                raise Block("Mutating work or a migration lock is active; migration waits.")
-            if record["writers_fenced"]:
+            if record["writers_fenced"] and not record.get("api_stopped"):
                 self.services.stop("api")
+                record["api_stopped"] = True
                 self.event(
                     record, "WRITERS_FENCED", "Stopped the API before an incompatible migration."
                 )
+            if self.database.busy():
+                self.drain_writers(record)
             self.database.migrate(self.release_dir(record["sha"]))
             applied = self.database.applied()
             if any(v not in applied for v in added):
@@ -1805,6 +1808,37 @@ class Agent:
             self.state["schema_sha"] = record["sha"]
         record["migration_version"] = max(self.database.applied(), default=None)
 
+    def drain_writers(self, record: dict[str, Any]) -> None:
+        """Pause the API's background work so a migration is never starved.
+
+        Scheduled syncs run inside the API most of the time, so waiting for a
+        quiet moment can wait forever. Stopping the API interrupts its runs the
+        same way every deploy does, and they run again on schedule. The deploy
+        step starts the API on the new release. If other work keeps the
+        database busy past the drain timeout, the API is restarted on the
+        current release and the step retries next cycle.
+        """
+        if not record.get("api_stopped"):
+            self.services.stop("api")
+            record["api_stopped"] = True
+            self.event(
+                record, "WRITERS_PAUSED", "Stopped the API so running work drains before migrating."
+            )
+            self.save()
+        for _ in range(max(1, self.config.drain_timeout_seconds // 5)):
+            if not self.database.busy():
+                return
+            self.sleep(5)
+        if self.database.busy():
+            if not record["writers_fenced"]:
+                self.services.restart("api")
+                record["api_stopped"] = False
+            raise Block(
+                "Database work outside the API is still active"
+                f" {self.config.drain_timeout_seconds} s after pausing the API;"
+                " migration retries next cycle."
+            )
+
     def after_failed_migration(self, record: dict[str, Any]) -> None:
         """Goose applies each file in its own transaction; restore service on what remains."""
         applied = set(self.database.applied())
@@ -1812,8 +1846,9 @@ class Agent:
         record["migrations_landed"] = landed
         effects = record.get("migration_effects", {})
         if all(effects[str(v)]["previous_build_compatible"] for v in landed):
-            if record.get("writers_fenced"):
+            if record.get("api_stopped") or record.get("writers_fenced"):
                 self.services.restart("api")
+                record["api_stopped"] = False
             record["gates"]["recovery"] = "PREVIOUS_RELEASE_SERVING"
         else:
             self.state["schema_sha"] = record["sha"]

@@ -127,7 +127,7 @@ every step is idempotent.
 | Prepare | `prepare_release.sh` from the mirror; writes `.build/authorization.json` | Sets an incomplete build aside and retries with backoff, then fails |
 | Assess | `release_risk` with the merged PR as the code review; migration ledger check | Undeclared data changes fail; an unexplained ledger blocks |
 | Backup | Encrypted, checksum-verified release point when migrations exist | Blocks while no destination is reachable or a capacity limit holds |
-| Migrate | Goose from the release copy, after a busy-work check | Keeps or restarts the previous release; fails the commit |
+| Migrate | Goose from the release copy. If work is running, the API is stopped first so its scheduled syncs drain (`drain_timeout_seconds`, 300) | Keeps or restarts the previous release; fails the commit. Work outside the API that outlasts the drain restarts the API and blocks until the next cycle |
 | Deploy | Points `current` at the release and restarts both services | Retries, then recovers as below |
 | Verify | `/readyz`, API `/version` and web `/api/version` report the SHA and release ID | Rolls back when safe, otherwise requires a forward fix |
 
@@ -177,6 +177,14 @@ New versions must sort after every applied version.
 - Additive migrations need a checksum-verified release point. Data mutation and
   destructive migrations also need an isolated restore rehearsal in a
   network-less PostgreSQL container that matches tables and the migration ledger.
+- Scheduled syncs run inside the API most of the time (91 % of one measured
+  hour), so a migration never waits for a quiet moment. When work is running,
+  the agent stops the API, which interrupts its runs as every deploy does (they
+  run again on schedule), waits for the database to be quiet, migrates and then
+  deploys, which starts the API on the new release. The API is down for the
+  drain, the migration and the restart; the web app stays up. Before this, a
+  release waited 52 minutes at the migrate step on 17 November 2026 until the
+  API was stopped by hand.
 - `previous_build_compatible: false` stops the API before migrating and makes
   application rollback unavailable. A failure then needs a forward fix, which
   the next merge releases automatically. Reverse migrations never run.
