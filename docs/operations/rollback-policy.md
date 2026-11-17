@@ -128,11 +128,15 @@ every step is idempotent.
 | Verify | `/readyz`, API `/version` and web `/api/version` report the SHA | Rolls back when safe, otherwise requires a forward fix |
 
 Each build starts from a fresh clone of the merged commit. The uv, Go module
-and Go build caches are shared by every release in `RELEASES_ROOT/.cache`
-(`MATCHFORGE_CACHE_ROOT`), so a build downloads only new or changed
-dependencies. `uv.lock` hashes and `go.sum` still verify every download, and Go
-keys its build cache by content, so a shared cache cannot change what is
-built. Development checkouts keep their own caches in `.local/`.
+and Go build caches and the Cargo target directory are shared by every
+release in `RELEASES_ROOT/.cache` (`MATCHFORGE_CACHE_ROOT`). pnpm and Cargo
+already download into their global stores. A build therefore downloads and
+compiles only new or changed dependencies, as each lockfile (`uv.lock`,
+`go.sum`, `pnpm-lock.yaml`, `Cargo.lock`) requires, and verifies every
+download against it. Go and Cargo key cached builds by their inputs, so a
+shared cache cannot change what is built. Development checkouts keep their own
+caches in `.local/` and `target/`. The shared caches are not pruned
+automatically.
 
 A failed or blocked step is never recorded as successful. Admin → Releases
 streams the state over Server-Sent Events: running version, latest merge,
