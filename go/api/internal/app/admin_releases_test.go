@@ -201,3 +201,51 @@ func TestReleaseRoutesAreAdminOnlyAndStreamChanges(t *testing.T) {
 		t.Fatalf("stream: %q", recorder.Body.String())
 	}
 }
+
+const releaseObservabilityState = `{
+  "updated_at": "2026-11-17T10:00:00Z",
+  "running": {"sha": "%[1]s", "release_id": "r1", "verified": true},
+  "agent": {"last_cycle_at": "2026-11-17T10:00:30Z"},
+  "releases": [
+    {"release_id": "r3", "sha": "%[1]s", "kind": "MERGE", "state": "BLOCKED_ENVIRONMENT", "step": "ASSESS",
+     "gates": {"ci": "PASS"}, "blocked_reason": "Configuration needed before release: DATABASE_URL.",
+     "environment": {"status": "BLOCKED", "checked_at": "2026-11-17T10:00:30Z", "scopes": ["build", "runtime"],
+       "problems": [{"name": "DATABASE_URL", "scope": "runtime", "problem": "MISSING", "services": ["api"], "instruction": "Set DATABASE_URL."}],
+       "build_variables": ["NEXT_PUBLIC_API_BASE_URL"], "build_fingerprint": "f00d", "retry": "Checked again every release cycle (about 60 s)."},
+     "migration_effects": {"202611200300": {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Trigger guards."}},
+     "migration_analysis": {"202611200300": {"detected_effect": "BEHAVIOR_CHANGE", "immediate_data_change": false, "runtime_behavior_change": true,
+       "findings": [%[2]s]}},
+     "timings": {"PREPARE": 312.4, "ASSESS": 2.1},
+     "backup_point": {"snapshot_id": "s", "bytes": 30341515266, "restore_rehearsal": {"status": "PASS", "duration_seconds": 400.5, "mode": "STAGED_PARALLEL", "jobs": 4, "fallback": null},
+       "timings": {"dump_and_upload_seconds": 300.1, "stage_and_checksum_seconds": 250.2, "archive_list_seconds": 0.4, "restore_seconds": 400.5,
+         "restore_plan": {"mode": "STAGED_PARALLEL", "jobs": 4, "reason": null, "archive_bytes": 30341515266, "free_bytes": 257000000000, "required_bytes": 121000000000}}},
+     "duration_seconds": 1500.2}
+  ]
+}`
+
+func TestReleaseProjectionReportsEnvironmentMigrationAnalysisAndTimings(t *testing.T) {
+	serving := strings.Repeat("a", 40)
+	finding := `{"line": 1, "effect": "BEHAVIOR_CHANGE", "timing": "RUNTIME", "statement": "CREATE TRIGGER", "reason": "Trigger."}`
+	findings := strings.TrimSuffix(strings.Repeat(finding+",", releaseFindingLimit+5), ",")
+	body := strings.NewReplacer("%[1]s", serving, "%[2]s", findings).Replace(releaseObservabilityState)
+	view := projectReleases([]byte(body), serving, time.Date(2026, 11, 17, 10, 1, 0, 0, time.UTC))
+	record := view.Releases[0]
+	if record.State != "BLOCKED_ENVIRONMENT" || record.Environment == nil || record.Environment.Problems[0].Name != "DATABASE_URL" {
+		t.Fatalf("environment block not projected: %+v", record.Environment)
+	}
+	analysis := record.MigrationAnalysis["202611200300"]
+	if analysis == nil || analysis.ImmediateDataChange || len(analysis.Findings) != releaseFindingLimit {
+		t.Fatalf("migration analysis not projected or bounded: %+v", analysis)
+	}
+	if record.MigrationEffects["202611200300"].Effect != "BEHAVIOR_CHANGE" || record.Timings["PREPARE"] != 312.4 || *record.DurationSeconds != 1500.2 {
+		t.Fatalf("effects or timings not projected: %+v", record)
+	}
+	point := record.BackupPoint
+	if point.Timings == nil || point.Timings.RestorePlan.Jobs != 4 || point.RestoreRehearsal.Mode != "STAGED_PARALLEL" || point.Timings.ChecksumReadSeconds != nil {
+		t.Fatalf("backup timings not projected: %+v", point.Timings)
+	}
+	encoded, _ := json.Marshal(view)
+	if strings.Contains(string(encoded), "build_fingerprint") {
+		t.Fatal("the build fingerprint is agent-internal and must not be projected")
+	}
+}
