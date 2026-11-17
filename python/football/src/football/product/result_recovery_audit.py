@@ -35,6 +35,7 @@ from football.product.result_recovery import (
     _EXACT_MAPPING,
     OUTSIDE_WINDOW,
     RECOVERY_PROVIDERS,
+    RESULT_UNAVAILABLE,
     retained_replay_identity_refused,
 )
 
@@ -64,6 +65,7 @@ PATHS: dict[str, tuple[str, str]] = {
     "RESULT_CONFLICT": ("CONFLICTING_EVIDENCE", "REVIEW_EVIDENCE"),
     "IDENTITY_NOT_VERIFIED": ("IDENTITY_BLOCKED", "REVIEW_IDENTITY"),
     "PROVIDER_WINDOW_EXPIRED": ("PROVIDER_RESTRICTED", "SUBMIT_VERIFIED_EVIDENCE"),
+    "RECOVERY_HORIZON_REACHED": ("RESULT_UNAVAILABLE", "SUBMIT_VERIFIED_EVIDENCE"),
     "NO_RECOVERY_ROUTE": ("SOURCE_UNAVAILABLE", "SUBMIT_VERIFIED_EVIDENCE"),
     "AUTOMATIC_RECOVERY_ACTIVE": ("RECOVERABLE", "RECHECK"),
     "AWAITING_FIRST_CHECK": ("RECOVERABLE", "RECHECK"),
@@ -219,6 +221,10 @@ def _route_path(fixture: Unresolved, outcomes: set[str]) -> str:
     routed_states = [s for s in fixture.states if s["provider"] in routed]
     if len(routed_states) == len(routed) and _window_expired(routed_states):
         return "PROVIDER_WINDOW_EXPIRED"
+    if len(routed_states) == len(routed) and all(
+        s["outcome"] == RESULT_UNAVAILABLE for s in routed_states
+    ):
+        return "RECOVERY_HORIZON_REACHED"
     return "AUTOMATIC_RECOVERY_ACTIVE" if outcomes else "AWAITING_FIRST_CHECK"
 
 

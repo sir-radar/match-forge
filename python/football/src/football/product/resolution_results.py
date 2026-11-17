@@ -25,6 +25,7 @@ CLASSIFICATION = """CASE
     WHEN 'IDENTITY_UNRESOLVED'=ANY(s.outcomes) THEN 'IDENTITY_NOT_VERIFIED'
     WHEN s.checked=0 THEN 'NOT_YET_CHECKED'
     WHEN s.checked<cardinality(routed.providers) THEN 'RECHECK_DUE'
+    WHEN s.exhausted THEN 'GENUINELY_UNAVAILABLE'
     WHEN s.window_expired THEN 'PROVIDER_WINDOW_EXPIRED'
     WHEN s.basis_unavailable THEN 'GENUINELY_UNAVAILABLE'
     WHEN s.next_check_at<=statement_timestamp() THEN 'RECHECK_DUE'
@@ -66,6 +67,8 @@ running AS MATERIALIZED (
                         coalesce(detail LIKE 'OUTSIDE_PROVIDER_DATE_WINDOW%%',false))
                    AS window_expired,
                bool_and(outcome='SCORE_BASIS_UNAVAILABLE') AS basis_unavailable,
+               -- Every provider reached the recovery horizon without a final.
+               bool_and(outcome='RESULT_UNAVAILABLE') AS exhausted,
                jsonb_object_agg(provider_code,jsonb_build_object('outcome',outcome,
                    'attempts',attempts,'detail',detail,'next_check_at',next_check_at))
                    AS detail

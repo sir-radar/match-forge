@@ -15,6 +15,7 @@ from football.product.result_recovery import (
     _Acquisition,
     _disposition,
     classify,
+    exhausted,
     next_check,
     operational_route,
     select_dates,
@@ -230,3 +231,43 @@ def test_other_ingestion_errors_still_fail_the_run() -> None:
     route.acquire(date(2026, 11, 4), frozenset({"1"}), counts)
     assert counts.failed == 1
     assert counts.failure_reasons == {"deadlock detected": 1, IDENTITY_CONFLICT_BLOCKED: 1}
+
+
+@pytest.mark.parametrize(
+    ("outcome", "purpose", "age", "detail", "stored"),
+    [
+        # Inside the horizon every outcome keeps its own schedule.
+        ("NOT_RETURNED", "RECOVERY", timedelta(days=13, hours=23), None, "NOT_RETURNED"),
+        ("NOT_RETURNED", "RECOVERY", timedelta(days=14), None, "RESULT_UNAVAILABLE"),
+        ("NOT_YET_PUBLISHED", "RECOVERY", timedelta(days=20), "x", "RESULT_UNAVAILABLE"),
+        (
+            "PROVIDER_UNAVAILABLE",
+            "RECOVERY",
+            timedelta(days=15),
+            "OUTSIDE_PROVIDER_DATE_WINDOW: plan",
+            "RESULT_UNAVAILABLE",
+        ),
+        # A transient failure never ends recovery: an outage must not hide a result.
+        ("PROVIDER_UNAVAILABLE", "RECOVERY", timedelta(days=30), "timeout", "PROVIDER_UNAVAILABLE"),
+        ("PROVIDER_RATE_LIMITED", "RECOVERY", timedelta(days=30), None, "PROVIDER_RATE_LIMITED"),
+        # Review still sees the cause of a conflict or an identity refusal.
+        ("RESULT_CONFLICT", "RECOVERY", timedelta(days=30), None, "RESULT_CONFLICT"),
+        ("IDENTITY_UNRESOLVED", "RECOVERY", timedelta(days=30), None, "IDENTITY_UNRESOLVED"),
+        # Finished results keep their correction schedule.
+        ("NOT_RETURNED", "CORRECTION", timedelta(days=20), None, "NOT_RETURNED"),
+    ],
+)
+def test_recovery_stops_at_the_horizon_only_for_missing_finals(
+    outcome: str, purpose: str, age: timedelta, detail: str | None, stored: str
+) -> None:
+    result, kept = exhausted(outcome, purpose, NOW - age, NOW, detail)
+    assert result == stored
+    if stored == "RESULT_UNAVAILABLE":
+        # The last provider answer stays visible to the operator.
+        assert kept is not None and kept.startswith(outcome)
+    else:
+        assert kept == detail
+
+
+def test_unavailable_result_is_not_scheduled_again() -> None:
+    assert next_check("RESULT_UNAVAILABLE", NOW - timedelta(days=15), NOW, 1) is None
