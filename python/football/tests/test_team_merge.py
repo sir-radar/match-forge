@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 import pytest
@@ -27,6 +27,7 @@ from football.product.team_merge import (
     preview,
     reverse_merge,
 )
+from psycopg import Connection
 
 SURVIVOR = UUID(int=1)
 ABSORBED = UUID(int=2)
@@ -86,6 +87,11 @@ class FakeConnection:
 
     def written(self, marker: str) -> int:
         return sum(marker in statement for statement in self.statements)
+
+
+def _c(fake: FakeConnection) -> Connection[Any]:
+    """The scripted connection, typed as the real one the code under test takes."""
+    return cast("Connection[Any]", fake)
 
 
 def _pair(**changes: Any) -> dict[str, Any]:
@@ -193,7 +199,7 @@ def test_census_separates_consistent_duplicates_from_coincidences() -> None:
             ("FROM football.product_teams", [(SURVIVOR, "Club"), (ABSORBED, "Club FC")]),
         ]
     )
-    result = census(connection, 3)
+    result = census(_c(connection), 3)
     assert result["same_match_pairs"] == 4
     assert result["consistent_fixture_pairs"] == 3
     assert result["unexplained_fixture_pairs"] == 1
@@ -201,7 +207,7 @@ def test_census_separates_consistent_duplicates_from_coincidences() -> None:
     assert result["teams_in_several_candidate_pairs"] == 0
     assert result["consistent_pairs_by_competition"] == {str(COMPETITION): 3}
     with pytest.raises(ValueError):
-        census(connection, 1)
+        census(_c(connection), 1)
 
 
 def _preview_connection(
@@ -235,29 +241,29 @@ def _preview_connection(
 
 
 def test_preview_builds_reproducible_evidence_and_passes_the_gate() -> None:
-    result = preview(_preview_connection(), SURVIVOR, ABSORBED, 3)
+    result = preview(_c(_preview_connection()), SURVIVOR, ABSORBED, 3)
     evidence = result["evidence"]
     assert evidence["gate"] == {"passed": True, "failures": []}
     assert evidence["contract"] == "ProductTeamMergeV1"
     assert len(evidence["pairs"]) == 3
     assert len(result["impact"]["history_rows_becoming_ineligible"]) == 3
     assert result["impact"]["split_opponents"][0]["pairs"] == 3
-    again = preview(_preview_connection(), SURVIVOR, ABSORBED, 3)
+    again = preview(_c(_preview_connection()), SURVIVOR, ABSORBED, 3)
     assert again["evidence_sha256"] == result["evidence_sha256"]
 
 
 def test_preview_fails_on_meetings_provider_conflicts_and_bad_arguments() -> None:
     failures = preview(
-        _preview_connection(meetings=1, survivor_ids=["h9"]),
+        _c(_preview_connection(meetings=1, survivor_ids=["h9"])),
         SURVIVOR,
         ABSORBED,
         3,
     )["evidence"]["gate"]["failures"]
     assert "TEAMS_MEET:1" in failures and "PROVIDER_ID_CONFLICT:hist" in failures
     with pytest.raises(ValueError):
-        preview(_preview_connection(), SURVIVOR, SURVIVOR, 3)
+        preview(_c(_preview_connection()), SURVIVOR, SURVIVOR, 3)
     with pytest.raises(ValueError):
-        preview(_preview_connection(), SURVIVOR, ABSORBED, 0)
+        preview(_c(_preview_connection()), SURVIVOR, ABSORBED, 0)
 
 
 PLANNED_PAIRS = [
@@ -298,7 +304,7 @@ def _apply_connection(current: list[Any], resolutions: list[Any]) -> FakeConnect
 
 def test_apply_plans_without_writing(planned: dict[str, Any]) -> None:
     connection = _apply_connection([], [])
-    result = apply_merge(connection, SURVIVOR, ABSORBED, 3, "ref", confirm=False)
+    result = apply_merge(_c(connection), SURVIVOR, ABSORBED, 3, "ref", confirm=False)
     assert result["status"] == "PLANNED"
     assert connection.transactions[0].force_rollback
     assert connection.written("INSERT INTO") == 0
@@ -306,7 +312,7 @@ def test_apply_plans_without_writing(planned: dict[str, Any]) -> None:
 
 def test_apply_records_the_decision_and_one_resolution_per_pair(planned: dict[str, Any]) -> None:
     connection = _apply_connection([], [])
-    result = apply_merge(connection, SURVIVOR, ABSORBED, 3, "ref", confirm=True)
+    result = apply_merge(_c(connection), SURVIVOR, ABSORBED, 3, "ref", confirm=True)
     assert result["status"] == "APPLIED" and result["resolved_pairs"] == 2
     assert result["decision_id"] == str(UUID(int=900))
     assert connection.written("INSERT INTO football.product_team_merge_decisions") == 1
@@ -321,11 +327,11 @@ def test_apply_is_idempotent_and_refuses_conflicting_states(planned: dict[str, A
     ]
     merged = [(UUID(int=900), "MERGED", SURVIVOR, "a" * 64)]
     connection = _apply_connection(merged, resolved)
-    again = apply_merge(connection, SURVIVOR, ABSORBED, 3, "ref", confirm=True)
+    again = apply_merge(_c(connection), SURVIVOR, ABSORBED, 3, "ref", confirm=True)
     assert again["status"] == "ALREADY_APPLIED" and connection.written("INSERT INTO") == 0
 
     incomplete = apply_merge(
-        _apply_connection(merged, []),
+        _c(_apply_connection(merged, [])),
         SURVIVOR,
         ABSORBED,
         3,
@@ -334,7 +340,7 @@ def test_apply_is_idempotent_and_refuses_conflicting_states(planned: dict[str, A
     )
     assert incomplete["status"] == "REFUSED_INCOMPLETE_EARLIER_APPLY"
     elsewhere = apply_merge(
-        _apply_connection([(UUID(int=901), "MERGED", UUID(int=77), "b" * 64)], []),
+        _c(_apply_connection([(UUID(int=901), "MERGED", UUID(int=77), "b" * 64)], [])),
         SURVIVOR,
         ABSORBED,
         3,
@@ -343,8 +349,10 @@ def test_apply_is_idempotent_and_refuses_conflicting_states(planned: dict[str, A
     )
     assert elsewhere["status"] == "REFUSED_MERGED_ELSEWHERE"
     held = apply_merge(
-        _apply_connection(
-            [], [(PLANNED_PAIRS[0]["absorbed_fixture_id"], "x", "AMBIGUOUS_QUARANTINED")]
+        _c(
+            _apply_connection(
+                [], [(PLANNED_PAIRS[0]["absorbed_fixture_id"], "x", "AMBIGUOUS_QUARANTINED")]
+            )
         ),
         SURVIVOR,
         ABSORBED,
@@ -357,10 +365,10 @@ def test_apply_is_idempotent_and_refuses_conflicting_states(planned: dict[str, A
         f"RESOLUTION_HELD:{PLANNED_PAIRS[0]['absorbed_fixture_id']}:AMBIGUOUS_QUARANTINED"
     ]
     planned["evidence"]["gate"] = {"passed": False, "failures": ["TEAMS_MEET:1"]}
-    gate = apply_merge(_apply_connection([], []), SURVIVOR, ABSORBED, 3, "ref", confirm=True)
+    gate = apply_merge(_c(_apply_connection([], [])), SURVIVOR, ABSORBED, 3, "ref", confirm=True)
     assert gate["status"] == "REFUSED_GATE"
     with pytest.raises(ValueError):
-        apply_merge(_apply_connection([], []), SURVIVOR, ABSORBED, 3, " ", confirm=True)
+        apply_merge(_c(_apply_connection([], [])), SURVIVOR, ABSORBED, 3, " ", confirm=True)
 
 
 def test_reverse_plans_records_and_refuses_without_a_merge(
@@ -378,15 +386,17 @@ def test_reverse_plans_records_and_refuses_without_a_merge(
         )
 
     merged = [(UUID(int=900), "MERGED", SURVIVOR)]
-    plan = reverse_merge(connection(merged), ABSORBED, "ref", confirm=False)
+    plan = reverse_merge(_c(connection(merged)), ABSORBED, "ref", confirm=False)
     assert plan["status"] == "PLANNED" and plan["resolutions_to_deactivate"] == 2
     recording = connection(merged)
-    done = reverse_merge(recording, ABSORBED, "ref", confirm=True)
+    done = reverse_merge(_c(recording), ABSORBED, "ref", confirm=True)
     assert done["status"] == "REVERSED" and done["decision_id"] == str(UUID(int=901))
     assert recording.written("SET active=false") == 1
-    assert reverse_merge(connection([]), ABSORBED, "ref", confirm=True)["status"] == "NOT_MERGED"
+    assert (
+        reverse_merge(_c(connection([])), ABSORBED, "ref", confirm=True)["status"] == "NOT_MERGED"
+    )
     with pytest.raises(ValueError):
-        reverse_merge(connection(merged), ABSORBED, "", confirm=True)
+        reverse_merge(_c(connection(merged)), ABSORBED, "", confirm=True)
 
 
 def test_cli_entry_points_print_and_return_status(
@@ -398,7 +408,7 @@ def test_cli_entry_points_print_and_return_status(
         opened.append(FakeConnection([]))
         return opened[-1]
 
-    monkeypatch.setattr(team_merge.psycopg, "connect", connect)
+    monkeypatch.setattr("football.product.team_merge.psycopg.connect", connect)
     monkeypatch.setattr(team_merge, "census", lambda *_: {"candidates": [], "same_match_pairs": 0})
     evidence = {
         "names": {},
