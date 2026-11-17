@@ -2,10 +2,13 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -35,7 +38,7 @@ func newLaneClaimsFixture(t *testing.T) *laneClaimsFixture {
 	if !ready {
 		t.Skip("sync lane claim migration is not applied")
 	}
-	fixture := &laneClaimsFixture{t: t, runner: &CommandSyncRunner{pool: pool, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}}
+	fixture := &laneClaimsFixture{t: t, runner: &CommandSyncRunner{ctx: context.Background(), pool: pool, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}}
 	t.Cleanup(func() {
 		for _, id := range fixture.started {
 			_, _ = pool.Exec(context.Background(), `UPDATE football.product_sync_runs
@@ -47,11 +50,19 @@ func newLaneClaimsFixture(t *testing.T) *laneClaimsFixture {
 }
 
 func (fixture *laneClaimsFixture) enqueue(syncType SyncType) (string, error) {
+	return fixture.enqueueRequest(SyncRequest{Type: syncType})
+}
+
+func (fixture *laneClaimsFixture) enqueueRequest(request SyncRequest) (string, error) {
 	id, err := newUUID()
 	if err != nil {
 		fixture.t.Fatal(err)
 	}
-	_, err = fixture.runner.enqueueOrJoin(context.Background(), SyncRequest{Type: syncType}, id, "/private/example.log", nil, []byte("{}"))
+	params, err := json.Marshal(syncParameters(request))
+	if err != nil {
+		fixture.t.Fatal(err)
+	}
+	_, err = fixture.runner.enqueueOrJoin(context.Background(), request, id, "/private/example.log", nil, params)
 	if err == nil {
 		fixture.started = append(fixture.started, id)
 	}
@@ -102,4 +113,66 @@ func TestSyncLaneClaimsDatabase(t *testing.T) {
 		WHERE run_id = ANY($1::uuid[])`, []string{history, forecasts}).Scan(&claims); err != nil || claims != 0 {
 		t.Fatalf("finished runs kept %d lane claims: %v", claims, err)
 	}
+}
+
+func TestSyncLaneClaimsDatabaseExternalSources(t *testing.T) {
+	fixture := newLaneClaimsFixture(t)
+	ctx := context.Background()
+	bulk := fixture.mustEnqueue(SyncExternalPredictions)
+	if !fixture.runner.markRunning(ctx, bulk) {
+		t.Fatal("bulk collection did not start")
+	}
+	fixture.requireConflict(SyncExternalSettlement, bulk)
+
+	results := raceExternalSourceClaims(ctx, fixture.runner)
+	var winners []string
+	var blocked string
+	for result := range results {
+		if result.err == nil {
+			fixture.started = append(fixture.started, result.id)
+			winners = append(winners, result.id)
+			continue
+		}
+		var conflict syncConflictError
+		if !errors.As(result.err, &conflict) || conflict.ActiveRun.Parameters["source"] != "example_a" {
+			t.Errorf("wrong source conflict: %v", result.err)
+			continue
+		}
+		blocked = conflict.ActiveRun.ID
+	}
+	if len(winners) != 2 || !slices.Contains(winners, blocked) {
+		t.Fatalf("wanted one winner per source and one same-source conflict: winners=%v blocker=%s", winners, blocked)
+	}
+	fixture.finish(bulk)
+	fixture.mustEnqueue(SyncExternalSettlement)
+	if !fixture.runner.markRunning(ctx, blocked) {
+		t.Fatal("source could not start alongside settlement")
+	}
+}
+
+type sourceClaimAttempt struct {
+	id  string
+	err error
+}
+
+func raceExternalSourceClaims(ctx context.Context, runner *CommandSyncRunner) <-chan sourceClaimAttempt {
+	start := make(chan struct{})
+	results := make(chan sourceClaimAttempt, 3)
+	var workers sync.WaitGroup
+	for _, code := range []string{"example_a", "example_a", "example_b"} {
+		workers.Go(func() {
+			<-start
+			req := SyncRequest{Type: SyncExternalPredictions, ExternalSource: code, ExternalOperation: "qualify"}
+			params, _ := json.Marshal(syncParameters(req))
+			id, err := newUUID()
+			if err == nil {
+				_, err = runner.enqueueOrJoin(ctx, req, id, "/private/example.log", nil, params)
+			}
+			results <- sourceClaimAttempt{id: id, err: err}
+		})
+	}
+	close(start)
+	workers.Wait()
+	close(results)
+	return results
 }

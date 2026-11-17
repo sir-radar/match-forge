@@ -216,7 +216,7 @@ func (application *App) applyExternalSourceAction(response http.ResponseWriter, 
 		application.onboardExternalSource(response, request, store, code, input)
 		return
 	case "approve":
-		application.approveAndActivateSource(response, request, store, code, input)
+		application.approveAndActivateSource(response, request, code, input)
 		return
 	}
 	err := store.changeExternalSource(request.Context(), code, input)

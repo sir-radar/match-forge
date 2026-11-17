@@ -54,8 +54,11 @@ class Sample:
         return values
 
 
-def read_source(connection: Connection[Any], code: str, *, approved: bool = False) -> Source:
+def read_source(
+    connection: Connection[Any], code: str, *, approved: bool = False, lock_settings: bool = False
+) -> Source:
     pointer = "approved_version" if approved else "candidate_version"
+    lock = " FOR UPDATE OF settings" if lock_settings else ""
     value = connection.execute(
         f"""SELECT registry.source_code, registry.base_url, settings.engine, settings.{pointer},
                    version.configuration, settings.rights_review, settings.reviewed_at
@@ -63,7 +66,7 @@ def read_source(connection: Connection[Any], code: str, *, approved: bool = Fals
         JOIN football.external_prediction_sources registry USING(source_code)
         LEFT JOIN football.external_source_versions version
           ON version.source_code=settings.source_code AND version.version=settings.{pointer}
-        WHERE settings.source_code=%s""",
+        WHERE settings.source_code=%s{lock}""",
         (code,),
     ).fetchone()
     if value is None:
@@ -167,7 +170,10 @@ def run_review(
     )
     if prior:
         return {"status": prior[0], "source": code, "evidence": prior[1]}
-    source = read_source(connection, code)
+    # Wait if bulk collection already owns this source. After the read, the
+    # run's source claim keeps later bulk attempts away without holding a row lock
+    # across the website requests.
+    source = read_source(connection, code, lock_settings=bool(run_id))
     connection.commit()
     if operation == "QUALIFY":
         return _qualify(connection, source, day, today, run_id)

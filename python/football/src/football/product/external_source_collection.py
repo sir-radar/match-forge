@@ -43,7 +43,9 @@ def collect_registry(
     with ThreadPoolExecutor(max_workers=3) as workers:
         outputs = list(
             workers.map(
-                lambda row: _isolated_run(database_url, row[0], target, today),
+                lambda row: _isolated_run(
+                    database_url, row[0], target, today, bulk=requested is None
+                ),
                 codes,
             )
         )
@@ -51,11 +53,11 @@ def collect_registry(
 
 
 def _isolated_run(
-    database_url: str, code: str, target: date, today: date
+    database_url: str, code: str, target: date, today: date, *, bulk: bool
 ) -> tuple[SourceCollection, int]:
     try:
         with psycopg.connect(database_url, autocommit=True) as connection, connection.transaction():
-            return _collect_locked(connection, code, target, today)
+            return _collect_locked(connection, code, target, today, bulk=bulk)
     except (psycopg.Error, ValueError):
         # Domain, attempt and capture writes roll back together.
         return SourceCollection(
@@ -68,13 +70,15 @@ def _collect_locked(
     code: str,
     target: date,
     today: date,
+    *,
+    bulk: bool,
 ) -> tuple[SourceCollection, int]:
     state = connection.execute(
         """SELECT lifecycle FROM football.external_source_settings WHERE source_code=%s
         FOR UPDATE SKIP LOCKED""",
         (code,),
     ).fetchone()
-    if state is None:
+    if state is None or (bulk and _active_source_job(connection, code)):
         return SourceCollection(code, "", "SOURCE_BUSY"), 0
     source = read_source(connection, code, approved=True)
     run_id = os.environ.get("MATCHFORGE_SYNC_RUN_ID")
@@ -97,6 +101,22 @@ def _collect_locked(
         connection, outcome, source, sample, target, run_id, int((monotonic() - started) * 1000)
     )
     return outcome, count
+
+
+def _active_source_job(connection: Connection[Any], code: str) -> bool:
+    # Check after locking the settings row. A newly claimed review waits on that
+    # row before fetching; later bulk attempts see its committed claim and skip.
+    return (
+        connection.execute(
+            """SELECT 1 FROM football.product_sync_run_lane_claims claim
+        JOIN football.product_sync_runs run USING (run_id)
+        WHERE claim.lane='EXTERNAL_SOURCE:' || %s
+          AND coalesce(run.heartbeat_at, run.requested_at) >=
+              clock_timestamp() - interval '2 minutes'""",
+            (code,),
+        ).fetchone()
+        is not None
+    )
 
 
 def _existing_attempt(

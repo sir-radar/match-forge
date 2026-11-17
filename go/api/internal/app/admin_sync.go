@@ -91,6 +91,8 @@ type SyncRequest struct {
 	BackupScope             string   `json:"-"`
 	BackupUnavailableSHA256 string   `json:"-"`
 	BackupGovernedSHA256    string   `json:"-"`
+
+	externalApproval *externalSourceInput // Only the original approval submission records the decision.
 }
 
 type SyncRun struct {
@@ -369,7 +371,7 @@ func (runner *CommandSyncRunner) enqueueOrJoin(ctx context.Context, request Sync
 	if previous, err := runner.existingBackup(ctx, request, runID); err != nil || previous != nil {
 		return previous, err
 	}
-	return nil, runner.activeRunConflict(ctx, request.Type)
+	return nil, runner.activeRunConflict(ctx, request.Type, parameters)
 }
 
 func (runner *CommandSyncRunner) PendingForecastRefresh(ctx context.Context) (bool, error) {
@@ -418,10 +420,11 @@ func (runner *CommandSyncRunner) enqueue(
 		SET status = 'FAILED', finished_at = clock_timestamp(),
 		    error_message = 'worker lease expired; safe to retry'
 		WHERE status IN ('QUEUED', 'RUNNING')
-		  AND football.sync_run_lanes(sync_type) && football.sync_run_lanes($1)
+		  AND run_id IN (SELECT run_id FROM football.product_sync_run_lane_claims
+		                 WHERE lane = ANY(football.sync_run_lanes($1, $3::jsonb)))
 		  AND COALESCE(heartbeat_at, requested_at) <
 		      clock_timestamp() - $2 * interval '1 second'
-	`, string(request.Type), int64(syncRunLease/time.Second)); err != nil {
+	`, string(request.Type), int64(syncRunLease/time.Second), encodedParameters); err != nil {
 		return err
 	}
 	transaction, err := runner.pool.Begin(ctx)
@@ -437,6 +440,11 @@ func (runner *CommandSyncRunner) enqueue(
 	`, runID, request.Type, requestedDate, encodedParameters, logPath, runID)
 	if err != nil {
 		return err
+	}
+	if request.externalApproval != nil {
+		if err = recordExternalApproval(ctx, transaction, request.ExternalSource, *request.externalApproval); err != nil {
+			return err
+		}
 	}
 	return transaction.Commit(ctx)
 }
@@ -503,14 +511,14 @@ func validateSyncDateRange(dateValue string, fromDateValue string) (*time.Time, 
 
 // activeRunConflict names the active run holding a lane this sync type needs.
 // football.sync_run_lanes owns which sync types share data.
-func (runner *CommandSyncRunner) activeRunConflict(ctx context.Context, syncType SyncType) error {
+func (runner *CommandSyncRunner) activeRunConflict(ctx context.Context, syncType SyncType, parameters []byte) error {
 	activeRun, err := scanSyncRun(runner.pool.QueryRow(
 		ctx,
 		syncRunSelect+` WHERE status IN ('QUEUED', 'RUNNING') AND run_id IN (
 			SELECT run_id FROM football.product_sync_run_lane_claims
-			WHERE lane = ANY(football.sync_run_lanes($1))
+			WHERE lane = ANY(football.sync_run_lanes($1, $2::jsonb))
 		) ORDER BY requested_at DESC LIMIT 1`,
-		string(syncType),
+		string(syncType), parameters,
 	))
 	if err != nil {
 		return errSyncAlreadyRunning
@@ -575,26 +583,21 @@ func (runner *CommandSyncRunner) finish(ctx context.Context, runID string, summa
 		return
 	}
 	if status == "SUCCEEDED" && request.ExternalOperation == "qualify" {
-		if err = runner.activateQualifiedSource(ctx, runID, request); err != nil {
+		if err = runner.finishExternalQualification(ctx, runID, request, encoded); err != nil &&
+			!runner.cancelIfRequested(ctx, runID) {
 			runner.fail(runID, err)
-			return
 		}
+		return
 	}
-	if _, err = runner.pool.Exec(
-		runner.ctx,
-		`UPDATE football.product_sync_runs
-		 SET status = $2, finished_at = clock_timestamp(), summary = $3::jsonb,
-		     error_message = $4
-		 WHERE run_id = $1 AND worker_id = $1::text AND status = 'RUNNING'
-		   AND heartbeat_at >= clock_timestamp() - interval '2 minutes'`,
-		runID,
-		status,
-		encoded,
-		errorMessage,
-	); err != nil {
+	if _, err = runner.pool.Exec(runner.ctx, completeSyncRun, runID, status, encoded, errorMessage); err != nil {
 		runner.logger.Error("finish sync run", "run_id", runID, "error", err)
 	}
 }
+
+const completeSyncRun = `UPDATE football.product_sync_runs
+	SET status = $2, finished_at = clock_timestamp(), summary = $3::jsonb, error_message = $4
+	WHERE run_id = $1 AND worker_id = $1::text AND status = 'RUNNING'
+	  AND heartbeat_at >= clock_timestamp() - interval '2 minutes'`
 
 // startLiveDeadline stops a live-lane run that outlives LiveRunDeadline and
 // returns the function that disarms the deadline.

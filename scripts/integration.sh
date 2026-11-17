@@ -52,7 +52,7 @@ TEST_DATABASE_URL="$API_TEST_DATABASE_URL" DATABASE_URL="$API_TEST_DATABASE_URL"
 
 (
 	cd "$FOOTBALL_PROJECT_ROOT/go/api"
-	TEST_DATABASE_URL="$API_TEST_DATABASE_URL" go test ./internal/app -run '^(TestServingDatabaseFixtureHTTPFiltersUnknownSeasons|TestServingDatabaseFixtureScoreBasis|TestServingDatabaseFixtureLifecycleAndScoreAvailability|TestUnknownSeasonFixtureRepairRequiresUniqueExactProviderIdentity|TestServingDatabaseFixtureRivalryAndFilters|TestServingDatabaseRivalryAdminActionsAreAudited|TestServingDatabaseRivalryQueuesAndBulkActions|TestProductEventsDatabase[A-Za-z]+|TestProductEventStreamDatabase[A-Za-z]+)$'
+	TEST_DATABASE_URL="$API_TEST_DATABASE_URL" go test ./internal/app -run '^(TestServingDatabaseFixtureHTTPFiltersUnknownSeasons|TestServingDatabaseFixtureScoreBasis|TestServingDatabaseFixtureLifecycleAndScoreAvailability|TestUnknownSeasonFixtureRepairRequiresUniqueExactProviderIdentity|TestServingDatabaseFixtureRivalryAndFilters|TestServingDatabaseRivalryAdminActionsAreAudited|TestServingDatabaseRivalryQueuesAndBulkActions|TestSyncLaneClaimsDatabase[A-Za-z]*|TestExternalSource[A-Za-z]+Database|TestProductEventsDatabase[A-Za-z]+|TestProductEventStreamDatabase[A-Za-z]+)$'
 )
 
 MATCHFORGE_OPERATIONAL_SYNC_INTERVAL=0 MATCHFORGE_HISTORY_SYNC_ENABLED=false \
