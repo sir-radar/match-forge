@@ -60,6 +60,7 @@ Every file marked *proposed* under `docs/` is a proposal, not an approval. A sta
 - [OpenAPI for the MVP API](api/openapi.yaml), [compatibility/privacy](api/compatibility-policy.md), [frontend API requirements](frontend/api-requirements.md)
 - [Capabilities and enablement](operations/capability-registry.md), [rollback and automated releases](operations/rollback-policy.md), [monitoring](operations/forecast-monitoring.md)
 - [P0 storage protection and recovery evidence](operations/storage-protection-2026-11-11.md)
+- [Score integrity remediation plans, 17 November 2026](operations/score-integrity-remediation-plans-2026-11-17.md): canonical-team duplication, stuck LIVE fixtures, PitchAPI Gate E (proposals)
 - [Storage cleanup proposal](recovery-cleanup-proposal.md) (P0 proposal; the storage lifecycle below is what was built)
 - [Storage lifecycle operations, capacity policy and approval-only resource manifest](operations/storage-lifecycle.md)
 - Fixture schedule repair, 15 November 2026 ([procedure](recovery.md#inventory-and-reviewed-rollout)): [restored-copy rehearsal](evidence/fixture-schedule-repair-2026-11-15.json) (six cases); [operating rollout](evidence/fixture-schedule-repair-rollout-2026-11-15.json) (five Portugal and Ghana cases applied, `97657ee9`)
