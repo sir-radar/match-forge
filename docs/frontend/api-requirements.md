@@ -77,7 +77,10 @@ the field remain readable but are excluded from active result filters.
 
 Fixture rows carry a server-derived `lifecycle_state`: `UPCOMING` (before
 kickoff only), `LIVE`, `AWAITING_RESULT`, `RECOVERY_IN_PROGRESS`,
-`RECOVERY_BLOCKED` (with `recovery_blocker`), `FINISHED` or `NOT_PLAYED`. Filter
+`RECOVERY_BLOCKED` (with `recovery_blocker`), `FINISHED` or `NOT_PLAYED`.
+`recovery_blocker` `RESULT_UNAVAILABLE` means automatic recovery stopped 14 days
+after kickoff without a final; show it as unavailable, not failed, and never with
+a score. Treat an unknown blocker value as `RECOVERY_BLOCKED` alone. Filter
 and count by it, never by `status`; a past fixture is never upcoming. Show
 scores only from `status` and the score fields, never from the lifecycle state.
 Older responses without the field fall back to `status` and kickoff in the

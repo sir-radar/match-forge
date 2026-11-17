@@ -192,6 +192,17 @@ retried no sooner than every 15 minutes, and API-Football's daily quota, not
 the interval, limits backlog progress
 ([measurements](evidence/pre-p03-pr230-integration-2026-11-14.md#capacity)).
 
+Recovery is bounded. Fourteen days after kickoff, a provider that still returns
+no final, or refuses the date under its plan, records `RESULT_UNAVAILABLE` and
+is not scheduled again. The fixture keeps its stored status, is never given a
+score and stays in the Resolution Center as `GENUINELY_UNAVAILABLE`; fixture
+rows show `RECOVERY_BLOCKED` with `recovery_blocker` `RESULT_UNAVAILABLE`.
+A manual recovery request, a new exact provider mapping or a newer identity
+decision checks it again. Conflicting results, identity refusals, rate limits
+and transient request failures keep their own outcome and schedule. Each run
+summary reports `recovered`, `unavailable` and `unresolved` counts, and Admin
+Data Sync lists each provider's recovery outcomes for unfinished fixtures.
+
 `result-recovery-audit` is read-only. It gives every fixture whose result is
 missing after kickoff one recovery path (for example
 `PROVIDER_WINDOW_EXPIRED`, `DUPLICATE_OF_FINISHED_FIXTURE`,
