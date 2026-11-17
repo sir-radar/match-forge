@@ -10,7 +10,11 @@ const mock = `http://127.0.0.1:${process.env.MOCK_ADMIN_PORT ?? 58097}`;
 const cases = (page: Page) => page.getByRole("list", { name: "Resolution cases" });
 const row = (page: Page, text: string) => cases(page).getByRole("listitem").filter({ has: page.getByText(text, { exact: true }) });
 async function mockLog(reset = false) { return (await (await fetch(`${mock}/__log${reset ? "?reset" : ""}`)).json()) as string[]; }
-async function axe(page: Page) { expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]); }
+async function axe(page: Page) {
+  // Client navigation can render the case before the streamed title arrives.
+  await expect(page).toHaveTitle("Resolution Center | MatchForge");
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+}
 
 test("renders the overview and cases in the server response", async ({ request }, info) => {
   // The mock ignores kind, so it marks this project's requests in the shared log.
