@@ -38,6 +38,10 @@ decision remains necessary for operating deployment and consequential changes.
   [16 November pre-change dump](evidence/gate-ae-operating-2026-11-17/README.md#backup-and-restore-rehearsal)
   restored and verified PostgreSQL in 11 minutes 26 seconds; it does not prove
   recovery of registered files or artifacts.
+  The next P06 logical dump was captured after deployment on 17 November. Its
+  isolated restore verified the database scope. The watcher supplied no build
+  SHA through the API, and this dump did not cover registered files. See the
+  [P06 release record](https://github.com/sir-radar/match-forge/blob/8e785d5a/docs/architecture/unified-redesign-2026-11-10/p06-admin-tables-and-markets.md#phase-8--operating-deployment-record-17-november-2026).
 - Keep the approved 30-day NTC schedule and the existing Admin worker,
   encrypted Restic repository, shared work exclusion and daily maintenance
   reports. The encrypted capture was about four days old. It does not meet the
@@ -672,3 +676,81 @@ or starting the compatible release.
    the Admin page after restarting. If a hard interruption leaves a disposable
    restore database, container or staging directory, inspect the exact failed run
    and verify its identity before any separately approved cleanup.
+
+## Physical backups and PITR
+
+Keep logical dumps and encrypted Restic snapshots as the operating recovery
+method. Do not activate PITR yet. There is no approved shorter recovery window,
+independent always-available archive, or representative space and restore-time
+measurement for a physical chain. At the audited average of 68.4 GB/day, a week
+of uncompressed WAL alone would be about 479 GB; this excludes the physical
+base backup, restore workspace, peaks and safety reserve. Archive compression
+and peak generation are unmeasured. Neither keeping the archive in the same
+Docker VM nor depending on the disconnected monthly NTC drive meets the
+independent availability requirement.
+
+| Method | Database recovery | MatchForge dependencies |
+| --- | --- | --- |
+| Logical dump plus Restic | Restore exactly the captured transaction snapshot. Existing drills verify the declared scope. | Capture includes the registered file closure for that snapshot and verifies checksums and artifact readers during isolated restore. |
+| pgBackRest physical base and WAL | Restore the matching PostgreSQL cluster and replay an uninterrupted WAL chain on the correct timeline to a verified target. Can recover to before a mistaken delete or corruption detected while the chain is still retained. | WAL cannot reconstruct raw files, model bytes or credential material. Recover the files referenced at the chosen target and verify every one before claiming MatchForge recovery. |
+
+A logical dump cannot be a physical base backup. Run PostgreSQL and pgBackRest
+inside the compatible Linux image on macOS; test the exact PostgreSQL major,
+extension binaries, locale, encryption/decryption and target host before
+adoption. Keep credentials separate and retain a reachable recovery key.
+A remote repository adds ongoing cost, archive failure handling, check and
+expiration coordination, and regular target restores. A stopped archive can
+both break PITR continuity and fill the primary filesystem.
+
+The disposable proof uses PostgreSQL 18.6 and the PGDG Bookworm arm64 package
+`pgbackrest=2.60.0-1.pgdg12+1`. Build a temporary image from the pinned
+PostgreSQL image in `compose.yaml` with that package installed, then run:
+
+```sh
+docker run --rm --network none --tmpfs /tmp:rw,size=1g,mode=1777 \
+  --user postgres --entrypoint sh -i matchforge-pitr-rehearsal:18.6 \
+  -s < scripts/rehearse_pitr.sh
+```
+
+This test uses a new encrypted repository, an isolated cluster and a named
+restore target before a simulated delete. It has no operating or host mounts.
+The restored rows included the insert after the physical backup and excluded
+the delete. The scratch repository used 8,516 KiB; restore and promotion took
+3 seconds on the memory-backed fixture. The proof measures a small fixture; it does not establish operating RPO, RTO,
+capacity or restore closure. See the
+[PostgreSQL continuous archive guide](https://www.postgresql.org/docs/18/continuous-archiving.html)
+and [pgBackRest configuration reference](https://pgbackrest.org/configuration.html).
+
+### Archive retention proposal (inactive)
+
+Only the backup manager may expire physical backups or their archived WAL.
+Start with pgBackRest automatic expiration disabled. An approved retention plan
+must map each retained base or dependent backup to its timeline and continuous
+WAL range. Preserve the entire approved recovery window and any independently
+required replication or recovery dependency. Keep at least the approved number
+of separately verified chains; a backup count alone is not proof of coverage.
+
+Use the existing Storage Lifecycle scheduling and shared work exclusion. After
+a verified backup, compare the last passing isolated restores, repository
+verification and archive continuity with the proposed manager dry run. Block
+on unavailable or contradictory evidence, failed archiving, gaps, incomplete
+backup, interrupted restore, consumer dependencies, or another active mutation.
+Require a separate decision for the exact repository and retention policy before
+running pgBackRest expiration. Reverify both retained chains, their earliest and
+latest recoverable targets, and actual reclaimed bytes afterward. On failure,
+stop, retain the receipts, inspect and reverify; do not manually delete or infer
+continuity. Storage pressure never permits deleting active WAL or sole recovery
+copies. No physical archive, automatic expiration, or PITR claim is enabled by
+the WAL monitor.
+
+
+Pass `-s -- --retention` to the scratch container's shell to rehearse the
+retention proposal. The rehearsal started with three full backups. A stopped
+manager rejected expiration, and the dry run left all three backups intact.
+Successful expiration reclaimed 8,444 KiB. Both retained backups restored to
+targets after their base backups, and retry preserved them. A separate scratch
+copy hit a forced archive write error during expiration. Both retained chains
+still restored from that copy. Another copy with a missing WAL segment could
+not return the segment. PostgreSQL recycled segments after checkpoints and
+retained needed WAL while archiving failed and a slot was inactive. Active WAL
+exceeded the configured soft checkpoint target.

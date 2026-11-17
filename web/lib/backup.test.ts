@@ -45,3 +45,15 @@ describe("governed recovery scope", () => {
     expect(() => parseBackupView({ ...fixture, availability: { ...fixture.availability, governed_sha256: "d".repeat(64) } })).toThrow("Unexpected governed");
   });
 });
+
+it("accepts a recorded readiness assessment and rejects unknown decisions", () => {
+  const assessment = { decision: "BLOCKED", risk: "HIGH", observed_at: "2026-11-17T01:00:00Z", reason: "Active storage work.", pitr: "DISABLED" };
+  expect(parseBackupView({ ...fixture, release_readiness: assessment }).release_readiness).toEqual(assessment);
+  expect(() => parseBackupView({ ...fixture, release_readiness: { ...assessment, decision: "UNRECOGNIZED" } })).toThrow("Invalid release assessment");
+});
+
+it("distinguishes measured WAL from older backup responses", () => {
+  expect(parseBackupView(fixture).wal?.active_bytes).toBe(150994944);
+  expect(parseBackupView({ ...fixture, wal: undefined }).wal).toBeUndefined();
+  expect(() => parseBackupView({ ...fixture, wal: { ...fixture.wal, active_bytes: -1 } })).toThrow();
+});

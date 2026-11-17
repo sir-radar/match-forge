@@ -32,6 +32,7 @@ storage tests/integration/test_postgres_recovery.py
 storage tests/integration/test_complete_recovery.py
 storage tests/integration/test_restic_backup.py
 storage tests/integration/test_manual_backup_work.py
+storage tests/integration/test_release_preflight.py
 storage tests/integration/test_storage_lifecycle.py
 browser tests/integration/test_team_elo.py
 browser tests/integration/test_product_historical_backfill.py

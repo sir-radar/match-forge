@@ -1,6 +1,6 @@
 {
   "contract": "ProjectStatusV2",
-  "updated_at": "2026-11-16T10:50:00Z",
+  "updated_at": "2026-11-17T03:45:59Z",
   "unified_architecture_investigation": {
     "status": "PASS_WITH_WARNINGS",
     "scope": "CURRENT_TASK.md revision 3; architecture investigation/planning only",
@@ -4240,6 +4240,19 @@
       "pitchapi_live_scheduling": "AUTHORIZED_NOT_STARTED",
       "identity_admissions_and_backfills": "AUTHORIZED_NOT_STARTED"
     }
+  },
+  "release_recovery_readiness": {
+    "status": "PASS_WITH_WARNINGS",
+    "operating_activation": "NOT_AUTHORIZED",
+    "release_policy": "OWNER_APPROVAL_REQUIRED",
+    "operating_build_provenance": "UNVERIFIED",
+    "pitr": "DISABLED",
+    "pitr_rehearsal": "PASS_DISPOSABLE",
+    "archive_expiration": "DISABLED_IN_OPERATING_ENVIRONMENT",
+    "retention_rehearsal": "TWO_RETAINED_CHAINS_RESTORED_AFTER_EXPIRATION_AND_IO_FAILURE",
+    "application_rollback_rehearsal": "PASS_DISPOSABLE",
+    "recovery_ref": "docs/recovery.md",
+    "release_ref": "docs/operations/rollback-policy.md"
   },
   "storage_lifecycle": {
     "status": "PASS_WITH_WARNINGS",

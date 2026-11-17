@@ -87,3 +87,11 @@ proceed under this policy.
    [the recovery runbook](../recovery.md). Review data written since capture
    before choosing adoption. Operating replacement always needs a separate
    owner decision.
+
+To show a recorded decision in Admin → Backup & Recovery, publish the JSON
+from the trusted local preflight into `.local/release-readiness.json` at the
+running API's repository root. Use a temporary file with mode `0600` and
+rename it into place. The Admin route exposes only the risk, result, time,
+reason and PITR observation. It blocks a ready record for a different running
+build and labels all results as recorded observations. The release decision
+and the full evidence stay in the protected operator release records.

@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"time"
 
+	"football-forecasting/go/api/internal/storage"
+
 	"github.com/jackc/pgx/v5"
 )
 
@@ -62,14 +64,16 @@ type backupPoint struct {
 }
 
 type BackupView struct {
-	Availability     BackupAvailability `json:"availability"`
-	Runs             []SyncRun          `json:"runs"`
-	LastVerified     *SyncRun           `json:"last_verified"`
-	NextDueAt        *time.Time         `json:"next_due_at"`
-	BackupAgeSeconds *int64             `json:"backup_age_seconds"`
-	LastFullRecovery *SyncRun           `json:"last_full_recovery"`
-	ReminderDue      bool               `json:"reminder_due"`
-	SafeToEject      bool               `json:"safe_to_eject"`
+	WAL              *storage.WALObservation `json:"wal,omitempty"`
+	ReleaseReadiness *ReleaseReadiness       `json:"release_readiness,omitempty"`
+	Availability     BackupAvailability      `json:"availability"`
+	Runs             []SyncRun               `json:"runs"`
+	LastVerified     *SyncRun                `json:"last_verified"`
+	NextDueAt        *time.Time              `json:"next_due_at"`
+	BackupAgeSeconds *int64                  `json:"backup_age_seconds"`
+	LastFullRecovery *SyncRun                `json:"last_full_recovery"`
+	ReminderDue      bool                    `json:"reminder_due"`
+	SafeToEject      bool                    `json:"safe_to_eject"`
 }
 
 type backupInspector interface {
@@ -78,6 +82,12 @@ type backupInspector interface {
 
 func (runner *CommandSyncRunner) BackupView(ctx context.Context, preview bool) (BackupView, error) {
 	view := BackupView{Runs: []SyncRun{}}
+	runningCommit := ""
+	if buildWorktreeState == "clean" {
+		runningCommit = buildCommitSHA
+	}
+	view.ReleaseReadiness = readReleaseReadiness(runner.repoRoot, runningCommit, time.Now())
+	view.WAL = storage.LatestWAL(ctx, runner.pool)
 	availability, err := runner.inspectBackup(ctx, preview)
 	if err != nil {
 		return view, err
@@ -161,6 +171,7 @@ func hideBackupDiagnostics(run *SyncRun) {
 	}
 	run.LogPath = nil
 	delete(run.Summary, "errors")
+	delete(run.Summary, "capture_evidence")
 	if run.Status == "FAILED" && run.ErrorMessage != nil {
 		message := "Backup did not finish. Review preflight and retry manually."
 		run.ErrorMessage = &message

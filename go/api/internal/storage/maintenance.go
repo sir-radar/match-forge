@@ -27,14 +27,20 @@ const (
 // MaintenancePolicy holds the thresholds of the scheduled reports. Capacity and
 // backup thresholds come from the existing policy fields.
 type MaintenancePolicy struct {
-	GrowthWarningBytesPerDay int64 `json:"growth_warning_bytes_per_day"`
-	MaxNonOperatingDatabases int   `json:"max_non_operating_databases"`
-	StaleAfterDays           int   `json:"stale_after_days"`
+	WALActiveWarningBytes           int64 `json:"wal_active_warning_bytes,omitempty"`
+	WALSlotWarningBytes             int64 `json:"wal_slot_warning_bytes,omitempty"`
+	WALGenerationWarningBytesPerDay int64 `json:"wal_generation_warning_bytes_per_day,omitempty"`
+	GrowthWarningBytesPerDay        int64 `json:"growth_warning_bytes_per_day"`
+	MaxNonOperatingDatabases        int   `json:"max_non_operating_databases"`
+	StaleAfterDays                  int   `json:"stale_after_days"`
 }
 
 func (p MaintenancePolicy) validate() error {
 	if p.GrowthWarningBytesPerDay <= 0 || p.MaxNonOperatingDatabases < 0 || p.StaleAfterDays < 7 || p.StaleAfterDays > 365 {
 		return errors.New("invalid storage maintenance thresholds")
+	}
+	if p.WALActiveWarningBytes < 0 || p.WALSlotWarningBytes < 0 || p.WALGenerationWarningBytesPerDay < 0 {
+		return errors.New("invalid WAL warning thresholds")
 	}
 	return nil
 }
