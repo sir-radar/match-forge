@@ -58,6 +58,7 @@ For prose-only changes follow AGENTS.md section 12: review the diff and run `git
 
 - `.env`, `CURRENT_TASK*.md`, `TASKS_TO_CONTINUE.md` and `PLAN.OLD.md` are git-ignored local files. Never commit them, and never put secrets or local paths from them into tracked files.
 - Use the Edit tool for single changes and avoid `sed -i`; it behaves differently on macOS.
+- Run tests, builds, integration suites, migrations and other long commands under AGENTS.md "Long-running commands": Bash with `run_in_background: true`, output in `.local/logs/` or the task-output file, then wait for the completion notification without `sleep` or polling. Report exit status, counts, duration and failures only. Subagent and session briefs must require the same.
 - Start every new task in its own worktree detached from `origin/main` (Claude Code's worktree tool, or `git worktree add --detach .local/worktrees/<task> origin/main`), never in the primary checkout. Create a task branch in it (for example `docs/<topic>`) before the first commit. Commit each logical stage separately, push, and open a PR following [docs/git-delivery.md](docs/git-delivery.md) and [docs/pr-template.md](docs/pr-template.md).
 - Ask the owner when two authoritative sources conflict and the order above, newer decisions and Git history do not settle it. Do not ask for facts the repository already holds.
 - Finish a phase gate or Wayfinder map by reporting the result and stopping. Do not begin the next phase without authorization.
