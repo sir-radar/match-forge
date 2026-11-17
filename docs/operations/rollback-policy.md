@@ -127,6 +127,13 @@ every step is idempotent.
 | Deploy | Points `current` at the release and restarts both services | Retries, then recovers as below |
 | Verify | `/readyz`, API `/version` and web `/api/version` report the SHA | Rolls back when safe, otherwise requires a forward fix |
 
+Each build starts from a fresh clone of the merged commit. The uv, Go module
+and Go build caches are shared by every release in `RELEASES_ROOT/.cache`
+(`MATCHFORGE_CACHE_ROOT`), so a build downloads only new or changed
+dependencies. `uv.lock` hashes and `go.sum` still verify every download, and Go
+keys its build cache by content, so a shared cache cannot change what is
+built. Development checkouts keep their own caches in `.local/`.
+
 A failed or blocked step is never recorded as successful. Admin → Releases
 streams the state over Server-Sent Events: running version, latest merge,
 gate results, retries, rollback outcomes, backup points and recovery readiness.
