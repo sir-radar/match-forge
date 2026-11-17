@@ -1458,7 +1458,8 @@ def container_free_bytes(name: str) -> int | None:
     """Free bytes on the rehearsal container's data filesystem (Docker's disk)."""
     with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError, IndexError):
         output = subprocess.run(
-            ["docker", "exec", name, "df", "-Pk", "/var/lib/postgresql/data"],
+            # The data directory's parent exists in every image version (18 moved PGDATA).
+            ["docker", "exec", name, "df", "-Pk", "/var/lib/postgresql"],
             capture_output=True,
             text=True,
             timeout=30,
