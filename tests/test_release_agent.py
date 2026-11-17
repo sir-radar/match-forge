@@ -1,0 +1,523 @@
+"""Disposable acceptance tests for the unattended release agent.
+
+Real Git repositories stand in for GitHub's main branch; GitHub checks, the
+database, service supervisor and backup destinations are in-memory fakes, so
+no operating service, database or network is touched.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import subprocess
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from scripts.release_agent import (
+    Agent,
+    Block,
+    Config,
+    Git,
+    Retry,
+    check_outcome,
+    launchd_jobs,
+    wal_rate,
+)
+from scripts.release_schema_guard import problem
+
+ADDITIVE = (
+    '-- matchforge-release: {"effect": "ADDITIVE_MIGRATION", '
+    '"previous_build_compatible": true, "reason": "Adds a reporting table."}\n'
+    "-- +goose Up\nCREATE TABLE football.example (id integer);\n"
+    "-- +goose Down\nDROP TABLE football.example;\n"
+)
+INCOMPATIBLE = (
+    '-- matchforge-release: {"effect": "DATA_MUTATION", '
+    '"previous_build_compatible": false, "reason": "Rewrites a status column."}\n'
+    "-- +goose Up\nUPDATE football.example SET id = id + 1;\n"
+    "-- +goose Down\nSELECT 1;\n"
+)
+UNDECLARED = "-- +goose Up\nUPDATE football.example SET id = 0;\n-- +goose Down\nSELECT 1;\n"
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+
+
+class Origin:
+    """The remote main branch; each ``merge`` is one first-parent commit."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        root.mkdir()
+        git(root, "init", "--quiet", "--initial-branch=main")
+        git(root, "config", "user.name", "Release Test")
+        git(root, "config", "user.email", "release@example.invalid")
+        self.baseline = self.merge({"README.md": "baseline\n"})
+
+    def merge(self, files: dict[str, str]) -> str:
+        for path, contents in files.items():
+            target = self.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(contents)
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "--quiet", "--allow-empty", "-m", "merge")
+        return git(self.root, "rev-parse", "HEAD")
+
+
+class FakeGitHub:
+    def __init__(self) -> None:
+        self.status: dict[str, str] = {}
+        self.available = True
+
+    def checks(self, sha: str) -> tuple[str, str]:
+        if not self.available:
+            raise Retry("GitHub is unavailable; CI status will be checked again.")
+        status = self.status.get(sha, "PENDING")
+        return status, f"Deterministic checks: {status.lower()}"
+
+    def pull_request(self, sha: str) -> dict[str, Any] | None:
+        return {"number": 300, "url": f"https://github.com/example/repo/pull/{sha[:4]}"}
+
+
+class FakeBuilder:
+    def __init__(self, releases: Path, mirror: Path) -> None:
+        self.releases, self.mirror = releases, mirror
+        self.failures: dict[str, int] = {}
+        self.calls: list[str] = []
+
+    def prepare(self, sha: str, log: Path) -> Path:
+        self.calls.append(sha)
+        log.write_text("build log\n")
+        if self.failures.get(sha, 0) > 0:
+            self.failures[sha] -= 1
+            raise Retry("Build failed with exit status 2; see the build log.")
+        release = self.releases / sha
+        release.mkdir()
+        archive = subprocess.run(
+            ["git", "--git-dir", str(self.mirror), "archive", sha], capture_output=True, check=True
+        ).stdout
+        subprocess.run(["tar", "-x", "-C", str(release)], input=archive, check=True)
+        (release / ".build/bin").mkdir(parents=True)
+        (release / ".build/bin/football-api").write_text(sha)
+        digest = hashlib.sha256(sha.encode()).hexdigest()
+        (release / ".build/sha256").write_text(f"{digest}  .build/bin/football-api\n")
+        return release
+
+
+class FakeDatabase:
+    def __init__(self) -> None:
+        self.versions: list[int] = []
+        self.fail = False
+        self.busy_now = False
+        self.migrations: list[str] = []
+
+    def applied(self) -> list[int]:
+        return sorted(self.versions)
+
+    def busy(self) -> bool:
+        return self.busy_now
+
+    def migrate(self, release: Path) -> None:
+        from scripts.release_agent import Fail
+
+        self.migrations.append(release.name)
+        if self.fail:
+            raise Fail("Migration failed: ERROR: injected failure (SQLSTATE 42601)")
+        for path in sorted((release / "infrastructure/migrations").glob("*.sql")):
+            version = int(path.name.split("_", 1)[0])
+            if version not in self.versions:
+                self.versions.append(version)
+
+    def observe(self) -> dict[str, Any]:
+        return {
+            "wal": {
+                "lsn_bytes": 1000,
+                "archive_mode": "off",
+                "archived_count": 0,
+                "failed_count": 0,
+                "last_failed_at": None,
+            },
+            "database_bytes": 10,
+            "football_tables": 1,
+            "governed_point": {"snapshot_id": "g" * 64, "excluded_dependencies": 159},
+        }
+
+
+class FakeServices:
+    """A supervisor that starts whatever ``current`` points at."""
+
+    def __init__(self, releases: Path) -> None:
+        self.releases = releases
+        self.serving: dict[str, str | None] = {"api": None, "web": None}
+        self.broken: set[str] = set()
+        self.log: list[tuple[str, str]] = []
+        self.crash_next_restart = False
+
+    def restart(self, name: str) -> None:
+        if self.crash_next_restart:
+            self.crash_next_restart = False
+            raise RuntimeError("host lost power")
+        sha = (self.releases / "current").resolve().name
+        self.log.append(("restart", name))
+        self.serving[name] = None if sha in self.broken else sha
+
+    def stop(self, name: str) -> None:
+        self.log.append(("stop", name))
+        self.serving[name] = None
+
+    def probe(self, name: str) -> dict[str, Any] | None:
+        sha = self.serving[name]
+        return (
+            None if sha is None else {"code_commit_sha": sha, "deployed_at": "2026-11-17T10:00:00Z"}
+        )
+
+
+class FakeBackups:
+    def __init__(self) -> None:
+        self.available = True
+        self.created: list[tuple[str, str]] = []
+        self.maintained: list[bool] = []
+
+    def create(self, record: dict[str, Any], requirement: str) -> dict[str, Any]:
+        if not self.available:
+            raise Block(
+                "No independent backup destination is available (ntc: DISCONNECTED)."
+                " Releases without migrations continue."
+            )
+        self.created.append((record["sha"], requirement))
+        return {"destination": "offsite", "snapshot_id": "f" * 64, "scope": "DATABASE_ONLY"}
+
+    def maintain(self, idle: bool) -> dict[str, Any]:
+        self.maintained.append(idle)
+        return {"destinations": [], "message": ""}
+
+
+class Harness:
+    def __init__(self, tmp_path: Path) -> None:
+        self.origin = Origin(tmp_path / "origin")
+        workspace = tmp_path / "workspace"
+        (workspace / ".local").mkdir(parents=True)
+        releases = tmp_path / "releases"
+        releases.mkdir()
+        self.config = Config(
+            repository="example/repo",
+            remote_url=str(self.origin.root),
+            workspace=workspace,
+            releases_root=releases,
+            runtime_env=tmp_path / "runtime.env",
+            services={"api": {}, "web": {}},
+            verify_timeout_seconds=0,
+            retry_seconds=60,
+        )
+        mirror = self.config.state_dir / "mirror.git"
+        self.now = datetime(2026, 11, 17, 10, 0, tzinfo=UTC)
+        self.github = FakeGitHub()
+        self.builder = FakeBuilder(releases, mirror)
+        self.database = FakeDatabase()
+        self.services = FakeServices(releases)
+        self.backups = FakeBackups()
+        self.git = Git(mirror, self.config.remote_url, "main")
+        self.github.status[self.origin.baseline] = "SUCCESS"
+        self.agent().install(self.origin.baseline)
+        # One-time setup: the supervisor starts the adopted baseline.
+        self.services.restart("api")
+        self.services.restart("web")
+
+    def agent(self) -> Agent:
+        return Agent(
+            config=self.config,
+            github=self.github,
+            git=self.git,
+            builder=self.builder,
+            database=self.database,
+            services=self.services,
+            backups=self.backups,
+            clock=lambda: self.now,
+            sleep=lambda _: None,
+        )
+
+    def cycle(self) -> dict[str, Any]:
+        self.now += timedelta(seconds=61)
+        assert self.agent().cycle() == "OK"
+        return self.state()
+
+    def state(self) -> dict[str, Any]:
+        state: dict[str, Any] = json.loads((self.config.state_dir / "state.json").read_text())
+        return state
+
+    def record(self, sha: str) -> dict[str, Any]:
+        return next(r for r in self.state()["releases"] if r["sha"] == sha)
+
+    def merge(self, files: dict[str, str] | None = None, ci: str = "SUCCESS") -> str:
+        sha = self.origin.merge(files or {f"go/{len(self.state()['releases'])}.go": "package x\n"})
+        self.github.status[sha] = ci
+        return sha
+
+
+@pytest.fixture
+def harness(tmp_path: Path) -> Harness:
+    return Harness(tmp_path)
+
+
+def test_merge_releases_automatically_and_reports_the_running_commit(harness: Harness) -> None:
+    sha = harness.merge()
+    state = harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "SUCCEEDED"
+    assert record["gates"] == {
+        "ci": "PASS",
+        "backup": "NOT_REQUIRED",
+        "migration": "NOT_REQUIRED",
+        "service": "PASS",
+        "recovery": "PENDING",
+    }
+    assert (
+        state["running"]["sha"]
+        == sha
+        == harness.services.serving["api"]
+        == harness.services.serving["web"]
+    )
+    assert state["previous"]["sha"] == harness.origin.baseline
+    authorization = json.loads(
+        (harness.config.releases_root / sha / ".build/authorization.json").read_text()
+    )
+    assert (
+        authorization["authorized_by"] == "MERGE_TO_MAIN" and authorization["candidate_sha"] == sha
+    )
+    assert (
+        harness.config.releases_root / sha / ".build/authorization.json"
+    ).stat().st_mode & 0o077 == 0
+    ledger = (harness.config.state_dir / "ledger.jsonl").read_text().splitlines()
+    assert [json.loads(line)["event"] for line in ledger if sha in line][-1] == "SUCCEEDED"
+    assert harness.backups.created == [] and harness.database.migrations == []
+
+
+def test_waits_for_ci_and_never_releases_a_failed_commit(harness: Harness) -> None:
+    sha = harness.merge(ci="PENDING")
+    assert harness.cycle()["running"]["sha"] == harness.origin.baseline
+    assert harness.record(sha)["state"] == "WAITING_CI"
+    harness.github.status[sha] = "FAILURE"
+    harness.cycle()
+    assert harness.record(sha)["state"] == "FAILED" and harness.record(sha)["gates"]["ci"] == "FAIL"
+    assert harness.builder.calls == [harness.origin.baseline]
+
+
+def test_concurrent_merges_release_latest_validated_commit_and_keep_history(
+    harness: Harness,
+) -> None:
+    first, second = harness.merge(), harness.merge()
+    third = harness.merge(ci="PENDING")
+    state = harness.cycle()
+    assert state["running"]["sha"] == second
+    assert harness.record(first)["state"] == "SUPERSEDED"
+    assert harness.record(third)["state"] == "WAITING_CI"
+    harness.github.status[third] = "SUCCESS"
+    assert harness.cycle()["running"]["sha"] == third
+    assert [r["sha"] for r in harness.state()["releases"]] == [
+        harness.origin.baseline,
+        first,
+        second,
+        third,
+    ]
+
+
+def test_overlapping_cycle_cannot_change_state(harness: Harness) -> None:
+    harness.merge()
+    before = harness.state()
+    with (harness.config.state_dir / "agent.lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        assert harness.agent().cycle() == "BUSY"
+    assert harness.state() == before
+
+
+def test_failed_build_retries_then_fails_without_marking_success(harness: Harness) -> None:
+    sha = harness.merge()
+    harness.builder.failures[sha] = 1
+    harness.cycle()
+    assert harness.record(sha)["state"] == "PREPARING" and harness.record(sha)["attempts"] == 1
+    harness.now += timedelta(minutes=5)
+    assert harness.cycle()["running"]["sha"] == sha
+    flaky = harness.merge()
+    harness.builder.failures[flaky] = 5
+    for _ in range(4):
+        harness.now += timedelta(hours=1)
+        harness.cycle()
+    record = harness.record(flaky)
+    assert record["state"] == "FAILED" and "Gave up after 3 attempts" in record["outcome"]
+    assert harness.state()["running"]["sha"] == sha
+
+
+def test_missing_backup_destination_blocks_only_migration_releases(harness: Harness) -> None:
+    harness.backups.available = False
+    code_only = harness.merge()
+    assert harness.cycle()["running"]["sha"] == code_only
+    migration = harness.merge({"infrastructure/migrations/202611200100_example.sql": ADDITIVE})
+    harness.cycle()
+    record = harness.record(migration)
+    assert record["state"] == "BLOCKED" and record["gates"]["backup"] == "BLOCKED"
+    assert "No independent backup destination" in record["blocked_reason"]
+    assert harness.database.versions == [] and harness.state()["running"]["sha"] == code_only
+    harness.backups.available = True
+    state = harness.cycle()
+    assert state["running"]["sha"] == migration
+    assert harness.backups.created == [(migration, "VERIFIED_CHECKSUM")]
+    assert harness.database.versions == [202611200100]
+    assert harness.record(migration)["migration_version"] == 202611200100
+    allowances = json.loads((harness.config.state_dir / "schema-allowances.json").read_text())
+    assert allowances[code_only] == [202611200100]
+
+
+def test_failed_migration_keeps_previous_release_serving(harness: Harness) -> None:
+    harness.database.fail = True
+    sha = harness.merge({"infrastructure/migrations/202611200100_example.sql": ADDITIVE})
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "FAILED" and record["gates"]["migration"] == "FAIL"
+    assert record["gates"]["recovery"] == "PREVIOUS_RELEASE_SERVING"
+    assert "injected failure" in record["outcome"]
+    assert harness.services.serving["api"] == harness.origin.baseline
+    assert harness.state()["running"]["sha"] == harness.origin.baseline
+
+
+def test_unhealthy_release_rolls_back_automatically(harness: Harness) -> None:
+    sha = harness.merge({"infrastructure/migrations/202611200100_example.sql": ADDITIVE})
+    harness.services.broken.add(sha)
+    state = harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "ROLLED_BACK" and record["gates"]["recovery"] == "ROLLED_BACK"
+    assert state["running"]["sha"] == harness.origin.baseline == harness.services.serving["api"]
+    assert harness.database.versions == [202611200100]  # compatible schema and writes are kept
+
+
+def test_incompatible_migration_fences_writers_and_recovers_forward(harness: Harness) -> None:
+    sha = harness.merge({"infrastructure/migrations/202611200100_example.sql": INCOMPATIBLE})
+    harness.services.broken.add(sha)
+    harness.cycle()
+    record = harness.record(sha)
+    assert harness.backups.created == [(sha, "VERIFIED_RESTORE")]
+    assert ("stop", "api") in harness.services.log
+    assert (
+        record["state"] == "FAILED" and record["gates"]["recovery"] == "FORWARD_RECOVERY_REQUIRED"
+    )
+    fix = harness.merge()
+    state = harness.cycle()
+    assert state["running"]["sha"] == fix == harness.services.serving["api"]
+    assert harness.database.migrations == [sha]
+
+
+def test_interrupted_release_resumes_after_host_restart(harness: Harness) -> None:
+    sha = harness.merge()
+    harness.services.crash_next_restart = True
+    with pytest.raises(RuntimeError):
+        harness.agent().cycle()
+    assert harness.record(sha)["state"] == "DEPLOYING"
+    assert harness.cycle()["running"]["sha"] == sha
+    assert harness.builder.calls.count(sha) == 1
+
+
+def test_undeclared_data_change_fails_closed_with_an_actionable_reason(harness: Harness) -> None:
+    sha = harness.merge({"infrastructure/migrations/202611200100_example.sql": UNDECLARED})
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "FAILED"
+    assert "matchforge-release declaration" in record["outcome"]
+    assert harness.database.versions == [] and harness.backups.created == []
+
+
+def test_unexplained_applied_migration_blocks_until_a_reviewed_disposition(
+    harness: Harness,
+) -> None:
+    harness.database.versions = [202610220100]
+    sha = harness.merge()
+    harness.cycle()
+    assert harness.record(sha)["state"] == "BLOCKED"
+    assert "202610220100" in harness.record(sha)["blocked_reason"]
+    disposition = json.dumps(
+        [{"version": 202610220100, "reason": "Original SQL reviewed.", "reference": "PR"}]
+    )
+    fix = harness.merge({"infrastructure/release/applied-only-migrations.json": disposition})
+    assert harness.cycle()["running"]["sha"] == fix
+    assert harness.record(sha)["state"] == "SUPERSEDED"
+
+
+def test_github_outage_is_recorded_and_retried(harness: Harness) -> None:
+    sha = harness.merge()
+    harness.github.available = False
+    state = harness.cycle()
+    assert (
+        state["agent"]["remote"] == "UNAVAILABLE"
+        and state["running"]["sha"] == harness.origin.baseline
+    )
+    harness.github.available = True
+    assert harness.cycle()["running"]["sha"] == sha
+
+
+def test_baseline_must_be_served_before_releases_continue(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.services.serving = {"api": None, "web": None}
+    state = json.loads((harness.config.state_dir / "state.json").read_text())
+    state["running"]["verified"] = False
+    (harness.config.state_dir / "state.json").write_text(json.dumps(state))
+    sha = harness.merge()
+    state = harness.cycle()
+    assert "one-time service setup" in state["agent"]["message"]
+    assert all(r["sha"] != sha for r in state["releases"])
+
+
+def test_check_outcome_uses_latest_run_and_required_names() -> None:
+    runs = [
+        {"id": 1, "name": "Deterministic checks", "status": "completed", "conclusion": "failure"},
+        {"id": 2, "name": "Deterministic checks", "status": "completed", "conclusion": "success"},
+        {"id": 3, "name": "Build", "status": "completed", "conclusion": "skipped"},
+    ]
+    assert check_outcome(runs, ("Deterministic checks",))[0] == "SUCCESS"
+    assert check_outcome(runs, ())[0] == "SUCCESS"
+    assert check_outcome(runs, ("Build",))[0] == "FAILURE"
+    assert check_outcome(runs, ("Missing",))[0] == "PENDING"
+    assert check_outcome([], ())[0] == "PENDING"
+
+
+def test_wal_rate_and_launchd_jobs(harness: Harness) -> None:
+    samples = [
+        {"at": "2026-11-17T00:00:00Z", "lsn_bytes": 0},
+        {"at": "2026-11-17T12:00:00Z", "lsn_bytes": 500},
+    ]
+    assert wal_rate(samples) == 1000 and wal_rate(samples[:1]) is None
+    jobs = launchd_jobs(harness.config, harness.config.workspace / "config.json")
+    assert jobs["agent"]["StartInterval"] == 60 and jobs["api"]["KeepAlive"] is True
+    assert jobs["web"]["ProgramArguments"][-2].endswith("releases/current")
+
+
+def test_schema_guard_rejects_pending_and_unknown_migrations() -> None:
+    assert problem({1, 2}, {1, 2}, set()) is None
+    assert "pending" in (problem({1}, {1, 2}, set()) or "")
+    assert "not compatible" in (problem({1, 2, 3}, {1, 2}, set()) or "")
+    assert problem({1, 2, 3}, {1, 2}, {3}) is None
+
+
+def test_backup_maintenance_runs_only_between_releases(harness: Harness) -> None:
+    sha = harness.merge(ci="PENDING")
+    harness.cycle()
+    assert harness.record(sha)["state"] == "WAITING_CI" and harness.backups.maintained == [False]
+    harness.github.status[sha] = "SUCCESS"
+    harness.cycle()
+    harness.cycle()
+    assert harness.record(sha)["state"] == "SUCCEEDED"
+    assert harness.backups.maintained[-1] is True
+    assert harness.state()["backups"]["activity"] == "IDLE"
+
+
+def test_launchd_setup_refuses_privacy_protected_folders(harness: Harness, tmp_path: Path) -> None:
+    from scripts.release_agent import privacy_problem
+
+    home = harness.config.workspace.parent
+    assert privacy_problem(harness.config, home=tmp_path / "elsewhere") is None
+    (home / "Desktop").mkdir(exist_ok=True)
+    moved = replace(harness.config, workspace=home / "Desktop" / "workspace")
+    assert "privacy protection" in (privacy_problem(moved, home=home) or "")

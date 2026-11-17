@@ -1,0 +1,83 @@
+{
+  "repository": "OWNER/REPOSITORY",
+  "remote_url": "https://github.com/OWNER/REPOSITORY.git",
+  "branch": "main",
+  "workspace": "/ABSOLUTE/PATH/TO/OPERATING/WORKSPACE",
+  "releases_root": "/ABSOLUTE/PATH/TO/RELEASES",
+  "runtime_env": "/ABSOLUTE/PATH/TO/runtime.env",
+  "required_checks": [
+    "Deterministic checks"
+  ],
+  "verify_timeout_seconds": 240,
+  "max_attempts": 3,
+  "retry_seconds": 300,
+  "restore_reserve_bytes": 21474836480,
+  "services": {
+    "api": {
+      "version_url": "http://127.0.0.1:8080/version",
+      "ready_urls": [
+        "http://127.0.0.1:8080/readyz"
+      ],
+      "restart": [
+        "/bin/sh",
+        "/ABSOLUTE/PATH/TO/RELEASES/current/scripts/release_service.sh",
+        "restart",
+        "com.matchforge.api",
+        "/ABSOLUTE/HOME/Library/LaunchAgents/com.matchforge.api.plist"
+      ],
+      "stop": [
+        "/bin/sh",
+        "/ABSOLUTE/PATH/TO/RELEASES/current/scripts/release_service.sh",
+        "stop",
+        "com.matchforge.api",
+        "/ABSOLUTE/HOME/Library/LaunchAgents/com.matchforge.api.plist"
+      ]
+    },
+    "web": {
+      "version_url": "http://127.0.0.1:3000/api/version",
+      "ready_urls": [],
+      "restart": [
+        "/bin/sh",
+        "/ABSOLUTE/PATH/TO/RELEASES/current/scripts/release_service.sh",
+        "restart",
+        "com.matchforge.web",
+        "/ABSOLUTE/HOME/Library/LaunchAgents/com.matchforge.web.plist"
+      ],
+      "stop": [
+        "/bin/sh",
+        "/ABSOLUTE/PATH/TO/RELEASES/current/scripts/release_service.sh",
+        "stop",
+        "com.matchforge.web",
+        "/ABSOLUTE/HOME/Library/LaunchAgents/com.matchforge.web.plist"
+      ]
+    }
+  },
+  "backup_destinations": [
+    {
+      "name": "internal-ssd",
+      "kind": "LOCAL_REPOSITORY",
+      "repository": "/ABSOLUTE/HOME/Library/Application Support/MatchForge/release-backups/restic",
+      "repository_id": "RESTIC_REPOSITORY_ID",
+      "password_file": "/ABSOLUTE/HOME/.config/matchforge/release-backup-password",
+      "max_repository_bytes": 64424509440,
+      "min_free_bytes": 42949672960,
+      "retention": {
+        "keep_last": 7,
+        "keep_daily": 14,
+        "keep_weekly": 8
+      }
+    },
+    {
+      "name": "ntc",
+      "kind": "ENROLLED_DRIVE",
+      "independent": true,
+      "copy": true
+    }
+  ],
+  "protected_paths": [
+    "/ABSOLUTE/HOME/Library/Containers/com.docker.docker"
+  ],
+  "backup_schedule_hours": 24,
+  "restore_rehearsal_days": 7,
+  "integrity_check_days": 7
+}
