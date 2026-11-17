@@ -28,7 +28,26 @@ type storageReader interface {
 	StorageView(context.Context) (StorageView, error)
 }
 
+const detailedStorageHistory = `SELECT work_id::text,manifest_sha256,manifest,NULL::jsonb
+    FROM football.storage_reviews ORDER BY observed_at DESC, work_id DESC LIMIT 30`
+
+const compactStorageHistory = `SELECT work_id::text,manifest_sha256,
+    jsonb_build_object('observed_at', manifest->'observed_at',
+        'free_bytes', manifest->'capacity'->'free_bytes',
+        'resource_count', jsonb_array_length(manifest->'resources'),
+        'alert_count', coalesce(jsonb_array_length(nullif(manifest->'alerts', 'null'::jsonb)), 0)),
+    CASE WHEN row_number() OVER (ORDER BY observed_at DESC, work_id DESC)=1 THEN manifest END
+    FROM football.storage_reviews ORDER BY observed_at DESC, work_id DESC LIMIT 30`
+
 func (runner *CommandSyncRunner) StorageView(ctx context.Context) (StorageView, error) {
+	return runner.readStorageView(ctx, detailedStorageHistory)
+}
+
+func (runner *CommandSyncRunner) StorageSummary(ctx context.Context) (StorageView, error) {
+	return runner.readStorageView(ctx, compactStorageHistory)
+}
+
+func (runner *CommandSyncRunner) readStorageView(ctx context.Context, historyQuery string) (StorageView, error) {
 	view := StorageView{State: "READY", Message: "Dry-run lifecycle reviews; destructive cleanup is disabled.", History: []json.RawMessage{}, Approvals: []json.RawMessage{}}
 	var ready bool
 	if err := runner.pool.QueryRow(ctx, `SELECT to_regclass('football.storage_reviews') IS NOT NULL`).Scan(&ready); err != nil {
@@ -39,28 +58,7 @@ func (runner *CommandSyncRunner) StorageView(ctx context.Context) (StorageView, 
 		view.Message = "Storage lifecycle migration has not been deployed."
 		return view, nil
 	}
-	rows, err := runner.pool.Query(ctx, `SELECT work_id::text,manifest_sha256,manifest FROM football.storage_reviews ORDER BY observed_at DESC LIMIT 30`)
-	if err != nil {
-		return view, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, digest string
-		var payload json.RawMessage
-		if err = rows.Scan(&id, &digest, &payload); err != nil {
-			return view, err
-		}
-		if view.Latest == nil {
-			view.Latest = &storage.Review{}
-			if err = json.Unmarshal(payload, view.Latest); err != nil {
-				return view, err
-			}
-			view.WorkID = &id
-			view.ManifestSHA256 = &digest
-		}
-		view.History = append(view.History, payload)
-	}
-	if err = rows.Err(); err != nil {
+	if err := runner.readStorageReviews(ctx, &view, historyQuery); err != nil {
 		return view, err
 	}
 	if view.Latest == nil {
@@ -69,6 +67,35 @@ func (runner *CommandSyncRunner) StorageView(ctx context.Context) (StorageView, 
 	}
 	return view, runner.storageApprovals(ctx, &view)
 }
+
+func (runner *CommandSyncRunner) readStorageReviews(ctx context.Context, view *StorageView, historyQuery string) error {
+	rows, err := runner.pool.Query(ctx, historyQuery)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, digest string
+		var payload, manifest json.RawMessage
+		if err = rows.Scan(&id, &digest, &payload, &manifest); err != nil {
+			return err
+		}
+		if view.Latest == nil {
+			if len(manifest) == 0 {
+				manifest = payload
+			}
+			view.Latest = &storage.Review{}
+			if err = json.Unmarshal(manifest, view.Latest); err != nil {
+				return err
+			}
+			view.WorkID = &id
+			view.ManifestSHA256 = &digest
+		}
+		view.History = append(view.History, payload)
+	}
+	return rows.Err()
+}
+
 func (runner *CommandSyncRunner) storageApprovals(ctx context.Context, view *StorageView) error {
 	rows, err := runner.pool.Query(ctx, `SELECT jsonb_build_object('approval_id',approval_id,'work_id',work_id,'manifest_sha256',manifest_sha256,'resource_ids',resource_ids,'approved_at',approved_at,'expires_at',expires_at,'disposition',disposition) FROM football.storage_approvals ORDER BY approved_at DESC LIMIT 30`)
 	if err != nil {
@@ -114,6 +141,18 @@ func (runner *CommandSyncRunner) storageReview(ctx context.Context, runID string
 	return map[string]interface{}{"status": "SUCCEEDED", "dry_run": true, "resources": len(review.Resources), "alerts": review.Alerts, "reclaimed_bytes": 0, "work_id": runID, "policy_sha256": review.PolicySHA256}, nil
 }
 func (application *App) storageView(response http.ResponseWriter, request *http.Request) {
+	if request.URL.Query().Get("history") == "summary" {
+		summary, ok := application.syncRunner.(interface {
+			StorageSummary(context.Context) (StorageView, error)
+		})
+		if !ok {
+			application.respondOperation(response, nil, errProductUnavailable)
+			return
+		}
+		view, err := summary.StorageSummary(request.Context())
+		application.respondOperation(response, view, err)
+		return
+	}
 	reader, ok := application.syncRunner.(storageReader)
 	if !ok {
 		application.respondOperation(response, nil, errProductUnavailable)

@@ -68,7 +68,11 @@ Successful history imports carry no mandatory waiting period. Explicit
 refresh checks the source again even for a completed season. Catalogue caching
 serves discovery. Provider cooldowns, enforced quotas, current work leases
 and retry backoff still apply. Forecast history sufficiency is a bootstrap
-shortcut in MVP sync and is outside the result recovery path.
+shortcut in MVP sync and is outside the result recovery path. The scheduled
+result recovery run can recheck an exactly mapped FotMob or PitchAPI fixture
+before its retry deadline when a newer validated final observation has a known
+score basis. Replay uses the original snapshot and still passes the existing
+identity and history checks before anything is published.
 
 The [pre-P03 provider audit](evidence/pre-p03-acquisition-audit-2026-11-13.md)
 records the retained registrations and observed access. The

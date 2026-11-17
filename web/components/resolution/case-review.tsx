@@ -11,13 +11,16 @@ import { associationExplanation } from "@/components/external-association";
 // In-page case review: the problem first, the recommended fix prepopulated,
 // a preview of the exact change, and owner approval only when applying.
 
-export function CaseReview({ caseKey, detail, go }: { caseKey: string; detail: AdminResult<CaseDetail>; go: (next: Partial<ResolutionQuery>) => void }) {
+export function CaseReview({ caseKey, detail, go, recorded, onApplied }: {
+  caseKey: string;
+  detail: AdminResult<CaseDetail>;
+  go: (next: Partial<ResolutionQuery>) => void;
+  recorded?: Recorded;
+  onApplied: (outcome: Recorded) => void;
+}) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const heading = useRef<HTMLHeadingElement>(null);
-  // The recorded outcome lives here, not in the action form: applying refreshes
-  // the case, whose new evidence version resets the form.
-  const [recorded, setRecorded] = useState<Recorded>();
   useEffect(() => heading.current?.focus(), []);
   if (!detail.ok) return <SectionFailure failure={detail.error} what="This case" />;
   const { guidance } = detail.data;
@@ -38,7 +41,7 @@ export function CaseReview({ caseKey, detail, go }: { caseKey: string; detail: A
       <p>Outcome: {plainLabel(recorded.status)}. Downstream: {plainLabel(recorded.downstream.split(";")[0])}.</p>
       <p className="mf-muted text-sm">{guidance.downstream} This page shows each step as its worker verifies it; recheck to see progress.</p>
     </div>}
-    {eligible.length ? <ActionPanel key={detail.data.evidence_version} caseKey={caseKey} actions={eligible} recommended={guidance.recommended} onApplied={(outcome) => { setRecorded(outcome); start(() => router.refresh()); }} />
+    {eligible.length ? <ActionPanel key={detail.data.evidence_version} caseKey={caseKey} actions={eligible} recommended={guidance.recommended} onApplied={onApplied} />
       : <p className="mf-notice">No action is available for this case right now.</p>}
     {!!unavailable.length && <details><summary>Actions not available ({unavailable.length})</summary>
       <ul className="grid gap-1 pl-5">{unavailable.map((action) => <li key={action.action}><strong>{action.label}</strong>: {action.blocked_reason}</li>)}</ul></details>}
@@ -87,7 +90,7 @@ function candidateLabel(item: Record<string, unknown>) {
 }
 
 type Prepared = Preview & { request_id: string };
-type Recorded = { label: string; status: string; downstream: string };
+export type Recorded = { label: string; status: string; downstream: string };
 
 function ActionPanel({ caseKey, actions, recommended, onApplied }: { caseKey: string; actions: GuidedAction[]; recommended: GuidedAction | null; onApplied: (outcome: Recorded) => void }) {
   const [name, setName] = useState((recommended ?? actions[0]).action);

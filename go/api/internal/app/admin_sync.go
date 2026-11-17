@@ -1470,14 +1470,16 @@ func (application *App) listSyncRuns(response http.ResponseWriter, request *http
 		application.writeSyncError(response, err)
 		return
 	}
-	coverage, err := application.syncCoverage(request.Context(), checkpoint)
-	if err != nil {
-		application.writeSyncError(response, err)
-		return
+	var coverage syncCoverageResult
+	if request.URL.Query().Get("include_coverage") != "false" {
+		coverage, err = application.syncCoverage(request.Context(), checkpoint)
+		if err != nil {
+			application.writeSyncError(response, err)
+			return
+		}
 	}
 	body := map[string]interface{}{
 		"runs": runs, "coverage": coverage.Coverage, "checkpoint": checkpoint,
-		"coverage_status": coverage.Status, "coverage_computed_at": coverage.ComputedAt,
 		"provider_configuration": map[string]interface{}{
 			"fotmob_enabled":            application.config.FotMobEnabled,
 			"pitchapi_enabled":          application.config.PitchAPIEnabled,
@@ -1485,6 +1487,9 @@ func (application *App) listSyncRuns(response http.ResponseWriter, request *http
 			"history_sync_enabled":      application.config.HistorySyncEnabled,
 			"history_sync_interval":     application.config.HistorySyncInterval.String(),
 		},
+	}
+	if coverage.Status != "" {
+		body["coverage_status"], body["coverage_computed_at"] = coverage.Status, coverage.ComputedAt
 	}
 	if counter, ok := application.syncRunner.(syncOperationCounter); ok {
 		counts, err := counter.RecentOperations(request.Context())

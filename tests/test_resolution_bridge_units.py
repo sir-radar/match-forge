@@ -253,8 +253,13 @@ def test_intact_files_and_parity_rechecks():
         ),
         (
             "results",
+            {"status": "AWAITING_RESCHEDULE", "recovery_reason": "OVERDUE_UNFINISHED"},
+            "Inspect postponed fixture",
+        ),
+        (
+            "results",
             {"identity_status": "VERIFIED", "routed": False},
-            "No authorized provider covers this fixture",
+            "No exact provider route for a manual check",
         ),
     ],
 )

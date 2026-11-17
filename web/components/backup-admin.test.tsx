@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackupAdmin } from "@/components/backup-admin";
 import { api } from "@/lib/api";
@@ -158,6 +158,28 @@ describe("manual backup Admin", () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm recoverable-only backup" }));
     expect(await screen.findByRole("heading", { name: "Backup in progress" })).toBeVisible();
     expect(ids).toHaveLength(2); expect(ids[0]).toBe(ids[1]);
+  });
+  it("checks only the active run and reloads drive status when it finishes", async () => {
+    vi.useFakeTimers();
+    try {
+      const finished = { ...run, status: "SUCCEEDED", finished_at: "2026-11-10T11:10:00Z" };
+      const fetch = vi.fn()
+        .mockResolvedValueOnce(json({ ...run, status: "RUNNING" }))
+        .mockResolvedValueOnce(json(finished))
+        .mockResolvedValueOnce(json(fixture));
+      vi.stubGlobal("fetch", fetch);
+      render(<BackupAdmin initial={parseBackupView({ ...fixture, runs: [run], safe_to_eject: false })} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+      expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+        `/v1/admin/sync-runs/${run.run_id}`,
+      ]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+      expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+        `/v1/admin/sync-runs/${run.run_id}`, `/v1/admin/sync-runs/${run.run_id}`, "/v1/admin/backup",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it("ignores a response after navigation and aborts pending work", async () => {
     let resolve!: (value: Response) => void;

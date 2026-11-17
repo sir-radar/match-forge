@@ -84,9 +84,15 @@ page drifts from it.
   Backup & Recovery (2.5 s/60 s) and Storage Management (4 s) still poll; they are
   outside P04 and keep their timers until their work is published as events.
 
-Current exceptions: Storage Management loads its resource inventory in the browser
-after the server-rendered status, and Market Readiness renders its competition and
-season selector on the server but runs each readiness report on demand.
+Resolution Center renders its overview in the shared page layout. Tab, filter
+and case navigation reuse the displayed snapshot; reload the page to check for
+a newer one. Case evidence still comes from the owning records for each request.
+
+Storage Management requests a compact capacity history and keeps the latest
+review in full. If either resource or operation read fails, the browser
+retries that read and keeps the other response. Live Sync skips historical
+coverage. Backup & Recovery reads the active run for progress and checks the
+repository again when the run ends. Market Readiness runs each report on demand.
 
 **Page responsibilities (P05).** Data Sync (`/admin/data-sync`) is the everyday
 operations page: overview, what needs attention, result recovery, external

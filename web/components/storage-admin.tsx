@@ -5,7 +5,7 @@ import Link from "next/link";
 import { TableScroll } from "@/components/table-scroll";
 import {
   formatStorageBytes, formatStorageTime, startStorageReview, storageStatus,
-  type StorageResource, type StorageReview, type StorageView,
+  type StorageHistoryEntry, type StorageResource, type StorageReview, type StorageView,
 } from "@/lib/storage";
 
 const button = "min-h-11 rounded-sm border border-[var(--outline)] px-4 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--secondary)] disabled:opacity-50";
@@ -160,15 +160,15 @@ function ArchiveSizes({ resource, archive }: { resource: StorageResource; archiv
   </>;
 }
 
-function CapacityHistory({ history }: { history: StorageReview[] }) {
+function CapacityHistory({ history }: { history: StorageHistoryEntry[] }) {
   return <section aria-labelledby="storage-history">
     <h2 id="storage-history" className="text-xl font-semibold">Capacity history</h2>
     {history.length ? <TableScroll label="Storage capacity history"><table>
       <caption className="sr-only">Daily storage review history</caption>
       <thead><tr><th scope="col">Measured</th><th scope="col">Free capacity</th><th scope="col">Resources</th><th scope="col">Alerts</th></tr></thead>
       <tbody>{history.map((entry, i) => <tr key={`${entry.observed_at}-${i}`}>
-        <th scope="row">{formatStorageTime(entry.observed_at)}</th><td>{formatStorageBytes(entry.capacity.free_bytes)}</td>
-        <td>{entry.resources.length}</td><td>{entry.alerts.length}</td>
+        <th scope="row">{formatStorageTime(entry.observed_at)}</th><td>{formatStorageBytes(entry.free_bytes)}</td>
+        <td>{entry.resource_count}</td><td>{entry.alert_count}</td>
       </tr>)}</tbody>
     </table></TableScroll> : <p>No completed reviews yet.</p>}
   </section>;
