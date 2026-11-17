@@ -845,3 +845,67 @@ def test_unreadable_runtime_environment_blocks_without_stopping_anything(
     assert record["state"] == "BLOCKED_ENVIRONMENT"
     assert "owner-only (mode 600)" in record["blocked_reason"]
     assert ("stop", "api") not in harness.services.log
+
+
+def declared_migration(effect: str, sql: str, **extra: object) -> str:
+    header = {"effect": effect, "previous_build_compatible": True, "reason": "Reviewed.", **extra}
+    return f"-- matchforge-release: {json.dumps(header)}\n-- +goose Up\n{sql}\n-- +goose Down\nSELECT 1;\n"
+
+
+TRIGGER = (
+    "CREATE OR REPLACE TRIGGER t AFTER INSERT OR UPDATE OR DELETE ON football.example"
+    " FOR EACH ROW EXECUTE FUNCTION football.f();"
+)
+
+
+@pytest.mark.parametrize(
+    ("effect", "sql", "extra", "requirement"),
+    [
+        ("BEHAVIOR_CHANGE", TRIGGER, {}, "VERIFIED_CHECKSUM"),
+        ("DATA_MUTATION", TRIGGER, {}, "VERIFIED_RESTORE"),  # over-declaring adds protection
+        (
+            "DATA_MUTATION",
+            "UPDATE football.example SET id = 1 WHERE id = 0;",
+            {},
+            "VERIFIED_RESTORE",
+        ),
+        ("DESTRUCTIVE", "DROP TABLE football.example;", {"irreversible": True}, "VERIFIED_RESTORE"),
+    ],
+)
+def test_each_effect_takes_its_backup_before_migrating(
+    harness: Harness, effect: str, sql: str, extra: dict[str, object], requirement: str
+) -> None:
+    path = "infrastructure/migrations/202611200100_example.sql"
+    sha = harness.merge({path: declared_migration(effect, sql, **extra)})
+    assert harness.cycle()["running"]["sha"] == sha
+    assert harness.backups.created == [(sha, requirement)]
+    assert harness.record(sha)["migration_analysis"]["202611200100"]["detected_effect"] in {
+        "BEHAVIOR_CHANGE",
+        "DATA_MUTATION",
+        "DESTRUCTIVE",
+    }
+
+
+@pytest.mark.parametrize(
+    ("effect", "sql"),
+    [
+        # A trigger declaration that also hides an executed update.
+        ("BEHAVIOR_CHANGE", TRIGGER + "\nUPDATE football.example SET id = 1;"),
+        # Uncertain code: a function call and an anonymous block.
+        ("BEHAVIOR_CHANGE", "SELECT football.backfill();"),
+        ("ADDITIVE_MIGRATION", "DO $$ BEGIN PERFORM 1; END $$;"),
+        # Data removal declared as an ordinary mutation.
+        ("DATA_MUTATION", "ALTER TABLE football.example DROP COLUMN id;"),
+    ],
+)
+def test_understated_or_uncertain_sql_never_reaches_backup_or_migration(
+    harness: Harness, effect: str, sql: str
+) -> None:
+    sha = harness.merge(
+        {"infrastructure/migrations/202611200100_example.sql": declared_migration(effect, sql)}
+    )
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "FAILED" and "understates" in record["outcome"]
+    assert harness.backups.created == [] and harness.database.migrations == []
+    assert harness.state()["running"]["sha"] == harness.origin.baseline

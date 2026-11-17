@@ -372,3 +372,9 @@ def test_ci_check_passes_on_repository_history() -> None:
         pytest.skip("Full history is unavailable.")
     assert check_migrations(ROOT, f"{first}^", first)["problems"] == []
     assert check_migrations(ROOT, head, head)["problems"] == []
+
+
+def test_main_migration_202611200310_is_a_behaviour_change() -> None:
+    path = ROOT / "infrastructure/migrations/202611200310_legacy_external_context_identity_wake.sql"
+    analysis = analyze(up_section(path.read_text()))
+    assert analysis.effect == "BEHAVIOR_CHANGE" and not analysis.immediate_data_change
