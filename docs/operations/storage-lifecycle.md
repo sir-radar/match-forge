@@ -399,3 +399,12 @@ unavailable dependencies and use the existing governed correction process.
 
 Verification covers repository checks, disposable PostgreSQL migrations,
 archive integrity, shared-work ownership, and dashboard browser behavior.
+
+Release eligibility is evaluated separately by [release preflight](rollback-policy.md#classify-the-exact-release).
+It reads this policy's existing recovery reserve and may require a larger
+owner-approved reserve for a release. The release policy has no effect on
+`backup_interval_seconds`, due slots, manual backup, or shared-work leases.
+A failed or interrupted attempt cannot replace a successful restore point.
+New verified runs bind the PostgreSQL identity and the checksums of the
+read-back recovery manifest and its files. No release check schedules
+capture, verifies a new restore, changes retention, or prunes Restic.
