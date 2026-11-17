@@ -21,6 +21,14 @@ const releaseTestState = `{
   "agent": {"last_cycle_at": "%[2]s", "remote": "AVAILABLE", "message": ""},
   "recovery": {"pitr": "DISABLED", "wal_rate_bytes_per_day": 3790000000,
     "governed_point": {"snapshot_id": "abc", "scope": "GOVERNED_SCOPE", "captured_at": "2026-11-12T19:18:53Z", "verified_at": "2026-11-12T20:23:16Z", "excluded_dependencies": 159}},
+  "backups": {"observed_at": "2026-11-17T10:00:30Z", "activity": "IDLE", "message": "",
+    "destinations": [
+      {"name": "internal-ssd", "kind": "LOCAL_REPOSITORY", "role": "PRIMARY", "available": true, "reason": null, "points": 2,
+       "latest_point": {"snapshot_id": "def", "kind": "SCHEDULED", "captured_at": "2026-11-17T09:00:00Z", "verified_at": "2026-11-17T09:10:00Z", "bytes": 1000, "restore_rehearsal": "PASS"},
+       "repository_bytes": 5000, "free_bytes": 90000, "max_repository_bytes": 60000, "min_free_bytes": 40000, "keep_last": 7, "keep_daily": 14, "keep_weekly": 8,
+       "protects_against": ["DATABASE_CORRUPTION", "OPERATIONAL_MISTAKE"], "does_not_protect_against": ["DISK_FAILURE", "DEVICE_LOSS"]},
+      {"name": "ntc", "kind": "ENROLLED_DRIVE", "role": "COPY", "available": false, "reason": "ntc: DISCONNECTED", "points": 0}],
+    "copies": {"ntc": "WAITING_FOR_DESTINATION"}},
   "releases": [
     {"release_id": "base", "sha": "%[1]s", "kind": "BASELINE", "state": "SUCCEEDED", "step": "VERIFY", "gates": {"ci": "PASS"}},
     {"release_id": "r2", "sha": "%[3]s", "kind": "MERGE", "state": "BLOCKED", "step": "BACKUP",
@@ -57,6 +65,11 @@ func TestReleaseProjectionReportsServingBuildAndHistory(t *testing.T) {
 	serving := strings.Repeat("a", 40)
 	body, now := projectedTestReleases(t, serving)
 	view := projectReleases(body, serving, now)
+	if view.Backups == nil || len(view.Backups.Destinations) != 2 || !view.Backups.Destinations[0].Available ||
+		*view.Backups.Destinations[0].MaxRepositoryBytes != 60000 || view.Backups.Destinations[1].Available ||
+		view.Backups.Copies["ntc"] != "WAITING_FOR_DESTINATION" {
+		t.Fatalf("backup storage not projected: %+v", view.Backups)
+	}
 	if !view.Installed || !view.ServingMatches || view.Agent.Health != "CURRENT" {
 		t.Fatalf("view: %+v", view)
 	}

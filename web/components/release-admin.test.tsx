@@ -45,6 +45,21 @@ describe("release Admin", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("incompatible");
   });
 
+  it("shows the internal backup store, its limits and a disconnected copy drive that does not block", () => {
+    const backups = { observed_at: "2026-11-17T10:00:00Z", activity: "IDLE", message: "", copies: { ntc: "WAITING_FOR_DESTINATION" }, destinations: [
+      { name: "internal-ssd", kind: "LOCAL_REPOSITORY", role: "PRIMARY", available: true, reason: null, points: 3, latest_point: { snapshot_id: "d".repeat(64), kind: "SCHEDULED", captured_at: "2026-11-17T09:00:00Z", verified_at: "2026-11-17T09:10:00Z", bytes: 1, restore_rehearsal: "PASS" },
+        repository_bytes: 5_000_000_000, free_bytes: 90_000_000_000, max_repository_bytes: 60_000_000_000, min_free_bytes: 40_000_000_000, keep_last: 7, keep_daily: 14, keep_weekly: 8,
+        protects_against: ["DATABASE_CORRUPTION", "OPERATIONAL_MISTAKE"], does_not_protect_against: ["DISK_FAILURE", "DEVICE_LOSS"] },
+      { name: "ntc", kind: "ENROLLED_DRIVE", role: "COPY", available: false, reason: "ntc: DISCONNECTED", points: 0 },
+    ] };
+    render(<ReleaseAdmin initial={parseReleaseView({ ...view(), backups })} createSource={() => fakeSource().source} />);
+    expect(screen.getByText(/5 GB of 60 GB allocation/)).toBeVisible();
+    expect(screen.getByText(/restore rehearsal pass/)).toBeVisible();
+    expect(screen.getByText(/not against disk failure and device loss/)).toBeVisible();
+    expect(screen.getByText(/releases continue; copies catch up/)).toBeVisible();
+    expect(screen.getByText(/waiting for the drive/)).toBeVisible();
+  });
+
   it("explains when automated releases are not installed", () => {
     render(<ReleaseAdmin initial={parseReleaseView({ installed: false, message: "The release agent is not installed for this API.", serving_commit: "", serving_matches: false, running: null, previous: null, latest_merged: null, releases: [], agent: { last_cycle_at: "", remote: "", message: "", health: "STALE" }, recovery: { pitr: "", wal_rate_bytes_per_day: null } })} createSource={() => fakeSource().source} />);
     expect(screen.getByText("The release agent is not installed for this API.")).toBeVisible();

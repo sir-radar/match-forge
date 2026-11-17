@@ -33,6 +33,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, Protocol
 
+from scripts.release_backup_store import (
+    LOCAL_DOES_NOT_PROTECT_AGAINST,
+    LOCAL_PROTECTS_AGAINST,
+    StorePolicy,
+    capacity_problem,
+    directory_bytes,
+    location_problem,
+    retention_plan,
+)
 from scripts.release_risk import SHA, classify, migration_checksums
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -140,6 +149,10 @@ class Config:
     retry_seconds: int = 300
     restore_reserve_bytes: int = 20 * 1024**3
     backup_destinations: tuple[dict[str, Any], ...] = ()
+    protected_paths: tuple[Path, ...] = ()
+    backup_schedule_hours: int = 24
+    restore_rehearsal_days: int = 7
+    integrity_check_days: int = 7
 
     @property
     def state_dir(self) -> Path:
@@ -162,8 +175,17 @@ class Config:
             retry_seconds=int(value.get("retry_seconds", 300)),
             restore_reserve_bytes=int(value.get("restore_reserve_bytes", 20 * 1024**3)),
             backup_destinations=tuple(value.get("backup_destinations", ())),
+            protected_paths=tuple(Path(p) for p in value.get("protected_paths", ())),
+            backup_schedule_hours=int(value.get("backup_schedule_hours", 24)),
+            restore_rehearsal_days=int(value.get("restore_rehearsal_days", 7)),
+            integrity_check_days=int(value.get("integrity_check_days", 7)),
         )
-        paths = (config.workspace, config.releases_root, config.runtime_env)
+        paths = (
+            config.workspace,
+            config.releases_root,
+            config.runtime_env,
+            *config.protected_paths,
+        )
         if not all(p.is_absolute() for p in paths) or set(config.services) != {"api", "web"}:
             raise ValueError("Configure absolute paths and exactly the api and web services.")
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", config.repository):
@@ -469,6 +491,7 @@ class CommandServices:
 
 class Backups(Protocol):
     def create(self, record: dict[str, Any], requirement: str) -> dict[str, Any]: ...
+    def maintain(self, idle: bool) -> dict[str, Any]: ...
 
 
 @dataclass
@@ -477,22 +500,36 @@ class ResticDestination:
     repository: str
     environment: dict[str, str]
     repository_id: str
+    kind: str = "RESTIC_REPOSITORY"
+    policy: StorePolicy | None = None
+    copy: bool = False
+
+    @property
+    def path(self) -> Path | None:
+        return Path(self.repository) if self.repository.startswith("/") else None
 
 
 class ResticBackups:
-    """Encrypted, checksum-verified logical release points in independent repositories.
+    """Encrypted, checksum-verified logical database points in Restic repositories.
 
-    A release point is a database-only recovery point taken before migrations.
-    Application files and registered originals stay covered by the governed
-    recovery point; the record states that scope instead of implying full DR.
-    Nothing here expires or deletes snapshots.
+    Destinations are tried in order. The primary is normally a ``LOCAL_REPOSITORY``
+    on the internal disk, which is always attached; it has a capacity allocation, a
+    free-space floor and a retention policy that can never remove the newest
+    verified point. Other available destinations marked ``copy`` (the external
+    drive) receive a copy of each verified point and catch up when reattached; a
+    missing copy target never blocks a release.
+
+    A point is database-only. Application files and registered originals stay
+    covered by the governed recovery point; the record states that scope.
     """
 
     TAG = "matchforge-release-point"
+    CATALOG_LIMIT = 500
 
     def __init__(self, config: Config, environment: dict[str, str], database: Database) -> None:
         self.config, self.environment, self.database = config, environment, database
         self.restic = str(config.workspace / ".tools/bin/restic")
+        self.clock: Callable[[], datetime] = utcnow
 
     def compose(self, program: str, *args: str) -> list[str]:
         from scripts.capture_architecture_v2_baseline import compose_command
@@ -505,12 +542,20 @@ class ResticBackups:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         return tempfile.TemporaryFile(dir=directory)  # noqa: SIM115 - closed by the caller's process
 
+    # -- destinations --------------------------------------------------------
+
+    def protected_paths(self) -> list[Path]:
+        return [self.config.workspace, self.config.releases_root, *self.config.protected_paths]
+
     def resolve(self, spec: dict[str, Any]) -> ResticDestination:
         """Return a reachable destination or raise ``Block`` with the reason."""
         name = spec["name"]
+        copy = spec.get("copy") is True
+        environment = {k: v for k, v in self.environment.items() if not k.startswith("RESTIC_")}
+        if spec["kind"] == "LOCAL_REPOSITORY":
+            return self.resolve_local(spec, environment)
         if spec.get("independent") is not True:
             raise Block(f"{name} is not an independent destination.")
-        environment = {k: v for k, v in self.environment.items() if not k.startswith("RESTIC_")}
         if spec["kind"] == "ENROLLED_DRIVE":
             from scripts.backup_destination import BackupConfig, BackupError, destination
 
@@ -525,7 +570,12 @@ class ResticBackups:
                 os.environ.clear()
                 os.environ.update(saved)
             return ResticDestination(
-                name, str(restic.repository), restic.environment, enrolled.repository_id
+                name,
+                str(restic.repository),
+                restic.environment,
+                enrolled.repository_id,
+                kind="ENROLLED_DRIVE",
+                copy=copy,
             )
         if spec["kind"] != "RESTIC_REPOSITORY":
             raise Block(f"{name} has an unsupported destination kind.")
@@ -537,10 +587,42 @@ class ResticBackups:
             if path.stat().st_dev == self.config.workspace.stat().st_dev:
                 raise Block(f"{name} shares a filesystem with the operating workspace.")
         environment["RESTIC_PASSWORD_FILE"] = str(owner_only(Path(spec["password_file"])))
-        target = ResticDestination(name, repository, environment, spec["repository_id"])
-        identity = json.loads(self.run(target, "cat", "config", timeout=60))["id"]
+        target = ResticDestination(name, repository, environment, spec["repository_id"], copy=copy)
+        return self.identify(target)
+
+    def resolve_local(self, spec: dict[str, Any], environment: dict[str, str]) -> ResticDestination:
+        name, path = spec["name"], Path(spec["repository"])
+        if not path.is_absolute() or not path.is_dir():
+            raise Block(f"{name}: local repository directory is unavailable.")
+        try:
+            policy = StorePolicy.from_spec(spec)
+            password = owner_only(Path(spec["password_file"]))
+        except (KeyError, ValueError) as error:
+            raise Block(f"{name}: {error}") from error
+        problem = location_problem(path, self.protected_paths())
+        if problem or path.resolve() in password.resolve().parents:
+            raise Block(
+                f"{name}: {problem or 'the password file must live outside the repository'}."
+            )
+        environment["RESTIC_PASSWORD_FILE"] = str(password)
+        target = ResticDestination(
+            name,
+            str(path),
+            environment,
+            spec["repository_id"],
+            kind="LOCAL_REPOSITORY",
+            policy=policy,
+            copy=spec.get("copy") is True,
+        )
+        return self.identify(target)
+
+    def identify(self, target: ResticDestination) -> ResticDestination:
+        try:
+            identity = json.loads(self.run(target, "cat", "config", timeout=60))["id"]
+        except (ValueError, KeyError) as error:
+            raise Block(f"{target.name}: repository configuration is unreadable.") from error
         if identity != target.repository_id:
-            raise Block(f"{name}: repository identity differs from enrollment.")
+            raise Block(f"{target.name}: repository identity differs from enrollment.")
         return target
 
     def run(self, target: ResticDestination, *args: str, timeout: int = 600, **kwargs: Any) -> str:
@@ -557,6 +639,15 @@ class ResticBackups:
         except (OSError, subprocess.SubprocessError) as error:
             raise Block(f"{target.name}: repository is unreachable.") from error
 
+    def reachable(self) -> tuple[list[ResticDestination], dict[str, str]]:
+        found, reasons = [], {}
+        for spec in self.config.backup_destinations:
+            try:
+                found.append(self.resolve(spec))
+            except Block as reason:
+                reasons[spec["name"]] = str(reason)
+        return found, reasons
+
     def available(self) -> tuple[ResticDestination, list[str]]:
         reasons: list[str] = []
         for spec in self.config.backup_destinations:
@@ -565,18 +656,114 @@ class ResticBackups:
             except Block as reason:
                 reasons.append(str(reason))
         raise Block(
-            "No independent backup destination is available ("
+            "No backup destination is available ("
             + ("; ".join(r.rstrip(".") for r in reasons) or "none configured")
             + "). Releases without migrations continue."
         )
 
-    def create(self, record: dict[str, Any], requirement: str) -> dict[str, Any]:
+    # -- capacity, catalog and retention ------------------------------------
+
+    @property
+    def catalog_path(self) -> Path:
+        return self.config.state_dir / "backup-catalog.json"
+
+    def catalog(self) -> dict[str, Any]:
+        if not self.catalog_path.exists():
+            return {"points": [], "checks": {}}
+        value: dict[str, Any] = json.loads(self.catalog_path.read_text())
+        return value
+
+    def save_catalog(self, catalog: dict[str, Any]) -> None:
+        catalog["points"] = catalog["points"][-self.CATALOG_LIMIT :]
+        self.config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(self.catalog_path, catalog)
+
+    def usage(self, target: ResticDestination) -> tuple[int, int]:
+        assert target.path is not None
+        return directory_bytes(target.path), shutil.disk_usage(target.path).free
+
+    def estimate(self, target: ResticDestination, observed: dict[str, Any]) -> int:
+        """Bytes the next point may add: the largest recent growth, else the database size."""
+        grown = [
+            p.get("added_bytes", 0)
+            for p in self.catalog()["points"][-5:]
+            if p.get("repository_id") == target.repository_id
+        ]
+        if grown:
+            return max(int(1.5 * max(grown)), 256 * 1024**2)
+        return int(observed["database_bytes"])
+
+    def ensure_capacity(self, target: ResticDestination, estimate: int) -> int:
+        """Return the repository size, applying retention first if a limit is near."""
+        if target.policy is None:
+            return 0
+        used, free = self.usage(target)
+        if capacity_problem(target.policy, used, free, estimate) is None:
+            return used
+        self.apply_retention(target, set())
+        used, free = self.usage(target)
+        problem = capacity_problem(target.policy, used, free, estimate)
+        if problem:
+            raise Block(f"{target.name}: {problem}.")
+        return used
+
+    def protected(self, target: ResticDestination, extra: set[str]) -> set[str]:
+        """The newest verified point, the newest rehearsed point and the newest release point."""
+        points = [
+            p
+            for p in self.catalog()["points"]
+            if p.get("repository_id") == target.repository_id and p.get("verified_at")
+        ]
+        keep = set(extra)
+        rehearsed = [
+            p for p in points if (p.get("restore_rehearsal") or {}).get("status") == "PASS"
+        ]
+        released = [p for p in points if p.get("kind") == "RELEASE"]
+        for matches in (points, rehearsed, released):
+            if matches:
+                keep.add(matches[-1]["snapshot_id"])
+        return keep
+
+    def apply_retention(self, target: ResticDestination, extra: set[str]) -> dict[str, Any]:
+        """Forget points outside the policy, then prune and check the repository.
+
+        Only local repositories with a policy are pruned here, only snapshots with
+        this agent's tag are considered, and nothing is forgotten unless a verified
+        point is present and kept.
+        """
+        if target.policy is None:
+            return {"status": "NOT_MANAGED"}
+        snapshots = json.loads(
+            self.run(target, "snapshots", "--json", "--tag", self.TAG, timeout=300) or "[]"
+        )
+        keep, forget = retention_plan(snapshots, target.policy, self.protected(target, extra))
+        if not forget:
+            return {"status": "NOTHING_TO_FORGET", "kept": len(keep)}
+        self.run(target, "forget", *forget, timeout=900)
+        self.run(target, "prune", timeout=7200)
+        self.run(target, "check", timeout=3600)
+        catalog = self.catalog()
+        for point in catalog["points"]:
+            if (
+                point["snapshot_id"] in forget
+                and point.get("repository_id") == target.repository_id
+            ):
+                point["forgotten_at"] = iso(self.clock())
+        self.save_catalog(catalog)
+        return {"status": "PRUNED", "kept": len(keep), "forgotten": len(forget)}
+
+    # -- points --------------------------------------------------------------
+
+    def create(
+        self, record: dict[str, Any], requirement: str, kind: str = "RELEASE"
+    ) -> dict[str, Any]:
         target, skipped = self.available()
         observed = self.database.observe()
         if requirement == "VERIFIED_RESTORE":
             needed = 2 * observed["database_bytes"] + self.config.restore_reserve_bytes
             if shutil.disk_usage(self.config.workspace).free < needed:
                 raise Block("Not enough free space for an isolated restore rehearsal.")
+        before = self.ensure_capacity(target, self.estimate(target, observed))
         filename = f"matchforge-{record['release_id']}.dump"
         database = self.environment.get("POSTGRES_DB", "football")
         applied = self.database.applied()
@@ -584,7 +771,10 @@ class ResticBackups:
         digest, size, snapshot = self.capture(target, database, filename, record["release_id"])
         verified = self.verify(target, snapshot, filename, digest)
         point = {
+            "kind": kind,
             "destination": target.name,
+            "destination_kind": target.kind,
+            "repository_id": target.repository_id,
             "skipped_destinations": skipped,
             "snapshot_id": snapshot,
             "filename": filename,
@@ -607,11 +797,158 @@ class ResticBackups:
             "verified_at": iso(utcnow()),
             "toc_entries": verified,
             "restore_rehearsal": None,
-            "retention": "PROTECTED_NO_AUTOMATIC_EXPIRY",
+            "retention": "POLICY_PROTECTS_NEWEST_VERIFIED"
+            if target.policy
+            else "NO_AUTOMATIC_EXPIRY",
         }
+        if target.kind == "LOCAL_REPOSITORY":
+            point["protects_against"] = list(LOCAL_PROTECTS_AGAINST)
+            point["does_not_protect_against"] = list(LOCAL_DOES_NOT_PROTECT_AGAINST)
         if requirement == "VERIFIED_RESTORE":
             point["restore_rehearsal"] = self.rehearse(target, point, observed)
+        if target.policy is not None:
+            point["added_bytes"] = max(0, self.usage(target)[0] - before)
+        catalog = self.catalog()
+        catalog["points"].append({**point, "release_id": record["release_id"], "copies": {}})
+        self.save_catalog(catalog)
+        try:
+            point["retention_result"] = self.apply_retention(target, {snapshot})
+        except Block as reason:
+            point["retention_result"] = {"status": "DEFERRED", "reason": str(reason)}
+        point["copies"] = self.copy_points()
         return point
+
+    def copy_points(self) -> dict[str, str]:
+        """Copy every catalogued point to each reachable copy destination; never raises."""
+        catalog = self.catalog()
+        destinations, reasons = self.reachable()
+        sources = {d.repository_id: d for d in destinations}
+        results: dict[str, str] = {}
+        for spec in self.config.backup_destinations:
+            if spec.get("copy") is not True:
+                continue
+            name = spec["name"]
+            target = next((d for d in destinations if d.name == name), None)
+            if target is None:
+                results[name] = "WAITING_FOR_DESTINATION"
+                continue
+            pending = [
+                p
+                for p in catalog["points"]
+                if p.get("repository_id") != target.repository_id
+                and p.get("repository_id") in sources
+                and not p.get("forgotten_at")
+                and (p.get("copies") or {}).get(name) != "COPIED"
+            ]
+            try:
+                for repository_id in {p["repository_id"] for p in pending}:
+                    source = sources[repository_id]
+                    ids = [p["snapshot_id"] for p in pending if p["repository_id"] == repository_id]
+                    self.run(
+                        target,
+                        "copy",
+                        "--from-repo",
+                        source.repository,
+                        "--from-password-file",
+                        source.environment["RESTIC_PASSWORD_FILE"],
+                        *ids,
+                        timeout=7200,
+                    )
+                for point in pending:
+                    point.setdefault("copies", {})[name] = "COPIED"
+                results[name] = "CURRENT"
+            except (Block, KeyError) as error:
+                results[name] = f"COPY_FAILED: {error}"
+        self.save_catalog(catalog)
+        results.update({f"{n}_unavailable": r for n, r in reasons.items() if n in results})
+        return results
+
+    def maintain(self, idle: bool) -> dict[str, Any]:
+        """Take scheduled points, check integrity and sync copies; report storage state.
+
+        Runs only while no release needs the agent, and never raises: failures are
+        reported for Admin and retried next cycle.
+        """
+        now = self.clock()
+        status: dict[str, Any] = {"observed_at": iso(now), "destinations": [], "message": ""}
+        catalog = self.catalog()
+        points = [
+            p for p in catalog["points"] if p.get("verified_at") and not p.get("forgotten_at")
+        ]
+        try:
+            if idle and self.config.backup_destinations:
+                last = parse_time(points[-1]["captured_at"]) if points else None
+                if last is None or now - last >= timedelta(hours=self.config.backup_schedule_hours):
+                    rehearsed = [
+                        parse_time(p["captured_at"])
+                        for p in points
+                        if (p.get("restore_rehearsal") or {}).get("status") == "PASS"
+                    ]
+                    due = not rehearsed or now - rehearsed[-1] >= timedelta(
+                        days=self.config.restore_rehearsal_days
+                    )
+                    record = {"release_id": f"s{now:%Y%m%dT%H%M%S}"}
+                    try:
+                        self.create(
+                            record, "VERIFIED_RESTORE" if due else "VERIFIED_CHECKSUM", "SCHEDULED"
+                        )
+                    except Block as reason:
+                        if not due or "isolated restore" not in str(reason):
+                            raise
+                        self.create(record, "VERIFIED_CHECKSUM", "SCHEDULED")
+                self.check_integrity()
+                status["copies"] = self.copy_points()
+        except (Block, Retry) as reason:
+            status["message"] = str(reason)
+        destinations, reasons = self.reachable()
+        catalog = self.catalog()
+        for spec in self.config.backup_destinations:
+            target = next((d for d in destinations if d.name == spec["name"]), None)
+            entry: dict[str, Any] = {
+                "name": spec["name"],
+                "kind": spec["kind"],
+                "role": "COPY" if spec.get("copy") else "PRIMARY",
+                "available": target is not None,
+                "reason": reasons.get(spec["name"]),
+            }
+            if target is not None:
+                mine = [
+                    p
+                    for p in catalog["points"]
+                    if p.get("repository_id") == target.repository_id
+                    or (p.get("copies") or {}).get(target.name) == "COPIED"
+                ]
+                mine = [p for p in mine if not p.get("forgotten_at")]
+                entry["points"] = len(mine)
+                if mine:
+                    latest = mine[-1]
+                    entry["latest_point"] = {
+                        k: latest.get(k)
+                        for k in ("snapshot_id", "kind", "captured_at", "verified_at", "bytes")
+                    } | {"restore_rehearsal": (latest.get("restore_rehearsal") or {}).get("status")}
+                entry["last_integrity_check_at"] = catalog["checks"].get(target.repository_id)
+            if target is not None and target.policy is not None:
+                used, free = self.usage(target)
+                entry |= {"repository_bytes": used, "free_bytes": free} | target.policy.describe()
+                entry["protects_against"] = list(LOCAL_PROTECTS_AGAINST)
+                entry["does_not_protect_against"] = list(LOCAL_DOES_NOT_PROTECT_AGAINST)
+            status["destinations"].append(entry)
+        return status
+
+    def check_integrity(self) -> None:
+        """Read a twentieth of each primary repository's data at the configured interval."""
+        catalog = self.catalog()
+        now = self.clock()
+        destinations, _ = self.reachable()
+        for target in destinations:
+            if target.policy is None:
+                continue
+            last = catalog["checks"].get(target.repository_id)
+            if last and now - parse_time(last) < timedelta(days=self.config.integrity_check_days):
+                continue
+            self.run(target, "check", "--read-data-subset=1/20", timeout=7200)
+            catalog["checks"][target.repository_id] = iso(now)
+        self.save_catalog(catalog)
 
     def capture(
         self, target: ResticDestination, database: str, filename: str, release_id: str
@@ -619,7 +956,7 @@ class ResticBackups:
         # Buffer outputs in files: a full pipe would stall the stream being written.
         report = self.scratch()
         dump = subprocess.Popen(
-            self.compose("pg_dump", "--dbname", database, "--format=custom"),
+            self.compose("pg_dump", "--dbname", database, "--format=custom", "--compress=0"),
             cwd=ROOT,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -942,6 +1279,7 @@ class Agent:
             except Retry as reason:
                 agent.update(remote="UNAVAILABLE", message=str(reason))
                 fetched = False
+            record = None
             try:
                 self.verify_baseline()
                 if fetched:
@@ -953,7 +1291,24 @@ class Agent:
                 agent["message"] = str(reason)
             self.observe_recovery()
             self.save()
+            self.maintain_backups(idle=record is None and not self.open_records())
             return "OK"
+
+    def maintain_backups(self, idle: bool) -> None:
+        """Scheduled points, integrity checks and copies run only between releases."""
+        previous = self.state.get("backups") or {}
+        if idle:
+            self.state["backups"] = previous | {
+                "activity": "MAINTAINING",
+                "since": iso(self.clock()),
+            }
+            self.save()
+        try:
+            status = self.backups.maintain(idle)
+        except Exception as error:  # noqa: BLE001 - maintenance must never stop releases
+            status = previous | {"message": f"Backup maintenance failed: {type(error).__name__}."}
+        self.state["backups"] = status | {"activity": "IDLE"}
+        self.save()
 
     def verify_baseline(self) -> None:
         running = self.state["running"]

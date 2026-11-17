@@ -12,6 +12,13 @@ export type ReleaseRecord = {
   events?: ReleaseEvent[];
 };
 export type ReleaseRunning = { sha: string; release_id: string; verified: boolean; migration_version: number | null; deployed_at: string | null };
+export type ReleaseBackupDestination = {
+  name: string; kind: string; role: string; available: boolean; reason: string | null; points: number;
+  latest_point?: { snapshot_id: string; kind: string; captured_at: string; verified_at: string; bytes: number; restore_rehearsal: string | null };
+  last_integrity_check_at?: string | null; repository_bytes?: number; free_bytes?: number; max_repository_bytes?: number; min_free_bytes?: number;
+  keep_last?: number; keep_daily?: number; keep_weekly?: number; protects_against?: string[]; does_not_protect_against?: string[];
+};
+export type ReleaseBackups = { observed_at: string; activity: string; message: string; destinations: ReleaseBackupDestination[]; copies?: Record<string, string> };
 export type ReleaseView = {
   installed: boolean; message?: string; updated_at?: string; serving_commit: string; serving_matches: boolean;
   running: ReleaseRunning | null; previous: ReleaseRunning | null; latest_merged: ReleaseRecord | null;
@@ -22,6 +29,7 @@ export type ReleaseView = {
     archive?: { archive_mode: string; archived_count: number; failed_count: number; last_failed_at: string | null };
     governed_point?: { snapshot_id: string; scope: string; captured_at: string; verified_at: string; excluded_dependencies: number };
   };
+  backups?: ReleaseBackups | null;
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);

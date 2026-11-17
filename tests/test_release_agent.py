@@ -181,6 +181,7 @@ class FakeBackups:
     def __init__(self) -> None:
         self.available = True
         self.created: list[tuple[str, str]] = []
+        self.maintained: list[bool] = []
 
     def create(self, record: dict[str, Any], requirement: str) -> dict[str, Any]:
         if not self.available:
@@ -190,6 +191,10 @@ class FakeBackups:
             )
         self.created.append((record["sha"], requirement))
         return {"destination": "offsite", "snapshot_id": "f" * 64, "scope": "DATABASE_ONLY"}
+
+    def maintain(self, idle: bool) -> dict[str, Any]:
+        self.maintained.append(idle)
+        return {"destinations": [], "message": ""}
 
 
 class Harness:
@@ -493,3 +498,15 @@ def test_schema_guard_rejects_pending_and_unknown_migrations() -> None:
     assert "pending" in (problem({1}, {1, 2}, set()) or "")
     assert "not compatible" in (problem({1, 2, 3}, {1, 2}, set()) or "")
     assert problem({1, 2, 3}, {1, 2}, {3}) is None
+
+
+def test_backup_maintenance_runs_only_between_releases(harness: Harness) -> None:
+    sha = harness.merge(ci="PENDING")
+    harness.cycle()
+    assert harness.record(sha)["state"] == "WAITING_CI" and harness.backups.maintained == [False]
+    harness.github.status[sha] = "SUCCESS"
+    harness.cycle()
+    harness.cycle()
+    assert harness.record(sha)["state"] == "SUCCEEDED"
+    assert harness.backups.maintained[-1] is True
+    assert harness.state()["backups"]["activity"] == "IDLE"

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
-import { RELEASE_GATES, gateLabel, releaseStateLabel, shortSha, watchReleases, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { RELEASE_GATES, gateLabel, releaseStateLabel, shortSha, watchReleases, type ReleaseBackupDestination, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
 const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
@@ -21,6 +21,7 @@ export function ReleaseAdmin({ initial, initialError = null, createSource }: { i
       <RunningVersion view={view} />
       {view.latest_merged && ACTIVE.has(view.latest_merged.state) && <ActiveRelease record={view.latest_merged} />}
       <RecoveryReadiness view={view} />
+      <BackupStorage view={view} />
       <ReleaseHistory releases={view.releases} />
     </>}
   </div>;
@@ -66,7 +67,37 @@ function RecoveryReadiness({ view }: { view: ReleaseView }) {
       <div><dt>Point-in-time recovery</dt><dd>{pitr === "DISABLED" ? "Disabled — archive mode is off" : pitr || "Not observed"}{archive && archive.failed_count > 0 && ` · ${archive.failed_count} archive failures`}</dd></div>
       <div><dt>Measured WAL generation</dt><dd>{rate === null ? "Measuring" : `${gb(rate)} per day`}</dd></div>
     </dl>
-    <p>Releases with migrations take their own encrypted, checksum-verified database point in an independent destination first, and are blocked — not marked successful — while none is available.</p>
+    <p>Releases with migrations take their own encrypted, checksum-verified database point first, and are blocked — not marked successful — while no destination is available.</p>
+  </section>;
+}
+
+const PROTECTION: Record<string, string> = { DATABASE_CORRUPTION: "database corruption", OPERATIONAL_MISTAKE: "operational mistakes", DISK_FAILURE: "disk failure", DEVICE_LOSS: "device loss" };
+const protection = (values: string[] | undefined) => (values ?? []).map((value) => PROTECTION[value] ?? value).join(" and ");
+
+function BackupDestination({ destination: d, copy }: { destination: ReleaseBackupDestination; copy?: string }) {
+  const point = d.latest_point;
+  return <div>
+    <dt>{d.name} · {d.role === "COPY" ? "copy destination" : "primary"}</dt>
+    <dd>
+      {d.available ? "Available" : <strong>Unavailable{d.role === "COPY" ? " — releases continue; copies catch up when it is attached" : ""}</strong>}{!d.available && d.reason && <> · {d.reason}</>}
+      {point && <p>Latest point <code>{shortSha(point.snapshot_id)}</code> · {point.kind.toLowerCase()} · verified {date(point.verified_at)}{point.restore_rehearsal && ` · restore rehearsal ${point.restore_rehearsal.toLowerCase()}`}</p>}
+      {d.available && <p>{d.points.toLocaleString("en-GB")} retained points{d.last_integrity_check_at && ` · integrity checked ${date(d.last_integrity_check_at)}`}</p>}
+      {d.max_repository_bytes !== undefined && d.repository_bytes !== undefined && <p>{gb(d.repository_bytes)} of {gb(d.max_repository_bytes)} allocation · {gb(d.free_bytes ?? 0)} free on disk, floor {gb(d.min_free_bytes ?? 0)} · keeps last {d.keep_last}, {d.keep_daily} daily, {d.keep_weekly} weekly and always the newest verified point</p>}
+      {d.protects_against && <p>Protects against {protection(d.protects_against)}; not against {protection(d.does_not_protect_against)}.</p>}
+      {copy && copy !== "CURRENT" && <p>Copy status: {copy === "WAITING_FOR_DESTINATION" ? "waiting for the drive" : copy}</p>}
+    </dd>
+  </div>;
+}
+
+function BackupStorage({ view }: { view: ReleaseView }) {
+  const backups = view.backups;
+  return <section className={panel} aria-labelledby="release-backups">
+    <h2 id="release-backups">Backup storage</h2>
+    {!backups ? <p>Not yet observed by the release agent.</p> : <>
+      <dl className="grid gap-3 sm:grid-cols-2">{backups.destinations.map((d) => <BackupDestination key={d.name} destination={d} copy={backups.copies?.[d.name]} />)}</dl>
+      {backups.activity === "MAINTAINING" && <p role="status">Taking or checking a scheduled backup.</p>}
+      {backups.message && <p role="status">{backups.message}</p>}
+    </>}
   </section>;
 }
 

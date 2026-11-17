@@ -108,6 +108,43 @@ type ReleaseRecovery struct {
 	} `json:"governed_point,omitempty"`
 }
 
+// ReleaseBackupDestination reports one backup repository the agent writes to.
+type ReleaseBackupDestination struct {
+	Name        string  `json:"name"`
+	Kind        string  `json:"kind"`
+	Role        string  `json:"role"`
+	Available   bool    `json:"available"`
+	Reason      *string `json:"reason"`
+	Points      int     `json:"points"`
+	LatestPoint *struct {
+		SnapshotID       string  `json:"snapshot_id"`
+		Kind             string  `json:"kind"`
+		CapturedAt       string  `json:"captured_at"`
+		VerifiedAt       string  `json:"verified_at"`
+		Bytes            int64   `json:"bytes"`
+		RestoreRehearsal *string `json:"restore_rehearsal"`
+	} `json:"latest_point,omitempty"`
+	LastIntegrityCheckAt  *string  `json:"last_integrity_check_at,omitempty"`
+	RepositoryBytes       *int64   `json:"repository_bytes,omitempty"`
+	FreeBytes             *int64   `json:"free_bytes,omitempty"`
+	MaxRepositoryBytes    *int64   `json:"max_repository_bytes,omitempty"`
+	MinFreeBytes          *int64   `json:"min_free_bytes,omitempty"`
+	KeepLast              *int     `json:"keep_last,omitempty"`
+	KeepDaily             *int     `json:"keep_daily,omitempty"`
+	KeepWeekly            *int     `json:"keep_weekly,omitempty"`
+	ProtectsAgainst       []string `json:"protects_against,omitempty"`
+	DoesNotProtectAgainst []string `json:"does_not_protect_against,omitempty"`
+}
+
+// ReleaseBackups is the agent's latest view of its backup storage.
+type ReleaseBackups struct {
+	ObservedAt   string                     `json:"observed_at"`
+	Activity     string                     `json:"activity"`
+	Message      string                     `json:"message"`
+	Destinations []ReleaseBackupDestination `json:"destinations"`
+	Copies       map[string]string          `json:"copies,omitempty"`
+}
+
 type ReleaseAgentStatus struct {
 	LastCycleAt string `json:"last_cycle_at"`
 	Remote      string `json:"remote"`
@@ -122,6 +159,7 @@ type releaseState struct {
 	Releases  []ReleaseRecord    `json:"releases"`
 	Agent     ReleaseAgentStatus `json:"agent"`
 	Recovery  ReleaseRecovery    `json:"recovery"`
+	Backups   *ReleaseBackups    `json:"backups"`
 }
 
 // ReleaseView is the Admin projection of release state plus the serving build.
@@ -137,6 +175,7 @@ type ReleaseView struct {
 	Releases       []ReleaseRecord    `json:"releases"`
 	Agent          ReleaseAgentStatus `json:"agent"`
 	Recovery       ReleaseRecovery    `json:"recovery"`
+	Backups        *ReleaseBackups    `json:"backups"`
 }
 
 func readReleaseState(root string) ([]byte, os.FileInfo, bool) {
@@ -170,7 +209,7 @@ func projectReleases(body []byte, servingCommit string, now time.Time) ReleaseVi
 	}
 	view.Installed = state.Running != nil
 	view.UpdatedAt, view.Running, view.Previous = state.UpdatedAt, state.Running, state.Previous
-	view.Agent, view.Recovery = state.Agent, state.Recovery
+	view.Agent, view.Recovery, view.Backups = state.Agent, state.Recovery, state.Backups
 	view.ServingMatches = state.Running != nil && state.Running.SHA == servingCommit
 	view.Agent.Health = "CURRENT"
 	// The agent saves state at every step, so a long build still shows activity.
