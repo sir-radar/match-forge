@@ -94,18 +94,23 @@ func TestConcurrentRequestsAndRefreshesKeepOneMeasurementPerTree(t *testing.T) {
 	slow := useSlowTrees(t)
 	paths := []string{t.TempDir(), t.TempDir(), t.TempDir()}
 	var wg sync.WaitGroup
+	results := make(chan treeMeasure, 40)
 	for i := range 40 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			m := measureTree(DeferMeasurements(context.Background()), paths[i%len(paths)], 10, time.Minute)
-			expect(t, m.pending || m.complete, "unexpected measurement: %+v", m)
+			// Only the test goroutine may fail the test; workers report back.
+			results <- measureTree(DeferMeasurements(context.Background()), paths[i%len(paths)], 10, time.Minute)
 			if i%10 == 0 {
 				InvalidateMeasurements()
 			}
 		}()
 	}
 	wg.Wait()
+	close(results)
+	for m := range results {
+		expect(t, m.pending || m.complete, "unexpected measurement: %+v", m)
+	}
 	// Release the worker: no tree is queued twice, so walks stay within the
 	// trees still queued plus the one in flight.
 	slow.open()

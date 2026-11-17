@@ -57,8 +57,6 @@ func streamStorageMeasurements(response http.ResponseWriter, request *http.Reque
 	defer stop()
 	lifetime := time.NewTimer(storageMeasurementLifetime)
 	defer lifetime.Stop()
-	heartbeat := time.NewTicker(storageMeasurementHeartbeat)
-	defer heartbeat.Stop()
 	if !stream.write("retry: 5000\n\n") {
 		return
 	}
@@ -73,18 +71,22 @@ func streamStorageMeasurements(response http.ResponseWriter, request *http.Reque
 			return
 		}
 		last = pending
-		if !stream.wait(request, wake, heartbeat.C, lifetime.C) {
+		if !stream.wait(request, wake, lifetime.C) {
 			return
 		}
 	}
 }
 
-// wait blocks until progress may have changed; false ends the stream.
-func (stream measurementStream) wait(request *http.Request, wake <-chan struct{}, heartbeat <-chan time.Time, lifetime <-chan time.Time) bool {
+// wait blocks until progress may have changed; false ends the stream. A quiet
+// interval sends a keep-alive comment (a per-wait timer: this is a response
+// heartbeat, not a background schedule).
+func (stream measurementStream) wait(request *http.Request, wake <-chan struct{}, lifetime <-chan time.Time) bool {
+	heartbeat := time.NewTimer(storageMeasurementHeartbeat)
+	defer heartbeat.Stop()
 	select {
 	case <-wake:
 		return true
-	case <-heartbeat:
+	case <-heartbeat.C:
 		return stream.write(": keep-alive\n\n")
 	case <-lifetime:
 		return false
