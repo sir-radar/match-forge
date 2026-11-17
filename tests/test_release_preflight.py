@@ -155,3 +155,38 @@ def test_operating_identity_schema_active_work_and_pitr_fence() -> None:
     assert validate_operating(observation, identity, {1: "digest"}) is None
     for change in ({"busy": True}, {"oid": 999}, {"applied": [2]}, {"archive_mode": "on"}):
         assert validate_operating({**observation, **change}, identity, {1: "digest"})
+
+
+def test_bound_manifest_and_database_are_checked() -> None:
+    import hashlib
+    import json
+    from unittest.mock import Mock
+
+    from scripts.backup_destination import Restic
+    from scripts.release_preflight import snapshot_current
+
+    point = verified()
+    manifest = '{"version":1}'
+    database = {"name": "football", "oid": 22, "system_identifier": "23"}
+    point["summary"]["capture_evidence"] = {
+        "database": database,
+        "manifest_sha256": hashlib.sha256(manifest.encode()).hexdigest(),
+        "checksums": dict.fromkeys(
+            ("database.dump", "globals.sql", "application.tar", "recovery-files.json"), "f" * 64
+        ),
+    }
+    assert valid_history(point, SCOPE, CONFIG, NOW, database)
+    assert not valid_history(point, SCOPE, CONFIG, NOW, {**database, "oid": 999})
+    metadata = json.dumps(
+        [
+            {
+                "id": point["summary"]["snapshot_id"],
+                "tags": ["matchforge-governed-verified"],
+                "paths": ["/private/backup/payload"],
+            }
+        ]
+    )
+    restic = Mock(spec=Restic)
+    restic.run.side_effect = [metadata, manifest, metadata, "corrupt"]
+    assert snapshot_current(restic, point["summary"])
+    assert not snapshot_current(restic, point["summary"])

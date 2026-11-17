@@ -76,7 +76,7 @@ def global_fingerprint() -> str:
 
 def require_compose_database(
     connection: psycopg.Connection[Any] | psycopg.Cursor[Any], database: str
-) -> None:
+) -> dict[str, Any]:
     query = (
         "SELECT system_identifier::text||'|'||"
         "(SELECT oid::text FROM pg_database WHERE datname=current_database()) "
@@ -91,6 +91,8 @@ def require_compose_database(
     ).strip()
     if expected is None or actual != expected[0]:
         raise ValueError("dump transport differs from selected database identity")
+    cluster, oid = actual.split("|")
+    return {"system_identifier": cluster, "oid": int(oid), "name": database}
 
 
 def recovery_estimate(
@@ -181,7 +183,7 @@ def capture_recovery(
         ).fetchone()
         assert state is not None
         captured_at, snapshot, database, version = state
-        require_compose_database(connection, database)
+        report["database_identity"] = require_compose_database(connection, database)
         database_size = connection.execute("SELECT pg_database_size(current_database())").fetchone()
         assert database_size is not None
         report["database_size_bytes"] = database_size[0]

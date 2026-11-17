@@ -12,7 +12,7 @@ import subprocess
 import sys
 import urllib.request
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import psycopg
@@ -77,7 +77,11 @@ def required_positive(policy: dict[str, Any], name: str) -> int:
 
 
 def valid_history(
-    point: dict[str, Any], scope: dict[str, Any], config: BackupConfig, now: datetime
+    point: dict[str, Any],
+    scope: dict[str, Any],
+    config: BackupConfig,
+    now: datetime,
+    database: dict[str, Any] | None = None,
 ) -> bool:
     try:
         summary, parameters = point["summary"], point["parameters"]
@@ -108,9 +112,27 @@ def valid_history(
             return False
         if selected != "RECOVERABLE_ONLY" and restore["global_role_restore"]["status"] != "PASS":
             return False
-        return scope_matches(selected, scope, summary, restore)
+        return scope_matches(selected, scope, summary, restore) and (
+            "capture_evidence" not in summary
+            or valid_capture(summary["capture_evidence"], database)
+        )
     except (KeyError, TypeError, ValueError):
         return False
+
+
+def valid_capture(capture: dict[str, Any], database: dict[str, Any] | None) -> bool:
+    checksums = capture["checksums"]
+    expected = {"database.dump", "globals.sql", "application.tar", "recovery-files.json"}
+    return (
+        bool(DIGEST.fullmatch(capture["manifest_sha256"]))
+        and checksums.keys() == expected
+        and all(DIGEST.fullmatch(value) for value in checksums.values())
+        and (database is None or capture["database"] == database_identity(database))
+    )
+
+
+def database_identity(database: dict[str, Any]) -> dict[str, Any]:
+    return {key: database[key] for key in ("name", "oid", "system_identifier")}
 
 
 def scope_matches(
@@ -229,8 +251,7 @@ def specific_decision(
         (
             record.get("deployed_sha") == classification["deployed_sha"],
             record.get("candidate_sha") == classification["candidate_sha"],
-            record.get("database")
-            == {key: database[key] for key in ("name", "oid", "system_identifier")},
+            record.get("database") == database_identity(database),
             record.get("applied_migrations") == database["applied"],
             isinstance(record.get("reference"), str) and bool(record["reference"].strip()),
         )
@@ -346,12 +367,12 @@ def reuse_decision(
     )
 
 
-def destination_state(config: BackupConfig, point: dict[str, Any] | None) -> str:
+def destination_state(config: BackupConfig, summary: dict[str, Any] | None) -> str:
     try:
         restic, _ = destination(config, read_only=True)
         if restic.run("--no-lock", "list", "locks", timeout=15).strip():
             return "REPOSITORY_BUSY"
-        if point is not None and not snapshot_current(restic, point):
+        if summary is not None and not snapshot_current(restic, summary):
             return "SNAPSHOT_UNVERIFIED"
         return "AVAILABLE"
     except BackupError as error:
@@ -363,19 +384,34 @@ def snapshot_current(restic: Restic, point: dict[str, Any]) -> bool:
     snapshots = json.loads(
         restic.run("--no-lock", "snapshots", "--json", point["snapshot_id"], timeout=15)
     )
-    return (
+    if not (
         len(snapshots) == 1
         and snapshots[0]["id"] == point["snapshot_id"]
         and tag in snapshots[0].get("tags", [])
+    ):
+        return False
+    capture = point.get("capture_evidence")
+    if capture is None:
+        # Existing worker receipts sealed the payload and its isolated verification.
+        return True
+    paths = snapshots[0].get("paths", [])
+    if len(paths) != 1 or not PurePosixPath(paths[0]).is_absolute():
+        return False
+    manifest = restic.run(
+        "--no-lock",
+        "dump",
+        point["snapshot_id"],
+        str(PurePosixPath(paths[0]) / "recovery.json"),
+        timeout=15,
     )
+    expected = str(capture["manifest_sha256"])
+    return hashlib.sha256(manifest.encode()).hexdigest() == expected
 
 
 def validate_operating(
     database: dict[str, Any], expected: dict[str, Any], migrations: dict[int, str]
 ) -> str | None:
-    if database["standby"] or expected != {
-        key: database[key] for key in ("name", "oid", "system_identifier")
-    }:
+    if database["standby"] or expected != database_identity(database):
         return "Primary database identity differs from the approved release policy."
     if database["applied"] != sorted(migrations):
         return "Applied Goose versions differ from the deployed commit."
@@ -402,7 +438,15 @@ def read_build(port: int) -> dict[str, Any]:
 
 def preflight(args: argparse.Namespace, report: dict[str, Any], now: datetime) -> dict[str, Any]:
     policy, digest = evidence(args.policy)
-    report["evidence"] = {"policy_sha256": digest, "policy_reference": policy["approval_reference"]}
+    storage, storage_digest = evidence(Path(os.environ["MATCHFORGE_STORAGE_POLICY"]))
+    policy["reserve_bytes"] = max(
+        required_positive(policy, "reserve_bytes"), required_positive(storage, "reserve_bytes")
+    )
+    report["evidence"] = {
+        "policy_sha256": digest,
+        "policy_reference": policy["approval_reference"],
+        "storage_policy_sha256": storage_digest,
+    }
     reference = policy["approval_reference"]
     if not isinstance(reference, str) or not reference.strip():
         raise ValueError("policy approval is missing")
@@ -448,7 +492,8 @@ def qualify_recovery(
     now: datetime,
 ) -> dict[str, Any]:
     selected, plan = admin_policy()
-    if selected not in policy["allowed_scopes"]:
+    allowed = policy["allowed_scopes"]
+    if not isinstance(allowed, list) or selected not in allowed:
         return outcome(
             report,
             "BLOCKED",
@@ -473,11 +518,15 @@ def qualify_recovery(
         )
     config = BackupConfig.load()
     scope = policy_details(selected, plan)
-    valid = [point for point in points if valid_history(point, scope, config, now)]
+    valid = [
+        point for point in points if valid_history(point, scope, config, now, report["database"])
+    ]
     latest = max(valid, key=lambda p: timestamp(p["summary"]["captured_at"]), default=None)
     point = point_report(latest, now) if latest is not None else None
     report.update(
-        recovery_point=point, destination=destination_state(config, point), pitr="DISABLED"
+        recovery_point=point,
+        destination=destination_state(config, latest["summary"] if latest is not None else None),
+        pitr="DISABLED",
     )
     return reuse_decision(
         report,

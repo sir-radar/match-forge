@@ -31,7 +31,7 @@ from scripts.backup_recovery import (
     verify_cluster_restore,
     verify_restore,
 )
-from scripts.capture_architecture_v2_baseline import ROOT, write_json
+from scripts.capture_architecture_v2_baseline import ROOT, file_sha256, write_json
 from scripts.recovery_files import RecoveryReferenceError, regular_file
 from scripts.recovery_scope import GOVERNED_SCOPE, load_plan, validate_governed
 
@@ -322,6 +322,11 @@ def backup(
             "unavailable_dependencies": len(recovery_plan["unavailable"]) if recovery_plan else 0,
             "verified_at": datetime.now(UTC).isoformat(),
             "captured_at": captured["captured_at"],
+            "capture_evidence": {
+                "database": captured["database_identity"],
+                "manifest_sha256": file_sha256(payload / "recovery.json"),
+                "checksums": captured["checksums"],
+            },
             "snapshot_id": snapshots[0]["id"],
             "repository_file_bytes": repository_bytes,
             "volume_free_space_change_bytes": (
