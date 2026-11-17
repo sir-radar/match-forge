@@ -849,7 +849,8 @@ def test_unreadable_runtime_environment_blocks_without_stopping_anything(
 
 def declared_migration(effect: str, sql: str, **extra: object) -> str:
     header = {"effect": effect, "previous_build_compatible": True, "reason": "Reviewed.", **extra}
-    return f"-- matchforge-release: {json.dumps(header)}\n-- +goose Up\n{sql}\n-- +goose Down\nSELECT 1;\n"
+    declaration = f"-- matchforge-release: {json.dumps(header)}\n"
+    return f"{declaration}-- +goose Up\n{sql}\n-- +goose Down\nSELECT 1;\n"
 
 
 TRIGGER = (
