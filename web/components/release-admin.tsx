@@ -1,0 +1,87 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { TableScroll } from "@/components/table-scroll";
+import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
+import { RELEASE_GATES, gateLabel, releaseStateLabel, shortSha, watchReleases, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+
+const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
+const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
+const gb = (value: number) => `${(value / 1_000_000_000).toLocaleString("en-GB", { maximumFractionDigits: 2 })} GB`;
+const ACTIVE = new Set(["PENDING", "WAITING_CI", "PREPARING", "ASSESSING", "BACKING_UP", "MIGRATING", "DEPLOYING", "VERIFYING", "BLOCKED"]);
+
+export function ReleaseAdmin({ initial, initialError = null, createSource }: { initial: ReleaseView | null; initialError?: string | null; createSource?: Parameters<typeof watchReleases>[2] }) {
+  const [view, setView] = useState(initial), [error, setError] = useState(initialError);
+  useEffect(() => watchReleases((next) => { setView(next); setError(null); }, () => setError("Live release updates returned an incompatible record."), createSource), [createSource]);
+  return <div className="page sync-admin space-y-6">
+    <header className="page-heading"><div><small>Local operations</small><h1>Releases</h1><p>Every merge into main is released automatically once CI, backup, migration and health gates pass. Normal releases need no action here.</p></div></header>
+    {error && <p role="alert">{error}</p>}
+    {view && !view.installed && <section className={panel}><h2>Automated releases not installed</h2><p>{view.message ?? "Complete the one-time release agent setup."}</p></section>}
+    {view?.installed && <>
+      <RunningVersion view={view} />
+      {view.latest_merged && ACTIVE.has(view.latest_merged.state) && <ActiveRelease record={view.latest_merged} />}
+      <RecoveryReadiness view={view} />
+      <ReleaseHistory releases={view.releases} />
+    </>}
+  </div>;
+}
+
+function RunningVersion({ view }: { view: ReleaseView }) {
+  const { running, latest_merged: latest, agent } = view;
+  return <section className={panel} aria-labelledby="release-running">
+    <h2 id="release-running">Running version</h2>
+    <dl className="grid gap-3 sm:grid-cols-2">
+      <div><dt>Serving API commit</dt><dd><code>{shortSha(view.serving_commit)}</code> {view.serving_matches ? "· matches the deployed release" : <strong>· differs from the deployed release</strong>}</dd></div>
+      <div><dt>Deployed release</dt><dd><code>{shortSha(running?.sha)}</code> · {running?.release_id ?? "None"}{running && !running.verified && " · not yet verified"}</dd></div>
+      <div><dt>Migration version</dt><dd>{running?.migration_version ?? "Not recorded"}</dd></div>
+      <div><dt>Deployed at</dt><dd>{date(running?.deployed_at)}</dd></div>
+      <div><dt>Latest merged commit</dt><dd><code>{shortSha(latest?.sha)}</code>{latest && ` · ${releaseStateLabel(latest.state)}`}</dd></div>
+      <div><dt>Release agent</dt><dd>{agent.health === "STALE" ? <strong>Stale — last cycle {date(agent.last_cycle_at)}</strong> : `Last cycle ${date(agent.last_cycle_at)}`}{agent.remote === "UNAVAILABLE" && " · GitHub unreachable, retrying"}</dd></div>
+    </dl>
+    {agent.message && <p role="status">{agent.message}</p>}
+  </section>;
+}
+
+function GateList({ record }: { record: ReleaseRecord }) {
+  return <ul className="flex flex-wrap gap-2" aria-label={`Gates for ${shortSha(record.sha)}`}>
+    {RELEASE_GATES.map(([key, label]) => <li key={key} className="rounded-sm border border-[var(--outline)] px-2 py-1 text-sm">{label}: {gateLabel(record.gates[key])}</li>)}
+  </ul>;
+}
+
+function ActiveRelease({ record }: { record: ReleaseRecord }) {
+  return <section className={panel} aria-labelledby="release-active">
+    <h2 id="release-active">Release in progress: {shortSha(record.sha)}</h2>
+    <p role="status">{releaseStateLabel(record.state)}{record.blocked_reason ? ` — ${record.blocked_reason}` : ""}</p>
+    {record.next_attempt_at && <p>Automatic retry {record.attempts} scheduled for {date(record.next_attempt_at)}.</p>}
+    <GateList record={record} />
+  </section>;
+}
+
+function RecoveryReadiness({ view }: { view: ReleaseView }) {
+  const { governed_point: point, archive, wal_rate_bytes_per_day: rate, pitr } = view.recovery;
+  return <section className={panel} aria-labelledby="release-recovery">
+    <h2 id="release-recovery">Recovery readiness</h2>
+    <dl className="grid gap-3 sm:grid-cols-2">
+      <div><dt>Governed recovery point</dt><dd>{point ? `Captured ${date(point.captured_at)} · ${point.excluded_dependencies.toLocaleString("en-GB")} documented exclusions` : "None recorded"}</dd></div>
+      <div><dt>Point-in-time recovery</dt><dd>{pitr === "DISABLED" ? "Disabled — archive mode is off" : pitr || "Not observed"}{archive && archive.failed_count > 0 && ` · ${archive.failed_count} archive failures`}</dd></div>
+      <div><dt>Measured WAL generation</dt><dd>{rate === null ? "Measuring" : `${gb(rate)} per day`}</dd></div>
+    </dl>
+    <p>Releases with migrations take their own encrypted, checksum-verified database point in an independent destination first, and are blocked — not marked successful — while none is available.</p>
+  </section>;
+}
+
+function ReleaseHistory({ releases }: { releases: ReleaseRecord[] }) {
+  return <section aria-labelledby="release-history"><h2 id="release-history">Release history</h2>
+    {releases.length === 0 ? <p>No releases recorded yet.</p> : <TableScroll label="Release history"><table>
+      <caption className="sr-only">Merged commits, newest first, with gate results and the reason for each outcome</caption>
+      <thead><tr><th scope="col">Commit</th><th scope="col">State</th><th scope="col">Gates</th><th scope="col">Backup</th><th scope="col">Outcome</th></tr></thead>
+      <tbody>{releases.map((record) => <tr key={record.release_id}>
+        <th scope="row"><code>{shortSha(record.sha)}</code>{record.pull_request && <p><a href={record.pull_request.url}>PR #{record.pull_request.number}</a></p>}<p>{date(record.discovered_at)}</p></th>
+        <td>{releaseStateLabel(record.state)}{record.risk && <p>Risk {record.risk.toLowerCase()}</p>}</td>
+        <td><GateList record={record} /></td>
+        <td>{record.backup_point ? <>{record.backup_point.destination} · <code>{shortSha(record.backup_point.snapshot_id)}</code>{record.backup_point.restore_rehearsal && <p>Restore rehearsal {record.backup_point.restore_rehearsal.status.toLowerCase()}</p>}</> : gateLabel(record.gates.backup)}</td>
+        <td>{record.blocked_reason ?? record.outcome ?? record.ci_detail ?? ""}</td>
+      </tr>)}</tbody>
+    </table></TableScroll>}
+  </section>;
+}
