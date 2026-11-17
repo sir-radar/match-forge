@@ -1290,7 +1290,7 @@ OpenAPI contract documents the routes, metadata, nulls and failure statuses.
 ### Sync run lanes
 
 Each active sync run claims the lanes that `football.sync_run_lanes` assigns to
-its type, in `football.product_sync_run_lane_claims`. A lane holds one active
+its type and scope, in `football.product_sync_run_lane_claims`. A lane holds one active
 run; a run whose lanes overlap an active run is rejected with HTTP 409 naming
 the blocking run, and syncs on different data run side by side. A trigger
 claims lanes when a run becomes `QUEUED` or `RUNNING` and releases them when it
@@ -1300,7 +1300,8 @@ leaves those states, including stale-lease failure and worker replacement.
 | --- | --- | --- |
 | `BULK` | Canonical fixtures and match history from bulk imports | `HISTORY_BACKFILL`, `MVP_SYNC`, `OPENFOOTBALL`, `FOOTBALL_DATA_UK`, `ALL_DATA` |
 | `FORECASTS` | Forecast rows from full forecast refreshes | `FORECAST_REFRESH` and the imports above that refresh forecasts on completion |
-| `EXTERNAL_PREDICTIONS` | External prediction collection and settlement | `EXTERNAL_PREDICTIONS`, `EXTERNAL_PREDICTION_SETTLEMENT`, `ALL_DATA` |
+| `EXTERNAL_PREDICTIONS` | Bulk external prediction collection and manual settlement | Unscoped `EXTERNAL_PREDICTIONS`, `EXTERNAL_PREDICTION_SETTLEMENT`, `ALL_DATA` |
+| `EXTERNAL_SOURCE:<code>` | One source's inspection, qualification or collection | `EXTERNAL_PREDICTIONS` with `parameters.source` |
 | `RESULT_RECOVERY` | Result recovery state and its recovery request reserve | `RESULT_RECOVERY` |
 | `LIVE_FOTMOB`, `LIVE_PITCHAPI`, `PUBLIC_REPORTS` | Unchanged live and report lanes | Their provider and report syncs |
 
@@ -1310,6 +1311,13 @@ they had when those syncs shared one bulk lane. Row-level publication safety
 remains with the existing advisory locks and work fences; lanes only decide
 which runs may be active together. The Admin page mirrors the mapping to
 disable only conflicting actions.
+
+A source job keeps its own run ID and status. Bulk collection skips sources
+with active source jobs and continues on the other sources. The settings row
+lock still protects collection, and if bulk already holds that row, qualification
+waits on that source alone. Collection and settlement retain their existing
+publication fences and work queues. Admin uses the run's source code for conflict
+checks and its run ID for progress, cancellation and retry.
 
 ### Committed product events
 

@@ -123,21 +123,77 @@ func TestExternalSourceApproveAndActivateDatabase(t *testing.T) {
 	}
 	version, hour := 1, 9
 	approval := externalSourceInput{Action: "approve", Version: &version, ScheduleHour: &hour, Confirmed: true, Reason: externalAccessDeclaration}
-	if err := store.recordExternalApproval(ctx, code, approval); err != nil {
-		t.Fatal(err)
-	}
-	qualify := SyncRequest{Type: SyncExternalPredictions, ExternalSource: code, ExternalOperation: "qualify", ExternalVersion: "1"}
-	if err := runner.activateQualifiedSource(ctx, "00000000-0000-4000-8000-000000000001", qualify); !errors.Is(err, errExternalNotQualified) {
+	fixture := newLaneClaimsFixture(t)
+	qualify := SyncRequest{Type: SyncExternalPredictions, ExternalSource: code, ExternalOperation: "qualify", ExternalVersion: "1", externalApproval: &approval}
+	run := startQualificationWithBulk(t, fixture, qualify)
+	assertDuplicateApproval(t, fixture, qualify, run)
+	if err := runner.finishExternalQualification(ctx, run, qualify, []byte("{}")); !errors.Is(err, errExternalNotQualified) {
 		t.Fatalf("untested source activation returned %v", err)
 	}
 	seedExternalPassingTests(t, store, code)
-	for range 2 { // A retried job finds the revision already active.
-		if err := runner.activateQualifiedSource(ctx, "00000000-0000-4000-8000-000000000001", qualify); err != nil {
+	run = stopAndRetryQualification(t, fixture, qualify, run)
+	for range 2 { // A replay cannot write another activation event.
+		if err := runner.finishExternalQualification(ctx, run, qualify, []byte("{}")); err != nil {
 			t.Fatal(err)
 		}
 	}
+	finished, err := runner.Get(ctx, run)
+	if err != nil || finished.Status != "SUCCEEDED" {
+		t.Fatalf("qualification = %s, %v", finished.Status, err)
+	}
 	verifyExternalActivatedOnce(t, store, code)
 	verifyExternalSaveKeepsApproved(t, store, code, manage)
+}
+
+func startQualificationWithBulk(t *testing.T, fixture *laneClaimsFixture, qualify SyncRequest) string {
+	t.Helper()
+	ctx := context.Background()
+	bulk := fixture.mustEnqueue(SyncExternalPredictions)
+	if !fixture.runner.markRunning(ctx, bulk) {
+		t.Fatal("bulk collection did not start")
+	}
+	run, err := fixture.enqueueRequest(qualify)
+	if err != nil || !fixture.runner.markRunning(ctx, run) {
+		t.Fatalf("qualification could not start alongside bulk collection: %v", err)
+	}
+	return run
+}
+
+func stopAndRetryQualification(t *testing.T, fixture *laneClaimsFixture, qualify SyncRequest, id string) string {
+	t.Helper()
+	ctx := context.Background()
+	stopped, err := fixture.runner.Stop(ctx, id)
+	if err != nil || stopped.Status != "CANCELLED" {
+		t.Fatalf("stop status = %s, %v", stopped.Status, err)
+	}
+	if err := fixture.runner.finishExternalQualification(ctx, id, qualify, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	var lifecycle string
+	if err := fixture.runner.pool.QueryRow(ctx, `SELECT lifecycle FROM football.external_source_settings
+		WHERE source_code=$1`, qualify.ExternalSource).Scan(&lifecycle); err != nil || lifecycle == "ACTIVE" {
+		t.Fatalf("stopped qualification changed lifecycle: %s, %v", lifecycle, err)
+	}
+	retry, err := fixture.enqueueRequest(syncRequestFromRun(stopped))
+	if err != nil || retry == id || !fixture.runner.markRunning(ctx, retry) {
+		t.Fatalf("retry could not reclaim the source while bulk was running: %v", err)
+	}
+	return retry
+}
+
+func assertDuplicateApproval(t *testing.T, fixture *laneClaimsFixture, qualify SyncRequest, run string) {
+	t.Helper()
+	var conflict syncConflictError
+	if _, err := fixture.enqueueRequest(qualify); !errors.As(err, &conflict) || conflict.ActiveRun.ID != run {
+		t.Fatalf("duplicate approval = %v, want conflict with %s", err, run)
+	}
+	var reviews int
+	err := fixture.runner.pool.QueryRow(context.Background(), `SELECT count(*)
+		FROM football.external_source_lifecycle_events WHERE action='review_access' AND source_code=$1`,
+		qualify.ExternalSource).Scan(&reviews)
+	if err != nil || reviews != 1 {
+		t.Fatalf("duplicate approval changed the recorded access review: count=%d, err=%v", reviews, err)
+	}
 }
 
 func verifyExternalSaveKeepsApproved(t *testing.T, store *PostgresProductStore, code string, manage func(externalSourceInput) error) {

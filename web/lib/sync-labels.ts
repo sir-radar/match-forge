@@ -21,6 +21,8 @@ export function runLabel(run: SyncRun): string {
     if (run.parameters.provider === "fotmob") return "FotMob history";
     if (run.parameters.provider === "pitchapi") return "PitchAPI history";
   }
+  const source = run.parameters.source;
+  if (run.sync_type === "EXTERNAL_PREDICTIONS" && typeof source === "string" && source) return `External source · ${source}`;
   return syncTypeLabel(run.sync_type);
 }
 

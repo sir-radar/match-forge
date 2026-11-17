@@ -82,6 +82,31 @@ describe("admin sync status", () => {
     expect(state.result.current.active).toHaveLength(2);
     state.unmount();
   });
+  it("scopes external controls to the selected source while bulk and another source are active", async () => {
+    const bulk = { ...active, run_id: "bulk", sync_type: "EXTERNAL_PREDICTIONS" as const };
+    const source = { ...bulk, run_id: "source-a", parameters: { source: "a" } };
+    const failed = { ...bulk, run_id: "source-b", status: "FAILED" as const, parameters: { source: "b" } };
+    const retried = { ...failed, run_id: "source-b-retry", status: "QUEUED" as const };
+    vi.spyOn(api, "syncRuns").mockResolvedValue({ ...response, runs: [source, bulk, failed] });
+    const retry = vi.spyOn(api, "retrySyncRun").mockResolvedValue(retried);
+    const stop = vi.spyOn(api, "stopSyncRun").mockResolvedValue({ ...source, status: "CANCELLED" });
+    const state = renderHook(() => useSyncAdminState("2026-10-13"));
+    await act(async () => { await Promise.resolve(); });
+    expect(state.result.current.laneBusy("EXTERNAL_PREDICTIONS")).toBe(true);
+    expect(state.result.current.laneBusy("EXTERNAL_PREDICTIONS", "a")).toBe(true);
+    expect(state.result.current.laneBusy("EXTERNAL_PREDICTIONS", "b")).toBe(false);
+    await act(async () => { await state.result.current.retry(failed); });
+    expect(retry).toHaveBeenCalledExactlyOnceWith("source-b");
+    await act(async () => { await state.result.current.stop(source); });
+    expect(stop).toHaveBeenCalledExactlyOnceWith("source-a");
+    expect(state.result.current.active).toEqual(expect.arrayContaining([bulk, retried]));
+  });
+  it("lets bulk collection and settlement start alongside a source job", async () => {
+    const source = { ...active, sync_type: "EXTERNAL_PREDICTIONS" as const, parameters: { source: "a" } };
+    const state = renderHook(() => useSyncAdminState("2026-10-13", { ...response, runs: [source] }));
+    expect(state.result.current.laneBusy("EXTERNAL_PREDICTIONS")).toBe(false);
+    expect(state.result.current.laneBusy("EXTERNAL_PREDICTION_SETTLEMENT")).toBe(false);
+  });
   it("keeps lane failures separate and reloads authoritative status after a conflict", async () => {
     const status = vi.spyOn(api, "syncRuns").mockResolvedValue({ ...response, runs: [] });
     const state = renderHook(() => useSyncAdminState("2026-10-13"));

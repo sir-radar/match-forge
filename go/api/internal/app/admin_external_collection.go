@@ -52,18 +52,19 @@ type ExternalCollectionActivity struct {
 	MedianElapsed   *float64                    `json:"median_elapsed_ms"`
 	MeasuredElapsed int                         `json:"measured_elapsed"`
 	LastSuccess     *time.Time                  `json:"last_success"`
-	ActiveRuns      []ExternalActiveRun         `json:"active_runs"`
+	ActiveRuns      []ExternalSourceRun         `json:"active_runs"`
+	LatestRun       *ExternalSourceRun          `json:"latest_run"`
 }
 
-// ExternalActiveRun is a queued or running source job, shown with live
-// progress above the history.
-type ExternalActiveRun struct {
+// ExternalSourceRun is the job shown above the source's attempt history.
+type ExternalSourceRun struct {
 	ID          string    `json:"run_id"`
 	Status      string    `json:"status"`
 	Source      string    `json:"source_code"`
 	Operation   string    `json:"operation"`
 	Date        *string   `json:"prediction_date"`
 	RequestedAt time.Time `json:"requested_at"`
+	Error       *string   `json:"error"`
 }
 
 // externalActivityFrom limits attempts to the source ($1) and to the snapshot
@@ -94,7 +95,7 @@ func (store *PostgresProductStore) ExternalCollectionActivity(ctx context.Contex
 	if err != nil {
 		return activity, err
 	}
-	activity.ActiveRuns, err = readExternalActiveRuns(ctx, tx, source)
+	err = readExternalSourceRuns(ctx, tx, source, &activity)
 	if err != nil {
 		return activity, err
 	}
@@ -180,19 +181,30 @@ func (application *App) externalCollectionActivity(response http.ResponseWriter,
 	application.respondProduct(response, activity, err)
 }
 
-func readExternalActiveRuns(ctx context.Context, tx pgx.Tx, source string) ([]ExternalActiveRun, error) {
-	rows, err := tx.Query(ctx, `SELECT run_id::text,status,coalesce(parameters->>'source',''),
-		coalesce(parameters->>'source_operation','collect'),to_char(requested_date,'YYYY-MM-DD'),requested_at
+func readExternalSourceRuns(ctx context.Context, tx pgx.Tx, source string, activity *ExternalCollectionActivity) error {
+	rows, err := tx.Query(ctx, `SELECT run_id::text,status,parameters->>'source',
+		coalesce(parameters->>'source_operation','collect'),to_char(requested_date,'YYYY-MM-DD'),requested_at,error_message
 		FROM football.product_sync_runs
-		WHERE sync_type='EXTERNAL_PREDICTIONS' AND status IN ('QUEUED','RUNNING')
-		  AND ($1='' OR parameters->>'source'=$1)
-		ORDER BY requested_at DESC LIMIT 10`, source)
+		WHERE `+sourceSyncRunPredicate+`
+		  AND (CASE WHEN $1='' THEN status IN ('QUEUED','RUNNING') ELSE parameters->>'source'=$1 END)
+		ORDER BY requested_at DESC,run_id DESC LIMIT CASE WHEN $1='' THEN 10 ELSE 1 END`, source)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ExternalActiveRun, error) {
-		var item ExternalActiveRun
-		err := row.Scan(&item.ID, &item.Status, &item.Source, &item.Operation, &item.Date, &item.RequestedAt)
+	runs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ExternalSourceRun, error) {
+		var item ExternalSourceRun
+		err := row.Scan(&item.ID, &item.Status, &item.Source, &item.Operation, &item.Date, &item.RequestedAt, &item.Error)
 		return item, err
 	})
+	if err != nil {
+		return err
+	}
+	activity.ActiveRuns = runs
+	if source != "" && len(runs) != 0 {
+		activity.LatestRun = &runs[0]
+		if status := runs[0].Status; status != "QUEUED" && status != "RUNNING" {
+			activity.ActiveRuns = []ExternalSourceRun{}
+		}
+	}
+	return nil
 }

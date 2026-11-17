@@ -1320,7 +1320,8 @@ def _run_external_predictions(args: argparse.Namespace) -> int:
     enabled = sum(
         _collection_attempted(result) or result.status == "NO_DATE_PAGE" for result in results
     )
-    status = _collection_status(results)
+    issue = _scoped_collection_issue(results) if args.source else None
+    status = "FAILED" if issue else _collection_status(results)
     attempted = [result for result in results if _collection_attempted(result)]
     print(
         json.dumps(
@@ -1339,6 +1340,7 @@ def _run_external_predictions(args: argparse.Namespace) -> int:
                 "skipped_sources": len(results) - len(attempted),
                 "requested_date": args.date.isoformat(),
                 "requested_source": args.source,
+                **({"issue": issue} if issue else {}),
                 "sources": [_collection_payload(result) for result in results],
                 "status": status,
                 "usage_mode": usage_mode,
@@ -1370,6 +1372,14 @@ def _run_external_source_review(args: argparse.Namespace) -> int:
         return 1
     print(json.dumps(result))
     return 1 if result["status"] == "FAILED" else 0
+
+
+def _scoped_collection_issue(results: list[SourceCollection]) -> str | None:
+    return {
+        "SOURCE_BUSY": "This source is being used by another operation. Try again shortly.",
+        "SOURCE_COOLDOWN": "The source is cooling down. Try again after the cooldown.",
+        "SOURCE_DISABLED": "The source is not active.",
+    }.get(results[0].status)
 
 
 def _collection_status(results: list[SourceCollection]) -> str:

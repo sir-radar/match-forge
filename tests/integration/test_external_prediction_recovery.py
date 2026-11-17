@@ -1346,6 +1346,34 @@ def test_result_recovery_settles_without_internal_forecast():
         ).fetchall() == [("WON",), ("LOST",)]
 
 
+def _seed_managed_source(c, code):
+    c.execute(
+        """INSERT INTO football.external_prediction_sources
+        (source_code,name,base_url,public_predictions,prediction_date_available,login_required,
+         paid_content,automated_access_status,adapter_status,checked_at)
+        VALUES (%s,'Test source','https://example.com',true,true,false,false,
+                'ALLOWED','ENABLED',clock_timestamp())""",
+        (code,),
+    )
+    c.execute(
+        """INSERT INTO football.external_source_settings
+        (source_code,lifecycle,engine,rights_review)
+        VALUES (%s,'CONFIGURING','DECLARATIVE','reviewed')""",
+        (code,),
+    )
+    c.execute(
+        """INSERT INTO football.external_source_versions
+        (source_code,version,configuration,origin)
+        VALUES (%s,1,'{}','OWNER')""",
+        (code,),
+    )
+    c.execute(
+        """UPDATE football.external_source_settings SET lifecycle='ACTIVE',approved_version=1
+           WHERE source_code=%s""",
+        (code,),
+    )
+
+
 def test_managed_collection_respects_lifecycle_and_retries(
     report_database,
     monkeypatch,
@@ -1355,31 +1383,7 @@ def test_managed_collection_respects_lifecycle_and_retries(
 
     code = "test_site"
     with psycopg.connect(report_database) as c:
-        c.execute(
-            """INSERT INTO football.external_prediction_sources
-            (source_code,name,base_url,public_predictions,prediction_date_available,login_required,
-             paid_content,automated_access_status,adapter_status,checked_at)
-            VALUES (%s,'Test source','https://example.com',true,true,false,false,
-                    'ALLOWED','ENABLED',clock_timestamp())""",
-            (code,),
-        )
-        c.execute(
-            """INSERT INTO football.external_source_settings
-            (source_code,lifecycle,engine,rights_review)
-            VALUES (%s,'CONFIGURING','DECLARATIVE','reviewed')""",
-            (code,),
-        )
-        c.execute(
-            """INSERT INTO football.external_source_versions
-            (source_code,version,configuration,origin)
-            VALUES (%s,1,'{}','OWNER')""",
-            (code,),
-        )
-        c.execute(
-            """UPDATE football.external_source_settings SET lifecycle='ACTIVE',approved_version=1
-               WHERE source_code=%s""",
-            (code,),
-        )
+        _seed_managed_source(c, code)
     row = selection(
         source_page="https://example.com/", original_date_text=KICKOFF.date().isoformat()
     )
@@ -1404,3 +1408,52 @@ def test_managed_collection_respects_lifecycle_and_retries(
     results, count = collect_registry(report_database, day, day, code)
     assert count == 0 and results[0].status == "SOURCE_DISABLED"
     assert reads == [code]
+
+
+def test_bulk_collection_skips_a_claimed_or_locked_source(report_database, monkeypatch):
+    from football.product.external_source_collection import collect_registry
+    from football.product.external_source_jobs import Sample
+
+    code, other = "test_site", "other_site"
+    with psycopg.connect(report_database) as c:
+        c.execute("UPDATE football.external_source_settings SET lifecycle='PAUSED'")
+        for source in (code, other):
+            _seed_managed_source(c, source)
+        c.execute(
+            """INSERT INTO football.product_sync_runs (run_id,sync_type,status,parameters)
+               VALUES (%s,'EXTERNAL_PREDICTIONS','QUEUED',jsonb_build_object('source',%s::text))""",
+            (uuid4(), code),
+        )
+
+    row = selection(
+        source_page="https://example.com/", original_date_text=KICKOFF.date().isoformat()
+    )
+    entered, release = threading.Event(), threading.Event()
+
+    def sample(source, day, today):
+        if source.code == code:
+            entered.set()
+            assert release.wait(10), "timed out waiting to finish collection"
+        return Sample((row,), 1, {}, 0, 0, False, 1, 1, 500)
+
+    monkeypatch.setattr("football.product.external_source_collection.sample_source", sample)
+    day = KICKOFF.date()
+    results, count = collect_registry(report_database, day, day, None)
+    statuses = {result.source_code: result.status for result in results}
+    assert statuses[code] == "SOURCE_BUSY" and statuses[other] == "ENABLED"
+    assert count == 1 and not entered.is_set()
+
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        running = workers.submit(collect_registry, report_database, day, day, code)
+        try:
+            assert entered.wait(10), "collection never reached its source"
+            duplicate, count = collect_registry(report_database, day, day, code)
+            assert duplicate[0].status == "SOURCE_BUSY" and count == 0
+            assert collect_registry(report_database, day, day, other)[0][0].status == "ENABLED"
+        finally:
+            release.set()
+        assert running.result(timeout=10)[1] == 1
+    with psycopg.connect(report_database) as c:
+        assert c.execute(
+            "SELECT count(*) FROM football.external_predictions WHERE source_code=%s", (code,)
+        ).fetchone() == (1,)

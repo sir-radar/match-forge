@@ -50,6 +50,12 @@ func (runner *CommandSyncRunner) dueExternalSource(ctx context.Context) (SyncReq
 		WHERE source_code=scheduled.source_code AND prediction_date=scheduled.local_now::date AND attempted
 	) record ON true
 	WHERE extract(hour from scheduled.local_now)>=scheduled.schedule_hour
+	  AND NOT EXISTS (
+	      SELECT 1 FROM football.product_sync_run_lane_claims claim
+	      JOIN football.product_sync_runs run USING (run_id)
+	      WHERE claim.lane='EXTERNAL_SOURCE:' || scheduled.source_code
+	        AND coalesce(run.heartbeat_at,run.requested_at)>=statement_timestamp()-interval '2 minutes'
+	  )
 	  AND NOT coalesce(record.completed,false) AND record.attempts<3
 	  AND (record.refused_at IS NULL OR scheduled.reviewed_at > record.refused_at)
 	  AND (record.last_attempt IS NULL OR record.last_attempt<=statement_timestamp()-interval '30 minutes')

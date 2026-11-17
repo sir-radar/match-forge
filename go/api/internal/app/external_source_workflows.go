@@ -64,15 +64,11 @@ func (application *App) onboardExternalSource(
 // proposed schedule, then starts one qualification job. The runner activates
 // the exact candidate only when both fresh tests qualify it.
 func (application *App) approveAndActivateSource(
-	response http.ResponseWriter, request *http.Request, store *PostgresProductStore, code string, input externalSourceInput,
+	response http.ResponseWriter, request *http.Request, code string, input externalSourceInput,
 ) {
 	timezone := externalTimezoneOrDefault(input.Timezone)
 	if !externalTimezone.MatchString(timezone) {
 		application.writeExternalSourceError(response, errSourceRequest)
-		return
-	}
-	if err := store.recordExternalApproval(request.Context(), code, input); err != nil {
-		application.writeExternalSourceError(response, err)
 		return
 	}
 	version := ""
@@ -81,8 +77,12 @@ func (application *App) approveAndActivateSource(
 	}
 	run, err := application.syncRunner.Start(request.Context(), SyncRequest{
 		Type: SyncExternalPredictions, Date: input.Date, ExternalSource: code,
-		ExternalOperation: "qualify", ExternalTimezone: timezone, ExternalVersion: version,
+		ExternalOperation: "qualify", ExternalTimezone: timezone, ExternalVersion: version, externalApproval: &input,
 	})
+	if errors.Is(err, errSourceTransition) || errors.Is(err, errSourceRequest) || errors.Is(err, errProductNotFound) {
+		application.writeExternalSourceError(response, err)
+		return
+	}
 	if err != nil {
 		application.writeSyncError(response, err)
 		return
@@ -90,12 +90,7 @@ func (application *App) approveAndActivateSource(
 	application.writeJSON(response, http.StatusAccepted, run)
 }
 
-func (store *PostgresProductStore) recordExternalApproval(ctx context.Context, code string, input externalSourceInput) error {
-	tx, err := store.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+func recordExternalApproval(ctx context.Context, tx pgx.Tx, code string, input externalSourceInput) error {
 	state, err := loadExternalSettings(ctx, tx, code)
 	if err != nil {
 		return err
@@ -116,7 +111,7 @@ func (store *PostgresProductStore) recordExternalApproval(ctx context.Context, c
 			return err
 		}
 	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 func externalApprovalAllowed(state externalSourceSettings, version *int) bool {
@@ -136,10 +131,28 @@ func externalTimezoneOrDefault(timezone string) string {
 	return timezone
 }
 
+// finishExternalQualification publishes the activation and terminal status
+// together. A stop or lease loss that wins the run update cannot activate it.
+func (runner *CommandSyncRunner) finishExternalQualification(ctx context.Context, runID string, request SyncRequest, summary []byte) error {
+	tx, err := runner.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	result, err := tx.Exec(ctx, completeSyncRun, runID, "SUCCEEDED", summary, nil)
+	if err != nil || result.RowsAffected() == 0 {
+		return err
+	}
+	if err = activateQualifiedSource(ctx, tx, runID, request); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // activateQualifiedSource finishes an Approve & Activate job. It reuses the
 // manual activation transition, so the same access-review and two-test rule
 // applies. A retried job finds the revision already active and does nothing.
-func (runner *CommandSyncRunner) activateQualifiedSource(ctx context.Context, runID string, request SyncRequest) error {
+func activateQualifiedSource(ctx context.Context, tx pgx.Tx, runID string, request SyncRequest) error {
 	var version *int
 	if request.ExternalVersion != "" {
 		parsed, err := strconv.Atoi(request.ExternalVersion)
@@ -148,11 +161,6 @@ func (runner *CommandSyncRunner) activateQualifiedSource(ctx context.Context, ru
 		}
 		version = &parsed
 	}
-	tx, err := runner.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	state, err := loadExternalSettings(ctx, tx, request.ExternalSource)
 	if err != nil {
 		return err
@@ -167,10 +175,7 @@ func (runner *CommandSyncRunner) activateQualifiedSource(ctx context.Context, ru
 	if errors.Is(err, errSourceTransition) {
 		return errExternalNotQualified
 	}
-	if err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return err
 }
 
 // saveExternalSettings applies related edits together: a changed mapping

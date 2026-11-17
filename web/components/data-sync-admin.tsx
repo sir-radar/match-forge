@@ -63,8 +63,8 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
     {active.map((run) => <div key={run.run_id} className="sync-status" role="status" aria-live="polite">
       <strong>{run.status === "QUEUED" ? "Queued" : "Running"}</strong><span>{runLabel(run)}</span>
       {typeof run.summary.current_phase === "string" && <span>{run.summary.current_phase}</span>}
-      <button type="button" onClick={() => void stop(run)} disabled={submitting[syncLane(run.sync_type)] !== undefined} aria-label={`Stop ${runLabel(run)}`}>
-        {submitting[syncLane(run.sync_type)] === `STOP:${run.run_id}` ? "Stopping…" : "Stop"}
+      <button type="button" onClick={() => void stop(run)} disabled={submitting[syncLane(run.sync_type, run.parameters.source)] !== undefined} aria-label={`Stop ${runLabel(run)}`}>
+        {submitting[syncLane(run.sync_type, run.parameters.source)] === `STOP:${run.run_id}` ? "Stopping…" : "Stop"}
       </button>
     </div>)}
     <div className="grid gap-[14px] lg:grid-cols-2">
@@ -76,7 +76,7 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
       <Link className="font-semibold underline" href="/admin/live-sync">View Live Sync</Link>
     </nav>
     <SyncAuditLog title="Recent operations" initial={initialHistory} initialFilters={initialAudit} typeOptions={AUDIT_TYPES} revision={revision}
-      onRetry={async (run) => { await retry(run); }} retryBlocked={(run) => loading || laneBusy(run.sync_type)} />
+      onRetry={async (run) => { await retry(run); }} retryBlocked={(run) => loading || laneBusy(run.sync_type, run.parameters.source)} />
     <AdvancedOperations filters={filters} setFilters={setFilters} configuration={providerConfiguration} coverage={coverage} coverageState={coverageState} loading={loading}
       busy={(action) => submitting[syncLane(action.type)] === (action.historyProvider ?? action.type)}
       blocked={(action) => loading || laneBusy(action.type) || (action.historyProvider !== undefined && !providerConfiguration[`${action.historyProvider}_enabled`])}

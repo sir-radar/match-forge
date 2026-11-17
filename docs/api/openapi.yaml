@@ -370,8 +370,8 @@ paths:
                   description: >-
                     preview reads the page with the candidate mapping; repair re-inspects and adopts a changed
                     detected mapping as the candidate; save applies a mapping and schedule together; approve
-                    records the access review and schedule, then starts a qualify job that tests two dates and
-                    activates the exact candidate only when they qualify. Owner actions accept the owner
+                    records the access review and schedule in the transaction that queues the source's qualify job.
+                    The job tests two dates and activates the exact candidate only when they qualify. Owner actions accept the owner
                     credential or an owner session. retire, remove_draft, restore, review_access, approve and
                     activate require confirmed.
                 version: { type: [integer, 'null'], minimum: 1 }
@@ -387,7 +387,7 @@ paths:
         '202': { description: Existing sync runner job accepted }
         '400': { description: Invalid action or missing confirmation }
         '403': { $ref: '#/components/responses/AdminDenied' }
-        '409': { description: Revision changed, action is blocked, another source job is running (active_run), or a rate-limited source is cooling down (retry_at) }
+        '409': { description: Revision changed, action is blocked, this source already has an active job (active_run), or a rate-limited source is cooling down (retry_at) }
   /v1/admin/external-sources/performance:
     get:
       operationId: readExternalSourcePerformance
@@ -425,6 +425,7 @@ paths:
       responses:
         '202': { description: Owner job control accepted }
         '403': { $ref: '#/components/responses/AdminDenied' }
+        '404': { description: External source job not found }
   /v1/admin/external-sources/activity:
     get:
       operationId: listAdminExternalCollectionActivity
@@ -456,19 +457,15 @@ paths:
                   failed: { type: integer, minimum: 0 }
                   skipped: { type: integer, minimum: 0 }
                   last_success: { type: [string, 'null'], format: date-time }
+                  latest_run:
+                    description: Latest job for the selected source, or null when idle or no source is selected.
+                    anyOf:
+                      - { $ref: '#/components/schemas/ExternalSourceRun' }
+                      - { type: 'null' }
                   active_runs:
                     type: array
-                    description: Queued or running source jobs, newest first, at most 10
-                    items:
-                      type: object
-                      required: [run_id, status, source_code, operation, prediction_date, requested_at]
-                      properties:
-                        run_id: { type: string, format: uuid }
-                        status: { enum: [QUEUED, RUNNING] }
-                        source_code: { type: string }
-                        operation: { enum: [collect, inspect, test, preview, repair, qualify] }
-                        prediction_date: { type: [string, 'null'], format: date }
-                        requested_at: { type: string, format: date-time }
+                    description: Queued or running source jobs only, newest first, at most 10.
+                    items: { $ref: '#/components/schemas/ExternalSourceRun' }
                   median_elapsed_ms: { type: [number, 'null'], minimum: 0 }
                   measured_elapsed: { type: integer, minimum: 0 }
                   daily:
@@ -1437,8 +1434,19 @@ components:
         has_more: { type: boolean }
         items: { type: array, maxItems: 100, items: { type: object }, description: Selected metadata from the named existing domain owner. Model records wrap the unchanged registration under registration; experiment records are shared execution work. }
     Error: { type: object, required: [error], properties: { error: { type: string } } }
-    SyncType: { type: string, description: "Each active run claims lanes from football.sync_run_lanes; runs conflict only when their lanes overlap. FotMob, PitchAPI, public/context reports, result recovery, rivalry maintenance, forecast refresh and external predictions/settlement each have a lane; bulk imports also claim the forecast lane, ALL_DATA also claims the external prediction lane, and backup/storage claim every non-live lane.", enum: [MVP_SYNC, OPENFOOTBALL, FOOTBALL_DATA_UK, HISTORY_BACKFILL, FORECAST_REFRESH, CONTEXT_REPORTS, PUBLIC_REPORTS, EXTERNAL_PREDICTIONS, EXTERNAL_PREDICTION_SETTLEMENT, ALL_DATA, FOTMOB_SYNC, PITCHAPI_SYNC, MANUAL_BACKUP, STORAGE_LIFECYCLE, RESULT_RECOVERY, RIVALRY_MAINTENANCE] }
+    SyncType: { type: string, description: "Each active run claims lanes from football.sync_run_lanes; runs conflict when their lanes overlap. An EXTERNAL_PREDICTIONS run with parameters.source claims only that source's lane. Unscoped external predictions, manual settlement and ALL_DATA still share the bulk external prediction lane.", enum: [MVP_SYNC, OPENFOOTBALL, FOOTBALL_DATA_UK, HISTORY_BACKFILL, FORECAST_REFRESH, CONTEXT_REPORTS, PUBLIC_REPORTS, EXTERNAL_PREDICTIONS, EXTERNAL_PREDICTION_SETTLEMENT, ALL_DATA, FOTMOB_SYNC, PITCHAPI_SYNC, MANUAL_BACKUP, STORAGE_LIFECYCLE, RESULT_RECOVERY, RIVALRY_MAINTENANCE] }
     SyncStatus: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED] }
+    ExternalSourceRun:
+      type: object
+      required: [run_id, status, source_code, operation, prediction_date, requested_at, error]
+      properties:
+        run_id: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/SyncStatus' }
+        source_code: { type: string }
+        operation: { enum: [collect, inspect, test, preview, repair, qualify] }
+        prediction_date: { type: [string, 'null'], format: date }
+        requested_at: { type: string, format: date-time }
+        error: { type: [string, 'null'] }
     SyncRequest:
       type: object
       additionalProperties: false

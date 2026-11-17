@@ -17,11 +17,16 @@ const LANES: Partial<Record<SyncType, string[]>> = {
   HISTORY_BACKFILL: ["BULK"], MVP_SYNC: ["BULK", "FORECASTS"], OPENFOOTBALL: ["BULK", "FORECASTS"],
   FOOTBALL_DATA_UK: ["BULK", "FORECASTS"], ALL_DATA: ["BULK", "EXTERNAL_PREDICTIONS", "FORECASTS"],
 };
-export function syncLanes(type: SyncType): string[] { return LANES[type] ?? ["BULK", "EXTERNAL_PREDICTIONS", "FORECASTS", "RESULT_RECOVERY"]; }
-export function syncLane(type: SyncType): string { return syncLanes(type)[0]; }
-function lanesOverlap(left: SyncType, right: SyncType): boolean { const lanes = syncLanes(right); return syncLanes(left).some((lane) => lanes.includes(lane)); }
+export function syncLanes(type: SyncType, source?: unknown): string[] {
+  if (type === "EXTERNAL_PREDICTIONS" && typeof source === "string" && source) return [`EXTERNAL_SOURCE:${source}`];
+  return LANES[type] ?? ["BULK", "EXTERNAL_PREDICTIONS", "FORECASTS", "RESULT_RECOVERY"];
+}
+export function syncLane(type: SyncType, source?: unknown): string { return syncLanes(type, source)[0]; }
+function lanesOverlap(run: SyncRun, lanes: string[]): boolean {
+  return syncLanes(run.sync_type, run.parameters.source).some((lane) => lanes.includes(lane));
+}
 const LANE_LABELS: Record<string, string> = { LIVE_FOTMOB: "FotMob", LIVE_PITCHAPI: "PitchAPI", PUBLIC_REPORTS: "Report", RESULT_RECOVERY: "Result recovery", RIVALRIES: "Rivalry", FORECASTS: "Forecast", EXTERNAL_PREDICTIONS: "External prediction" };
-export function laneLabel(lane: string): string { return LANE_LABELS[lane] ?? "Bulk"; }
+export function laneLabel(lane: string): string { return LANE_LABELS[lane] ?? (lane.startsWith("EXTERNAL_SOURCE:") ? lane.slice("EXTERNAL_SOURCE:".length) : "Bulk"); }
 function runActive(run: SyncRun): boolean { return run.status === "QUEUED" || run.status === "RUNNING"; }
 
 export function mergeSyncRuns(current: SyncRun[], incoming: SyncRun[]): SyncRun[] {
@@ -152,13 +157,16 @@ export function useSyncAdminState(initialDate: string, initial?: SyncRunsRespons
   const [submitting, setSubmitting] = useState<Record<string, string | undefined>>({});
   const [laneErrors, setLaneErrors] = useState<Record<string, string | undefined>>({});
   const pending = useRef(new Map<string, string>());
-  const submittingLane = (type: SyncType, lanes: Iterable<string>) => syncLanes(type).some((lane) => [...lanes].includes(lane));
-  const laneBusy = (type: SyncType) => active.some((run) => lanesOverlap(run.sync_type, type)) || submittingLane(type, Object.keys(submitting));
-  const mutate = async (type: SyncType, action: string, operation: () => Promise<SyncRun>, allowActive = false) => {
-    const lane = syncLane(type);
+  const laneBusy = (type: SyncType, source?: unknown) => {
+    const lanes = syncLanes(type, source);
+    return active.some((run) => lanesOverlap(run, lanes)) || lanes.some((lane) => submitting[lane] !== undefined);
+  };
+  const mutate = async (type: SyncType, action: string, operation: () => Promise<SyncRun>, allowActive = false, source?: unknown) => {
+    const lanes = syncLanes(type, source);
+    const lane = lanes[0];
     // A stop needs only its own lane free of another pending request.
     const blocked = allowActive ? pending.current.has(lane)
-      : submittingLane(type, pending.current.keys()) || latestRuns.current.some((run) => runActive(run) && lanesOverlap(run.sync_type, type));
+      : lanes.some((key) => pending.current.has(key)) || latestRuns.current.some((run) => runActive(run) && lanesOverlap(run, lanes));
     if (blocked) return;
     pending.current.set(lane, action); setSubmitting(Object.fromEntries(pending.current)); setLaneErrors((old) => ({ ...old, [lane]: undefined })); invalidate();
     try {
@@ -190,8 +198,8 @@ export function useSyncAdminState(initialDate: string, initial?: SyncRunsRespons
     mutate("HISTORY_BACKFILL", provider, () => api.startHistoryBackfill({
       provider, season: filters.season, competition: filters.competition, refresh: true,
     }));
-  const stop = (run: SyncRun) => mutate(run.sync_type, `STOP:${run.run_id}`, () => api.stopSyncRun(run.run_id), true);
-  const retry = (run: SyncRun) => mutate(run.sync_type, `RETRY:${run.run_id}`, () => api.retrySyncRun(run.run_id));
+  const stop = (run: SyncRun) => mutate(run.sync_type, `STOP:${run.run_id}`, () => api.stopSyncRun(run.run_id), true, run.parameters.source);
+  const retry = (run: SyncRun) => mutate(run.sync_type, `RETRY:${run.run_id}`, () => api.retrySyncRun(run.run_id), false, run.parameters.source);
   return { accessDenied, active, checkpoint, clock, coverage, coverageState, error, laneErrors, filters, loading, operations, providerConfiguration, recover, refreshHistory, retry, runs, setFilters, settle, start, stop, submitting, reload, laneBusy };
 }
 
