@@ -625,6 +625,10 @@ class ResticBackups:
             raise Block(f"{target.name}: repository identity differs from enrollment.")
         return target
 
+    def clear_stale_locks(self, target: ResticDestination) -> None:
+        """Remove only locks whose process has exited or that Restic deems stale."""
+        self.run(target, "unlock", timeout=120)
+
     def run(self, target: ResticDestination, *args: str, timeout: int = 600, **kwargs: Any) -> str:
         try:
             return subprocess.run(  # type: ignore[no-any-return]
@@ -739,6 +743,7 @@ class ResticBackups:
         keep, forget = retention_plan(snapshots, target.policy, self.protected(target, extra))
         if not forget:
             return {"status": "NOTHING_TO_FORGET", "kept": len(keep)}
+        self.clear_stale_locks(target)
         self.run(target, "forget", *forget, timeout=900)
         self.run(target, "prune", timeout=7200)
         self.run(target, "check", timeout=3600)
@@ -946,6 +951,7 @@ class ResticBackups:
             last = catalog["checks"].get(target.repository_id)
             if last and now - parse_time(last) < timedelta(days=self.config.integrity_check_days):
                 continue
+            self.clear_stale_locks(target)
             self.run(target, "check", "--read-data-subset=1/20", timeout=7200)
             catalog["checks"][target.repository_id] = iso(now)
         self.save_catalog(catalog)
@@ -1027,10 +1033,17 @@ class ResticBackups:
             env={**os.environ, **self.environment},
         )
         assert reader.stdout is not None and listing.stdin is not None
-        copied, _ = stream_digest(reader.stdout, listing.stdin, sink_may_stop=True)
-        with contextlib.suppress(BrokenPipeError):
-            listing.stdin.close()
-        failed = reader.wait(timeout=3600) != 0 or listing.wait(timeout=600) != 0
+        try:
+            copied, _ = stream_digest(reader.stdout, listing.stdin, sink_may_stop=True)
+            with contextlib.suppress(BrokenPipeError):
+                listing.stdin.close()
+            failed = reader.wait(timeout=3600) != 0 or listing.wait(timeout=600) != 0
+        finally:
+            # A reader left running keeps its repository lock after a failure.
+            for process in (reader, listing):
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=60)
         output.seek(0)
         contents = output.read().decode()
         if failed or copied != digest:
