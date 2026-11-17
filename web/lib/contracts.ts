@@ -733,6 +733,8 @@ export function parsePredictions(value: unknown): ExternalPrediction[] {
     const agreement = parseAgreement(item.agreement);
     const settlement = item.settlement_state === undefined ? "PENDING" : text(item.settlement_state, "settlement_state");
     if (!["WON", "LOST", "VOID", "PENDING"].includes(settlement)) throw new Error("invalid settlement_state");
+    const competition = item.competition;
+    if (typeof competition !== "string") throw new Error("competition must be text");
     return {
       id: text(item.id, "id"),
       ...parseExternalIdentity(item),
@@ -743,7 +745,7 @@ export function parsePredictions(value: unknown): ExternalPrediction[] {
       collected_at: timestamp(item.collected_at, "collected_at"),
       fixture_id: nullableText(item.fixture_id, "fixture_id"),
       kickoff_at: nullableTimestamp(item.kickoff_at, "kickoff_at"),
-      competition: text(item.competition, "competition"),
+      competition,
       home_team: text(item.home_team, "home_team"),
       away_team: text(item.away_team, "away_team"),
       market: text(item.market, "market"),
