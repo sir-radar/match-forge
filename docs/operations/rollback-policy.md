@@ -95,3 +95,52 @@ rename it into place. The Admin route exposes only the risk, result, time,
 reason and PITR observation. It blocks a ready record for a different running
 build and labels all results as recorded observations. The release decision
 and the full evidence stay in the protected operator release records.
+
+## Prepare and start a controlled application release
+
+Keep the operating processes outside the development checkout. `make dev` is a
+development command. Its Go watcher and Next development server can reload
+changed files immediately. Until an approved cutover replaces both operating
+processes, do Git work that changes files in an isolated checkout.
+
+From a trusted checkout with the pinned toolchain installed, run
+`scripts/prepare_release.sh FULL_COMMIT RELEASES_ROOT RUNTIME_WORKSPACE`. Use
+the existing protected releases directory and pass the operating workspace
+that contains the existing `.local` state as the third argument. It builds
+a detached copy at `RELEASES_ROOT/FULL_COMMIT` and leaves an incomplete copy unusable if
+the build fails. It does not read operating secrets or start any service.
+Keep prepared copies under operator control. Never pull into a release copy.
+Backups continue to read previously registered originals and private policy
+files from the operating workspace. Their application archive comes from the
+detached release, and the backup still verifies every captured checksum.
+Storage inventory and cleanup review continue to use the operating workspace.
+Retain the previous approved copy until application rollback has been verified.
+
+Run the documented preflight against the intended database. An unidentified
+legacy binary blocks the normal gate. An initial cutover from that binary
+requires an explicit owner decision and a separately identified, compatible
+rollback artifact. A checkout SHA or process start time cannot establish the
+legacy build's identity.
+
+After approval, run `scripts/start_release.sh api RELEASE_DIR RUNTIME_ENV
+OWNER_APPROVAL` and `scripts/start_release.sh web RELEASE_DIR RUNTIME_ENV
+OWNER_APPROVAL` as the operating service user. Start one instance of each on
+the designated operating ports. Use the existing absolute data and storage
+policy paths in the protected runtime environment. Keep the existing Compose
+project identity so the backup worker resolves the same database and volume.
+The runtime environment is a trusted owner-only shell file. The separate
+owner-only JSON approval includes `operation` set to `DEPLOY_APPLICATION`,
+the full `candidate_sha`, the owner decision `reference` and an offset-aware
+`expires_at`. The launcher authorizes starting that artifact within the
+recorded window. Arrange any later restart under the approved operating
+procedure. The launcher does not migrate the database, apply a backup or
+change archive settings.
+
+Immediately check API `/healthz`, `/readyz`, and `/version`, plus web
+`/api/version` and the Admin Backup & Recovery page. Both version responses
+must report the approved SHA and version. Each reports its own UTC launch
+timestamp in `deployed_at`. Record the responses with the release manifest.
+Check the applied migration set, verified backup scope and sync health against
+the preflight. Stop on mismatch or regression. For application rollback, use
+an independently approved prior prepared release and the same checks with the
+current schema.

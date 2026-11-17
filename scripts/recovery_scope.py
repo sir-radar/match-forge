@@ -16,7 +16,13 @@ from psycopg import Connection
 
 from scripts.capture_architecture_v2_baseline import ROOT, file_sha256
 from scripts.recovery_dispositions import disposition_records, recorded_dispositions
-from scripts.recovery_files import FileReference, registered_files, regular_file
+from scripts.recovery_files import (
+    FileReference,
+    protected_recovery_file,
+    registered_files,
+    regular_file,
+    repository_source_root,
+)
 
 
 def _verified_file(ref: FileReference, roots: Mapping[str, Path]) -> FileReference:
@@ -177,7 +183,7 @@ def selected_inventory(
     connection: Connection[Any], data_root: Path, plan: dict[str, Any]
 ) -> dict[str, Any]:
     require_inventory_database(connection, plan)
-    result = inventory(connection, data_root, ROOT, plan["locations"])
+    result = inventory(connection, data_root, repository_source_root(ROOT), plan["locations"])
     if result["unavailable_sha256"] != plan["unavailable_sha256"] or result[
         "excluded_sha256"
     ] != plan.get("excluded_sha256", EMPTY_SHA256):
@@ -230,8 +236,7 @@ def selected_governed_inventory(
 
 
 def load_plan(path: Path) -> dict[str, Any]:
-    relative = path.absolute().relative_to(ROOT).as_posix()
-    value: dict[str, Any] = json.loads(regular_file(ROOT, relative).read_text())
+    value: dict[str, Any] = json.loads(protected_recovery_file(path, ROOT).read_text())
     validate_gaps(value)
     for digest, source in value["locations"].items():
         FileReference("repository", source, digest)

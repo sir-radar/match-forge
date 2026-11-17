@@ -27,6 +27,7 @@ type Config struct {
 	PostgresAddress         string
 	RedisAddress            string
 	Version                 string
+	DeployedAt              string
 	RepoRoot                string
 	DependencyTimeout       time.Duration
 	ReadHeaderTimeout       time.Duration
@@ -100,6 +101,7 @@ func ConfigFromEnv(version string) (Config, error) {
 		PostgresAddress:            postgresAddress,
 		RedisAddress:               redisAddress,
 		Version:                    version,
+		DeployedAt:                 os.Getenv("MATCHFORGE_DEPLOYED_AT"),
 		RepoRoot:                   repoRoot,
 		DependencyTimeout:          dependencyTimeout,
 		ReadHeaderTimeout:          readHeaderTimeout,

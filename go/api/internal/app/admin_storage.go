@@ -84,6 +84,10 @@ func (runner *CommandSyncRunner) storageApprovals(ctx context.Context, view *Sto
 	}
 	return rows.Err()
 }
+func (runner *CommandSyncRunner) storageWorkspace() string {
+	return valueFromEnv("MATCHFORGE_RUNTIME_WORKSPACE", runner.repoRoot)
+}
+
 func (runner *CommandSyncRunner) storageReview(ctx context.Context, runID string) (map[string]interface{}, error) {
 	policy, err := storage.LoadPolicy(os.Getenv("MATCHFORGE_STORAGE_POLICY"))
 	if err != nil {
@@ -93,7 +97,7 @@ func (runner *CommandSyncRunner) storageReview(ctx context.Context, runID string
 	if err = runner.pool.QueryRow(ctx, `SELECT lease_token::text,generation FROM football.work_items WHERE work_id=$1::uuid AND lease_owner=$1::text AND state='RUNNING'`, runID).Scan(&lease.Token, &lease.Generation); err != nil {
 		return nil, err
 	}
-	review, err := storage.Collect(ctx, policy, runner.pool, runner.repoRoot)
+	review, err := storage.Collect(ctx, policy, runner.pool, runner.storageWorkspace())
 	if err != nil {
 		return nil, err
 	}

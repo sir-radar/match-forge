@@ -408,9 +408,11 @@ var buildDependencyLockSHA256 = "unknown"
 var buildWorktreeState = "unknown"
 
 func (application *App) version(response http.ResponseWriter, _ *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
 	application.writeJSON(response, http.StatusOK, map[string]string{
 		"version": application.config.Version, "code_commit_sha": buildCommitSHA,
 		"dependency_lock_sha256": buildDependencyLockSHA256, "worktree_state": buildWorktreeState,
+		"deployed_at": application.config.DeployedAt,
 	})
 }
 

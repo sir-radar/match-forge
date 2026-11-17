@@ -251,13 +251,13 @@ func TestOperationalEndpoints(t *testing.T) {
 		{name: "health", path: "/healthz", statusCode: http.StatusOK, body: `{"status":"ok"}`},
 		{name: "ready", path: "/readyz", statusCode: http.StatusOK, body: `{"status":"ready"}`},
 		{name: "not ready", path: "/readyz", readiness: errors.New("offline"), statusCode: http.StatusServiceUnavailable, body: `{"status":"unavailable"}`},
-		{name: "version", path: "/version", statusCode: http.StatusOK, body: `{"code_commit_sha":"unknown","dependency_lock_sha256":"unknown","version":"test-version","worktree_state":"unknown"}`},
+		{name: "version", path: "/version", statusCode: http.StatusOK, body: `{"code_commit_sha":"unknown","dependency_lock_sha256":"unknown","deployed_at":"2026-11-17T05:00:00Z","version":"test-version","worktree_state":"unknown"}`},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			application := New(
-				Config{Version: "test-version"},
+				Config{Version: "test-version", DeployedAt: "2026-11-17T05:00:00Z"},
 				slog.New(slog.NewTextHandler(io.Discard, nil)),
 				readinessStub{err: test.readiness},
 			)

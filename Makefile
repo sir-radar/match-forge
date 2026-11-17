@@ -12,6 +12,7 @@ RECOVERY_SCRIPTS := scripts/foundation_release.py scripts/release_risk.py script
 SPRINT2_REPORT_ROOT ?= $(CURDIR)/.local/reports/sprint2
 CODE_COMMIT_SHA ?= $(shell git rev-parse HEAD)
 DEPENDENCY_LOCK_SHA256 ?= $(shell shasum -a 256 uv.lock | cut -d ' ' -f 1)
+API_BUILD_VERSION ?= dev
 BUILD_WORKTREE_STATE := $(shell test -z "$$(git status --porcelain)" && echo clean || echo dirty)
 export UV_CACHE_DIR := $(CURDIR)/.local/uv-cache
 
@@ -67,6 +68,7 @@ lint:
 	@$(TOOL_ENV); goose -dir $(MIGRATIONS_DIR) validate
 	@sh -n scripts/bootstrap.sh scripts/doctor.sh scripts/integration.sh scripts/storage-integration.sh scripts/toolchain.sh scripts/code-intelligence.sh scripts/check-migrations-current.sh
 	@sh -n scripts/rehearse_pitr.sh
+	@sh -n scripts/prepare_release.sh && sh -n scripts/start_release.sh
 
 test: test-coverage test-native
 
@@ -83,7 +85,7 @@ build:
 	@mkdir -p .local/dist .local/bin
 	@$(TOOL_ENV); UV_CACHE_DIR="$${TMPDIR:-/tmp}/football-forecasting-uv-build-cache" uv build --no-build-isolation --out-dir .local/dist
 	@$(TOOL_ENV); cargo build --workspace --all-targets --all-features
-	@$(TOOL_ENV); cd go/api && go build -ldflags "-X football-forecasting/go/api/internal/app.buildCommitSHA=$(CODE_COMMIT_SHA) -X football-forecasting/go/api/internal/app.buildDependencyLockSHA256=$(DEPENDENCY_LOCK_SHA256) -X football-forecasting/go/api/internal/app.buildWorktreeState=$(BUILD_WORKTREE_STATE)" -o $(CURDIR)/.local/bin/football-api ./cmd/api
+	@$(TOOL_ENV); cd go/api && go build -ldflags "-X main.version=$(API_BUILD_VERSION) -X football-forecasting/go/api/internal/app.buildCommitSHA=$(CODE_COMMIT_SHA) -X football-forecasting/go/api/internal/app.buildDependencyLockSHA256=$(DEPENDENCY_LOCK_SHA256) -X football-forecasting/go/api/internal/app.buildWorktreeState=$(BUILD_WORKTREE_STATE)" -o $(CURDIR)/.local/bin/football-api ./cmd/api
 	@$(TOOL_ENV); cd go/api && go build -o $(CURDIR)/.local/bin/matchforge-storage ./cmd/storage
 
 integration: build

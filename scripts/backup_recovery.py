@@ -36,6 +36,7 @@ from scripts.recovery_files import (
     capture_files,
     registered_files,
     regular_file,
+    repository_source_root,
     restore_files,
     verify_files,
 )
@@ -114,9 +115,12 @@ def recovery_estimate(
             referenced_files = recovery_plan["available_files"]
             referenced_bytes = recovery_plan["logical_bytes"]
         elif recovery_plan is None:
-            refs = registered_files(connection, data_root)
+            source_root = repository_source_root(ROOT)
+            refs = registered_files(connection, data_root, repository_root=source_root)
             referenced_bytes = sum(
-                regular_file(data_root if ref.root == "data" else ROOT, ref.path).stat().st_size
+                regular_file(data_root if ref.root == "data" else source_root, ref.path)
+                .stat()
+                .st_size
                 for ref in refs
             )
             referenced_files = len(refs)
@@ -236,8 +240,9 @@ def capture_recovery(
                     cutoff.isoformat(): cutoff_hash(connection, cutoff)
                     for cutoff in sorted(cutoffs)
                 }
+                source_root = repository_source_root(ROOT)
                 if recovery_plan is None:
-                    refs = registered_files(connection, data_root)
+                    refs = registered_files(connection, data_root, repository_root=source_root)
                 else:
                     # Exclusions only cover registrations whose files are missing; every
                     # present original is still captured and checksummed.
@@ -255,7 +260,7 @@ def capture_recovery(
                     if governed:
                         report["recovery_scope"]["governed_sha256"] = selected["governed_sha256"]
                 report["files"] = capture_files(
-                    refs, {"data": data_root, "repository": ROOT}, output
+                    refs, {"data": data_root, "repository": source_root}, output
                 )
                 if recovery_plan is not None:
                     report["artifact_reader_results"] = artifact_reader_results(
