@@ -160,3 +160,4 @@ def _match(*, home_score: int, away_score: int) -> EloMatch:
         home_score=home_score,
         away_score=away_score,
     )
+# CI performance measurement.
