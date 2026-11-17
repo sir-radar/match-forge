@@ -232,7 +232,7 @@ BEGIN
         WHERE (to_jsonb(previous) - 'decision_id' - 'decided_at') = to_jsonb(proposed)
     ) ORDER BY proposed.fixture_id;
 END;
-$$
+$$;
 
 -- +goose StatementEnd
 
@@ -329,7 +329,7 @@ BEGIN
         WHERE (to_jsonb(previous) - 'decision_id' - 'decided_at') = to_jsonb(proposed)
     ) ORDER BY proposed.fixture_id;
 END;
-$$
+$$;
 
 
 -- +goose StatementEnd
