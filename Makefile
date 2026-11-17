@@ -66,6 +66,7 @@ lint:
 	@$(TOOL_ENV); cd go/api && golangci-lint run ./...
 	@$(TOOL_ENV); goose -dir $(MIGRATIONS_DIR) validate
 	@sh -n scripts/bootstrap.sh scripts/doctor.sh scripts/integration.sh scripts/storage-integration.sh scripts/toolchain.sh scripts/code-intelligence.sh scripts/check-migrations-current.sh
+	@sh -n scripts/rehearse_pitr.sh
 
 test: test-coverage test-native
 

@@ -38,6 +38,10 @@ decision remains necessary for operating deployment and consequential changes.
   [16 November pre-change dump](evidence/gate-ae-operating-2026-11-17/README.md#backup-and-restore-rehearsal)
   restored and verified PostgreSQL in 11 minutes 26 seconds; it does not prove
   recovery of registered files or artifacts.
+  The next P06 logical dump was captured after deployment on 17 November. Its
+  isolated restore verified the database scope. The watcher supplied no build
+  SHA through the API, and this dump did not cover registered files. See the
+  [P06 release record](https://github.com/sir-radar/match-forge/blob/8e785d5a/docs/architecture/unified-redesign-2026-11-10/p06-admin-tables-and-markets.md#phase-8--operating-deployment-record-17-november-2026).
 - Keep the approved 30-day NTC schedule and the existing Admin worker,
   encrypted Restic repository, shared work exclusion and daily maintenance
   reports. The encrypted capture was about four days old. It does not meet the
@@ -738,3 +742,15 @@ stop, retain the receipts, inspect and reverify; do not manually delete or infer
 continuity. Storage pressure never permits deleting active WAL or sole recovery
 copies. No physical archive, automatic expiration, or PITR claim is enabled by
 the WAL monitor.
+
+
+Pass `-s -- --retention` to the scratch container's shell to rehearse the
+retention proposal. The rehearsal started with three full backups. A stopped
+manager rejected expiration, and the dry run left all three backups intact.
+Successful expiration reclaimed 8,444 KiB. Both retained backups restored to
+targets after their base backups, and retry preserved them. A separate scratch
+copy hit a forced archive write error during expiration. Both retained chains
+still restored from that copy. Another copy with a missing WAL segment could
+not return the segment. PostgreSQL recycled segments after checkpoints and
+retained needed WAL while archiving failed and a slot was inactive. Active WAL
+exceeded the configured soft checkpoint target.

@@ -82,7 +82,11 @@ type backupInspector interface {
 
 func (runner *CommandSyncRunner) BackupView(ctx context.Context, preview bool) (BackupView, error) {
 	view := BackupView{Runs: []SyncRun{}}
-	view.ReleaseReadiness = readReleaseReadiness(runner.repoRoot, buildCommitSHA, time.Now())
+	runningCommit := ""
+	if buildWorktreeState == "clean" {
+		runningCommit = buildCommitSHA
+	}
+	view.ReleaseReadiness = readReleaseReadiness(runner.repoRoot, runningCommit, time.Now())
 	view.WAL = storage.LatestWAL(ctx, runner.pool)
 	availability, err := runner.inspectBackup(ctx, preview)
 	if err != nil {

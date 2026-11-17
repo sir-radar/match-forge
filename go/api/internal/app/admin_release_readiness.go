@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"time"
 )
 
@@ -41,38 +42,42 @@ func readReleaseReadiness(root, runningCommit string, now time.Time) *ReleaseRea
 	return projectReleaseReadiness(body, runningCommit, now)
 }
 
+type recordedRelease struct {
+	Decision       string    `json:"decision"`
+	ObservedAt     time.Time `json:"observed_at"`
+	PITR           string    `json:"pitr"`
+	Reasons        []string  `json:"reasons"`
+	Classification struct {
+		Risk     string `json:"risk"`
+		Deployed string `json:"deployed_sha"`
+	} `json:"classification"`
+}
+
+func (r recordedRelease) valid(now time.Time) bool {
+	decisions := []string{"READY_NO_NEW_BACKUP", "READY_WITH_WARNINGS",
+		"VERIFIED_PRECHANGE_BACKUP_REQUIRED", "OWNER_APPROVAL_REQUIRED", "BLOCKED"}
+	return slices.Contains(decisions, r.Decision) &&
+		!r.ObservedAt.IsZero() && !r.ObservedAt.After(now) &&
+		len(r.Reasons) == 1 && r.Reasons[0] != "" && len(r.Reasons[0]) <= 180
+}
+
 func projectReleaseReadiness(body []byte, runningCommit string, now time.Time) *ReleaseReadiness {
-	var record struct {
-		ReleaseReadiness
-		Reasons        []string `json:"reasons"`
-		Classification struct {
-			Risk     string `json:"risk"`
-			Deployed string `json:"deployed_sha"`
-		} `json:"classification"`
-	}
-	if json.Unmarshal(body, &record) != nil || record.ObservedAt.IsZero() ||
-		record.ObservedAt.After(now) || len(record.Reasons) != 1 || record.Reasons[0] == "" || len(record.Reasons[0]) > 180 {
+	var record recordedRelease
+	if json.Unmarshal(body, &record) != nil || !record.valid(now) {
 		return nil
 	}
-	result := record.ReleaseReadiness
-	switch result.Decision {
-	case "READY_NO_NEW_BACKUP", "READY_WITH_WARNINGS",
-		"VERIFIED_PRECHANGE_BACKUP_REQUIRED", "OWNER_APPROVAL_REQUIRED", "BLOCKED":
-	default:
-		return nil
+	result := ReleaseReadiness{
+		Decision: record.Decision, ObservedAt: record.ObservedAt, Reason: record.Reasons[0],
+		Risk: "UNKNOWN", PITR: "UNVERIFIED",
 	}
-	switch risk := record.Classification.Risk; risk {
-	case "LOW", "MODERATE", "HIGH":
+	if risk := record.Classification.Risk; slices.Contains([]string{"LOW", "MODERATE", "HIGH"}, risk) {
 		result.Risk = risk
-	default:
-		result.Risk = "UNKNOWN"
 	}
-	result.Reason = record.Reasons[0]
-	if result.PITR != "DISABLED" {
-		result.PITR = "UNVERIFIED"
+	if record.PITR == "DISABLED" {
+		result.PITR = "DISABLED"
 	}
 	if result.Decision != "BLOCKED" &&
-		(!releaseCommit.MatchString(runningCommit) || record.Classification.Deployed != runningCommit) {
+		(!releaseCommit.MatchString(runningCommit) || record.Classification.Deployed != runningCommit || result.Risk == "UNKNOWN") {
 		result.Decision = "BLOCKED"
 		result.Reason = "Recorded preflight does not match the running build. Run preflight again."
 	}
