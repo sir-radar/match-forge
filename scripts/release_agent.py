@@ -42,7 +42,7 @@ from scripts.release_backup_store import (
     location_problem,
     retention_plan,
 )
-from scripts.release_risk import SHA, classify, migration_checksums
+from scripts.release_risk import SHA, classify, merge_review, migration_checksums
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_VERSION = 1
@@ -1679,21 +1679,7 @@ class Agent:
         ).split("\0")
         pull = record.get("pull_request") or {}
         reference = pull.get("url") or f"{self.config.repository}@{sha}"
-        review = {
-            "deployed_sha": running,
-            "candidate_sha": sha,
-            "reference": reference,
-            "changes": {
-                path: {
-                    "effect": "COMPATIBLE_OPERATION",
-                    "reason": f"Reviewed and merged in {reference}; required CI passed.",
-                }
-                for path in paths
-                if path
-                and not path.startswith("infrastructure/migrations/")
-                and not path.endswith(".sql")
-            },
-        }
+        review = merge_review(running, sha, paths, reference)
         classification = classify(mirror, running, sha, review)
         record["risk"] = classification["risk"]
         if classification["risk"] == "UNKNOWN":
