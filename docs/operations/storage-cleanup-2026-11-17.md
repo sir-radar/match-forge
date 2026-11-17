@@ -70,19 +70,34 @@ recorded above and snapshot `929132e4` holds the backup. Free space rose from
 heads are in `origin/main`. API `/healthz` returned `ok` and `/readyz` `ready`; the
 web app and Admin storage page returned 200.
 
-## Proposed, not deleted
+## Second batch: twelve archived worktrees
 
-These need a separate decision.
+The owner then approved archiving and removing the twelve clean worktrees whose head
+is in `origin/main`, whose PR is merged (or, for `p06-01`, whose head is in main) and
+which had been idle for 12 hours or more: `p06-admin-ssr-cache-markets`,
+`p04-event-delivery`, `forecast-interpretation`, `p05-live-sync-settlement`,
+`global-identity-recovery`, `result-recovery`, `p03-operating-rollout`,
+`p06-02-market-standings`, `pitchapi-live`, `identity-admissions`, `p06-01` and the
+Codex worktree `external-prediction-settlement`.
+
+Each was archived the same way, restored into a temporary directory with an exact
+SHA-256 manifest match, rechecked and removed. Their branches are kept. 27.5 GB of
+allocated space was deleted, and host free space rose from 283.0 GB to 300.3 GB.
+The archives hold 55,334 non-cache files (2.8 GB); the rest was rebuildable caches.
+
+The first scripted run archived and verified all twelve but removed none: with
+`pipefail`, `grep -v` exits 1 when no file has changed, and `set -e` then stopped
+the script. Removal ran afterwards against the verified archives with the same
+rechecks. `p06-01` has two identical archive snapshots because a diagnostic rerun
+archived it again.
+
+After this batch `git fsck` passed, 25 worktrees remain registered with none
+missing, API `/healthz` and `/readyz` passed, and the web app returned 200.
+
+## Proposed, not deleted
 
 - Database `football_restore_test_3d5804190c6e4a4087f25e8f84802938` (12 GB, no
   connections). This backup did not create it; confirm its owner first.
-- Twelve clean worktrees whose head is in `origin/main` and whose PR is merged,
-  idle for 12 hours or more, about 25.6 GB: `p06-admin-ssr-cache-markets`,
-  `p04-event-delivery`, `forecast-interpretation`, `p05-live-sync-settlement`,
-  `global-identity-recovery`, `result-recovery`, `p03-operating-rollout`,
-  `p06-02-market-standings`, `pitchapi-live`, `identity-admissions`, `p06-01`, and
-  the Codex worktree `external-prediction-settlement`. Most hold small `.local` logs
-  or evidence, so archive them first as above.
 
 Not candidates: `p03-backend-synchronization` and `p03-requeue-fix` have
 uncommitted changes; `release-recovery-readiness` and the open-PR worktrees for
