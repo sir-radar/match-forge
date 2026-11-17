@@ -67,8 +67,10 @@ DECLARE
     current_absorbed football.product_team_merge_decisions;
     reversed football.product_team_merge_decisions;
 BEGIN
-    -- One writer at a time, so two merges cannot form a chain concurrently.
-    PERFORM pg_advisory_xact_lock(hashtext('football.product_team_merge_decisions'));
+    -- One writer at a time, so two merges cannot form a chain concurrently. A merge
+    -- is an identity decision, so it takes the ordered exclusive identity fence that
+    -- identity admissions and history qualification already share.
+    PERFORM football.acquire_transaction_lock(20, 'product-identity-admission', false, true);
     IF NEW.decided_at > clock_timestamp() + interval '1 minute' THEN
         RAISE EXCEPTION 'team merge decision cannot be dated in the future';
     END IF;
