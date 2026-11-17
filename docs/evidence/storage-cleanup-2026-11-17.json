@@ -1,0 +1,222 @@
+{
+ "contract": "LocalStorageCleanupV1",
+ "owner_instruction": "Owner instruction of 17 November 2026 in the Claude Code session: fresh encrypted backup with integrity check and isolated restore before any deletion; remove three verified safe worktrees; archive and verify the two large worktrees before removing them; audit the rest without deleting.",
+ "completed_at": "2026-11-17T12:50:00Z",
+ "backup": {
+  "scope": "GOVERNED_SCOPE",
+  "status": "VERIFIED_GOVERNED_SCOPE",
+  "snapshot_id": "929132e4c15418343f9e17e723e3359464e2c6f715b474663627630ae39e8a4c",
+  "repository_id": "44aa85e3bbbf737d5852d9b7666ca84d8260b8027e318b32067d278878d4c0b8",
+  "volume_uuid": "988F99A7-D7C1-329C-9AFF-941D5D8B934C",
+  "captured_at": "2026-11-17T07:56:04.571324+00:00",
+  "verified_at": "2026-11-17T09:56:32.824742+00:00",
+  "governed_sha256": "11fac889b5e3eb830138f52b359c2a0dd3123986df5f065dfa01fb8d93884a42",
+  "unavailable_dependencies": 0,
+  "excluded_dependencies": 159,
+  "verified_files": 133337,
+  "repository_file_bytes": 11095134656,
+  "data_added_packed_bytes": 2071818293,
+  "isolated_restore": {
+   "status": "PASS_GOVERNED_SCOPE",
+   "database_isolated": true,
+   "duration_seconds": 2787.395164792004,
+   "verified_at": "2026-11-17T09:38:46.619241+00:00",
+   "full_recovery": false
+  },
+  "path": "scripts.manual_backup run --governed (the Admin page could not reach the API from the in-app browser: cross-origin request to 127.0.0.1:8080 failed)",
+  "capture_manifest_sha256": "25e8ceb5a31b7898ef061cd65a1925954b35000d3078637a1189d4ccdfed3430"
+ },
+ "restored_registered_files": {
+  "reason": "Governed preflight failed closed: 6 registered dependencies were deleted by the 13 November cleanup (phase-22, phase-26, phase-33 under .local/remediation/matchforge-architecture-v2).",
+  "source_snapshot": "02376823fb7e10ece806430361a68274473c6933340ef307646735e51e0ed400",
+  "files": [
+   {
+    "path": ".local/remediation/matchforge-architecture-v2/phase-22/NEW_CHAMPION_DISTRIBUTIONS.jsonl",
+    "sha256": "2b21fc9416dd8a52d5e9cdf2b7f5d4aaf2c965fcfbd57efd03c13cf1098144f6",
+    "verified": true
+   },
+   {
+    "path": ".local/remediation/matchforge-architecture-v2/phase-22/NEW_CHAMPION_INPUT.jsonl",
+    "sha256": "37b883a898c64841062d36c4fdeda8009bda9bbe399919b434f6265795f63b7c",
+    "verified": true
+   },
+   {
+    "path": ".local/remediation/matchforge-architecture-v2/phase-22/OLD_CHAMPION_DISTRIBUTIONS.jsonl",
+    "sha256": "2b21fc9416dd8a52d5e9cdf2b7f5d4aaf2c965fcfbd57efd03c13cf1098144f6",
+    "verified": true
+   },
+   {
+    "path": ".local/remediation/matchforge-architecture-v2/phase-22/OLD_CHAMPION_INPUT.jsonl",
+    "sha256": "37b883a898c64841062d36c4fdeda8009bda9bbe399919b434f6265795f63b7c",
+    "verified": true
+   },
+   {
+    "path": ".local/remediation/matchforge-architecture-v2/phase-26/wire-parity.json",
+    "sha256": "2286815383f5ad546dcff073736f25bdf84f07ca44926e1c6a854a44b6869af8",
+    "verified": true
+   },
+   {
+    "path": ".local/remediation/matchforge-architecture-v2/phase-33/canonical-replay-verification.json",
+    "sha256": "5f75334b297abe9ffd5fae77f48de9a2f4e7b62fe596fc94492b86e6e81ea748",
+    "verified": true
+   }
+  ]
+ },
+ "removed_worktrees": [
+  {
+   "path": ".claude/worktrees/storage-lifecycle",
+   "head": "76762afd572322f2790703f869cf8bf8a40dbfff",
+   "branch": "ft/storage-cache-lifecycle",
+   "dirty_entries": 0,
+   "head_in_origin_main": true,
+   "branch_on_origin": 1,
+   "process_cwd": 0,
+   "bytes": 665280512,
+   "ignored": ".mypy_cache/,.pytest_cache/,.ruff_cache/,web/.next/,web/next-env.d.ts,web/node_modules/,web/tsconfig.tsbuildinfo,",
+   "branch_retained": true,
+   "result": "REMOVED"
+  },
+  {
+   "path": ".local/worktrees/worktree-per-task",
+   "head": "6110b5f55a285ec67109320546747e75b4cc7f4d",
+   "branch": "docs/worktree-per-task",
+   "dirty_entries": 0,
+   "head_in_origin_main": true,
+   "branch_on_origin": 1,
+   "process_cwd": 0,
+   "bytes": 75165696,
+   "ignored": "",
+   "branch_retained": true,
+   "result": "REMOVED"
+  },
+  {
+   "path": ".claude/worktrees/resolution-center-redesign-0a961f",
+   "head": "25e847a4dc4cc01f3cf0b2746351f75c78a34b84",
+   "head_unchanged": true,
+   "dirty_entries": 0,
+   "process_cwd": 0,
+   "changed_after_manifest": 0,
+   "bytes": 16238047232,
+   "archive_snapshot": "b8eb21029dd98932625aabe95c59b715b2c984792b747af3cff8eb81c90b9d1f",
+   "archive_verified": true,
+   "result": "REMOVED",
+   "removal_note": "git worktree remove unregistered the worktree, then stopped at read-only Go module cache directories; the remaining directory was made writable (go-mod-cache only) and deleted after confirming it was unregistered."
+  },
+  {
+   "path": ".claude/worktrees/identity-mapping-evidence-529dd9",
+   "head": "19adb4034fd2ded15a07f23ca966ec82f20528c7",
+   "head_unchanged": true,
+   "dirty_entries": 0,
+   "process_cwd": 0,
+   "changed_after_manifest": 0,
+   "bytes": 15565627392,
+   "archive_snapshot": "df8f386b55bd2cdc18f65427203c01ecaa6365aedb21b6e81b7583bb84184a6a",
+   "archive_verified": true,
+   "result": "REMOVED",
+   "removal_note": "git worktree remove unregistered the worktree, then stopped at read-only Go module cache directories; the remaining directory was made writable (go-mod-cache only) and deleted after confirming it was unregistered."
+  }
+ ],
+ "not_removed": [
+  {
+   "path": ".local/worktrees/score-integrity",
+   "reason": "became active during the task (new branch fix/result-quarantine, running session, PR 301)"
+  },
+  {
+   "path": ".claude/worktrees/p06-release-record",
+   "reason": "already removed by another process before this task reached it"
+  }
+ ],
+ "archives": {
+  "resolution-center-redesign-0a961f": {
+   "snapshot_id": "b8eb21029dd98932625aabe95c59b715b2c984792b747af3cff8eb81c90b9d1f",
+   "tags": [
+    "matchforge",
+    "matchforge-worktree-archive-2026-11-17",
+    "worktree:resolution-center-redesign-0a961f"
+   ],
+   "head": "25e847a4dc4cc01f3cf0b2746351f75c78a34b84",
+   "excluded_regenerable": [
+    ".hypothesis",
+    ".local/go-cache",
+    ".local/go-mod-cache",
+    ".local/golangci-lint-cache",
+    ".local/uv-cache",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tools",
+    ".venv",
+    "target",
+    "web/.next",
+    "web/node_modules"
+   ],
+   "files": 144922,
+   "bytes": 11601491738,
+   "source_manifest_digest": "dbd75bc4344f4be4ecba521baab4ae0dce40e979bb4216e8e1e24a301dcd2f28",
+   "restored_manifest_digest": "dbd75bc4344f4be4ecba521baab4ae0dce40e979bb4216e8e1e24a301dcd2f28",
+   "match": true,
+   "restic_check": "check --read-data-subset=5%: no errors were found",
+   "data_added_packed_bytes": 252156435
+  },
+  "identity-mapping-evidence-529dd9": {
+   "snapshot_id": "df8f386b55bd2cdc18f65427203c01ecaa6365aedb21b6e81b7583bb84184a6a",
+   "tags": [
+    "matchforge",
+    "matchforge-worktree-archive-2026-11-17",
+    "worktree:identity-mapping-evidence-529dd9"
+   ],
+   "head": "19adb4034fd2ded15a07f23ca966ec82f20528c7",
+   "excluded_regenerable": [
+    ".hypothesis",
+    ".local/go-cache",
+    ".local/go-mod-cache",
+    ".local/golangci-lint-cache",
+    ".local/uv-cache",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tools",
+    ".venv",
+    "target",
+    "web/.next",
+    "web/node_modules"
+   ],
+   "files": 144983,
+   "bytes": 12093356984,
+   "source_manifest_digest": "ca635dfeb157d8f9464bb18de802a550c7394ffde074e8fa19a15a195e580a3a",
+   "restored_manifest_digest": "ca635dfeb157d8f9464bb18de802a550c7394ffde074e8fa19a15a195e580a3a",
+   "match": true,
+   "restic_check": "check --read-data-subset=5%: no errors were found",
+   "data_added_packed_bytes": 227060924
+  }
+ },
+ "logical_bytes_removed": 32544120832,
+ "host_free_bytes": {
+  "before_removals": 269470040064,
+  "after_removals": 268856950784,
+  "note": "Other sessions wrote to the same volume throughout (new worktrees, builds, a 20 GB restore-drill root from this backup), so the free-space change does not isolate this cleanup. No APFS local snapshots were present."
+ },
+ "post_checks": {
+  "git_fsck": "git fsck --no-dangling: exit 0, no errors",
+  "worktree_prune_dry_run": "nothing to prune",
+  "registered_worktrees": 37,
+  "missing_worktree_directories": 0,
+  "api_healthz": "ok",
+  "api_readyz": "ready",
+  "web": "/ 200, /admin/storage 200",
+  "removed_heads_in_origin_main": true,
+  "branches_retained": [
+   "ft/storage-cache-lifecycle",
+   "docs/worktree-per-task"
+  ]
+ },
+ "temporary_copies_removed": [
+  {
+   "path": ".local/storage-cleanup/2026-11-17/restore-drill",
+   "bytes_approx": 20000000000,
+   "reason": "completed restore-drill root of backup 929132e4; result recorded; AGENTS.md temporary backup cleanup",
+   "host_free_bytes_before": 265699196928,
+   "host_free_bytes_after": 285585727488
+  }
+ ]
+}
