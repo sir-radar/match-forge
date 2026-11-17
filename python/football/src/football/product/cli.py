@@ -262,6 +262,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Read-only census of external prediction associations under the contextual policy",
     )
     match_audit.add_argument("--output", type=Path, required=True)
+    quarantine = commands.add_parser(
+        "result-quarantine",
+        help="Preview, or with --apply reconcile, quarantines for disputed provider finals",
+    )
+    quarantine.add_argument("--output", type=Path, help="Write the full preview as JSON")
+    quarantine.add_argument("--apply", action="store_true")
     backfill = commands.add_parser(
         "external-contextual-backfill",
         help="Apply contextual matching and settlement to a bounded batch of open predictions",
@@ -315,10 +321,15 @@ def main(argv: list[str] | None = None) -> int:
             "external-match-audit": _run_external_match_audit,
             "external-contextual-backfill": _run_external_contextual_backfill,
         }[args.command](args)
-    if args.command in {"refresh-competition-geography", "rivalry-maintenance"}:
+    if args.command in {
+        "refresh-competition-geography",
+        "rivalry-maintenance",
+        "result-quarantine",
+    }:
         return {
             "refresh-competition-geography": _run_competition_geography,
             "rivalry-maintenance": _run_rivalry_maintenance,
+            "result-quarantine": _run_result_quarantine,
         }[args.command](args)
     if args.command in {
         "provider-mapping-review",
@@ -1276,6 +1287,26 @@ def _run_external_match_audit(args: argparse.Namespace) -> int:
     result.pop("predictions")
     for key in ("by_competition", "by_prediction_date"):
         result.pop(key)
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+def _run_result_quarantine(args: argparse.Namespace) -> int:
+    from football.product.result_quarantine import preview, reconcile
+
+    with psycopg.connect(args.database_url) as connection:
+        if args.apply:
+            print(json.dumps(reconcile(connection), sort_keys=True))
+            return 0
+        connection.read_only = True
+        connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        with connection.transaction():
+            result = preview(connection)
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        text = json.dumps(result, indent=2, sort_keys=True) + "\n"
+        args.output.write_text(text, encoding="utf-8")
+    result.pop("fixtures")
     print(json.dumps(result, sort_keys=True))
     return 0
 
