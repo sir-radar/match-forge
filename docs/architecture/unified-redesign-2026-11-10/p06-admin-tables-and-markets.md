@@ -308,7 +308,7 @@ against the score-product rules. Its checks are recorded in
 
 ## Phase 7 — release conditions
 
-Not released. P06 changes serving and web code and the compose Redis flags; it
+Written before the release; Phase 8 records the deployment. P06 changes serving and web code and the compose Redis flags; it
 adds no migration. Before an operating release, with an owner go-ahead:
 
 1. Take a logical backup of the operating database and restore it into a
@@ -331,3 +331,152 @@ JSON fields are additive, so older clients keep working.
 
 Follow-up outside P06: the storage inventory endpoint times out (see Phase 3),
 and the Resolution Center reads take 20–25 s in their Python SQL.
+
+## Phase 8 — operating deployment record (17 November 2026)
+
+P06 reached the operating stack by accident, before the Phase 7 conditions were
+met. This section records what happened and what was done afterwards. It does
+not claim that the pre-release backup or the owner go-ahead came first.
+
+### What happened
+
+| Time (UTC) | Event |
+| --- | --- |
+| 02:04:58 | PR #279 merged (`aa96675`). |
+| 02:05:14 | PR #280 merged (`6c21ad4`). |
+| 02:05:54 | `git pull --ff-only` in the operating checkout fast-forwarded `main` from `ae58ba2` to `6c21ad4`, as part of a release preflight. |
+| 02:05:55 | The `make dev` Go watcher (`scripts/dev_watch.py`) saw the changed `.go` files and restarted the API; it listened again at 02:06:06 on P06 code. `next dev` hot-reloaded the web. |
+
+Gates missed before that moment: the pre-release logical backup and isolated
+restore (Phase 7 step 1), the Redis recreation (step 2), a single supervised
+stack (step 3) and the owner go-ahead. Main CI on `6c21ad4` was still running;
+it later passed. P06 adds no migration, so the database schema did not change.
+The owner chose to keep P06 running provisionally and complete the gates
+afterwards rather than roll back.
+
+### Corrective actions
+
+- **Backup after deployment.** Server `pg_dump` 18.6 in the operating container, custom format `-Z 1`, 02:14:28–02:26:02 UTC (after the deployment, while syncs ran), 4,397,237,550 bytes, SHA-256 `c594789b863ea1e3d2d0cdf8fc76a390ac5257258aa068d2fbea4077464a4ef0`, `pg_dump` exit 0 with an empty error log. It stays in the git-ignored `.local/p06-release-2026-11-17/`. The Gate A–D dump of 16 November (`c5cb907f…`) is kept as the earlier recovery point.
+- **Restore check.** 02:27:30–02:51:09 UTC into a new PostgreSQL 18.6 container with no network (stopped afterwards, kept for inspection), 4 jobs: checksum matched, 0 `pg_restore` errors, 1,663 archive entries, migration `202611190300`, 169/169 tables equal to the operating database, and every census row equal to the operating census taken at 02:26:49.
+- **Redis.** At 02:16:28 the Redis container held one key, a disposable
+  `sync-coverage` cache entry with a TTL, and two clients (the API and its
+  readiness probe). It was recreated with `docker compose up -d redis` (volume
+  `redis-data` kept). `CONFIG GET maxmemory*` now reports `134217728` and
+  `volatile-lru`. During the 25-second outage `/readyz` returned 503 as
+  designed, `/v1/admin/sync-runs` returned 200 in 10.5 s from PostgreSQL, the
+  read-cache endpoint reported `redis_reachable: false` with no compute errors,
+  and the API logged "admin read cache unavailable; reading PostgreSQL".
+- **No further watcher deployments.** Until supervision is approved, Git work
+  that changes files happens in separate worktrees, never in the operating
+  checkout while `make dev` runs from it. This record was written in
+  `.claude/worktrees/p06-release-record`.
+
+### Verification on the operating stack
+
+| Check | Result |
+| --- | --- |
+| Running code | API PID started 02:06:06 from `go run` on `6c21ad4`; `/version` reports `dev` (watcher build, no ldflags). |
+| Main CI on `6c21ad4` | success |
+| `/readyz` | 200 |
+| `/v1/admin/sync-runs` | 200. Cold cache right after the restart: 10.9–11.4 s with `coverage_status: COMPUTING` (the page waits a third of the 30 s deadline). Warm: 0.6–5.1 s, `REFRESHING` with stale coverage served. No 504. |
+| `operations_24h` | 1,139 succeeded, 35 failed, 12 cancelled, 0 queued, 4 running |
+| Read cache | `hits` 2, `stale_served` 3, `computations` 2, `compute_errors` 0, mean computation 41 s at load average 33–35 (backup running), 1 entry, 0 evictions |
+| Other Admin reads | Live Sync providers 7.4 s, backup 5.6 s, external sources 3.6 s, market scopes 0.08 s, work 8.2 s, storage 4.3 s; all 200 |
+| Server rendering | Data Sync, Live Sync, Market Readiness and Backup return their data in the first HTML; see the mixed-build finding below |
+| External Predictions | `/v1/external-predictions` 200 in 6.4 s, 1,725 items, 20 per page; chunked loading in the browser not exercised here (covered by the Playwright predictions specs in CI) |
+| Standings, double chance, settlement | Covered by the PR #280 tests that pass on `main`; no standings rows came back in a 40-competition sample of the operating API, so the provider-versus-calculated label was not seen live |
+| Redis fallback | Pass (above) |
+| Snapshot at 02:52 UTC | Same API process (no restart since 02:06), `/readyz` 200, `/v1/admin/sync-runs` 8.5 s then 0.15 s, 5 computations (mean 33.5 s), 0 compute errors, 1.6 MB Redis memory, 0 evictions, load average 5.6 |
+
+### Finding: mixed web build after the hot reload
+
+`next dev` did not reload every server module after the fast-forward. The P06
+components render, but the server still runs the pre-P06 `web/lib/contracts.ts`:
+
+- `/admin/market-readiness` logs `TypeError: Cannot read properties of
+  undefined (reading 'find')` at `components/market-readiness-admin.tsx:51`. The
+  old `parseMarketScopes` returns an array; the P06 component expects
+  `{ competitions, matched, has_more }`. The page then recovers in the browser.
+- `/admin/data-sync` renders "Operations in the last 24 hours: Unknown" on the
+  server, although the API returns `operations_24h`. The old `parseSyncRuns`
+  drops the field.
+
+This is a stale dev-server module, not a P06 defect: the merged sources agree,
+and CI passes.
+
+**Resolved at 03:04 UTC with an owner go-ahead.** The detached `pnpm dev` process
+group (started 02:39, parent `launchd`) was stopped with SIGTERM and started
+again with `nohup pnpm dev`, appending to `.local/dev-web-2026-11-17.log`; the
+API watcher, in another process group, was not touched. A first start attempt
+used `setsid`, which macOS lacks, so the web was down from 03:04:17 to about
+03:05:50 UTC. Afterwards, server-rendered HTML: Data Sync shows “1,114
+succeeded · 35 failed” and “15 cancelled · 3 queued or running” (0.64 s), Market
+Readiness “Showing 25 of 1,659 matching competitions” (0.67 s) with no new
+error in the log, Live Sync 1.5 s. External Predictions in the browser loaded
+`/v1/external-predictions/archive?date=2026-11-17&limit=200` as one chunk (11
+selections that day, no page controls, no console errors); a multi-chunk scroll
+needs a day with more than 200 selections and was not exercised.
+
+### Supervision design (needs owner approval; not installed)
+
+The cause of both P06 and P05 incidents is that the operating stack is a
+development watcher on the development checkout. The design separates them:
+
+1. **Release directory.** Each release is a detached worktree at
+   `.local/releases/<sha>` (`git worktree add --detach`), built once with
+   `make build` (API binary with the commit SHA in `/version`), `uv sync
+   --locked` and `pnpm build`. `.local/releases/current` is a symlink to the
+   active one. Nothing watches these directories, so `git pull` in the
+   development checkout cannot change the running code.
+2. **Two `launchd` user agents** in `~/Library/LaunchAgents`:
+   `com.matchforge.api` runs `.local/releases/current/.local/bin/football-api`
+   and `com.matchforge.web` runs `pnpm start` in `current/web`. Each loads `.env`
+   through a small wrapper, sets `KeepAlive` with `SuccessfulExit` false,
+   `ThrottleInterval` 10 s, `ExitTimeOut` 60 s (longer than an API shutdown
+   that finalises a run, unlike the watcher's 5-second SIGKILL), and writes to
+   `.local/logs/`.
+3. **Release and rollback.** Build the new release directory, switch the
+   symlink, `launchctl kickstart -k` both agents, check `/readyz` and
+   `/version`. Rollback switches the symlink to the previous SHA and kicks the
+   agents again; the previous release directory stays until the next release
+   is verified. Database restoration is a separate decision and never part of a
+   code rollback.
+4. **Cut-over.** Stop the `make dev` trees (the API watcher, PID tree from
+   `scripts/dev.sh`, and the separate `pnpm dev`), then `launchctl bootstrap`
+   both agents and confirm `lsof -iTCP:8080 -iTCP:3000` shows one listener each.
+   `make dev` stays the development command, on other ports if it runs beside
+   the agents.
+
+### Rollback path
+
+Code: on the operating checkout, return to `ae58ba2` (the previous verified
+commit) and restart the API and web; with the watcher that is what a checkout
+does on its own, so it needs an owner go-ahead. Redis entries expire or can be
+flushed; every cached read falls back to PostgreSQL. The new JSON fields are
+additive. The post-deployment dump is the recovery point for the database and
+is restored only under a separate recovery decision.
+
+### Clean-up
+
+Nothing was removed. The three P06 worktrees (`p06-01`, `p06-02-market-standings`,
+`p06-admin-ssr-cache-markets`) are clean, fully pushed and contained in `main`.
+The 12 GB `football_p06_restore` copy lives in the `matchforge-p06-wt` compose
+project of `p06-admin-ssr-cache-markets` and had no connections, but a Claude
+session (running since 02:20) still has that worktree as its working
+directory, so it has an active consumer. Remove the worktree and its compose
+project (`docker compose down -v` there) only after that session ends and with
+an owner go-ahead; the copy holds no unique data, since the post-deployment
+dump is newer.
+
+### Outstanding
+
+- Owner approval of the supervision design above before any `launchd` agent is
+  installed or the `make dev` trees are stopped.
+- The 24-hour observation from Phase 7 step 5 (cache hits and compute errors,
+  Redis memory and evictions, `/v1/admin/sync-runs` 504s, sync continuity).
+- The coverage computation took 41 s under load; the cold cache after every
+  API restart leaves Data Sync without coverage for that long.
+- `docs/project-status.json` still lists P06-01 as `AUTHORIZED_NOT_STARTED`;
+  changing it needs an owner decision record.
+- Unchanged and outside P06: the storage inventory timeout and Resolution
+  Center latency.
