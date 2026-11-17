@@ -199,7 +199,10 @@ missing after kickoff one recovery path (for example
 counts by local date, provider, competition and status. `--from-date` and
 `--to-date` are calendar dates in `--time-zone` (default UTC); `--output`
 writes the per-fixture JSON. `--all-reasons` adds finished fixtures that lack a
-score basis or history.
+score basis or history. When replay of a retained final fails identity checks,
+recovery keeps that reason separate from score qualification. The audit uses
+refusals from the same provider that checked the retained observation or a
+later one.
 
 Rivalry maintenance (`uv run --locked python -m football.product.cli
 rivalry-maintenance`) imports `data/rivalries/registry-v1.json` (or `--registry PATH`),

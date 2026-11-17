@@ -12,6 +12,8 @@ from football.product.result_recovery import (
     DueFixture,
     RecoveryReport,
     ReturnedResult,
+    _Acquisition,
+    _disposition,
     classify,
     next_check,
     operational_route,
@@ -79,6 +81,21 @@ def test_score_without_duration_is_not_guessed_or_reported_as_recovered() -> Non
     )
     unqualified = CanonicalResult("FINISHED", 2, 1, "REGULATION_90", True)
     assert classify("RECOVERY", unqualified, unqualified, None, True) == "QUALIFICATION_FAILED"
+
+
+def test_identity_refusal_is_not_reported_as_score_qualification_failure() -> None:
+    fixture = _due(NOW.date(), None)
+    refusal = "IDENTITY_UNRESOLVED: retained evidence did not resolve to one verified fixture"
+    acquired = _Acquisition(replay_declined={fixture.provider_match_id: refusal})
+    detail = "provider FINISHED 1-0 REGULATION_90"
+
+    assert _disposition(acquired, fixture, "QUALIFICATION_FAILED", detail) == (
+        "IDENTITY_UNRESOLVED",
+        f"{refusal}; {detail}",
+        None,
+    )
+    assert _disposition(acquired, fixture, "RESULT_CONFLICT", detail)[0] == "RESULT_CONFLICT"
+    assert _disposition(acquired, fixture, "RECOVERED", detail) == ("RECOVERED", detail, None)
 
 
 def test_correction_outcomes() -> None:

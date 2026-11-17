@@ -31,7 +31,12 @@ import psycopg
 from psycopg import Connection
 
 from football.product.domain import normalize_team_name
-from football.product.result_recovery import _EXACT_MAPPING, OUTSIDE_WINDOW, RECOVERY_PROVIDERS
+from football.product.result_recovery import (
+    _EXACT_MAPPING,
+    OUTSIDE_WINDOW,
+    RECOVERY_PROVIDERS,
+    retained_replay_identity_refused,
+)
 
 AUDIT_VERSION = "result-recovery-audit-v1"
 # The window in which a same-match twin or another provider's observation is sought.
@@ -183,15 +188,28 @@ def _window_expired(states: Sequence[Mapping[str, Any]]) -> bool:
     )
 
 
-def _retained_path(fixture: Unresolved, final: Evidence, outcomes: set[str]) -> str:
+def _retained_path(fixture: Unresolved, final: Evidence) -> str:
     if final.basis not in FINAL_BASES:
         return "RETAINED_FINAL_BASIS_UNKNOWN"
     if abs(final.kickoff_at - fixture.kickoff_at) > KICKOFF_TOLERANCE:
         return "RETAINED_FINAL_KICKOFF_MOVED"
-    # Recovery already replayed it and the identity rules declined it.
-    if fixture.identity_status != "VERIFIED" or "IDENTITY_UNRESOLVED" in outcomes:
+    if fixture.identity_status != "VERIFIED" or any(
+        _own_replay_refused_identity(s, final) for s in fixture.states
+    ):
         return "RETAINED_FINAL_IDENTITY_BLOCKED"
     return "RETAINED_FINAL_REPLAYABLE"
+
+
+def _own_replay_refused_identity(state: Mapping[str, Any], final: Evidence) -> bool:
+    if state["provider"] != final.provider:
+        return False
+    checked_at = state.get("last_checked_at")
+    if checked_at and datetime.fromisoformat(str(checked_at)) < final.observed_at:
+        return False
+    return state["outcome"] == "IDENTITY_UNRESOLVED" or (
+        state["outcome"] == "QUALIFICATION_FAILED"
+        and retained_replay_identity_refused(state.get("detail"))
+    )
 
 
 def _route_path(fixture: Unresolved, outcomes: set[str]) -> str:
@@ -212,7 +230,7 @@ def classify(fixture: Unresolved) -> str:
         return "DUPLICATE_OF_FINISHED_FIXTURE"
     outcomes = {s["outcome"] for s in fixture.states}
     if fixture.final is not None and fixture.final.home is not None:
-        return _retained_path(fixture, fixture.final, outcomes)
+        return _retained_path(fixture, fixture.final)
     if alternate_evidence(fixture) is not None:
         return "ALTERNATE_PROVIDER_EVIDENCE"
     if "RESULT_CONFLICT" in outcomes:
