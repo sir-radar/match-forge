@@ -1457,3 +1457,37 @@ def test_bulk_collection_skips_a_claimed_or_locked_source(report_database, monke
         assert c.execute(
             "SELECT count(*) FROM football.external_predictions WHERE source_code=%s", (code,)
         ).fetchone() == (1,)
+
+
+def test_provider_sighting_of_a_mapped_match_does_not_requeue_its_predictions(report_database):
+    """Every provider observation advances last_seen_at; that alone changes no settlement."""
+    with psycopg.connect(report_database) as c:
+        assert import_predictions(c, (selection(),), collected_at=KICKOFF - timedelta(hours=3)) == 1
+        c.commit()
+        run_pending_public_reports(c, code_commit_sha="f" * 40, dependency_lock_sha256="d" * 64)
+        c.commit()
+
+        def generation() -> tuple[int, int]:
+            return c.execute(
+                "SELECT work.generation,work.completed_generation "
+                "FROM football.external_prediction_refresh_work work "
+                "JOIN football.external_predictions ep USING(prediction_id) "
+                "WHERE ep.source_code='manual_import'"
+            ).fetchone()
+
+        before = generation()
+        assert before[0] == before[1]
+        for _ in range(3):
+            c.execute(
+                "UPDATE football.match_provider_mappings "
+                "SET last_seen_at=clock_timestamp() WHERE provider_match_id='fixture-native'"
+            )
+            c.commit()
+        assert generation() == before
+        # A real mapping change still reaches the prediction's settlement.
+        c.execute(
+            "UPDATE football.match_provider_mappings SET mapping_confidence=0.5 "
+            "WHERE provider_match_id='fixture-native'"
+        )
+        c.commit()
+        assert generation()[0] > before[0]

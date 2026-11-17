@@ -17,13 +17,21 @@ const OUTCOMES: Record<string, string> = {
   PROVIDER_UNAVAILABLE: "Provider request failed; will retry", PROVIDER_RATE_LIMITED: "Rate limited; waiting for the next window",
 };
 
+function providerOutcome(state: { outcome?: string; detail?: string; next_check_at?: string }) {
+  const outsideWindow = state.outcome === "PROVIDER_UNAVAILABLE" && state.detail?.startsWith("OUTSIDE_PROVIDER_DATE_WINDOW");
+  const outcome = outsideWindow ? "Outside the provider’s date window" : OUTCOMES[state.outcome ?? ""] ?? plainLabel(state.outcome ?? "");
+  const next = Date.parse(state.next_check_at ?? "");
+  return Number.isFinite(next) ? `${outcome} · next check ${new Date(next).toLocaleString("en-GB")}` : outcome;
+}
+
 export function ResultRecovery({ item }: { item: CaseItem }) {
   const [run, setRun] = useState<SyncRun>();
   const [failure, setFailure] = useState<AdminFailure>();
   const [busy, setBusy] = useState(false);
   const fixture = String(item.fixture_id ?? "");
-  const providers = (item.detail ?? {}) as Record<string, { outcome?: string; attempts?: number; next_check_at?: string; detail?: string }>;
-  const recoverable = item.identity_status === "VERIFIED" && item.routed === true && !item.in_progress;
+  const providers = (item.detail ?? {}) as Record<string, { outcome?: string; next_check_at?: string; detail?: string }>;
+  const postponed = item.status === "AWAITING_RESCHEDULE";
+  const recoverable = !postponed && item.identity_status === "VERIFIED" && item.routed === true && !item.in_progress;
   const act = async (work: () => Promise<SyncRun>) => {
     setBusy(true); setFailure(undefined);
     try { setRun(await work()); } catch (error) { setFailure(failureFromException(error)); } finally { setBusy(false); }
@@ -35,9 +43,9 @@ export function ResultRecovery({ item }: { item: CaseItem }) {
       <dt className="mf-muted">Fixture status</dt><dd>{plainLabel(String(item.fixture_status))}</dd>
       <dt className="mf-muted">Identity</dt><dd>{plainLabel(String(item.identity_status))}</dd>
       <dt className="mf-muted">Authorized providers</dt><dd>{(item.providers as string[] | undefined)?.join(", ") || "None covers this fixture"}</dd>
-      {Object.entries(providers).map(([provider, state]) => <div key={provider} className="contents"><dt className="mf-muted">{provider}</dt><dd>{OUTCOMES[state.outcome ?? ""] ?? plainLabel(state.outcome ?? "")}{state.next_check_at ? ` · next check ${new Date(state.next_check_at).toLocaleString("en-GB")}` : ""}</dd></div>)}
+      {Object.entries(providers).map(([provider, state]) => <div key={provider} className="contents"><dt className="mf-muted">{provider}</dt><dd>{providerOutcome(state)}</dd></div>)}
     </dl>
-    {!recoverable && <p className="mf-notice">{item.identity_status !== "VERIFIED" ? "Verify the fixture identity first; results are never attached to an unverified fixture." : item.in_progress ? "A recovery run for this fixture is already in progress." : "No authorized provider covers this fixture, so no request is justified."}</p>}
+    {!recoverable && !postponed && <p className="mf-notice">{item.identity_status !== "VERIFIED" ? "Verify the fixture identity first; results are never attached to an unverified fixture." : item.in_progress ? "A recovery run for this fixture is already in progress." : "No exact provider route is available for a manual check."}</p>}
     {recoverable && !run && <div className="flex flex-wrap gap-2 items-center">
       <button type="button" className="mf-button mf-button-primary" disabled={busy} onClick={() => void act(() => resolutionApi.recoverResult(fixture))}>{busy ? "Starting…" : "Recover this result"}</button>
       <span className="mf-muted text-sm">Retained evidence is reused first; provider limits, windows and cooldowns are respected.</span>

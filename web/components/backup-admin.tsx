@@ -50,6 +50,31 @@ function useBackupState(initial: BackupView | null, initialError: string | null)
       if (next) publish(next, preview);
     } finally { if (isCurrent(current, signal.signal)) setBusy(false); }
   }, [isCurrent, publish]);
+  const refreshActive = useCallback(async (runId: string) => {
+    controller.current?.abort();
+    const request = new AbortController();
+    controller.current = request;
+    const current = ++generation.current;
+    setBusy(true);
+    try {
+      const run = await api.syncRun(runId, request.signal);
+      if (!isCurrent(current, request.signal)) return;
+      if (run.run_id !== runId) throw new Error("Backup progress returned a different run.");
+      if (run.status !== "QUEUED" && run.status !== "RUNNING") {
+        await load();
+        return;
+      }
+      setStatusError(null);
+      setView((previous) => previous ? {
+        ...previous, safe_to_eject: false,
+        runs: previous.runs.map((item) => item.run_id === run.run_id ? run : item),
+      } : previous);
+    } catch {
+      if (isCurrent(current, request.signal)) setStatusError("Backup progress could not be checked. Retry status.");
+    } finally {
+      if (isCurrent(current, request.signal)) setBusy(false);
+    }
+  }, [isCurrent, load]);
   useEffect(() => () => { ++generation.current; controller.current?.abort(); }, []);
   useEffect(() => {
     if (confirm) confirmation.current?.focus();
@@ -60,11 +85,13 @@ function useBackupState(initial: BackupView | null, initialError: string | null)
   }, [active]);
   useEffect(() => {
     if (busy || confirm) return;
-    const timer = window.setTimeout(() => void load(), active ? 2500 : 60_000);
-    const visible = () => { if (!document.hidden) void load(); };
-    document.addEventListener("visibilitychange", visible);
-    return () => { window.clearTimeout(timer); document.removeEventListener("visibilitychange", visible); };
-  }, [active, busy, confirm, load]);
+    const check = () => {
+      if (!document.hidden) void (active ? refreshActive(active.run_id) : load());
+    };
+    const timer = window.setTimeout(check, active ? 2500 : 60_000);
+    document.addEventListener("visibilitychange", check);
+    return () => { window.clearTimeout(timer); document.removeEventListener("visibilitychange", check); };
+  }, [active, busy, confirm, load, refreshActive]);
 
   const submit = async () => {
     if (busy || !confirm || !view) return;
@@ -107,8 +134,7 @@ type BackupState = ReturnType<typeof useBackupState>;
 export function BackupAdmin({ initial, initialError = null }: { initial: BackupView | null; initialError?: string | null }) {
   const state = useBackupState(initial, initialError);
   const { view, statusError, actionError, busy, notice, notification } = state;
-  return <div className="page sync-admin space-y-6">
-    <header className="page-heading"><div><small>Local operations</small><h1>Backup &amp; Recovery</h1><p>Encrypted recovery points on your external drive. Manual backups require confirmation.</p></div></header>
+  return <div className="space-y-6">
     {statusError && <div className={panel}><p role="alert">{statusError}</p>{view && <p>Showing the last successful check. Refresh status before starting a backup or ejecting the drive.</p>}</div>}
     {actionError && <p role="alert" className={panel}>{actionError}</p>}
     <p role="status" aria-live="polite" tabIndex={-1} ref={notification}>{notice || (busy ? "Checking backup status…" : "")}</p>

@@ -55,8 +55,9 @@ def work_counts(connection: Connection[Any]) -> dict[str, int]:
              WHERE w.state IN ('PENDING','RUNNING','RETRY_WAIT')),
             (SELECT count(*) FROM ({owned}) b JOIN football.work_items w USING(work_id)
              WHERE w.state IN ('BLOCKED','FAILED')),
-            (SELECT count(*) FROM football.product_sync_runs
-             WHERE sync_type='RESULT_RECOVERY' AND status IN ('QUEUED','RUNNING')),
+            (SELECT count(*) FROM football.product_sync_run_lane_claims lane
+             JOIN football.product_sync_runs r USING(run_id)
+             WHERE lane.lane='RESULT_RECOVERY' AND r.sync_type='RESULT_RECOVERY'),
             (SELECT count(*) FROM football.product_forecast_refresh_work
              WHERE generation>completed_generation),
             (SELECT count(*) FROM football.product_report_refresh_work
@@ -82,13 +83,13 @@ def work_counts(connection: Connection[Any]) -> dict[str, int]:
 
 
 def missing_counts(connection: Connection[Any], root: Path) -> dict[str, int]:
-    from football.product.resolution_data import missing_page
+    from football.product.resolution_data import missing_cases
 
-    page = missing_page(connection, root, {"page": 1, "page_size": 20})
+    items = missing_cases(connection, root)
     kinds: dict[str, int] = {}
-    for item in page["items"]:
+    for item in items:
         kinds[item["kind"]] = kinds.get(item["kind"], 0) + 1
-    return {"total": page["total"], **kinds}
+    return {"total": len(items), **kinds}
 
 
 def migration_counts(connection: Connection[Any], repo: Path) -> dict[str, Any]:
@@ -185,7 +186,7 @@ def categories(s: dict[str, Any]) -> list[dict[str, Any]]:
         ),
         (
             "recoverable",
-            "Recoverable missing data",
+            "Missing results due and files to check",
             known("results", "missing"),
             total(results, "NOT_YET_CHECKED", "RECHECK_DUE") + (missing or {}).get("total", 0),
             "Missing results due for a provider check, and unavailable registered files.",
@@ -200,7 +201,7 @@ def categories(s: dict[str, Any]) -> list[dict[str, Any]]:
         ),
         (
             "awaiting_downstream",
-            "Resolved, awaiting downstream verification",
+            "Pending downstream refreshes",
             known("work"),
             sum(
                 (work or {}).get(name, 0)
@@ -210,7 +211,7 @@ def categories(s: dict[str, Any]) -> list[dict[str, Any]]:
                     "external_refresh_pending",
                 )
             ),
-            "Forecast, report and settlement refreshes still pending after changes.",
+            "Pending forecast, report and settlement queues across MatchForge.",
         ),
         (
             "verified",

@@ -44,7 +44,10 @@ export function MarketReadinessAdmin({ initialScopes }: { initialScopes: MarketS
     searchRequest.current?.abort();
     const controller = new AbortController();
     searchRequest.current = controller;
-    api.marketScopes(search.trim(), controller.signal).then((found) => { setScopes(found); setSearchError(null); })
+    api.marketScopes(search.trim(), controller.signal).then((found) => {
+      if (controller.signal.aborted) return;
+      setScopes(found); setSearchError(null);
+    })
       .catch(() => { if (!controller.signal.aborted) setSearchError("Competitions could not be loaded."); });
   }, 300);
   useEffect(() => () => searchRequest.current?.abort(), []);
@@ -62,7 +65,7 @@ export function MarketReadinessAdmin({ initialScopes }: { initialScopes: MarketS
     <section className={`coverage-panel market-readiness ${styles.root}`} aria-labelledby="market-scope-title">
       <header><h2 id="market-scope-title">Choose a competition and season</h2></header>
       <form className="sync-controls flex-wrap" onSubmit={submit}>
-        <label>Find competition<input type="search" value={search} placeholder="e.g. Premier League England" onChange={(event) => { setSearch(event.target.value); lookup(); }} /></label>
+        <label>Find competition<input type="search" value={search} placeholder="e.g. Premier League England" onChange={(event) => { searchRequest.current?.abort(); setSearch(event.target.value); lookup(); }} /></label>
         <label>Competition<select required value={competitionId} onChange={(event) => setCompetitionId(event.target.value)}>
           <option value="">Choose a competition</option>
           {competitions.map((item) => <option key={item.competition_id} value={item.competition_id}>{item.name}{item.country ? ` · ${item.country}` : ""}</option>)}

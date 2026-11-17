@@ -16,26 +16,33 @@ from football.product.result_recovery import _EXACT_MAPPING, RECOVERY_PROVIDERS
 
 # One classification per fixture, most decisive first. Keys are stable codes.
 CLASSIFICATION = """CASE
-    WHEN c.identity_status<>'VERIFIED' THEN 'IDENTITY_NOT_VERIFIED'
     WHEN running.run_id IS NOT NULL THEN 'IN_PROGRESS'
-    WHEN NOT routed.ok THEN 'CAPABILITY_UNSUPPORTED'
     WHEN 'RESULT_CONFLICT'=ANY(s.outcomes) THEN 'RESULT_CONFLICT'
     WHEN 'QUALIFICATION_FAILED'=ANY(s.outcomes) THEN 'EVIDENCE_UNQUALIFIED'
+    WHEN c.status='POSTPONED' THEN 'AWAITING_RESCHEDULE'
+    WHEN c.identity_status<>'VERIFIED' THEN 'IDENTITY_NOT_VERIFIED'
+    WHEN NOT routed.ok THEN 'CAPABILITY_UNSUPPORTED'
     WHEN 'IDENTITY_UNRESOLVED'=ANY(s.outcomes) THEN 'IDENTITY_NOT_VERIFIED'
-    WHEN 'SCORE_BASIS_UNAVAILABLE'=ANY(s.outcomes) THEN 'GENUINELY_UNAVAILABLE'
+    WHEN s.checked=0 THEN 'NOT_YET_CHECKED'
+    WHEN s.checked<cardinality(routed.providers) THEN 'RECHECK_DUE'
     WHEN s.window_expired THEN 'PROVIDER_WINDOW_EXPIRED'
-    WHEN 'PROVIDER_RATE_LIMITED'=ANY(s.outcomes) AND s.next_check_at>statement_timestamp()
-        THEN 'RATE_LIMITED'
-    WHEN 'PROVIDER_UNAVAILABLE'=ANY(s.outcomes) AND s.next_check_at>statement_timestamp()
-        THEN 'REQUEST_FAILED_RETRYING'
-    WHEN s.outcomes IS NOT NULL AND s.next_check_at>statement_timestamp()
-        THEN 'NO_RECORDS_RETURNED'
-    WHEN s.outcomes IS NOT NULL THEN 'RECHECK_DUE'
-    ELSE 'NOT_YET_CHECKED' END"""
+    WHEN s.basis_unavailable THEN 'GENUINELY_UNAVAILABLE'
+    WHEN s.next_check_at<=statement_timestamp() THEN 'RECHECK_DUE'
+    WHEN 'PROVIDER_RATE_LIMITED'=ANY(s.outcomes) THEN 'RATE_LIMITED'
+    WHEN 'NOT_YET_PUBLISHED'=ANY(s.outcomes) THEN 'RESULT_NOT_PUBLISHED'
+    WHEN 'NOT_RETURNED'=ANY(s.outcomes) THEN 'NO_RECORDS_RETURNED'
+    WHEN 'PROVIDER_UNAVAILABLE'=ANY(s.outcomes) THEN 'REQUEST_FAILED_RETRYING'
+    ELSE 'RECHECK_DUE' END"""
 
 RESULT_CASES = f"""
 WITH c AS (SELECT * FROM football.product_result_recovery_candidates),
-cases AS (
+running AS MATERIALIZED (
+    SELECT r.parameters->>'fixture_id' AS fixture_key,r.run_id
+    FROM football.product_sync_run_lane_claims lane
+    JOIN football.product_sync_runs r USING (run_id)
+    WHERE lane.lane='RESULT_RECOVERY' AND r.sync_type='RESULT_RECOVERY'
+      AND r.status IN ('QUEUED','RUNNING')
+), cases AS (
     SELECT 'result:'||c.fixture_id AS case_key,'result' AS kind,c.fixture_id,
            home.name||' vs '||away.name AS name,comp.name AS competition,
            c.kickoff_at,c.status AS fixture_status,c.identity_status,c.recovery_reason,
@@ -53,21 +60,20 @@ cases AS (
         WHERE m.match_id=c.fixture_id AND p.code=ANY(%(recovery_providers)s) AND {_EXACT_MAPPING}
     ) routed
     LEFT JOIN LATERAL (
-        SELECT array_agg(outcome ORDER BY provider_code) AS outcomes,
+        SELECT array_agg(outcome ORDER BY provider_code) AS outcomes,count(*) AS checked,
                max(last_checked_at) AS last_checked_at,min(next_check_at) AS next_check_at,
-               -- Every provider refused the date under its plan: no retry will help.
-               bool_and(outcome='PROVIDER_UNAVAILABLE'
-                        AND detail LIKE 'OUTSIDE_PROVIDER_DATE_WINDOW%%') AS window_expired,
+               bool_and(outcome='PROVIDER_UNAVAILABLE' AND
+                        coalesce(detail LIKE 'OUTSIDE_PROVIDER_DATE_WINDOW%%',false))
+                   AS window_expired,
+               bool_and(outcome='SCORE_BASIS_UNAVAILABLE') AS basis_unavailable,
                jsonb_object_agg(provider_code,jsonb_build_object('outcome',outcome,
                    'attempts',attempts,'detail',detail,'next_check_at',next_check_at))
                    AS detail
-        FROM football.product_result_recovery_state s WHERE s.fixture_id=c.fixture_id
+        FROM football.product_result_recovery_state s
+        WHERE s.fixture_id=c.fixture_id AND s.purpose='RECOVERY'
+          AND s.provider_code=ANY(routed.providers)
     ) s ON true
-    LEFT JOIN LATERAL (
-        SELECT r.run_id FROM football.product_sync_runs r
-        WHERE r.sync_type='RESULT_RECOVERY' AND r.status IN ('QUEUED','RUNNING')
-          AND r.parameters->>'fixture_id'=c.fixture_id::text LIMIT 1
-    ) running ON true
+    LEFT JOIN running ON running.fixture_key=c.fixture_id::text
 ), filtered AS (
     SELECT * FROM cases WHERE (%(provider)s='' OR %(provider)s=ANY(providers))
       AND (%(status)s='' OR status=%(status)s)

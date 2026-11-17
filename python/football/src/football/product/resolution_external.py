@@ -30,8 +30,9 @@ WITH cases AS (
            c.classification AS status,c.reason,c.basis,ep.competition_text AS country,
            cardinality(c.candidate_fixture_ids) AS candidates,c.decided_at AS recorded_at
     FROM football.external_prediction_context_current c
-    JOIN football.external_predictions ep USING (prediction_id)
+    JOIN football.external_prediction_effective ep USING (prediction_id)
     WHERE c.decided_at<=transaction_timestamp()
+      AND NOT (ep.effective_match_status='MATCHED' AND ep.effective_fixture_id IS NOT NULL)
 ), filtered AS (
     SELECT * FROM cases WHERE (%(provider)s='' OR provider=%(provider)s)
       AND (%(status)s='' OR status=%(status)s) AND (%(kind)s='' OR kind=%(kind)s)

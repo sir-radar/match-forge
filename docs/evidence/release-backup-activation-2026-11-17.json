@@ -1,0 +1,46 @@
+{
+  "recorded_at": "2026-11-17T12:05:00Z",
+  "scope": "Release-agent backup storage on the operating Mac; agent not yet installed.",
+  "primary_destination": {
+    "name": "internal-ssd",
+    "kind": "LOCAL_REPOSITORY",
+    "location": "~/Library/Application Support/MatchForge/release-backups/restic (mode 700, internal APFS Data volume)",
+    "password_file": "~/.config/matchforge/release-backup-password (mode 600, outside the repository)",
+    "restic": "0.19.1, repository version 2 (compressed), AES-256 encrypted",
+    "repository_id": "26deb3f4c45e9579a34e46ff924264244e18eb77d4860df9dd84b9b0b018a9d8",
+    "isolation": "Separate directory outside the workspace, releases root and Docker data; same physical disk as PostgreSQL.",
+    "protects_against": ["DATABASE_CORRUPTION", "OPERATIONAL_MISTAKE"],
+    "does_not_protect_against": ["DISK_FAILURE", "DEVICE_LOSS"]
+  },
+  "capacity_allocation": {
+    "disk_free_at_setup_gib": 117,
+    "max_repository_gib": 60,
+    "min_free_gib": 40,
+    "retention": {"keep_last": 7, "keep_daily": 14, "keep_weekly": 8, "always_kept": ["newest verified", "newest rehearsed", "newest pre-migration"]}
+  },
+  "first_point": {
+    "snapshot_id": "1098ae2751857f106cd7e538f121064258a3475f80954dfb1628b59ed6df0ace",
+    "kind": "SCHEDULED",
+    "source": "operating database football (17 GB on disk), pg_dump custom format, uncompressed stream",
+    "dump_bytes": 30283659849,
+    "repository_bytes_after": 2966855680,
+    "sha256_read_back": "PASS (full stream)",
+    "toc_includes_goose_ledger": true,
+    "restore_rehearsal": "PASS: network-less PostgreSQL container, football table count and applied migration list matched",
+    "duration_seconds": 2185
+  },
+  "integrity_check": "restic check --read-data-subset=1/20 passed at 2026-11-17T12:01:26Z",
+  "retention_check": "NOTHING_TO_FORGET; 2 snapshots kept (verified point and an unverified snapshot left by the failed first attempt)",
+  "secondary_destination": {
+    "name": "ntc",
+    "kind": "ENROLLED_DRIVE",
+    "copy": "restic copy of the verified point to the NTC repository: CURRENT",
+    "disconnected_simulation": "With the mount path pointed at a missing volume, internal-ssd stayed the primary and the copy reported WAITING_FOR_DESTINATION without blocking."
+  },
+  "defects_found_and_fixed": [
+    "pg_restore --list stops reading after the table of contents; on a full-size dump this broke the read-back pipe (fixed: hash the full stream).",
+    "A failed verification left its restic dump reader running with a repository lock (fixed: kill readers on exit; clear stale locks before exclusive operations).",
+    "launchd jobs cannot read files under ~/Desktop on this Mac (probe: Operation not permitted); install now refuses privacy-protected paths."
+  ],
+  "operating_data_changes": "None. pg_dump is read-only; the restore ran in a disposable container that was removed."
+}

@@ -40,7 +40,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     <div className="page sync-admin resolution-center">
       <header className="page-heading"><div><h1>External Prediction Sources</h1><OwnerSessionStatus /></div></header>
       <nav className="resolution-nav" aria-label="External source sections">
-        {SECTIONS.map((section) => <Link key={section.view} href={sectionHref(section.view)} aria-current={view === section.view ? "page" : undefined}>{section.label}</Link>)}
+        {SECTIONS.map((section) => <Link prefetch={false} key={section.view} href={sectionHref(section.view)} aria-current={view === section.view ? "page" : undefined}>{section.label}</Link>)}
       </nav>
       {view === "audit" ? <Suspense key={`${day}:${source}`} fallback={<SectionLoading label="Loading source audit…" />}>
         <SourceAudit day={day} source={source} />

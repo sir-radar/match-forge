@@ -1,0 +1,185 @@
+# Score integrity remediation plans, 17 November 2026
+
+Three plans that follow the score-integrity remediation of 17 November
+([#290](https://github.com/sir-radar/match-forge/pull/290),
+[#301](https://github.com/sir-radar/match-forge/pull/301),
+[#302](https://github.com/sir-radar/match-forge/pull/302)). Each is a proposal.
+None authorizes an identity merge, a result change or a provider activation;
+each names the owner decision it needs. Measurements are read-only queries on
+the operating database on 17 November. Times are UTC.
+
+## 1. Global canonical-team duplication
+
+### Finding
+
+About 12,000 forecast-eligible history pairs in 18 competitions (2019–2026) are
+one real match recorded twice. Each pair has the same competition, exact kickoff
+and score, and a different source provider. Neither row shares a team ID with
+its twin. The largest are Championship (1,380), Ligue 1 (1,273), La Liga
+(1,190), League Two (1,104) and Bundesliga (999). The pairing matched team names
+on a shared word of four or more letters, so the count is approximate.
+
+This is the systemic split recorded in the Gate A–D report:
+
+- A historical canonical team holds openfootball and football-data.co.uk.
+- An operational canonical team holds API-Football and FotMob.
+
+Each team ID sees each match once. But each club's form and rating history is
+split between two IDs, and competition-level aggregates count each pair twice.
+
+Hoffenheim is the first case:
+
+| | `25a7b6c5…` 1899 Hoffenheim | `1c9a00ff…` TSG 1899 Hoffenheim |
+| --- | --- | --- |
+| Providers | API-Football 167, FotMob 8226 | openfootball, PitchAPI `t_3xyER9` |
+| Fixtures / history rows | 30 / 27 | 251 / 247 |
+
+- **19 duplicate fixture pairs.** All are in the same competition, at the same kickoff to the minute and with the same score.
+- **14 pairs from 2024–25:** both copies are forecast-eligible.
+- **5 pairs from 2026:** Hamburger SV, Lyon, Leverkusen, Werder Bremen and Crystal Palace. Only one copy of each is eligible.
+- **Opponents are split as well.** 15 of the 19 pairs also use different opponent IDs, for example Bayer Leverkusen and Bayer 04 Leverkusen.
+
+### Plan
+
+1. **Contract.** Add an append-only team-merge decision with a survivor ID, an absorbed ID, evidence and an approval reference. Team identity resolves through it at a knowledge time, the way `product_team_identity_at` resolves mapping corrections today. No team or fixture row is deleted or rewritten, so earlier cutoffs keep the identities they saw.
+2. **Evidence gate per merge.** A merge qualifies only when all of these hold:
+   - every overlapping season has at least N fixture pairs with an exact kickoff and the same score;
+   - no pair conflicts on score;
+   - provider IDs never both map to different clubs in one fixture;
+   - the two IDs never meet each other.
+
+   Anything else stays in review. The gate thresholds are fixed before the census runs.
+3. **Fixture reconciliation.** For each pair under a merged team, record a `DUPLICATE_RESOLVED` resolution with the operational fixture as representative. It is ineligible as a member, so history counts each match once.
+4. **Preview.** A read-only `team-merge-preview` lists, for each candidate merge:
+   - the pairs;
+   - the history rows that change eligibility;
+   - the affected opponents;
+   - the forecasts and predictions on either ID.
+5. **Order.**
+   1. Hoffenheim alone first.
+   2. Then one competition (Bundesliga).
+   3. Then the rest, in batches with a backup and restore check before each.
+6. **Idempotence and reversal.** Rerunning an applied merge writes nothing. A merge is reversed by a later decision, never by deletion.
+7. **Detection.** Add a census metric for eligible same-match pairs across team IDs. It should fall to 0 as merges land, and a new pair alerts.
+
+### Owner decisions
+
+- Approve the merge contract.
+- Approve the evidence thresholds.
+- Approve the Hoffenheim apply.
+- Approve each later batch.
+
+## 2. Verified fixtures stuck LIVE
+
+### Finding
+
+26 verified fixtures were `LIVE` on 17 November.
+
+| Group | Count | Route |
+| --- | --- | --- |
+| FotMob holds a final, but the match is unbound | 2 | Lanús v Gimnasia M. (FotMob `1000019611`, FT 1-1) and Cúcuta v Santa Fe (`1000014209`, FT 1-0). The observations exist with no canonical fixture. |
+| Within API-Football's request window | 1 | Primera Premier, 17 November; normal recovery |
+| Conflicting provider status | 1 | Ümraniyespor v Boluspor: FotMob stuck `LIVE` at 0-1, PitchAPI `POSTPONED` |
+| Abandoned | 1 | Deportivo Madryn v Maipú: FotMob last showed 3-1 and never finished |
+| API-Football only, outside its 1-day window | 21 | Copa Venezuela, Jamaica Premier League and others. FotMob and PitchAPI do not list them. |
+
+### Plan
+
+1. **Bind the two FotMob matches through the existing reviewed-mapping path.**
+   - Run `provider-mapping-review` against the verified API-Football twins.
+   - Apply only when competition, kickoff and both team names agree.
+   - The finished observation then reaches the fixture through the normal correction rules.
+   - The result-quarantine triggers hold the result if providers later disagree.
+2. **Bounded automatic recovery.** A worker revisits each verified fixture that has been `LIVE` more than 6 hours after kickoff.
+   - It checks every enabled provider bound to the fixture.
+   - It accepts only a finished regulation-time final from a bound provider. It never infers a score.
+   - Each fixture is retried at most once a day for 14 days. After that it becomes `RESULT_UNAVAILABLE` and stays in review.
+   - API-Football requests stay inside `MATCHFORGE_API_FOOTBALL_RECOVERY_WINDOW_DAYS`.
+3. **Conflicts and abandonment.**
+   - Ümraniyespor v Boluspor stays `LIVE` until a second provider confirms a status or an operator records one.
+   - Deportivo Madryn v Maipú needs an operator-recorded `ABANDONED` with its evidence reference. It is never given a score.
+4. **The 21 API-Football-only fixtures** need either a larger API-Football plan or a provider that covers those competitions (Gate F). Until then they are reported as unavailable, not failed.
+5. **Metrics.** Export these counts by reason:
+   - verified `LIVE` older than 6 hours;
+   - recovered;
+   - unavailable.
+
+### Owner decisions
+
+- Approve the two FotMob bindings.
+- Approve the abandoned status for Madryn v Maipú.
+- Decide between the API-Football plan and Gate F coverage.
+
+## 3. PitchAPI Gate E
+
+### Readiness on 17 November
+
+- **Window:** 18 November 22:15 to 19 November 02:15. Four verified Série A fixtures are bound to PitchAPI and still `SCHEDULED`:
+  - Coritiba v Santos 22:30, also bound to FotMob;
+  - Remo v Chapecoense 23:00;
+  - Cruzeiro v Palmeiras 23:30;
+  - Flamengo v Athletico Paranaense 23:30.
+- **Flags:** `MATCHFORGE_PITCHAPI_ENABLED=true` and `MATCHFORGE_PITCHAPI_LIVE_ENABLED=false`. The live flag is read at API start, so turning it on or off needs a restart.
+
+### Plan
+
+1. **At 20:15 on 18 November (T−2h)**, re-verify:
+   - the four fixtures (status, bindings, kickoff);
+   - the PitchAPI token and quota with one dated schedule request;
+   - API, SSE and sync health;
+   - that a recovery point newer than the last data change exists.
+
+   Record a baseline:
+   - live snapshot counts;
+   - provider request counts;
+   - the result-quarantine count;
+   - the refresh queue generation total.
+2. **At 22:00 (T−15m)**, with the owner's yes at the window:
+   - set `MATCHFORGE_PITCHAPI_LIVE_ENABLED=true` in FotMob-primary, PitchAPI-fallback mode for at most 20 matches;
+   - restart the API;
+   - confirm `readyz`, SSE `ready` and the flag in the startup log.
+3. **During the window**, every 15 minutes check:
+   - PitchAPI poll count against the plan;
+   - live score agreement with FotMob for Coritiba v Santos;
+   - snapshot freshness against `MATCHFORGE_LIVE_STALE_AFTER_SECONDS`;
+   - no lock-order or worker-ownership errors;
+   - quarantines opened.
+
+   **Stop rule:** turn the flag off and restart on any of these:
+   - quota above 80%;
+   - a provider error rate above 20% over 15 minutes;
+   - a score regression;
+   - any unhandled worker error.
+4. **At 02:15**, turn the flag off, restart and verify health.
+5. **Pass criteria, fixed before the window:**
+   - all four fixtures reach `FINISHED` with regulation-time scores;
+   - the three PitchAPI-only fixtures are served from PitchAPI within the stale threshold;
+   - no quarantine is opened by PitchAPI against FotMob on Coritiba v Santos;
+   - no stop rule fires.
+
+   Record `PASS`, `PASS_WITH_WARNINGS` or `FAIL`, then stop.
+
+### Owner decisions
+
+- Activation at the window.
+- Accepting the result after the window.
+- Any continued enablement, which is a separate decision.
+
+## Release policy
+
+A merge into `main` authorizes its release. The release agent added by
+[PR #297](https://github.com/sir-radar/match-forge/pull/297) (merged 17 November)
+deploys each merged commit once its required CI checks pass, with no manual
+approval, command or restart. It is the only deployment path; see
+[Automated releases](rollback-policy.md#automated-releases). Each implementation
+PR from these plans is therefore deployed by merging it.
+
+The merge authorizes code and declared migrations only. The data operations and
+activations above keep their own owner decisions:
+
+- each team-merge apply and batch;
+- the FotMob bindings and the abandoned status;
+- the Gate E activation and its acceptance.
+
+The operating state of the agent and of the release policy is recorded in
+`docs/project-status.json` under `release_recovery_readiness`.

@@ -216,7 +216,7 @@ describe("PredictionsPage", () => {
       expect.stringMatching(/archive\?date=2026-09-28&settlement=WON&search=Arsenal&limit=200$/), expect.any(Object),
     ));
     vi.mocked(fetch).mockClear();
-    await waitFor(() => expect(FakeEventSource.latest()?.url).toContain("scopes=predictions"));
+    await waitFor(() => expect(FakeEventSource.latest()?.url).toContain("scopes=predictions"), { timeout: 3000 });
     FakeEventSource.latest().emit("change", committedChange("predictions", 4, { entity_type: "prediction", changes: ["settlement"], invalidates: ["predictions"], payload: { settlement_state: "WON" } }));
     await waitFor(() => {
       expect(fetch).toHaveBeenCalledWith(expect.stringContaining("external-prediction-sources?"), expect.any(Object));

@@ -37,21 +37,6 @@ def reconcile_product_fixtures(
         if fixture_ids is not None:
             fixture_ids = fixture_neighborhood(connection, fixture_ids)
         cursor.execute(
-            """UPDATE football.fixture_identity_resolutions SET active = false
-               WHERE active AND resolution_version = 'ProductFixtureCrosswalkV1'
-                 AND (%s::uuid[] IS NULL OR member_fixture_id=ANY(%s::uuid[])
-                      OR representative_fixture_id=ANY(%s::uuid[])
-                      OR evidence_json->>'source_fixture_id'=ANY(%s::text[])
-                      OR evidence_json->>'target_fixture_id'=ANY(%s::text[]))""",
-            (
-                list(fixture_ids) if fixture_ids is not None else None,
-                list(fixture_ids or ()),
-                list(fixture_ids or ()),
-                [str(key) for key in fixture_ids or ()],
-                [str(key) for key in fixture_ids or ()],
-            ),
-        )
-        cursor.execute(
             """WITH links AS (
                 SELECT DISTINCT source.team_id source_team, target.team_id target_team
                   FROM jsonb_to_recordset(%s::jsonb) AS x(
@@ -117,6 +102,32 @@ def reconcile_product_fixtures(
         pairs = cursor.fetchall()
         membership = Counter(member for pair in pairs for member in pair[:2])
         pairs = [pair for pair in pairs if membership[pair[0]] == membership[pair[1]] == 1]
+        # Deactivate only crosswalk rows this run no longer asserts. Deactivating every
+        # row and reactivating the same ones flipped each resolution twice per run,
+        # and every flip re-queued settlement, reports, history and product events.
+        desired = [
+            (str(pair[1]), str(member))
+            for pair in pairs
+            for member in ((pair[0],) if pair[8] else (pair[0], pair[1]))
+        ]
+        cursor.execute(
+            """UPDATE football.fixture_identity_resolutions SET active = false
+               WHERE active AND resolution_version = 'ProductFixtureCrosswalkV1'
+                 AND (%s::uuid[] IS NULL OR member_fixture_id=ANY(%s::uuid[])
+                      OR representative_fixture_id=ANY(%s::uuid[])
+                      OR evidence_json->>'source_fixture_id'=ANY(%s::text[])
+                      OR evidence_json->>'target_fixture_id'=ANY(%s::text[]))
+                 AND (canonical_real_fixture_id::text, member_fixture_id::text) NOT IN (
+                     SELECT x->>0, x->>1 FROM jsonb_array_elements(%s::jsonb) x)""",
+            (
+                list(fixture_ids) if fixture_ids is not None else None,
+                list(fixture_ids or ()),
+                list(fixture_ids or ()),
+                [str(key) for key in fixture_ids or ()],
+                [str(key) for key in fixture_ids or ()],
+                json.dumps(desired),
+            ),
+        )
         for (
             source,
             target,
@@ -168,7 +179,10 @@ def reconcile_product_fixtures(
                         %s::jsonb, %s, 'ProductFixtureCrosswalkV1', true, %s)
                     ON CONFLICT (canonical_real_fixture_id, member_fixture_id, resolution_version)
                     DO UPDATE SET representative_fixture_id = EXCLUDED.representative_fixture_id,
-                                  active = true""",
+                                  active = true
+                    WHERE (football.fixture_identity_resolutions.representative_fixture_id,
+                           football.fixture_identity_resolutions.active)
+                          IS DISTINCT FROM (EXCLUDED.representative_fixture_id, true)""",
                     (
                         target,
                         member,

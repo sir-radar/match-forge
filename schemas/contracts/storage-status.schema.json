@@ -55,7 +55,14 @@
       "type": "array",
       "maxItems": 30,
       "items": {
-        "$ref": "#/$defs/review"
+        "oneOf": [
+          {
+            "$ref": "#/$defs/review"
+          },
+          {
+            "$ref": "#/$defs/history_entry"
+          }
+        ]
       }
     },
     "approvals": {
@@ -295,6 +302,34 @@
             "object",
             "null"
           ]
+        }
+      }
+    },
+    "history_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "observed_at",
+        "free_bytes",
+        "resource_count",
+        "alert_count"
+      ],
+      "properties": {
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "free_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "resource_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "alert_count": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     }
