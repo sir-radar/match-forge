@@ -402,9 +402,20 @@ components render, but the server still runs the pre-P06 `web/lib/contracts.ts`:
   drops the field.
 
 This is a stale dev-server module, not a P06 defect: the merged sources agree,
-and CI passes. A restart of the web process (or the supervised `next start`
-below) fixes it. That process belongs to another terminal, so it waits for an
-owner go-ahead.
+and CI passes.
+
+**Resolved at 03:04 UTC with an owner go-ahead.** The detached `pnpm dev` process
+group (started 02:39, parent `launchd`) was stopped with SIGTERM and started
+again with `nohup pnpm dev`, appending to `.local/dev-web-2026-11-17.log`; the
+API watcher, in another process group, was not touched. A first start attempt
+used `setsid`, which macOS lacks, so the web was down from 03:04:17 to about
+03:05:50 UTC. Afterwards, server-rendered HTML: Data Sync shows “1,114
+succeeded · 35 failed” and “15 cancelled · 3 queued or running” (0.64 s), Market
+Readiness “Showing 25 of 1,659 matching competitions” (0.67 s) with no new
+error in the log, Live Sync 1.5 s. External Predictions in the browser loaded
+`/v1/external-predictions/archive?date=2026-11-17&limit=200` as one chunk (11
+selections that day, no page controls, no console errors); a multi-chunk scroll
+needs a day with more than 200 selections and was not exercised.
 
 ### Supervision design (needs owner approval; not installed)
 
@@ -459,9 +470,6 @@ dump is newer.
 
 ### Outstanding
 
-- Owner go-ahead to restart the web process so the server runs the merged
-  `web/lib/contracts.ts` (fixes the Market Readiness SSR error and the Data Sync
-  operations counts), then recheck both pages.
 - Owner approval of the supervision design above before any `launchd` agent is
   installed or the `make dev` trees are stopped.
 - The 24-hour observation from Phase 7 step 5 (cache hits and compute errors,
