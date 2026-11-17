@@ -65,11 +65,6 @@ func TestReleaseProjectionReportsServingBuildAndHistory(t *testing.T) {
 	serving := strings.Repeat("a", 40)
 	body, now := projectedTestReleases(t, serving)
 	view := projectReleases(body, serving, now)
-	if view.Backups == nil || len(view.Backups.Destinations) != 2 || !view.Backups.Destinations[0].Available ||
-		*view.Backups.Destinations[0].MaxRepositoryBytes != 60000 || view.Backups.Destinations[1].Available ||
-		view.Backups.Copies["ntc"] != "WAITING_FOR_DESTINATION" {
-		t.Fatalf("backup storage not projected: %+v", view.Backups)
-	}
 	if !view.Installed || !view.ServingMatches || view.Agent.Health != "CURRENT" {
 		t.Fatalf("view: %+v", view)
 	}
@@ -78,6 +73,19 @@ func TestReleaseProjectionReportsServingBuildAndHistory(t *testing.T) {
 	}
 	if view.Recovery.GovernedPoint == nil || view.Recovery.GovernedPoint.ExcludedDependencies != 159 {
 		t.Fatalf("recovery: %+v", view.Recovery)
+	}
+}
+
+func TestReleaseProjectionReportsBackupStorage(t *testing.T) {
+	serving := strings.Repeat("a", 40)
+	body, now := projectedTestReleases(t, serving)
+	backups := projectReleases(body, serving, now).Backups
+	if backups == nil || len(backups.Destinations) != 2 || backups.Copies["ntc"] != "WAITING_FOR_DESTINATION" {
+		t.Fatalf("backup storage not projected: %+v", backups)
+	}
+	primary, copyTarget := backups.Destinations[0], backups.Destinations[1]
+	if !primary.Available || *primary.MaxRepositoryBytes != 60000 || copyTarget.Available || copyTarget.Role != "COPY" {
+		t.Fatalf("backup destinations not projected: %+v", backups.Destinations)
 	}
 }
 
