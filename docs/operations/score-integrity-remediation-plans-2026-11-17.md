@@ -167,10 +167,12 @@ Hoffenheim is the first case:
 
 ## Release-policy note
 
-[PR #297](https://github.com/sir-radar/match-forge/pull/297) is open and does not
-implement automatic merge-to-deployment. It requires an owner decision for each
-cutover, and `docs/project-status.json` still records
+[PR #297](https://github.com/sir-radar/match-forge/pull/297) added a merge-triggered
+release agent at 08:16 on 17 November. It is not merged, and no release agent runs
+in the operating environment. Merged commits are fast-forwarded into the
+development checkout, but their migrations are not applied automatically.
+`docs/project-status.json` still records
 `release_recovery_readiness.release_policy = OWNER_APPROVAL_REQUIRED`. The
-17 November deployments ran under an explicit owner instruction for this
-remediation. The automatic policy needs its own implementation and a recorded
-owner decision before the status file can change.
+17 November remediation deployments ran under an explicit owner instruction.
+The automatic policy takes effect only after #297 lands and a recorded owner
+decision changes the status file.
