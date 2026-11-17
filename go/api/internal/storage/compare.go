@@ -92,7 +92,7 @@ func (m *Manager) StartCompare(ctx context.Context, ids []string) (int, error) {
 }
 
 func (m *Manager) resourcesByID(ctx context.Context) (map[string]ManagedResource, error) {
-	inv, err := m.Inventory(ctx)
+	inv, err := m.Inventory(waitForMeasurements(ctx))
 	if err != nil {
 		return nil, err
 	}

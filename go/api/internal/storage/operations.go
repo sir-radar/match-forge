@@ -115,6 +115,13 @@ func (m *Manager) limits() (time.Duration, int) {
 	return DefaultEvidenceMaxAge, 2_000_000
 }
 
+// InventoryForRequest answers within a request deadline: trees not measured yet
+// are queued for the background worker and reported as pending, which keeps them
+// at REVIEW_REQUIRED. Use Inventory wherever a decision to act is made.
+func (m *Manager) InventoryForRequest(ctx context.Context) (Inventory, error) {
+	return m.Inventory(withoutWaitingForMeasurements(ctx))
+}
+
 func (m *Manager) Inventory(ctx context.Context) (Inventory, error) {
 	now := m.now()
 	inv := Inventory{ObservedAt: now, Resources: []ManagedResource{}, Warnings: []string{}, Policy: m.policyStatus()}
@@ -133,9 +140,22 @@ func (m *Manager) Inventory(ctx context.Context) (Inventory, error) {
 			q.RetainUntil = q.QuarantinedAt.Add(m.quarantineRetention())
 		}
 	}
+	if pending := pendingResources(inv.Resources); pending > 0 {
+		inv.Warnings = append(inv.Warnings, fmt.Sprintf("%d size measurements are in progress; those resources stay under review until a reload shows their size.", pending))
+	}
 	var err error
 	inv.Summary, err = m.summarize(ctx, inv.Resources)
 	return inv, err
+}
+
+func pendingResources(resources []ManagedResource) int {
+	n := 0
+	for _, r := range resources {
+		if r.Details["measurement_state"] == "PENDING" {
+			n++
+		}
+	}
+	return n
 }
 
 func (m *Manager) policyStatus() PolicyStatus {
@@ -499,6 +519,8 @@ type operationRow struct {
 func (m *Manager) Execute(ctx context.Context, batchID string) {
 	m.run.Lock()
 	defer m.run.Unlock()
+	// Execution revalidates and measures for real, whatever context started it.
+	ctx = waitForMeasurements(ctx)
 	rows, err := m.Pool.Query(ctx, `SELECT operation_id::text,action,resource_id,backend,location,identity_key,identity
  FROM football.storage_operations WHERE batch_id=$1 AND state='PENDING' ORDER BY created_at,operation_id`, batchID)
 	if err != nil {
@@ -545,7 +567,7 @@ func (m *Manager) executeOne(ctx context.Context, op operationRow) {
 
 // revalidate re-assesses the exact resource immediately before execution.
 func (m *Manager) revalidate(ctx context.Context, op operationRow) (ManagedResource, string) {
-	inv, err := m.Inventory(ctx)
+	inv, err := m.Inventory(waitForMeasurements(ctx))
 	if err != nil {
 		return ManagedResource{}, "revalidation failed: " + err.Error()
 	}

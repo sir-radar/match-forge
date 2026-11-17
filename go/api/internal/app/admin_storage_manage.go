@@ -93,7 +93,7 @@ func (application *App) storageResources(response http.ResponseWriter, request *
 	}
 	// Read the queue first: a comparison reported finished is then already in the inventory.
 	comparisons := storage.CompareQueue()
-	inventory, err := application.storage.Inventory(request.Context())
+	inventory, err := application.storage.InventoryForRequest(request.Context())
 	if err != nil {
 		application.respondOperation(response, nil, err)
 		return

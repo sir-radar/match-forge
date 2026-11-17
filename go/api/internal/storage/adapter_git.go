@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -67,14 +68,28 @@ func ListWorktrees(ctx context.Context, repository string, protections map[strin
 		return nil, err
 	}
 	common = strings.TrimSpace(common)
-	result := []ManagedResource{}
-	for i, w := range parseWorktrees(output) {
-		r := assessWorktree(ctx, w, i == 0, common, repository, protections, cwds, maxEntries, now)
-		r.finish()
-		result = append(result, r)
+	entries := parseWorktrees(output)
+	result := make([]ManagedResource, len(entries))
+	// Git checks are observed live for every worktree, a few at a time: one by
+	// one they take several seconds with dozens of worktrees.
+	slots := make(chan struct{}, worktreeChecks)
+	var wg sync.WaitGroup
+	for i, w := range entries {
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			r := assessWorktree(ctx, w, i == 0, common, repository, protections, cwds, maxEntries, now)
+			r.finish()
+			result[i] = r
+		}()
 	}
+	wg.Wait()
 	return result, nil
 }
+
+// worktreeChecks bounds concurrent Git processes during one worktree listing.
+const worktreeChecks = 8
 
 func assessWorktree(ctx context.Context, w worktreeEntry, primary bool, common, repository string, protections map[string][]string, cwds []string, maxEntries int, now time.Time) ManagedResource {
 	r := ManagedResource{Backend: "git", Kind: "worktree", Name: filepath.Base(w.path), Location: w.path, ObservedAt: now,
@@ -97,11 +112,7 @@ func assessWorktree(ctx context.Context, w worktreeEntry, primary bool, common, 
 	}
 	status := worktreeStatus(ctx, &r)
 	unique := worktreeIgnored(ctx, &r)
-	m := measureTree(ctx, w.path, maxEntries, 30*time.Second)
-	r.LogicalBytes, r.AllocatedBytes, r.Complete = &m.logical, &m.allocated, m.complete
-	if !m.complete {
-		r.classify(ReviewRequired, "measurement incomplete; size is a lower bound")
-	}
+	recordMeasure(&r, measureTree(ctx, w.path, maxEntries, 30*time.Second))
 	r.EvidenceSHA256 = Fingerprint(r.IdentityKey, w.head, status, unique)
 	if len(unique) > 0 {
 		r.review("ignored files that may be unique task evidence: "+strings.Join(firstN(unique, 5), ", "),
