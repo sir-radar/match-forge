@@ -48,7 +48,8 @@ def _fixture_id(side: str, n: int) -> UUID:
 def _seed(c: psycopg.Connection[Any]) -> None:
     c.execute(
         """INSERT INTO football.providers (id,code,name,source_type)
-           VALUES (%s,'hist_test','Historical','http_api'),(%s,'ops_test','Operational','http_api')""",
+           VALUES (%s,'hist_test','Historical','http_api'),
+                  (%s,'ops_test','Operational','http_api')""",
         (HIST_PROVIDER, OPS_PROVIDER),
     )
     c.execute(
