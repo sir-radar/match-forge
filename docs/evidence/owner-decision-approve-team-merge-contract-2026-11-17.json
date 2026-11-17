@@ -1,0 +1,28 @@
+{
+  "contract": "OwnerDecisionRecordV1",
+  "decision_id": "APPROVE_PRODUCT_TEAM_MERGE_CONTRACT_AND_THRESHOLDS_V1",
+  "recorded_at": "2026-11-17T18:40:00Z",
+  "title": "Approve the ProductTeamMergeV1 contract and its evidence thresholds",
+  "status": "APPROVED",
+  "owner": "repository owner / sir-radar",
+  "source": "Owner reply in the Claude Code session, 17 November 2026: \"Approve and build\", answering \"Do you approve the merge contract and thresholds so the Hoffenheim apply can be built?\"",
+  "plan_ref": "docs/operations/score-integrity-remediation-plans-2026-11-17.md",
+  "contract_ref": "infrastructure/migrations/202611200500_team_merge_decisions.sql",
+  "pull_request": "https://github.com/sir-radar/match-forge/pull/317",
+  "approved": {
+    "merge_contract": "ProductTeamMergeV1",
+    "thresholds": {
+      "min_pairs_per_season": 3,
+      "short_season_rule": "a competition season where one side has fewer than min_pairs_per_season fixtures needs all of them paired",
+      "season_bucket": "July to June by kickoff",
+      "census_min_shared_pairs": 5
+    },
+    "build_apply_command": true,
+    "wire_team_history_readers": true
+  },
+  "not_approved": {
+    "hoffenheim_apply": "separate owner decision, after a verified encrypted backup",
+    "bundesliga_batch": "separate owner decision",
+    "later_batches": "separate owner decision per batch"
+  }
+}
