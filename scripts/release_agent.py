@@ -188,6 +188,9 @@ class Config:
         )
         if not all(p.is_absolute() for p in paths) or set(config.services) != {"api", "web"}:
             raise ValueError("Configure absolute paths and exactly the api and web services.")
+        if any(re.search(r"\s", str(p)) for p in (config.workspace, config.releases_root)):
+            # make build passes these paths to the Go and web builds unquoted.
+            raise ValueError("The workspace and releases root must not contain whitespace.")
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", config.repository):
             raise ValueError("repository must be OWNER/NAME.")
         return config

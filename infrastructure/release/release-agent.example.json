@@ -3,7 +3,7 @@
   "remote_url": "https://github.com/OWNER/REPOSITORY.git",
   "branch": "main",
   "workspace": "/ABSOLUTE/PATH/TO/OPERATING/WORKSPACE",
-  "releases_root": "/ABSOLUTE/PATH/TO/RELEASES",
+  "releases_root": "/ABSOLUTE/HOME/.local/share/matchforge/releases",
   "runtime_env": "/ABSOLUTE/PATH/TO/runtime.env",
   "required_checks": [
     "Deterministic checks"
@@ -20,14 +20,14 @@
       ],
       "restart": [
         "/bin/sh",
-        "/ABSOLUTE/PATH/TO/RELEASES/current/scripts/release_service.sh",
+        "/ABSOLUTE/HOME/.local/share/matchforge/releases/current/scripts/release_service.sh",
         "restart",
         "com.matchforge.api",
         "/ABSOLUTE/HOME/Library/LaunchAgents/com.matchforge.api.plist"
       ],
       "stop": [
         "/bin/sh",
-        "/ABSOLUTE/PATH/TO/RELEASES/current/scripts/release_service.sh",
+        "/ABSOLUTE/HOME/.local/share/matchforge/releases/current/scripts/release_service.sh",
         "stop",
         "com.matchforge.api",
         "/ABSOLUTE/HOME/Library/LaunchAgents/com.matchforge.api.plist"
@@ -38,14 +38,14 @@
       "ready_urls": [],
       "restart": [
         "/bin/sh",
-        "/ABSOLUTE/PATH/TO/RELEASES/current/scripts/release_service.sh",
+        "/ABSOLUTE/HOME/.local/share/matchforge/releases/current/scripts/release_service.sh",
         "restart",
         "com.matchforge.web",
         "/ABSOLUTE/HOME/Library/LaunchAgents/com.matchforge.web.plist"
       ],
       "stop": [
         "/bin/sh",
-        "/ABSOLUTE/PATH/TO/RELEASES/current/scripts/release_service.sh",
+        "/ABSOLUTE/HOME/.local/share/matchforge/releases/current/scripts/release_service.sh",
         "stop",
         "com.matchforge.web",
         "/ABSOLUTE/HOME/Library/LaunchAgents/com.matchforge.web.plist"
