@@ -81,7 +81,7 @@ describe("DataSyncAdmin", () => {
     serve({ runs: [run("recovery", "RESULT_RECOVERY", "SUCCEEDED", { summary: { overdue: 7, runnable: 2, recovered: 1, identity_pending: 3 } })] });
     render(<DataSyncAdmin initialDate="2026-09-30" />);
     const attention = within((await screen.findByRole("heading", { name: "Needs attention" })).closest("section")!);
-    expect(await attention.findByText("7 finished matches still have no result.")).toBeInTheDocument();
+    expect(await attention.findByText("Check results for 7 overdue fixtures.")).toBeInTheDocument();
     expect(attention.getByRole("link", { name: "Retry unresolved results" })).toHaveAttribute("href", "#result-recovery-title");
     expect(attention.getByRole("link", { name: "Open Resolution Center" })).toHaveAttribute("href", "/admin/resolution");
     expect(await attention.findByText("2 predictions are ready to settle.")).toBeInTheDocument();
