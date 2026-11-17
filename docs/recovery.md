@@ -19,6 +19,53 @@ fixture and file-recovery owners for evidence-complete cases. Before cleanup,
 check registrations, dependencies, retention and verified rollback bytes; retain
 historical decisions, unresolved evidence and published model/source artifacts.
 
+## Release recovery baseline
+
+The operating audit on 17 November 2026 used read-only PostgreSQL sessions and
+the mounted-volume inventory. PostgreSQL 18.6 was primary, with migrations
+through `202611190300`. The running API's `/version` returned an unknown build
+SHA; the checkout and GitHub main are not proof of what is deployed. CI rehearses
+migrations on disposable databases. `make migrate` is a separate operator
+action; normal dev and sync entry points refuse pending migrations. An owner
+decision remains necessary for operating deployment and consequential changes.
+
+- The latest encrypted Admin point was captured 12 November at 19:18:53 UTC,
+  verified at 20:23:16 UTC and [restored in isolation](evidence/governed-backup-verification-2026-11-12.json)
+  in 1,647.9 seconds, with global-role restore measured separately. It verified
+  governed scope with 159 exclusions and zero unexplained gaps. The NTC drive
+  was disconnected at the audit: the result remains verified, but repository
+  access and present integrity could not be checked. The
+  [16 November pre-change dump](evidence/gate-ae-operating-2026-11-17/README.md#backup-and-restore-rehearsal)
+  restored and verified PostgreSQL in 11 minutes 26 seconds; it does not prove
+  recovery of registered files or artifacts.
+- Keep the approved 30-day NTC schedule and the existing Admin worker,
+  encrypted Restic repository, shared work exclusion and daily maintenance
+  reports. The encrypted capture was about four days old. It does not meet the
+  earlier proposed 24-hour objective for governed recovery, and neither drill
+  establishes an end-to-end RTO. No new RPO or RTO is adopted here.
+- At 02:11:18 UTC the cluster held 9 WAL segments (144 MiB), with about 219 GiB
+  free on its mounted filesystem. The cumulative counter was 328.94 GB since
+  12 November at 06:49:40 UTC (mean 2.85 GB/hour, 68.4 GB/day). A second sample
+  about 17 seconds later added 304,171 bytes with no segment-count change.
+  Neither sample measures a peak or predicts archive growth. The counter
+  tracks WAL generation; segment bytes measure current retained storage.
+  Checkpoint counters recorded 7,604 completed checkpoints since the same
+  reset, but there is no comparable historical retained-size series.
+- `wal_level=replica`, `min_wal_size=80MB`, `max_wal_size=1GB`,
+  `wal_keep_size=0`, checkpoint timeout five minutes and
+  `max_slot_wal_keep_size=-1`. There were no slots or streaming replicas.
+  Archiving was off with no archive mechanism; zero recorded archive failures
+  does not establish archive health or PITR coverage. The
+  [PostgreSQL WAL settings](https://www.postgresql.org/docs/18/runtime-config-wal.html)
+  define `max_wal_size` as a soft checkpoint target. PostgreSQL alone manages
+  active WAL; no release or cleanup command may remove its segments.
+
+The missing controls are a verified deployed revision, a release-specific
+compatibility and risk decision, reuse of qualified recovery evidence, and
+routine WAL measurements. Close these gaps before relying on automation in
+an operating release. See [storage maintenance](operations/storage-lifecycle.md#scheduled-maintenance)
+and the [rollback policy](operations/rollback-policy.md).
+
 ## Immutable byte verification
 
 `football integrity raw <source_resource_id>`, `football integrity dataset <dataset_id>`,
