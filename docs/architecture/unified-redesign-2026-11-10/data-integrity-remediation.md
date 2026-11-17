@@ -26,6 +26,19 @@ after a separate successful replay.
 
 ## Prompt A — Fix the history-only candidate decision failure
 
+A contradictory decision links to a product fixture only when that fixture
+exists. A history-only candidate stays in the decision evidence with its
+history source snapshot. The provider observation's snapshot remains a
+required foreign key. Resolution Center shows the decision under Technical
+details and does not offer the candidate as an operational duplicate target.
+This repair does not require a migration.
+
+To roll back, revert the code and retain the recorded decisions and original
+observations. Before an operating replay, use a verified backup to rehearse
+the same bounded native keys and check the candidate constraint, trusted
+bindings and committed effects. Deployment and replay require separate owner
+decisions.
+
 > In `sir-radar/match-forge`, implement the FK correction from the current
 > data-integrity operating audit on a fresh task branch. Read AGENTS.md,
 > backend engineering, testing and Git delivery rules. The six apply failures

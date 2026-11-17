@@ -46,7 +46,7 @@ test("data sync is concise, accessible and free of routine provider fetch contro
   await page.goto("/admin/data-sync");
   await expect(page.getByRole("heading", { name: "Data Sync", exact: true })).toBeVisible();
   await expect(page.getByText(/Automatic updates are running/)).toBeVisible();
-  await expect(page.getByText("687 finished matches still have no result.")).toBeVisible();
+  await expect(page.getByText("Check results for 687 overdue fixtures.")).toBeVisible();
   await expect(page.getByRole("link", { name: "View Live Sync" })).toBeVisible();
   await expect(page.getByRole("button", { name: /Sync FotMob|Sync PitchAPI/ })).toHaveCount(0);
   await expect(page.getByText("3 predictions are ready to settle.")).toBeVisible();
@@ -85,13 +85,21 @@ test("the audit log pages through the backend and advanced operations stay colla
   await expect(log.getByText("1–3 of 60")).toBeVisible();
   await log.getByRole("button", { name: "Older" }).click();
   await expect.poll(() => reads.some((url) => url.includes("cursor=page-2"))).toBe(true);
+  await expect(log.getByText("26–28 of 60")).toBeVisible();
   await expect(log.getByRole("button", { name: /^Retry PitchAPI fixtures and scores/ })).toBeEnabled();
   const advanced = page.getByText("Advanced operations", { exact: true });
   await expect(page.getByRole("button", { name: "Run full sync" })).toBeHidden();
   await advanced.focus();
   await page.keyboard.press("Enter");
-  await page.getByRole("button", { name: "Run full sync" }).click();
-  await expect(page.getByRole("status").filter({ hasText: /^RunningFull data sync/ })).toBeVisible();
+  const [started, refreshed] = await Promise.all([
+    page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/v1/admin/sync/all")),
+    page.waitForResponse((response) => response.request().method() === "GET" && response.url().endsWith("/v1/admin/sync-runs/new-run")),
+    page.getByRole("button", { name: "Run full sync" }).click(),
+  ]);
+  expect(started.status()).toBe(202);
+  expect(refreshed.ok()).toBe(true);
+  const fullSync = page.getByRole("status").filter({ has: page.getByRole("button", { name: "Stop Full data sync", exact: true }) });
+  await expect(fullSync.getByText("Running", { exact: true })).toBeVisible();
 });
 
 test("data sync fits a 320px screen", async ({ page }, info) => {

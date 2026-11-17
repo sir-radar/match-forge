@@ -23,16 +23,22 @@ from football.product.domain import fixture_identity, sha256_json, stable_id
 from football.product.fixture_reconciliation import reconcile_product_fixtures
 from football.product.historical_backfill import HistoricalBackfillStore, HistoricalMatch
 from football.product.history_corrections import correct_stale_history
+from football.product.history_coverage import history_coverage
 from football.product.identity_admission import admit_provider_mappings
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.operational_support import SyncCounts, _fotmob_season_rows
 from football.product.provider_history_scopes import claim_scope, enqueue_seasons
+from football.product.resolution_guidance import native_fixture_guidance
 from football.product.result_quarantine import preview, reconcile
 from football.product.sync import ProductSync
 from football.providers.fotmob import FotmobResponse, normalize_daily_matches
 from football.providers.pitchapi import PitchApiFixture, PitchApiResponse
 from psycopg import Connection
-from psycopg.errors import ObjectNotInPrerequisiteState, UniqueViolation
+from psycopg.errors import (
+    ForeignKeyViolation,
+    ObjectNotInPrerequisiteState,
+    UniqueViolation,
+)
 
 from tests.integration.historical_source_fixture import test_snapshot as _test_snapshot
 
@@ -578,8 +584,9 @@ def test_daily_ingestion_reconciles_retained_history_before_insert(
     ).fetchone() == (0, 0)
 
 
+@pytest.mark.parametrize("history_only", [False, True])
 def test_daily_ingestion_keeps_conflicting_match_mapping_for_review(
-    connection: Connection[Any], tmp_path: Path
+    connection: Connection[Any], tmp_path: Path, history_only: bool
 ) -> None:
     sync, fixture_id, _, snapshot_id, live, kickoff, acquired = seed_reviewed_operational_fixture(
         connection, tmp_path
@@ -598,20 +605,37 @@ def test_daily_ingestion_keeps_conflicting_match_mapping_for_review(
         "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
         (candidate_fixture, competition_id, season_id),
     )
-    connection.execute(
-        """INSERT INTO football.product_fixtures (
-               fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,
-               status,forecast_availability,updated_at,result_score_basis,identity_status
-           ) VALUES (%s,%s,%s,%s,%s,'SCHEDULED','NOT_ENOUGH_HISTORY',%s,'UNKNOWN','VERIFIED')""",
-        (
-            candidate_fixture,
-            competition_id,
-            home_team_id,
-            away_team_id,
-            candidate_kickoff,
-            acquired,
-        ),
-    )
+    if history_only:
+        connection.execute(
+            """INSERT INTO football.product_team_match_history (
+                   fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,
+                   home_goals,away_goals,source_provider_code,source_snapshot_id
+               ) SELECT %s,competition_id,home_team_id,away_team_id,%s,
+                        home_goals,away_goals,source_provider_code,source_snapshot_id
+               FROM football.product_team_match_history WHERE fixture_id=%s""",
+            (candidate_fixture, candidate_kickoff, fixture_id),
+        )
+        assert connection.execute(
+            """SELECT fixture_id FROM football.product_eligible_fixture_history_at(
+                   statement_timestamp(),ARRAY[%s]::uuid[])""",
+            (candidate_fixture,),
+        ).fetchone() == (candidate_fixture,)
+    else:
+        connection.execute(
+            """INSERT INTO football.product_fixtures (
+                   fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,
+                   status,forecast_availability,updated_at,result_score_basis,identity_status
+               ) VALUES (%s,%s,%s,%s,%s,'SCHEDULED','NOT_ENOUGH_HISTORY',%s,
+                        'UNKNOWN','VERIFIED')""",
+            (
+                candidate_fixture,
+                competition_id,
+                home_team_id,
+                away_team_id,
+                candidate_kickoff,
+                acquired,
+            ),
+        )
     moved = replace(
         live,
         kickoff_at=candidate_kickoff,
@@ -646,17 +670,78 @@ def test_daily_ingestion_keeps_conflicting_match_mapping_for_review(
               AND source_snapshot_id=%s ORDER BY observed_at DESC LIMIT 1""",
         (moved.provider_match_id, snapshot_id),
     ).fetchone() == (None,)
+    history_snapshot = connection.execute(
+        """SELECT source_snapshot_id::text FROM football.product_team_match_history
+           WHERE fixture_id=%s""",
+        (candidate_fixture,),
+    ).fetchone()
     assert connection.execute(
-        """SELECT disposition,reason,candidate_fixture_id FROM
-             football.product_provider_mapping_decisions
+        """SELECT disposition,reason,candidate_fixture_id,evidence->>'candidate_fixture_id',
+                  evidence->>'candidate_history_source_snapshot_id'
+             FROM football.product_provider_mapping_decisions
             WHERE provider_code='pitchapi' AND provider_match_id=%s
               AND source_snapshot_id=%s ORDER BY observed_at DESC LIMIT 1""",
         (moved.provider_match_id, snapshot_id),
     ).fetchone() == (
         "CONTRADICTORY",
         "existing match mapping conflicts with exact fixture candidate",
-        candidate_fixture,
+        None if history_only else candidate_fixture,
+        str(candidate_fixture),
+        history_snapshot[0] if history_snapshot else None,
     )
+    assert connection.execute(
+        "SELECT fixture_id FROM football.product_fixtures WHERE fixture_id=%s", (candidate_fixture,)
+    ).fetchone() == (None if history_only else (candidate_fixture,))
+    assert sync._resolve_fixture(moved, snapshot_id) is None
+    assert connection.execute(
+        """SELECT count(*) FROM football.product_provider_mapping_decisions
+           WHERE provider_code='pitchapi' AND provider_match_id=%s AND source_snapshot_id=%s
+             AND disposition='CONTRADICTORY'""",
+        (moved.provider_match_id, snapshot_id),
+    ).fetchone() == (1,)
+
+    if history_only:
+        assert sync._resolve_fixture(moved) is None
+        with pytest.raises(ForeignKeyViolation) as error, connection.transaction():
+            sync._resolve_fixture(moved, uuid4())
+        assert error.value.diag.constraint_name == (
+            "product_provider_mapping_decisions_source_snapshot_id_fkey"
+        )
+
+        # Name-based matching finds the same history, but a conflicting score
+        # must stay unresolved without materializing a review target.
+        name_only = replace(
+            moved,
+            provider_match_id="m_NameOnly",
+            provider_competition_id="l_NoMapping",
+            status="FINISHED",
+            home_score=1,
+            away_score=0,
+        )
+        assert sync._resolve_fixture(name_only, snapshot_id) is None
+        decision = connection.execute(
+            """SELECT to_jsonb(d) FROM football.product_provider_mapping_decisions d
+               WHERE provider_code='pitchapi' AND provider_match_id=%s""",
+            (name_only.provider_match_id,),
+        ).fetchone()[0]
+        assert decision["reason"] == "finished score contradicts canonical result"
+        assert decision["candidate_fixture_id"] is None
+        assert decision["evidence"]["exact_candidates"] == [str(candidate_fixture)]
+        assert decision["evidence"]["candidate_history_source_snapshot_id"] == history_snapshot[0]
+        guidance = native_fixture_guidance(
+            "fixture",
+            {"decision": decision, "observation": {"source_snapshot_id": str(snapshot_id)}},
+        )
+        assert not any(
+            item["action"] == "RESOLVE_DUPLICATE" and item["eligible"]
+            for item in guidance["actions"]
+        )
+        assert (
+            connection.execute(
+                "SELECT 1 FROM football.product_fixtures WHERE fixture_id=%s", (candidate_fixture,)
+            ).fetchone()
+            is None
+        )
 
 
 def test_daily_ingestion_continues_when_retained_provisional_context_conflicts(
@@ -2038,14 +2123,17 @@ def _double_round_robin(
 
 
 def test_competition_first_discovery_admits_each_group_and_links_new_matches(
-    connection: Connection[Any], tmp_path: Path
+    connection: Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from football.product import identity_evidence
     from football.product.competition_discovery import (
         apply_plan,
         discover,
         reevaluate_affected,
     )
 
+    # Each group needs evidence from several kickoff batches to clear the same threshold.
+    monkeypatch.setattr(identity_evidence, "_FIXTURE_KICKOFF_BATCH_SIZE", 2)
     groups = {
         "Serie C Grp. A": ((138, "Serie C - Girone A"), GROUP_A + ((5005, 70107, "Pineto"),)),
         "Serie C Grp. B": ((942, "Serie C - Girone B"), GROUP_B + ((5006, 70108, "Trento"),)),
@@ -2099,6 +2187,34 @@ def test_competition_first_discovery_admits_each_group_and_links_new_matches(
     )
     assert reevaluate_affected(connection, tmp_path, plan) == {}
     assert resolved == expected
+
+    # A third label on the same native league remains inventory only.
+    (other,), other_snapshot = fotmob_daily(
+        fotmob,
+        [("Serie C Grp. B Women", [(9999, GROUP_A[0][1:], GROUP_A[1][1:])])],
+        SCOPED_KICKOFF + timedelta(hours=3),
+        SCOPED_KICKOFF,
+        (1, 0),
+    )
+    assert fotmob._store_observation(other, other_snapshot, None)
+    enqueue_seasons(fotmob, "147", ["2025/2026"])
+    coverage = history_coverage(connection)
+    assert {
+        row["competition"]: row["provider_fixtures"]
+        for row in coverage["provider_history_depth"]
+        if row["provider"] == "fotmob" and row["provider_competition_id"] == "147"
+    } == {"Serie C - Girone A": 6, "Serie C - Girone B": 6}
+    native = [
+        (row["provider_fixtures"], row["advertised_scopes"])
+        for row in coverage["provider_history_native_inventory"]
+        if row["provider"] == "fotmob" and row["provider_competition_id"] == "147"
+    ]
+    assert native == [(13, 1)]
+    assert all(
+        row["advertised_scopes"] == 0
+        for row in coverage["provider_history_depth"]
+        if row["provider"] == "fotmob" and row["provider_competition_id"] == "147"
+    )
 
 
 def _finished_with_history(

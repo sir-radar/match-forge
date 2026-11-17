@@ -10,7 +10,11 @@ const mock = `http://127.0.0.1:${process.env.MOCK_ADMIN_PORT ?? 58097}`;
 const cases = (page: Page) => page.getByRole("list", { name: "Resolution cases" });
 const row = (page: Page, text: string) => cases(page).getByRole("listitem").filter({ has: page.getByText(text, { exact: true }) });
 async function mockLog(reset = false) { return (await (await fetch(`${mock}/__log${reset ? "?reset" : ""}`)).json()) as string[]; }
-async function axe(page: Page) { expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]); }
+async function axe(page: Page) {
+  // Client navigation can render the case before the streamed title arrives.
+  await expect(page).toHaveTitle("Resolution Center | MatchForge");
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+}
 
 test("renders the overview and cases in the server response", async ({ request }, info) => {
   // The mock ignores kind, so it marks this project's requests in the shared log.
@@ -61,12 +65,15 @@ test("search is debounced and an empty match explains itself with Clear filters"
   const marker = `${info.project.name}-${Date.now()}`;
   await page.goto(`/admin/resolution?kind=${marker}`);
   await expect(row(page, "Club 2")).toBeVisible();
-  await page.getByRole("searchbox", { name: "Search", exact: true }).pressSequentially("Club 25", { delay: 20 });
+  const search = page.getByRole("searchbox", { name: "Search", exact: true });
+  // Key presses do not wait for the server-rendered input to become interactive.
+  await expect(search).toBeEnabled();
+  await search.pressSequentially("Club 25", { delay: 20 });
   await expect(page).toHaveURL(/q=Club\+25/);
   await expect(row(page, "Club 25")).toBeVisible();
   const searches = (await mockLog()).filter((entry) => entry.includes(marker) && entry.includes("q="));
   expect(searches.length).toBeLessThanOrEqual(2);
-  await page.getByRole("searchbox", { name: "Search", exact: true }).fill("no such club");
+  await search.fill("no such club");
   await expect(page.getByText("No results match the selected filters.")).toBeVisible();
   await page.getByRole("button", { name: "Clear filters" }).first().click();
   await expect(page.getByText("Showing 1–20 of 25")).toBeVisible();
@@ -88,9 +95,21 @@ for (const [term, title, detail] of [
 }
 
 test("keeps the last good results visible when a refresh fails", async ({ page }) => {
-  await page.goto("/admin/resolution");
-  await expect(row(page, "Club 2")).toBeVisible();
-  await page.getByRole("searchbox", { name: "Search", exact: true }).fill("__busy");
+  const clientScripts = Promise.withResolvers<void>();
+  await page.route("**/_next/static/**/*.js", async (route) => {
+    await clientScripts.promise;
+    await route.continue();
+  });
+  const search = page.getByRole("searchbox", { name: "Search", exact: true });
+  try {
+    await page.goto("/admin/resolution", { waitUntil: "commit" });
+    await expect(row(page, "Club 2")).toBeVisible();
+    await expect(search).toBeDisabled();
+  } finally {
+    clientScripts.resolve();
+  }
+  await search.fill("__busy");
+  await expect(page).toHaveURL(/q=__busy/);
   await expect(page.getByRole("main").getByRole("alert")).toContainText("Showing the last loaded results");
   await expect(row(page, "Club 2")).toBeVisible();
   await expect(page.getByText("These results may be out of date.")).toBeVisible();

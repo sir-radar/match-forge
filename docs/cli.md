@@ -138,8 +138,16 @@ For FotMob/PitchAPI, use the per-provider history actions in Admin Data Sync or
 `--provider-discovery-budget` and `--provider-scope-budget`. Closed seasons
 replay verified retained bytes by default. Advertised scopes without qualified
 identity or regulation scores cannot complete. Review per-provider unmatched
-and history-depth diagnostics with `history-coverage`. Repair existing
-provisional geography from retained bytes with
+and history-depth diagnostics with `history-coverage`. For a provider competition
+ID shared across several groups, each group counts only verified fixtures whose
+retained provider name agrees with the admitted scope. The report lists native
+fixture and season-request totals once in `provider_history_native_inventory`.
+When a native ID has scoped mappings, `identity-backlog` uses the observation's
+scope for duplicate review and holds cases with missing or conflicting scope.
+Both `identity-discovery` and `identity-backlog` read verified candidates in
+indexed exact-kickoff batches within one audit snapshot. They score evidence
+across all retained dates together; no individual batch can produce a plan.
+Repair existing provisional geography from retained bytes with
 `refresh-competition-geography --provider fotmob` or `--provider pitchapi`.
 These repairs do not fetch sources or refresh forecasts.
 
@@ -191,7 +199,10 @@ missing after kickoff one recovery path (for example
 counts by local date, provider, competition and status. `--from-date` and
 `--to-date` are calendar dates in `--time-zone` (default UTC); `--output`
 writes the per-fixture JSON. `--all-reasons` adds finished fixtures that lack a
-score basis or history.
+score basis or history. When replay of a retained final fails identity checks,
+recovery keeps that reason separate from score qualification. The audit uses
+refusals from the same provider that checked the retained observation or a
+later one.
 
 Rivalry maintenance (`uv run --locked python -m football.product.cli
 rivalry-maintenance`) imports `data/rivalries/registry-v1.json` (or `--registry PATH`),
@@ -296,6 +307,10 @@ uv run python -m football.product.cli external-contextual-backfill --limit 200
 
 The census reports per-source, competition and date classifications, the
 blind check against verified bindings and perturbed negative controls.
+An identity-only change also wakes open V1 and V2 policy decisions in the
+affected match window when older decisions did not list the fixture as a
+candidate. This retry uses the normal worker and does not extend that wakeup
+to finalized results or owner reviews.
 
 Before an operating rollout, keep a verified pre-change dump and compare the
 read-only audit against the isolated rehearsal. Apply the approved migration

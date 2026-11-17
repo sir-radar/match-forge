@@ -1132,7 +1132,8 @@ func (runner *CommandSyncRunner) Coverage(ctx context.Context) (Coverage, error)
 	var coverage Coverage
 	err := runner.pool.QueryRow(ctx, `
 		WITH eligible_history AS MATERIALIZED (
-            SELECT * FROM football.product_eligible_match_history WHERE known_at <= now()
+            SELECT home_team_id, away_team_id
+            FROM football.product_eligible_match_history WHERE known_at <= now()
         ), team_counts AS (
 			SELECT team_id, count(*) AS matches
 			FROM (
@@ -1140,28 +1141,51 @@ func (runner *CommandSyncRunner) Coverage(ctx context.Context) (Coverage, error)
 				UNION ALL
 				SELECT away_team_id AS team_id FROM eligible_history
 			) appearances GROUP BY team_id
+		), history_counts AS (
+			SELECT count(*) AS historical_matches,
+				count(DISTINCT competition_id) AS competitions_with_history,
+				count(*) FILTER (WHERE source_provider_code = 'fotmob') AS fotmob_history,
+				count(*) FILTER (WHERE source_provider_code = 'pitchapi') AS pitchapi_history
+			FROM football.product_team_match_history
+		), fixture_counts AS (
+			SELECT count(*) FILTER (WHERE identity_status = 'PROVISIONAL') AS provisional,
+				count(*) FILTER (WHERE status = 'SCHEDULED') AS scheduled,
+				count(*) FILTER (WHERE status = 'SCHEDULED'
+					AND forecast_availability = 'FORECAST_AVAILABLE') AS forecast_available,
+				count(*) FILTER (WHERE status = 'SCHEDULED'
+					AND forecast_availability = 'NOT_ENOUGH_HISTORY') AS not_enough_history,
+				count(*) FILTER (WHERE status IN ('LIVE', 'HALF_TIME', 'SUSPENDED', 'INTERRUPTED')
+					AND (home_score IS NULL OR away_score IS NULL)) AS missing_live_scores
+			FROM football.product_fixtures
+		), observation_counts AS (
+			SELECT count(DISTINCT (observation.provider_code, observation.provider_match_id))
+					FILTER (WHERE fixture.identity_status = 'VERIFIED') AS verified_matches,
+				count(*) FILTER (WHERE observation.provider_code = 'fotmob'
+					AND observation.canonical_fixture_id IS NOT NULL) AS fotmob_mapped,
+				count(*) FILTER (WHERE observation.provider_code = 'fotmob'
+					AND observation.canonical_fixture_id IS NULL) AS fotmob_unmapped,
+				count(*) FILTER (WHERE observation.provider_code = 'pitchapi'
+					AND observation.canonical_fixture_id IS NOT NULL) AS pitchapi_mapped,
+				count(*) FILTER (WHERE observation.provider_code = 'pitchapi'
+					AND observation.canonical_fixture_id IS NULL) AS pitchapi_unmapped
+			FROM football.product_provider_fixture_observations observation
+			LEFT JOIN football.product_fixtures fixture ON fixture.fixture_id = observation.canonical_fixture_id
 		)
 		SELECT
 			(SELECT count(*) FROM eligible_history),
-            (SELECT count(*) FROM football.product_team_match_history) -
-				(SELECT count(*) FROM eligible_history),
-            (SELECT count(*) FROM football.product_fixtures WHERE identity_status = 'PROVISIONAL'),
-            (SELECT count(DISTINCT (observation.provider_code, observation.provider_match_id))
-             FROM football.product_provider_fixture_observations observation
-             JOIN football.product_fixtures fixture ON fixture.fixture_id = observation.canonical_fixture_id
-             WHERE fixture.identity_status = 'VERIFIED'),
+			history_counts.historical_matches - (SELECT count(*) FROM eligible_history),
+			fixture_counts.provisional,
+			observation_counts.verified_matches,
             (SELECT count(*) FROM football.fixture_identity_resolutions
              WHERE active AND resolution_status IN
                  ('AMBIGUOUS_QUARANTINED', 'IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED')),
-			(SELECT count(*) FROM football.product_team_match_history),
-			(SELECT count(DISTINCT competition_id) FROM football.product_team_match_history),
+			history_counts.historical_matches,
+			history_counts.competitions_with_history,
 			(SELECT count(*) FROM team_counts WHERE matches >= 10),
 			(SELECT count(*) FROM team_counts WHERE matches < 10),
-			(SELECT count(*) FROM football.product_fixtures WHERE status = 'SCHEDULED'),
-			(SELECT count(*) FROM football.product_fixtures
-			 WHERE status = 'SCHEDULED' AND forecast_availability = 'FORECAST_AVAILABLE'),
-			(SELECT count(*) FROM football.product_fixtures
-			 WHERE status = 'SCHEDULED' AND forecast_availability = 'NOT_ENOUGH_HISTORY'),
+			fixture_counts.scheduled,
+			fixture_counts.forecast_available,
+			fixture_counts.not_enough_history,
 			(SELECT count(*) FROM football.product_forecast_refresh_work
 			 WHERE generation > completed_generation),
 			(SELECT count(*) FROM football.product_forecast_refresh_work
@@ -1174,27 +1198,20 @@ func (runner *CommandSyncRunner) Coverage(ctx context.Context) (Coverage, error)
 				 ORDER BY sync_type, finished_at DESC
 			 ) latest),
 			(SELECT count(*) FROM football.product_source_result_conflicts),
-			(SELECT count(*) FROM football.product_fixtures
-			 WHERE status IN ('LIVE', 'HALF_TIME', 'SUSPENDED', 'INTERRUPTED')
-			   AND (home_score IS NULL OR away_score IS NULL)),
-			(SELECT count(*) FROM football.product_provider_fixture_observations
-			 WHERE provider_code = 'fotmob' AND canonical_fixture_id IS NOT NULL),
-			(SELECT count(*) FROM football.product_provider_fixture_observations
-			 WHERE provider_code = 'fotmob' AND canonical_fixture_id IS NULL),
-			(SELECT count(*) FROM football.product_provider_fixture_observations
-			 WHERE provider_code = 'pitchapi' AND canonical_fixture_id IS NOT NULL),
-			(SELECT count(*) FROM football.product_provider_fixture_observations
-			 WHERE provider_code = 'pitchapi' AND canonical_fixture_id IS NULL),
-			(SELECT count(*) FROM football.product_team_match_history
-			 WHERE source_provider_code = 'fotmob'),
-			(SELECT count(*) FROM football.product_team_match_history
-			 WHERE source_provider_code = 'pitchapi'),
+			fixture_counts.missing_live_scores,
+			observation_counts.fotmob_mapped,
+			observation_counts.fotmob_unmapped,
+			observation_counts.pitchapi_mapped,
+			observation_counts.pitchapi_unmapped,
+			history_counts.fotmob_history,
+			history_counts.pitchapi_history,
 			COALESCE((SELECT requests_used FROM football.provider_request_budgets
 			 WHERE provider_code = 'api_football' AND window_date = CURRENT_DATE), 0),
 			COALESCE((SELECT remaining_requests FROM football.provider_request_budgets
 			 WHERE provider_code = 'api_football' AND window_date = CURRENT_DATE), -1),
 			COALESCE((SELECT exhausted FROM football.provider_request_budgets
 			 WHERE provider_code = 'api_football' AND window_date = CURRENT_DATE), false)
+		FROM history_counts CROSS JOIN fixture_counts CROSS JOIN observation_counts
 	`).Scan(
 		&coverage.EligibleHistory,
 		&coverage.ExcludedHistory,

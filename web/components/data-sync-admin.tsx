@@ -129,7 +129,7 @@ type AttentionProps = { runs: SyncRun[]; coverage: HistoricalCoverage | null; op
 function Attention({ runs, coverage, operations, recovery, waiting, now }: AttentionProps) {
   const items: AttentionItem[] = [];
   const overdue = typeof recovery?.summary.overdue === "number" ? recovery.summary.overdue : 0;
-  if (overdue > 0) items.push({ key: "results", text: `${overdue.toLocaleString("en-GB")} finished matches still have no result.`, href: "#result-recovery-title", action: "Retry unresolved results" });
+  if (overdue > 0) items.push({ key: "results", text: `Check results for ${plural(overdue, "overdue fixture")}.`, href: "#result-recovery-title", action: "Retry unresolved results" });
   const live = lastSuccess(runs, LIVE_TYPES);
   if (live?.finished_at && now !== null && now - Date.parse(live.finished_at) > 15 * 60_000) items.push({ key: "delayed", text: "Live updates have not succeeded in the last 15 minutes.", href: "/admin/live-sync", action: "Check Live Sync" });
   const review = (coverage?.identity_conflicts ?? 0) + (coverage?.source_conflicts ?? 0);

@@ -12,9 +12,10 @@ recommendations are applied, if at all, through the Resolution Center's reviewed
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from itertools import batched
 from typing import Any
 from uuid import UUID
 
@@ -28,6 +29,7 @@ MAX_ROUNDS = 10
 # Evidence without enough anchored matches never admits; it can only strengthen a review.
 MIN_UNANCHORED_SUPPORT = 4
 MIN_UNANCHORED_OPPONENTS = 3
+_FIXTURE_KICKOFF_BATCH_SIZE = 256
 
 
 @dataclass(frozen=True, slots=True)
@@ -448,11 +450,12 @@ WHERE p.code = %s AND m.valid_to IS NULL AND m.provider_competition_scope = ''
 
 _VERIFIED_FIXTURES = """
 SELECT f.fixture_id, f.competition_id,
-       football.product_fixture_team_at(f.fixture_id, f.home_team_id, statement_timestamp()),
-       football.product_fixture_team_at(f.fixture_id, f.away_team_id, statement_timestamp()),
+       football.product_fixture_team_at(f.fixture_id, f.home_team_id, %(knowledge_time)s),
+       football.product_fixture_team_at(f.fixture_id, f.away_team_id, %(knowledge_time)s),
        f.kickoff_at, f.status, f.home_score, f.away_score
 FROM football.product_fixtures f
-WHERE f.identity_status = 'VERIFIED' AND f.kickoff_at = ANY(%s)
+WHERE f.identity_status = 'VERIFIED' AND f.kickoff_at = ANY(%(kickoffs)s)
+ORDER BY f.kickoff_at, f.fixture_id
 """
 
 
@@ -481,10 +484,22 @@ def load_competition_mappings(
 def load_fixture_index(
     connection: Connection[Any], observations: Iterable[Observation]
 ) -> FixtureIndex:
-    kickoffs = sorted({item.kickoff_at for item in observations})
     return FixtureIndex(
-        VerifiedFixture(*row) for row in connection.execute(_VERIFIED_FIXTURES, (kickoffs,))
+        load_verified_fixtures(connection, (item.kickoff_at for item in observations))
     )
+
+
+def load_verified_fixtures(
+    connection: Connection[Any], kickoffs: Iterable[datetime]
+) -> Iterator[VerifiedFixture]:
+    """Read indexed exact-kickoff batches in the caller's single audit snapshot."""
+    clock = connection.execute("SELECT statement_timestamp()").fetchone()
+    assert clock is not None
+    for batch in batched(sorted(set(kickoffs)), _FIXTURE_KICKOFF_BATCH_SIZE, strict=False):
+        for row in connection.execute(
+            _VERIFIED_FIXTURES, {"knowledge_time": clock[0], "kickoffs": list(batch)}
+        ):
+            yield VerifiedFixture(*row)
 
 
 def by_team(observations: Iterable[Observation]) -> dict[str, list[Observation]]:
