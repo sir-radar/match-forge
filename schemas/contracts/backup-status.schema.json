@@ -221,6 +221,137 @@
         "pitr"
       ],
       "type": "object"
+    },
+    "wal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "stats_reset": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "active_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "generated_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "generated_bytes_per_day": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "active_growth_bytes_per_day": {
+          "type": "integer"
+        },
+        "min_wal_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_wal_bytes_soft_limit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "wal_keep_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_slot_wal_keep_bytes": {
+          "type": "integer",
+          "minimum": -1
+        },
+        "archive_mode": {
+          "enum": [
+            "off",
+            "on",
+            "always"
+          ]
+        },
+        "archive_method": {
+          "enum": [
+            "NONE",
+            "COMMAND",
+            "LIBRARY"
+          ]
+        },
+        "archive_status": {
+          "enum": [
+            "DISABLED",
+            "NOT_CONFIGURED",
+            "FAILING",
+            "PENDING",
+            "NOT_OBSERVED",
+            "ARCHIVING_OBSERVED"
+          ]
+        },
+        "archive_backlog": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "archive_failures": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "last_archive_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "last_archive_failure_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "replication_slots": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "inactive_retaining_slots": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "at_risk_slots": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_slot_retained_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "observed_at",
+        "stats_reset",
+        "active_bytes",
+        "generated_bytes",
+        "min_wal_bytes",
+        "max_wal_bytes_soft_limit",
+        "wal_keep_bytes",
+        "max_slot_wal_keep_bytes",
+        "archive_mode",
+        "archive_method",
+        "archive_status",
+        "archive_backlog",
+        "archive_failures",
+        "last_archive_at",
+        "last_archive_failure_at",
+        "replication_slots",
+        "inactive_retaining_slots",
+        "at_risk_slots",
+        "max_slot_retained_bytes"
+      ]
     }
   },
   "required": [

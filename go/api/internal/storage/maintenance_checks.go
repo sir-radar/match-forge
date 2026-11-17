@@ -15,6 +15,7 @@ type maintenanceContext struct {
 	m        *Manager
 	now      time.Time
 	inv      Inventory
+	wal      *WALObservation
 	findings []Finding
 }
 
@@ -35,7 +36,7 @@ func (m *Manager) maintenanceChecks(ctx context.Context, cadence string, now tim
 	var checks []func(context.Context) error
 	switch cadence {
 	case CadenceDaily:
-		checks = []func(context.Context) error{c.capacity, c.growth, c.abandoned, c.backupHealth}
+		checks = []func(context.Context) error{c.capacity, c.sampleWAL, c.growth, c.abandoned, c.backupHealth}
 	case CadenceWeekly:
 		checks = []func(context.Context) error{c.staleArtifacts, c.savings}
 	case CadenceMonthly:
@@ -46,6 +47,10 @@ func (m *Manager) maintenanceChecks(ctx context.Context, cadence string, now tim
 		if err := check(ctx); err != nil {
 			failures = append(failures, err)
 		}
+	}
+	if c.wal != nil {
+		c.walFindings()
+		measures["wal"] = c.wal
 	}
 	return measures, c.findings, errors.Join(failures...)
 }
@@ -86,12 +91,16 @@ func (c *maintenanceContext) growth(ctx context.Context) error {
 		return err
 	}
 	var previous struct {
-		ObservedAt    time.Time `json:"observed_at"`
-		PostgresBytes int64     `json:"postgres_bytes"`
-		HostFree      *int64    `json:"host_free_bytes"`
+		ObservedAt    time.Time       `json:"observed_at"`
+		PostgresBytes int64           `json:"postgres_bytes"`
+		HostFree      *int64          `json:"host_free_bytes"`
+		WAL           *WALObservation `json:"wal"`
 	}
 	if err = json.Unmarshal(raw, &previous); err != nil {
 		return err
+	}
+	if c.wal != nil {
+		c.wal.compare(previous.WAL)
 	}
 	days := c.now.Sub(previous.ObservedAt).Hours() / 24
 	if days <= 0 {

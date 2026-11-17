@@ -5,7 +5,7 @@ import { TableScroll } from "@/components/table-scroll";
 import type { SyncRun } from "@/lib/contracts";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { api, ApiError } from "@/lib/api";
-import { backupScopeLabel, releaseDecisionLabel, restoreLabel, type BackupAvailability, type BackupScope, type BackupView } from "@/lib/backup";
+import { backupScopeLabel, releaseDecisionLabel, restoreLabel, walArchiveLabel, type BackupAvailability, type BackupScope, type BackupView } from "@/lib/backup";
 
 const button = "rounded-sm border border-[var(--outline)] px-4 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--secondary)] disabled:cursor-not-allowed disabled:opacity-50";
 const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
@@ -150,9 +150,24 @@ function ReleaseReadinessPanel({ view }: { view: BackupView | null }) {
         {typeof exclusions === "number" && exclusions > 0 && ` · ${exclusions} excluded`}{typeof gaps === "number" && gaps > 0 && ` · ${gaps} unavailable`}</dd></div>
       <div><dt>Backup destination</dt><dd>{view?.availability.state === "READY" && view.availability.repository_unlocked
           ? "Available" : view?.availability.state === "DISCONNECTED" ? "Offline (drive disconnected)" : "Access not verified"}</dd></div>
-      <div><dt>Point-in-time recovery</dt><dd>{readiness?.pitr === "DISABLED" ? "Disabled at preflight" : "Not yet verified"}</dd></div>
+      <div><dt>Point-in-time recovery</dt><dd>{view?.wal ? view.wal.archive_status === "DISABLED" ? "Disabled at last WAL check" : "Not yet verified" : readiness?.pitr === "DISABLED" ? "Disabled at preflight" : "Not yet verified"}</dd></div>
+      <WALStats view={view} />
     </dl>
   </section>;
+}
+
+function WALStats({ view }: { view: BackupView | null }) {
+  const wal = view?.wal;
+  return <div><dt>PostgreSQL WAL</dt><dd>{wal ? <>
+    {bytes(wal.active_bytes)} active · {bytes(wal.max_wal_bytes_soft_limit)} soft target.
+    {wal.generated_bytes_per_day !== undefined && ` ${bytes(wal.generated_bytes_per_day)}/day generated.`}
+    {" "}{walArchiveLabel(wal.archive_status)}.
+    {wal.archive_backlog > 0 && ` ${wal.archive_backlog} waiting.`}
+    {wal.archive_failures > 0 && ` ${wal.archive_failures} failures since reset.`}
+    {wal.last_archive_at && ` Last archived ${date(wal.last_archive_at)}.`}
+    {wal.inactive_retaining_slots > 0 && ` ${wal.inactive_retaining_slots} inactive slots retaining WAL.`}
+    <span className="block">Measured {date(wal.observed_at)}.</span>
+  </> : "No WAL measurement recorded."}</dd></div>;
 }
 
 function BackupReminder({ view }: { view: BackupView | null }) {

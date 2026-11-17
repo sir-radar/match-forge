@@ -408,3 +408,22 @@ A failed or interrupted attempt cannot replace a successful restore point.
 New verified runs bind the PostgreSQL identity and the checksums of the
 read-back recovery manifest and its files. No release check schedules
 capture, verifies a new restore, changes retention, or prunes Restic.
+
+The daily report samples PostgreSQL WAL once, with a short query timeout. It
+records allocated segment bytes, configuration limits, cumulative generation,
+archive activity and backlog, and retained WAL for replication slots. The
+second comparable sample provides generation and active disk growth per day.
+The archive command or library name, slot names and filesystem paths are not
+published. Backup & Recovery reads the last stored sample and identifies its
+measurement time; status polling does not inspect WAL directories.
+
+Warnings can use owner-approved `maintenance.wal_active_warning_bytes`,
+`maintenance.wal_slot_warning_bytes` and
+`maintenance.wal_generation_warning_bytes_per_day`. Absent or zero values add no
+numeric warning. Inactive retaining slots, recent archive failures or missing
+archive destinations are reported independently of these thresholds. Existing
+storage reserve warnings still apply. Active bytes can exceed `max_wal_size`;
+it is a soft checkpoint target. The PostgreSQL role needs permission to use
+`pg_ls_waldir()` and, with archiving on, `pg_ls_archive_statusdir()`. An
+unavailable sample produces a warning and leaves the other storage checks
+available.

@@ -28,7 +28,8 @@ test("manual backup confirmation, progress, cancellation and accessible reflow",
   const readiness = page.getByRole("region", { name: "Release Readiness" });
   await expect(readiness).toContainText("Blocked");
   await expect(readiness).toContainText("Active storage work.");
-  await expect(readiness).toContainText("Disabled at preflight");
+  await expect(readiness).toContainText("Disabled at last WAL check");
+  await expect(readiness).toContainText("soft target");
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
   await page.screenshot({ path: testInfo.outputPath("backup-admin.png"), fullPage: true });
   await backup.focus(); await page.keyboard.press("Enter");

@@ -716,3 +716,25 @@ the delete. The scratch repository used 8,516 KiB; restore and promotion took
 capacity or restore closure. See the
 [PostgreSQL continuous archive guide](https://www.postgresql.org/docs/18/continuous-archiving.html)
 and [pgBackRest configuration reference](https://pgbackrest.org/configuration.html).
+
+### Archive retention proposal (inactive)
+
+Only the backup manager may expire physical backups or their archived WAL.
+Start with pgBackRest automatic expiration disabled. An approved retention plan
+must map each retained base or dependent backup to its timeline and continuous
+WAL range. Preserve the entire approved recovery window and any independently
+required replication or recovery dependency. Keep at least the approved number
+of separately verified chains; a backup count alone is not proof of coverage.
+
+Use the existing Storage Lifecycle scheduling and shared work exclusion. After
+a verified backup, compare the last passing isolated restores, repository
+verification and archive continuity with the proposed manager dry run. Block
+on unavailable or contradictory evidence, failed archiving, gaps, incomplete
+backup, interrupted restore, consumer dependencies, or another active mutation.
+Require a separate decision for the exact repository and retention policy before
+running pgBackRest expiration. Reverify both retained chains, their earliest and
+latest recoverable targets, and actual reclaimed bytes afterward. On failure,
+stop, retain the receipts, inspect and reverify; do not manually delete or infer
+continuity. Storage pressure never permits deleting active WAL or sole recovery
+copies. No physical archive, automatic expiration, or PITR claim is enabled by
+the WAL monitor.

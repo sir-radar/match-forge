@@ -29,7 +29,24 @@ export type ReleaseReadiness = {
   pitr: "DISABLED" | "UNVERIFIED";
 };
 export const releaseDecisionLabel = (decision: ReleaseReadiness["decision"]) => RELEASE_DECISIONS[decision];
-export type BackupView = { release_readiness?: ReleaseReadiness; availability: BackupAvailability; runs: SyncRun[]; last_verified: SyncRun | null; last_full_recovery: SyncRun | null; next_due_at: string | null; backup_age_seconds: number | null; reminder_due: boolean; safe_to_eject: boolean };
+const WAL_ARCHIVE_LABELS = {
+  DISABLED: "Disabled", NOT_CONFIGURED: "Archive destination missing", FAILING: "Archiving failed",
+  PENDING: "Waiting to archive", NOT_OBSERVED: "No successful archive observed",
+  ARCHIVING_OBSERVED: "Successful archiving observed",
+} as const;
+type WALObservation = {
+  observed_at: string;
+  active_bytes: number;
+  max_wal_bytes_soft_limit: number;
+  generated_bytes_per_day?: number;
+  archive_status: keyof typeof WAL_ARCHIVE_LABELS;
+  archive_backlog: number;
+  archive_failures: number;
+  inactive_retaining_slots: number;
+  last_archive_at: string | null;
+};
+export const walArchiveLabel = (status: WALObservation["archive_status"]) => WAL_ARCHIVE_LABELS[status];
+export type BackupView = { release_readiness?: ReleaseReadiness; wal?: WALObservation; availability: BackupAvailability; runs: SyncRun[]; last_verified: SyncRun | null; last_full_recovery: SyncRun | null; next_due_at: string | null; backup_age_seconds: number | null; reminder_due: boolean; safe_to_eject: boolean };
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid backup response");
@@ -151,10 +168,28 @@ function parseReleaseReadiness(value: unknown): ReleaseReadiness | undefined {
   return { decision: decision as ReleaseReadiness["decision"], risk, pitr, reason, observed_at: observedAt };
 }
 
+function parseWALObservation(value: unknown): WALObservation | undefined {
+  if (value === undefined) return undefined;
+  const item = object(value);
+  const observedAt = parseDueDate(item.observed_at), archive = text(item.archive_status);
+  if (!observedAt || !Object.hasOwn(WAL_ARCHIVE_LABELS, archive)) throw new Error("Invalid WAL observation");
+  return {
+    observed_at: observedAt,
+    active_bytes: count(item.active_bytes),
+    max_wal_bytes_soft_limit: count(item.max_wal_bytes_soft_limit),
+    generated_bytes_per_day: item.generated_bytes_per_day === undefined ? undefined : count(item.generated_bytes_per_day),
+    archive_status: archive as WALObservation["archive_status"],
+    archive_backlog: count(item.archive_backlog),
+    archive_failures: count(item.archive_failures),
+    inactive_retaining_slots: count(item.inactive_retaining_slots),
+    last_archive_at: parseDueDate(item.last_archive_at),
+  };
+}
+
 export function parseBackupView(value: unknown): BackupView {
   const root = object(value);
   const availability = parseAvailability(root.availability);
-  const result = { availability, release_readiness: parseReleaseReadiness(root.release_readiness), runs: parseRuns(root.runs), last_verified: parseVerified(root.last_verified, availability.scope), last_full_recovery: parseVerified(root.last_full_recovery, "FULL_RECOVERY"), next_due_at: parseDueDate(root.next_due_at), backup_age_seconds: root.backup_age_seconds === null ? null : count(root.backup_age_seconds), reminder_due: flag(root.reminder_due), safe_to_eject: flag(root.safe_to_eject) };
+  const result = { availability, release_readiness: parseReleaseReadiness(root.release_readiness), wal: parseWALObservation(root.wal), runs: parseRuns(root.runs), last_verified: parseVerified(root.last_verified, availability.scope), last_full_recovery: parseVerified(root.last_full_recovery, "FULL_RECOVERY"), next_due_at: parseDueDate(root.next_due_at), backup_age_seconds: root.backup_age_seconds === null ? null : count(root.backup_age_seconds), reminder_due: flag(root.reminder_due), safe_to_eject: flag(root.safe_to_eject) };
   validateEject(result);
   const hasPoint = !!result.last_verified || availability.prior_verified?.scope === availability.scope && !!availability.prior_verified;
   if (hasPoint !== (result.backup_age_seconds !== null) || hasPoint !== (result.next_due_at !== null)) throw new Error("Inconsistent recovery point age");

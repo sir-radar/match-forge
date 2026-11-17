@@ -27,5 +27,28 @@
   "backup_age_seconds": null,
   "reminder_due": true,
   "safe_to_eject": true,
-  "last_full_recovery": null
+  "last_full_recovery": null,
+  "wal": {
+    "observed_at": "2026-11-10T22:00:00Z",
+    "stats_reset": "2026-11-10T20:50:00Z",
+    "active_bytes": 150994944,
+    "generated_bytes": 300000000,
+    "generated_bytes_per_day": 1200000000,
+    "active_growth_bytes_per_day": -16777216,
+    "min_wal_bytes": 83886080,
+    "max_wal_bytes_soft_limit": 1073741824,
+    "wal_keep_bytes": 0,
+    "max_slot_wal_keep_bytes": -1,
+    "archive_mode": "off",
+    "archive_method": "NONE",
+    "archive_status": "DISABLED",
+    "archive_backlog": 0,
+    "archive_failures": 0,
+    "last_archive_at": null,
+    "last_archive_failure_at": null,
+    "replication_slots": 0,
+    "inactive_retaining_slots": 0,
+    "at_risk_slots": 0,
+    "max_slot_retained_bytes": 0
+  }
 }
