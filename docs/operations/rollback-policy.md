@@ -60,3 +60,30 @@ snapshot metadata without acquiring a repository lock or recopying verified
 payloads. Measured database restore time does not establish an end-to-end RTO.
 Preflight observes jobs and database locks at a point in time. Recheck under the
 existing release and shared-work controls immediately before authorized execution.
+
+## Record the decision and choose the recovery operation
+
+Run preflight before the existing operating release review. Retain its JSON in
+the protected release evidence directory alongside the compatibility proof and
+the owner decision. The JSON records both commit SHAs, the applied migration set,
+the risk, recovery-point identity and hashes of any supplied decision records.
+Record the adopted build SHA and applied migration set again after release.
+A ready result means another backup is unnecessary for that reviewed rollout;
+it does not replace the release decision. A blocked result cannot be used to
+proceed under this policy.
+
+1. **Application rollback.** Confirm the previous build still supports the
+   applied schema and current data formats, then use the existing service restart
+   procedure to restore that build. Keep PostgreSQL, registered files and valid
+   writes made after release. Stop if the earlier writer could reintroduce the
+   defect or the current schema is incompatible.
+2. **Migration recovery.** Prefer a rehearsed forward fix. Fence affected writers
+   and obtain separate approval for consequential steps. Do not run `goose down`
+   automatically. For an expand–migrate–contract change, rehearse old and new
+   application readers on the expanded schema before any contract step.
+3. **Data recovery.** Select the qualified point and scope for the incident,
+   confirm repository and independent key access, and restore to isolated
+   database and file roots first. Verify data, lineage and artifacts using
+   [the recovery runbook](../recovery.md). Review data written since capture
+   before choosing adoption. Operating replacement always needs a separate
+   owner decision.

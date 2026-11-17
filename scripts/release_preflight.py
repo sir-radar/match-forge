@@ -538,6 +538,28 @@ def qualify_recovery(
     )
 
 
+def recovery_operations(report: dict[str, Any]) -> dict[str, Any]:
+    ready = report["decision"] in {"READY_NO_NEW_BACKUP", "READY_WITH_WARNINGS"}
+    classification = report.get("classification", {})
+    return {
+        "application_rollback": {
+            "commit": classification.get("deployed_sha") if ready else None,
+            "preserve_database_writes": True,
+            "requires_compatible_current_schema": True,
+            "requires_existing_operating_approval": True,
+        },
+        "migration_recovery": {
+            "strategy": "REHEARSED_ROLL_FORWARD",
+            "automatic_reverse_migration": False,
+            "requires_separate_approval": True,
+        },
+        "data_recovery": {
+            "strategy": "QUALIFIED_POINT_AND_ISOLATED_RESTORE",
+            "requires_separate_approval": True,
+        },
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", required=True)
@@ -565,6 +587,7 @@ def main() -> None:
             "Required operating observations or evidence could not be verified.",
             "Check the operating API, database, storage, backup settings and private evidence.",
         )
+    report["recovery_operations"] = recovery_operations(report)
     if args.json:
         print(json.dumps(report, sort_keys=True))
     else:
