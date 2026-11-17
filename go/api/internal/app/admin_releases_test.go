@@ -3,12 +3,14 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +116,48 @@ func TestReleaseStateRejectsUnsafeFilesAndExplainsAbsence(t *testing.T) {
 	}
 }
 
+func TestReleaseHistoryPages(t *testing.T) {
+	state := releaseState{Releases: make([]ReleaseRecord, 51)}
+	for i := range state.Releases {
+		state.Releases[i] = ReleaseRecord{ReleaseID: fmt.Sprintf("r%d", i+1), Kind: "MERGE"}
+	}
+	body, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		page, wantPage, count, first int
+	}{
+		{0, 0, 50, 51},
+		{1, 1, 20, 51},
+		{2, 2, 20, 31},
+		{3, 3, 10, 11},
+		{99, 3, 10, 11},
+	} {
+		t.Run(fmt.Sprint(test.page), func(t *testing.T) {
+			view := projectReleases(body, "", time.Time{})
+			view.paginateHistory(test.page)
+			wantRows := make([]ReleaseRecord, test.count)
+			for i := range wantRows {
+				wantRows[i] = state.Releases[test.first-1-i]
+			}
+			if !reflect.DeepEqual(view.Releases, wantRows) {
+				t.Fatalf("unexpected history for page %d: %+v", test.page, view.Releases)
+			}
+			if view.LatestMerged == nil || view.LatestMerged.ReleaseID != "r51" {
+				t.Fatalf("unexpected latest merge: %+v", view.LatestMerged)
+			}
+			var wantPage *Pagination
+			if test.wantPage > 0 {
+				wantPage = &Pagination{Page: test.wantPage, PageSize: 20, TotalItems: 50, TotalPages: 3}
+			}
+			if !reflect.DeepEqual(view.Pagination, wantPage) {
+				t.Fatalf("pagination = %+v, want %+v", view.Pagination, wantPage)
+			}
+		})
+	}
+}
+
 func TestReleaseRoutesAreAdminOnlyAndStreamChanges(t *testing.T) {
 	root, serving := t.TempDir(), strings.Repeat("a", 40)
 	writeReleaseState(t, root, serving, time.Now().UTC().Format(time.RFC3339))
@@ -129,13 +173,13 @@ func TestReleaseRoutesAreAdminOnlyAndStreamChanges(t *testing.T) {
 	if recorder.Code != http.StatusForbidden {
 		t.Fatalf("foreign origin: %d", recorder.Code)
 	}
-	allowed := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/v1/admin/releases", nil)
+	allowed := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/v1/admin/releases?page=1", nil)
 	allowed.RemoteAddr = "127.0.0.1:12345"
 	allowed.Header.Set("Origin", "http://127.0.0.1:3000")
 	recorder = httptest.NewRecorder()
 	application.Handler().ServeHTTP(recorder, allowed)
 	var view ReleaseView
-	if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &view) != nil || !view.Installed {
+	if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &view) != nil || !view.Installed || view.Pagination == nil || view.Pagination.PageSize != 20 {
 		t.Fatalf("releases: %d %s", recorder.Code, recorder.Body.String())
 	}
 
@@ -144,7 +188,7 @@ func TestReleaseRoutesAreAdminOnlyAndStreamChanges(t *testing.T) {
 	t.Cleanup(func() { releaseStreamCheck = previousCheck })
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	stream := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+releaseStreamPath, nil).WithContext(ctx)
+	stream := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+releaseStreamPath+"?page=2", nil).WithContext(ctx)
 	recorder = httptest.NewRecorder()
 	go func() {
 		time.Sleep(60 * time.Millisecond)
@@ -153,7 +197,7 @@ func TestReleaseRoutesAreAdminOnlyAndStreamChanges(t *testing.T) {
 		_ = os.Chtimes(filepath.Join(root, releaseStatePath), later, later)
 	}()
 	application.releaseEvents(recorder, stream)
-	if recorder.Header().Get("Content-Type") != "text/event-stream" || strings.Count(recorder.Body.String(), "event: release\n") != 2 {
+	if recorder.Header().Get("Content-Type") != "text/event-stream" || strings.Count(recorder.Body.String(), `"pagination":{"page":1,"page_size":20,"total_items":2,"total_pages":1}`) != 2 {
 		t.Fatalf("stream: %q", recorder.Body.String())
 	}
 }
