@@ -17,7 +17,7 @@ test("manual backup confirmation, progress, cancellation and accessible reflow",
       requestId = route.request().postDataJSON().request_id;
       status = "QUEUED"; submissions++; await route.fulfill({ status: 202, json: run() }); return;
     }
-    await route.fulfill({ json: { ...fixture, runs: status ? [run()] : [], safe_to_eject: !status } });
+    await route.fulfill({ json: { ...fixture, runs: status ? [run()] : [], safe_to_eject: !status, release_readiness: { decision: "BLOCKED", risk: "HIGH", observed_at: "2026-11-17T01:00:00Z", reason: "Active storage work.", pitr: "DISABLED" } } });
   });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/admin/backup");
@@ -25,6 +25,10 @@ test("manual backup confirmation, progress, cancellation and accessible reflow",
   const backup = page.getByRole("button", { name: "Back Up Now" });
   await expect(backup).toBeEnabled();
   expect(submissions).toBe(0);
+  const readiness = page.getByRole("region", { name: "Release Readiness" });
+  await expect(readiness).toContainText("Blocked");
+  await expect(readiness).toContainText("Active storage work.");
+  await expect(readiness).toContainText("Disabled at preflight");
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
   await page.screenshot({ path: testInfo.outputPath("backup-admin.png"), fullPage: true });
   await backup.focus(); await page.keyboard.press("Enter");

@@ -5,7 +5,7 @@ import { TableScroll } from "@/components/table-scroll";
 import type { SyncRun } from "@/lib/contracts";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { api, ApiError } from "@/lib/api";
-import { backupScopeLabel, restoreLabel, type BackupAvailability, type BackupScope, type BackupView } from "@/lib/backup";
+import { backupScopeLabel, releaseDecisionLabel, restoreLabel, type BackupAvailability, type BackupScope, type BackupView } from "@/lib/backup";
 
 const button = "rounded-sm border border-[var(--outline)] px-4 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--secondary)] disabled:cursor-not-allowed disabled:opacity-50";
 const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
@@ -108,13 +108,14 @@ export function BackupAdmin({ initial, initialError = null }: { initial: BackupV
   const state = useBackupState(initial, initialError);
   const { view, statusError, actionError, busy, notice, notification } = state;
   return <div className="page sync-admin space-y-6">
-    <header className="page-heading"><div><small>Local operations</small><h1>Backup &amp; Recovery</h1><p>Encrypted recovery points on your external drive. Every backup starts with your confirmation.</p></div></header>
+    <header className="page-heading"><div><small>Local operations</small><h1>Backup &amp; Recovery</h1><p>Encrypted recovery points on your external drive. Manual backups require confirmation.</p></div></header>
     {statusError && <div className={panel}><p role="alert">{statusError}</p>{view && <p>Showing the last successful check. Refresh status before starting a backup or ejecting the drive.</p>}</div>}
     {actionError && <p role="alert" className={panel}>{actionError}</p>}
     <p role="status" aria-live="polite" tabIndex={-1} ref={notification}>{notice || (busy ? "Checking backup status…" : "")}</p>
     <BackupReminder view={view} />
+    <ReleaseReadinessPanel view={view} />
     <BackupCoverage view={view} />
-    <p>Monthly manual backups may leave about a month of changes without an external recovery point. The previously desired 24-hour protection target is not guaranteed. Make an extra manual backup before significant migrations or maintenance.</p>
+    <p>Monthly backups may leave about a month of changes without an external recovery point. The previously desired 24-hour protection target is not guaranteed. Use release preflight to check whether the planned change needs a new verified backup.</p>
     <div className="grid gap-5 md:grid-cols-2">
       {view && <BackupDrivePanel availability={view.availability} />}
       <BackupLatestPanel view={view} />
@@ -126,6 +127,32 @@ export function BackupAdmin({ initial, initialError = null }: { initial: BackupV
     <BackupHistory view={view} />
     <details className={panel}><summary>Recovering on another Mac</summary><p>Retain the recovery password separately from this Mac. Install the pinned tools, authenticate the enrolled repository, restore a selected recovery point into new storage, and run the isolated database restore procedure in the operator recovery guide. Keep the operating database untouched until a separately approved recovery.</p><p>Normal MatchForge use does not require the external drive. Connecting it never starts a backup. Reminders follow the configured recovery policy and reset after a verified backup of that scope.</p></details>
   </div>;
+}
+
+function ReleaseReadinessPanel({ view }: { view: BackupView | null }) {
+  const readiness = view?.release_readiness;
+  const { summary } = selectedBackupSummary(view);
+  const age = view?.backup_age_seconds;
+  const exclusions = summary && "excluded_dependencies" in summary ? summary.excluded_dependencies : null;
+  const gaps = summary?.unavailable_dependencies;
+  return <section className={panel} aria-labelledby="release-readiness">
+    <h2 id="release-readiness">Release Readiness</h2>
+    {readiness ? <>
+      <p><strong>{releaseDecisionLabel(readiness.decision)}</strong> · {readiness.risk.toLowerCase()} risk</p>
+      <p>{readiness.reason}</p>
+      <p>Recorded {date(readiness.observed_at)}. Rerun preflight before an operating release.</p>
+    </> : <p>{view ? "No release assessment recorded. Run preflight for the planned release." : "Release readiness unavailable. Retry backup status."}</p>}
+    <dl className="mt-3 grid gap-3 sm:grid-cols-2">
+      <div><dt>Verified recovery point</dt><dd>{summary ? backupScopeLabel(summary.scope) : "Not recorded"}</dd>
+        {summary && <dd>Captured {date(summary.captured_at)}{age == null ? "" : ` · ${Math.floor(age / 86400)} days old`}</dd>}</div>
+      <div><dt>Isolated restore</dt><dd>{summary ? `Verified ${date(summary.verified_at)}` : "Not recorded"}</dd></div>
+      <div><dt>Recovery limitations</dt><dd>{summary?.full_recovery === true ? "Full recovery verified at capture" : "Full recovery has not been verified for this point"}
+        {typeof exclusions === "number" && exclusions > 0 && ` · ${exclusions} excluded`}{typeof gaps === "number" && gaps > 0 && ` · ${gaps} unavailable`}</dd></div>
+      <div><dt>Backup destination</dt><dd>{view?.availability.state === "READY" && view.availability.repository_unlocked
+          ? "Available" : view?.availability.state === "DISCONNECTED" ? "Offline (drive disconnected)" : "Access not verified"}</dd></div>
+      <div><dt>Point-in-time recovery</dt><dd>{readiness?.pitr === "DISABLED" ? "Disabled at preflight" : "Not yet verified"}</dd></div>
+    </dl>
+  </section>;
 }
 
 function BackupReminder({ view }: { view: BackupView | null }) {

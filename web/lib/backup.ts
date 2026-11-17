@@ -14,7 +14,22 @@ export const restoreLabel = (scope: unknown, fullRecovery: unknown) =>
 type BackupPoint = { scope: BackupScope; snapshot_id: string; captured_at: string; verified_at: string; full_recovery: boolean; unavailable_dependencies: number; logical_bytes: number; data_added_packed_bytes: number; repository_file_bytes: number; volume_free_space_change_bytes?: number };
 type BackupDrive = { volume_uuid: string; filesystem: string; filesystem_encrypted: boolean; free_bytes: number; capacity_bytes: number };
 export type BackupAvailability = { scope?: BackupScope; known_unavailable_dependencies: number | null; prior_verified: BackupPoint | null; unavailable_sha256: string | null; governed_sha256: string | null; excluded_dependencies: number | null; state: string; message: string; drive?: BackupDrive; repository_unlocked: boolean; referenced_files: number; referenced_bytes: number; estimated_staging_bytes: number; impact: string };
-export type BackupView = { availability: BackupAvailability; runs: SyncRun[]; last_verified: SyncRun | null; last_full_recovery: SyncRun | null; next_due_at: string | null; backup_age_seconds: number | null; reminder_due: boolean; safe_to_eject: boolean };
+const RELEASE_DECISIONS = {
+  READY_NO_NEW_BACKUP: "Existing recovery point eligible",
+  READY_WITH_WARNINGS: "Eligible with warnings",
+  VERIFIED_PRECHANGE_BACKUP_REQUIRED: "Verified pre-change backup required",
+  OWNER_APPROVAL_REQUIRED: "Owner approval required",
+  BLOCKED: "Blocked",
+} as const;
+export type ReleaseReadiness = {
+  decision: keyof typeof RELEASE_DECISIONS;
+  risk: "LOW" | "MODERATE" | "HIGH" | "UNKNOWN";
+  observed_at: string;
+  reason: string;
+  pitr: "DISABLED" | "UNVERIFIED";
+};
+export const releaseDecisionLabel = (decision: ReleaseReadiness["decision"]) => RELEASE_DECISIONS[decision];
+export type BackupView = { release_readiness?: ReleaseReadiness; availability: BackupAvailability; runs: SyncRun[]; last_verified: SyncRun | null; last_full_recovery: SyncRun | null; next_due_at: string | null; backup_age_seconds: number | null; reminder_due: boolean; safe_to_eject: boolean };
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid backup response");
@@ -124,10 +139,22 @@ function validateEject(view: BackupView): void {
   if (view.safe_to_eject && (view.availability.state !== "READY" || !view.availability.repository_unlocked || view.runs.some((run) => ["RUNNING", "QUEUED"].includes(run.status)))) throw new Error("Inconsistent safe-to-eject status");
 }
 
+function parseReleaseReadiness(value: unknown): ReleaseReadiness | undefined {
+  if (value === undefined) return undefined;
+  const item = object(value);
+  const decision = text(item.decision), risk = text(item.risk), pitr = text(item.pitr);
+  const observedAt = parseDueDate(item.observed_at), reason = text(item.reason);
+  if (!Object.hasOwn(RELEASE_DECISIONS, decision) ||
+      (risk !== "LOW" && risk !== "MODERATE" && risk !== "HIGH" && risk !== "UNKNOWN") ||
+      (pitr !== "DISABLED" && pitr !== "UNVERIFIED") ||
+      !observedAt || !reason || reason.length > 180) throw new Error("Invalid release assessment");
+  return { decision: decision as ReleaseReadiness["decision"], risk, pitr, reason, observed_at: observedAt };
+}
+
 export function parseBackupView(value: unknown): BackupView {
   const root = object(value);
   const availability = parseAvailability(root.availability);
-  const result = { availability, runs: parseRuns(root.runs), last_verified: parseVerified(root.last_verified, availability.scope), last_full_recovery: parseVerified(root.last_full_recovery, "FULL_RECOVERY"), next_due_at: parseDueDate(root.next_due_at), backup_age_seconds: root.backup_age_seconds === null ? null : count(root.backup_age_seconds), reminder_due: flag(root.reminder_due), safe_to_eject: flag(root.safe_to_eject) };
+  const result = { availability, release_readiness: parseReleaseReadiness(root.release_readiness), runs: parseRuns(root.runs), last_verified: parseVerified(root.last_verified, availability.scope), last_full_recovery: parseVerified(root.last_full_recovery, "FULL_RECOVERY"), next_due_at: parseDueDate(root.next_due_at), backup_age_seconds: root.backup_age_seconds === null ? null : count(root.backup_age_seconds), reminder_due: flag(root.reminder_due), safe_to_eject: flag(root.safe_to_eject) };
   validateEject(result);
   const hasPoint = !!result.last_verified || availability.prior_verified?.scope === availability.scope && !!availability.prior_verified;
   if (hasPoint !== (result.backup_age_seconds !== null) || hasPoint !== (result.next_due_at !== null)) throw new Error("Inconsistent recovery point age");

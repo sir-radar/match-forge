@@ -176,6 +176,51 @@
     },
     "safe_to_eject": {
       "type": "boolean"
+    },
+    "release_readiness": {
+      "additionalProperties": false,
+      "properties": {
+        "decision": {
+          "enum": [
+            "READY_NO_NEW_BACKUP",
+            "READY_WITH_WARNINGS",
+            "VERIFIED_PRECHANGE_BACKUP_REQUIRED",
+            "OWNER_APPROVAL_REQUIRED",
+            "BLOCKED"
+          ]
+        },
+        "risk": {
+          "enum": [
+            "LOW",
+            "MODERATE",
+            "HIGH",
+            "UNKNOWN"
+          ]
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "pitr": {
+          "enum": [
+            "DISABLED",
+            "UNVERIFIED"
+          ]
+        }
+      },
+      "required": [
+        "decision",
+        "risk",
+        "observed_at",
+        "reason",
+        "pitr"
+      ],
+      "type": "object"
     }
   },
   "required": [

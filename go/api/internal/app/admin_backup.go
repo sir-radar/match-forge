@@ -62,6 +62,7 @@ type backupPoint struct {
 }
 
 type BackupView struct {
+	ReleaseReadiness *ReleaseReadiness  `json:"release_readiness,omitempty"`
 	Availability     BackupAvailability `json:"availability"`
 	Runs             []SyncRun          `json:"runs"`
 	LastVerified     *SyncRun           `json:"last_verified"`
@@ -78,6 +79,7 @@ type backupInspector interface {
 
 func (runner *CommandSyncRunner) BackupView(ctx context.Context, preview bool) (BackupView, error) {
 	view := BackupView{Runs: []SyncRun{}}
+	view.ReleaseReadiness = readReleaseReadiness(runner.repoRoot, buildCommitSHA, time.Now())
 	availability, err := runner.inspectBackup(ctx, preview)
 	if err != nil {
 		return view, err
@@ -161,6 +163,7 @@ func hideBackupDiagnostics(run *SyncRun) {
 	}
 	run.LogPath = nil
 	delete(run.Summary, "errors")
+	delete(run.Summary, "capture_evidence")
 	if run.Status == "FAILED" && run.ErrorMessage != nil {
 		message := "Backup did not finish. Review preflight and retry manually."
 		run.ErrorMessage = &message
