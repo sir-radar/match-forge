@@ -309,6 +309,9 @@ type RecoverySignal struct {
 	Conflict bool
 	Identity bool
 	Window   bool
+	// Exhausted is true when every checked provider reached the recovery horizon
+	// without a final (RESULT_UNAVAILABLE). Elapsed time still never produces a result.
+	Exhausted bool
 }
 
 // lifecycleState derives the presentation state and, for a blocked recovery, why.
@@ -349,6 +352,8 @@ func overdueState(recovery *RecoverySignal) (string, string) {
 		return lifecycleRecoveryBlocked, "IDENTITY_BLOCKED"
 	case recovery.Conflict:
 		return lifecycleRecoveryBlocked, "CONFLICTING_EVIDENCE"
+	case recovery.Exhausted:
+		return lifecycleRecoveryBlocked, "RESULT_UNAVAILABLE"
 	case recovery.Window:
 		return lifecycleRecoveryBlocked, "PROVIDER_RESTRICTED"
 	case recovery.Checks > 0:

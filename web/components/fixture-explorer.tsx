@@ -156,6 +156,7 @@ const blockerNotes: Record<RecoveryBlocker, string> = {
   CONFLICTING_EVIDENCE: "sources disagree",
   PROVIDER_RESTRICTED: "provider window closed",
   EVIDENCE_UNQUALIFIED: "result not verified",
+  RESULT_UNAVAILABLE: "result unavailable",
 };
 
 function fixtureStateLabel(fixture: Fixture, now: number) {

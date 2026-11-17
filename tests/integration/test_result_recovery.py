@@ -167,6 +167,11 @@ class ApiFootballWorld:
 
 
 OLD = datetime(2026, 10, 9, 23, 50, tzinfo=UTC)
+# Outside API-Football's one-day window but inside the 14-day recovery horizon, for
+# tests of retry scheduling. OLD is past both the horizon and the correction schedule.
+RETRYING = (datetime.now(UTC) - timedelta(days=5)).replace(
+    hour=23, minute=50, second=0, microsecond=0
+)
 
 
 def test_dates_outside_the_provider_window_spend_no_request(
@@ -174,7 +179,7 @@ def test_dates_outside_the_provider_window_spend_no_request(
 ) -> None:
     recent = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(hours=5)
     world = ApiFootballWorld(
-        recovery_connection, tmp_path, monkeypatch, {811: (OLD, "NS"), 812: (recent, "NS")}
+        recovery_connection, tmp_path, monkeypatch, {811: (RETRYING, "NS"), 812: (recent, "NS")}
     )
     world.finish(812, 1, 0)
 
@@ -198,7 +203,7 @@ def test_dates_outside_the_provider_window_spend_no_request(
 def test_provider_plan_refusal_is_a_durable_scope_disposition(
     recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    world = ApiFootballWorld(recovery_connection, tmp_path, monkeypatch, {821: (OLD, "NS")})
+    world = ApiFootballWorld(recovery_connection, tmp_path, monkeypatch, {821: (RETRYING, "NS")})
     refusal = (
         "API-Football rejected /fixtures: {'plan': 'Free plans do not have access to this "
         "date, try from 2026-11-13 to 2026-11-15.'}"
@@ -226,7 +231,7 @@ def test_result_queue_reports_current_route_evidence(
     recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     connection = recovery_connection
-    world = ApiFootballWorld(connection, tmp_path, monkeypatch, {811: (OLD, "NS")})
+    world = ApiFootballWorld(connection, tmp_path, monkeypatch, {811: (RETRYING, "NS")})
     fixture = world.fixture(811)
     world.run(window_days=1)
     assert results_page(connection, {})["items"][0]["status"] == "PROVIDER_WINDOW_EXPIRED"
@@ -379,12 +384,12 @@ def test_a_held_provider_still_replays_evidence_and_classifies_every_date(
     """A hold suppresses requests only (15 November: a held API-Football reselected the
     same eight dates every run, and 90 verified fixtures were never checked)."""
     recent = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(hours=5)
-    retained = OLD + timedelta(days=1)
+    retained = RETRYING + timedelta(days=1)
     world = ApiFootballWorld(
         recovery_connection,
         tmp_path,
         monkeypatch,
-        {861: (recent, "NS"), 862: (OLD, "NS"), 863: (retained, "NS")},
+        {861: (recent, "NS"), 862: (RETRYING, "NS"), 863: (retained, "NS")},
     )
     world.finish(863, 2, 2)
     world.sync._record_response(
@@ -733,23 +738,23 @@ def test_untrusted_provider_entities_are_never_discovered(
 def test_manual_requests_bypass_internal_schedule_and_report_outcomes(
     recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    world = ApiFootballWorld(recovery_connection, tmp_path, monkeypatch, {802: (OLD, "NS")})
+    world = ApiFootballWorld(recovery_connection, tmp_path, monkeypatch, {802: (RETRYING, "NS")})
     fixture = world.fixture(802)
 
     first = world.run()
     assert first["outcomes"] == {"NOT_YET_PUBLISHED": 1} and first["recovered"] == 0
-    assert first["successful_requests"] == 1 and world.calls == [OLD.date()]
+    assert first["successful_requests"] == 1 and world.calls == [RETRYING.date()]
     outcome, _purpose, _attempts, _checked, following, _never = world.state(802)
     assert outcome == "NOT_YET_PUBLISHED" and following > datetime.now(UTC)
     # Ordinary schedule: an immediate automatic run selects nothing.
     assert world.run()["selected_dates"] == 0 and len(world.calls) == 1
 
     # An operator's date request is not blocked by the background check.
-    by_date = world.run(day=OLD.date())
+    by_date = world.run(day=RETRYING.date())
     assert by_date["outcomes"] == {"NOT_YET_PUBLISHED": 1} and len(world.calls) == 2
     assert world.state(802)[2] == 2  # same outcome, second attempt
     summary = summarize_recovery(
-        recovery_connection, RecoveryRequest(4, OLD.date()), {"api_football": by_date}, {}
+        recovery_connection, RecoveryRequest(4, RETRYING.date()), {"api_football": by_date}, {}
     )
     assert summary["status"] == "COMPLETED" and summary["recovered"] == 0
 
@@ -773,9 +778,10 @@ def test_manual_requests_bypass_internal_schedule_and_report_outcomes(
         recovery_connection, RecoveryRequest(4, None, fixture), {"api_football": recovered}, {}
     )
     assert (summary["status"], summary["request_outcome"]) == ("COMPLETED", "RECOVERED")
-    # Older than the last correction check: no further automatic downloads.
+    # A recovered result moves to the correction schedule: its next check is the
+    # 7-day offset from kickoff, so an immediate automatic run downloads nothing.
     state = world.state(802)
-    assert state[1] == "CORRECTION" and state[5] is True
+    assert state[1] == "CORRECTION" and state[4] == RETRYING + timedelta(days=7)
     assert world.run()["selected_dates"] == 0 and len(world.calls) == 4
 
     missing = uuid4()
@@ -795,17 +801,17 @@ def test_manual_requests_bypass_internal_schedule_and_report_outcomes(
 def test_newly_eligible_fixture_is_not_suppressed_by_checked_date_or_midnight(
     recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    late = OLD - timedelta(hours=2)
-    after_midnight = OLD + timedelta(minutes=20)  # next UTC date
+    late = RETRYING - timedelta(hours=2)
+    after_midnight = RETRYING + timedelta(minutes=20)  # next UTC date
     world = ApiFootballWorld(
         recovery_connection,
         tmp_path,
         monkeypatch,
-        {802: (OLD, "NS"), 803: (late, "CANC"), 804: (after_midnight, "NS")},
+        {802: (RETRYING, "NS"), 803: (late, "CANC"), 804: (after_midnight, "NS")},
     )
     first = world.run()
     # One shared request per UTC date; the cancelled fixture is not a candidate.
-    assert sorted(world.calls) == [OLD.date(), after_midnight.date()]
+    assert sorted(world.calls) == [RETRYING.date(), after_midnight.date()]
     assert first["outcomes"] == {"NOT_YET_PUBLISHED": 2}
     checked = world.state(802)
 
@@ -817,7 +823,7 @@ def test_newly_eligible_fixture_is_not_suppressed_by_checked_date_or_midnight(
     recovery_connection.commit()
     world.finish(803, 1, 1)
     second = world.run()
-    assert world.calls[2:] == [OLD.date()]
+    assert world.calls[2:] == [RETRYING.date()]
     assert second["outcomes"] == {"RECOVERED": 1}
     assert recovery_connection.execute(
         "SELECT status,home_score,away_score FROM football.product_fixtures WHERE fixture_id=%s",
@@ -1048,3 +1054,73 @@ def test_api_football_retained_response_recovers_without_a_request(
         "SELECT count(*) FROM football.product_match_history_decisions WHERE fixture_id=%s",
         (fixture,),
     ).fetchone() == (1,)
+
+
+def test_recovery_stops_at_the_horizon_and_wakes_for_new_evidence(
+    recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fixture stuck LIVE past the horizon becomes unavailable, never scored."""
+    stale = (datetime.now(UTC) - timedelta(days=15)).replace(minute=0, second=0, microsecond=0)
+    world = ApiFootballWorld(recovery_connection, tmp_path, monkeypatch, {891: (stale, "2H")})
+    fixture = world.fixture(891)
+    before = recovery_connection.execute(
+        "SELECT status,home_score,away_score FROM football.product_fixtures WHERE fixture_id=%s",
+        (fixture,),
+    ).fetchone()
+    recovery_connection.commit()
+
+    report = world.run(window_days=1)
+    # Outside the provider window: no request, and the date refusal is final.
+    assert world.calls == [] and report["unavailable"] == 1 and report["failed"] == 0
+    outcome, purpose, _attempts, _checked, _following, never = world.state(891)
+    assert (outcome, purpose, never) == ("RESULT_UNAVAILABLE", "RECOVERY", True)
+    detail = recovery_connection.execute(
+        "SELECT detail FROM football.product_result_recovery_state WHERE fixture_id=%s",
+        (fixture,),
+    ).fetchone()
+    assert detail is not None and detail[0].startswith(
+        "PROVIDER_UNAVAILABLE: OUTSIDE_PROVIDER_DATE_WINDOW"
+    )
+    # The stored status and score are untouched; elapsed time never produces a result.
+    assert (
+        recovery_connection.execute(
+            "SELECT status,home_score,away_score FROM football.product_fixtures "
+            "WHERE fixture_id=%s",
+            (fixture,),
+        ).fetchone()
+        == before
+    )
+    # Still a recovery candidate for review.
+    assert recovery_connection.execute(
+        "SELECT recovery_reason FROM football.product_result_recovery_candidates "
+        "WHERE fixture_id=%s",
+        (fixture,),
+    ).fetchone() == ("OVERDUE_UNFINISHED",)
+    recovery_connection.commit()
+
+    def due() -> list[UUID]:
+        return [
+            item.fixture_id
+            for item in due_fixtures(recovery_connection, "api_football", RecoveryRequest(4))
+        ]
+
+    # Not scheduled again automatically.
+    assert due() == []
+    assert world.run(window_days=1)["selected_dates"] == 0
+    # An operator request still checks it.
+    manual = due_fixtures(
+        recovery_connection, "api_football", RecoveryRequest(4, fixture_id=fixture)
+    )
+    recovery_connection.commit()
+    assert [item.fixture_id for item in manual] == [fixture]
+    # A newer identity decision for the fixture wakes it.
+    recovery_connection.execute(
+        """INSERT INTO football.fixture_identity_resolutions
+           (canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
+            resolution_status,resolution_reason,evidence_json,evidence_sha256,
+            resolution_version,created_at)
+           VALUES(%s,%s,%s,'UNIQUE','test','{}',repeat('0',64),'test',clock_timestamp())""",
+        (fixture, fixture, fixture),
+    )
+    recovery_connection.commit()
+    assert due() == [fixture]

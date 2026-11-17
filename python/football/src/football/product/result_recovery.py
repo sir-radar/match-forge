@@ -46,6 +46,17 @@ LEASE = timedelta(minutes=15)
 CORRECTION_SCHEDULE = (timedelta(days=1), timedelta(days=7), timedelta(days=28))
 CORRECTION_HORIZON = CORRECTION_SCHEDULE[-1] + timedelta(days=1)
 RESOLVED = frozenset({"RECOVERED", "CORRECTED", "VERIFIED_UNCHANGED"})
+# A missing result is retried for this long after kickoff. After it, a provider that
+# answered without a final (or could not be asked) records RESULT_UNAVAILABLE: the
+# fixture stays in review, is never given a score, and is checked again only for an
+# operator request, a new exact mapping or a newer identity decision.
+RECOVERY_HORIZON = timedelta(days=14)
+RESULT_UNAVAILABLE = "RESULT_UNAVAILABLE"
+# Outcomes that only mean "no final yet": nothing returned, or the date refused
+# under the provider's plan. Conflicts, identity refusals, unqualified evidence, rate
+# limits and transient request failures keep their own outcome and schedule, so
+# review still sees the cause and a provider outage never ends recovery.
+EXHAUSTIBLE = frozenset({"NOT_RETURNED", "NOT_YET_PUBLISHED"})
 # A newer identity decision for the fixture, its teams or its competition makes a
 # blocked fixture due at once instead of waiting out its recheck.
 _IDENTITY_WAKE = """EXISTS (
@@ -135,6 +146,7 @@ class RecoveryReport:
             "recovered": self.outcomes["RECOVERED"],
             "corrected": self.outcomes["CORRECTED"],
             "verified_unchanged": self.outcomes["VERIFIED_UNCHANGED"],
+            "unavailable": self.outcomes[RESULT_UNAVAILABLE],
             "unresolved": unresolved,
             "coordinated": self.coordinated,
             "deferred_until": self.deferred_until.isoformat() if self.deferred_until else None,
@@ -249,7 +261,8 @@ def due_fixtures(
         WHERE f.identity_status='VERIFIED'
           AND (%(manual)s OR s.fixture_id IS NULL OR s.next_check_at<=statement_timestamp()
                OR s.purpose<>t.purpose OR m.created_at>s.last_checked_at
-               OR (s.outcome='IDENTITY_UNRESOLVED' AND ({_IDENTITY_WAKE}))
+               OR (s.outcome IN ('IDENTITY_UNRESOLVED','RESULT_UNAVAILABLE')
+                   AND ({_IDENTITY_WAKE}))
                OR (t.purpose='RECOVERY' AND p.code IN ('fotmob','pitchapi')
                    AND {_RETAINED_EVIDENCE_WAKE}))
         ORDER BY f.kickoff_at,f.fixture_id""",
@@ -465,6 +478,24 @@ def classify(
     return "VERIFIED_UNCHANGED"
 
 
+def exhausted(
+    outcome: str, purpose: str, kickoff_at: datetime, now: datetime, detail: str | None
+) -> tuple[str, str | None]:
+    """RESULT_UNAVAILABLE once a missing result outlives the recovery horizon.
+
+    The last provider answer is kept at the front of the detail, so an operator still
+    sees whether the provider returned nothing or refused the date.
+    """
+    refused = outcome == "PROVIDER_UNAVAILABLE" and (detail or "").startswith(OUTSIDE_WINDOW)
+    if (
+        purpose != "RECOVERY"
+        or (outcome not in EXHAUSTIBLE and not refused)
+        or now - kickoff_at < RECOVERY_HORIZON
+    ):
+        return outcome, detail
+    return RESULT_UNAVAILABLE, f"{outcome}: {detail}"[:300] if detail else outcome
+
+
 def next_check(
     outcome: str,
     kickoff_at: datetime,
@@ -491,6 +522,8 @@ def next_check(
         else:
             base, cap = timedelta(days=2), timedelta(days=7)
         return now + min(cap, base * (1 << min(attempts - 1, 8)))
+    if outcome == RESULT_UNAVAILABLE:
+        return None
     if outcome in {"IDENTITY_UNRESOLVED", "RESULT_CONFLICT", "QUALIFICATION_FAILED"}:
         # These need a mapping, evidence or qualification change; a new exact
         # mapping reactivates the fixture immediately (see due_fixtures).
@@ -580,8 +613,10 @@ def _store_state(
     *,
     until: datetime | None,
     detail: str | None,
-) -> None:
+) -> str:
+    """Record one provider's outcome for a fixture and return the outcome stored."""
     now = datetime.now(UTC)
+    outcome, detail = exhausted(outcome, purpose, fixture.kickoff_at, now, detail)
     attempts = fixture.attempts + 1 if fixture.previous_outcome == outcome else 1
     following = next_check(outcome, fixture.kickoff_at, now, attempts, until=until)
     connection.execute(
@@ -607,6 +642,7 @@ def _store_state(
             "detail": detail,
         },
     )
+    return outcome
 
 
 @dataclass(slots=True)
@@ -736,7 +772,7 @@ def _process_date(
         )
         outcome, detail, recheck = _disposition(acquired, fixture, outcome, _detail(result))
         purpose = "RECOVERY" if after[fixture.fixture_id].candidate else "CORRECTION"
-        _store_state(
+        outcome = _store_state(
             connection,
             route.provider,
             fixture,

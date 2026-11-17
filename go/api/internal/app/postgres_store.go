@@ -27,7 +27,8 @@ const liveObservationOrder = `live.match_minute DESC NULLS LAST,
 // whether an exact mapping exists for a recovery provider (the Python
 // RECOVERY_PROVIDERS and _EXACT_MAPPING), and the per-provider outcomes in
 // football.product_result_recovery_state. A date outside a provider's plan window
-// is recorded as PROVIDER_UNAVAILABLE with an OUTSIDE_PROVIDER_DATE_WINDOW detail.
+// is recorded as PROVIDER_UNAVAILABLE with an OUTSIDE_PROVIDER_DATE_WINDOW detail;
+// RESULT_UNAVAILABLE marks a provider that reached the recovery horizon without a final.
 const recoverySignalSQL = `
 	SELECT pf.fixture_id,
 	       EXISTS (SELECT 1 FROM football.match_provider_mappings m
@@ -43,7 +44,8 @@ const recoverySignalSQL = `
 	       COALESCE(bool_or(s.outcome = 'RESULT_CONFLICT'), false) AS conflict,
 	       COALESCE(bool_or(s.outcome = 'IDENTITY_UNRESOLVED'), false) AS identity,
 	       COALESCE(bool_or(s.outcome = 'PROVIDER_UNAVAILABLE'
-	           AND s.detail LIKE 'OUTSIDE_PROVIDER_DATE_WINDOW%'), false) AS window_expired
+	           AND s.detail LIKE 'OUTSIDE_PROVIDER_DATE_WINDOW%'), false) AS window_expired,
+	       COALESCE(bool_and(s.outcome = 'RESULT_UNAVAILABLE'), false) AS exhausted
 	FROM football.product_result_recovery_state s WHERE s.fixture_id = pf.fixture_id`
 
 type PostgresProductStore struct {
@@ -140,6 +142,7 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 		       COALESCE(recovery.routed, false), COALESCE(recovery.checks, 0),
 		       COALESCE(recovery.active, 0), COALESCE(recovery.conflict, false),
 		       COALESCE(recovery.identity, false), COALESCE(recovery.window_expired, false),
+		       COALESCE(recovery.exhausted, false),
 		       coverage.identity_status, coverage.live_provider_bound,
 		       COALESCE(event_version.version, 0), observation.stale_after
 		FROM football.product_serving_fixtures pf
@@ -849,7 +852,7 @@ func scanFixture(row pgx.Row) (Competition, Fixture, fixtureSignals, error) {
 		&eventJSON, &eventProvider,
 		&rivalry.ID, &rivalry.Name, &rivalry.Kind, &rivalry.Types, &rivalry.Summary,
 		&overdue, &recovery.Verified, &recovery.Routed, &recovery.Checks, &recovery.Active,
-		&recovery.Conflict, &recovery.Identity, &recovery.Window,
+		&recovery.Conflict, &recovery.Identity, &recovery.Window, &recovery.Exhausted,
 		&signals.identityStatus, &signals.liveProviderBound,
 		&fixture.Version, &fixture.StaleAfter,
 	)
