@@ -1,0 +1,331 @@
+"""ProductTeamMergeV1: append-only merge decisions and read-only merge evidence."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+import psycopg
+import pytest
+from football.product.team_merge import census, football_season, preview
+from psycopg.errors import RaiseException
+from psycopg.types.json import Jsonb
+
+from tests.integration.test_team_identity_correction import isolated_database
+
+COMPETITION = UUID(int=9100)
+SEASON = UUID(int=9101)
+HISTORICAL = UUID(int=9102)  # e.g. openfootball's "TSG 1899 Hoffenheim"
+OPERATIONAL = UUID(int=9103)  # e.g. API-Football's "1899 Hoffenheim"
+# Real duplicates split their opponents too (Bayer Leverkusen / Bayer 04 Leverkusen).
+HISTORICAL_OPPONENTS = [UUID(int=9110 + n) for n in range(4)]
+OPERATIONAL_OPPONENTS = [UUID(int=9140 + n) for n in range(4)]
+THIRD = UUID(int=9120)
+HIST_PROVIDER = UUID(int=9130)
+OPS_PROVIDER = UUID(int=9131)
+SNAPSHOT = UUID(int=9132)
+OPS_SNAPSHOT = UUID(int=9133)
+SNAPSHOTS = {HIST_PROVIDER: SNAPSHOT, OPS_PROVIDER: OPS_SNAPSHOT}
+KICKOFF = datetime(2024, 9, 14, 13, 30, tzinfo=UTC)
+GATE = {"min_pairs_per_season": 3}
+
+
+@pytest.fixture
+def connection() -> Iterator[psycopg.Connection[Any]]:
+    with isolated_database() as url, psycopg.connect(url) as c:
+        _seed(c)
+        c.commit()
+        yield c
+
+
+def _fixture_id(side: str, n: int) -> UUID:
+    return UUID(int=(9200 if side == "historical" else 9300) + n)
+
+
+def _seed(c: psycopg.Connection[Any]) -> None:
+    c.execute(
+        """INSERT INTO football.providers (id,code,name,source_type)
+           VALUES (%s,'hist_test','Historical','http_api'),(%s,'ops_test','Operational','http_api')""",
+        (HIST_PROVIDER, OPS_PROVIDER),
+    )
+    c.execute(
+        """INSERT INTO football.source_snapshots (id,provider_id,source_identity,source_revision,
+               acquired_at,manifest_path,manifest_sha256,status)
+           VALUES (%s,%s,'team-merge-test','v1',%s,'tests/team-merge.json',%s,'validated'),
+                  (%s,%s,'team-merge-test','v1',%s,'tests/team-merge.json',%s,'validated')""",
+        (
+            SNAPSHOT,
+            HIST_PROVIDER,
+            KICKOFF - timedelta(days=30),
+            "a" * 64,
+            OPS_SNAPSHOT,
+            OPS_PROVIDER,
+            KICKOFF - timedelta(days=30),
+            "c" * 64,
+        ),
+    )
+    c.execute("INSERT INTO football.competitions (id) VALUES (%s)", (COMPETITION,))
+    c.execute(
+        "INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s)", (SEASON, COMPETITION)
+    )
+    c.execute(
+        """INSERT INTO football.product_competitions (competition_id,name,country,continent,
+               competition_type,season_label,availability_status,source_roles,updated_at)
+           VALUES (%s,'Test League','Test','Other','LEAGUE','2024','NOT_ENOUGH_HISTORY',
+                   '{}'::jsonb,%s)""",
+        (COMPETITION, KICKOFF),
+    )
+    teams = [HISTORICAL, OPERATIONAL, THIRD, *HISTORICAL_OPPONENTS, *OPERATIONAL_OPPONENTS]
+    for team in teams:
+        c.execute("INSERT INTO football.teams (id) VALUES (%s)", (team,))
+        c.execute(
+            "INSERT INTO football.product_teams (team_id,name,updated_at) VALUES (%s,%s,%s)",
+            (team, f"Team {team.int}", KICKOFF),
+        )
+    # Different providers know each ID; neither provider maps both.
+    for team, provider, native in (
+        (HISTORICAL, HIST_PROVIDER, "h1"),
+        (OPERATIONAL, OPS_PROVIDER, "o1"),
+    ):
+        c.execute(
+            """INSERT INTO football.team_provider_mappings (team_id,provider_id,provider_team_id,
+                   first_seen_at,last_seen_at,mapping_method,mapping_confidence,source_snapshot_id)
+               VALUES (%s,%s,%s,%s,%s,'deterministic',1,%s)""",
+            (team, provider, native, KICKOFF, KICKOFF, SNAPSHOTS[provider]),
+        )
+    # Four matches recorded twice: same competition, kickoff, side and score.
+    for n in range(4):
+        for side, team, opponent, code in (
+            ("historical", HISTORICAL, HISTORICAL_OPPONENTS[n], "hist_test"),
+            ("operational", OPERATIONAL, OPERATIONAL_OPPONENTS[n], "ops_test"),
+        ):
+            kickoff = KICKOFF + timedelta(days=7 * n)
+            _fixture(c, _fixture_id(side, n), team, opponent, kickoff, code, (2, n))
+
+
+def _fixture(
+    c: psycopg.Connection[Any],
+    fixture: UUID,
+    home: UUID,
+    away: UUID,
+    kickoff: datetime,
+    provider_code: str,
+    score: tuple[int, int],
+) -> None:
+    c.execute(
+        "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+        (fixture, COMPETITION, SEASON),
+    )
+    c.execute(
+        """INSERT INTO football.product_fixtures (fixture_id,competition_id,home_team_id,
+               away_team_id,kickoff_at,status,home_score,away_score,result_score_basis,
+               forecast_availability,updated_at,identity_status)
+           VALUES (%s,%s,%s,%s,%s,'FINISHED',%s,%s,'REGULATION_90','NOT_ENOUGH_HISTORY',%s,
+                   'VERIFIED')""",
+        (fixture, COMPETITION, home, away, kickoff, *score, kickoff + timedelta(hours=3)),
+    )
+    c.execute(
+        """INSERT INTO football.product_team_match_history (fixture_id,competition_id,
+               home_team_id,away_team_id,kickoff_at,home_goals,away_goals,source_provider_code,
+               source_snapshot_id,source_kickoff_precision)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'EXACT')""",
+        (fixture, COMPETITION, home, away, kickoff, *score, provider_code, SNAPSHOT),
+    )
+
+
+def _merge(c: psycopg.Connection[Any], survivor: UUID, absorbed: UUID, **changes: Any) -> UUID:
+    evidence = changes.pop(
+        "evidence",
+        {"contract": "ProductTeamMergeV1", "gate": {"passed": True}, "thresholds": GATE},
+    )
+    row = c.execute(
+        """INSERT INTO football.product_team_merge_decisions (disposition,survivor_team_id,
+               absorbed_team_id,evidence,evidence_sha256,approval_reference,reverses_decision_id)
+           VALUES (%s,%s,%s,%s,%s,'owner-decision:test',%s) RETURNING decision_id""",
+        (
+            changes.get("disposition", "MERGED"),
+            survivor,
+            absorbed,
+            Jsonb(evidence),
+            changes.get("sha", "b" * 64),
+            changes.get("reverses"),
+        ),
+    ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def _resolve(c: psycopg.Connection[Any], team: UUID, at: str = "infinity") -> UUID:
+    row = c.execute(
+        "SELECT football.product_team_merge_at(%s,%s::timestamptz)", (team, at)
+    ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_preview_passes_the_gate_and_names_the_rows_a_merge_retires(
+    connection: psycopg.Connection[Any],
+) -> None:
+    result = preview(connection, OPERATIONAL, HISTORICAL, 3)
+    evidence = result["evidence"]
+    assert evidence["gate"] == {"passed": True, "failures": []}
+    assert len(evidence["pairs"]) == 4
+    assert len(result["impact"]["split_opponents"]) == 4
+    assert evidence["seasons"] == [
+        {
+            "competition_id": str(COMPETITION),
+            "season": "2024-25",
+            "survivor_fixtures": 4,
+            "absorbed_fixtures": 4,
+            "exact_pairs": 4,
+            "required_pairs": 3,
+        }
+    ]
+    # The survivor keeps its own copy; the absorbed copy leaves eligible history.
+    assert sorted(
+        row["fixture_id"] for row in result["impact"]["history_rows_becoming_ineligible"]
+    ) == [str(_fixture_id("historical", n)) for n in range(4)]
+    # Read-only: nothing was recorded, and the digest is reproducible.
+    assert connection.execute(
+        "SELECT count(*) FROM football.product_team_merge_decisions"
+    ).fetchone() == (0,)
+    assert (
+        preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence_sha256"]
+        == result["evidence_sha256"]
+    )
+
+
+def test_preview_refuses_conflicts_meetings_shared_providers_and_thin_seasons(
+    connection: psycopg.Connection[Any],
+) -> None:
+    # Four fixtures a side: a threshold of 5 asks for all four, which all pair.
+    assert preview(connection, OPERATIONAL, HISTORICAL, 5)["evidence"]["gate"]["passed"]
+    # One copy moved an hour: only three of the four pair, so the season is thin.
+    connection.execute(
+        "UPDATE football.product_fixtures SET kickoff_at=kickoff_at+interval '1 hour' "
+        "WHERE fixture_id=%s",
+        (_fixture_id("operational", 3),),
+    )
+    assert preview(connection, OPERATIONAL, HISTORICAL, 5)["evidence"]["gate"]["failures"] == [
+        f"SEASON_BELOW_THRESHOLD:{COMPETITION}:2024-25:3"
+    ]
+    connection.execute(
+        "UPDATE football.product_fixtures SET home_score=0 WHERE fixture_id=%s",
+        (_fixture_id("historical", 0),),
+    )
+    # Two IDs that play each other are two clubs.
+    _fixture(
+        connection,
+        UUID(int=9400),
+        HISTORICAL,
+        OPERATIONAL,
+        KICKOFF + timedelta(days=60),
+        "ops_test",
+        (1, 1),
+    )
+    connection.execute(
+        """INSERT INTO football.team_provider_mappings (team_id,provider_id,provider_team_id,
+               first_seen_at,last_seen_at,mapping_method,mapping_confidence,source_snapshot_id)
+           VALUES (%s,%s,'h2',%s,%s,'deterministic',1,%s)""",
+        (OPERATIONAL, HIST_PROVIDER, KICKOFF, KICKOFF, SNAPSHOT),
+    )
+    failures = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]["gate"]["failures"]
+    assert f"SCORE_CONFLICT:{_fixture_id('historical', 0)}" in failures
+    assert "TEAMS_MEET:1" in failures
+    assert "PROVIDER_ID_CONFLICT:hist_test" in failures
+    connection.rollback()
+
+
+def test_census_counts_consistent_duplicates_and_ignores_coincidences(
+    connection: psycopg.Connection[Any],
+) -> None:
+    # A different match at the same kickoff with the same score is a coincidence.
+    _fixture(
+        connection, UUID(int=9401), THIRD, OPERATIONAL_OPPONENTS[1], KICKOFF, "ops_test", (2, 0)
+    )
+    result = census(connection, 3)
+    assert result["same_match_pairs"] == 5
+    assert result["candidate_team_pairs"] == 1
+    assert result["candidates"][0]["teams"] == sorted([str(HISTORICAL), str(OPERATIONAL)])
+    assert result["candidates"][0]["shared_pairs"] == 4
+    # Each split opponent shares only one match, so no pair is consistent on both
+    # sides yet; the coincidence never is.
+    assert result["consistent_fixture_pairs"] == 0
+    assert census(connection, 2)["candidate_team_pairs"] == 1
+    connection.rollback()
+
+
+def test_merge_resolves_at_its_knowledge_time_and_reverses_append_only(
+    connection: psycopg.Connection[Any],
+) -> None:
+    before = connection.execute("SELECT clock_timestamp()").fetchone()[0]
+    merged = _merge(connection, OPERATIONAL, HISTORICAL)
+    connection.commit()
+    assert _resolve(connection, HISTORICAL) == OPERATIONAL
+    assert _resolve(connection, OPERATIONAL) == OPERATIONAL
+    # A cutoff before the decision still sees the absorbed ID as itself.
+    assert _resolve(connection, HISTORICAL, before.isoformat()) == HISTORICAL
+    # Rows are never rewritten or removed.
+    for statement in (
+        "UPDATE football.product_team_merge_decisions SET approval_reference='x'",
+        "DELETE FROM football.product_team_merge_decisions",
+        "TRUNCATE football.product_team_merge_decisions",
+    ):
+        with pytest.raises(RaiseException, match="append-only"):
+            connection.execute(statement)
+        connection.rollback()
+    reversal = _merge(connection, OPERATIONAL, HISTORICAL, disposition="REVERSED", reverses=merged)
+    connection.commit()
+    assert _resolve(connection, HISTORICAL) == HISTORICAL
+    assert connection.execute(
+        "SELECT array_agg(disposition ORDER BY decided_at) "
+        "FROM football.product_team_merge_decisions"
+    ).fetchone() == (["MERGED", "REVERSED"],)
+    # A reversal names the merge in force, once.
+    with pytest.raises(RaiseException, match="reversal must name"):
+        _merge(connection, OPERATIONAL, HISTORICAL, disposition="REVERSED", reverses=merged)
+    connection.rollback()
+    assert reversal
+
+
+def test_merge_refuses_chains_double_merges_and_ungated_evidence(
+    connection: psycopg.Connection[Any],
+) -> None:
+    with pytest.raises(RaiseException, match="passed gate"):
+        _merge(
+            connection,
+            OPERATIONAL,
+            HISTORICAL,
+            evidence={
+                "contract": "ProductTeamMergeV1",
+                "gate": {"passed": False},
+                "thresholds": GATE,
+            },
+        )
+    connection.rollback()
+    _merge(connection, OPERATIONAL, HISTORICAL)
+    connection.commit()
+    with pytest.raises(RaiseException, match="already merged"):
+        _merge(connection, THIRD, HISTORICAL, sha="c" * 64)
+    connection.rollback()
+    # Absorbing the survivor would make a chain; merging into an absorbed ID too.
+    with pytest.raises(RaiseException, match="chains are not allowed"):
+        _merge(connection, THIRD, OPERATIONAL, sha="d" * 64)
+    connection.rollback()
+    with pytest.raises(RaiseException, match="itself absorbed"):
+        _merge(connection, HISTORICAL, THIRD, sha="e" * 64)
+    connection.rollback()
+    # A third ID of the same club merges into the same survivor.
+    _merge(connection, OPERATIONAL, THIRD, sha="f" * 64)
+    connection.commit()
+    assert _resolve(connection, THIRD) == OPERATIONAL
+    assert json.loads(json.dumps(GATE)) == GATE
+
+
+def test_football_season_buckets_july_to_june() -> None:
+    assert football_season(datetime(2024, 7, 1, tzinfo=UTC)) == "2024-25"
+    assert football_season(datetime(2025, 6, 30, tzinfo=UTC)) == "2024-25"
+    assert football_season(datetime(2099, 8, 1, tzinfo=UTC)) == "2099-00"

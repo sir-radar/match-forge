@@ -84,3 +84,4 @@ storage tests/integration/test_identity_backlog.py
 storage tests/integration/test_rivalries.py
 storage tests/integration/test_external_source_jobs.py
 storage tests/integration/test_affected_only_enqueue.py
+storage tests/integration/test_team_merge.py
