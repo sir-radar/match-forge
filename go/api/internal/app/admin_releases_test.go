@@ -274,6 +274,7 @@ const releaseObservabilityState = `{
      "migration_analysis": {"202611200300": {"detected_effect": "BEHAVIOR_CHANGE", "immediate_data_change": false, "runtime_behavior_change": true,
        "findings": [%[2]s]}},
      "timings": {"PREPARE": 312.4, "ASSESS": 2.1},
+     "build_preparation": {"reused": true, "stages_seconds": {"next_build": 42, "artifact_checks": 0}},
      "backup_point": {"snapshot_id": "s", "bytes": 30341515266, "restore_rehearsal": {"status": "PASS", "duration_seconds": 400.5, "mode": "STAGED_PARALLEL", "jobs": 4, "fallback": null},
        "timings": {"dump_and_upload_seconds": 300.1, "stage_and_checksum_seconds": 250.2, "archive_list_seconds": 0.4, "restore_seconds": 400.5,
          "restore_plan": {"mode": "STAGED_PARALLEL", "jobs": 4, "reason": null, "archive_bytes": 30341515266, "free_bytes": 257000000000, "required_bytes": 121000000000}}},
@@ -319,6 +320,9 @@ func assertTimingProjection(t *testing.T, record ReleaseRecord) {
 	t.Helper()
 	if record.Timings["PREPARE"] != 312.4 || *record.DurationSeconds != 1500.2 {
 		t.Fatalf("step timings not projected: %+v", record.Timings)
+	}
+	if record.BuildPreparation == nil || !record.BuildPreparation.Reused || record.BuildPreparation.StagesSeconds["next_build"] != 42 {
+		t.Fatalf("build preparation not projected: %+v", record.BuildPreparation)
 	}
 	point := record.BackupPoint
 	if point.Timings == nil || point.Timings.RestorePlan.Jobs != 4 || point.RestoreRehearsal.Mode != "STAGED_PARALLEL" || point.Timings.ChecksumReadSeconds != nil {
