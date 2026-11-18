@@ -33,6 +33,7 @@ export type ReleaseRecord = {
   migration_effects?: Record<string, ReleaseMigrationEffect | null>; migration_analysis?: Record<string, ReleaseMigrationAnalysis | null>;
   outcome?: string; blocked_reason?: string | null; ci_detail?: string;
   environment?: ReleaseEnvironment | null; timings?: Record<string, number>; duration_seconds?: number;
+  build_preparation?: { reused: boolean; stages_seconds: Record<string, number> };
   pull_request?: { number: number; url: string } | null; migration_version?: number | null;
   backup_point?: ReleaseBackupPoint | null; restore_comparison?: RestoreComparison;
   events?: ReleaseEvent[];
@@ -93,12 +94,20 @@ function isRestoreComparison(value: unknown): boolean {
   }
 }
 
+function isBuildPreparation(value: unknown): boolean {
+  return isObject(value) && typeof value.reused === "boolean" && isObject(value.stages_seconds) &&
+    Object.values(value.stages_seconds).every((seconds) => typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0);
+}
+
 function record(value: unknown): ReleaseRecord {
   if (!isObject(value) || typeof value.release_id !== "string" || typeof value.sha !== "string" || typeof value.state !== "string" || !isObject(value.gates)) {
     throw new ContractError("Invalid release record");
   }
   if (value.restore_comparison !== undefined && !isRestoreComparison(value.restore_comparison)) {
     throw new ContractError("Invalid restore comparison");
+  }
+  if (value.build_preparation !== undefined && !isBuildPreparation(value.build_preparation)) {
+    throw new ContractError("Invalid build preparation");
   }
   return value as unknown as ReleaseRecord;
 }

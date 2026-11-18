@@ -75,6 +75,7 @@ class FakeGitHub:
     def __init__(self) -> None:
         self.status: dict[str, str] = {}
         self.available = True
+        self.pulls_available = True
 
     def checks(self, sha: str) -> tuple[str, str]:
         if not self.available:
@@ -83,7 +84,14 @@ class FakeGitHub:
         return status, f"Deterministic checks: {status.lower()}"
 
     def pull_request(self, sha: str) -> dict[str, Any] | None:
-        return {"number": 300, "url": f"https://github.com/example/repo/pull/{sha[:4]}"}
+        if not self.available or not self.pulls_available:
+            raise Retry("GitHub is unavailable; CI status will be checked again.")
+        return {
+            "number": 300,
+            "url": f"https://github.com/example/repo/pull/{sha[:4]}",
+            "head_ref": f"ft/{sha[:8]}",
+            "head_sha": sha[::-1],
+        }
 
 
 class FakeBuilder:
@@ -110,6 +118,7 @@ class FakeBuilder:
         (release / ".build/bin/football-api").write_text(sha)
         digest = hashlib.sha256(sha.encode()).hexdigest()
         (release / ".build/sha256").write_text(f"{digest}  .build/bin/football-api\n")
+        (release / ".build/preparation.tsv").write_text("checkout\t1\nnext_build\t42\n")
         return release
 
 
@@ -280,11 +289,28 @@ def harness(tmp_path: Path) -> Harness:
     return Harness(tmp_path)
 
 
-def test_merge_releases_automatically_and_reports_the_running_commit(harness: Harness) -> None:
-    sha = harness.merge()
+@pytest.mark.parametrize(
+    ("path", "content"),
+    [
+        ("web/components/example.tsx", "export const example = 1;\n"),
+        ("go/api/example.go", "package example\n"),
+        ("rust/simulation-core/src/example.rs", "const EXAMPLE: u32 = 1;\n"),
+        ("python/football/example.py", "EXAMPLE = 1\n"),
+        ("docs/example.md", "# Example\n"),
+        ("schemas/contracts/example.schema.json", '{"type": "object"}\n'),
+    ],
+)
+def test_merge_releases_automatically_and_reports_the_running_commit(
+    harness: Harness, path: str, content: str
+) -> None:
+    sha = harness.merge({path: content})
     state = harness.cycle()
     record = harness.record(sha)
     assert record["state"] == "SUCCEEDED"
+    assert record["build_preparation"] == {
+        "reused": False,
+        "stages_seconds": {"checkout": 1, "next_build": 42},
+    }
     assert record["gates"] == {
         "ci": "PASS",
         "backup": "NOT_REQUIRED",
@@ -326,6 +352,41 @@ def test_waits_for_ci_and_never_releases_a_failed_commit(harness: Harness) -> No
     harness.cycle()
     assert harness.record(sha)["state"] == "FAILED" and harness.record(sha)["gates"]["ci"] == "FAIL"
     assert harness.builder.calls == [harness.origin.baseline]
+
+
+def released_pulls(harness: Harness) -> list[dict[str, Any]]:
+    path = harness.config.state_dir / "released-pulls.json"
+    return json.loads(path.read_text()) if path.exists() else []
+
+
+def test_released_pulls_list_every_merge_in_a_verified_release(harness: Harness) -> None:
+    first, second = harness.merge(), harness.merge()
+    failed = harness.merge(ci="FAILURE")
+    harness.cycle()
+    assert harness.record(first)["state"] == "SUPERSEDED"
+    release_id = harness.record(second)["release_id"]
+    pulls = released_pulls(harness)
+    # The superseded merge ships with the later one; the failed merge never ran.
+    assert [(p["merge_sha"], p["release_id"]) for p in pulls] == [
+        (second, release_id),
+        (first, release_id),
+    ]
+    assert pulls[0]["head_ref"] == f"ft/{second[:8]}" and pulls[0]["head_sha"] == second[::-1]
+    assert failed not in {p["merge_sha"] for p in pulls}
+    harness.cycle()
+    assert len(released_pulls(harness)) == 2, "a published pull request is listed once"
+    assert (harness.config.state_dir / "released-pulls.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_released_pulls_are_published_once_github_answers(harness: Harness) -> None:
+    sha = harness.merge()
+    harness.github.pulls_available = False
+    harness.cycle()
+    assert harness.record(sha)["state"] == "SUCCEEDED"
+    assert released_pulls(harness) == [] and not harness.record(sha).get("pull_released")
+    harness.github.pulls_available = True
+    harness.cycle()
+    assert [p["merge_sha"] for p in released_pulls(harness)] == [sha]
 
 
 def test_concurrent_merges_release_latest_validated_commit_and_keep_history(
@@ -455,6 +516,29 @@ def test_interrupted_release_resumes_after_host_restart(harness: Harness) -> Non
     assert harness.record(sha)["state"] == "DEPLOYING"
     assert harness.cycle()["running"]["sha"] == sha
     assert harness.builder.calls.count(sha) == 1
+
+
+@pytest.mark.parametrize("damage", ["none", "binary", "stale_commit"])
+def test_only_reuses_a_verified_build_for_the_same_commit(harness: Harness, damage: str) -> None:
+    harness.backups.available = False
+    sha = harness.merge({"infrastructure/migrations/202611200100_example.sql": ADDITIVE})
+    harness.cycle()
+    candidate = harness.config.releases_root / sha
+    if damage == "binary":
+        (candidate / ".build/bin/football-api").write_text("wrong artifact")
+    if damage == "stale_commit":
+        marker = candidate / ".build/prepared.json"
+        marker.write_text(json.dumps({"sha": harness.origin.baseline}))
+
+    agent = harness.agent()
+    agent.state = harness.state()
+    record = harness.record(sha)
+    agent.step_prepare(record)
+    assert record["build_preparation"]["reused"] is (damage == "none")
+    assert harness.builder.calls.count(sha) == (1 if damage == "none" else 2)
+    assert harness.database.migrations == []
+    assert harness.services.serving["api"] == harness.origin.baseline
+    assert (candidate / ".build/bin/football-api").read_text() == sha
 
 
 def test_undeclared_data_change_fails_closed_with_an_actionable_reason(harness: Harness) -> None:

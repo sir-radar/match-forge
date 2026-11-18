@@ -100,6 +100,11 @@ operation, verification, or rollback. Handle failed runs too: remove partial or
 unused copies, and keep any copy still needed for recovery until that need ends.
 Verify cleanup and report any copy that could not be removed.
 
+Put a dump or backup made in the primary checkout in `.local/tmp/pr-<number>-<purpose>/`
+or `.local/tmp/<branch with / replaced by ->/`. Storage lifecycle removes those
+directories, and the PR's worktree with everything Git ignores in it, after the
+PR deploys.
+
 Apply cleanup only to temporary files created by the task. Backups kept under a
 retention policy, protected recovery copies, and evidence follow their existing
 rules. See [storage lifecycle management](docs/operations/storage-lifecycle.md).
