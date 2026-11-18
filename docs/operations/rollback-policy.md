@@ -114,21 +114,29 @@ lock serializes cycles, and the state, append-only ledger and logs live in
 `.local/release-agent/` of the operating workspace.
 
 Each cycle fetches `main` into a private mirror and records first-parent
-commits. The agent checks the newest push run of `ci.yml` for each eligible
-merged SHA, then checks the required jobs in that run's latest attempt.
-It records the workflow run ID, attempt, check time and result on the release.
-A failed check stays eligible for reconciliation. A queued or running rerun
-is `CI_PENDING`. When it passes, the same release ID resumes automatically.
-The agent waits for GitHub after a temporary outage and rechecks commit identity
-and CI before the first migration or service switch.
+commits from the running release. The agent selects the newest deployable
+commit in the contiguous sequence with verified merged PRs and passing
+required CI for every exact SHA. It checks the latest push run of `ci.yml`
+and the required jobs in its latest attempt. Completed passing job results can
+be reused within a cycle after GitHub confirms the same run and attempt are
+still current. A rerun must pass before its commit can be included. A successful
+newer run cannot cover a failed or pending earlier run. An earlier application
+build or deployment failure can be included in a newer healthy release once
+both commits have passing CI. The earlier failure remains in history.
 
-The newest validated merge can supersede older pending releases. Once a
-migration or service switch starts, the agent finishes that release or its
-recovery before starting a newer one. A restart during migration checks the
-ledger. If any expected version is still pending, the agent records a migration
-failure and follows the existing recovery procedure. It resumes deployment if
-the ledger proves every expected version landed. State written by this agent
-requires a version-2-aware agent, including for the supervisor's fallback.
+The agent refreshes the target before an expensive backup and before the first
+migration or service switch. It verifies Git and CI while the current API
+still serves traffic, before pausing migration writers. It can select a newer
+verified target while the serving release stays in place. Once it records the intent to migrate or switch
+services, it completes that release or recovers it before starting another.
+It checks for follow-up work immediately after health verification, with at
+most three release attempts or reselections in a cycle. The launchd interval
+still provides recovery and idle detection. A restart during migration checks
+the ledger and follows the existing recovery procedure if any expected version
+is pending. It resumes deployment if the ledger proves every expected version
+landed. The agent reads state versions 1 and 2 and writes version 3. An older
+supervisor fallback refuses version 3 because it cannot enforce the CI rule
+for included merges.
 
 | Step | What runs | On failure |
 | --- | --- | --- |
@@ -167,20 +175,22 @@ under its lock in its next cycle with no release open, reports the space freed,
 and writes `BUILD_CACHE_PRUNED` to the ledger. A cleared cache costs the next
 release build its downloads and compilation again, and affects no data.
 
-After a release is verified, the agent adds each pull request it shipped
-to `.local/release-agent/released-pulls.json`: number, branch, final commit,
-merge commit and release ID. A merge that was superseded counts as shipped
-with the next later merge that succeeds. A failed release or a superseded
-merge with an unresolved CI failure stays off the list. The agent retries
-publishing when GitHub has not returned the PR details yet. Storage cleanup
-reads the file to remove those pull requests' worktrees, temporary dumps and
-Compose containers
+Before the first migration or service switch, the agent records the included
+merge SHAs, their PRs, and the CI workflow run and attempt for each in the
+release record and append-only ledger. After health verification it adds those PRs to
+`.local/release-agent/released-pulls.json` with the merge SHA and the release
+ID that shipped them. Storage cleanup reads the file to remove those pull
+requests' worktrees, temporary dumps and Compose containers
 ([storage lifecycle](storage-lifecycle.md#deployed-pull-requests)).
 
 A failed or blocked step is never recorded as successful. Admin → Releases
-streams the state over Server-Sent Events: running version, latest merge,
-gate results, retries, rollback outcomes, backup points and recovery
-readiness. Build preparation shows the timings for checkout, the locked Python
+streams the running release, latest detected merge, pending target, backlog
+size and oldest detection, failing or pending CI at the head of the required
+sequence, and the last failed attempt. The queue can show an older active
+target while a newer merge waits. The agent updates its lock-file heartbeat
+while long stages run. Release history shows the included PRs,
+superseding commit, gate results, retries, backup points and recovery
+outcomes. Build preparation shows the timings for checkout, the locked Python
 environment, the Go build, web dependencies, Next.js and artifact checks. A
 verified same-commit reuse shows the original build timings. For the latest
 merge it also shows configuration readiness (missing variable names, affected
@@ -235,6 +245,81 @@ and shared inputs, build configuration, lockfiles, toolchain, and platform.
 Service verification would check the release SHA and separately verify the
 artifact identities against that record. Exact-commit builds remain required
 until that contract and portable-artifact verification are in place.
+
+#### 18 November queue and assessment measurements
+
+At 14:45 UTC, both services still reported `7436df68` (#353). GitHub's
+required `Deterministic checks` job had passed on all five main commits below.
+The operating agent was still streaming the #360 release dump into Restic.
+
+| Merge | Merged UTC | Detected UTC | Required CI passed UTC | Observed release state at 14:45 UTC |
+| --- | --- | --- | --- | --- |
+| `7436df68` #353 | 12:41:32 | 12:47:00 | 12:53:14 | Verified healthy at 13:01:27 |
+| `d8a712b3` #360 | 13:35:33 | 13:36:46 | 13:47:35 | Backup began at 14:20:40 |
+| `8236cfac` #354 | 13:38:41 | 13:39:53 | 13:54:41 | Last local CI result was pending |
+| `40313e3b` #356 | 14:04:43 | — | 14:19:47 | Waiting for detection |
+| `cc433959` #363 | 14:04:59 | — | 14:17:04 | Waiting for detection |
+
+For the 17 successes completed on 18 November UTC before that snapshot,
+merge-to-healthy was 2,102 s median and 3,819 s p95 and maximum.
+Merge-to-detection was 197 s median and 1,542 s p95 and maximum.
+The p95 uses nearest rank. In 15 releases with both local timestamps,
+detection to observed CI pass was 772 s median and 2,133 s maximum.
+It includes GitHub execution and any delay before the local agent checked.
+For the named commits with local CI passes, the GitHub completion to local
+observation gap was 246 s for #353 and 210 s for #360.
+For #353, 702 of 1,195 s (59%) elapsed before GitHub completed required CI,
+246 s (21%) elapsed before local observation, and 247 s (21%) covered local
+preparation through verified health. Percentages are rounded.
+
+| Agent stage | Samples | Median (s) | p95 / max (s) |
+| --- | ---: | ---: | ---: |
+| Preparation | 16 | 292.1 | 1,323.9 |
+| Assessment | 16 | 22.7 | 562.9 |
+| Backup, where required | 4 | 1,278.5 | 2,557.4 |
+| Migration, where timed above zero | 5 | 6.0 | 7.1 |
+| Deployment and service restart | 16 | 0.6 | 20.8 |
+| Readiness and provenance verification | 16 | 5.8 | 269.4 |
+
+In the three healthy builds with preparation detail, the median was 52 s for
+the locked Python environment, 18 s for Go, 18 s for web dependency installation
+and 101 s for Next.js. For the in-progress #360 release these took 73, 31, 61
+and 955 s respectively, out of 1,166.5 s for preparation. Assessment took
+606.9 s. Earlier in the day, the agent spent 1,510.1 s preparing `0548e4a6`
+that later failed and was superseded, and 179.4 s building `fc9bdcf3` before
+a remote fetch failure and supersession. The recorded stages cannot separate
+all queue delay from CI lookup, or CPU contention from I/O delay. A concurrent
+disposable restore and active operating PostgreSQL shared the Docker VM.
+PostgreSQL reported `pg_dump` in `ClientWrite` with zero blockers during
+the #360 backup. That establishes downstream backpressure at the sample time.
+The backup later finished in 2,199.1 s, including 1,965.2 s to dump and upload
+and 157.5 s to verify the stored checksum. The cutover Git fetch then failed
+after a 100.9 s migration stage. The agent preserved the verified backup and
+resumed #353 while retrying the remote.
+The old agent detected #356 and #363 together at 15:00:48 UTC. It later
+superseded #360, #354 and #356 and verified #363 healthy at 15:26:50 UTC, 4,911 s
+after its merge. The #363 target took a fresh 740.0 s verified backup for
+the same pending migration (`20261118092736`). The two backup attempts used
+2,939.1 s in total. The old agent still showed pending CI for #354 and #356
+when it superseded them, even though GitHub had already recorded both passes.
+
+In a five-run same-host test on `7436df68..d8a712b3`, release classification
+and the schema version inventory took 8.78 s median before and 0.26 s after,
+with identical classification and ledger-version results. A separate
+three-pair run reduced median CPU time from 7.70 s to 0.18 s and Git
+subprocesses from 468 to 8. The new path reads migration versions from Git trees. It still reads and classifies changed SQL,
+and recovery preflight still computes the existing SHA-256 checksums. The
+hour-long capture deadline now covers the pipe transfer and both child exits,
+and a timed-out preparation stops its Go and Next.js workers before retrying.
+
+In an isolated queue replay, two new commits arrived while an additive
+migration release was preparing. Both implementations built two exact
+commits and applied the same two migration versions. The previous agent took
+two release backups and two scheduler cycles. Pre-backup reselection took one
+backup and one cycle. With the same simulated 180 s build, 420 s backup and
+61 s scheduler interval, time to the final healthy commit was 1,322 s before
+and 841 s after, a 36.4% reduction in the replay. Production wall-clock
+performance still depends on merge arrivals, CI, backup sizes and host load.
 
 ### Environment configuration
 

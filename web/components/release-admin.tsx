@@ -22,13 +22,15 @@ const ACTIVE = new Set(["PENDING", "WAITING_CI", "CI_PENDING", "RETRYING", "PREP
 export function ReleaseAdmin({ page = 1, initial, initialError = null, createSource, requestPrune = requestBuildCachePrune }: { page?: number; initial: ReleaseView | null; initialError?: string | null; createSource?: Parameters<typeof watchReleases>[3]; requestPrune?: typeof requestBuildCachePrune }) {
   const [view, setView] = useState(initial), [error, setError] = useState(initialError);
   useEffect(() => watchReleases(page, (next) => { setView(next); setError(null); }, () => setError("Live release updates returned an incompatible record."), createSource), [page, createSource]);
+  const candidate = view?.queue ? view.queue.target : view?.latest_merged;
   return <div className="page sync-admin space-y-6">
     <header className="page-heading"><div><small>Local operations</small><h1>Releases</h1><p>Every merge into main is released automatically once CI, backup, migration and health gates pass. Normal releases need no action here.</p></div></header>
     {error && <p role="alert">{error}</p>}
     {view && !view.installed && <section className={panel}><h2>Automated releases not installed</h2><p>{view.message ?? "Complete the one-time release agent setup."}</p></section>}
     {view?.installed && <>
       <RunningVersion view={view} />
-      {view.latest_merged && ACTIVE.has(view.latest_merged.state) && <ActiveRelease record={view.latest_merged} />}
+      {view.queue && <DeploymentQueue view={view} />}
+      {candidate && ACTIVE.has(candidate.state) && <ActiveRelease record={candidate} />}
       {view.latest_merged && <ReleaseDetail record={view.latest_merged} />}
       <RecoveryReadiness view={view} />
       <BackupStorage view={view} />
@@ -44,13 +46,46 @@ function RunningVersion({ view }: { view: ReleaseView }) {
     <h2 id="release-running">Running version</h2>
     <dl className="grid gap-3 sm:grid-cols-2">
       <div><dt>Serving API commit</dt><dd><code>{shortSha(view.serving_commit)}</code> {view.serving_matches ? "· matches the deployed release" : <strong>· differs from the deployed release</strong>}</dd></div>
-      <div><dt>Deployed release</dt><dd><code>{shortSha(running?.sha)}</code> · {running?.release_id ?? "None"}{running && !running.verified && " · not yet verified"}</dd></div>
+      <div><dt>Deployed release</dt><dd><code>{shortSha(running?.sha)}</code>{running && !running.verified && " · not yet verified"}</dd></div>
       <div><dt>Migration version</dt><dd>{running?.migration_version ?? "Not recorded"}</dd></div>
-      <div><dt>Deployed at</dt><dd>{date(running?.deployed_at)}</dd></div>
+      <div><dt>Last successful deployment</dt><dd>{date(running?.deployed_at)}</dd></div>
       <div><dt>Latest merged commit</dt><dd><code>{shortSha(latest?.sha)}</code>{latest && ` · ${statusLabel(latest)}`}</dd></div>
-      <div><dt>Release agent</dt><dd>{agent.health === "STALE" ? <strong>Stale — last cycle {date(agent.last_cycle_at)}</strong> : `Last cycle ${date(agent.last_cycle_at)}`}{agent.remote === "UNAVAILABLE" && " · GitHub unreachable, retrying"}</dd></div>
+      <div><dt>Release agent</dt><dd>{agentLabel(view)}{agent.remote === "UNAVAILABLE" && " · GitHub unreachable, retrying"}</dd></div>
     </dl>
     {agent.message && <p role="status">{agent.message}</p>}
+  </section>;
+}
+
+function agentLabel({ agent, queue }: ReleaseView) {
+  if (agent.health === "STALE") return <strong>Unhealthy · last cycle {date(agent.last_cycle_at)}</strong>;
+  if (agent.activity === "WORKING") return "Working";
+  if (agent.activity === "CHECKING") return "Checking for releases";
+  const blocked = queue?.target?.state.startsWith("BLOCKED") || queue?.blocked_on?.state === "CI_FAILED";
+  return blocked ? "Blocked" : `Waiting · last cycle ${date(agent.last_cycle_at)}`;
+}
+
+function releaseLabel(record: ReleaseRecord) {
+  const pull = record.pull_request;
+  return pull ? <a href={pull.url}>PR #{pull.number}</a> : <code>{shortSha(record.sha)}</code>;
+}
+
+function ageSince(start: string | undefined, end: string | undefined) {
+  const elapsed = start && end ? (Date.parse(end) - Date.parse(start)) / 1000 : NaN;
+  return Number.isFinite(elapsed) ? seconds(Math.max(0, elapsed)) : null;
+}
+
+function DeploymentQueue({ view }: { view: ReleaseView }) {
+  const queue = view.queue!;
+  const { target, blocked_on: blocked, last_failure: failed } = queue;
+  const age = ageSince(queue.oldest_detected_at, view.updated_at);
+  return <section className={panel} aria-labelledby="release-queue">
+    <h2 id="release-queue">Deployment queue</h2>
+    <dl className="grid gap-3 sm:grid-cols-2">
+      <div><dt>Pending target</dt><dd>{target ? <>{releaseLabel(target)} · {statusLabel(target)}</> : "No verified target"}</dd></div>
+      <div><dt>Detected undeployed merges</dt><dd>{queue.pending}{age && ` · oldest detected ${age} ago`}</dd></div>
+      {blocked && <div><dt>Next required CI or merge evidence</dt><dd>{releaseLabel(blocked)} · {blocked.blocked_reason ?? blocked.ci_detail ?? statusLabel(blocked)}</dd></div>}
+      <div><dt>Last failed attempt</dt><dd>{failed ? <>{releaseLabel(failed)} · {failed.outcome ?? failed.ci_detail ?? statusLabel(failed)}</> : "None in retained history"}</dd></div>
+    </dl>
   </section>;
 }
 
@@ -68,6 +103,7 @@ function ActiveRelease({ record }: { record: ReleaseRecord }) {
   return <section className={panel} aria-labelledby="release-active">
     <h2 id="release-active">Release in progress: {shortSha(record.sha)}</h2>
     <p role="status">{statusLabel(record)} · {stepLabel(record.state === "CI_PENDING" ? "CI" : record.step)}{record.blocked_reason ? ` — ${record.blocked_reason}` : ""}</p>
+    {record.step_started_at && <p>Stage started {date(record.step_started_at)}.</p>}
     {record.state === "BLOCKED_ENVIRONMENT" && <p>Deployment is paused while the previous release keeps serving.</p>}
     {record.next_attempt_at && <p>Automatic retry {record.attempts} scheduled for {date(record.next_attempt_at)}.</p>}
     <GateList record={record} />
@@ -75,8 +111,11 @@ function ActiveRelease({ record }: { record: ReleaseRecord }) {
 }
 
 function hasReleaseFacts(record: ReleaseRecord) {
-  return Boolean(record.environment || record.added_migrations?.length || record.backup_point ||
-    record.build_preparation || record.timings || record.duration_seconds !== undefined || record.gates.recovery === "FORWARD_RECOVERY_REQUIRED");
+  return [
+    record.environment, record.added_migrations?.length, record.backup_point, record.build_preparation,
+    record.included_merges?.length, record.superseded_by, record.timings, record.duration_seconds !== undefined,
+    record.gates.recovery === "FORWARD_RECOVERY_REQUIRED",
+  ].some(Boolean);
 }
 
 function ReleaseDetail({ record }: { record: ReleaseRecord }) {
@@ -132,6 +171,7 @@ function RetryRelease({ record, token }: { record: ReleaseRecord; token: string 
 
 function ReleaseFacts({ record }: { record: ReleaseRecord }) {
   return <>
+    <ReleaseMembership record={record} />
     {record.environment && <EnvironmentReadiness record={record} />}
     {Boolean(record.added_migrations?.length) && <MigrationSafety record={record} />}
     {record.backup_point && <BackupTimeline point={record.backup_point} />}
@@ -139,6 +179,17 @@ function ReleaseFacts({ record }: { record: ReleaseRecord }) {
     {record.timings && <StepTimings record={record} />}
     {record.duration_seconds !== undefined && <p>Discovery to finish: {seconds(record.duration_seconds)} (includes waiting for CI and blocked time).</p>}
     {record.gates.recovery === "FORWARD_RECOVERY_REQUIRED" && <p role="alert">Application rollback is unsafe on this schema; the next merged fix is released automatically.</p>}
+  </>;
+}
+
+function ReleaseMembership({ record }: { record: ReleaseRecord }) {
+  return <>
+    {record.superseded_by && <p>Superseded by <code>{shortSha(record.superseded_by)}</code>.</p>}
+    {record.included_merges && <div>
+      <h3>Included pull requests</h3>
+      <ul>{record.included_merges.map(({ sha, pull_request: pull }) =>
+        <li key={sha}><a href={pull.url}>PR #{pull.number}</a> · <code>{shortSha(sha)}</code></li>)}</ul>
+    </div>}
   </>;
 }
 
