@@ -22,6 +22,10 @@ func (h *lifecycleHarness) eligibleTestDatabases(rows ...int) ([]int64, []string
 			conn := connectTo(h.t, h.pool, name)
 			_, err := conn.Exec(context.Background(), `CREATE TABLE filler AS SELECT g, repeat('x', 200) AS pad FROM generate_series(1,$1) g`, n)
 			must(h.t, err)
+			// Analyze now: an autovacuum analyze later writes catalog rows,
+			// which is real activity and would restart the window.
+			_, err = conn.Exec(context.Background(), `ANALYZE filler`)
+			must(h.t, err)
 			must(h.t, conn.Close(context.Background()))
 			h.awaitStatistics(oid, n)
 		}
@@ -39,14 +43,20 @@ func (h *lifecycleHarness) eligibleTestDatabases(rows ...int) ([]int64, []string
 func (h *lifecycleHarness) awaitStatistics(oid int64, rows int) {
 	h.t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
-	for {
+	previous, stable := "", 0
+	for stable < 3 {
 		var inserted int64
-		must(h.t, h.pool.QueryRow(context.Background(), `SELECT coalesce(tup_inserted,0) FROM pg_stat_database WHERE datid=$1::oid`, oid).Scan(&inserted))
-		if inserted >= int64(rows) {
-			return
+		var counters string
+		must(h.t, h.pool.QueryRow(context.Background(), `SELECT coalesce(tup_inserted,0), concat_ws('|',tup_inserted,tup_updated,tup_deleted)
+ FROM pg_stat_database WHERE datid=$1::oid`, oid).Scan(&inserted, &counters))
+		if inserted >= int64(rows) && counters == previous {
+			stable++
+		} else {
+			stable = 0
 		}
-		expect(h.t, time.Now().Before(deadline), "statistics for %d never reached %d rows", oid, rows)
-		time.Sleep(100 * time.Millisecond)
+		previous = counters
+		expect(h.t, time.Now().Before(deadline), "statistics for %d never settled at %d rows", oid, rows)
+		time.Sleep(500 * time.Millisecond)
 	}
 }
 
