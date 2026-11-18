@@ -37,6 +37,8 @@ GATE = {"min_pairs_per_season": 3}
 def connection() -> Iterator[psycopg.Connection[Any]]:
     with isolated_database() as url, psycopg.connect(url) as c:
         _seed(c)
+        _qualify_seeded_pairs(c)
+        _record_history(c)
         c.commit()
         yield c
 
@@ -134,6 +136,49 @@ def _fixture(
                source_snapshot_id,source_kickoff_precision)
            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'EXACT')""",
         (fixture, COMPETITION, home, away, kickoff, *score, provider_code, SNAPSHOT),
+    )
+
+
+def _qualify_seeded_pairs(c: psycopg.Connection[Any]) -> None:
+    # Identity trust has its own tests; here every retained mapping is trusted.
+    c.execute(
+        """CREATE OR REPLACE FUNCTION football.product_mapping_trusted(
+               kind text, mapping_key uuid, canonical_key uuid)
+           RETURNS boolean LANGUAGE sql STABLE AS 'SELECT true'"""
+    )
+    for provider, native in ((HIST_PROVIDER, "league-h"), (OPS_PROVIDER, "league-o")):
+        c.execute(
+            """INSERT INTO football.competition_provider_mappings
+                   (competition_id,provider_id,provider_competition_id,provider_competition_scope,
+                    first_seen_at,last_seen_at,mapping_method,mapping_confidence,
+                    source_snapshot_id)
+               VALUES (%s,%s,%s,'',%s,%s,'explicit_crosswalk',1,%s)""",
+            (COMPETITION, provider, native, KICKOFF, KICKOFF, SNAPSHOTS[provider]),
+        )
+    for opponents, provider, prefix in (
+        (HISTORICAL_OPPONENTS, HIST_PROVIDER, "hx"),
+        (OPERATIONAL_OPPONENTS, OPS_PROVIDER, "ox"),
+    ):
+        for n, team in enumerate(opponents):
+            c.execute(
+                """INSERT INTO football.team_provider_mappings (team_id,provider_id,
+                       provider_team_id,first_seen_at,last_seen_at,mapping_method,
+                       mapping_confidence,source_snapshot_id)
+                   VALUES (%s,%s,%s,%s,%s,'deterministic',1,%s)""",
+                (team, provider, f"{prefix}{n}", KICKOFF, KICKOFF, SNAPSHOTS[provider]),
+            )
+    # Each copy comes from its own provider's snapshot.
+    c.execute(
+        "UPDATE football.product_team_match_history SET source_snapshot_id=%s "
+        "WHERE fixture_id=ANY(%s)",
+        (OPS_SNAPSHOT, [_fixture_id("operational", n) for n in range(4)]),
+    )
+
+
+def _record_history(c: psycopg.Connection[Any]) -> None:
+    c.execute(
+        "SELECT football.record_product_history_decisions(ARRAY(SELECT fixture_id "
+        "FROM football.product_team_match_history ORDER BY fixture_id))"
     )
 
 
@@ -246,6 +291,19 @@ def test_census_counts_consistent_duplicates_and_ignores_coincidences(
     # A different match at the same kickoff with the same score is a coincidence.
     _fixture(
         connection, UUID(int=9401), THIRD, OPERATIONAL_OPPONENTS[1], KICKOFF, "ops_test", (2, 0)
+    )
+    # The coincidence also has fully qualified provider evidence.
+    for provider, team, identifier in ((OPS_PROVIDER, THIRD, "third"),):
+        connection.execute(
+            """INSERT INTO football.team_provider_mappings
+                (team_id,provider_id,provider_team_id,first_seen_at,last_seen_at,mapping_method,
+                 mapping_confidence,source_snapshot_id)
+               VALUES (%s,%s,%s,%s,%s,'deterministic',1,%s)""",
+            (team, provider, identifier, KICKOFF, KICKOFF, OPS_SNAPSHOT),
+        )
+    connection.execute(
+        "UPDATE football.product_team_match_history SET source_snapshot_id=%s WHERE fixture_id=%s",
+        (OPS_SNAPSHOT, UUID(int=9401)),
     )
     result = census(connection, 3)
     assert result["same_match_pairs"] == 5

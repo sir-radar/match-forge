@@ -1,15 +1,4 @@
-"""Read-only evidence for canonical-team merges (ProductTeamMergeV1).
-
-One real club can hold two canonical team IDs: a historical one (openfootball,
-Football-Data.co.uk) and an operational one (API-Football, FotMob). Each ID sees
-each match once, but the club's form is split and competition aggregates count the
-match twice. ``football.product_team_merge_decisions`` records a merge append-only;
-this module never writes it. It measures the duplication (``census``) and builds the
-evidence and gate result a merge decision must carry (``preview``).
-
-The gate thresholds are inputs, not defaults: they are an owner decision and must be
-fixed before a census or preview is used to justify a merge.
-"""
+"""Evidence, append-only apply and reversal for ProductTeamMergeV1."""
 
 from __future__ import annotations
 
@@ -33,19 +22,25 @@ from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LO
 CONTRACT = "ProductTeamMergeV1"
 
 # Eligible history rows recording one real match twice: same competition, exact
-# kickoff and score, different source provider, and no shared team ID.
+# kickoff and score, different source provider, and at least one split side.
 _HISTORY_PAIRS = """
+WITH eligible AS MATERIALIZED (
+    SELECT fixture_id,competition_id,kickoff_at,home_team_id,away_team_id,
+           home_goals,away_goals,source_provider_code
+    FROM football.product_eligible_history_at(COALESCE(%s, statement_timestamp()))
+    WHERE source_kickoff_precision='EXACT'
+)
 SELECT a.fixture_id AS left_fixture,b.fixture_id AS right_fixture,a.competition_id,
        a.home_team_id AS left_home,b.home_team_id AS right_home,
-       a.away_team_id AS left_away,b.away_team_id AS right_away
-FROM football.product_team_match_history a
-JOIN football.product_team_match_history b
+       a.away_team_id AS left_away,b.away_team_id AS right_away,a.kickoff_at
+FROM eligible a
+JOIN eligible b
   ON b.competition_id=a.competition_id AND b.kickoff_at=a.kickoff_at
  AND b.fixture_id>a.fixture_id
  AND (b.home_goals,b.away_goals) IS NOT DISTINCT FROM (a.home_goals,a.away_goals)
  AND b.source_provider_code<>a.source_provider_code
-WHERE a.home_team_id NOT IN (b.home_team_id,b.away_team_id)
-  AND a.away_team_id NOT IN (b.home_team_id,b.away_team_id)
+WHERE (a.home_team_id,a.away_team_id) <> (b.home_team_id,b.away_team_id)
+  AND a.home_team_id <> b.away_team_id AND a.away_team_id <> b.home_team_id
 """
 
 
@@ -55,36 +50,38 @@ def _sha256(value: Any) -> str:
     ).hexdigest()
 
 
-def census(connection: Connection[Any], min_shared: int) -> dict[str, Any]:
-    """Count same-match history pairs and the team-ID pairs that explain them.
+def _team_pair(left: UUID, right: UUID) -> tuple[UUID, UUID]:
+    return min(left, right), max(left, right)
 
-    A pair whose home IDs and away IDs each co-occur in at least ``min_shared``
-    pairs is a consistent duplicate; the rest are coincidences of kickoff and score
-    (two 1-1 draws at the same time in one league) or need review. The metric to
-    drive to zero is ``consistent_fixture_pairs``.
-    """
+
+def _candidate_support(rows: list[Any], min_shared: int) -> dict[tuple[UUID, UUID], int]:
+    # Multiple stored copies of the same kickoff cannot supply independent evidence.
+    matches: dict[tuple[UUID, UUID], set[tuple[UUID, datetime]]] = defaultdict(set)
+    for _, _, competition, lh, rh, la, ra, kickoff in rows:
+        for left, right in ((lh, rh), (la, ra)):
+            if left != right:
+                matches[_team_pair(left, right)].add((competition, kickoff))
+    return {pair: len(games) for pair, games in matches.items() if len(games) >= min_shared}
+
+
+def census(
+    connection: Connection[Any], min_shared: int, *, knowledge_time: datetime | None = None
+) -> dict[str, Any]:
+    """Count eligible same-match pairs; each split side must have repeated support."""
     if min_shared < 2:
         raise ValueError("min_shared must be at least 2")
-    rows = connection.execute(_HISTORY_PAIRS).fetchall()
-    sides: Counter[tuple[UUID, UUID]] = Counter()
-    for *_ids, lh, rh, la, ra in rows:
-        sides[(min(lh, rh), max(lh, rh))] += 1
-        sides[(min(la, ra), max(la, ra))] += 1
-    consistent = 0
+    rows = connection.execute(_HISTORY_PAIRS, (knowledge_time,)).fetchall()
+    support = _candidate_support(rows, min_shared)
     by_competition: Counter[str] = Counter()
-    for _l, _r, competition, lh, rh, la, ra in rows:
-        if (
-            sides[(min(lh, rh), max(lh, rh))] >= min_shared
-            and sides[(min(la, ra), max(la, ra))] >= min_shared
+    for _, _, competition, lh, rh, la, ra, _ in rows:
+        if (lh == rh or _team_pair(lh, rh) in support) and (
+            la == ra or _team_pair(la, ra) in support
         ):
-            consistent += 1
             by_competition[str(competition)] += 1
-    candidates = sorted(
-        ((pair, n) for pair, n in sides.items() if n >= min_shared), key=lambda item: -item[1]
-    )
+    consistent = by_competition.total()
+    candidates = sorted(support.items(), key=lambda item: (-item[1], item[0]))
     names = _team_names(connection, {team for pair, _ in candidates for team in pair})
-    # A club with three or more IDs appears in several pairs; every ID then merges
-    # into one survivor, because merge chains are refused.
+    # A team in several pairs needs group-level review.
     membership = Counter(team for pair, _ in candidates for team in pair)
     return {
         "contract": CONTRACT,
@@ -150,13 +147,19 @@ SELECT a.fixture_id AS absorbed_fixture,s.fixture_id AS survivor_fixture,
        s.home_score AS survivor_home,s.away_score AS survivor_away,
        a.is_home=s.is_home AS same_side,a.opponent AS absorbed_opponent,
        s.opponent AS survivor_opponent,
-       EXISTS (SELECT 1 FROM football.product_team_match_history h
-               WHERE h.fixture_id=a.fixture_id) AS absorbed_in_history,
-       EXISTS (SELECT 1 FROM football.product_team_match_history h
-               WHERE h.fixture_id=s.fixture_id) AS survivor_in_history
+       COALESCE((SELECT h.eligible AND h.source_known_at <= statement_timestamp()
+                 FROM football.product_match_history_decisions h
+                 WHERE h.fixture_id=a.fixture_id AND h.decided_at <= statement_timestamp()
+                 ORDER BY h.decided_at DESC,h.decision_id DESC LIMIT 1), false)
+           AS absorbed_in_history,
+       COALESCE((SELECT h.eligible AND h.source_known_at <= statement_timestamp()
+                 FROM football.product_match_history_decisions h
+                 WHERE h.fixture_id=s.fixture_id AND h.decided_at <= statement_timestamp()
+                 ORDER BY h.decided_at DESC,h.decision_id DESC LIMIT 1), false)
+           AS survivor_in_history
 FROM absorbed a
 JOIN survivor s ON s.competition_id=a.competition_id AND s.kickoff_at=a.kickoff_at
-ORDER BY a.kickoff_at,a.fixture_id
+ORDER BY a.kickoff_at,a.fixture_id,s.fixture_id
 """
 
 
@@ -184,7 +187,9 @@ def _classify_pair(pair: dict[str, Any]) -> _PairOutcome:
     failures: list[str] = []
     if not pair["same_side"]:
         failures.append(f"SIDE_CONFLICT:{fixture}")
-    if scored and not same_score:
+    if not scored:
+        failures.append(f"UNSCORED_PAIR:{fixture}")
+    elif not same_score:
         failures.append(f"SCORE_CONFLICT:{fixture}")
     if pair["absorbed_in_history"] and not pair["survivor_in_history"]:
         representative, member = fixture, pair["survivor_fixture"]
@@ -210,7 +215,7 @@ def _classify_pair(pair: dict[str, Any]) -> _PairOutcome:
     return _PairOutcome(
         record,
         tuple(failures),
-        bool(pair["same_side"]) and (same_score or not scored),
+        bool(pair["same_side"]) and scored and same_score,
         {"fixture_id": str(member), "representative_fixture_id": str(representative)}
         if member_in_history
         else None,
@@ -271,7 +276,13 @@ def preview(
         if set(providers["survivor"][code]) != set(providers["absorbed"][code])
     )
 
-    failures: list[str] = []
+    failures = [
+        f"PAIR_NOT_ONE_TO_ONE:{fixture}"
+        for fixture, count in Counter(
+            pair[side] for pair in pairs for side in ("absorbed_fixture", "survivor_fixture")
+        ).items()
+        if count > 1
+    ]
     records: list[dict[str, Any]] = []
     per_season: Counter[tuple[str, str]] = Counter()
     split_opponents: Counter[tuple[UUID, UUID]] = Counter()
@@ -389,8 +400,7 @@ def _blocking_resolutions(
     A member or representative under an active non-UNIQUE resolution belongs to some
     other decision; it is never overwritten here.
     """
-    blocked: list[str] = []
-    done: set[str] = set()
+    expected = {}
     for pair in pairs:
         representative = pair["representative_fixture_id"]
         member = (
@@ -398,24 +408,57 @@ def _blocking_resolutions(
             if representative == pair["survivor_fixture_id"]
             else pair["survivor_fixture_id"]
         )
-        rows = connection.execute(
-            """SELECT member_fixture_id::text,representative_fixture_id::text,resolution_status
-               FROM football.fixture_identity_resolutions
-               WHERE active AND member_fixture_id=ANY(%s::uuid[])""",
-            ([member, representative],),
-        ).fetchall()
-        for found_member, found_representative, status in rows:
-            if status == "UNIQUE" and found_representative == found_member:
-                continue
-            if (found_member, found_representative, status) == (
-                member,
-                representative,
-                "DUPLICATE_RESOLVED",
-            ):
-                done.add(member)
-                continue
-            blocked.append(f"RESOLUTION_HELD:{found_member}:{status}")
+        expected[member] = representative
+    keys = sorted(expected.keys() | set(expected.values()))
+    rows = connection.execute(
+        """SELECT member_fixture_id::text,representative_fixture_id::text,resolution_status
+           FROM football.fixture_identity_resolutions
+           WHERE active AND member_fixture_id=ANY(%s::uuid[])
+           ORDER BY member_fixture_id""",
+        (keys,),
+    ).fetchall()
+    blocked: list[str] = []
+    done: set[str] = set()
+    for member, representative, status in rows:
+        if status == "UNIQUE" and representative == member:
+            continue
+        if status == "DUPLICATE_RESOLVED" and expected.get(member) == representative:
+            done.add(member)
+            continue
+        blocked.append(f"RESOLUTION_HELD:{member}:{status}")
     return blocked, done
+
+
+def _validate_candidates(
+    connection: Connection[Any], result: dict[str, Any], min_pairs_per_season: int
+) -> None:
+    if min_pairs_per_season < 1:
+        raise ValueError("min_pairs_per_season must be at least 1")
+    candidates = result["candidates"]
+    membership = Counter(team for candidate in candidates for team in candidate["teams"])
+    totals: Counter[str] = Counter()
+    for candidate in candidates:
+        # Census UUID order provides a repeatable preview for review. An apply must
+        # choose and approve its survivor independently.
+        survivor, absorbed = map(UUID, candidate["teams"])
+        planned = preview(connection, survivor, absorbed, min_pairs_per_season)
+        evidence = planned["evidence"]
+        gate = evidence["gate"]
+        blocked, _ = _blocking_resolutions(connection, evidence["pairs"])
+        if any(membership[team] > 1 for team in candidate["teams"]):
+            status = "MULTI_ID_REVIEW"
+        elif not gate["passed"]:
+            status = "PAIR_GATE_FAILED"
+        elif blocked:
+            status = "FIXTURE_RESOLUTION_HELD"
+        else:
+            status = "PAIR_GATE_PASSED"
+        candidate.update(
+            status=status, gate=gate, blocked=blocked, preview_sha256=planned["evidence_sha256"]
+        )
+        totals[status] += 1
+    result["thresholds"]["min_pairs_per_season"] = min_pairs_per_season
+    result["validation_counts"] = dict(totals)
 
 
 def apply_merge(
@@ -590,6 +633,26 @@ def add_census_arguments(parser: argparse.ArgumentParser) -> None:
         help="pairs a team-ID pair must share to count as a duplicate (owner threshold)",
     )
     parser.add_argument("--output", type=Path, help="write the full census JSON here")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--knowledge-time", type=_knowledge_time, help="timezone-qualified ISO 8601 cutoff"
+    )
+    mode.add_argument(
+        "--validate-min-pairs-per-season",
+        type=int,
+        metavar="N",
+        help="revalidate every current candidate at the given owner-approved season threshold",
+    )
+
+
+def _knowledge_time(value: str) -> datetime:
+    try:
+        cutoff = datetime.fromisoformat(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+    if cutoff.tzinfo is None:
+        raise argparse.ArgumentTypeError("knowledge time requires a timezone")
+    return cutoff
 
 
 def add_preview_arguments(parser: argparse.ArgumentParser) -> None:
@@ -632,7 +695,10 @@ def _read_only(url: str) -> Connection[Any]:
 
 def run_census(args: argparse.Namespace) -> int:
     with _read_only(args.database_url) as connection:
-        result = census(connection, args.min_shared)
+        connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        result = census(connection, args.min_shared, knowledge_time=args.knowledge_time)
+        if args.validate_min_pairs_per_season is not None:
+            _validate_candidates(connection, result, args.validate_min_pairs_per_season)
     if args.output:
         args.output.write_text(json.dumps(result, indent=1, default=str) + "\n")
     summary = {key: value for key, value in result.items() if key != "candidates"}

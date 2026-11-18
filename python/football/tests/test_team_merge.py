@@ -11,7 +11,7 @@ import argparse
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 from uuid import UUID
@@ -143,8 +143,12 @@ def test_classify_pair_reports_side_and_score_conflicts() -> None:
         f"SCORE_CONFLICT:{UUID(int=100)}",
     )
     assert not outcome.exact
-    # An unplayed pair is not a conflict and still counts as paired.
-    assert _classify_pair(_pair(absorbed_home=None, absorbed_away=None)).exact
+
+
+def test_unscored_pair_does_not_count_as_an_exact_match() -> None:
+    result = _classify_pair(_pair(absorbed_home=None, absorbed_away=None))
+    assert not result.exact
+    assert result.failures == (f"UNSCORED_PAIR:{UUID(int=100)}",)
 
 
 def test_season_report_requires_the_threshold_or_every_fixture_of_a_short_side() -> None:
@@ -175,7 +179,16 @@ def _census_rows() -> list[tuple[Any, ...]]:
     rows = []
     for n in range(3):
         rows.append(
-            (UUID(int=10 + n), UUID(int=20 + n), COMPETITION, SURVIVOR, ABSORBED, OPP_S, OPP_A)
+            (
+                UUID(int=10 + n),
+                UUID(int=20 + n),
+                COMPETITION,
+                SURVIVOR,
+                ABSORBED,
+                OPP_S,
+                OPP_A,
+                KICKOFF + timedelta(days=n * 7),
+            )
         )
     # A coincidence: two unrelated matches with the same kickoff and score.
     rows.append(
@@ -187,6 +200,7 @@ def _census_rows() -> list[tuple[Any, ...]]:
             UUID(int=41),
             UUID(int=42),
             UUID(int=43),
+            KICKOFF,
         )
     )
     return rows
@@ -195,7 +209,7 @@ def _census_rows() -> list[tuple[Any, ...]]:
 def test_census_separates_consistent_duplicates_from_coincidences() -> None:
     connection = FakeConnection(
         [
-            ("product_team_match_history a", _census_rows()),
+            ("FROM football.product_eligible_history_at", _census_rows()),
             ("FROM football.product_teams", [(SURVIVOR, "Club"), (ABSORBED, "Club FC")]),
         ]
     )
@@ -208,6 +222,57 @@ def test_census_separates_consistent_duplicates_from_coincidences() -> None:
     assert result["consistent_pairs_by_competition"] == {str(COMPETITION): 3}
     with pytest.raises(ValueError):
         census(_c(connection), 1)
+
+
+def test_census_counts_distinct_kickoffs_and_supports_an_already_shared_side() -> None:
+    rows = [
+        (
+            UUID(int=10 + n),
+            UUID(int=20 + n),
+            COMPETITION,
+            SURVIVOR,
+            ABSORBED,
+            OPP_S,
+            OPP_S,
+            KICKOFF + timedelta(days=n // 2),
+        )
+        for n in range(6)
+    ]
+    connection = FakeConnection([("FROM football.product_eligible_history_at", rows)])
+    assert census(_c(connection), 4)["candidate_team_pairs"] == 0
+    result = census(_c(connection), 3)
+    assert result["candidates"][0]["shared_pairs"] == 3
+    assert result["consistent_fixture_pairs"] == 6
+
+
+def test_validation_keeps_multi_id_groups_and_held_resolutions_in_review(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    census_result = {
+        "candidates": [
+            {"teams": [str(SURVIVOR), str(ABSORBED)]},
+            {"teams": [str(ABSORBED), str(UUID(int=6))]},
+            {"teams": [str(OPP_S), str(OPP_A)]},
+        ],
+        "thresholds": {"min_shared_pairs": 5},
+    }
+    monkeypatch.setattr(
+        team_merge,
+        "preview",
+        lambda *_: {
+            "evidence": {"pairs": PLANNED_PAIRS, "gate": {"passed": True}},
+            "evidence_sha256": "a" * 64,
+        },
+    )
+    fake = _apply_connection(
+        [], [(PLANNED_PAIRS[0]["absorbed_fixture_id"], "x", "AMBIGUOUS_QUARANTINED")]
+    )
+    team_merge._validate_candidates(_c(fake), census_result, 3)
+    assert census_result["validation_counts"] == {
+        "MULTI_ID_REVIEW": 2,
+        "FIXTURE_RESOLUTION_HELD": 1,
+    }
+    assert fake.written("INSERT INTO") == 0
 
 
 def _preview_connection(
@@ -409,7 +474,9 @@ def test_cli_entry_points_print_and_return_status(
         return opened[-1]
 
     monkeypatch.setattr("football.product.team_merge.psycopg.connect", connect)
-    monkeypatch.setattr(team_merge, "census", lambda *_: {"candidates": [], "same_match_pairs": 0})
+    monkeypatch.setattr(
+        team_merge, "census", lambda *_, **_kw: {"candidates": [], "same_match_pairs": 0}
+    )
     evidence = {
         "names": {},
         "gate": {"passed": False, "failures": ["X"]},
