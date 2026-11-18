@@ -160,9 +160,8 @@ export const storageManagement = {
   operations: (signal?: AbortSignal) => request("operations", parseOperations, { signal }),
   cancel: (batch: string) => request(`operations/${batch}/cancel`, object, { body: {} }),
   compare: (ids: string[]) => request("compare", object, { body: { resource_ids: ids } }),
-  dispose: (resource: ManagedResource, disposition: "UNIQUE_DATA_NOT_REQUIRED" | "PRESERVE", rationale: string, token: string) =>
-    request("dispositions", object, { body: { resource_id: resource.resource_id, evidence_sha256: resource.evidence_sha256, disposition, rationale }, token }),
-  protect: (resource: ManagedResource, reason: string, token: string) => request("protections", object, { body: { resource_id: resource.resource_id, reason }, token }),
+  dispose: (resource: ManagedResource, rationale: string, token: string) =>
+    request("dispositions", object, { body: { resource_id: resource.resource_id, evidence_sha256: resource.evidence_sha256, disposition: "UNIQUE_DATA_NOT_REQUIRED", rationale }, token }),
 };
 
 export function parseOperations(value: unknown): StorageOperation[] {

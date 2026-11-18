@@ -140,14 +140,13 @@ server-computed class:
 
 | Class | Meaning | Actions |
 | --- | --- | --- |
-| Protected | Authoritative or required database, active consumers, managed rehearsal lease, primary or locked worktree, protected path, owner protection, or an unverifiable authoritative identity | None. Not selectable. No override exists. |
+| Protected | Authoritative or required database, active consumers, managed rehearsal lease, primary or locked worktree, protected path, existing owner protection, or an unverifiable authoritative identity | None. Not selectable. No override exists. |
 | Review required | Not yet compared, stale evidence, unique rows, uncommitted or unpushed work, unknown ignored files, incomplete or pending measurement, a resource that is itself a symlink | None until remediated or resolved by an owner disposition |
 | Eligible | Database with current evidence of no unique canonical identities; worktree that is clean, pushed and holds only regenerable ignored output; child of an owner-declared disposable root | Delete; Quarantine (databases and files) |
 
-The inventory, preview, submission, comparison start, protection and
-disposition requests never walk a directory tree themselves. They use a size
-measured in the last 15 minutes, or queue the tree for one background worker
-that is detached from the request and report the size as pending
+The inventory, preview, submission, comparison start and disposition requests
+use a size measured in the last 15 minutes. When no recent size is available,
+they queue the tree for a background worker and report the size as pending
 (`measurement_state` `PENDING`, no byte counts). A pending resource stays review
 required, cannot be previewed for an action and cannot take a disposition until
 a later reload shows a complete measurement. Only sizes are reused: Git status,
@@ -204,13 +203,19 @@ operating database on first use. If the connected database later differs, all
 database actions are disabled until the identity is verified again. Changing
 the authoritative database needs a separately governed forward migration.
 
+Storage Management can no longer grant permanent protection or record a new
+`PRESERVE` disposition. Required operating and recovery resources are protected
+by verified identity, the protection registry and the reviewed storage policy.
+Existing protection records and evidence-bound dispositions still apply under
+their original rules.
+
 Workflow for an existing resource:
 
 1. **Compare** a database with the operating database. The read-only comparison
    records which canonical identities exist only in the candidate.
 2. **Resolve review.** Reconcile valid unique data through the normal admission
-   controls, or record an owner disposition (`UNIQUE_DATA_NOT_REQUIRED` or
-   `PRESERVE`) bound to that exact evidence digest. New evidence voids it.
+   controls, or record the owner disposition `UNIQUE_DATA_NOT_REQUIRED`
+   bound to that exact evidence digest. New evidence voids it.
    The digest covers the comparison result and a content fingerprint of the
    candidate: schemas, relations and their storage files, column definitions,
    cumulative row-write counters, sequence positions, functions and large
