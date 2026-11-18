@@ -9,6 +9,9 @@ times both paths of ``ResticBackups`` on the same Restic snapshot:
 * ``staged``: one Restic read hashed while staging the archive, a listing of the
   staged file, then ``pg_restore --jobs``.
 
+Use ``--backup-gate`` to time the full verified backup gate with an attached
+copy destination, and separately time any deferred copy.
+
 It never connects to the operating database or services. Everything it creates
 (containers, Restic repository, staged files) is removed on exit, including
 after failures and interrupts.
@@ -28,10 +31,11 @@ import signal
 import subprocess
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-from scripts.release_agent import Config, ResticBackups, ResticDestination, terminate
+from scripts.release_agent import Config, Database, ResticBackups, ResticDestination, terminate
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "postgres:18.6-bookworm"
@@ -121,12 +125,92 @@ def seed(name: str, tables: int, rows: int) -> dict[str, Any]:
     return {"seed_seconds": round(time.monotonic() - started, 1), "database_bytes": int(size)}
 
 
+MIGRATION = 202611170001
+
+
+class SeededDatabase:
+    def __init__(self, database_bytes: int, tables: int) -> None:
+        self.database_bytes = database_bytes
+        self.tables = tables
+
+    def observe(self) -> dict[str, Any]:
+        return {
+            "database_bytes": self.database_bytes,
+            "football_tables": self.tables,
+            "governed_point": None,
+        }
+
+    def applied(self) -> list[int]:
+        return [MIGRATION]
+
+
+def init_destination(binary: Path, scratch: Path, name: str) -> ResticDestination:
+    repo, password = scratch / name, scratch / f"{name}.password"
+    password.write_text(secrets.token_hex(16))
+    password.chmod(0o600)
+    environment = {"RESTIC_PASSWORD_FILE": str(password)}
+    subprocess.run(
+        [str(binary), "--repo", str(repo), "init"],
+        env=environment,
+        capture_output=True,
+        check=True,
+    )
+    identity = json.loads(
+        subprocess.check_output(
+            [str(binary), "--repo", str(repo), "--no-cache", "cat", "config"],
+            env=environment,
+        )
+    )["id"]
+    return ResticDestination(name, str(repo), environment, identity)
+
+
+def backup_gate(
+    store: ResticBackups,
+    scratch: Path,
+    binary: Path,
+    primary: ResticDestination,
+    database_bytes: int,
+    tables: int,
+) -> dict[str, Any]:
+    copy = init_destination(binary, scratch, "copy")
+    targets = {primary.name: primary, copy.name: copy}
+    store.config = replace(
+        store.config,
+        backup_destinations=(
+            {"name": primary.name, "kind": primary.kind},
+            {"name": copy.name, "kind": copy.kind, "copy": True},
+        ),
+    )
+    store.database = cast(Database, SeededDatabase(database_bytes, tables))
+    store.resolve = lambda spec: targets[spec["name"]]  # type: ignore[method-assign]
+    started = time.monotonic()
+    point = store.create({"release_id": "bench"}, "VERIFIED_RESTORE")
+    gate_seconds = round(time.monotonic() - started, 1)
+    result = {
+        "gate_seconds": gate_seconds,
+        "bytes": point["bytes"],
+        "archive_entries": point["toc_entries"],
+        "rehearsal": point["restore_rehearsal"],
+        "stages": point["timings"],
+    }
+    if "retention_seconds" in point["timings"]:
+        started = time.monotonic()
+        status = store.maintain(True, lambda *_: None)
+        result["deferred_copy_seconds"] = round(time.monotonic() - started, 1)
+        assert status["copies"] == {copy.name: "COMPLETED"}, status
+    else:
+        assert point["copies"] == {copy.name: "CURRENT"}, point["copies"]
+    assert store.catalog()["points"][-1]["copies"] == {copy.name: "COPIED"}
+    return result
+
+
 def main() -> None:  # noqa: PLR0915 - one linear benchmark
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--tables", type=int, default=8)
     parser.add_argument("--rows", type=int, default=1_000_000)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--backup-gate", action="store_true")
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, terminate)
     restic_binary = ROOT / ".tools/bin/restic"
@@ -145,21 +229,7 @@ def main() -> None:  # noqa: PLR0915 - one linear benchmark
         workspace = scratch / "workspace"
         (workspace / ".tools/bin").mkdir(parents=True)
         (workspace / ".tools/bin/restic").symlink_to(restic_binary)
-        repo, password = scratch / "repo", scratch / "repo.password"
-        password.write_text(secrets.token_hex(16))
-        password.chmod(0o600)
-        environment = {"RESTIC_PASSWORD_FILE": str(password)}
-        subprocess.run(
-            [str(restic_binary), "--repo", str(repo), "init"],
-            env=environment, capture_output=True, check=True,
-        )  # fmt: skip
-        identity = json.loads(
-            subprocess.check_output(
-                [str(restic_binary), "--repo", str(repo), "--no-cache", "cat", "config"],
-                env=environment,
-            )
-        )["id"]
-        target = ResticDestination("benchmark", str(repo), environment, identity)
+        target = init_destination(restic_binary, scratch, "benchmark")
 
         def backups(jobs: int) -> ResticBackups:
             config = Config(
@@ -182,32 +252,37 @@ def main() -> None:  # noqa: PLR0915 - one linear benchmark
             config.state_dir.mkdir(parents=True, exist_ok=True)
             return store
 
-        cleaner = backups(1)
-        started = time.monotonic()
-        digest, size, snapshot = cleaner.capture(target, "football", "p.dump", "bench")
-        result |= {
-            "archive_bytes": size,
-            "dump_and_upload_seconds": round(time.monotonic() - started, 1),
-        }
-        observed = {"database_bytes": result["database_bytes"], "football_tables": args.tables}
-        for label, jobs in (("serial", 1), ("staged", args.jobs)):
-            point: dict[str, Any] = {
-                "snapshot_id": snapshot, "filename": "p.dump", "sha256": digest, "bytes": size,
-                "applied_migrations": [202611170001], "timings": {},
-            }  # fmt: skip
+        cleaner = backups(args.jobs)
+        if args.backup_gate:
+            result["backup_gate"] = backup_gate(
+                cleaner, scratch, restic_binary, target, result["database_bytes"], args.tables
+            )
+        else:
             started = time.monotonic()
-            rehearsal = backups(jobs).verify_and_rehearse(target, point, observed)
-            total = round(time.monotonic() - started, 1)
-            timings = {k: v for k, v in point["timings"].items() if k != "restore_plan"}
-            result[label] = timings | {
-                "verify_and_rehearse_seconds": total,
-                "mode": rehearsal["mode"],
-                "jobs": rehearsal["jobs"],
+            digest, size, snapshot = cleaner.capture(target, "football", "p.dump", "bench")
+            result |= {
+                "archive_bytes": size,
+                "dump_and_upload_seconds": round(time.monotonic() - started, 1),
             }
-        result["improvement_percent"] = round(
-            100 * (1 - result["staged"]["verify_and_rehearse_seconds"]
-                   / result["serial"]["verify_and_rehearse_seconds"]), 1,
-        )  # fmt: skip
+            observed = {"database_bytes": result["database_bytes"], "football_tables": args.tables}
+            for label, jobs in (("serial", 1), ("staged", args.jobs)):
+                point: dict[str, Any] = {
+                    "snapshot_id": snapshot, "filename": "p.dump", "sha256": digest, "bytes": size,
+                    "applied_migrations": [MIGRATION], "timings": {},
+                }  # fmt: skip
+                started = time.monotonic()
+                rehearsal = backups(jobs).verify_and_rehearse(target, point, observed)
+                total = round(time.monotonic() - started, 1)
+                timings = {k: v for k, v in point["timings"].items() if k != "restore_plan"}
+                result[label] = timings | {
+                    "verify_and_rehearse_seconds": total,
+                    "mode": rehearsal["mode"],
+                    "jobs": rehearsal["jobs"],
+                }
+            result["improvement_percent"] = round(
+                100 * (1 - result["staged"]["verify_and_rehearse_seconds"]
+                       / result["serial"]["verify_and_rehearse_seconds"]), 1,
+            )  # fmt: skip
         result["host"] = {
             "platform": platform.platform(),
             "cpus": os.cpu_count(),

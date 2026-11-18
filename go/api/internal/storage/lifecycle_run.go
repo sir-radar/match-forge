@@ -113,6 +113,7 @@ type lifecycleView struct {
 func (m *Manager) lifecycleOnce(ctx context.Context, run *LifecycleRun) error {
 	defer touchInventory()
 	policy := *m.Policy.LifecycleCleanup
+	run.DryRun = policy.DryRun
 	view, err := m.lifecycleView(ctx, policy, run.CheckedAt, false)
 	if err != nil {
 		return err
@@ -122,7 +123,7 @@ func (m *Manager) lifecycleOnce(ctx context.Context, run *LifecycleRun) error {
 		return err
 	}
 	plan := buildPlan(evals, m.lifecycleSizes(ctx, view), policy, view.inv.Summary.HostFreeBytes, run.CheckedAt, TriggerScheduled, policy.DryRun)
-	run.Eligible, run.DryRun, run.Pressure = len(plan.Selected)+len(plan.Deferred), plan.DryRun, plan.Pressure
+	run.Eligible, run.Pressure = len(plan.Selected)+len(plan.Deferred), plan.Pressure
 	if !plan.DryRun {
 		m.executePlan(ctx, &plan, view.records, policy, run)
 	}

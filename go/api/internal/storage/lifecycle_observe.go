@@ -176,7 +176,6 @@ func (m *Manager) observeWorktree(ctx context.Context, rec LifecycleRecord, byKe
 	if !obs.Deletable {
 		obs.Blockers = append(obs.Blockers, r.Reasons...)
 	}
-	obs.Blockers = append(obs.Blockers, m.reservedInside(r.Location)...)
 	_, obs.Released = r.Details["released_pull"]
 	obs.Completion, obs.Blockers = m.mergeCompletion(ctx, r.Location, branch, head, wt, obs.Released, obs.Blockers)
 	return obs
@@ -230,16 +229,4 @@ func gitLock(gitDir string) string {
 		}
 	}
 	return ""
-}
-
-// reservedInside names each protected path (authoritative backups, the
-// operating data root) kept inside a worktree; any one keeps the worktree.
-func (m *Manager) reservedInside(location string) []string {
-	var blockers []string
-	for p, reason := range m.reservedPaths() {
-		if p == location || within(location, p) {
-			blockers = append(blockers, reason+": "+p)
-		}
-	}
-	return blockers
 }

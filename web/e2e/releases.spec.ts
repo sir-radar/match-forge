@@ -16,6 +16,7 @@ test("release rehearsal comparison stays visible across history pages", async ({
   await expect(page).toHaveURL(/page=2#release-history$/);
   await expect(history.getByRole("row")).toHaveCount(2);
   await expect(detail.getByText(/20 min 0 s previously/)).toContainText("10 min 0 s now");
+  await expect(page).toHaveTitle("Releases · MatchForge");
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
 

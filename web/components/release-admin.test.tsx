@@ -162,6 +162,30 @@ describe("release Admin", () => {
     expect(screen.getByText(/waiting for the drive/)).toBeVisible();
   });
 
+  it("reports copy progress and recovery over the release event stream", () => {
+    const { source, emit } = fakeSource();
+    const backups = {
+      observed_at: "2026-11-18T10:00:00Z", activity: "IDLE", message: "",
+      destinations: [{ name: "ntc", kind: "ENROLLED_DRIVE", role: "COPY", available: true, reason: null, points: 1 }],
+      copies: { ntc: "PENDING" },
+    };
+    render(<ReleaseAdmin initial={{ ...view(), backups }} createSource={() => source} />);
+    const storage = within(screen.getByRole("region", { name: "Backup storage" }));
+    expect(storage.getByRole("status")).toHaveTextContent("Pending · queued");
+    for (const [state, label] of [
+      ["RUNNING", "Running · copying and verifying"],
+      ["FAILED", "Failed · will retry automatically"],
+      ["RUNNING", "Running · copying and verifying"],
+      ["COMPLETED", "Completed · copies are current"],
+    ]) {
+      act(() => emit({ ...view(), backups: { ...backups, copies: { ntc: state } } }));
+      expect(storage.getByRole("status")).toHaveTextContent(label);
+    }
+    act(() => emit({ ...view(), backups: { ...backups, copies: { ntc: 42 } } }));
+    expect(screen.getByRole("alert")).toHaveTextContent("incompatible");
+    expect(storage.getByRole("status")).toHaveTextContent("Completed · copies are current");
+  });
+
   it("clears selected build caches only after confirmation and shows the queued request", async () => {
     const build_cache = { root: "/r/.cache", observed_at: "2026-11-17T14:00:00Z", pending: null, entries: [
       { name: "uv", bytes: 817_000_000 }, { name: "go-build", bytes: 331_000_000 }, { name: "go-modules", bytes: 64_000_000 }, { name: "cargo-target", bytes: 336_000_000 },

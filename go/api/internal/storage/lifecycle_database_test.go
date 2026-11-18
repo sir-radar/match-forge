@@ -221,6 +221,17 @@ func TestDatabaseLifecycleRejectsMismatchAndProtection(t *testing.T) {
  VALUES($1,'TEST_DATABASE','postgres',$2,'x','INTEGRATION_HARNESS','{}',now(),now())`, h.auth.IdentityKey(),
 		map[string]any{"system_identifier": h.auth.SystemIdentifier, "oid": h.auth.OID})
 	expect(t, err != nil, "the authoritative database was registered for cleanup")
+
+	status, err := h.m.LifecycleStatus(ctx)
+	must(t, err)
+	protected := map[string]string{}
+	for _, item := range status.Protected {
+		protected[item.Name] = item.Reason
+	}
+	expect(t, strings.Contains(protected[h.auth.IdentityKey()], "AUTHORITATIVE_OPERATING_DATABASE"),
+		"authoritative protection missing: %+v", protected)
+	expect(t, protected[otherKey] == "OWNER_PROTECTED: keep" && h.exists(other),
+		"registered protection missing: %+v", protected)
 }
 
 func TestDatabaseLifecycleStaleEligibilityIsRejected(t *testing.T) {
@@ -468,7 +479,15 @@ func TestDatabaseLifecycleRemovesReleasedWorktreesAndDumps(t *testing.T) {
 	expect(t, run.Deleted == 2 && os.IsNotExist(worktreeErr) && os.IsNotExist(dumpErr), "released resources not removed: %+v %v %v", run, worktreeErr, dumpErr)
 	log, err := os.ReadFile(calls)
 	must(t, err)
-	expect(t, strings.Contains(string(log), "rm --force --volumes id-own\n") && !strings.Contains(string(log), "id-operating"),
+	expect(t, strings.Contains(string(log), "rm --volumes id-own\n") && !strings.Contains(string(log), "id-operating"),
 		"only the worktree's own Compose containers go: %s", log)
 	expectPresent(t, paths["merged"], unrelated)
+
+	status, err := h.m.LifecycleStatus(context.Background())
+	must(t, err)
+	expect(t, status.ReleasedPulls == 1 && status.Policy.ReleasedInactivitySeconds == 900,
+		"deployment cleanup status missing: %+v", status)
+	expect(t, status.LastRun != nil && status.LastRun.Deleted == 2 && status.LastRun.Error == "",
+		"scheduled check missing: %+v", status.LastRun)
+	expect(t, len(status.Runs) > 0 && status.Runs[0].Deleted == 2, "durable report missing: %+v", status.Runs)
 }

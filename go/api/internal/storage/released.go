@@ -146,9 +146,8 @@ func removeReleasedContainers(ctx context.Context, r ManagedResource, m *Measure
 	return err
 }
 
-// removeWorktreeContainers removes the Compose project a linked worktree owns,
-// with its volumes. Ownership is positive or nothing is removed: the project
-// must carry the name scripts/compose-project.sh derives from this worktree's
+// removeWorktreeContainers removes stopped containers and unused volumes
+// of the Compose project a linked worktree owns. The project must carry the name scripts/compose-project.sh derives from this worktree's
 // physical path, never the reserved operating name, and every one of its
 // containers must have been started from inside the worktree. A project that
 // fails any check is kept. It returns what it removed. A host without the
@@ -163,7 +162,8 @@ func removeWorktreeContainers(ctx context.Context, worktree string) (string, err
 		return "", err
 	}
 	if len(ids) > 0 {
-		if out, err := exec.CommandContext(ctx, "docker", append([]string{"rm", "--force", "--volumes"}, ids...)...).CombinedOutput(); err != nil {
+		// Docker refuses removal if a container starts after discovery.
+		if out, err := exec.CommandContext(ctx, "docker", append([]string{"rm", "--volumes"}, ids...)...).CombinedOutput(); err != nil {
 			return "", fmt.Errorf("cannot remove Docker containers: %s", strings.TrimSpace(string(out)))
 		}
 	}
@@ -195,33 +195,46 @@ func worktreeContainers(ctx context.Context, worktree string) (string, []string,
 	if project == "" {
 		return "", nil, nil
 	}
+	// Other Compose projects can have active services started from the worktree.
 	output, err := exec.CommandContext(ctx, "docker", "ps", "--all", "--no-trunc",
-		"--filter", "label=com.docker.compose.project="+project,
-		"--format", `{{.ID}}	{{.Label "com.docker.compose.project"}}	{{.Label "`+composeLabel+`"}}`).Output()
+		"--filter", "label="+composeLabel,
+		"--format", `{{.ID}}	{{.Label "com.docker.compose.project"}}	{{.Label "`+composeLabel+`"}}	{{.State}}`).Output()
 	if err != nil {
-		return "", nil, fmt.Errorf("cannot list Docker containers: %v", err)
+		return "", nil, fmt.Errorf("cannot list Docker containers: %w", err)
 	}
-	project, ids := ownedContainers(string(output), project, physical)
-	return project, ids, nil
+	return ownedContainers(string(output), project, physical)
 }
 
-// ownedContainers parses `docker ps` lines (ID, project, working directory). A
-// single container of another project or started outside the worktree makes
-// the whole project shared, so nothing is returned.
-func ownedContainers(output, project, worktree string) (string, []string) {
+// ownedContainers verifies ownership with the project and working directory
+// labels. An active service started inside the worktree prevents cleanup.
+func ownedContainers(output, project, worktree string) (string, []string, error) {
 	var ids []string
-	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+	shared := project == OperatingComposeProject
+	for line := range strings.SplitSeq(strings.TrimSuffix(output, "\n"), "\n") {
 		if line == "" {
 			continue
 		}
 		fields := strings.Split(line, "\t")
-		if len(fields) != 3 || fields[1] != project || project == OperatingComposeProject ||
-			fields[2] != worktree && !within(worktree, fields[2]) {
-			return "", nil
+		if len(fields) != 4 {
+			return "", nil, errors.New("cannot verify Docker Compose container ownership")
 		}
-		ids = append(ids, fields[0])
+		inside := within(worktree, fields[2])
+		if inside && !stoppedContainer(fields[3]) {
+			return "", nil, errors.New("a Docker Compose service started from the worktree is still active")
+		}
+		if fields[1] == project {
+			shared = shared || !inside
+			ids = append(ids, fields[0])
+		}
 	}
-	return project, ids
+	if shared {
+		return "", nil, nil
+	}
+	return project, ids, nil
+}
+
+func stoppedContainer(state string) bool {
+	return state == "exited" || state == "created"
 }
 
 // removeProjectVolumes removes a worktree project's named volumes once none of
