@@ -28,6 +28,12 @@ const latestRelease = {
   restore_comparison: { status: "COMPARABLE", current: latestRestore, previous: firstRestore, improvement_percent: 50 },
 };
 releaseHistory[0] = latestRelease;
+const retryToken = "f".repeat(32);
+const failedRelease = {
+  ...releaseHistory[1], state: "FAILED", step: "PREPARE", outcome: "Build failed.",
+  retry_action: { token: retryToken },
+};
+releaseHistory[1] = failedRelease;
 
 function releasePage(number) {
   const page = Math.min(number, 2);
@@ -332,6 +338,14 @@ createServer(async (request, response) => {
   if (request.method === "POST" && url.pathname === "/v1/admin/sync/result-recovery") return send(response, 202, run("QUEUED", {}));
   if (request.method === "GET" && url.pathname === "/v1/admin/sync-runs/00000000-0000-4000-8000-0000000000aa") return send(response, 200, run("SUCCEEDED", { status: "COMPLETED_UNRESOLVED", request_outcome: "NOT_RETURNED" }));
   if (request.method === "GET" && url.pathname === "/v1/admin/market-readiness/scopes") return send(response, 200, { competitions: marketScopes });
+  if (request.method === "POST" && url.pathname === "/v1/admin/releases/retry") {
+    const retry = await body(request);
+    if (retry.request_id !== retryToken || retry.sha !== failedRelease.sha || retry.release_id !== failedRelease.release_id) {
+      return fail(response, 409, "conflict", "Release retry eligibility has changed.");
+    }
+    response.writeHead(202).end();
+    return;
+  }
   if (request.method === "GET" && url.pathname === "/v1/admin/releases") return send(response, 200, releasePage(Number(url.searchParams.get("page") ?? 1)));
   if (request.method === "GET" && url.pathname === "/v1/admin/live-sync/providers") return send(response, 200, liveProviders(url.searchParams.get("window") ?? "24h"));
   return fail(response, 404, "not_found", "unknown mock route");

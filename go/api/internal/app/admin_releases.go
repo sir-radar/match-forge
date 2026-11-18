@@ -147,6 +147,23 @@ type ReleaseMigrationAnalysis struct {
 // releaseFindingLimit bounds the statements shown per migration.
 const releaseFindingLimit = 20
 
+type ReleaseCIWorkflow struct {
+	RunID     *int64 `json:"run_id"`
+	Attempt   *int   `json:"attempt"`
+	CheckedAt string `json:"checked_at"`
+}
+
+type ReleaseRetryAction struct {
+	Token  string `json:"token,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type ReleaseRetry struct {
+	Trigger     string `json:"trigger"`
+	RequestedAt string `json:"requested_at"`
+	RequestID   string `json:"request_id,omitempty"`
+}
+
 type ReleaseRecord struct {
 	ReleaseID         string                               `json:"release_id"`
 	SHA               string                               `json:"sha"`
@@ -176,6 +193,9 @@ type ReleaseRecord struct {
 	CIDetail          string                               `json:"ci_detail,omitempty"`
 	PullRequest       *ReleasePullRequest                  `json:"pull_request,omitempty"`
 	MigrationVersion  *int64                               `json:"migration_version,omitempty"`
+	CIWorkflow        *ReleaseCIWorkflow                   `json:"ci_workflow,omitempty"`
+	RetryAction       *ReleaseRetryAction                  `json:"retry_action,omitempty"`
+	Retry             *ReleaseRetry                        `json:"retry,omitempty"`
 	Events            []ReleaseEvent                       `json:"events,omitempty"`
 }
 

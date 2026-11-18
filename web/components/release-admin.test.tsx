@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ReleaseAdmin } from "@/components/release-admin";
 import { parseReleaseView, type ReleaseView } from "@/lib/releases";
 
@@ -23,7 +23,57 @@ function fakeSource() {
 }
 
 describe("release Admin", () => {
-  it("shows the running build, blocked gates, recovery readiness and history without any release control", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("queues one retry and follows the deployment over the existing release stream", async () => {
+    const token = "a".repeat(32);
+    const candidate = { ...blocked, state: "FAILED", step: "PREPARE", blocked_reason: null,
+      outcome: "Build failed.", retry_action: { token } };
+    const initial = { ...view(), latest_merged: candidate, releases: [candidate] };
+    const { source, emit } = fakeSource();
+    const request = vi.fn(async () => new Response(null, { status: 202 }));
+    vi.stubGlobal("fetch", request);
+    render(<ReleaseAdmin initial={initial} createSource={() => source} />);
+    const retry = screen.getByRole("button", { name: /Retry release/ });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(await screen.findByText("Retry queued for the release agent.")).toBeVisible();
+    expect(retry).toBeDisabled();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith("/admin/api/releases/retry", expect.objectContaining({
+      body: JSON.stringify({ release_id: candidate.release_id, sha: candidate.sha, request_id: token }),
+    }));
+
+    const restarted = { ...candidate, state: "DEPLOYING", step: "DEPLOY", outcome: null,
+      retry_action: { reason: "Release in progress." },
+      retry: { trigger: "ADMIN", requested_at: "2026-11-17T10:10:00Z", request_id: token },
+      ci_workflow: { run_id: 42, attempt: 2, checked_at: "2026-11-17T10:11:00Z" } };
+    act(() => emit({ ...initial, latest_merged: restarted, releases: [restarted] }));
+    expect(screen.getByText("Deploying · Deploy and restart")).toBeVisible();
+    expect(screen.getByText(/CI workflow 42 · attempt 2/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Retry release/ })).toBeNull();
+
+    const deployed = { ...restarted, state: "SUCCEEDED", step: "VERIFY", outcome: "Health verified." };
+    act(() => emit({ ...initial, latest_merged: deployed, releases: [deployed] }));
+    expect(screen.getByRole("heading", { name: /Latest release.*Deployed/ })).toBeVisible();
+  });
+
+  it("keeps an eligible request retryable after a transport failure", async () => {
+    const candidate = { ...blocked, state: "FAILED", step: "PREPARE", blocked_reason: null,
+      outcome: "Build failed.", retry_action: { token: "a".repeat(32) } };
+    const request = vi.fn().mockRejectedValueOnce(new TypeError("offline")).mockResolvedValueOnce(new Response(null, { status: 202 }));
+    vi.stubGlobal("fetch", request);
+    render(<ReleaseAdmin initial={{ ...view(), latest_merged: candidate, releases: [candidate] }} createSource={() => fakeSource().source} />);
+    const retry = screen.getByRole("button", { name: /Retry release/ });
+    fireEvent.click(retry);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Retry could not be confirmed");
+    expect(retry).toBeEnabled();
+    fireEvent.click(retry);
+    expect(await screen.findByText("Retry queued for the release agent.")).toBeVisible();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows a blocked backup gate without offering a retry", () => {
     const { source } = fakeSource();
     render(<ReleaseAdmin initial={view()} createSource={() => source} />);
     expect(screen.getByText(/matches the deployed release/)).toBeVisible();

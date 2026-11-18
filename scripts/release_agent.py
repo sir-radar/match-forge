@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, Protocol
+from urllib.parse import urlencode
 
 from scripts.release_backup_store import (
     LOCAL_DOES_NOT_PROTECT_AGAINST,
@@ -54,14 +55,14 @@ from scripts.release_environment import (
 from scripts.release_risk import SHA, classify, merge_review, migration_checksums
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 HISTORY_LIMIT = 100
 WAL_SAMPLE_SECONDS = 900
 WAL_SAMPLE_LIMIT = 96
 APPLIED_ONLY_PATH = "infrastructure/release/applied-only-migrations.json"
 STEPS = ("CI", "PREPARE", "ASSESS", "BACKUP", "MIGRATE", "DEPLOY", "VERIFY")
 STEP_STATE = {
-    "CI": "WAITING_CI",
+    "CI": "CI_PENDING",
     "PREPARE": "PREPARING",
     "ASSESS": "ASSESSING",
     "BACKUP": "BACKING_UP",
@@ -83,6 +84,7 @@ BUILD_CACHE_REQUEST = "requests/build-cache-prune.json"
 RELEASED_PULLS = "released-pulls.json"
 RELEASED_PULLS_LIMIT = 500
 BUILD_CACHE_SAMPLE_SECONDS = 600
+RETRY_TOKEN = re.compile(r"[0-9a-f]{32}")
 GATES = ("ci", "backup", "migration", "service", "recovery")
 RESTORE_EFFECTS = {"DATA_MUTATION", "DESTRUCTIVE"}
 
@@ -97,6 +99,10 @@ class Block(Exception):
 
 class Fail(Exception):
     """A permanent failure for this commit; a newer merge can supersede it."""
+
+
+class CIWait(Exception):  # noqa: N818 - a control signal, not an error
+    """CI or merge identity could not be verified before deployment."""
 
 
 class EnvironmentBlock(Block):
@@ -250,17 +256,26 @@ class Config:
 # Adapters. Each talks to one external system so tests can replace it.
 
 
+@dataclass(frozen=True)
+class CIResult:
+    status: str
+    detail: str
+    run_id: int | None = None
+    attempt: int | None = None
+
+
 class GitHub(Protocol):
-    def checks(self, sha: str) -> tuple[str, str]: ...
+    def checks(self, sha: str) -> CIResult: ...
     def pull_request(self, sha: str) -> dict[str, Any] | None: ...
 
 
 class GitHubCLI:
-    """Read check runs with the operator's existing ``gh`` authentication."""
+    """Read the main-branch CI workflow with the operator's gh authentication."""
 
-    def __init__(self, repository: str, required: tuple[str, ...]) -> None:
+    def __init__(self, repository: str, required: tuple[str, ...], branch: str = "main") -> None:
         self.repository = repository
-        self.required = required
+        self.required = required or ("Deterministic checks",)
+        self.branch = branch
 
     attempts = 3
     timeout_seconds = 15
@@ -282,25 +297,86 @@ class GitHubCLI:
             except (OSError, subprocess.SubprocessError) as failure:
                 error = failure
                 continue
-            return json.loads(result.stdout)
+            try:
+                return json.loads(result.stdout)
+            except ValueError as failure:
+                error = failure
         raise Retry("GitHub is unavailable; CI status will be checked again.") from error
 
-    def checks(self, sha: str) -> tuple[str, str]:
-        runs = self.api(f"repos/{self.repository}/commits/{sha}/check-runs?per_page=100")
-        return check_outcome(runs.get("check_runs", []), self.required)
+    def checks(self, sha: str) -> CIResult:
+        base = f"repos/{self.repository}/actions"
+        query = urlencode(
+            {"head_sha": sha, "branch": self.branch, "event": "push", "per_page": 100}
+        )
+        runs = self.api(f"{base}/workflows/ci.yml/runs?{query}")
+        latest = max(
+            (r for r in runs["workflow_runs"] if self.matches_run(r, sha)),
+            key=lambda r: r["run_number"],
+            default=None,
+        )
+        if latest is None:
+            return CIResult("PENDING", "Waiting for the CI workflow on the merged commit.")
+        run_id, attempt = latest["id"], latest["run_attempt"]
+        if latest["status"] != "completed":
+            return CIResult(
+                "PENDING", "The latest CI workflow attempt is still running.", run_id, attempt
+            )
+        path = f"{base}/runs/{run_id}"
+        jobs = self.api(f"{path}/attempts/{attempt}/jobs?per_page=100")
+        status, detail = check_outcome(
+            [j for j in jobs["jobs"] if j.get("head_sha") == sha and j.get("run_id") == run_id],
+            self.required,
+        )
+        # A rerun can start between the run lookup and the jobs lookup.
+        current = self.api(path)
+        if not self.matches_run(current, sha) or (current["run_attempt"], current["status"]) != (
+            attempt,
+            "completed",
+        ):
+            return CIResult(
+                "PENDING",
+                "CI changed while checking results. Checking again next cycle.",
+                run_id,
+                current["run_attempt"],
+            )
+        if status == "PENDING" and latest.get("conclusion") in {
+            "failure",
+            "cancelled",
+            "timed_out",
+            "startup_failure",
+            "action_required",
+        }:
+            return CIResult(
+                "FAILURE",
+                f"CI workflow concluded {latest['conclusion']}. {detail}",
+                run_id,
+                attempt,
+            )
+        return CIResult(status, detail, run_id, attempt)
+
+    def matches_run(self, run: dict[str, Any], sha: str) -> bool:
+        return (run.get("head_sha"), run.get("head_branch"), run.get("event")) == (
+            sha,
+            self.branch,
+            "push",
+        )
 
     def pull_request(self, sha: str) -> dict[str, Any] | None:
         pulls = self.api(f"repos/{self.repository}/commits/{sha}/pulls")
-        merged = [p for p in pulls if p.get("merged_at")]
-        if not merged:
-            return None
-        head = merged[0]["head"]
-        return {
-            "number": merged[0]["number"],
-            "url": merged[0]["html_url"],
-            "head_ref": head["ref"],
-            "head_sha": head["sha"],
-        }
+        for pull in pulls:
+            if (
+                pull.get("merged_at")
+                and pull.get("merge_commit_sha") == sha
+                and pull.get("base", {}).get("ref") == self.branch
+            ):
+                head = pull["head"]
+                return {
+                    "number": pull["number"],
+                    "url": pull["html_url"],
+                    "head_ref": head["ref"],
+                    "head_sha": head["sha"],
+                }
+        return None
 
 
 def check_outcome(runs: list[dict[str, Any]], required: tuple[str, ...]) -> tuple[str, str]:
@@ -377,7 +453,10 @@ class Git:
         except subprocess.CalledProcessError as error:
             raise Block("The running release is not an ancestor of the branch head.") from error
         commits = self.run("rev-list", "--first-parent", "--reverse", f"{base}..{head}")
-        return commits.split() if commits else []
+        ordered = commits.split()
+        if ordered and self.run("rev-parse", f"{ordered[0]}^1") != base:
+            raise Block("The running release is outside the first-parent history of the branch.")
+        return ordered
 
     def on_branch(self, sha: str) -> bool:
         head = self.run("rev-parse", f"refs/heads/{self.branch}")
@@ -1536,6 +1615,10 @@ def stream_digest(
 # The release state machine.
 
 
+def legacy_ci_failure(record: dict[str, Any]) -> bool:
+    return (record["state"], record["step"], record["gates"]["ci"]) == ("FAILED", "CI", "FAIL")
+
+
 @dataclass
 class Agent:
     config: Config
@@ -1572,14 +1655,20 @@ class Agent:
         if not self.state_path.exists():
             return {"schema_version": SCHEMA_VERSION, "running": None, "releases": []}
         value: dict[str, Any] = json.loads(self.state_path.read_text())
-        if value.get("schema_version") != SCHEMA_VERSION:
+        if value.get("schema_version") not in {1, SCHEMA_VERSION}:
             raise ValueError("Unsupported release state version.")
         return value
 
     def save(self) -> None:
-        self.state["updated_at"] = iso(self.clock())
-        self.state["releases"] = self.state["releases"][-HISTORY_LIMIT:]
+        self.state.update(schema_version=SCHEMA_VERSION, updated_at=iso(self.clock()))
+        for record in self.state["releases"]:
+            record["retry_action"] = self.retry_action(record)
         write_private(self.state_path, self.state)
+        descriptor = os.open(self.state_path.parent, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
 
     def event(self, record: dict[str, Any] | None, kind: str, detail: str) -> None:
         entry = {"at": iso(self.clock()), "event": kind, "detail": detail}
@@ -1607,9 +1696,9 @@ class Agent:
             self.git.fetch()
             if not SHA.fullmatch(baseline) or not self.git.on_branch(baseline):
                 raise SystemExit("The baseline must be a full first-parent commit on the branch.")
-            status, detail = self.github.checks(baseline)
-            if status != "SUCCESS":
-                raise SystemExit(f"Baseline CI is not successful: {detail}")
+            result = self.github.checks(baseline)
+            if result.status != "SUCCESS":
+                raise SystemExit(f"Baseline CI is not successful: {result.detail}")
             record = self.new_record(baseline, "BASELINE")
             # Adopting the baseline changes no data; the first cycle verifies the services.
             record["gates"].update(ci="PASS", backup="NOT_REQUIRED", migration="NOT_REQUIRED")
@@ -1653,9 +1742,13 @@ class Agent:
             record = None
             try:
                 self.verify_baseline()
-                if fetched:
-                    self.discover()
-                record = self.select(online=fetched)
+                if (committed := self.committed_release()) is not None:
+                    record = committed
+                elif fetched:
+                    commits = self.discover()
+                    eligible = self.eligible_commits(commits)
+                    self.reconcile_retry_requests(set(eligible))
+                    record = self.select(eligible)
                 if record is not None:
                     self.advance(record)
             except Block as reason:
@@ -1664,7 +1757,9 @@ class Agent:
             if fetched:
                 self.publish_released_pulls()
             self.save()
-            idle = record is None and not self.open_records()
+            idle = record is None and not any(
+                r["state"] != "CI_FAILED" for r in self.open_records()
+            )
             self.maintain_build_cache(idle)
             self.maintain_backups(idle)
             return "OK"
@@ -1687,6 +1782,7 @@ class Agent:
                 shipped_by is not None
                 and record["state"] in {"SUCCEEDED", "SUPERSEDED"}
                 and not record.get("pull_released")
+                and not (record.get("ci_failed_at") or record["gates"]["ci"] == "FAIL")
             ):
                 yield record, shipped_by
 
@@ -1704,12 +1800,13 @@ class Agent:
         added = False
         for record, shipped_by in self.shipped_merges():
             pull = record.get("pull_request") or {}
-            if not pull.get("head_sha"):
+            if not record.get("merge_pr_verified") or not pull.get("head_sha"):
                 try:
                     pull = self.github.pull_request(record["sha"]) or {}
-                except Retry:
+                except (Retry, KeyError, TypeError, AttributeError):
                     break  # the rest is published on a later cycle
                 record["pull_request"] = pull or None
+                record["merge_pr_verified"] = bool(pull)
             if pull:
                 published.append(
                     pull
@@ -1720,7 +1817,7 @@ class Agent:
                     }
                 )
                 added = True
-            record["pull_released"] = True
+                record["pull_released"] = True
         if added:
             write_private(path, published[-RELEASED_PULLS_LIMIT:])
 
@@ -1865,6 +1962,7 @@ class Agent:
     def new_record(self, sha: str, kind: str = "MERGE") -> dict[str, Any]:
         now = self.clock()
         return {
+            "deployment_started_at": None,
             "release_id": f"r{now:%Y%m%dT%H%M%S}-{sha[:8]}",
             "sha": sha,
             "kind": kind,
@@ -1876,60 +1974,221 @@ class Agent:
             "gates": dict.fromkeys(GATES, "PENDING"),
         }
 
-    def discover(self) -> None:
-        known = {r["sha"] for r in self.state["releases"]}
-        base = self.state["running"]["sha"]
-        for sha in self.git.merged_since(base)[-HISTORY_LIMIT:]:
+    def discover(self) -> list[str]:
+        commits = self.git.merged_since(self.state["running"]["sha"])
+        known = {r["sha"]: r for r in self.state["releases"]}
+        for sha in commits[-HISTORY_LIMIT:]:
             if sha not in known:
                 record = self.new_record(sha)
                 self.state["releases"].append(record)
                 self.event(record, "MERGE_DETECTED", "Merged into the release branch.")
+            elif legacy_ci_failure(known[sha]):
+                record = known[sha]
+                record.update(
+                    state="CI_FAILED",
+                    ci_failed_at=record.get("finished_at"),
+                    finished_at=None,
+                    outcome=None,
+                    duration_seconds=None,
+                )
+            elif "retry_action" not in known[sha] and known[sha]["step"] == "PREPARE":
+                record = known[sha]
+                if record["state"] == "FAILED" or record.get("next_attempt_at"):
+                    record["retry_token"] = secrets.token_hex(16)
+        # Trim before choosing a candidate so its mutation intent will be persisted.
+        self.state["releases"] = self.state["releases"][-HISTORY_LIMIT:]
+        return commits
+
+    def eligible_commits(self, commits: list[str]) -> list[str]:
+        cursor = self.state.get("deployment_cursor")
+        if cursor is None or cursor == self.state["running"]["sha"]:
+            return commits
+        if cursor not in commits:
+            raise Block("The most recent attempted release is outside the first-parent history.")
+        return commits[commits.index(cursor) :]
 
     def open_records(self) -> list[dict[str, Any]]:
         return [
             r for r in self.state["releases"] if r["state"] not in TERMINAL and r["kind"] == "MERGE"
         ]
 
-    def select(self, *, online: bool) -> dict[str, Any] | None:
-        records = self.open_records()
-        committed = [r for r in records if STEPS.index(r["step"]) >= STEPS.index("MIGRATE")]
-        if committed:
-            return committed[0]
-        target = None
-        for record in reversed(records):
-            if record["gates"]["ci"] != "PASS":
-                if not online:
-                    continue
-                try:
-                    self.check_ci(record)
-                except Retry as reason:
-                    self.state["agent"].update(remote="UNAVAILABLE", message=str(reason))
-                    return next((r for r in reversed(records) if r["gates"]["ci"] == "PASS"), None)
-            if record["gates"]["ci"] == "PASS":
-                target = record
-                break
-        if target is None:
-            return None
-        order = self.state["releases"].index
-        for record in records:
-            if order(record) < order(target):
-                record.update(state="SUPERSEDED", outcome=f"Superseded by {target['sha'][:12]}.")
-                self.event(record, "SUPERSEDED", f"Newer validated merge {target['sha']} releases.")
-        return target
+    @staticmethod
+    def in_flight(record: dict[str, Any]) -> bool:
+        if record["state"] in TERMINAL:
+            return False
+        if record.get("api_pause_started") or record.get("api_stopped"):
+            return True
+        if "deployment_started_at" in record:
+            return record["deployment_started_at"] is not None
+        return record["step"] in {"DEPLOY", "VERIFY"} or (
+            record["step"] == "MIGRATE" and record["state"] == "MIGRATING"
+        )
 
-    def check_ci(self, record: dict[str, Any]) -> None:
-        status, detail = self.github.checks(record["sha"])
-        record["ci_detail"] = detail
-        if status == "SUCCESS":
-            record["gates"]["ci"] = "PASS"
-            pull = self.github.pull_request(record["sha"])
-            record["pull_request"] = pull
-            self.event(record, "CI_PASSED", detail)
-        elif status == "FAILURE":
-            record["gates"]["ci"] = "FAIL"
-            self.finish(record, "FAILED", f"CI failed: {detail}")
+    def committed_release(self) -> dict[str, Any] | None:
+        return next((r for r in self.open_records() if self.in_flight(r)), None)
+
+    def select(self, commits: list[str]) -> dict[str, Any] | None:
+        records = {r["sha"]: r for r in self.open_records()}
+        for sha in reversed(commits):
+            if (record := records.get(sha)) is not None and self.check_ci(record):
+                return record
+        return None
+
+    def check_ci(self, record: dict[str, Any]) -> bool:
+        """Reconcile the same record using current, commit-pinned GitHub evidence."""
+        try:
+            result = self.github.checks(record["sha"])
+            if result.status == "SUCCESS" and not record.get("merge_pr_verified"):
+                record["pull_request"] = self.github.pull_request(record["sha"])
+                record["merge_pr_verified"] = record["pull_request"] is not None
+        except (Retry, KeyError, TypeError, AttributeError) as reason:
+            message = "GitHub CI or merge evidence is unavailable. The agent will check again."
+            self.state["agent"].update(remote="UNAVAILABLE", message=message)
+            raise Block(message) from reason
+        if not self.record_ci(record, result):
+            return False
+        if record.get("pull_request") is None:
+            record.update(
+                state="BLOCKED", blocked_reason="Waiting for the merged PR for this commit."
+            )
+            return False
+        return True
+
+    def record_ci(self, record: dict[str, Any], result: CIResult) -> bool:
+        observed = record.get("ci_workflow") or {}
+        newest = (observed.get("run_id") or 0, observed.get("attempt") or 0)
+        identity = (result.run_id or 0, result.attempt or 0)
+        if identity < newest:
+            result = CIResult("PENDING", "Waiting for current CI evidence.", *newest)
+        gate = {"SUCCESS": "PASS", "FAILURE": "FAIL", "PENDING": "PENDING"}[result.status]
+        changed = (record["gates"]["ci"], newest) != (
+            gate,
+            (result.run_id or 0, result.attempt or 0),
+        )
+        now = iso(self.clock())
+        record["gates"]["ci"] = gate
+        record.update(
+            ci_detail=result.detail,
+            ci_workflow={"run_id": result.run_id, "attempt": result.attempt, "checked_at": now},
+        )
+        if gate == "FAIL":
+            record["ci_failed_at"] = record.get("ci_failed_at") or now
+        if gate != "PASS":
+            if record["step"] in {"MIGRATE", "DEPLOY"}:
+                # CI changed after assessment. Refresh the safety checks and release point.
+                record.pop("backup_point", None)
+                record["gates"].update(backup="PENDING", migration="PENDING")
+                record["step"] = "ASSESS"
+            record.update(
+                state="CI_FAILED" if gate == "FAIL" else "CI_PENDING",
+                updated_at=now,
+                blocked_reason=None,
+            )
+        elif record.pop("ci_failed_at", None):
+            if (record.get("retry") or {}).get("trigger") != "ADMIN":
+                record["retry"] = {"trigger": "CI_RERUN", "requested_at": now}
+            record.update(state="RETRYING", finished_at=None, outcome=None, duration_seconds=None)
+            self.event(record, "CI_RECOVERED", result.detail)
+        if changed:
+            workflow = (
+                f" (workflow {result.run_id}, attempt {result.attempt})" if result.run_id else ""
+            )
+            event = {"FAIL": "CI_FAILED", "PASS": "CI_PASSED", "PENDING": "CI_PENDING"}[gate]
+            self.event(record, event, result.detail + workflow)
+        return gate == "PASS"
+
+    def retry_action(self, record: dict[str, Any]) -> dict[str, Any]:
+        if record.get("superseded_by"):
+            return {"reason": f"Superseded by {record['superseded_by'][:12]}."}
+        if record["state"] in {"SUCCEEDED", "SUPERSEDED"} or record["kind"] != "MERGE":
+            return {"reason": "Only an unreleased merge can be retried."}
+        if record["state"] in {"CI_FAILED", "CI_PENDING", "WAITING_CI"} or legacy_ci_failure(
+            record
+        ):
+            return {"reason": "The agent automatically checks CI again for this commit."}
+        if record.get("retry_token"):
+            return {"token": record["retry_token"]}
+        if record["state"] in {"FAILED", "ROLLED_BACK"}:
+            return {"reason": "Review the failure and follow the release recovery procedure."}
+        if record["state"] in {"BLOCKED", "BLOCKED_ENVIRONMENT"}:
+            return {"reason": record.get("blocked_reason") or "A required safety gate is blocked."}
+        return {"reason": "The agent owns this release and resumes it automatically."}
+
+    def reconcile_retry_requests(self, commits: set[str]) -> None:
+        records = {r["sha"]: r for r in self.state["releases"]}
+        for path in (self.config.state_dir / "requests").glob("release-retry-*.json"):
+            try:
+                request = json.loads(owner_only(path).read_text())
+                sha = request["sha"]
+                self.accept_retry(records.get(sha), request, path, eligible=sha in commits)
+            except (OSError, ValueError, KeyError, TypeError):
+                self.event(None, "RETRY_REJECTED", "Invalid release retry request.")
+            path.unlink(missing_ok=True)
+
+    def accept_retry(
+        self, record: dict[str, Any] | None, request: dict[str, Any], path: Path, *, eligible: bool
+    ) -> None:
+        token = request["request_id"]
+        if not RETRY_TOKEN.fullmatch(token) or path.name != f"release-retry-{token}.json":
+            raise ValueError("Invalid retry request identity.")
+        if record is not None and (record.get("retry") or {}).get("request_id") == token:
+            return  # Already durably accepted before an interruption.
+        if (
+            not record
+            or record["release_id"] != request["release_id"]
+            or (self.retry_action(record).get("token") != token)
+        ):
+            self.event(record, "RETRY_REJECTED", f"Retry {token} is no longer eligible.")
+            return
+        requested_at = iso(parse_time(request["requested_at"]))
+        record.pop("retry_token")
+        record["retry"] = {"trigger": "ADMIN", "requested_at": requested_at, "request_id": token}
+        if eligible:
+            record.update(
+                state="RETRYING",
+                step="PREPARE",
+                deployment_started_at=None,
+                attempts=0,
+                next_attempt_at=None,
+                blocked_reason=None,
+                finished_at=None,
+                outcome=None,
+                duration_seconds=None,
+                gates=dict.fromkeys(GATES, "PENDING"),
+            )
+            self.event(record, "RETRY_REQUESTED", f"Admin requested retry {token}.")
         else:
-            record["state"] = "WAITING_CI"
+            reason = "The commit is outside the eligible first-parent release sequence."
+            record.update(state="FAILED", outcome=reason)
+            self.event(record, "RETRY_REJECTED", reason)
+        self.save()
+
+    def begin_deployment(self, record: dict[str, Any]) -> None:
+        if record.get("deployment_started_at"):
+            return
+        try:
+            self.git.fetch()
+            commits = self.eligible_commits(self.git.merged_since(self.state["running"]["sha"]))
+            if record["sha"] not in commits:
+                raise Block("The candidate is outside the first-parent release sequence.")
+            if not self.check_ci(record):
+                raise CIWait
+        except (Retry, Block) as reason:
+            record.update(state="BLOCKED", blocked_reason=str(reason))
+            raise CIWait from reason
+        self.supersede_older(record, commits[: commits.index(record["sha"])])
+        self.state["deployment_cursor"] = record["sha"]
+        record["deployment_started_at"] = iso(self.clock())
+        self.save()
+
+    def supersede_older(self, target: dict[str, Any], older: list[str]) -> None:
+        ahead = set(older)
+        for record in self.state["releases"]:
+            if record["sha"] not in ahead:
+                continue
+            record["superseded_by"] = target["sha"]
+            if record["state"] not in TERMINAL:
+                self.finish(record, "SUPERSEDED", f"Superseded by {target['sha'][:12]}.")
 
     def advance(self, record: dict[str, Any]) -> None:  # noqa: C901 - one branch per outcome
         now = self.clock()
@@ -1946,6 +2205,11 @@ class Agent:
         }
         while record["state"] not in TERMINAL:
             step = record["step"]
+            if "deployment_started_at" not in record and step == "MIGRATE":
+                interrupted = record["state"] == "MIGRATING"
+                record["deployment_started_at"] = record["updated_at"] if interrupted else None
+                if interrupted and record.get("writers_fenced"):
+                    record["api_pause_started"] = True
             record.update(state=STEP_STATE[step], updated_at=iso(self.clock()))
             self.save()
             started = self.clock()
@@ -1956,6 +2220,8 @@ class Agent:
                     timings = record.setdefault("timings", {})
                     spent = (self.clock() - started).total_seconds()
                     timings[step] = round(timings.get(step, 0) + spent, 1)
+            except CIWait:
+                return
             except EnvironmentBlock as reason:
                 # Log only changes: the check repeats every cycle until fixed.
                 if record.get("blocked_reason") != str(reason):
@@ -1978,6 +2244,9 @@ class Agent:
                 else:
                     delay = self.config.retry_seconds * 2 ** (record["attempts"] - 1)
                     record["next_attempt_at"] = iso(self.clock() + timedelta(seconds=delay))
+                    record["blocked_reason"] = str(reason)
+                    if step == "PREPARE":
+                        record["retry_token"] = secrets.token_hex(16)
                     self.event(record, "RETRY_SCHEDULED", str(reason))
                 return
             except Fail as reason:
@@ -1985,6 +2254,7 @@ class Agent:
                 return
             if record["state"] in TERMINAL:
                 return
+            record.pop("retry_token", None)
             record.update(attempts=0, next_attempt_at=None, blocked_reason=None)
             if step == "VERIFY":
                 return
@@ -1992,6 +2262,8 @@ class Agent:
             self.save()
 
     def fail_step(self, record: dict[str, Any], reason: str) -> None:
+        if record["step"] == "PREPARE":
+            record["retry_token"] = secrets.token_hex(16)
         if record["step"] in {"DEPLOY", "VERIFY"}:
             self.recover(record, reason)
             return
@@ -2292,36 +2564,59 @@ class Agent:
 
     def step_migrate(self, record: dict[str, Any]) -> None:
         added = record.get("added_migrations", [])
-        pending = [v for v in added if v not in self.database.applied()]
+        applied = set(self.database.applied())
+        pending = [v for v in added if v not in applied]
+        if pending and record.get("deployment_started_at"):
+            raise Fail(
+                "Interrupted migration has pending versions. Review the ledger before recovery."
+            )
         if pending:
-            try:
-                self.check_runtime(record)
-            except (EnvironmentBlock, Rebuild):
-                # Nothing has migrated; never leave the previous API stopped.
-                if record.get("api_stopped"):
-                    self.services.restart("api")
-                    record["api_stopped"] = False
-                raise
-            if record["writers_fenced"] and not record.get("api_stopped"):
-                self.services.stop("api")
-                record["api_stopped"] = True
-                self.event(
-                    record, "WRITERS_FENCED", "Stopped the API before an incompatible migration."
-                )
-            if self.database.busy():
-                self.drain_writers(record)
-            self.database.migrate(self.release_dir(record["sha"]))
-            applied = self.database.applied()
-            if any(v not in applied for v in added):
-                raise Fail(
-                    "Goose finished but the ledger does not contain every release migration."
-                )
-            self.state["schema_sha"] = record["sha"]
-            self.event(record, "MIGRATED", f"Applied {', '.join(map(str, pending))}.")
+            if record["gates"]["backup"] != "PASS":
+                raise Block("The migration needs a verified release backup.")
+            self.apply_migrations(record, pending)
         if added:
             record["gates"]["migration"] = "PASS"
             self.state["schema_sha"] = record["sha"]
         record["migration_version"] = max(self.database.applied(), default=None)
+
+    def apply_migrations(self, record: dict[str, Any], pending: list[int]) -> None:
+        self.check_ledger(record["sha"])
+        try:
+            self.check_runtime(record)
+        except (EnvironmentBlock, Rebuild):
+            self.restore_previous_api(record)
+            raise
+        if record["writers_fenced"] and not record.get("api_stopped"):
+            self.services.stop("api")
+            record["api_stopped"] = True
+            self.event(
+                record, "WRITERS_FENCED", "Stopped the API before an incompatible migration."
+            )
+            self.save()
+        if self.database.busy():
+            self.drain_writers(record)
+        try:
+            self.begin_deployment(record)
+        except CIWait:
+            self.restore_previous_api(record)
+            raise
+        self.database.migrate(self.release_dir(record["sha"]))
+        if not set(pending).issubset(self.database.applied()):
+            raise Fail("Goose finished but the ledger does not contain every release migration.")
+        self.event(record, "MIGRATED", f"Applied {', '.join(map(str, pending))}.")
+
+    def restore_previous_api(self, record: dict[str, Any]) -> None:
+        if record.get("api_stopped") or record.get("api_pause_started"):
+            self.services.restart("api")
+            record.update(api_stopped=False, api_pause_started=False)
+
+    def pause_api(self, record: dict[str, Any], event: str, detail: str) -> None:
+        record["api_pause_started"] = True
+        self.save()
+        self.services.stop("api")
+        record["api_stopped"] = True
+        self.event(record, event, detail)
+        self.save()
 
     def drain_writers(self, record: dict[str, Any]) -> None:
         """Pause the API's background work so a migration is never starved.
@@ -2334,20 +2629,16 @@ class Agent:
         current release and the step retries next cycle.
         """
         if not record.get("api_stopped"):
-            self.services.stop("api")
-            record["api_stopped"] = True
-            self.event(
+            self.pause_api(
                 record, "WRITERS_PAUSED", "Stopped the API so running work drains before migrating."
             )
-            self.save()
         for _ in range(max(1, self.config.drain_timeout_seconds // 5)):
             if not self.database.busy():
                 return
             self.sleep(5)
         if self.database.busy():
             if not record["writers_fenced"]:
-                self.services.restart("api")
-                record["api_stopped"] = False
+                self.restore_previous_api(record)
             raise Block(
                 "Database work outside the API is still active"
                 f" {self.config.drain_timeout_seconds} s after pausing the API;"
@@ -2361,9 +2652,7 @@ class Agent:
         record["migrations_landed"] = landed
         effects = record.get("migration_effects", {})
         if all(effects[str(v)]["previous_build_compatible"] for v in landed):
-            if record.get("api_stopped") or record.get("writers_fenced"):
-                self.services.restart("api")
-                record["api_stopped"] = False
+            self.restore_previous_api(record)
             record["gates"]["recovery"] = "PREVIOUS_RELEASE_SERVING"
         else:
             self.state["schema_sha"] = record["sha"]
@@ -2371,6 +2660,13 @@ class Agent:
 
     def step_deploy(self, record: dict[str, Any]) -> None:
         current = self.config.releases_root / "current"
+        if "deployment_started_at" in record or (
+            record["gates"]["migration"] == "NOT_REQUIRED"
+            and current.resolve() != self.release_dir(record["sha"])
+        ):
+            self.begin_deployment(record)
+        if self.probe_all(record["sha"], record["release_id"]) is not None:
+            return
         point_symlink(current, self.release_dir(record["sha"]))
         point_symlink(
             self.config.releases_root / "previous", self.release_dir(self.state["running"]["sha"])
@@ -2445,6 +2741,8 @@ class Agent:
             )
             return
         record["gates"]["recovery"] = "ROLLED_BACK"
+        if record["gates"]["migration"] == "NOT_REQUIRED":
+            record["retry_token"] = secrets.token_hex(16)
         self.finish(
             record,
             "ROLLED_BACK",
@@ -2578,7 +2876,7 @@ def build_agent(config: Config) -> Agent:
     database = PostgresDatabase(environment, config.workspace / ".tools")
     return Agent(
         config=config,
-        github=GitHubCLI(config.repository, config.required_checks),
+        github=GitHubCLI(config.repository, config.required_checks, config.branch),
         git=Git(mirror, config.remote_url, config.branch),
         builder=ScriptBuilder(config, mirror),
         database=database,
