@@ -31,9 +31,14 @@ type LifecyclePolicy struct {
 	Worktrees                 *WorktreeLifecycle `json:"worktrees,omitempty"`
 	// Paths are regenerable build outputs, dependency caches and temporary
 	// directories inside the repository, each deleted as a whole.
-	Paths          []DisposablePath `json:"paths,omitempty"`
-	ApprovedBy     string           `json:"approved_by"`
-	ApprovalRecord string           `json:"approval_record"`
+	Paths []DisposablePath `json:"paths,omitempty"`
+	// DryRun keeps every check read-only: it tracks and decides as usual and
+	// records the resources it would delete, but deletes nothing.
+	DryRun bool `json:"dry_run,omitempty"`
+	// Pressure prioritizes eligible cleanup when free disk space runs low.
+	Pressure       *LifecyclePressure `json:"pressure,omitempty"`
+	ApprovedBy     string             `json:"approved_by"`
+	ApprovalRecord string             `json:"approval_record"`
 }
 
 // DisposablePath declares one regenerable directory. Consumers are process names
@@ -135,6 +140,9 @@ func (l LifecyclePolicy) validateBounds() error {
 	}
 	if l.MaxPerRun < 1 || l.MaxPerRun > 20 {
 		return errors.New("lifecycle cleanup deletes between 1 and 20 resources per run")
+	}
+	if l.Pressure != nil {
+		return l.Pressure.validate(l.MaxPerRun)
 	}
 	return nil
 }

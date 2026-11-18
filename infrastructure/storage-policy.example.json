@@ -19,6 +19,8 @@
   "lifecycle_cleanup": {
     "inactivity_seconds": 18000,
     "released_inactivity_seconds": 900,
+    "dry_run": false,
+    "pressure": { "free_bytes_below": 107374182400, "max_per_run": 20 },
     "check_interval_seconds": 900,
     "max_per_run": 10,
     "test_databases": true,

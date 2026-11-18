@@ -110,3 +110,61 @@ describe("maintenance reports", () => {
     expect(screen.getByText(/Reports never delete anything/)).toBeTruthy();
   });
 });
+
+const item = (over: Record<string, unknown>) => ({ identity_key: "postgres:1:901", resource_class: "TEST_DATABASE", location: "1/football_storage_test_9",
+  state: "ELIGIBLE", estimated_bytes: 3e9, eligible_at: "2026-11-13T08:00:00Z", reasons: [], ...over });
+const dryPlan = { run_id: 7, trigger: "MANUAL_DRY_RUN", dry_run: true, planned_at: "2026-11-13T09:00:00Z", finished_at: "2026-11-13T09:00:05Z",
+  host_free_bytes: 5e10, pressure: true, pressure_free_bytes_below: 1e11, order: "LARGEST_FIRST", limit: 5, tracked: 3,
+  selected: [item({ outcome: "WOULD_DELETE" }), item({ identity_key: "fs:1:2", resource_class: "DISPOSABLE_PATH", location: "/r/target", estimated_bytes: null, outcome: "WOULD_DELETE" })],
+  deferred: [], excluded: [item({ identity_key: "git:/r/.git/worktrees/a", resource_class: "WORKTREE", location: "/r/.claude/worktrees/a", state: "BLOCKED",
+    estimated_bytes: 2e9, reasons: ["ignored files that may be unique task evidence: .local/logs/"] })],
+  excluded_count: 1, estimated_bytes: 3e9, unestimated_count: 1, deleted: 0, failed: 0, reclaimed_bytes: 0 };
+const executed = { ...dryPlan, run_id: 6, trigger: "SCHEDULED", dry_run: false, pressure: false, order: "IDENTITY", planned_at: "2026-11-13T08:00:00Z",
+  selected: [item({ outcome: "DELETED", reclaimed_bytes: 2.5e9 })], excluded: [], excluded_count: 4, unestimated_count: 0, deleted: 1, reclaimed_bytes: 2.5e9 };
+
+describe("automatic cleanup plan", () => {
+  it("shows the latest plan with estimates, exclusion reasons, pressure and run history", async () => {
+    api({ ...lifecycle, runs: [dryPlan, executed], dry_run_running: false,
+      policy: { ...lifecycle.policy, pressure: { free_bytes_below: 1e11, max_per_run: 5 } } });
+    render(<LifecyclePanel />);
+    const plan = await screen.findByRole("table", { name: /selected by this plan/i });
+    const rows = within(plan).getAllByRole("row");
+    expect(within(rows[1]).getByText("Would delete")).toBeTruthy();
+    expect(within(rows[2]).getByText("Measured at deletion")).toBeTruthy();
+    expect(screen.getByText(/would delete 2 resources, estimated 3 GB plus 1 not measured yet/)).toBeTruthy();
+    expect(screen.getByText(/below the 100 GB pressure threshold: largest first, up to 5 per check/)).toBeTruthy();
+    expect(screen.getByText("ignored files that may be unique task evidence: .local/logs/")).toBeTruthy();
+    expect(screen.getByText(/eligibility rules do not change/)).toBeTruthy();
+    const history = screen.getByRole("table", { name: /cleanup runs and dry runs/i });
+    const runs = within(history).getAllByRole("row");
+    expect(within(runs[1]).getByText("Manual dry run")).toBeTruthy();
+    expect(within(runs[2]).getByText("Scheduled cleanup")).toBeTruthy();
+    expect(within(runs[2]).getByText("1 / 0")).toBeTruthy();
+    fireEvent.click(within(runs[2]).getByRole("button", { name: "View plan" }));
+    expect(await screen.findByText("Deleted")).toBeTruthy();
+    expect(screen.getByText(/4 other tracked resources were not eligible/)).toBeTruthy();
+  });
+
+  it("runs a dry run on request and reports that nothing was deleted", async () => {
+    const calls: { url: string; method: string }[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url, method: init?.method ?? "GET" });
+      const body = url.endsWith("/lifecycle/dry-run") ? { state: "COMPLETE", plan: dryPlan } : { ...lifecycle, runs: [], dry_run_running: false };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    }));
+    render(<LifecyclePanel />);
+    expect(await screen.findByText(/No plan yet/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Run dry run" }));
+    expect(await screen.findByText("Dry run finished. Nothing was deleted.")).toBeTruthy();
+    expect(calls.some((c) => c.url.endsWith("/v1/admin/storage/lifecycle/dry-run") && c.method === "POST")).toBe(true);
+    expect(screen.getAllByText("Would delete").length).toBe(2);
+  });
+
+  it("explains a dry run that outlasts the response", async () => {
+    vi.stubGlobal("fetch", vi.fn((url: string) => Promise.resolve(new Response(JSON.stringify(
+      url.endsWith("/lifecycle/dry-run") ? { state: "RUNNING" } : { ...lifecycle, runs: [], dry_run_running: false }), { status: url.endsWith("dry-run") ? 202 : 200 }))));
+    render(<LifecyclePanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Run dry run" }));
+    expect(await screen.findByText(/still running/)).toBeTruthy();
+  });
+});

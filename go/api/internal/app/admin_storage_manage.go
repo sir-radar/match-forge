@@ -11,6 +11,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"football-forecasting/go/api/internal/storage"
 )
@@ -84,6 +85,9 @@ func validResourceIDs(ids []string) bool {
 	return true
 }
 
+// storageInventoryWait keeps the inventory response inside the handler deadline.
+const storageInventoryWait = 25 * time.Second
+
 func (application *App) storageResources(response http.ResponseWriter, request *http.Request) {
 	if !application.requireStorage(response, request) {
 		return
@@ -93,7 +97,16 @@ func (application *App) storageResources(response http.ResponseWriter, request *
 	}
 	// Read the queue first: a comparison reported finished is then already in the inventory.
 	comparisons := storage.CompareQueue()
-	inventory, err := application.storage.InventoryForRequest(request.Context())
+	// Answer before the handler deadline: the shared observation keeps running,
+	// and the next load returns it.
+	ctx, cancel := context.WithTimeout(request.Context(), storageInventoryWait)
+	defer cancel()
+	inventory, err := application.storage.DisplayInventory(ctx)
+	if errors.Is(err, storage.ErrInventoryPending) {
+		response.Header().Set("Retry-After", "5")
+		application.publicError(response, http.StatusServiceUnavailable, "Storage inventory is still being observed. Reload in a few seconds.")
+		return
+	}
 	if err != nil {
 		application.respondOperation(response, nil, err)
 		return
@@ -177,6 +190,42 @@ func (application *App) storageLifecycle(response http.ResponseWriter, request *
 	}
 	status, err := application.storage.LifecycleStatus(request.Context())
 	application.respondOperation(response, status, err)
+}
+
+// storageLifecycleDryRun evaluates the five-hour policy without changing or
+// deleting anything and returns the plan. The run is detached from the request:
+// if it outlasts the response deadline it still finishes and its report appears
+// in the lifecycle history.
+func (application *App) storageLifecycleDryRun(response http.ResponseWriter, request *http.Request) {
+	if !application.requireStorage(response, request) {
+		return
+	}
+	type result struct {
+		plan storage.LifecyclePlan
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		plan, err := application.storage.DryRunLifecycle(context.WithoutCancel(request.Context()))
+		done <- result{plan, err}
+	}()
+	timer := time.NewTimer(storageInventoryWait)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		switch {
+		case errors.Is(r.err, storage.ErrDryRunRunning):
+			application.writeJSON(response, http.StatusAccepted, map[string]any{"state": "RUNNING"})
+		case errors.Is(r.err, storage.ErrLifecycleDisabled):
+			application.publicError(response, http.StatusConflict, "The storage policy does not enable lifecycle cleanup.")
+		case r.err != nil:
+			application.respondOperation(response, nil, r.err)
+		default:
+			application.writeJSON(response, http.StatusOK, map[string]any{"state": "COMPLETE", "plan": r.plan})
+		}
+	case <-timer.C:
+		application.writeJSON(response, http.StatusAccepted, map[string]any{"state": "RUNNING"})
+	}
 }
 
 // storageMaintenance returns the latest daily, weekly and monthly reports.

@@ -23,6 +23,8 @@ type LifecycleRun struct {
 	Deleted        int       `json:"deleted"`
 	Failed         int       `json:"failed"`
 	ReclaimedBytes int64     `json:"reclaimed_bytes"`
+	DryRun         bool      `json:"dry_run"`
+	Pressure       bool      `json:"pressure"`
 	Skipped        string    `json:"skipped,omitempty"`
 	// Error is why the last check stopped; the next check retries.
 	Error string `json:"error,omitempty"`
@@ -109,29 +111,68 @@ type lifecycleView struct {
 }
 
 func (m *Manager) lifecycleOnce(ctx context.Context, run *LifecycleRun) error {
+	defer touchInventory()
 	policy := *m.Policy.LifecycleCleanup
-	view, err := m.lifecycleView(ctx, policy, run.CheckedAt)
+	view, err := m.lifecycleView(ctx, policy, run.CheckedAt, false)
 	if err != nil {
 		return err
 	}
-	eligible, err := m.decideAll(ctx, view, policy, run)
+	evals, err := m.decideAll(ctx, view, policy, run, true)
 	if err != nil {
 		return err
 	}
-	run.Eligible = len(eligible)
-	for _, rec := range eligible[:min(len(eligible), policy.MaxPerRun)] {
-		if rec.Class == ClassDisposablePath {
-			m.deletePath(ctx, rec, policy, run, run.CheckedAt)
-			continue
+	plan := buildPlan(evals, m.lifecycleSizes(ctx, view), policy, view.inv.Summary.HostFreeBytes, run.CheckedAt, TriggerScheduled, policy.DryRun)
+	run.Eligible, run.DryRun, run.Pressure = len(plan.Selected)+len(plan.Deferred), plan.DryRun, plan.Pressure
+	if !plan.DryRun {
+		m.executePlan(ctx, &plan, view.records, policy, run)
+	}
+	// Scheduled checks are recorded when they select work; the tracked
+	// resources and their reasons are already in the lifecycle table.
+	if len(plan.Selected)+len(plan.Deferred) > 0 {
+		plan.Excluded = []LifecyclePlanItem{}
+		if _, err = saveLifecyclePlan(ctx, m.Pool, plan); err != nil {
+			m.logError("lifecycle run report not recorded", err)
 		}
-		m.deleteEligible(ctx, rec, policy, run, run.CheckedAt)
 	}
 	return nil
 }
 
+// executePlan deletes the selected resources in plan order, one at a time,
+// each through its normal claim, revalidation and measurement path, and
+// records each outcome on the plan.
+func (m *Manager) executePlan(ctx context.Context, plan *LifecyclePlan, records map[string]LifecycleRecord, policy LifecyclePolicy, run *LifecycleRun) {
+	for i := range plan.Selected {
+		item := &plan.Selected[i]
+		rec, ok := records[item.IdentityKey]
+		if !ok {
+			item.Outcome = OutcomeRejected
+			continue
+		}
+		before := *run
+		if rec.Class == ClassDisposablePath {
+			m.deletePath(ctx, rec, policy, run, run.CheckedAt)
+		} else {
+			m.deleteEligible(ctx, rec, policy, run, run.CheckedAt)
+		}
+		switch {
+		case run.Deleted > before.Deleted:
+			reclaimed := run.ReclaimedBytes - before.ReclaimedBytes
+			item.Outcome, item.ReclaimedBytes = OutcomeDeleted, &reclaimed
+		case run.Failed > before.Failed:
+			item.Outcome = OutcomeFailed
+		case run.Submitted > before.Submitted:
+			item.Outcome = OutcomePending
+		default:
+			item.Outcome = OutcomeRejected
+		}
+	}
+	plan.Deleted, plan.Failed, plan.ReclaimedBytes = run.Deleted, run.Failed, run.ReclaimedBytes
+}
+
 // lifecycleView reads the inventory, registers new candidates and loads every
-// open lifecycle record.
-func (m *Manager) lifecycleView(ctx context.Context, policy LifecyclePolicy, now time.Time) (lifecycleView, error) {
+// open lifecycle record. A read-only view registers nothing and removes no
+// staging directory, so a dry run changes no lifecycle state.
+func (m *Manager) lifecycleView(ctx context.Context, policy LifecyclePolicy, now time.Time, readOnly bool) (lifecycleView, error) {
 	v := lifecycleView{rows: map[string]databaseRow{}, byKey: map[string]ManagedResource{}}
 	var err error
 	if v.inv, err = m.Inventory(ctx); err != nil {
@@ -150,48 +191,63 @@ func (m *Manager) lifecycleView(ctx context.Context, policy LifecyclePolicy, now
 	for _, r := range v.inv.Resources {
 		v.byKey[r.IdentityKey] = r
 	}
-	if err = m.discover(ctx, v.inv, v.rows, policy, now); err != nil {
-		return v, err
-	}
 	if policy.ReleasedInactivitySeconds > 0 {
 		v.released = loadReleasedPulls(m.Repository)
-		if err = m.discoverReleasedDumps(ctx, v.released, now); err != nil {
+	}
+	if !readOnly {
+		if err = m.register(ctx, &v, policy, now); err != nil {
 			return v, err
 		}
 	}
-	if err = m.discoverPaths(ctx, policy, now); err != nil {
-		return v, err
-	}
-	m.removeStaging(ctx, policy)
 	v.use, v.useErr = m.processScan()(ctx)
 	v.cwds, v.cwdErr = processDirectories(ctx)
 	v.records, err = lifecycleRecords(ctx, m.Pool, `state NOT IN ('DELETED','ABSENT')`)
 	return v, err
 }
 
-// decideAll settles running deletions and persists a fresh decision for every
-// other record, returning those that are eligible now.
-func (m *Manager) decideAll(ctx context.Context, v lifecycleView, policy LifecyclePolicy, run *LifecycleRun) ([]LifecycleRecord, error) {
+// register records newly discovered candidates and sweeps this policy's own
+// staging directories.
+func (m *Manager) register(ctx context.Context, v *lifecycleView, policy LifecyclePolicy, now time.Time) error {
+	if err := m.discover(ctx, v.inv, v.rows, policy, now); err != nil {
+		return err
+	}
+	if policy.ReleasedInactivitySeconds > 0 {
+		if err := m.discoverReleasedDumps(ctx, v.released, now); err != nil {
+			return err
+		}
+	}
+	if err := m.discoverPaths(ctx, policy, now); err != nil {
+		return err
+	}
+	m.removeStaging(ctx, policy)
+	return nil
+}
+
+// decideAll makes a fresh decision for every record in identity order. When
+// persist is set it settles running deletions and stores each changed
+// decision; a dry run only reports them.
+func (m *Manager) decideAll(ctx context.Context, v lifecycleView, policy LifecyclePolicy, run *LifecycleRun, persist bool) ([]lifecycleEvaluation, error) {
 	now := run.CheckedAt
-	var eligible []LifecycleRecord
+	var evals []lifecycleEvaluation
 	for _, rec := range sortedRecords(v.records) {
 		run.Tracked++
 		if rec.State == LifecycleDeleting {
-			m.settle(ctx, rec, run, now)
+			if persist {
+				m.settle(ctx, rec, run, now)
+			}
+			evals = append(evals, lifecycleEvaluation{rec: rec, decision: LifecycleDecision{State: LifecycleDeleting}, deleting: true})
 			continue
 		}
 		obs := m.observe(ctx, rec, v, policy)
 		d := DecideLifecycle(rec, obs, now, policy.idleFor(rec, obs))
-		if d.Changed(rec) || rec.CheckedAt == nil {
+		if persist && (d.Changed(rec) || rec.CheckedAt == nil) {
 			if err := saveDecision(ctx, m.Pool, rec, d, now); err != nil {
 				return nil, err
 			}
 		}
-		if d.State == LifecycleEligible {
-			eligible = append(eligible, rec)
-		}
+		evals = append(evals, lifecycleEvaluation{rec: rec, decision: d})
 	}
-	return eligible, nil
+	return evals, nil
 }
 
 func sortedRecords(records map[string]LifecycleRecord) []LifecycleRecord {

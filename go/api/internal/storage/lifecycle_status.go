@@ -19,6 +19,9 @@ type LifecycleStatus struct {
 	Events       []LifecycleEvent   `json:"events"`
 	Unregistered []UnregisteredTest `json:"unregistered_test_databases"`
 	Reclaimed    int64              `json:"reclaimed_bytes"`
+	// Runs are the latest check reports and dry runs, newest first.
+	Runs          []LifecyclePlan `json:"runs"`
+	DryRunRunning bool            `json:"dry_run_running"`
 	// LastRun is the last check this API process completed.
 	LastRun *LifecycleRun `json:"last_run"`
 	// ReleasedPulls counts pull requests the release agent lists as deployed.
@@ -50,7 +53,8 @@ type UnregisteredTest struct {
 
 func (m *Manager) LifecycleStatus(ctx context.Context) (LifecycleStatus, error) {
 	s := LifecycleStatus{ObservedAt: m.now(), Resources: []LifecycleRecord{}, Events: []LifecycleEvent{}, Unregistered: []UnregisteredTest{},
-		LastRun: m.LastLifecycleRun(), ReleasedPulls: len(loadReleasedPulls(m.Repository)), Protected: m.protectedResources()}
+		LastRun: m.LastLifecycleRun(), ReleasedPulls: len(loadReleasedPulls(m.Repository)), Protected: m.protectedResources(),
+		Runs: []LifecyclePlan{}, DryRunRunning: m.dryRunRunning()}
 	if m.Policy != nil {
 		s.Policy = m.Policy.LifecycleCleanup
 	}
@@ -81,13 +85,34 @@ func (m *Manager) LifecycleStatus(ctx context.Context) (LifecycleStatus, error) 
  WHERE state='DELETED'`).Scan(&s.Reclaimed); err != nil {
 		return s, err
 	}
-	if s.Unregistered, err = m.unregisteredTests(ctx); err != nil {
+	if err := m.lifecycleHistory(ctx, &s); err != nil {
 		return s, err
 	}
 	registered, err := m.registeredProtections(ctx)
 	s.Protected = append(s.Protected, registered...)
 	return s, err
 }
+
+// lifecycleHistory adds the run reports and the unregistered test databases.
+func (m *Manager) lifecycleHistory(ctx context.Context, s *LifecycleStatus) error {
+	var err error
+	if s.Runs, err = lifecycleRuns(ctx, m.Pool, lifecycleRunHistory); err != nil {
+		return err
+	}
+	s.Unregistered, err = m.unregisteredTests(ctx)
+	return err
+}
+
+func (m *Manager) dryRunRunning() bool {
+	if m.dryRun.TryLock() {
+		m.dryRun.Unlock()
+		return false
+	}
+	return true
+}
+
+// lifecycleRunHistory is how many run reports Storage Management shows.
+const lifecycleRunHistory = 20
 
 // registeredProtections lists the storage_protections registry by identity.
 func (m *Manager) registeredProtections(ctx context.Context) ([]ProtectedResource, error) {

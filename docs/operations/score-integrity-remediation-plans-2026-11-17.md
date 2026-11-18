@@ -99,12 +99,143 @@ Hoffenheim is the first case:
   - Hoffenheim holds two more IDs, `96cb84c5…` (207 shared matches) and
     `14986908…` (34), which need their own decisions.
 
+- Census rerun on 18 November 2026 at 09:30 UTC (5 shared matches, 3 pairs per
+  season), read-only. It matches the post-Hoffenheim figures above:
+  - 16,197 same-match pairs; 13,980 consistent; 692 candidate pairs.
+  - `PAIR_GATE_PASSED` 38, `MULTI_ID_REVIEW` 543, `PAIR_GATE_FAILED` 96,
+    `FIXTURE_RESOLUTION_HELD` 15.
+  - The candidates form 320 groups: 149 of two IDs, 146 of three, 16 of four,
+    6 of five, 2 of six and 1 of eleven. No group of three or more IDs has every
+    pair passing the gate.
+  - The commonest gate failures are `NO_PAIRED_FIXTURES` (253 candidates) and
+    `SEASON_BELOW_THRESHOLD` (225). The census pairs eligible history rows, while
+    the preview pairs serving fixtures. A pair whose history has no serving fixture
+    therefore fails the preview.
+  - 238 candidates touch a fixture held by another resolution. Most of those holds
+    are `IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED`.
+  - 4 of the 38 passing pairs share no name word (for example `Club Queretaro` and
+    `Gallos Blancos`). Under the policy below they stay in review.
+- Hoffenheim after the merge, read on 18 November 2026:
+  - Form returns 5 of 5 and 10 of 10 matches, newest first.
+  - A cutoff before the decision still sees the two IDs separately.
+  - Two gaps remain:
+    - The 18 October Bundesliga match exists only as `PROVISIONAL` copies, so form
+      leaves it out.
+    - The 21 and 29 November fixtures exist only on the unmerged `96cb84c5…`.
+
+### Automation policy: `ProductTeamMergeAutomationPolicyV1`
+
+The owner approved this policy as amended on 18 November 2026
+([decision](../evidence/owner-decision-approve-team-merge-automation-policy-2026-11-18.json)).
+It is **not active**. Until every activation prerequisite below is verified, every
+merge still needs its own decision. Code deployment is unaffected: a merge into `main` still
+authorizes a release. This policy is the separate boundary for data merges.
+
+#### Activation prerequisites
+
+Unattended merging stays off until each item is merged, deployed (the running
+commit on `/version` includes it) and verified on the operating database:
+
+1. **Provider sync through merges**
+   ([#356](https://github.com/sir-radar/match-forge/pull/356)). After deployment,
+   7 days of sync must create no new serving fixture on an absorbed ID for a match
+   the survivor already holds.
+2. **Provisional fixture reconciliation.** A verified fixture must exist for a
+   match held only as `PROVISIONAL` copies on merged or candidate IDs, such as
+   Hoffenheim on 18 October. Until then, form misses that match.
+3. **History integrity.** Census and preview must pair the same evidence.
+   Today a pair present in eligible history but absent from serving fixtures fails
+   with `NO_PAIRED_FIXTURES`. The worker must hold such a pair, never guess it.
+4. **The worker.** The worker that applies this policy must be built, reviewed,
+   merged and deployed. It reuses `team-merge-apply` and `team-merge-reverse`.
+5. **Owner decision.** The owner approves this policy in a recorded decision under
+   `docs/evidence/`.
+
+#### Eligibility
+
+A worker may apply a merge without a per-merge decision only when every rule holds:
+
+1. **Census.** The pair is a census candidate at the approved 5 shared matches.
+2. **Gate.** `team-merge-preview` passes at the approved 3 pairs per season,
+   rebuilt under the identity lock at apply time.
+3. **Two IDs only.** Neither ID shares 5 or more matches with any third ID. Every
+   multi-ID group stays in manual review until separately approved group rules
+   exist.
+4. **No earlier decision.** Neither ID has any earlier merge decision. A reversed
+   pair is never merged again automatically.
+5. **Names.** The normalized names share at least one word apart from generic
+   words such as "FC" or "Club". This only adds a hold: a shared name never
+   qualifies a pair on its own.
+
+#### Exclusions
+
+Any one of these holds the pair for review:
+
+- **Unresolved fixture identity.** A paired fixture, or an upcoming fixture of
+  either ID, is `PROVISIONAL` or has an open `REVIEW_REQUIRED` or `CONTRADICTORY`
+  provider-mapping decision.
+- **Missing eligible results.**
+  - A paired match has no eligible history copy.
+  - A finished paired fixture has no score.
+  - The preview reports `NO_PAIRED_FIXTURES`.
+- **Conflicting history.**
+  - Any `SCORE_CONFLICT`, `SIDE_CONFLICT`, `PAIR_NOT_ONE_TO_ONE` or
+    `PROVIDER_ID_CONFLICT`.
+  - A paired match whose two copies have different history eligibility for any
+    reason other than the duplicate itself.
+- **Active quarantine.** Either ID has a fixture under an active resolution other
+  than `UNIQUE` or this merge's own `DUPLICATE_RESOLVED`, for example
+  `AMBIGUOUS_QUARANTINED` or `IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED`. Either ID
+  also has a quarantined result.
+
+#### Survivor selection
+
+Each check must name the same ID, or abstain. If two checks name different IDs,
+or if every check abstains, the pair is held. There is no UUID tie-break.
+
+1. **Canonical identity.** An ID with no current verified identity cannot survive,
+   for example one under a pending team-identity correction or a provider-scoped
+   team.
+2. **Provider mappings.** The survivor holds the trusted
+   (`product_mapping_trusted`) mappings of the providers that feed scheduled and
+   live sync. If both IDs hold such mappings, the check abstains, and rule 3
+   decides.
+3. **Operational fixtures.** The survivor holds every verified upcoming fixture of
+   the pair. If both IDs hold verified upcoming fixtures, the schedule is split
+   and the pair is held.
+4. **History integrity.** With this survivor, every paired match keeps one
+   eligible copy. The survivor's eligible history must not lose a match it
+   already has.
+
+#### Batches, checks and failure
+
+1. **Batches.** The first batch holds at most 3 merges, then at most 10. A batch
+   starts only after a release backup with a restore rehearsal of `PASS`, captured
+   after the last merge decision.
+2. **Checks before and after each merge:**
+   - the survivor's eligible history has no match twice;
+   - the absorbed ID has no eligible history left;
+   - form for the survivor returns its limit newest first, with no retired copy;
+   - published forecasts and settlements are unchanged in count and content;
+   - the census no longer counts the pair.
+3. **Failure.** A failed check reverses that merge with a `REVERSED` decision that
+   cites the policy, and stops the worker until the owner reviews it. Nothing is
+   deleted, and retries reuse the idempotent apply.
+
+Every automatic decision records the policy version and evidence digest in its
+`approval_reference`. Candidates outside these rules stay in the Resolution Center
+for review.
+
 ### Owner decisions
 
 - Approve the merge contract.
 - Approve the evidence thresholds.
 - Approve the Hoffenheim apply.
-- Approve each later batch.
+- Approve each later batch. `ProductTeamMergeAutomationPolicyV1` was approved as
+  amended on 18 November 2026. It replaces batch decisions only once its
+  activation prerequisites are verified.
+- Approve rules for multi-ID groups separately, when they are proposed.
+- Decide the other Hoffenheim IDs `96cb84c5…` and `14986908…`, a group of three.
 
 ## 2. Verified fixtures stuck LIVE
 

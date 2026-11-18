@@ -62,6 +62,10 @@ type Manager struct {
 	// lastLifecycle and lastRun are guarded by run.
 	lastLifecycle time.Time
 	lastRun       *LifecycleRun
+	// display is the shared Storage Management observation.
+	display displayInventory
+	// dryRun admits one manual lifecycle dry run at a time.
+	dryRun sync.Mutex
 }
 
 type Inventory struct {
@@ -457,6 +461,7 @@ type Batch struct {
 // records durable operations, then executes them in the background.
 func (m *Manager) Submit(ctx context.Context, req SubmitRequest, actor string) (Batch, error) {
 	batch, err := m.submit(ctx, req, actor)
+	touchInventory()
 	if err == nil {
 		go m.Execute(context.WithoutCancel(ctx), batch.BatchID)
 	}
@@ -531,6 +536,7 @@ type operationRow struct {
 func (m *Manager) Execute(ctx context.Context, batchID string) {
 	m.run.Lock()
 	defer m.run.Unlock()
+	defer touchInventory()
 	// Execution revalidates and measures for real, whatever context started it.
 	ctx = waitForMeasurements(ctx)
 	rows, err := m.Pool.Query(ctx, `SELECT operation_id::text,action,resource_id,backend,location,identity_key,identity
@@ -706,6 +712,7 @@ func (m *Manager) finish(ctx context.Context, id, state string, measurement *Mea
 
 // Cancel stops pending operations of a batch; a running one finishes or fails.
 func (m *Manager) Cancel(ctx context.Context, batchID string) (int64, error) {
+	defer touchInventory()
 	tag, err := m.Pool.Exec(ctx, `UPDATE football.storage_operations SET state='CANCELLED',finished_at=clock_timestamp(),
  error='cancelled by administrator' WHERE batch_id=$1 AND state='PENDING'`, batchID)
 	return tag.RowsAffected(), err
@@ -714,6 +721,7 @@ func (m *Manager) Cancel(ctx context.Context, batchID string) (int64, error) {
 // Recover resolves operations interrupted by a restart. A RUNNING deletion is
 // only marked SUCCEEDED when the exact resource is verifiably absent.
 func (m *Manager) Recover(ctx context.Context) error {
+	defer touchInventory()
 	if _, err := m.Pool.Exec(ctx, `UPDATE football.storage_operations SET state='CANCELLED',finished_at=clock_timestamp(),
  error='API restarted before execution; preview again' WHERE state='PENDING'`); err != nil {
 		return err
@@ -834,6 +842,7 @@ func (m *Manager) Operations(ctx context.Context, limit int) ([]OperationRecord,
 
 // Dispose records that the content covered by the current evidence is not required.
 func (m *Manager) Dispose(ctx context.Context, resourceID, evidence, rationale, actor string) error {
+	defer touchInventory()
 	r, err := m.find(ctx, resourceID)
 	if err != nil {
 		return err

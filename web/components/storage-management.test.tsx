@@ -157,3 +157,34 @@ describe("Storage resource management", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("migration has not been deployed");
   });
 });
+
+describe("resource explorer size and cleanup filters", () => {
+  const small = resource({ resource_id: id("d"), name: "football_small", allocated_bytes: 5e7, logical_bytes: 5e7 });
+  const unmeasured = resource({ resource_id: id("e"), name: "football_pending", allocated_bytes: null, logical_bytes: null, classification: "REVIEW_REQUIRED", actions: [] });
+  const all = [authoritative, resource({}), review, small, unmeasured].map(parseResource);
+  type Cleanup = "all" | "deletable" | "blocked";
+  const base: { query: string; backend: string; klass: string; minBytes: number; cleanup: Cleanup } = { query: "", backend: "all", klass: "all", minBytes: 0, cleanup: "all" };
+
+  it("filters by measured size and by whether deletion is offered", async () => {
+    const { filterResources } = await import("@/components/storage-management");
+    const names = (f: Partial<typeof base>) => filterResources(all, { ...base, ...f }).map((r) => r.name);
+    expect(names({ minBytes: 1e9 })).toEqual(["football", "football_copy", "football_unique"]);
+    expect(names({ minBytes: 1e8 })).not.toContain("football_pending");
+    expect(names({ cleanup: "deletable" })).toEqual(["football_copy", "football_small"]);
+    expect(names({ cleanup: "blocked" })).toEqual(["football", "football_unique", "football_pending"]);
+    expect(names({ cleanup: "deletable", minBytes: 1e9 })).toEqual(["football_copy"]);
+  });
+
+  it("applies the filters in the explorer", async () => {
+    const withSmall = { ...inventory, inventory: { ...inventory.inventory, resources: [...inventory.inventory.resources, small] } };
+    vi.stubGlobal("fetch", vi.fn((url: string) => url.includes("/operations") ? json({ operations: [] }) : json(withSmall)));
+    render(<StorageManagement />);
+    await screen.findAllByText("football_small");
+    fireEvent.change(screen.getByLabelText("Size"), { target: { value: "1gb" } });
+    expect(screen.queryByText("football_small")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Size"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("Cleanup"), { target: { value: "blocked" } });
+    expect(screen.queryByText("football_small")).toBeNull();
+    expect(screen.getAllByText("football_unique").length).toBeGreaterThan(0);
+  });
+});
