@@ -320,11 +320,23 @@ func assertTimingProjection(t *testing.T, record ReleaseRecord) {
 	if record.Timings["PREPARE"] != 312.4 || *record.DurationSeconds != 1500.2 {
 		t.Fatalf("step timings not projected: %+v", record.Timings)
 	}
-	point := record.BackupPoint
-	if point.Timings == nil || point.Timings.RestorePlan.Jobs != 4 || point.RestoreRehearsal.Mode != "STAGED_PARALLEL" || point.Timings.ChecksumReadSeconds != nil {
-		t.Fatalf("backup timings not projected: %+v", point.Timings)
+	want := &ReleaseBackupTimings{
+		DumpAndUploadSeconds:    new(300.1),
+		StageAndChecksumSeconds: new(250.2),
+		ArchiveListSeconds:      new(0.4),
+		RestoreSeconds:          new(400.5),
+		CleanupSeconds:          new(0.0),
+		RetentionAndCopySeconds: new(9.2),
+		RestorePlan: &ReleaseRestorePlan{
+			Mode:          "STAGED_PARALLEL",
+			Jobs:          4,
+			ArchiveBytes:  30341515266,
+			FreeBytes:     257000000000,
+			RequiredBytes: 121000000000,
+		},
 	}
-	if *point.Timings.CleanupSeconds != 0 || *point.Timings.RetentionAndCopySeconds != 9.2 {
-		t.Fatalf("backup maintenance timings not projected: %+v", point.Timings)
+	point := record.BackupPoint
+	if !reflect.DeepEqual(point.Timings, want) || point.RestoreRehearsal.Mode != "STAGED_PARALLEL" {
+		t.Fatalf("backup timings not projected: %+v", point)
 	}
 }
