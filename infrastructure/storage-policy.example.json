@@ -18,6 +18,7 @@
   "database_critical_bytes": 0,
   "lifecycle_cleanup": {
     "inactivity_seconds": 18000,
+    "released_inactivity_seconds": 900,
     "check_interval_seconds": 900,
     "max_per_run": 10,
     "test_databases": true,
