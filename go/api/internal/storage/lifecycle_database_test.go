@@ -67,19 +67,29 @@ func randomMarker(prefix string) string {
 // marked with a run marker and registered with its owner.
 func (h *lifecycleHarness) registeredTestDatabase() (string, int64, string) {
 	h.t.Helper()
+	return h.registeredDatabase("INTEGRATION_HARNESS")
+}
+
+// registeredDatabase registers a marked database with the given owner kind. Only
+// the integration harness records an ownership marker for child databases.
+func (h *lifecycleHarness) registeredDatabase(ownerKind string) (string, int64, string) {
+	h.t.Helper()
 	ctx := context.Background()
 	name, oid := disposableDatabase(h.t, h.pool)
 	marker := randomMarker(disposableMarkerPrefix)
 	_, err := h.pool.Exec(ctx, `COMMENT ON DATABASE `+pgx.Identifier{name}.Sanitize()+` IS `+quote(marker))
 	must(h.t, err)
 	key := PostgresIdentityKey(h.auth.SystemIdentifier, oid)
+	owner := map[string]any{"host": "test", "pid": 1, "process_started": "x", "marker": marker}
+	if ownerKind == "INTEGRATION_HARNESS" {
+		owner["owned_marker"] = strings.Replace(marker, disposableMarkerPrefix, ownedMarkerPrefix, 1)
+	}
 	_, err = h.pool.Exec(ctx, `INSERT INTO football.storage_lifecycle_resources(identity_key,resource_class,backend,identity,location,
- owner_kind,owner_ref,created_at,last_activity_at) VALUES($1,'TEST_DATABASE','postgres',$2,$3,'INTEGRATION_HARNESS',$4,$5,$5)`,
+ owner_kind,owner_ref,created_at,last_activity_at) VALUES($1,'TEST_DATABASE','postgres',$2,$3,$4,$5,$6,$6)`,
 		key, map[string]any{"system_identifier": h.auth.SystemIdentifier, "oid": oid, "database": name}, h.auth.SystemIdentifier+"/"+name,
-		map[string]any{"host": "test", "pid": 1, "process_started": "x", "marker": marker,
-			"owned_marker": strings.Replace(marker, disposableMarkerPrefix, ownedMarkerPrefix, 1)}, h.now)
+		ownerKind, owner, h.now)
 	must(h.t, err)
-	must(h.t, lifecycleEvent(ctx, h.pool, key, "REGISTERED", map[string]any{"owner_kind": "INTEGRATION_HARNESS"}))
+	must(h.t, lifecycleEvent(ctx, h.pool, key, "REGISTERED", map[string]any{"owner_kind": ownerKind}))
 	return name, oid, key
 }
 
@@ -163,6 +173,24 @@ func TestDatabaseLifecycleActivityAndSessionsBlockDeletion(t *testing.T) {
 	h.advance(time.Hour)
 	r = h.record(key)
 	expect(t, r.State == LifecycleWaiting && r.EligibleAt.After(first.Add(10*time.Hour)), "the session must restart the window: %+v", r)
+}
+
+// A restore-verification database left by a killed run is dropped by the same
+// five-hour policy once its verifying process has exited.
+func TestDatabaseLifecycleDeletesRestoreVerificationDatabaseAfterOwnerExit(t *testing.T) {
+	h := newLifecycleHarness(t, databasePool(t))
+	_, oid, key := h.registeredDatabase("RESTORE_VERIFICATION")
+	h.advance(time.Minute)
+	expect(t, h.record(key).State == LifecycleActive, "a running restore keeps its database active")
+
+	h.running.Store(false)
+	h.advance(time.Hour)
+	r := h.record(key)
+	expect(t, r.State == LifecycleWaiting && r.Completion != nil && *r.Completion == "OWNER_EXITED", "owner exit completes the restore: %+v", r)
+
+	run := h.advance(r.EligibleAt.Sub(h.now))
+	r = h.record(key)
+	expect(t, run.Deleted == 1 && r.State == LifecycleDeleted && !h.exists(oid), "restore database not deleted: %+v %+v", run, r)
 }
 
 func TestDatabaseLifecycleRejectsMismatchAndProtection(t *testing.T) {

@@ -17,6 +17,9 @@ type maintenanceContext struct {
 	inv      Inventory
 	wal      *WALObservation
 	findings []Finding
+	// volumes is read once per daily report; volumesErr explains a missing listing.
+	volumes    []DockerVolume
+	volumesErr error
 }
 
 func (c *maintenanceContext) add(f Finding) { c.findings = append(c.findings, f) }
@@ -33,10 +36,16 @@ func (m *Manager) maintenanceChecks(ctx context.Context, cadence string, now tim
 	c := &maintenanceContext{m: m, now: now, inv: inv, findings: []Finding{}}
 	measures := map[string]any{"observed_at": now, "postgres_bytes": inv.Summary.PostgresBytes,
 		"host_free_bytes": inv.Summary.HostFreeBytes, "host_total_bytes": inv.Summary.HostTotalBytes, "database_count": inv.Summary.DatabaseCount}
+	measures["file_bytes"] = inv.Summary.WorktreeBytes + inv.Summary.ManagedFileBytes
 	var checks []func(context.Context) error
 	switch cadence {
 	case CadenceDaily:
-		checks = []func(context.Context) error{c.capacity, c.rootBudgets, c.sampleWAL, c.growth, c.abandoned, c.backupHealth}
+		c.volumes, c.volumesErr = m.dockerVolumes()(ctx)
+		if c.volumesErr == nil {
+			measures["docker_volume_bytes"] = dockerVolumeBytes(c.volumes)
+			measures["docker_volume_count"] = len(c.volumes)
+		}
+		checks = []func(context.Context) error{c.capacity, c.rootBudgets, c.sampleWAL, c.dockerVolumeUsage, c.growth, c.abandoned, c.backupHealth}
 	case CadenceWeekly:
 		checks = []func(context.Context) error{c.staleArtifacts, c.savings}
 	case CadenceMonthly:
@@ -126,6 +135,8 @@ func (c *maintenanceContext) growth(ctx context.Context) error {
 		ObservedAt    time.Time       `json:"observed_at"`
 		PostgresBytes int64           `json:"postgres_bytes"`
 		HostFree      *int64          `json:"host_free_bytes"`
+		DockerVolumes *int64          `json:"docker_volume_bytes"`
+		Files         *int64          `json:"file_bytes"`
 		WAL           *WALObservation `json:"wal"`
 	}
 	if err = json.Unmarshal(raw, &previous); err != nil {
@@ -144,7 +155,8 @@ func (c *maintenanceContext) growth(ctx context.Context) error {
 			growth = hostGrowth
 		}
 	}
-	f := Finding{Task: "growth", Severity: SeverityInfo, Bytes: bytesPtr(growth), Message: "storage growth per day is within the threshold"}
+	f := Finding{Task: "growth", Severity: SeverityInfo, Bytes: bytesPtr(growth), Message: "storage growth per day is within the threshold",
+		Items: c.growthSources(days, previous.PostgresBytes, previous.HostFree, previous.DockerVolumes, previous.Files)}
 	if growth > c.m.Policy.Maintenance.GrowthWarningBytesPerDay {
 		f.Severity, f.Message = SeverityWarning, "abnormal storage growth per day"
 	}
@@ -152,10 +164,62 @@ func (c *maintenanceContext) growth(ctx context.Context) error {
 	return nil
 }
 
+// growthSources attributes the daily change to PostgreSQL databases, Docker
+// volumes (which include the volume holding the PostgreSQL cluster) and files in
+// worktrees and managed roots, next to the host's used space. A source missing
+// from either report is left out.
+func (c *maintenanceContext) growthSources(days float64, postgres int64, hostFree, docker, files *int64) []string {
+	perDay := func(name string, delta int64) string {
+		return fmt.Sprintf("%s: %+d bytes/day", name, int64(float64(delta)/days))
+	}
+	items := []string{perDay("postgres", c.inv.Summary.PostgresBytes-postgres)}
+	if current, ok := c.dockerBytes(); ok && docker != nil {
+		items = append(items, perDay("docker_volumes", current-*docker))
+	}
+	if files != nil {
+		items = append(items, perDay("files", c.inv.Summary.WorktreeBytes+c.inv.Summary.ManagedFileBytes-*files))
+	}
+	if hostFree != nil && c.inv.Summary.HostFreeBytes != nil {
+		items = append(items, perDay("host_used", *hostFree-*c.inv.Summary.HostFreeBytes))
+	}
+	return items
+}
+
+func (c *maintenanceContext) dockerBytes() (int64, bool) {
+	if c.volumesErr != nil || c.volumes == nil {
+		return 0, false
+	}
+	return dockerVolumeBytes(c.volumes), true
+}
+
+// dockerVolumeUsage reports every Docker volume with its size and users, or a
+// warning when the engine cannot be read. It never removes a volume.
+func (c *maintenanceContext) dockerVolumeUsage(context.Context) error {
+	if c.volumesErr != nil {
+		c.add(Finding{Task: "docker_volumes", Severity: SeverityWarning, Message: "Docker volumes could not be measured: " + c.volumesErr.Error()})
+		return nil
+	}
+	items := make([]string, 0, len(c.volumes))
+	for _, v := range c.volumes {
+		items = append(items, describeVolume(v))
+	}
+	c.add(Finding{Task: "docker_volumes", Severity: SeverityInfo, Count: intPtr(len(c.volumes)), Bytes: bytesPtr(dockerVolumeBytes(c.volumes)),
+		Items: firstN(items, 20), Message: "Docker volumes, largest first, with the containers that mount them"})
+	return nil
+}
+
 // abandoned finds temporary resources that need attention: unregistered test
-// databases, blocked lifecycle resources and more non-operating databases than
-// the policy allows.
+// databases, blocked lifecycle resources, more non-operating databases than
+// the policy allows and anonymous Docker volumes no container uses.
 func (c *maintenanceContext) abandoned(ctx context.Context) error {
+	if unused := unusedAnonymous(c.volumes); len(unused) > 0 {
+		items := make([]string, 0, len(unused))
+		for _, v := range unused {
+			items = append(items, describeVolume(v))
+		}
+		c.add(Finding{Task: "abandoned", Severity: SeverityWarning, Count: intPtr(len(unused)), Bytes: bytesPtr(dockerVolumeBytes(unused)),
+			Items: firstN(items, 20), Message: "anonymous Docker volumes no container uses need an owner disposition"})
+	}
 	unregistered, err := c.m.unregisteredTests(ctx)
 	if err != nil {
 		return err
