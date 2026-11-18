@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,17 +24,26 @@ import (
 // PostgreSQL instead. One computation per key runs at a time in this process;
 // it runs detached from the request that started it, so a slow aggregate can
 // finish and serve the next request even when the first one stopped waiting.
+//
+// The process also keeps the last value it computed for each key. Under load a
+// Redis read or write can miss its budget; without this copy a value that took
+// seconds to compute was thrown away and the next page waited for a cold
+// computation again. Redis still shares values across processes and restarts.
 type readCache struct {
 	client *redis.Client
 	logger *slog.Logger
 	flight singleflight.Group
 	stats  readCacheStats
+
+	mu    sync.Mutex
+	local map[string]cacheEntry
 }
 
 // cachePolicy describes one cached read. Entries newer than MinAge are served
 // as they are. Older entries are still served, and refreshed in the
-// background, when the caller's revision has changed; entries older than
-// MaxAge are never served.
+// background, when the caller's revision has changed or when they are past
+// half of MaxAge, so a key that is read keeps a value even while its revision
+// stays the same; entries older than MaxAge are never served.
 type cachePolicy struct {
 	Name     string
 	Version  int
@@ -65,12 +75,16 @@ type readCacheStats struct {
 const (
 	cacheKeyPrefix     = "matchforge:admin-read:"
 	redisCommandBudget = 250 * time.Millisecond
+	// A write runs after the computation, off the request path, so it can
+	// wait longer than a read before the value is kept only in this process.
+	redisWriteBudget = 2 * time.Second
+	maxLocalEntries  = 64
 )
 
 var errCacheValueInvalid = errors.New("cached value is not valid JSON")
 
 func newReadCache(address string, logger *slog.Logger) *readCache {
-	cache := &readCache{logger: logger}
+	cache := &readCache{logger: logger, local: map[string]cacheEntry{}}
 	if address != "" {
 		cache.client = redis.NewClient(&redis.Options{
 			Addr: address, DialTimeout: redisCommandBudget, ReadTimeout: redisCommandBudget,
@@ -91,11 +105,11 @@ func (cache *readCache) Read(ctx context.Context, policy cachePolicy, revision s
 	compute func(context.Context) (json.RawMessage, error),
 ) (cacheResult, error) {
 	key := policy.key(parts...)
-	if entry, ok := cache.load(ctx, key); ok {
+	if entry, ok := cache.newest(ctx, key); ok {
 		age := time.Since(entry.ComputedAt)
 		if age >= 0 && age < policy.MaxAge {
 			result := cacheResult{Value: entry.Value, ComputedAt: entry.ComputedAt, Cached: true}
-			if age < policy.MinAge || entry.Revision == revision {
+			if age < policy.MinAge || (entry.Revision == revision && age < policy.MaxAge/2) {
 				cache.stats.hits.Add(1)
 				return result, nil
 			}
@@ -108,6 +122,36 @@ func (cache *readCache) Read(ctx context.Context, policy cachePolicy, revision s
 	}
 	cache.stats.misses.Add(1)
 	return cache.wait(ctx, cache.start(policy, key, revision, compute))
+}
+
+// newest returns the more recent of the Redis entry and this process's copy.
+func (cache *readCache) newest(ctx context.Context, key string) (cacheEntry, bool) {
+	entry, ok := cache.load(ctx, key)
+	cache.mu.Lock()
+	local, found := cache.local[key]
+	cache.mu.Unlock()
+	if found && (!ok || local.ComputedAt.After(entry.ComputedAt)) {
+		return local, true
+	}
+	return entry, ok
+}
+
+func (cache *readCache) remember(policy cachePolicy, key string, entry cacheEntry) {
+	if len(entry.Value) > policy.MaxBytes {
+		return
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if _, found := cache.local[key]; !found && len(cache.local) >= maxLocalEntries {
+		oldest := ""
+		for candidate, held := range cache.local {
+			if oldest == "" || held.ComputedAt.Before(cache.local[oldest].ComputedAt) {
+				oldest = candidate
+			}
+		}
+		delete(cache.local, oldest)
+	}
+	cache.local[key] = entry
 }
 
 func (cache *readCache) load(ctx context.Context, key string) (cacheEntry, bool) {
@@ -152,6 +196,7 @@ func (cache *readCache) start(policy cachePolicy, key, revision string,
 			return nil, err
 		}
 		entry := cacheEntry{Revision: revision, ComputedAt: started.UTC(), Value: value}
+		cache.remember(policy, key, entry)
 		cache.store(policy, key, entry)
 		return entry, nil
 	})
@@ -182,7 +227,7 @@ func (cache *readCache) store(policy cachePolicy, key string, entry cacheEntry) 
 		cache.stats.oversized.Add(1)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), redisCommandBudget)
+	ctx, cancel := context.WithTimeout(context.Background(), redisWriteBudget)
 	defer cancel()
 	if err := cache.client.Set(ctx, key, raw, policy.MaxAge).Err(); err != nil {
 		cache.stats.redisErrors.Add(1)
