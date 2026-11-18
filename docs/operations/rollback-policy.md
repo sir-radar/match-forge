@@ -154,6 +154,15 @@ under its lock in its next cycle with no release open, reports the space freed,
 and writes `BUILD_CACHE_PRUNED` to the ledger. A cleared cache costs the next
 release build its downloads and compilation again, and affects no data.
 
+After a release is verified, the agent adds each pull request it shipped
+to `.local/release-agent/released-pulls.json`: number, branch, final commit,
+merge commit and release ID. A merge that was superseded counts as shipped
+with the next later merge that succeeds. A failed merge is never listed. Pull
+request details that GitHub cannot return yet are added in a later cycle.
+Storage cleanup reads the file to remove those pull requests' worktrees,
+temporary dumps and Compose containers
+([storage lifecycle](storage-lifecycle.md#deployed-pull-requests)).
+
 A failed or blocked step is never recorded as successful. Admin → Releases
 streams the state over Server-Sent Events: running version, latest merge,
 gate results, retries, rollback outcomes, backup points and recovery

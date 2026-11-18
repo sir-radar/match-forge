@@ -57,6 +57,9 @@ type LifecycleObservation struct {
 	Completion string
 	// Deletable reports that the resource inventory offers DELETE right now.
 	Deletable bool
+	// Released reports that the resource belongs to a pull request whose merge
+	// runs in a verified release, so the policy's shorter released window applies.
+	Released bool
 }
 
 // LifecycleDecision is the next durable state plus the audit events it implies.

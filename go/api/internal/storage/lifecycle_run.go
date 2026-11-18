@@ -72,14 +72,15 @@ func (m *Manager) lifecycleDue(now time.Time) bool {
 
 // lifecycleView is one consistent observation of everything the check needs.
 type lifecycleView struct {
-	inv     Inventory
-	rows    map[string]databaseRow
-	byKey   map[string]ManagedResource
-	records map[string]LifecycleRecord
-	cwds    []string
-	cwdErr  error
-	use     ProcessUse
-	useErr  error
+	inv      Inventory
+	released releasedPulls
+	rows     map[string]databaseRow
+	byKey    map[string]ManagedResource
+	records  map[string]LifecycleRecord
+	cwds     []string
+	cwdErr   error
+	use      ProcessUse
+	useErr   error
 }
 
 func (m *Manager) lifecycleOnce(ctx context.Context, run *LifecycleRun) error {
@@ -127,13 +128,17 @@ func (m *Manager) lifecycleView(ctx context.Context, policy LifecyclePolicy, now
 	if err = m.discover(ctx, v.inv, v.rows, policy, now); err != nil {
 		return v, err
 	}
-	if len(policy.Paths) > 0 {
-		if err = m.discoverPaths(ctx, policy, now); err != nil {
+	if policy.ReleasedInactivitySeconds > 0 {
+		v.released = loadReleasedPulls(m.Repository)
+		if err = m.discoverReleasedDumps(ctx, v.released, now); err != nil {
 			return v, err
 		}
-		m.removeStaging(ctx, policy)
-		v.use, v.useErr = m.processScan()(ctx)
 	}
+	if err = m.discoverPaths(ctx, policy, now); err != nil {
+		return v, err
+	}
+	m.removeStaging(ctx, policy)
+	v.use, v.useErr = m.processScan()(ctx)
 	v.cwds, v.cwdErr = processDirectories(ctx)
 	v.records, err = lifecycleRecords(ctx, m.Pool, `state NOT IN ('DELETED','ABSENT')`)
 	return v, err
@@ -150,7 +155,8 @@ func (m *Manager) decideAll(ctx context.Context, v lifecycleView, policy Lifecyc
 			m.settle(ctx, rec, run, now)
 			continue
 		}
-		d := DecideLifecycle(rec, m.observe(ctx, rec, v, policy), now, policy.idleFor(rec))
+		obs := m.observe(ctx, rec, v, policy)
+		d := DecideLifecycle(rec, obs, now, policy.idleFor(rec, obs))
 		if d.Changed(rec) || rec.CheckedAt == nil {
 			if err := saveDecision(ctx, m.Pool, rec, d, now); err != nil {
 				return nil, err
@@ -178,6 +184,10 @@ func (m *Manager) observe(ctx context.Context, rec LifecycleRecord, v lifecycleV
 		return m.observeDatabase(ctx, rec, v.byKey, v.rows)
 	case rec.Class == ClassDisposablePath && slices.ContainsFunc(policy.Paths, func(d DisposablePath) bool { return d.Path == rec.Location }):
 		return m.observePath(rec, v.use, v.useErr, policy)
+	case releasedDumpOf(rec, v.released):
+		obs := m.observePath(rec, v.use, v.useErr, policy)
+		obs.Released = true
+		return obs
 	case rec.Class == ClassWorktree && policy.Worktrees != nil:
 		if v.cwdErr != nil {
 			return LifecycleObservation{Present: true, Fingerprint: rec.Fingerprint, InUse: []string{"process working directories unavailable"}}
@@ -258,7 +268,7 @@ func batchOperation(ctx context.Context, pool *pgxpool.Pool, batch string) (stri
 func (m *Manager) discover(ctx context.Context, inv Inventory, rows map[string]databaseRow, policy LifecyclePolicy, now time.Time) error {
 	if policy.Worktrees != nil {
 		for _, r := range inv.Resources {
-			if r.Backend != "git" || r.Role == "PRIMARY_CHECKOUT" || !underRoot(r.Location, policy.Worktrees.Roots) || r.Classification == Protected && r.Role != "" {
+			if !trackedWorktree(r, policy) {
 				continue
 			}
 			rec := LifecycleRecord{IdentityKey: r.IdentityKey, Class: ClassWorktree, Backend: "git", Location: r.Location,
@@ -299,6 +309,15 @@ func (m *Manager) discoverChildren(ctx context.Context, system string, rows map[
 		}
 	}
 	return nil
+}
+
+// trackedWorktree selects linked, unprotected worktrees under the policy roots.
+// With the released window enabled, a deployed pull request's worktree is
+// tracked wherever Git placed it.
+func trackedWorktree(r ManagedResource, policy LifecyclePolicy) bool {
+	_, released := r.Details["released_pull"]
+	inScope := underRoot(r.Location, policy.Worktrees.Roots) || released && policy.ReleasedInactivitySeconds > 0
+	return r.Backend == "git" && r.Role != "PRIMARY_CHECKOUT" && inScope && (r.Classification != Protected || r.Role == "")
 }
 
 func underRoot(path string, roots []string) bool {
