@@ -1007,7 +1007,7 @@ class ResticBackups:
                 "-f",
                 "{{.Config.Image}}",
                 subprocess.check_output(
-                    ["docker", "compose", "ps", "-q", "postgres"],
+                    [str(ROOT / "scripts/compose.sh"), "ps", "-q", "postgres"],
                     cwd=ROOT,
                     text=True,
                     env={**os.environ, **self.environment},

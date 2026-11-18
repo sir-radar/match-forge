@@ -723,7 +723,7 @@ def _postgres(
     arguments: tuple[str, ...], *, input_bytes: bytes | None = None, stdout: BinaryIO | None = None
 ) -> None:
     result = subprocess.run(
-        ("docker", "compose", "exec", "-T", "postgres", *arguments),
+        (str(_project_root() / "scripts/compose.sh"), "exec", "-T", "postgres", *arguments),
         check=False,
         cwd=_project_root(),
         input=input_bytes,
