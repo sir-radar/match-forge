@@ -14,6 +14,7 @@ export type ReleaseRestorePlan = { mode: string; jobs: number; reason: string | 
 export type ReleaseBackupTimings = {
   dump_and_upload_seconds?: number; checksum_read_seconds?: number; stage_and_checksum_seconds?: number;
   archive_list_seconds?: number; restore_seconds?: number; restore_plan?: ReleaseRestorePlan;
+  cleanup_seconds?: number; retention_and_copy_seconds?: number;
 };
 export type ReleaseBackupPoint = {
   destination: string; snapshot_id: string; scope: string; scope_note: string; captured_at: string; verified_at: string; bytes?: number; toc_entries?: number;
