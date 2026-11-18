@@ -59,8 +59,9 @@ type Manager struct {
 	run           sync.Mutex
 	// lastAutomatic is guarded by run.
 	lastAutomatic time.Time
-	// lastLifecycle is guarded by run.
+	// lastLifecycle and lastRun are guarded by run.
 	lastLifecycle time.Time
+	lastRun       *LifecycleRun
 	// display is the shared Storage Management observation.
 	display displayInventory
 	// dryRun admits one manual lifecycle dry run at a time.
@@ -224,6 +225,9 @@ func (m *Manager) addWorktrees(ctx context.Context, inv *Inventory, protections 
 	if err != nil {
 		inv.Warnings = append(inv.Warnings, "Worktree inventory incomplete: "+err.Error())
 		return
+	}
+	for i := range worktrees {
+		m.protectWorktreePaths(&worktrees[i])
 	}
 	inv.Resources = append(inv.Resources, worktrees...)
 }
@@ -632,6 +636,7 @@ func (m *Manager) revalidateWorktree(ctx context.Context, op operationRow) (Mana
 	if !ok || r.ResourceID != op.ResourceID {
 		return ManagedResource{}, "resource no longer exists"
 	}
+	m.protectWorktreePaths(&r)
 	return r, approvalStillHolds(r, op)
 }
 

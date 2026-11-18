@@ -96,7 +96,9 @@ test("five-hour cleanup and maintenance views are accessible and reflow", async 
   await page.route("**/v1/admin/storage/operations", (route) => route.fulfill({ json: { operations: [] }, headers: cors }));
   await page.route("**/v1/admin/storage/lifecycle", (route) => route.fulfill({ headers: cors, json: {
     observed_at: "2026-11-13T09:00:00Z", deployed: true, reclaimed_bytes: 2e9,
-    policy: { inactivity_seconds: 18000, check_interval_seconds: 900, max_per_run: 10, test_databases: true,
+    released_pulls: 1,
+    protected: [{ name: "/repo/a-very-long-protected-path-with-no-spaces/required/operating-data", reason: "Operating data root" }],
+    policy: { inactivity_seconds: 18000, released_inactivity_seconds: 900, check_interval_seconds: 900, max_per_run: 10, test_databases: true,
       worktrees: { target_ref: "refs/remotes/origin/main", roots: ["/repo/.claude/worktrees"] }, approved_by: "owner", approval_record: "docs/evidence/policy.json" },
     resources: [{ identity_key: "git:/repo/.git/worktrees/storage-lifecycle-with-a-long-name", resource_class: "WORKTREE", backend: "git",
       location: "/repo/.claude/worktrees/storage-lifecycle-with-a-long-name", owner_kind: "WORKTREE_DISCOVERY", identity: {}, owner_ref: { branch: "ft/storage" },
@@ -112,6 +114,11 @@ test("five-hour cleanup and maintenance views are accessible and reflow", async 
   const tab = page.getByRole("tab", { name: "Five-hour cleanup" });
   await tab.focus(); await page.keyboard.press("Enter");
   await expect(page.getByText("Waiting")).toBeVisible();
+  await expect(page.getByText(/15-minute inactivity window.*1 deployed pull request/)).toBeVisible();
+  const protectedSummary = page.getByText("Always protected (1)");
+  await protectedSummary.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Operating data root", { exact: false })).toBeVisible();
   await expect(page.getByText(/football_api_test_7/)).toBeVisible();
   const axe = () => new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
   expect((await axe()).violations).toEqual([]);
@@ -121,5 +128,8 @@ test("five-hour cleanup and maintenance views are accessible and reflow", async 
   await page.setViewportSize({ width: 320, height: 850 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.getByRole("tab", { name: "Five-hour cleanup" }).click();
+  await expect(protectedSummary).toBeVisible();
+  await protectedSummary.click();
+  await expect(page.getByText("Operating data root", { exact: false })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

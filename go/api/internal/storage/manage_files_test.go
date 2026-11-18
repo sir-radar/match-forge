@@ -283,12 +283,16 @@ func fakeDocker(t *testing.T, worktree string) string {
 	t.Helper()
 	dir := t.TempDir()
 	log := filepath.Join(dir, "calls")
+	physical, err := filepath.EvalSymlinks(worktree)
+	must(t, err)
+	project := WorktreeComposeProject(physical)
 	script := `#!/bin/sh
 echo "$*" >> "` + log + `"
 case "$*" in
   "ps --all --quiet"*) exit 0 ;;
-  "ps --all"*) printf 'c1\tmf-task\t%s\nc2\tmf-other\t/elsewhere\nc3\tfootball-forecasting\t%s\nc4\tmf-shared\t%s\nc5\tmf-shared\t/elsewhere\n' "` + worktree + `/infrastructure" "` + worktree + `" "` + worktree + `" ;;
-  "volume ls"*) echo mf-task_postgres-data ;;
+  "ps --all"*) printf 'c1\t%s\t%s\t%s\nc2\tmf-other\t%s\texited\nc3\tfootball-forecasting\t%s\texited\nc4\tmf-shared\t%s\texited\nc5\tmf-shared\t/elsewhere\trunning\n' \
+    "` + project + `" "` + physical + `/infrastructure" "${MATCHFORGE_FAKE_DOCKER_STATE:-exited}" "` + physical + `" "` + physical + `" "` + physical + `" ;;
+  "volume ls"*) printf '%s\n' "` + project + `_postgres-data" "football-forecasting_postgres-data" ;;
 esac
 `
 	must(t, os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755))
@@ -344,14 +348,30 @@ func TestReleasedWorktreeIsRemovedWithIgnoredFilesAndContainers(t *testing.T) {
 	r = byName(resources, "clean")
 	expect(t, r.Classification == Eligible && r.Allows(ActionDelete) && r.Details["released_pull"] == 7, "released worktree: %+v", r)
 
+	t.Setenv("MATCHFORGE_FAKE_DOCKER_STATE", "running")
 	m, err := worktreeExecutor{repository: repo}.Delete(context.Background(), r)
+	expect(t, err != nil && !m.VerifiedAbsent && strings.Contains(err.Error(), "still active"), "running Compose service must block: %+v %v", m, err)
+	expectPresent(t, worktree)
+	blocked, err := os.ReadFile(calls)
+	must(t, err)
+	expect(t, !strings.Contains(string(blocked), "rm "), "active service triggered removal: %s", blocked)
+
+	physical, err := filepath.EvalSymlinks(worktree)
+	must(t, err)
+	project := WorktreeComposeProject(physical)
+	t.Setenv("MATCHFORGE_FAKE_DOCKER_STATE", "exited")
+	m, err = worktreeExecutor{repository: repo}.Delete(context.Background(), r)
 	expect(t, err == nil && m.VerifiedAbsent, "released worktree removal: %+v %v", m, err)
 	log, err := os.ReadFile(calls)
 	must(t, err)
-	expect(t, strings.Contains(string(log), "rm --force --volumes c1\n") && !strings.Contains(string(log), "c2") &&
-		!strings.Contains(string(log), "c3") && !strings.Contains(string(log), "c4") &&
-		strings.Contains(string(log), "volume rm mf-task_postgres-data"), "only the worktree's containers and volumes go: %s", log)
-	expect(t, strings.Contains(m.Method, "removed 1 Docker container(s) and 1 volume(s) of Compose project(s) mf-task"), "method: %s", m.Method)
+	expect(t, strings.Contains(string(log), "rm --volumes c1\n"), "only the owned container goes: %s", log)
+	for _, id := range []string{"c2", "c3", "c4", "c5"} {
+		expect(t, !strings.Contains(string(log), id), "foreign container removed: %s", log)
+	}
+	expect(t, strings.Contains(string(log), "volume rm "+project+"_postgres-data\n"),
+		"only the owned volume goes: %s", log)
+	expect(t, !strings.Contains(string(log), "football-forecasting_postgres-data"), "operating volume removed: %s", log)
+	expect(t, strings.Contains(m.Method, "removed 1 Docker container(s) and 1 volume(s) of Compose project "+project), "method: %s", m.Method)
 	expect(t, git(t, repo, "branch", "--list", "task/released") != "", "the branch must be kept")
 }
 
@@ -381,4 +401,29 @@ func TestOperatingProjectName(t *testing.T) {
 	expect(t, operatingProject(dir) == "match-forge", "default project name: %s", operatingProject(dir))
 	must(t, os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("name: \"football-forecasting\"\nservices: {}\n"), 0o600))
 	expect(t, operatingProject(dir) == "football-forecasting", "named project: %s", operatingProject(dir))
+}
+
+func TestWorktreeComposeProjectMatchesTheShellResolver(t *testing.T) {
+	got := WorktreeComposeProject("/Users/dev/match-forge/.local/worktrees/Release_Cleanup.v2")
+	expect(t, got == "mf-wt-release-cleanup-v2-0ce60eff3ff1", "project %q", got)
+}
+
+func TestOwnedContainersRefusesSharedProject(t *testing.T) {
+	const output = "inside\tmf-wt-task\t/repo/task/sub\texited\noutside\tmf-wt-task\t/other\texited\n"
+	_, owned, err := ownedContainers(output, "/repo/task", "mf-wt-task")
+	expect(t, err == nil && !owned, "shared project must be kept: %v", err)
+}
+
+func TestWorktreeContainingProtectedDataCannotBeDeleted(t *testing.T) {
+	repo := t.TempDir()
+	worktree := filepath.Join(repo, "task")
+	data := filepath.Join(worktree, "data")
+	t.Setenv("FOOTBALL_DATA_ROOT", data)
+	m := Manager{Repository: repo}
+	r := ManagedResource{Backend: "git", Location: worktree, Classification: Eligible}
+	r.finish()
+	expect(t, r.Allows(ActionDelete), "fixture must start eligible")
+	m.protectWorktreePaths(&r)
+	expect(t, r.Classification == Protected && !r.Allows(ActionDelete) &&
+		contains(r.Reasons, "path overlaps the operating data root: "+data), "protected path: %+v", r)
 }

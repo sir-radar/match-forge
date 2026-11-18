@@ -147,6 +147,27 @@ function RunHistory({ runs, onView }: { runs: LifecyclePlan[]; onView: (plan: Li
   </TableScroll>;
 }
 
+function DeploymentCleanupStatus({ seconds, released }: { seconds: number; released: number | null }) {
+  const minutes = Math.floor(seconds / 60);
+  const remainder = seconds % 60;
+  return <p className="mt-1 text-sm">
+    {seconds > 0
+      ? `After deployment, eligible worktrees and temporary dumps use a ${minutes}-minute${remainder ? ` ${remainder}-second` : ""} inactivity window.`
+      : "The shorter deployment cleanup window is off. Eligible deployed PR resources use the standard inactivity window."}
+    {" "}{released === null ? "Deployed pull request count unavailable."
+      : `${released} deployed pull request${released === 1 ? "" : "s"} recorded by the release agent.`}
+  </p>;
+}
+
+function LastCleanupCheck({ run }: { run: LifecycleStatus["last_run"] }) {
+  if (!run) return <p className="mt-1 text-sm">No scheduled check reported by this API process.</p>;
+  return <p className="mt-1 text-sm">
+    Last scheduled {run.dry_run ? "dry run" : "check"} at {formatStorageTime(run.checked_at)}. {run.tracked} tracked, {run.eligible} eligible.
+    {" "}{run.dry_run ? "Nothing deleted." : `${run.deleted} deleted, ${run.failed} failed, ${formatStorageBytes(run.reclaimed_bytes)} reclaimed.`}
+    {run.stopped && <> <span className="text-[var(--error)]">Check stopped. See the API logs for details.</span></>}
+  </p>;
+}
+
 export function LifecyclePanel() {
   const { value, error, refresh } = useLoader<LifecycleStatus>(storageManagement.lifecycle);
   const [shown, setShown] = useState<LifecyclePlan | null>(null);
@@ -182,8 +203,10 @@ export function LifecyclePanel() {
         at most {p.max_per_run} per run. Approved by {p.approved_by} ({p.approval_record}).
         {p.pressure && ` When free space falls below ${formatStorageBytes(p.pressure.free_bytes_below)}, eligible resources go largest first, up to ${p.pressure.max_per_run} per check; eligibility rules do not change.`}
       </p> : <p className="mt-1 text-sm">Not enabled by the storage policy. Resources are tracked only after it is enabled.</p>}
+      {p && <DeploymentCleanupStatus seconds={p.released_inactivity_seconds ?? 0} released={value.released_pulls} />}
       {p?.dry_run && <p className="mt-1 text-sm font-semibold" role="note">Dry-run mode: checks record what they would delete and delete nothing.</p>}
       <p className="mt-1 text-sm">Measured reclaimed by this policy: {formatStorageBytes(value.reclaimed_bytes)}.</p>
+      {p && <LastCleanupCheck run={value.last_run} />}
     </div>
     {p && <section className={panel} aria-labelledby="cleanup-plan-heading">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -222,6 +245,12 @@ export function LifecyclePanel() {
       <p className="text-sm">These are never deleted automatically. Review them in Databases and record a disposition.</p>
       <ul className="mt-2 list-disc pl-5 text-sm">{value.unregistered_test_databases.map((u) => <li key={u.oid}>{u.name} ({formatStorageBytes(u.bytes)})</li>)}</ul>
     </div>}
+    {value.protected === null ? <p className={panel}>Protected resource list unavailable.</p> : <details className={panel}>
+      <summary className="cursor-pointer font-semibold">Always protected ({value.protected.length})</summary>
+      <ul className="mt-2 grid gap-1 text-sm">{value.protected.map((resource) => <li key={resource.name} className="break-words">
+        <span className="font-semibold">{resource.name}</span> · {resource.reason}
+      </li>)}</ul>
+    </details>}
     <details className={panel}>
       <summary className="cursor-pointer font-semibold">Audit trail ({value.events.length} latest events)</summary>
       <ul className="mt-2 grid gap-1 text-sm">{value.events.map((e, i) => <li key={`${e.identity_key}-${e.recorded_at}-${i}`}>

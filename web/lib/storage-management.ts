@@ -114,9 +114,15 @@ export type LifecyclePlan = {
   limit: number; tracked: number; selected: LifecyclePlanItem[]; deferred: LifecyclePlanItem[]; excluded: LifecyclePlanItem[];
   excluded_count: number; estimated_bytes: number; unestimated_count: number; deleted: number; failed: number; reclaimed_bytes: number;
 };
+type LifecycleRun = {
+  checked_at: string; tracked: number; eligible: number; deleted: number; failed: number; reclaimed_bytes: number;
+  dry_run: boolean; stopped: boolean;
+};
 export type LifecycleStatus = {
   observed_at: string; deployed: boolean; reclaimed_bytes: number; runs: LifecyclePlan[]; dry_run_running: boolean;
-  policy: { inactivity_seconds: number; check_interval_seconds: number; max_per_run: number; test_databases: boolean;
+  released_pulls: number | null; last_run: LifecycleRun | null;
+  protected: { name: string; reason: string }[] | null;
+  policy: { inactivity_seconds: number; released_inactivity_seconds?: number; check_interval_seconds: number; max_per_run: number; test_databases: boolean;
     dry_run?: boolean; pressure?: { free_bytes_below: number; max_per_run: number };
     worktrees?: { target_ref: string; roots: string[] };
     paths?: { path: string; kind: "BUILD_OUTPUT" | "DEPENDENCY_CACHE" | "TEMPORARY"; consumers: string[]; min_idle_seconds?: number }[]; approved_by: string; approval_record: string } | null;
@@ -135,6 +141,22 @@ export type MaintenanceStatus = {
 
 const lifecycleStates: LifecycleState[] = ["ACTIVE", "WAITING", "ELIGIBLE", "BLOCKED", "DELETING", "DELETED", "ABSENT"];
 
+function count(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw new Error("Invalid cleanup count");
+  return value;
+}
+
+function parseLifecycleRun(value: unknown): LifecycleRun {
+  const run = object(value);
+  const checkedAt = text(run.checked_at);
+  if (!Number.isFinite(Date.parse(checkedAt)) || typeof run.dry_run !== "boolean"
+    || (run.stopped !== undefined && typeof run.stopped !== "boolean")) throw new Error("Invalid cleanup check");
+  return {
+    checked_at: checkedAt, tracked: count(run.tracked), eligible: count(run.eligible), deleted: count(run.deleted),
+    failed: count(run.failed), reclaimed_bytes: count(run.reclaimed_bytes), dry_run: run.dry_run, stopped: run.stopped === true,
+  };
+}
+
 export function parseLifecycle(value: unknown): LifecycleStatus {
   const r = object(value);
   const resources = list(r.resources).map((item) => {
@@ -143,9 +165,21 @@ export function parseLifecycle(value: unknown): LifecycleStatus {
     if (!["TEST_DATABASE", "WORKTREE", "DISPOSABLE_PATH"].includes(record.resource_class as string)) throw new Error("Invalid lifecycle class");
     return { ...(record as unknown as LifecycleRecord), blockers: list(record.blockers ?? []).map(text), reclaimed_bytes: bytes(record.reclaimed_bytes) };
   });
+  const protectedResources = r.protected == null ? null : list(r.protected).map((item) => {
+    const resource = object(item);
+    return { name: text(resource.name), reason: text(resource.reason) };
+  });
+  const policy = r.policy === null ? null : object(r.policy);
+  const releasedInactivity = policy?.released_inactivity_seconds;
   return { ...(r as unknown as LifecycleStatus), resources, events: list(r.events) as LifecycleStatus["events"],
     unregistered_test_databases: list(r.unregistered_test_databases) as LifecycleStatus["unregistered_test_databases"],
-    runs: list(r.runs ?? []).map(parsePlan), dry_run_running: r.dry_run_running === true };
+    runs: list(r.runs ?? []).map(parsePlan), dry_run_running: r.dry_run_running === true,
+    policy: policy === null ? null : {
+      ...(policy as unknown as NonNullable<LifecycleStatus["policy"]>),
+      released_inactivity_seconds: releasedInactivity === undefined ? undefined : count(releasedInactivity),
+    },
+    protected: protectedResources, released_pulls: r.released_pulls == null ? null : count(r.released_pulls),
+    last_run: r.last_run == null ? null : parseLifecycleRun(r.last_run) };
 }
 
 function planItems(value: unknown): LifecyclePlanItem[] {

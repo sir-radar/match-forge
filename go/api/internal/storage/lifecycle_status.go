@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,16 +12,25 @@ import (
 
 // LifecycleStatus is the Storage Management view of the five-hour policy.
 type LifecycleStatus struct {
-	ObservedAt   time.Time          `json:"observed_at"`
-	Deployed     bool               `json:"deployed"`
-	Policy       *LifecyclePolicy   `json:"policy"`
-	Resources    []LifecycleRecord  `json:"resources"`
-	Events       []LifecycleEvent   `json:"events"`
-	Unregistered []UnregisteredTest `json:"unregistered_test_databases"`
-	Reclaimed    int64              `json:"reclaimed_bytes"`
+	ObservedAt    time.Time           `json:"observed_at"`
+	Deployed      bool                `json:"deployed"`
+	Policy        *LifecyclePolicy    `json:"policy"`
+	Resources     []LifecycleRecord   `json:"resources"`
+	Events        []LifecycleEvent    `json:"events"`
+	Unregistered  []UnregisteredTest  `json:"unregistered_test_databases"`
+	Reclaimed     int64               `json:"reclaimed_bytes"`
+	ReleasedPulls int                 `json:"released_pulls"`
+	Protected     []ProtectedResource `json:"protected"`
+	// LastRun is the latest scheduled check completed by this API process.
+	LastRun *LifecycleRun `json:"last_run"`
 	// Runs are the latest check reports and dry runs, newest first.
 	Runs          []LifecyclePlan `json:"runs"`
 	DryRunRunning bool            `json:"dry_run_running"`
+}
+
+type ProtectedResource struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
 }
 
 type LifecycleEvent struct {
@@ -40,7 +50,7 @@ type UnregisteredTest struct {
 
 func (m *Manager) LifecycleStatus(ctx context.Context) (LifecycleStatus, error) {
 	s := LifecycleStatus{ObservedAt: m.now(), Resources: []LifecycleRecord{}, Events: []LifecycleEvent{}, Unregistered: []UnregisteredTest{},
-		Runs: []LifecyclePlan{}, DryRunRunning: m.dryRunRunning()}
+		Runs: []LifecyclePlan{}, DryRunRunning: m.dryRunRunning(), LastRun: m.lastLifecycleRun()}
 	if m.Policy != nil {
 		s.Policy = m.Policy.LifecycleCleanup
 	}
@@ -71,7 +81,28 @@ func (m *Manager) LifecycleStatus(ctx context.Context) (LifecycleStatus, error) 
  WHERE state='DELETED'`).Scan(&s.Reclaimed); err != nil {
 		return s, err
 	}
+	s.ReleasedPulls = len(loadReleasedPulls(m.Repository))
+	if s.Protected, err = m.lifecycleProtections(ctx); err != nil {
+		return s, err
+	}
 	return s, m.lifecycleHistory(ctx, &s)
+}
+
+func (m *Manager) lifecycleProtections(ctx context.Context) ([]ProtectedResource, error) {
+	registered, err := Protections(ctx, m.Pool)
+	if err != nil {
+		return nil, err
+	}
+	protected := []ProtectedResource{{Name: "Docker Compose project " + operatingProject(m.Repository),
+		Reason: "Operating services and their volumes"}}
+	for path, reason := range m.reservedPaths() {
+		protected = append(protected, ProtectedResource{Name: path, Reason: reason})
+	}
+	for key, reasons := range registered {
+		protected = append(protected, ProtectedResource{Name: key, Reason: strings.Join(reasons, "; ")})
+	}
+	slices.SortFunc(protected, func(a, b ProtectedResource) int { return strings.Compare(a.Name, b.Name) })
+	return protected, nil
 }
 
 // lifecycleHistory adds the run reports and the unregistered test databases.

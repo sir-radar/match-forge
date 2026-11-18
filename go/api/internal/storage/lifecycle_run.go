@@ -26,6 +26,7 @@ type LifecycleRun struct {
 	DryRun         bool      `json:"dry_run"`
 	Pressure       bool      `json:"pressure"`
 	Skipped        string    `json:"skipped,omitempty"`
+	Stopped        bool      `json:"stopped,omitempty"`
 }
 
 // RunLifecycleCleanup applies the owner-approved five-hour policy once: register
@@ -59,7 +60,22 @@ func (m *Manager) RunLifecycleCleanup(ctx context.Context) (LifecycleRun, error)
 		return run, err
 	}
 	defer conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, lifecycleLockKey)
-	return run, m.lifecycleOnce(ctx, &run)
+	err = m.lifecycleOnce(ctx, &run)
+	run.Stopped = err != nil
+	m.run.Lock()
+	m.lastRun = &run
+	m.run.Unlock()
+	return run, err
+}
+
+func (m *Manager) lastLifecycleRun() *LifecycleRun {
+	m.run.Lock()
+	defer m.run.Unlock()
+	if m.lastRun == nil {
+		return nil
+	}
+	run := *m.lastRun
+	return &run
 }
 
 func (m *Manager) lifecycleDue(now time.Time) bool {
@@ -88,6 +104,7 @@ type lifecycleView struct {
 func (m *Manager) lifecycleOnce(ctx context.Context, run *LifecycleRun) error {
 	defer touchInventory()
 	policy := *m.Policy.LifecycleCleanup
+	run.DryRun = policy.DryRun
 	view, err := m.lifecycleView(ctx, policy, run.CheckedAt, false)
 	if err != nil {
 		return err
@@ -97,7 +114,7 @@ func (m *Manager) lifecycleOnce(ctx context.Context, run *LifecycleRun) error {
 		return err
 	}
 	plan := buildPlan(evals, m.lifecycleSizes(ctx, view), policy, view.inv.Summary.HostFreeBytes, run.CheckedAt, TriggerScheduled, policy.DryRun)
-	run.Eligible, run.DryRun, run.Pressure = len(plan.Selected)+len(plan.Deferred), plan.DryRun, plan.Pressure
+	run.Eligible, run.Pressure = len(plan.Selected)+len(plan.Deferred), plan.Pressure
 	if !plan.DryRun {
 		m.executePlan(ctx, &plan, view.records, policy, run)
 	}
