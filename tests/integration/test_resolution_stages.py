@@ -321,8 +321,8 @@ def test_real_go_fixture_consumer_uses_v2_and_returns_to_legacy_on_revocation(
         )
         c.commit()
         monkeypatch.setenv("FOOTBALL_DATA_ROOT", str(tmp_path))
-        endpoint = "http://127.0.0.1:58081/v1/fixtures?date=2026-08-25"
-        with running_application(url, Path.cwd(), tmp_path / "api.log"):
+        with running_application(url, Path.cwd(), tmp_path / "api.log") as (_, env):
+            endpoint = f"{env['MATCHFORGE_REMEDIATION_BACKEND']}/v1/fixtures?date=2026-08-25"
             assert c.execute("SELECT football.resolution_fixture_route()").fetchone() == ("V2",)
             c.commit()
             with urlopen(endpoint, timeout=10) as response:
