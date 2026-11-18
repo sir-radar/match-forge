@@ -97,28 +97,30 @@ func currentPath(key, location string) bool {
 // directory's terminal record even when its inode was reused.
 func (m *Manager) discoverPaths(ctx context.Context, policy LifecyclePolicy, now time.Time) error {
 	for _, d := range policy.Paths {
-		base, identity, err := pathIdentity(d.Path)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		var open, generations int
-		if err = m.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE state NOT IN ('DELETED','ABSENT')),count(*)
- FROM football.storage_lifecycle_resources WHERE starts_with(identity_key,$1)`, base+":").Scan(&open, &generations); err != nil {
-			return err
-		}
-		if open > 0 {
-			continue
-		}
-		rec := LifecycleRecord{IdentityKey: fmt.Sprintf("%s:%d", base, generations), Class: ClassDisposablePath, Backend: "filesystem",
-			Location: d.Path, OwnerKind: "POLICY_PATH", Identity: identity, OwnerRef: map[string]any{"kind": d.Kind, "consumers": d.Consumers}}
-		if err = registerLifecycle(ctx, m.Pool, rec, now); err != nil {
+		if err := m.registerPath(ctx, d.Path, map[string]any{"kind": d.Kind, "consumers": d.Consumers}, now); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// registerPath tracks the directory at path unless an open record already does.
+func (m *Manager) registerPath(ctx context.Context, path string, ownerRef map[string]any, now time.Time) error {
+	base, identity, err := pathIdentity(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var open, generations int
+	if err = m.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE state NOT IN ('DELETED','ABSENT')),count(*)
+ FROM football.storage_lifecycle_resources WHERE starts_with(identity_key,$1)`, base+":").Scan(&open, &generations); err != nil || open > 0 {
+		return err
+	}
+	rec := LifecycleRecord{IdentityKey: fmt.Sprintf("%s:%d", base, generations), Class: ClassDisposablePath, Backend: "filesystem",
+		Location: path, OwnerKind: "POLICY_PATH", Identity: identity, OwnerRef: ownerRef}
+	return registerLifecycle(ctx, m.Pool, rec, now)
 }
 
 // pathAllowed refuses anything that is not strictly inside the repository, or
@@ -342,13 +344,17 @@ func treeBytes(root string) int64 {
 // configured path, but only when the operation that detached it is recorded as
 // this policy's own.
 func (m *Manager) removeStaging(ctx context.Context, policy LifecyclePolicy) {
+	patterns := []string{filepath.Join(m.Repository, releasedDumpRoot, "*"+stagingMarker+"*")}
 	for _, d := range policy.Paths {
-		matches, _ := filepath.Glob(d.Path + stagingMarker + "*")
+		patterns = append(patterns, d.Path+stagingMarker+"*")
+	}
+	for _, pattern := range patterns {
+		matches, _ := filepath.Glob(pattern)
 		for _, staging := range matches {
-			operation := strings.TrimPrefix(staging, d.Path+stagingMarker)
+			location, operation, ok := strings.Cut(staging, stagingMarker)
 			var ours bool
-			if m.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM football.storage_operations WHERE operation_id::text=$1
- AND approved_by=$2 AND location=$3)`, operation, policy.actor(), d.Path).Scan(&ours) == nil && ours {
+			if ok && m.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM football.storage_operations WHERE operation_id::text=$1
+ AND approved_by=$2 AND location=$3)`, operation, policy.actor(), location).Scan(&ours) == nil && ours {
 				_ = os.RemoveAll(staging)
 			}
 		}

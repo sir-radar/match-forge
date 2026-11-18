@@ -101,14 +101,23 @@ func TestLifecyclePolicyValidation(t *testing.T) {
 	valid := LifecyclePolicy{InactivitySeconds: 18000, CheckIntervalSeconds: 900, MaxPerRun: 5, TestDatabases: true,
 		ApprovedBy: "owner", ApprovalRecord: "docs/governance/decision-events/x.json"}
 	expect(t, valid.validate(nil) == nil, "valid policy rejected")
+	released := valid
+	released.ReleasedInactivitySeconds = 900
+	expect(t, released.validate(nil) == nil, "a 15-minute released window rejected")
+	rec := LifecycleRecord{Class: ClassWorktree}
+	expect(t, released.idleFor(rec, LifecycleObservation{Released: true}) == 15*time.Minute &&
+		released.idleFor(rec, LifecycleObservation{}) == 5*time.Hour && valid.idleFor(rec, LifecycleObservation{Released: true}) == 5*time.Hour,
+		"released window applies only to released resources of a policy that sets it")
 	for name, mutate := range map[string]func(*LifecyclePolicy){
-		"under five hours": func(p *LifecyclePolicy) { p.InactivitySeconds = 17999 },
-		"interval short":   func(p *LifecyclePolicy) { p.CheckIntervalSeconds = 899 },
-		"interval long":    func(p *LifecyclePolicy) { p.CheckIntervalSeconds = 1801 },
-		"no approval":      func(p *LifecyclePolicy) { p.ApprovalRecord = "" },
-		"unbounded":        func(p *LifecyclePolicy) { p.MaxPerRun = 21 },
-		"no class":         func(p *LifecyclePolicy) { p.TestDatabases = false },
-		"relative ref":     func(p *LifecyclePolicy) { p.Worktrees = &WorktreeLifecycle{TargetRef: "main", Roots: []string{"/r/w"}} },
+		"under five hours":   func(p *LifecyclePolicy) { p.InactivitySeconds = 17999 },
+		"interval short":     func(p *LifecyclePolicy) { p.CheckIntervalSeconds = 899 },
+		"interval long":      func(p *LifecyclePolicy) { p.CheckIntervalSeconds = 1801 },
+		"no approval":        func(p *LifecyclePolicy) { p.ApprovalRecord = "" },
+		"unbounded":          func(p *LifecyclePolicy) { p.MaxPerRun = 21 },
+		"no class":           func(p *LifecyclePolicy) { p.TestDatabases = false },
+		"released too short": func(p *LifecyclePolicy) { p.ReleasedInactivitySeconds = 899 },
+		"released too long":  func(p *LifecyclePolicy) { p.ReleasedInactivitySeconds = 18001 },
+		"relative ref":       func(p *LifecyclePolicy) { p.Worktrees = &WorktreeLifecycle{TargetRef: "main", Roots: []string{"/r/w"}} },
 		"relative root": func(p *LifecyclePolicy) {
 			p.Worktrees = &WorktreeLifecycle{TargetRef: "refs/remotes/origin/main", Roots: []string{"w"}}
 		},
