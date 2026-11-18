@@ -45,11 +45,12 @@ def test_restore_verification_owner_kind_is_accepted_and_others_rejected() -> No
 
 
 def test_down_restores_the_previous_check_and_refuses_while_rows_exist() -> None:
-    with isolated_database() as url:
+    # Pinned to this version: goose down reverses the newest applied migration.
+    with isolated_database(VERSION) as url:
         assert _down(url).returncode == 0
         with psycopg.connect(url) as connection, pytest.raises(CheckViolation):
             _register(connection, "RESTORE_VERIFICATION")
-        _migrate(url, "up")
+        _migrate(url, "up-to", VERSION)
         with psycopg.connect(url) as connection:
             _register(connection, "RESTORE_VERIFICATION")
         # Lifecycle rows are retained, so the narrower check cannot be restored over them.
