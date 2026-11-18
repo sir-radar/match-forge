@@ -933,13 +933,20 @@ def test_populated_replaced_native_upgrade_is_prospective_and_idempotent(tmp_pat
     with isolated_database("202611030100") as url:
         with psycopg.connect(url) as c:
             # The seed runs today's resolver, which reads the scoped competition mapping
-            # column added by 202611190100. Provide it for seeding only; the upgrade below
-            # then adds it through the real migration.
+            # column added by 202611190100 and the team-merge resolver added by
+            # 202611200500. Provide them for seeding only (no merges exist, so every ID
+            # resolves to itself); the upgrade below then adds both through the real
+            # migrations.
             c.execute(
                 "ALTER TABLE football.competition_provider_mappings "
                 "ADD COLUMN provider_competition_scope text NOT NULL DEFAULT ''"
             )
+            c.execute(
+                "CREATE FUNCTION football.product_team_merge_at(uuid, timestamptz) "
+                "RETURNS uuid LANGUAGE sql STABLE AS 'SELECT $1'"
+            )
             request = seed_replaced_native(c, tmp_path)
+            c.execute("DROP FUNCTION football.product_team_merge_at(uuid, timestamptz)")
             c.execute(
                 "ALTER TABLE football.competition_provider_mappings "
                 "DROP COLUMN provider_competition_scope"
