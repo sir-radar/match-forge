@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime as dt
 import hashlib
 import json
 import os
@@ -304,21 +305,71 @@ def classify(
     return result
 
 
+# New migrations take a UTC creation timestamp (YYYYMMDDHHMMSS) from
+# `make migration-new`, never a hand-picked slot. Hand-picked YYYYMMDDNNNN
+# slots let parallel branches choose the same "next" number. Versions up to
+# LEGACY_MIGRATION_HEAD keep their old 12-digit names; every 14-digit version
+# sorts after them.
+LEGACY_MIGRATION_HEAD = 202611200700
+TIMESTAMP_VERSION = re.compile(r"[0-9]{14}")
+MIGRATION_NAME = re.compile(r"infrastructure/migrations/[0-9]+_[a-z][a-z0-9_]*\.sql")
+FUTURE_SKEW = dt.timedelta(hours=1)
+REGENERATE = "Run `make migration-new NAME=<name>` and move the SQL into the new file."
+
+
+def version_problem(version: int, path: str, now: dt.datetime) -> str | None:
+    if version <= LEGACY_MIGRATION_HEAD:
+        return None  # replaying history from before timestamp versions
+    if not MIGRATION_NAME.fullmatch(path):
+        return f"Migration file names are <version>_<snake_case_name>.sql. {REGENERATE}"
+    if not TIMESTAMP_VERSION.fullmatch(str(version)):
+        return (
+            f"New migration {version} is not a UTC timestamp version (YYYYMMDDHHMMSS). {REGENERATE}"
+        )
+    try:
+        created = dt.datetime.strptime(str(version), "%Y%m%d%H%M%S").replace(tzinfo=dt.UTC)
+    except ValueError:
+        return f"New migration {version} is not a valid UTC timestamp. {REGENERATE}"
+    if created > now + FUTURE_SKEW:
+        return f"New migration {version} is dated in the future. {REGENERATE}"
+    return None
+
+
 def ordering_problem(before: dict[int, str], added: list[int]) -> str | None:
     head = max(before, default=0)
     if added and added[0] <= head:
         return (
-            f"New migration {added[0]} sorts before the existing migration head {head};"
-            " renumber it with a later version."
+            f"New migration {added[0]} sorts before the existing migration head {head},"
+            " which merged first; Goose refuses out-of-order versions on databases"
+            f" that already applied {head}. {REGENERATE}"
         )
     return None
 
 
-def check_migrations(root: Path, base: str, head: str) -> dict[str, Any]:
+def added_version_problems(
+    before: dict[int, str], added: list[int], paths: dict[str, str], now: dt.datetime
+) -> list[dict[str, Any]]:
+    added_paths = {
+        int(m[1]): p for p in paths if (m := MIGRATION.fullmatch(p)) and int(m[1]) in added
+    }
+    problems = [
+        {"path": added_paths[version], "line": 1, "message": problem}
+        for version in added
+        if (problem := version_problem(version, added_paths[version], now))
+    ]
+    if problem := ordering_problem(before, added):
+        problems.append({"path": added_paths[added[0]], "line": 1, "message": problem})
+    return problems
+
+
+def check_migrations(
+    root: Path, base: str, head: str, now: dt.datetime | None = None
+) -> dict[str, Any]:
     """Pre-merge check of a change's migrations with the release agent's own rules.
 
     Needs only Git objects for both commits: no database, network or secrets.
     """
+    now = now or dt.datetime.now(dt.UTC)
     problems: list[dict[str, Any]] = []
     accepted: list[dict[str, Any]] = []
     try:
@@ -334,9 +385,7 @@ def check_migrations(root: Path, base: str, head: str) -> dict[str, Any]:
         )
         return {"problems": problems, "accepted": accepted}
     added = sorted(after.keys() - before.keys())
-    if problem := ordering_problem(before, added):
-        path = next(p for p in paths if (m := MIGRATION.fullmatch(p)) and int(m[1]) == added[0])
-        problems.append({"path": path, "line": 1, "message": problem})
+    problems.extend(added_version_problems(before, added, paths, now))
     review = merge_review(base, head, list(paths), "the pull request")["changes"]
     for path, metadata in sorted(paths.items()):
         if not (path.startswith("infrastructure/migrations/") or path.endswith(".sql")):
