@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"strconv"
@@ -161,4 +162,20 @@ func contains(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestLifecycleStatusReportsTheLastRunAndWhatIsAlwaysProtected(t *testing.T) {
+	m := &Manager{Repository: "/r"}
+	if m.LastLifecycleRun() != nil {
+		t.Fatal("no run yet")
+	}
+	m.recordRun(LifecycleRun{Deleted: 2, ReclaimedBytes: 10}, errors.New("docker unavailable"))
+	run := m.LastLifecycleRun()
+	if run == nil || run.Deleted != 2 || run.ReclaimedBytes != 10 || run.Error != "docker unavailable" {
+		t.Fatalf("last run %+v", run)
+	}
+	protected := m.protectedResources()
+	if len(protected) < 2 || !strings.Contains(protected[0].Name, OperatingComposeProject) || protected[1].Name != "/r/.git" {
+		t.Fatalf("protected %+v", protected)
+	}
 }
