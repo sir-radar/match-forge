@@ -59,8 +59,9 @@ type Manager struct {
 	run           sync.Mutex
 	// lastAutomatic is guarded by run.
 	lastAutomatic time.Time
-	// lastLifecycle is guarded by run.
+	// lastLifecycle and lastRun are guarded by run.
 	lastLifecycle time.Time
+	lastRun       *LifecycleRun
 	// display is the shared Storage Management observation.
 	display displayInventory
 	// dryRun admits one manual lifecycle dry run at a time.

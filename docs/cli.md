@@ -259,7 +259,57 @@ transaction:
   Nothing is deleted.
 
 Each merge needs its own owner decision and a verified backup before
-`--confirm`.
+`--confirm`. The exception is a merge applied by the worker below under the
+approved and activated `ProductTeamMergeAutomationPolicyV1`
+([plan](operations/score-integrity-remediation-plans-2026-11-17.md)).
+
+`team-reconciliation` is the worker for that policy. Each pass is recorded in
+`football.product_team_reconciliation_runs`, and each census group's outcome is
+appended to `football.product_team_reconciliation_outcomes` with its reasons,
+evidence digest and checks.
+
+- **Dry run (default).** Runs the census at 5 shared matches and groups the
+  candidates. Each group is classified `ELIGIBLE` or `HELD`. A group is held for:
+  - a multi-ID group (`MULTI_ID_GROUP`);
+  - an earlier merge decision on either ID;
+  - names that share no word;
+  - survivor checks that disagree or all abstain;
+  - a failed gate at 3 pairs per season;
+  - an exclusion: unresolved fixture identity, an open provider-mapping review, a
+    missing eligible result, conflicting history eligibility, or an active
+    resolution or result quarantine.
+
+  The dry run also reports every activation gate. It writes nothing else.
+- **`--apply`.** Merges only when every gate passes:
+  - `POLICY_APPROVED`;
+  - `CLEAN_SYNC_7_DAYS`: 7 days since sync prevention deployed, with no duplicate
+    serving fixture re-created on an absorbed ID;
+  - `NO_STRANDED_PROVISIONAL_FIXTURES` on merged clubs;
+  - `CENSUS_PREVIEW_PARITY`: no candidate fails with `NO_PAIRED_FIXTURES`;
+  - `VERIFIED_BACKUP`: the release agent's latest backup has a restore rehearsal of
+    `PASS` and was taken after the last merge decision;
+  - `ACTIVATED`.
+
+  Otherwise the pass is `BLOCKED`.
+- **Batches.** The first batch is 3 merges, then up to 10. Each merge goes through
+  `team-merge-apply`, with an approval reference naming the policy, the run and
+  the evidence digest.
+- **Checks after each merge:**
+  - the survivor has no match twice;
+  - the absorbed ID has no eligible history left;
+  - form is distinct and newest first;
+  - every forecast and settlement published before the merge is unchanged.
+
+  A failed check reverses the merge with `team-merge-reverse` and stops the pass
+  (`STOPPED`).
+- **Concurrency and recovery.** An advisory lock allows one pass at a time; a
+  second pass reports `BUSY`. A pass that crashed is marked `INTERRUPTED`. The
+  merges it left unchecked are checked before any new work.
+
+`team-reconciliation-activate --approval-reference REF
+--sync-prevention-deployed-at TIME --confirm` records the owner switch. It refuses
+while any other gate fails. `--deactivate` turns it off at any time. Both are
+append-only.
 
 From a merge on, history and form name the survivor:
 

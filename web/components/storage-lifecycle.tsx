@@ -183,7 +183,15 @@ export function LifecyclePanel() {
         {p.pressure && ` When free space falls below ${formatStorageBytes(p.pressure.free_bytes_below)}, eligible resources go largest first, up to ${p.pressure.max_per_run} per check; eligibility rules do not change.`}
       </p> : <p className="mt-1 text-sm">Not enabled by the storage policy. Resources are tracked only after it is enabled.</p>}
       {p?.dry_run && <p className="mt-1 text-sm font-semibold" role="note">Dry-run mode: checks record what they would delete and delete nothing.</p>}
+      {p && <p className="mt-1 text-sm">{p.released_inactivity_seconds
+        ? `After a deployment: the worktree, temporary dumps and own Docker containers of each deployed pull request go after ${Math.round(p.released_inactivity_seconds / 60)} minutes without activity. ${value.released_pulls} deployed pull request${value.released_pulls === 1 ? "" : "s"} listed by the release agent.`
+        : "After a deployment: off. Deployed pull requests wait for the five-hour window."}</p>}
       <p className="mt-1 text-sm">Measured reclaimed by this policy: {formatStorageBytes(value.reclaimed_bytes)}.</p>
+      {value.last_run ? <p className={`mt-1 text-sm ${value.last_run.error || value.last_run.failed ? "text-[var(--error)]" : ""}`}>
+        Last check {formatStorageTime(value.last_run.checked_at)}: {value.last_run.tracked} tracked, {value.last_run.eligible} eligible,{" "}
+        {value.last_run.deleted} deleted, {value.last_run.failed} failed, {formatStorageBytes(value.last_run.reclaimed_bytes)} reclaimed
+        {value.last_run.error ? `. Stopped: ${value.last_run.error}; the next check retries.` : "."}
+      </p> : <p className="mt-1 text-sm">No check has run since the API started.</p>}
     </div>
     {p && <section className={panel} aria-labelledby="cleanup-plan-heading">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -222,6 +230,11 @@ export function LifecyclePanel() {
       <p className="text-sm">These are never deleted automatically. Review them in Databases and record a disposition.</p>
       <ul className="mt-2 list-disc pl-5 text-sm">{value.unregistered_test_databases.map((u) => <li key={u.oid}>{u.name} ({formatStorageBytes(u.bytes)})</li>)}</ul>
     </div>}
+    {value.protected.length > 0 && <details className={panel}>
+      <summary className="cursor-pointer font-semibold">Always protected ({value.protected.length})</summary>
+      <p className="mt-1 text-sm">Cleanup never removes these. Anything whose owner cannot be proven is kept too.</p>
+      <ul className="mt-2 grid gap-1 text-sm">{value.protected.map((r) => <li key={r.name}><span className="break-all font-semibold">{r.name}</span> — {r.reason}</li>)}</ul>
+    </details>}
     <details className={panel}>
       <summary className="cursor-pointer font-semibold">Audit trail ({value.events.length} latest events)</summary>
       <ul className="mt-2 grid gap-1 text-sm">{value.events.map((e, i) => <li key={`${e.identity_key}-${e.recorded_at}-${i}`}>

@@ -123,9 +123,9 @@ ensure_container_engine() {
 	fi
 	docker compose version >/dev/null 2>&1 || fail "docker compose is unavailable"
 	log "pulling pinned PostgreSQL and Redis images"
-	docker compose pull || fail "docker compose pull failed"
+	"$FOOTBALL_PROJECT_ROOT/scripts/compose.sh" pull || fail "docker compose pull failed"
 	log "starting pinned PostgreSQL and Redis services"
-	docker compose up -d --wait || fail "docker compose up --wait failed"
+	"$FOOTBALL_PROJECT_ROOT/scripts/compose.sh" up -d --wait || fail "docker compose up --wait failed"
 }
 
 require_supported_host

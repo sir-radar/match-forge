@@ -173,14 +173,21 @@ func reserveRehearsal(ctx context.Context, pool *pgxpool.Pool, control *pgx.Conn
 	return ids, nil
 }
 func postgresCapacity(ctx context.Context, cluster string) (int64, error) {
-	identity, err := exec.CommandContext(ctx, "docker", "compose", "exec", "-T", "postgres", "psql", "-U", os.Getenv("POSTGRES_USER"), "-d", "postgres", "-tAc", "SELECT system_identifier::text FROM pg_control_system()").Output()
+	cmd, err := composeCommand(ctx, "exec", "-T", "postgres", "psql", "-U", os.Getenv("POSTGRES_USER"), "-d", "postgres", "-tAc", "SELECT system_identifier::text FROM pg_control_system()")
+	if err != nil {
+		return 0, err
+	}
+	identity, err := cmd.Output()
 	if err != nil {
 		return 0, err
 	}
 	if strings.TrimSpace(string(identity)) != cluster {
 		return 0, errors.New("PostgreSQL volume does not belong to target cluster")
 	}
-	output, err := exec.CommandContext(ctx, "docker", "compose", "exec", "-T", "postgres", "df", "-Pk", "/var/lib/postgresql").Output()
+	if cmd, err = composeCommand(ctx, "exec", "-T", "postgres", "df", "-Pk", "/var/lib/postgresql"); err != nil {
+		return 0, err
+	}
+	output, err := cmd.Output()
 	if err != nil {
 		return 0, err
 	}

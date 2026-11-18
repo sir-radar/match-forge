@@ -234,7 +234,7 @@ Copy `.env.example` to `.env`. It is git-ignored; never commit real values. The 
 
 | Group | Variables | Notes |
 | --- | --- | --- |
-| Local services | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_PORT`, `REDIS_PORT` | Required by `compose.yaml`. Ports bind to `127.0.0.1`. |
+| Local services | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_PORT`, `REDIS_PORT` | Required by `compose.yaml`. Ports bind to `127.0.0.1`. See [Compose projects](#compose-projects). |
 | Connections | `DATABASE_URL`, `POSTGRES_ADDR`, `REDIS_ADDR` | Required by migrations, API and sync. |
 | Serving | `API_ADDR`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_BASE_URL`, `NEXT_PUBLIC_TIME_ZONE`, `READ_TIMEOUT`, `HANDLER_TIMEOUT` | Defaults bind to loopback. |
 | Provider credentials | `API_FOOTBALL_API_KEY`, `SPORTMONKS_API_TOKEN`, `FOOTBALL_DATA_DOT_ORG_API_TOKEN`, `PITCH_API_TOKEN` | Only for providers you enable. |
@@ -242,6 +242,23 @@ Copy `.env.example` to `.env`. It is git-ignored; never commit real values. The 
 | Request budgets | `MATCHFORGE_CONTEXT_REQUEST_CAP`, `MATCHFORGE_PROVIDER_*`, `MVP_HISTORY_SYNC_CONCURRENCY` | Bound provider calls. |
 | Admin | `MATCHFORGE_ADMIN_CLI_TOKEN` | Loopback automation only. Never expose it in a `NEXT_PUBLIC_*` variable. |
 | Storage paths | `FOOTBALL_DATA_ROOT`, `MATCHFORGE_MODEL_ARTIFACT_ROOT` | Default under `.local/`. |
+
+
+### Compose projects
+
+`compose.yaml` takes its project name from `scripts/compose.sh`, and plain
+`docker compose` refuses to load it. The name `football-forecasting` is reserved
+for the operating stack: the primary checkout and the release copies. Each
+linked worktree gets its own project, `mf-wt-<folder>-<hash of its path>`, with
+its own volumes and its own ports derived from the same hash. In a worktree,
+`make` targets and the integration scripts rewrite `DATABASE_URL`,
+`POSTGRES_ADDR` and `REDIS_ADDR` to those ports, so they use that worktree's
+database, not the operating one. A worktree whose `.env` already sets its own
+ports declares `MATCHFORGE_DEV_ISOLATED=true` and keeps them. A worktree can
+never claim the reserved name, a name written in `.env` is ignored, and
+`make clean` (or any `down --volumes`) is refused for the operating project.
+Worktrees created before this change still carry the old `compose.yaml`; merge
+`main` into them before running Docker Compose there.
 
 ## Command reference
 
@@ -252,7 +269,8 @@ Every workflow goes through `make`. Run `make -n <target>` to see what a target 
 | Install toolchains and dependencies | `make bootstrap` |
 | Check the local environment | `make doctor` |
 | Start / stop PostgreSQL and Redis | `make up` / `make down` |
-| Remove containers and volumes | `make clean` |
+| Remove containers and volumes (refused for the operating stack) | `make clean` |
+| Any other Docker Compose command | `./scripts/compose.sh <command>` |
 | Apply / inspect migrations (apply needs authorization for the operating database) | `make migrate` / `make migration-status` |
 | Fail if migrations are pending (run by dev and sync targets) | `make migrations-current` |
 | Run API and web app with reload | `make dev` |
