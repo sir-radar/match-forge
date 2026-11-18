@@ -20,17 +20,24 @@ func TestParseDockerVolumesJoinsSizesLabelsAndContainers(t *testing.T) {
 	volumes, err := parseDockerVolumes(df, ps)
 	must(t, err)
 	expect(t, len(volumes) == 4, "volumes: %+v", volumes)
-	first := volumes[0]
-	expect(t, first.Name == "football-forecasting_postgres-data" && !first.Anonymous && *first.SizeBytes == 13_180_000_000 &&
-		strings.Join(first.Containers, ",") == "football-forecasting-postgres-1", "largest volume: %+v", first)
-	expect(t, volumes[1].Name == "0b43" && volumes[1].Anonymous && *volumes[1].SizeBytes == 82_460_000 && len(volumes[1].Containers) == 0, "anonymous volume: %+v", volumes[1])
+	expectVolume(t, volumes[0], "football-forecasting_postgres-data", false, 13_180_000_000, "football-forecasting-postgres-1")
+	expectVolume(t, volumes[1], "0b43", true, 82_460_000, "")
 	expect(t, volumes[2].Name == "shared" && strings.Join(volumes[2].Containers, ",") == "a,b", "containers must be sorted: %+v", volumes[2])
 	expect(t, volumes[3].SizeBytes == nil && volumes[3].Anonymous, "an unmeasured size stays unknown: %+v", volumes[3])
 	unused := unusedAnonymous(volumes)
 	expect(t, len(unused) == 2 && unused[0].Name == "0b43" && unused[1].Name == "unmeasured", "unused anonymous: %+v", unused)
 	expect(t, dockerVolumeBytes(volumes) == 13_180_000_000+82_460_000+191, "total")
+}
 
-	_, err = parseDockerVolumes([]byte("not json"), nil)
+func expectVolume(t *testing.T, v DockerVolume, name string, anonymous bool, size int64, containers string) {
+	t.Helper()
+	expect(t, v.Name == name && v.Anonymous == anonymous, "volume identity: %+v", v)
+	expect(t, v.SizeBytes != nil && *v.SizeBytes == size, "volume size: %+v", v)
+	expect(t, strings.Join(v.Containers, ",") == containers, "volume containers: %+v", v)
+}
+
+func TestParseDockerVolumesRejectsMalformedListings(t *testing.T) {
+	_, err := parseDockerVolumes([]byte("not json"), nil)
 	expect(t, err != nil, "a malformed listing must fail, not report zero volumes")
 	_, err = parseDockerVolumes([]byte("[]"), []byte("{"))
 	expect(t, err != nil, "a malformed container listing must fail")

@@ -108,14 +108,7 @@ func TestDatabaseMaintenanceReportsOncePerSlotAndRetriesInterrupted(t *testing.T
 			tasks[f.Task] = f
 		}
 	}
-	abandonedVolume := false
-	for _, r := range reports {
-		for _, f := range r.Findings {
-			abandonedVolume = abandonedVolume || (f.Task == "abandoned" && f.Severity == SeverityWarning && f.Bytes != nil && *f.Bytes == orphan &&
-				len(f.Items) == 1 && strings.HasPrefix(f.Items[0], "orphaned-anonymous (anonymous"))
-		}
-	}
-	expect(t, abandonedVolume, "an unused anonymous volume must be reported as abandoned: %+v", reports)
+	expectAbandonedVolume(t, reports, "orphaned-anonymous", orphan)
 	for _, task := range []string{"capacity", "growth", "backup", "stale_artifacts", "savings", "recovery_integrity", "redundant_databases", "docker_volumes"} {
 		_, ok := tasks[task]
 		expect(t, ok, "missing %s finding: %v", task, tasks)
@@ -135,15 +128,46 @@ func TestDatabaseMaintenanceReportsOncePerSlotAndRetriesInterrupted(t *testing.T
 	reports, err = manager().RunMaintenance(ctx)
 	must(t, err)
 	expect(t, len(reports) == 1 && reports[0].Cadence == CadenceDaily, "interrupted daily report not retried: %+v", reports)
-	var growth *Finding
-	for i, f := range reports[0].Findings {
-		if f.Task == "growth" && f.Bytes != nil {
-			growth = &reports[0].Findings[i]
-		}
-		expect(t, f.Task != "abandoned" || !strings.Contains(strings.Join(f.Items, ","), "orphaned-anonymous"), "a used volume is not abandoned: %+v", f)
+	expect(t, abandonedVolumes(reports) == nil, "a used volume is not abandoned: %+v", reports[0].Findings)
+	expectGrowthSources(t, reports[0], "docker_volumes: +3000000000 bytes/day", "postgres: ", "files: ")
+}
+
+func expectAbandonedVolume(t *testing.T, reports []MaintenanceReport, name string, size int64) {
+	t.Helper()
+	f := abandonedVolumes(reports)
+	expect(t, f != nil, "an unused anonymous volume must be reported as abandoned: %+v", reports)
+	expect(t, f.Bytes != nil && *f.Bytes == size, "abandoned volume bytes: %+v", f)
+	expect(t, len(f.Items) == 1 && strings.HasPrefix(f.Items[0], name+" (anonymous"), "abandoned volume items: %v", f.Items)
+}
+
+// expectGrowthSources requires a measured growth finding that names each source.
+func expectGrowthSources(t *testing.T, r MaintenanceReport, sources ...string) {
+	t.Helper()
+	growth := findingOf(r, "growth")
+	expect(t, growth != nil && growth.Bytes != nil, "daily report must measure growth: %+v", r.Findings)
+	joined := strings.Join(growth.Items, "; ")
+	for _, source := range sources {
+		expect(t, strings.Contains(joined, source), "growth must be attributed to %q: %v", source, growth.Items)
 	}
-	expect(t, growth != nil, "second daily report must measure growth: %+v", reports[0].Findings)
-	sources := strings.Join(growth.Items, "; ")
-	expect(t, strings.Contains(sources, "docker_volumes: +3000000000 bytes/day") && strings.Contains(sources, "postgres: ") &&
-		strings.Contains(sources, "files: "), "growth must be attributed to its sources: %v", growth.Items)
+}
+
+func findingOf(r MaintenanceReport, task string) *Finding {
+	for i := range r.Findings {
+		if r.Findings[i].Task == task {
+			return &r.Findings[i]
+		}
+	}
+	return nil
+}
+
+// abandonedVolumes returns the abandoned-volume warning of any report, if one exists.
+func abandonedVolumes(reports []MaintenanceReport) *Finding {
+	for _, r := range reports {
+		for i, f := range r.Findings {
+			if f.Task == "abandoned" && f.Severity == SeverityWarning && strings.Contains(f.Message, "Docker volumes") {
+				return &r.Findings[i]
+			}
+		}
+	}
+	return nil
 }
