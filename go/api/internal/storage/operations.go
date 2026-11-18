@@ -63,6 +63,8 @@ type Manager struct {
 	lastLifecycle time.Time
 	// display is the shared Storage Management observation.
 	display displayInventory
+	// dryRun admits one manual lifecycle dry run at a time.
+	dryRun sync.Mutex
 }
 
 type Inventory struct {

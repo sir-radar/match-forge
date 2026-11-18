@@ -18,6 +18,9 @@ type LifecycleStatus struct {
 	Events       []LifecycleEvent   `json:"events"`
 	Unregistered []UnregisteredTest `json:"unregistered_test_databases"`
 	Reclaimed    int64              `json:"reclaimed_bytes"`
+	// Runs are the latest check reports and dry runs, newest first.
+	Runs          []LifecyclePlan `json:"runs"`
+	DryRunRunning bool            `json:"dry_run_running"`
 }
 
 type LifecycleEvent struct {
@@ -36,7 +39,8 @@ type UnregisteredTest struct {
 }
 
 func (m *Manager) LifecycleStatus(ctx context.Context) (LifecycleStatus, error) {
-	s := LifecycleStatus{ObservedAt: m.now(), Resources: []LifecycleRecord{}, Events: []LifecycleEvent{}, Unregistered: []UnregisteredTest{}}
+	s := LifecycleStatus{ObservedAt: m.now(), Resources: []LifecycleRecord{}, Events: []LifecycleEvent{}, Unregistered: []UnregisteredTest{},
+		Runs: []LifecyclePlan{}, DryRunRunning: m.dryRunRunning()}
 	if m.Policy != nil {
 		s.Policy = m.Policy.LifecycleCleanup
 	}
@@ -67,9 +71,29 @@ func (m *Manager) LifecycleStatus(ctx context.Context) (LifecycleStatus, error) 
  WHERE state='DELETED'`).Scan(&s.Reclaimed); err != nil {
 		return s, err
 	}
-	s.Unregistered, err = m.unregisteredTests(ctx)
-	return s, err
+	return s, m.lifecycleHistory(ctx, &s)
 }
+
+// lifecycleHistory adds the run reports and the unregistered test databases.
+func (m *Manager) lifecycleHistory(ctx context.Context, s *LifecycleStatus) error {
+	var err error
+	if s.Runs, err = lifecycleRuns(ctx, m.Pool, lifecycleRunHistory); err != nil {
+		return err
+	}
+	s.Unregistered, err = m.unregisteredTests(ctx)
+	return err
+}
+
+func (m *Manager) dryRunRunning() bool {
+	if m.dryRun.TryLock() {
+		m.dryRun.Unlock()
+		return false
+	}
+	return true
+}
+
+// lifecycleRunHistory is how many run reports Storage Management shows.
+const lifecycleRunHistory = 20
 
 func (m *Manager) unregisteredTests(ctx context.Context) ([]UnregisteredTest, error) {
 	databases, err := readDatabases(ctx, m.Pool)

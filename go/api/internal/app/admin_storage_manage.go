@@ -192,6 +192,42 @@ func (application *App) storageLifecycle(response http.ResponseWriter, request *
 	application.respondOperation(response, status, err)
 }
 
+// storageLifecycleDryRun evaluates the five-hour policy without changing or
+// deleting anything and returns the plan. The run is detached from the request:
+// if it outlasts the response deadline it still finishes and its report appears
+// in the lifecycle history.
+func (application *App) storageLifecycleDryRun(response http.ResponseWriter, request *http.Request) {
+	if !application.requireStorage(response, request) {
+		return
+	}
+	type result struct {
+		plan storage.LifecyclePlan
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		plan, err := application.storage.DryRunLifecycle(context.WithoutCancel(request.Context()))
+		done <- result{plan, err}
+	}()
+	timer := time.NewTimer(storageInventoryWait)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		switch {
+		case errors.Is(r.err, storage.ErrDryRunRunning):
+			application.writeJSON(response, http.StatusAccepted, map[string]any{"state": "RUNNING"})
+		case errors.Is(r.err, storage.ErrLifecycleDisabled):
+			application.publicError(response, http.StatusConflict, "The storage policy does not enable lifecycle cleanup.")
+		case r.err != nil:
+			application.respondOperation(response, nil, r.err)
+		default:
+			application.writeJSON(response, http.StatusOK, map[string]any{"state": "COMPLETE", "plan": r.plan})
+		}
+	case <-timer.C:
+		application.writeJSON(response, http.StatusAccepted, map[string]any{"state": "RUNNING"})
+	}
+}
+
 // storageMaintenance returns the latest daily, weekly and monthly reports.
 func (application *App) storageMaintenance(response http.ResponseWriter, request *http.Request) {
 	if !application.requireStorage(response, request) {
