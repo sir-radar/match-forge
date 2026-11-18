@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "ADDITIVE_MIGRATION", "previous_build_compatible": true, "reason": "Adds the team-reconciliation run, outcome and activation audit tables. No existing table, function or reader changes, and no rows are written."}
+-- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Creates the team-reconciliation run, outcome and activation audit tables with the existing append-only trigger function; no existing table, row or function changes. The previous build never reads or writes them."}
 -- +goose Up
 
 -- One worker pass under ProductTeamMergeAutomationPolicyV1. A DRY_RUN pass only
