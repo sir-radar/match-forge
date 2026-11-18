@@ -54,15 +54,15 @@ docker image inspect "postgres:18.6-bookworm@sha256:1c59e2c3c818eaa0f0628f695b36
 pass postgres-image "18.6 pinned digest present"
 docker image inspect "redis:8.10.0-alpine3.23@sha256:978f0e01593e65eed801f2402944efcd936d43b5027e4908a7897baf88ed6241" >/dev/null 2>&1 || fail redis-image "pinned image missing"
 pass redis-image "8.10.0 pinned digest present"
-running_services=$(docker compose ps --status running --services)
+running_services=$(./scripts/compose.sh ps --status running --services)
 printf '%s\n' "$running_services" | grep -qx postgres || fail postgres-service "container is not running"
 pass postgres-service "container running"
 printf '%s\n' "$running_services" | grep -qx redis || fail redis-service "container is not running"
 pass redis-service "container running"
-postgres_probe=$(docker compose exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc 'SELECT 1') || fail postgres-probe "query failed"
+postgres_probe=$(./scripts/compose.sh exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc 'SELECT 1') || fail postgres-probe "query failed"
 [ "$postgres_probe" = 1 ] || fail postgres-probe "expected SELECT 1 result"
 pass postgres-probe "SQL query succeeded"
-redis_probe=$(docker compose exec -T redis redis-cli ping) || fail redis-probe "PING failed"
+redis_probe=$(./scripts/compose.sh exec -T redis redis-cli ping) || fail redis-probe "PING failed"
 [ "$redis_probe" = PONG ] || fail redis-probe "expected PONG"
 pass redis-probe "PING returned PONG"
 uv lock --check >/dev/null 2>&1 || fail uv-lock "uv.lock is stale"

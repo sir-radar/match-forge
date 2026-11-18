@@ -222,8 +222,7 @@ def capture_duplicates(connection: psycopg.Connection[Any]) -> dict[str, Any]:
 
 def compose_command(program: str, *args: str) -> list[str]:
     return [
-        "docker",
-        "compose",
+        str(ROOT / "scripts/compose.sh"),
         "exec",
         "-T",
         "postgres",
@@ -311,8 +310,7 @@ def extract_schema(output: Path) -> None:
     ):
         subprocess.run(
             [
-                "docker",
-                "compose",
+                str(ROOT / "scripts/compose.sh"),
                 "exec",
                 "-T",
                 "postgres",

@@ -6,9 +6,7 @@ FOOTBALL_PROJECT_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$FOOTBALL_PROJECT_ROOT"
 
 [ -f .env ] || { printf 'Missing .env\n' >&2; exit 8; }
-set -a
-. ./.env
-set +a
+. ./scripts/load-env.sh
 : "${POSTGRES_USER:?Set POSTGRES_USER in .env}"
 : "${POSTGRES_DB:?Set POSTGRES_DB in .env}"
 : "${DATABASE_URL:?Set DATABASE_URL in .env}"
@@ -24,20 +22,20 @@ cleanup() {
 		wait "$API_PID" 2>/dev/null || true
 	fi
 	if [ "$API_DATABASE_CREATED" -eq 1 ]; then
-		docker compose exec -T postgres dropdb --if-exists --force -U "$POSTGRES_USER" "$API_TEST_DATABASE" >/dev/null
+		./scripts/compose.sh exec -T postgres dropdb --if-exists --force -U "$POSTGRES_USER" "$API_TEST_DATABASE" >/dev/null
 	fi
 	rm -f "$API_LOG"
 }
 
 trap cleanup EXIT HUP INT TERM
 
-postgres_result=$(docker compose exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc 'SELECT 1')
+postgres_result=$(./scripts/compose.sh exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc 'SELECT 1')
 [ "$postgres_result" = 1 ] || { printf 'PostgreSQL integration check failed\n' >&2; exit 8; }
 
-redis_result=$(docker compose exec -T redis redis-cli ping)
+redis_result=$(./scripts/compose.sh exec -T redis redis-cli ping)
 [ "$redis_result" = PONG ] || { printf 'Redis integration check failed\n' >&2; exit 8; }
 
-docker compose exec -T postgres createdb -U "$POSTGRES_USER" "$API_TEST_DATABASE"
+./scripts/compose.sh exec -T postgres createdb -U "$POSTGRES_USER" "$API_TEST_DATABASE"
 API_DATABASE_CREATED=1
 export API_TEST_DATABASE
 . "$FOOTBALL_PROJECT_ROOT/scripts/toolchain.sh"

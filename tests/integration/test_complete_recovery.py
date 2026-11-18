@@ -154,7 +154,7 @@ def test_complete_snapshot_file_restore_isolated_from_original(
 def restore_fresh_cluster(archive: Path, database: str, digest: str) -> None:
     container = "matchforge-recovery-test-" + uuid4().hex
     source = subprocess.check_output(
-        ["docker", "compose", "ps", "-q", "postgres"],
+        [str(ROOT / "scripts/compose.sh"), "ps", "-q", "postgres"],
         cwd=ROOT,
         text=True,
     ).strip()

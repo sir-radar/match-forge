@@ -4,6 +4,8 @@ The [CI workflow](../.github/workflows/ci.yml) runs on pull requests, pushes to
 `main`, and weekly. Only newer revisions of the same pull request supersede a
 run. Every run checks documentation hygiene. Pull requests and pushes also
 check diff whitespace when GitHub supplies the comparison commit.
+Pull request routing and migration safety compare the checked-out merge preview
+with its first parent. Push checks use the previous `main` commit.
 
 | PR change | Required checks |
 | --- | --- |

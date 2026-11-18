@@ -1,13 +1,16 @@
+import datetime as dt
 import json
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from scripts import new_migration
 from scripts.release_risk import check_migrations, classify
 from scripts.release_sql import analyze
 
 ROOT = Path(__file__).resolve().parents[1]
+LEGACY = "infrastructure/migrations/202611200700_legacy_head.sql"
 
 
 def git(root: Path, *args: str) -> str:
@@ -356,6 +359,33 @@ def test_ci_check_rejects_history_edits_ordering_and_duplicates(tmp_path: Path) 
     assert "Duplicate" in problems[0]["message"]
 
 
+@pytest.mark.parametrize(
+    ("effect", "sql"),
+    [
+        ("BEHAVIOR_CHANGE", "DROP TRIGGER t ON football.t;"),
+        ("BEHAVIOR_CHANGE", "CREATE PROCEDURE p() LANGUAGE sql AS $$ SELECT 1 $$;"),
+        ("DATA_MUTATION", "DROP TRIGGER t ON football.t; UPDATE football.t SET id=1;"),
+    ],
+)
+def test_ci_requires_committed_behavior_test_in_storage_shard(
+    tmp_path: Path, effect: str, sql: str
+) -> None:
+    base = baseline(tmp_path)
+    migration = "infrastructure/migrations/202611170001_test.sql"
+    test_file = "tests/integration/test_migration_202611170001.py"
+    manifest = "scripts/storage-integration-tests.txt"
+    write(tmp_path, migration, declared(effect, sql))
+    write(tmp_path, test_file, "def test_runtime_behavior():\n    assert True\n")
+    assert test_file in check_migrations(tmp_path, base, commit(tmp_path))["problems"][0]["message"]
+    write(tmp_path, manifest, f"live {test_file}\n")
+    assert check_migrations(tmp_path, base, commit(tmp_path))["problems"]
+    write(tmp_path, manifest, f"storage {test_file}\n")
+    assert check_migrations(tmp_path, base, commit(tmp_path))["problems"] == []
+    (tmp_path / test_file).unlink()
+    (tmp_path / test_file).symlink_to("other_test.py")
+    assert check_migrations(tmp_path, base, commit(tmp_path))["problems"]
+
+
 def test_ci_check_ignores_documentation_and_code(tmp_path: Path) -> None:
     base = baseline(tmp_path)
     write(tmp_path, "docs/guide.md", "DROP TABLE everything;")
@@ -364,13 +394,15 @@ def test_ci_check_ignores_documentation_and_code(tmp_path: Path) -> None:
     assert result == {"problems": [], "accepted": [], "added_migrations": []}
 
 
-def test_ci_check_passes_on_repository_history() -> None:
-    """Every merged migration still passes, relative to the commit before it was added."""
+def test_ci_check_does_not_recheck_already_merged_migrations() -> None:
+    """A previously accepted trigger change would need a runtime test if proposed now."""
     head = git(ROOT, "rev-parse", "HEAD")
     first = git(ROOT, "log", "--diff-filter=A", "--format=%H", "-1", "--", PR_310)
     if not first or git(ROOT, "rev-parse", "--is-shallow-repository") == "true":
         pytest.skip("Full history is unavailable.")
-    assert check_migrations(ROOT, f"{first}^", first)["problems"] == []
+    problems = check_migrations(ROOT, f"{first}^", first)["problems"]
+    assert [problem["path"] for problem in problems] == [PR_310]
+    assert "tests/integration/test_migration_202611200300.py" in problems[0]["message"]
     assert check_migrations(ROOT, head, head)["problems"] == []
 
 
@@ -378,3 +410,50 @@ def test_main_migration_202611200310_is_a_behaviour_change() -> None:
     path = ROOT / "infrastructure/migrations/202611200310_legacy_external_context_identity_wake.sql"
     analysis = analyze(up_section(path.read_text()))
     assert analysis.effect == "BEHAVIOR_CHANGE" and not analysis.immediate_data_change
+
+
+NOW = dt.datetime(2026, 11, 18, 12, 0, tzinfo=dt.UTC)
+
+
+def test_ci_check_requires_timestamp_versions_after_the_legacy_head(tmp_path: Path) -> None:
+    baseline(tmp_path)
+    write(tmp_path, LEGACY, declared("ADDITIVE_MIGRATION", "CREATE TABLE football.t (id int);"))
+    base = commit(tmp_path)
+
+    def problems(name: str) -> list[str]:
+        path = f"infrastructure/migrations/{name}"
+        write(tmp_path, path, declared("ADDITIVE_MIGRATION", "SELECT 1;"))
+        found = check_migrations(tmp_path, base, commit(tmp_path), now=NOW)["problems"]
+        (tmp_path / path).unlink()
+        return [p["message"] for p in found if p["path"] == path]
+
+    assert problems("20261118115959_timestamped.sql") == []
+    assert "not a UTC timestamp" in problems("202611210100_hand_picked.sql")[0]
+    assert "not a valid UTC timestamp" in problems("20261318000000_bad_month.sql")[0]
+    assert "in the future" in problems("20261119000000_tomorrow.sql")[0]
+    assert "snake_case" in problems("20261118110000_Bad-Name.sql")[0]
+    assert all("make migration-new" in m for m in problems("202611210100_hand_picked.sql"))
+
+
+def test_ci_check_rejects_a_timestamp_older_than_the_merged_head(tmp_path: Path) -> None:
+    baseline(tmp_path)
+    merged = "infrastructure/migrations/20261118110000_merged_first.sql"
+    write(tmp_path, merged, declared("ADDITIVE_MIGRATION", "CREATE TABLE football.t (id int);"))
+    base = commit(tmp_path)
+    late = "infrastructure/migrations/20261118100000_branched_earlier.sql"
+    write(tmp_path, late, declared("ADDITIVE_MIGRATION", "SELECT 1;"))
+    found = check_migrations(tmp_path, base, commit(tmp_path), now=NOW)["problems"]
+    assert [p["path"] for p in found] == [late]
+    assert "sorts before" in found[0]["message"] and "make migration-new" in found[0]["message"]
+
+
+def test_new_migration_uses_the_utc_second_and_never_overwrites(tmp_path: Path) -> None:
+    (tmp_path / "202611200700_legacy.sql").write_text("")
+    path = new_migration.create(tmp_path, "team_audit", NOW)
+    assert path.name == "20261118120000_team_audit.sql"
+    assert path.read_text().startswith("-- matchforge-release: ")
+    assert "-- +goose Up" in path.read_text()
+    # A clock behind the newest timestamp still yields a later version.
+    assert new_migration.create(tmp_path, "second", NOW).name == "20261118120001_second.sql"
+    with pytest.raises(ValueError, match="snake_case"):
+        new_migration.create(tmp_path, "Bad-Name", NOW)

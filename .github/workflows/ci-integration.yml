@@ -153,7 +153,7 @@ jobs:
         env:
           INTEGRATION_SHARD: ${{ inputs.shard }}
           PYTEST_ADDOPTS: --durations=0 --durations-min=1.0 -rs
-          COMPOSE_PROJECT_NAME: matchforge-ci-${{ github.run_id }}-${{ inputs.shard }}
+          MATCHFORGE_COMPOSE_PROJECT: matchforge-ci-${{ github.run_id }}-${{ inputs.shard }}
         run: make integration-check
 
       - name: Tear down Playwright browser server
@@ -166,7 +166,7 @@ jobs:
       - name: Tear down integration services
         if: always() && steps.integration-env.outcome == 'success'
         env:
-          COMPOSE_PROJECT_NAME: matchforge-ci-${{ github.run_id }}-${{ inputs.shard }}
+          MATCHFORGE_COMPOSE_PROJECT: matchforge-ci-${{ github.run_id }}-${{ inputs.shard }}
         run: |
           trap 'rm -f .env' EXIT
-          docker compose down --volumes
+          ./scripts/compose.sh down --volumes
