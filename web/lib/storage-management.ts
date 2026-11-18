@@ -103,9 +103,21 @@ export type LifecycleRecord = {
   completed_at: string | null; completion: string | null; state: LifecycleState; eligible_at: string | null; blockers: string[];
   checked_at: string | null; operation_id: string | null; reclaimed_bytes: number | null;
 };
+export type LifecyclePlanItem = {
+  identity_key: string; resource_class: LifecycleRecord["resource_class"]; location: string; state: string;
+  estimated_bytes: number | null; eligible_at: string | null; reasons: string[];
+  outcome?: "WOULD_DELETE" | "DELETED" | "FAILED" | "REJECTED" | "PENDING"; reclaimed_bytes?: number | null;
+};
+export type LifecyclePlan = {
+  run_id?: number; trigger: "SCHEDULED" | "MANUAL_DRY_RUN"; dry_run: boolean; planned_at: string; finished_at?: string;
+  host_free_bytes: number | null; pressure: boolean; pressure_free_bytes_below: number | null; order: "IDENTITY" | "LARGEST_FIRST";
+  limit: number; tracked: number; selected: LifecyclePlanItem[]; deferred: LifecyclePlanItem[]; excluded: LifecyclePlanItem[];
+  excluded_count: number; estimated_bytes: number; unestimated_count: number; deleted: number; failed: number; reclaimed_bytes: number;
+};
 export type LifecycleStatus = {
-  observed_at: string; deployed: boolean; reclaimed_bytes: number;
+  observed_at: string; deployed: boolean; reclaimed_bytes: number; runs: LifecyclePlan[]; dry_run_running: boolean;
   policy: { inactivity_seconds: number; check_interval_seconds: number; max_per_run: number; test_databases: boolean;
+    dry_run?: boolean; pressure?: { free_bytes_below: number; max_per_run: number };
     worktrees?: { target_ref: string; roots: string[] };
     paths?: { path: string; kind: "BUILD_OUTPUT" | "DEPENDENCY_CACHE" | "TEMPORARY"; consumers: string[]; min_idle_seconds?: number }[]; approved_by: string; approval_record: string } | null;
   resources: LifecycleRecord[]; events: { identity_key: string; event: string; detail: Record<string, unknown>; recorded_at: string }[];
@@ -132,7 +144,31 @@ export function parseLifecycle(value: unknown): LifecycleStatus {
     return { ...(record as unknown as LifecycleRecord), blockers: list(record.blockers ?? []).map(text), reclaimed_bytes: bytes(record.reclaimed_bytes) };
   });
   return { ...(r as unknown as LifecycleStatus), resources, events: list(r.events) as LifecycleStatus["events"],
-    unregistered_test_databases: list(r.unregistered_test_databases) as LifecycleStatus["unregistered_test_databases"] };
+    unregistered_test_databases: list(r.unregistered_test_databases) as LifecycleStatus["unregistered_test_databases"],
+    runs: list(r.runs ?? []).map(parsePlan), dry_run_running: r.dry_run_running === true };
+}
+
+function planItems(value: unknown): LifecyclePlanItem[] {
+  return list(value ?? []).map((item) => {
+    const i = object(item);
+    return { ...(i as unknown as LifecyclePlanItem), estimated_bytes: bytes(i.estimated_bytes), reasons: list(i.reasons ?? []).map(text) };
+  });
+}
+
+function parsePlan(value: unknown): LifecyclePlan {
+  const p = object(value);
+  if (!["SCHEDULED", "MANUAL_DRY_RUN"].includes(p.trigger as string)) throw new Error("Invalid lifecycle run trigger");
+  return { ...(p as unknown as LifecyclePlan), selected: planItems(p.selected), deferred: planItems(p.deferred), excluded: planItems(p.excluded),
+    host_free_bytes: bytes(p.host_free_bytes), pressure: p.pressure === true, dry_run: p.dry_run === true };
+}
+
+type DryRunResult = { state: "COMPLETE"; plan: LifecyclePlan } | { state: "RUNNING" };
+
+function parseDryRun(value: unknown): DryRunResult {
+  const r = object(value);
+  if (r.state === "RUNNING") return { state: "RUNNING" };
+  if (r.state !== "COMPLETE") throw new Error("Invalid dry-run response");
+  return { state: "COMPLETE", plan: parsePlan(r.plan) };
 }
 
 function parseMaintenance(value: unknown): MaintenanceStatus {
@@ -151,6 +187,7 @@ function parseMaintenance(value: unknown): MaintenanceStatus {
 
 export const storageManagement = {
   lifecycle: () => request("lifecycle", parseLifecycle),
+  dryRun: () => request("lifecycle/dry-run", parseDryRun, { body: {} }),
   maintenance: () => request("maintenance", parseMaintenance),
   inventory: (refresh = false, signal?: AbortSignal) => request(`resources${refresh ? "?refresh=1" : ""}`, parseInventory, { signal }),
   preview: (action: StorageActionName, ids: string[]) => request("actions/preview", (v) => object(v) as unknown as StoragePlan, { body: { action, resource_ids: ids } }),
