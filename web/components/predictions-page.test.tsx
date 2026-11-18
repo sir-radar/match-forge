@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { committedChange, FakeEventSource } from "@/test-utils/fake-event-source";
 import { PredictionsPage } from "@/components/predictions-page";
@@ -56,7 +56,11 @@ describe("PredictionsPage", () => {
     }));
   });
 
-  afterEach(() => vi.unstubAllGlobals());
+  // Unmount before removing the EventSource stub: a subscription effect still
+  // pending at the end of a test runs during unmount, and if it is the first
+  // use of the tab's shared live-event manager, that manager would be created
+  // disabled for every later test in this file.
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
   it("renders selections whose source supplied no competition", async () => {
     const withoutCompetition = { ...prediction, id: "prediction-2", competition: "", home_team: "Everton", away_team: "Fulham" };

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureExplorer } from "@/components/fixture-explorer";
 import { parseFixtureGroups, parseForecast } from "@/lib/contracts";
@@ -53,7 +53,9 @@ describe("FixtureExplorer rivalries", () => {
       return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
     }));
   });
-  afterEach(() => vi.unstubAllGlobals());
+  // Unmount before removing the EventSource stub, so a pending subscription
+  // cannot create the shared live-event manager disabled for later tests.
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
   it("labels a derby without a forecast and explains it in the expanded detail", async () => {
     await act(async () => { render(<FixtureExplorer initialDate="2026-09-29" />); });
@@ -111,7 +113,9 @@ describe("FixtureExplorer", () => {
       return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
     }));
   });
-  afterEach(() => vi.unstubAllGlobals());
+  // Unmount before removing the EventSource stub, so a pending subscription
+  // cannot create the shared live-event manager disabled for later tests.
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
   it("isolates failed context and live resources from a successful forecast", async () => {
     const original = fetch;
