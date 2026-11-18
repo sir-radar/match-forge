@@ -218,16 +218,21 @@ later one.
 Two read-only commands support canonical-team merges (contract
 `ProductTeamMergeV1`, table `football.product_team_merge_decisions`):
 
-- `team-duplicate-census --min-shared N` counts eligible history rows that
-  record one match twice under different team IDs: same competition, exact kickoff
-  and score, a different source provider and no shared team ID. A team-ID pair
-  sharing at least `N` such matches is a candidate. `consistent_fixture_pairs`
-  counts pairs whose home and away IDs are both candidates; it is the metric to
-  drive to zero.
+- `team-duplicate-census --min-shared N` compares eligible history at the current
+  knowledge time or at an explicit `--knowledge-time` cutoff. Candidates share at
+  least `N` distinct competition kickoffs with the same score, exact kickoff
+  precision and different source providers. At least one side uses split team IDs.
+  `consistent_fixture_pairs` counts fixture pairs whose split sides are all
+  candidates. Retired copies leave the metric at their resolution cutoff.
+  Add `--validate-min-pairs-per-season N --output FILE` to preview every current
+  candidate in one read-only snapshot and record gate failures, held resolutions
+  and multi-ID groups. A passed preview leaves survivor selection and merge approval
+  to the owner.
 - `team-merge-preview --survivor ID --absorbed ID --min-pairs-per-season N`
   prints the evidence a merge decision must carry, its gate result and its impact.
   The gate fails on a score or side conflict, a meeting between the two IDs, a
-  provider that maps them to different club IDs, or a competition season (July to
+  provider that maps them to different club IDs, an unscored or non-unique fixture
+  pair, or a competition season (July to
   June by kickoff) with fewer than `N` exact pairs. A season where one side has
   fewer than `N` fixtures needs all of them paired. Each pair keeps the survivor's
   copy unless only the absorbed copy is eligible history. The exit status is 3
@@ -261,6 +266,10 @@ From a merge on, history and form name the survivor:
 - History decisions are re-recorded with the survivor's ID, so eligible
   history includes the absorbed club's matches, each once.
 - Form (`product_official_team_results_at`) covers the absorbed ID's fixtures.
+  It removes retired copies at the requested knowledge time before applying per-team
+  limits, then returns the newest matches first.
+- Applying or reversing a decision queues upcoming affected fixtures through the
+  existing forecast and context worklists. Published forecasts stay immutable.
 
 A cutoff before the decision still sees the separate IDs.
 

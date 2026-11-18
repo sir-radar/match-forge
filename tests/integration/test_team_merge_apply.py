@@ -3,29 +3,31 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 import psycopg
 import pytest
-from football.product.team_merge import apply_merge, reverse_merge
+from football.product.team_merge import apply_merge, census, reverse_merge
+from psycopg.conninfo import make_conninfo
+from psycopg.errors import RaiseException
 
 from tests.integration.test_team_identity_correction import isolated_database
 from tests.integration.test_team_merge import (
     COMPETITION,
-    HIST_PROVIDER,
     HISTORICAL,
     HISTORICAL_OPPONENTS,
     KICKOFF,
     OPERATIONAL,
-    OPERATIONAL_OPPONENTS,
-    OPS_PROVIDER,
-    OPS_SNAPSHOT,
+    SEASON,
     SNAPSHOT,
-    SNAPSHOTS,
+    THIRD,
     _fixture,
     _fixture_id,
+    _qualify_seeded_pairs,
+    _record_history,
     _seed,
 )
 
@@ -45,39 +47,7 @@ def connection() -> Iterator[psycopg.Connection[Any]]:
 
 
 def _make_history_eligible(c: psycopg.Connection[Any]) -> None:
-    # Identity trust has its own tests; here every retained mapping is trusted.
-    c.execute(
-        """CREATE OR REPLACE FUNCTION football.product_mapping_trusted(
-               kind text, mapping_key uuid, canonical_key uuid)
-           RETURNS boolean LANGUAGE sql STABLE AS 'SELECT true'"""
-    )
-    for provider, native in ((HIST_PROVIDER, "league-h"), (OPS_PROVIDER, "league-o")):
-        c.execute(
-            """INSERT INTO football.competition_provider_mappings
-                   (competition_id,provider_id,provider_competition_id,provider_competition_scope,
-                    first_seen_at,last_seen_at,mapping_method,mapping_confidence,
-                    source_snapshot_id)
-               VALUES (%s,%s,%s,'',%s,%s,'explicit_crosswalk',1,%s)""",
-            (COMPETITION, provider, native, KICKOFF, KICKOFF, SNAPSHOTS[provider]),
-        )
-    for opponents, provider, prefix in (
-        (HISTORICAL_OPPONENTS, HIST_PROVIDER, "hx"),
-        (OPERATIONAL_OPPONENTS, OPS_PROVIDER, "ox"),
-    ):
-        for n, team in enumerate(opponents):
-            c.execute(
-                """INSERT INTO football.team_provider_mappings (team_id,provider_id,
-                       provider_team_id,first_seen_at,last_seen_at,mapping_method,
-                       mapping_confidence,source_snapshot_id)
-                   VALUES (%s,%s,%s,%s,%s,'deterministic',1,%s)""",
-                (team, provider, f"{prefix}{n}", KICKOFF, KICKOFF, SNAPSHOTS[provider]),
-            )
-    # Each copy comes from its own provider's snapshot.
-    c.execute(
-        "UPDATE football.product_team_match_history SET source_snapshot_id=%s "
-        "WHERE fixture_id=ANY(%s)",
-        (OPS_SNAPSHOT, [_fixture_id("operational", n) for n in range(4)]),
-    )
+    _qualify_seeded_pairs(c)
     _fixture(
         c,
         HISTORICAL_ONLY,
@@ -88,13 +58,6 @@ def _make_history_eligible(c: psycopg.Connection[Any]) -> None:
         (3, 3),
     )
     _record_history(c)
-
-
-def _record_history(c: psycopg.Connection[Any]) -> None:
-    c.execute(
-        "SELECT football.record_product_history_decisions(ARRAY(SELECT fixture_id "
-        "FROM football.product_team_match_history ORDER BY fixture_id))"
-    )
 
 
 def _now(c: psycopg.Connection[Any]) -> datetime:
@@ -188,6 +151,8 @@ def test_readers_follow_the_merge_at_their_cutoff_and_back_after_reversal(
     assert form[HISTORICAL_ONLY] == OPERATIONAL
     assert set(form) == set(form_before) | {HISTORICAL_ONLY}
     assert _form(connection, OPERATIONAL, before) == form_before
+    assert census(connection, 3, knowledge_time=before)["candidate_team_pairs"] == 1
+    assert census(connection, 3, knowledge_time=merged)["candidate_team_pairs"] == 0
 
     # A fixture stored with the absorbed ID names the survivor from the merge on.
     team_at = "SELECT football.product_fixture_team_at(%s,%s,%s)"
@@ -218,6 +183,35 @@ def test_readers_follow_the_merge_at_their_cutoff_and_back_after_reversal(
     assert (HISTORICAL_ONLY, OPERATIONAL) in _history(connection, OPERATIONAL, merged)
     assert reverse_merge(connection, HISTORICAL, APPROVAL, confirm=True)["status"] == "NOT_MERGED"
     connection.rollback()
+
+
+def test_form_excludes_merge_members_before_limit_and_uses_merge_cutoff(
+    connection: psycopg.Connection[Any],
+) -> None:
+    query = """SELECT fixture_id,home_team_id FROM football.product_official_team_results_at(
+                   %s,ARRAY[%s]::uuid[],%s,5)"""
+    cutoff = KICKOFF + timedelta(days=365)
+    historical_latest = [(_fixture_id("historical", n), HISTORICAL) for n in reversed(range(4))]
+    operational_latest = [(_fixture_id("operational", n), OPERATIONAL) for n in reversed(range(4))]
+    before = _now(connection)
+    before_rows = connection.execute(query, (before, HISTORICAL, cutoff)).fetchall()
+    assert set(before_rows) == {*historical_latest, (HISTORICAL_ONLY, HISTORICAL)}
+
+    assert (
+        apply_merge(connection, OPERATIONAL, HISTORICAL, 3, APPROVAL, confirm=True)["status"]
+        == "APPLIED"
+    )
+    merged = _now(connection)
+    expected = [*operational_latest, (HISTORICAL_ONLY, OPERATIONAL)]
+    assert connection.execute(query, (merged, OPERATIONAL, cutoff)).fetchall() == expected
+    assert connection.execute(query, (before, HISTORICAL, cutoff)).fetchall() == before_rows
+
+    assert reverse_merge(connection, HISTORICAL, APPROVAL, confirm=True)["status"] == "REVERSED"
+    assert connection.execute(query, (merged, OPERATIONAL, cutoff)).fetchall() == expected
+    assert connection.execute(query, (_now(connection), HISTORICAL, cutoff)).fetchall() == [
+        *historical_latest,
+        (HISTORICAL_ONLY, HISTORICAL),
+    ]
 
 
 def test_apply_refuses_a_failed_gate_and_held_resolutions(
@@ -253,3 +247,83 @@ def test_apply_refuses_a_failed_gate_and_held_resolutions(
         "SELECT count(*) FROM football.product_team_merge_decisions"
     ).fetchone() == (0,)
     assert SNAPSHOT
+
+
+def test_merge_refreshes_upcoming_absorbed_fixtures_but_preserves_past(
+    connection: psycopg.Connection[Any],
+) -> None:
+    # Exercise the fixture trigger independently of the eligible-history trigger.
+    connection.execute(
+        """CREATE OR REPLACE FUNCTION football.product_mapping_trusted(
+               kind text, mapping_key uuid, canonical_key uuid)
+           RETURNS boolean LANGUAGE sql STABLE AS 'SELECT false'"""
+    )
+    _record_history(connection)
+    connection.commit()
+    fixtures = [(UUID(int=9510), HISTORICAL, 2), (UUID(int=9512), HISTORICAL, -2)]
+    for fixture, home, days in fixtures:
+        connection.execute(
+            "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+            (fixture, COMPETITION, SEASON),
+        )
+        connection.execute(
+            """INSERT INTO football.product_fixtures (
+                fixture_id, competition_id, home_team_id, away_team_id, kickoff_at,
+                status, forecast_availability, updated_at, identity_status)
+            VALUES (%s,%s,%s,%s,clock_timestamp() + make_interval(days=>%s),
+                    'SCHEDULED','NOT_ENOUGH_HISTORY',clock_timestamp(),'VERIFIED')""",
+            (fixture, COMPETITION, home, THIRD, days),
+        )
+    connection.commit()
+    query = """SELECT fixture_id, generation FROM football.product_forecast_refresh_work
+               WHERE fixture_id=ANY(%s)"""
+    keys = [fixture for fixture, _, _ in fixtures]
+    before = dict(connection.execute(query, (keys,)).fetchall())
+    assert (
+        apply_merge(connection, OPERATIONAL, HISTORICAL, 3, APPROVAL, confirm=True)["status"]
+        == "APPLIED"
+    )
+    merged = dict(connection.execute(query, (keys,)).fetchall())
+    assert merged[keys[0]] > before[keys[0]]
+    assert keys[1] not in merged
+    assert reverse_merge(connection, HISTORICAL, APPROVAL, confirm=True)["status"] == "REVERSED"
+    reversed_ = dict(connection.execute(query, (keys,)).fetchall())
+    assert reversed_[keys[0]] > merged[keys[0]]
+    assert keys[1] not in reversed_
+    connection.commit()
+
+
+def test_concurrent_merge_writes_one_decision(connection: psycopg.Connection[Any]) -> None:
+    conninfo = make_conninfo(**connection.info.get_parameters(), password=connection.info.password)
+
+    def run(_: int) -> dict[str, Any]:
+        with psycopg.connect(conninfo) as c:
+            return apply_merge(c, OPERATIONAL, HISTORICAL, 3, APPROVAL, confirm=True)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(run, range(2)))
+    assert {result["status"] for result in results} == {"APPLIED", "ALREADY_APPLIED"}
+    assert len({result["decision_id"] for result in results}) == 1
+
+
+def test_merge_rolls_back_after_a_fixture_resolution_fails(
+    connection: psycopg.Connection[Any],
+) -> None:
+    connection.execute("""
+        CREATE FUNCTION football.refuse_test_merge_resolution() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION 'fixture resolution failed';
+        END;
+        $$;
+        CREATE TRIGGER refuse_test_merge_resolution BEFORE INSERT
+        ON football.fixture_identity_resolutions
+        FOR EACH ROW EXECUTE FUNCTION football.refuse_test_merge_resolution();
+    """)
+    before = _history(connection, HISTORICAL, _now(connection))
+    with pytest.raises(RaiseException, match="fixture resolution failed"):
+        apply_merge(connection, OPERATIONAL, HISTORICAL, 3, APPROVAL, confirm=True)
+    assert connection.execute(
+        "SELECT count(*) FROM football.product_team_merge_decisions"
+    ).fetchone() == (0,)
+    assert _history(connection, HISTORICAL, _now(connection)) == before
