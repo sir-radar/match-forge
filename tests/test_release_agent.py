@@ -110,6 +110,7 @@ class FakeBuilder:
         (release / ".build/bin/football-api").write_text(sha)
         digest = hashlib.sha256(sha.encode()).hexdigest()
         (release / ".build/sha256").write_text(f"{digest}  .build/bin/football-api\n")
+        (release / ".build/preparation.tsv").write_text("checkout\t1\nnext_build\t42\n")
         return release
 
 
@@ -280,11 +281,28 @@ def harness(tmp_path: Path) -> Harness:
     return Harness(tmp_path)
 
 
-def test_merge_releases_automatically_and_reports_the_running_commit(harness: Harness) -> None:
-    sha = harness.merge()
+@pytest.mark.parametrize(
+    ("path", "content"),
+    [
+        ("web/components/example.tsx", "export const example = 1;\n"),
+        ("go/api/example.go", "package example\n"),
+        ("rust/simulation-core/src/example.rs", "const EXAMPLE: u32 = 1;\n"),
+        ("python/football/example.py", "EXAMPLE = 1\n"),
+        ("docs/example.md", "# Example\n"),
+        ("schemas/contracts/example.schema.json", '{"type": "object"}\n'),
+    ],
+)
+def test_merge_releases_automatically_and_reports_the_running_commit(
+    harness: Harness, path: str, content: str
+) -> None:
+    sha = harness.merge({path: content})
     state = harness.cycle()
     record = harness.record(sha)
     assert record["state"] == "SUCCEEDED"
+    assert record["build_preparation"] == {
+        "reused": False,
+        "stages_seconds": {"checkout": 1, "next_build": 42},
+    }
     assert record["gates"] == {
         "ci": "PASS",
         "backup": "NOT_REQUIRED",
@@ -455,6 +473,29 @@ def test_interrupted_release_resumes_after_host_restart(harness: Harness) -> Non
     assert harness.record(sha)["state"] == "DEPLOYING"
     assert harness.cycle()["running"]["sha"] == sha
     assert harness.builder.calls.count(sha) == 1
+
+
+@pytest.mark.parametrize("damage", ["none", "binary", "stale_commit"])
+def test_only_reuses_a_verified_build_for_the_same_commit(harness: Harness, damage: str) -> None:
+    harness.backups.available = False
+    sha = harness.merge({"infrastructure/migrations/202611200100_example.sql": ADDITIVE})
+    harness.cycle()
+    candidate = harness.config.releases_root / sha
+    if damage == "binary":
+        (candidate / ".build/bin/football-api").write_text("wrong artifact")
+    if damage == "stale_commit":
+        marker = candidate / ".build/prepared.json"
+        marker.write_text(json.dumps({"sha": harness.origin.baseline}))
+
+    agent = harness.agent()
+    agent.state = harness.state()
+    record = harness.record(sha)
+    agent.step_prepare(record)
+    assert record["build_preparation"]["reused"] is (damage == "none")
+    assert harness.builder.calls.count(sha) == (1 if damage == "none" else 2)
+    assert harness.database.migrations == []
+    assert harness.services.serving["api"] == harness.origin.baseline
+    assert (candidate / ".build/bin/football-api").read_text() == sha
 
 
 def test_undeclared_data_change_fails_closed_with_an_actionable_reason(harness: Harness) -> None:
