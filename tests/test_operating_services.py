@@ -1,0 +1,116 @@
+import fcntl
+import threading
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from scripts.operating_services import AGENT, SERVICES, Jobs, ServiceError
+
+DOMAIN = "gui/501"
+
+
+class FakeLaunchctl:
+    def __init__(self, loaded: set[str]) -> None:
+        self.loaded = set(loaded)
+        self.disabled: set[str] = set()
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args: list[str]) -> int:
+        self.calls.append(args)
+        verb, target = args[0], args[-1]
+        label = Path(target).stem if verb == "bootstrap" else target.split("/")[-1]
+        if verb == "print":
+            return 0 if label in self.loaded else 113
+        if verb == "bootout":
+            self.loaded.discard(label)
+        elif verb == "disable":
+            self.disabled.add(label)
+        elif verb == "enable":
+            self.disabled.discard(label)
+        elif verb == "bootstrap":
+            if label in self.disabled:
+                return 5
+            self.loaded.add(label)
+        return 0
+
+
+def jobs(tmp_path: Path, fake: FakeLaunchctl) -> Jobs:
+    config: dict[str, Any] = {
+        "workspace": str(tmp_path / "workspace"),
+        "services": {"api": {"version_url": "http://api/version"}},
+    }
+    agents = tmp_path / "LaunchAgents"
+    agents.mkdir(exist_ok=True)
+    for label in (AGENT, *SERVICES):
+        (agents / f"{label}.plist").write_text("")
+    return Jobs(config, agents, run=fake, domain=DOMAIN)
+
+
+def test_stop_unloads_and_disables_agent_first(tmp_path: Path) -> None:
+    fake = FakeLaunchctl({AGENT, *SERVICES})
+    jobs(tmp_path, fake).stop(timeout=1)
+    assert fake.loaded == set()
+    assert fake.disabled == {AGENT, *SERVICES}
+    bootouts = [call[1] for call in fake.calls if call[0] == "bootout"]
+    assert bootouts[0] == f"{DOMAIN}/{AGENT}"
+
+
+def test_stop_is_idempotent(tmp_path: Path) -> None:
+    fake = FakeLaunchctl(set())
+    jobs(tmp_path, fake).stop(timeout=1)
+    assert fake.disabled == {AGENT, *SERVICES}
+    assert not [call for call in fake.calls if call[0] == "bootout"]
+
+
+def test_stop_refuses_while_a_release_cycle_holds_the_lock(tmp_path: Path) -> None:
+    fake = FakeLaunchctl({AGENT, *SERVICES})
+    subject = jobs(tmp_path, fake)
+    subject.lock_path.parent.mkdir(parents=True)
+    with subject.lock_path.open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with pytest.raises(ServiceError, match="still running"):
+            subject.stop(timeout=0)
+    assert fake.loaded == {AGENT, *SERVICES}
+    assert fake.disabled == set()
+
+
+def test_stop_waits_for_the_cycle_to_finish(tmp_path: Path) -> None:
+    fake = FakeLaunchctl({AGENT, *SERVICES})
+    subject = jobs(tmp_path, fake)
+    subject.lock_path.parent.mkdir(parents=True)
+    held = subject.lock_path.open("a")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    release = threading.Timer(0.2, held.close)
+    release.start()
+    with subject.cycle_lock(timeout=5, poll=0.05):
+        assert held.closed
+    release.join()
+
+
+def test_start_restores_what_stop_turned_off(tmp_path: Path) -> None:
+    fake = FakeLaunchctl({AGENT, *SERVICES})
+    subject = jobs(tmp_path, fake)
+    subject.stop(timeout=1)
+    subject.start(timeout=1, fetch=lambda url: {"release_id": "r1"})
+    assert fake.loaded == {AGENT, *SERVICES}
+    assert fake.disabled == set()
+    bootstraps = [Path(call[2]).stem for call in fake.calls if call[0] == "bootstrap"]
+    assert bootstraps[-1] == AGENT
+
+
+def test_start_changes_nothing_when_a_property_list_is_missing(tmp_path: Path) -> None:
+    fake = FakeLaunchctl(set())
+    subject = jobs(tmp_path, fake)
+    subject.plist(AGENT).unlink()
+    with pytest.raises(ServiceError, match="Missing launchd property lists"):
+        subject.start(timeout=1, fetch=lambda url: {})
+    assert fake.calls == []
+
+
+def test_start_reports_a_service_that_never_answers(tmp_path: Path) -> None:
+    def down(url: str) -> dict[str, Any]:
+        raise OSError("connection refused")
+
+    with pytest.raises(ServiceError, match="did not answer"):
+        jobs(tmp_path, FakeLaunchctl(set())).start(timeout=0, fetch=down)

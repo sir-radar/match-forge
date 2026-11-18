@@ -1,0 +1,169 @@
+"""Stop or restore the launchd jobs that serve and release the operating workspace.
+
+`stop` waits for any running release cycle to finish, then unloads and disables
+the release agent, API and web jobs so they stay off after login or reboot.
+`start` enables and loads them again and waits until both services answer.
+Neither command changes releases, backups, the database or the property lists.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+AGENT = "com.matchforge.release-agent"
+SERVICES = ("com.matchforge.api", "com.matchforge.web")
+DEFAULT_CONFIG = Path.home() / ".config" / "matchforge" / "release-agent.json"
+DEFAULT_LAUNCH_AGENTS = Path.home() / "Library" / "LaunchAgents"
+
+Runner = Callable[[list[str]], int]
+
+
+class ServiceError(RuntimeError):
+    pass
+
+
+def launchctl(args: list[str]) -> int:
+    return subprocess.run(
+        ["launchctl", *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    ).returncode
+
+
+class Jobs:
+    def __init__(
+        self,
+        config: dict[str, Any],
+        launch_agents: Path,
+        run: Runner = launchctl,
+        domain: str | None = None,
+    ) -> None:
+        self.config = config
+        self.launch_agents = launch_agents
+        self.run = run
+        self.domain = domain or f"gui/{os.getuid()}"
+        self.lock_path = Path(config["workspace"]) / ".local" / "release-agent" / "agent.lock"
+
+    def loaded(self, label: str) -> bool:
+        return self.run(["print", f"{self.domain}/{label}"]) == 0
+
+    def must(self, args: list[str]) -> None:
+        if self.run(args) != 0:
+            raise ServiceError(f"launchctl {' '.join(args)} failed.")
+
+    def turn_off(self, label: str) -> None:
+        if self.loaded(label):
+            self.must(["bootout", f"{self.domain}/{label}"])
+        self.must(["disable", f"{self.domain}/{label}"])
+        print(f"Stopped and disabled {label}.")
+
+    def turn_on(self, label: str) -> None:
+        self.must(["enable", f"{self.domain}/{label}"])
+        if not self.loaded(label):
+            self.must(["bootstrap", self.domain, str(self.plist(label))])
+        print(f"Enabled and loaded {label}.")
+
+    def plist(self, label: str) -> Path:
+        return self.launch_agents / f"{label}.plist"
+
+    @contextlib.contextmanager
+    def cycle_lock(self, timeout: float, poll: float = 2.0) -> Iterator[None]:
+        """Hold the agent lock so no release cycle is cut off midway."""
+        self.lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        deadline = time.monotonic() + timeout
+        with self.lock_path.open("a") as handle:
+            announced = False
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise ServiceError(
+                            "A release cycle is still running; nothing was stopped. "
+                            "Try again later."
+                        ) from None
+                    if not announced:
+                        print("Waiting for the running release cycle to finish...")
+                        announced = True
+                    time.sleep(poll)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+    def stop(self, timeout: float) -> None:
+        with self.cycle_lock(timeout):
+            self.turn_off(AGENT)
+        for label in SERVICES:
+            self.turn_off(label)
+        print("The operating services are off and stay off until `make services-start`.")
+
+    def start(self, timeout: float, fetch: Callable[[str], dict[str, Any]] | None = None) -> None:
+        labels = (*SERVICES, AGENT)
+        missing = [str(self.plist(label)) for label in labels if not self.plist(label).is_file()]
+        if missing:
+            raise ServiceError("Missing launchd property lists: " + ", ".join(missing))
+        for label in labels:
+            self.turn_on(label)
+        for name, service in self.config["services"].items():
+            body = wait_for(service["version_url"], timeout, fetch or fetch_json)
+            print(f"{name} is serving {body.get('release_id', 'an unknown release')}.")
+
+
+def fetch_json(url: str) -> dict[str, Any]:
+    with urllib.request.urlopen(url, timeout=5) as response:
+        body = json.load(response)
+    if not isinstance(body, dict):
+        raise ValueError(f"{url} did not return a JSON object")
+    return body
+
+
+def wait_for(
+    url: str, timeout: float, fetch: Callable[[str], dict[str, Any]], poll: float = 2.0
+) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return fetch(url)
+        except (OSError, ValueError) as error:
+            if time.monotonic() >= deadline:
+                raise ServiceError(f"{url} did not answer within {timeout:g}s: {error}") from None
+            time.sleep(poll)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Stop or restore the operating launchd jobs.")
+    parser.add_argument("command", choices=("stop", "start"))
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument("--launch-agents", type=Path, default=DEFAULT_LAUNCH_AGENTS)
+    parser.add_argument("--timeout", type=float, default=900.0, help="seconds to wait")
+    args = parser.parse_args(argv)
+    try:
+        config = json.loads(args.config.read_text())
+    except OSError as error:
+        print(f"error: cannot read the release agent config: {error}", file=sys.stderr)
+        return 1
+    jobs = Jobs(config, args.launch_agents)
+    try:
+        if args.command == "stop":
+            jobs.stop(args.timeout)
+        else:
+            jobs.start(args.timeout)
+    except ServiceError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

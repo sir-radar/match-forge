@@ -441,6 +441,14 @@ The operating Mac was set up this way on 17 November 2026
 To stop automated releases, run `launchctl bootout gui/$(id -u)/com.matchforge.release-agent`;
 the services keep serving the current release.
 
+To turn everything off, run `make services-stop`. It waits up to 15 minutes for a
+running release cycle to finish and stops nothing if the cycle is still going.
+It then unloads and disables the release agent, API and web jobs, so they stay
+off after login and reboot. `make services-start` enables and loads them again
+(services first, agent last) and waits until both services report their release.
+Both commands leave the property lists, releases, backups and database unchanged.
+Stopping the services does not lift the `make dev` refusal below.
+
 After setup, `make dev` refuses to run in the operating workspace. Develop in a
 separate worktree whose `.env` uses its own database and ports
 (`MATCHFORGE_DEV_ISOLATED=true`). Git pulls in any checkout do not affect the

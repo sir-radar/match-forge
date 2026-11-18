@@ -207,6 +207,17 @@ make dev
 - Web app: <http://127.0.0.1:3000>
 - API: <http://127.0.0.1:8080>
 
+### Operating services
+
+On the operating Mac, launchd serves the API and web app from the latest release, and a release agent deploys each merge into `main` once CI passes. They restart on their own and survive reboots, so `make dev` is not needed there. In that checkout `make dev` refuses to run unless `.env` sets `MATCHFORGE_DEV_ISOLATED=true`.
+
+```bash
+make services-stop
+make services-start
+```
+
+`make services-stop` waits for any running release to finish, then stops and disables the release agent, API and web jobs. They stay off after reboot. `make services-start` turns them back on and waits until both services report their release. Releases, backups and the database are left unchanged. See [docs/operations/rollback-policy.md](docs/operations/rollback-policy.md#one-time-setup).
+
 ### Load data
 
 ```bash
@@ -246,6 +257,7 @@ Every workflow goes through `make`. Run `make -n <target>` to see what a target 
 | Fail if migrations are pending (run by dev and sync targets) | `make migrations-current` |
 | Run API and web app with reload | `make dev` |
 | Run only the Go API with reload | `make dev-go` |
+| Turn the launchd operating services off for good / back on | `make services-stop` / `make services-start` |
 | Format all languages | `make format` |
 | Lint, type-check, vet | `make lint` |
 | Unit tests (Python with the coverage floor, Rust, Go) | `make test` |
