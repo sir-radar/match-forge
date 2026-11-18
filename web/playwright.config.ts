@@ -5,12 +5,17 @@ import { defineConfig, devices } from "@playwright/test";
 const port = Number(process.env.PLAYWRIGHT_WEB_PORT ?? 3009);
 const origin = `http://127.0.0.1:${port}`;
 const backend = process.env.MATCHFORGE_REMEDIATION_BACKEND;
+const wsEndpoint = backend && process.env.MATCHFORGE_CI_PLAYWRIGHT_WS;
 const mockPort = Number(process.env.MOCK_ADMIN_PORT ?? 58097);
 
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: true,
-  use: { baseURL: origin, trace: "retain-on-failure" },
+  use: {
+    baseURL: origin,
+    trace: "retain-on-failure",
+    ...(wsEndpoint ? { connectOptions: { wsEndpoint } } : {}),
+  },
   webServer: [
     ...(backend ? [] : [{
       command: "node e2e/mock-admin-api.mjs",

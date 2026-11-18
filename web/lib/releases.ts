@@ -1,3 +1,4 @@
+import { ContractError } from "@/lib/admin-errors";
 import { parsePagination, type Pagination } from "@/lib/contracts";
 
 const base = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8080";
@@ -19,6 +20,12 @@ export type ReleaseBackupPoint = {
   restore_rehearsal: { status: string; duration_seconds: number; mode?: string; jobs?: number; fallback?: string | null } | null;
   timings?: ReleaseBackupTimings;
 };
+type RestoreSample = { sha: string; bytes: number; seconds: number; mode?: string };
+type RestoreComparison =
+  | { status: "CURRENT_UNAVAILABLE" }
+  | { status: "NO_COMPARABLE_BASELINE"; current: RestoreSample }
+  | { status: "COMPARABLE"; current: RestoreSample; previous: RestoreSample; improvement_percent: number };
+
 export type ReleaseRecord = {
   release_id: string; sha: string; kind: string; state: string; step: string; attempts: number;
   discovered_at: string; finished_at?: string; next_attempt_at?: string | null; gates: ReleaseGates;
@@ -27,7 +34,7 @@ export type ReleaseRecord = {
   outcome?: string; blocked_reason?: string | null; ci_detail?: string;
   environment?: ReleaseEnvironment | null; timings?: Record<string, number>; duration_seconds?: number;
   pull_request?: { number: number; url: string } | null; migration_version?: number | null;
-  backup_point?: ReleaseBackupPoint | null;
+  backup_point?: ReleaseBackupPoint | null; restore_comparison?: RestoreComparison;
   events?: ReleaseEvent[];
 };
 export type ReleaseRunning = { sha: string; release_id: string; verified: boolean; migration_version: number | null; deployed_at: string | null };
@@ -65,9 +72,33 @@ export type ReleaseView = {
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
+function positiveNumber(value: unknown): boolean {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function isRestoreSample(value: unknown): boolean {
+  return isObject(value) && typeof value.sha === "string" && value.sha.length > 0 &&
+    positiveNumber(value.bytes) && positiveNumber(value.seconds) &&
+    (value.mode === undefined || typeof value.mode === "string");
+}
+
+function isRestoreComparison(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  switch (value.status) {
+    case "CURRENT_UNAVAILABLE": return true;
+    case "NO_COMPARABLE_BASELINE": return isRestoreSample(value.current);
+    case "COMPARABLE": return isRestoreSample(value.current) && isRestoreSample(value.previous) &&
+      typeof value.improvement_percent === "number" && Number.isFinite(value.improvement_percent);
+    default: return false;
+  }
+}
+
 function record(value: unknown): ReleaseRecord {
   if (!isObject(value) || typeof value.release_id !== "string" || typeof value.sha !== "string" || typeof value.state !== "string" || !isObject(value.gates)) {
-    throw new Error("Invalid release record");
+    throw new ContractError("Invalid release record");
+  }
+  if (value.restore_comparison !== undefined && !isRestoreComparison(value.restore_comparison)) {
+    throw new ContractError("Invalid restore comparison");
   }
   return value as unknown as ReleaseRecord;
 }
@@ -75,13 +106,13 @@ function record(value: unknown): ReleaseRecord {
 /** Validates the API projection; an unexpected shape is reported, not rendered. */
 export function parseReleaseView(value: unknown): ReleaseView {
   if (!isObject(value) || typeof value.installed !== "boolean" || !Array.isArray(value.releases) || !isObject(value.agent) || !isObject(value.recovery)) {
-    throw new Error("Invalid release view");
+    throw new ContractError("Invalid release view");
   }
   const releases = value.releases.map(record);
   const pagination = parsePagination(value.pagination);
   const first = (pagination.page - 1) * pagination.page_size;
   if (pagination.page_size !== 20 || releases.length !== Math.min(20, pagination.total_items - first)) {
-    throw new Error("Invalid release history page");
+    throw new ContractError("Invalid release history page");
   }
   return { ...(value as unknown as ReleaseView), releases, pagination, latest_merged: value.latest_merged == null ? null : record(value.latest_merged) };
 }
@@ -101,8 +132,13 @@ const GATE_LABELS: Record<string, string> = {
   PREVIOUS_RELEASE_SERVING: "Previous release serving",
 };
 export const gateLabel = (value: string | undefined) => (value && GATE_LABELS[value]) ?? "Not recorded";
+export const backupRequirementLabel = (requirement: string | undefined) => {
+  if (requirement === "VERIFIED_RESTORE") return "verified checksum and isolated restore rehearsal";
+  if (requirement === "VERIFIED_CHECKSUM") return "verified checksum";
+  return gateLabel(requirement);
+};
 export const RELEASE_STEPS = ["PREPARE", "ASSESS", "BACKUP", "MIGRATE", "DEPLOY", "VERIFY"] as const;
-const STEP_LABELS: Record<string, string> = { PREPARE: "Build", ASSESS: "Assess", BACKUP: "Backup", MIGRATE: "Migrate", DEPLOY: "Deploy", VERIFY: "Verify" };
+const STEP_LABELS: Record<string, string> = { PREPARE: "Build", ASSESS: "Assess", BACKUP: "Backup", MIGRATE: "Migrate", DEPLOY: "Deploy and restart", VERIFY: "Verify health" };
 export const stepLabel = (step: string) => STEP_LABELS[step] ?? step;
 const EFFECT_LABELS: Record<string, string> = {
   ADDITIVE_MIGRATION: "Additive schema", BEHAVIOR_CHANGE: "Changes future writes", DATA_MUTATION: "Changes data", DESTRUCTIVE: "Removes data",
@@ -111,14 +147,8 @@ export const effectLabel = (effect: string | undefined) => (effect && EFFECT_LAB
 const RESTORE_MODES: Record<string, string> = {
   STAGED_PARALLEL: "Staged archive, parallel restore", STAGED_SERIAL: "Staged archive, serial restore", SERIAL_STREAM: "Serial streamed restore",
 };
-export const restoreModeLabel = (mode: string | undefined) => (mode && RESTORE_MODES[mode]) ?? "Serial streamed restore";
+export const restoreModeLabel = (mode: string | undefined) => mode ? RESTORE_MODES[mode] ?? mode : "Serial streamed restore";
 export const seconds = (value: number | undefined) => value === undefined ? "Not recorded" : value >= 120 ? `${Math.floor(value / 60)} min ${Math.round(value % 60)} s` : `${value.toLocaleString("en-GB", { maximumFractionDigits: 1 })} s`;
-
-/** The most recent earlier rehearsed point, to compare restore time with. */
-export function restoreBaseline(releases: ReleaseRecord[], record: ReleaseRecord): ReleaseRecord | null {
-  const index = releases.findIndex((item) => item.release_id === record.release_id);
-  return releases.slice(index + 1).find((item) => item.backup_point?.restore_rehearsal?.status === "PASS") ?? null;
-}
 
 export const shortSha = (sha: string | undefined | null) => (sha ? sha.slice(0, 12) : "Unknown");
 
@@ -133,19 +163,6 @@ export function watchReleases(page: number, onView: (view: ReleaseView) => void,
     try { onView(parseReleaseView(JSON.parse((event as MessageEvent<string>).data))); } catch { onError(); }
   });
   return () => source.close();
-}
-
-export async function fetchReleases(page: number, origin?: string): Promise<{ view: ReleaseView | null; error: string | null }> {
-  try {
-    const response = await fetch(`${base}/v1/admin/releases?page=${page}`, {
-      cache: "no-store", signal: AbortSignal.timeout(10_000),
-      headers: { Accept: "application/json", ...(origin ? { Origin: origin } : {}) },
-    });
-    if (!response.ok) return { view: null, error: `The API could not report release status (HTTP ${response.status}).` };
-    return { view: parseReleaseView(await response.json()), error: null };
-  } catch {
-    return { view: null, error: "The release status could not be loaded. Check the local API and retry." };
-  }
 }
 
 /** Asks the release agent to clear shared build caches between releases. */

@@ -160,10 +160,15 @@ gate results, retries, rollback outcomes, backup points and recovery
 readiness. For the latest merge it also shows configuration readiness (missing
 variable names, affected services and how to fix them, never values), each
 migration's declared and detected effect with its backup policy and
-compatibility, the release point's per-stage timings with the restore mode and
-worker count compared with the previous rehearsal, per-step timings and the
-merge-to-finish duration. Admin is for investigation only; it has no release
-controls and releases do not wait for it.
+compatibility, the release point's per-stage timings, restore mode and worker
+count, per-step timings, and duration from detection to finish. The API compares each
+successful timed rehearsal of a verified point with the most recent earlier
+successful timed rehearsal of a verified point covering the same backup scope.
+It uses the full retained agent history before trimming or paginating the Admin
+response. The comparison shows both archive sizes because restore times also
+depend on archive contents and host load. A checksum-only point, a failed or
+untimed restore, and a point without a comparable earlier rehearsal each have
+an explicit unavailable state. Admin is read-only for releases.
 
 ### Environment configuration
 
@@ -319,6 +324,34 @@ upload, unchanged, took 196.8 s. The
 [benchmark record](../evidence/release-rehearsal-benchmark-2026-11-17.json)
 holds the figures; `scripts/benchmark_release_rehearsal.py` reproduces them
 without touching the operating database.
+
+On 18 November 2026, five real releases after PR #323 completed automatically.
+The two migrations were detected as `BEHAVIOR_CHANGE` and had reviewed
+`DATA_MUTATION` declarations, so both used a fresh `VERIFIED_RESTORE` point.
+Each point recorded a matching checksum and Goose ledger and passed an
+isolated staged restore with four workers. API and web restarted and passed
+the exact-commit health and readiness checks. The installed migration ledger
+reached `202611200600`.
+
+| Merge | Build | Dump and upload | Hash and stage | List | Restore | Backup gate | Migrate | Deploy and restart | Verify health | Detection to finish |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `836238c7` | 287.9 s | — | — | — | — | — | — | 0.8 s | 4.3 s | 2,038.2 s |
+| `0eccf98c` | 304.9 s | — | — | — | — | — | — | 0.4 s | 6.0 s | 892.8 s |
+| `612b7fb9` | 288.6 s | — | — | — | — | — | — | 0.3 s | 5.6 s | 1,432.0 s |
+| `e4057236` | 304.7 s | 508.8 s | 326.9 s | 0.6 s | 689.0 s | 1,538.7 s | 6.0 s | 10.2 s | 3.7 s | 2,435.3 s |
+| `ac2dd828` | 270.7 s | 236.6 s | 163.7 s | 0.6 s | 606.3 s | 1,018.2 s | 6.1 s | 10.4 s | 7.6 s | 3,469.4 s |
+
+The two backup gates were 17.0% and 45.1% faster than the 1,854 s operating
+baseline. Verify and rehearse took 1,016.5 s and 770.6 s on the approximately
+30.6 GB operating archives. The 903.8 s and 652.2 s benchmark used an 18.2 GB
+archive, so compare that benchmark within its own run. The recorded release duration starts when the agent detects the merge and
+includes time waiting for CI and the release queue. Keep tracking the backup
+stages separately, especially dump/upload and hash/stage, which varied most.
+The follow-up observed no operating checksum-only migration or forced
+configuration failure. Exercise those paths and the serial fallback in
+disposable tests, and record additional operating samples when real releases
+use them. GitHub interruptions can delay the queue. The internal SSD point
+does not protect against device loss when the independent copy is unavailable.
 
 Destinations are tried in configured order, and the first reachable one takes
 the point:
