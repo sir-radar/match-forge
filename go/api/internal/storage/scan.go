@@ -164,7 +164,7 @@ func ScanRoot(ctx context.Context, p Policy, root RootPolicy) Resource {
 
 func ScanDatabases(ctx context.Context, pool *pgxpool.Pool) ([]Resource, error) {
 	rows, err := pool.Query(ctx, `SELECT d.datname,d.oid::bigint,pg_database_size(d.oid),
- (SELECT count(*) FROM pg_stat_activity a WHERE a.datid=d.oid),
+ (SELECT count(*) FROM pg_stat_activity a WHERE a.datid=d.oid AND `+consumerBackend+`),
  (SELECT system_identifier::text FROM pg_control_system()) FROM pg_database d WHERE NOT datistemplate ORDER BY datname`)
 	if err != nil {
 		return nil, err

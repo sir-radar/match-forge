@@ -36,9 +36,16 @@ type databaseRow struct {
 	activity string
 }
 
+// consumerBackend restricts a pg_stat_activity scan (aliased a) to sessions
+// that use a database. Autovacuum workers visit every database on their own
+// schedule, including idle ones, so counting them made an unused database look
+// in use at random. DROP DATABASE ends them itself. Every other backend type
+// (client sessions, logical walsenders, background workers) still counts.
+const consumerBackend = `a.backend_type<>'autovacuum worker'`
+
 func readDatabases(ctx context.Context, pool *pgxpool.Pool) ([]databaseRow, error) {
 	rows, err := pool.Query(ctx, `SELECT d.datname,d.oid::bigint,pg_database_size(d.oid),d.datallowconn,
- (SELECT count(*) FROM pg_stat_activity a WHERE a.datid=d.oid AND a.pid<>pg_backend_pid())::int,
+ (SELECT count(*) FROM pg_stat_activity a WHERE a.datid=d.oid AND a.pid<>pg_backend_pid() AND `+consumerBackend+`)::int,
  coalesce(shobj_description(d.oid,'pg_database'),''),
  concat_ws('|',d.datname,s.sessions,s.session_time,s.tup_inserted,s.tup_updated,s.tup_deleted,s.temp_files,s.stats_reset)
  FROM pg_database d LEFT JOIN pg_stat_database s ON s.datid=d.oid
@@ -339,7 +346,7 @@ func (x databaseExecutor) fence(ctx context.Context, name string) error {
 		return err
 	}
 	var connections int
-	if err := x.pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=$1`, name).Scan(&connections); err != nil {
+	if err := x.pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity a WHERE a.datname=$1 AND `+consumerBackend, name).Scan(&connections); err != nil {
 		return err
 	}
 	if connections > 0 {
