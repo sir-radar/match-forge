@@ -185,6 +185,11 @@ there (`go-cache`, `go-mod-cache`, `uv-cache`, `golangci-lint-cache`,
 `logs`, `tmp`, `sync-runs`, `reports` and `backup-staging`) still needs review.
 A worktree `.env` that is byte-identical to the primary checkout's `.env` is a
 copy, not unique content; a `.env` that differs still needs review.
+Go makes its module cache read-only, so removal first restores owner write
+permission on the directories of the worktree's own `.local/go-mod-cache`,
+without following links; otherwise `git worktree remove` fails part-way. Linked
+worktrees now use the primary checkout's caches (`scripts/toolchain.sh`), so new
+worktrees no longer hold their own copies.
 
 A worktree measurement has a three-minute budget. The API runs as a background
 launchd process with throttled I/O, and a worktree with a full pnpm

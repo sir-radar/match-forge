@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -237,4 +238,40 @@ func TestAutomaticCleanupSelectsOnlyAgedDisposableFilesWithinBounds(t *testing.T
 	expect(t, p.validateAutomatic(rule) == nil, "valid automatic rule rejected")
 	rule.MinAgeSeconds = 60
 	expect(t, p.validateAutomatic(rule) != nil, "automatic cleanup accepted an age under one day")
+}
+
+// On 18 November 2026 removing cache-only worktrees failed part-way: Go's
+// read-only module cache stopped `git worktree remove` after it had already
+// deregistered the worktree and deleted its tracked files.
+func TestCacheOnlyWorktreeIsRemovedDespiteReadOnlyModuleCache(t *testing.T) {
+	InvalidateMeasurements()
+	repo, worktree := cleanWorktree(t)
+	must(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("node_modules/\n.local/\n"), 0o600))
+	git(t, repo, "commit", "-q", "-am", "ignore local")
+	git(t, repo, "push", "-q", "origin", "main")
+	git(t, worktree, "checkout", "-q", "--detach", "origin/main")
+	module := filepath.Join(worktree, ".local", "go-mod-cache", "example.com", "m@v1.0.0")
+	write(t, filepath.Join(module, "go.mod"), 10)
+	write(t, filepath.Join(worktree, ".local", "uv-cache", "wheel"), 10)
+	write(t, filepath.Join(worktree, ".local", "go-cache", "entry"), 10)
+	must(t, os.Chmod(module, 0o555))
+	must(t, os.Chmod(filepath.Dir(module), 0o555))
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(module), 0o755); _ = os.Chmod(module, 0o755) })
+
+	logs := filepath.Join(worktree, ".local", "logs", "go-tests.log")
+	write(t, logs, 10)
+	resources, err := ListWorktrees(context.Background(), repo, map[string][]string{}, nil, 10_000, time.Now())
+	must(t, err)
+	r := byName(resources, "clean")
+	unique, _ := r.Details["ignored_unique"].([]string)
+	expect(t, r.Classification == ReviewRequired && slices.Equal(unique, []string{".local/logs/"}), "logs beside caches still need review: %+v", r)
+
+	must(t, os.RemoveAll(filepath.Dir(logs)))
+	InvalidateMeasurements()
+	resources, err = ListWorktrees(context.Background(), repo, map[string][]string{}, nil, 10_000, time.Now())
+	must(t, err)
+	r = byName(resources, "clean")
+	expect(t, r.Classification == Eligible && r.Allows(ActionDelete), "a worktree holding only caches must be eligible: %+v", r)
+	m, err := worktreeExecutor{repository: repo}.Delete(context.Background(), r)
+	expect(t, err == nil && m.VerifiedAbsent, "removal with a read-only module cache: %+v %v", m, err)
 }
