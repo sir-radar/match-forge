@@ -220,7 +220,7 @@ func TestLocalToolchainCachesAndPrimaryEnvCopyAreRegenerable(t *testing.T) {
 	git(t, repo, "commit", "-q", "-am", "ignore local output")
 	git(t, repo, "push", "-q", "origin", "main")
 	git(t, worktree, "checkout", "-q", "--detach", "origin/main")
-	for _, cache := range []string{"go-cache", "go-mod-cache", "uv-cache", "golangci-lint-cache", "venv"} {
+	for _, cache := range []string{"go-cache", "go-mod-cache", "uv-cache", "golangci-lint-cache", "venv", "logs", "tmp"} {
 		write(t, filepath.Join(worktree, ".local", cache, "entry"), 64)
 	}
 	must(t, os.WriteFile(filepath.Join(repo, ".env"), []byte("KEY=value\n"), 0o600))
@@ -239,9 +239,9 @@ func TestLocalToolchainCachesAndPrimaryEnvCopyAreRegenerable(t *testing.T) {
 	r = assess()
 	expect(t, r.Classification == ReviewRequired && strings.Contains(strings.Join(r.Reasons, " "), ".env"), "a changed .env was treated as a copy: %+v", r)
 
-	// Logs and other .local content remain task evidence that needs review.
+	// Other .local content, such as sync runs, remains task evidence that needs review.
 	must(t, os.WriteFile(filepath.Join(worktree, ".env"), []byte("KEY=value\n"), 0o600))
-	write(t, filepath.Join(worktree, ".local", "logs", "check.log"), 64)
+	write(t, filepath.Join(worktree, ".local", "sync-runs", "run.json"), 64)
 	r = assess()
-	expect(t, r.Classification == ReviewRequired && strings.Contains(strings.Join(r.Reasons, " "), ".local/logs/"), "task logs were treated as regenerable: %+v", r)
+	expect(t, r.Classification == ReviewRequired && strings.Contains(strings.Join(r.Reasons, " "), ".local/sync-runs/"), "sync runs were treated as regenerable: %+v", r)
 }

@@ -15,14 +15,17 @@ import (
 )
 
 // Regenerable ignored output that a worktree removal may discard. Anything else
-// that Git ignores (for example `.local/logs` or other `.local` task evidence)
-// needs owner review. The `.local` caches are the ones scripts/toolchain.sh
-// points the toolchain at; lock files and content keys rebuild them exactly.
+// that Git ignores (for example `.local/sync-runs` or other `.local` task
+// evidence) needs owner review. The `.local` caches are the ones
+// scripts/toolchain.sh points the toolchain at; lock files and content keys
+// rebuild them exactly. The owner decided on 2026-11-18 that worktree command
+// logs (`.local/logs`) and scratch files (`.local/tmp`) are disposable.
 var regenerableIgnored = []string{
 	"node_modules/", "web/node_modules/", ".venv/", "target/", ".next/", "web/.next/",
 	".pytest_cache/", ".mypy_cache/", ".ruff_cache/", "__pycache__/", ".tools/", ".hypothesis/",
 	".local/bin/", ".local/dist/", ".local/go-cache/", ".local/go-mod-cache/", ".local/uv-cache/",
 	".local/golangci-lint-cache/", ".local/tool-build-cache/", ".local/tool-mod-cache/", ".local/venv/",
+	".local/logs/", ".local/tmp/",
 	".fallow/", "web/test-results/", "web/playwright-report/",
 	"web/tsconfig.tsbuildinfo", "web/next-env.d.ts", ".coverage",
 }

@@ -181,8 +181,10 @@ Git lists an ignored `.local/` as one entry, so Storage Management judges its
 children one by one. The toolchain caches that `scripts/toolchain.sh` places
 there (`go-cache`, `go-mod-cache`, `uv-cache`, `golangci-lint-cache`,
 `tool-build-cache`, `tool-mod-cache`), `.local/venv`, `.local/bin` and
-`.local/dist` are regenerable. Everything else under `.local/` (for example
-`logs`, `tmp`, `sync-runs`, `reports` and `backup-staging`) still needs review.
+`.local/dist` are regenerable. The owner decided on 2026-11-18 that a
+worktree's command logs (`.local/logs`) and scratch files (`.local/tmp`) are
+disposable too. Everything else under `.local/` (for example `sync-runs`,
+`reports` and `backup-staging`) still needs review.
 A worktree `.env` that is byte-identical to the primary checkout's `.env` is a
 copy, not unique content; a `.env` that differs still needs review.
 
