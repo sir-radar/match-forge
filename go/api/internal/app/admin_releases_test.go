@@ -274,8 +274,9 @@ const releaseObservabilityState = `{
      "migration_analysis": {"202611200300": {"detected_effect": "BEHAVIOR_CHANGE", "immediate_data_change": false, "runtime_behavior_change": true,
        "findings": [%[2]s]}},
      "timings": {"PREPARE": 312.4, "ASSESS": 2.1},
+     "build_preparation": {"reused": true, "stages_seconds": {"next_build": 42, "artifact_checks": 0}},
      "backup_point": {"snapshot_id": "s", "bytes": 30341515266, "restore_rehearsal": {"status": "PASS", "duration_seconds": 400.5, "mode": "STAGED_PARALLEL", "jobs": 4, "fallback": null},
-       "timings": {"dump_and_upload_seconds": 300.1, "stage_and_checksum_seconds": 250.2, "archive_list_seconds": 0.4, "restore_seconds": 400.5,
+       "timings": {"dump_and_upload_seconds": 300.1, "stage_and_checksum_seconds": 250.2, "archive_list_seconds": 0.4, "restore_seconds": 400.5, "cleanup_seconds": 0, "retention_and_copy_seconds": 9.2,
          "restore_plan": {"mode": "STAGED_PARALLEL", "jobs": 4, "reason": null, "archive_bytes": 30341515266, "free_bytes": 257000000000, "required_bytes": 121000000000}}},
      "duration_seconds": 1500.2}
   ]
@@ -320,8 +321,26 @@ func assertTimingProjection(t *testing.T, record ReleaseRecord) {
 	if record.Timings["PREPARE"] != 312.4 || *record.DurationSeconds != 1500.2 {
 		t.Fatalf("step timings not projected: %+v", record.Timings)
 	}
+	if record.BuildPreparation == nil || !record.BuildPreparation.Reused || record.BuildPreparation.StagesSeconds["next_build"] != 42 {
+		t.Fatalf("build preparation not projected: %+v", record.BuildPreparation)
+	}
+	want := &ReleaseBackupTimings{
+		DumpAndUploadSeconds:    new(300.1),
+		StageAndChecksumSeconds: new(250.2),
+		ArchiveListSeconds:      new(0.4),
+		RestoreSeconds:          new(400.5),
+		CleanupSeconds:          new(0.0),
+		RetentionAndCopySeconds: new(9.2),
+		RestorePlan: &ReleaseRestorePlan{
+			Mode:          "STAGED_PARALLEL",
+			Jobs:          4,
+			ArchiveBytes:  30341515266,
+			FreeBytes:     257000000000,
+			RequiredBytes: 121000000000,
+		},
+	}
 	point := record.BackupPoint
-	if point.Timings == nil || point.Timings.RestorePlan.Jobs != 4 || point.RestoreRehearsal.Mode != "STAGED_PARALLEL" || point.Timings.ChecksumReadSeconds != nil {
-		t.Fatalf("backup timings not projected: %+v", point.Timings)
+	if !reflect.DeepEqual(point.Timings, want) || point.RestoreRehearsal.Mode != "STAGED_PARALLEL" {
+		t.Fatalf("backup timings not projected: %+v", point)
 	}
 }

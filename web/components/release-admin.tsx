@@ -1,15 +1,23 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
-import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabel, effectLabel, gateLabel, releaseStateLabel, requestBuildCachePrune, restoreModeLabel, seconds, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabel, effectLabel, gateLabel, releaseStateLabel, requestBuildCachePrune, requestReleaseRetry, restoreModeLabel, seconds, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
 const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
 const gb = (value: number) => `${(value / 1_000_000_000).toLocaleString("en-GB", { maximumFractionDigits: 2 })} GB`;
-const ACTIVE = new Set(["PENDING", "WAITING_CI", "PREPARING", "ASSESSING", "BACKING_UP", "MIGRATING", "DEPLOYING", "VERIFYING", "BLOCKED", "BLOCKED_ENVIRONMENT"]);
+const BUILD_STAGES = [
+  ["checkout", "Source checkout"],
+  ["python_environment", "Python environment"],
+  ["go_build", "Go build"],
+  ["web_dependencies", "Web dependencies"],
+  ["next_build", "Next.js build"],
+  ["artifact_checks", "Artifact checks"],
+] as const;
+const ACTIVE = new Set(["PENDING", "WAITING_CI", "CI_PENDING", "RETRYING", "PREPARING", "ASSESSING", "BACKING_UP", "MIGRATING", "DEPLOYING", "VERIFYING", "BLOCKED", "BLOCKED_ENVIRONMENT"]);
 
 export function ReleaseAdmin({ page = 1, initial, initialError = null, createSource, requestPrune = requestBuildCachePrune }: { page?: number; initial: ReleaseView | null; initialError?: string | null; createSource?: Parameters<typeof watchReleases>[3]; requestPrune?: typeof requestBuildCachePrune }) {
   const [view, setView] = useState(initial), [error, setError] = useState(initialError);
@@ -39,7 +47,7 @@ function RunningVersion({ view }: { view: ReleaseView }) {
       <div><dt>Deployed release</dt><dd><code>{shortSha(running?.sha)}</code> · {running?.release_id ?? "None"}{running && !running.verified && " · not yet verified"}</dd></div>
       <div><dt>Migration version</dt><dd>{running?.migration_version ?? "Not recorded"}</dd></div>
       <div><dt>Deployed at</dt><dd>{date(running?.deployed_at)}</dd></div>
-      <div><dt>Latest merged commit</dt><dd><code>{shortSha(latest?.sha)}</code>{latest && ` · ${releaseStateLabel(latest.state)}`}</dd></div>
+      <div><dt>Latest merged commit</dt><dd><code>{shortSha(latest?.sha)}</code>{latest && ` · ${statusLabel(latest)}`}</dd></div>
       <div><dt>Release agent</dt><dd>{agent.health === "STALE" ? <strong>Stale — last cycle {date(agent.last_cycle_at)}</strong> : `Last cycle ${date(agent.last_cycle_at)}`}{agent.remote === "UNAVAILABLE" && " · GitHub unreachable, retrying"}</dd></div>
     </dl>
     {agent.message && <p role="status">{agent.message}</p>}
@@ -52,10 +60,14 @@ function GateList({ record }: { record: ReleaseRecord }) {
   </ul>;
 }
 
+function statusLabel(record: ReleaseRecord) {
+  return record.state === "FAILED" && record.retry_action?.reason ? "Intervention required" : releaseStateLabel(record.state);
+}
+
 function ActiveRelease({ record }: { record: ReleaseRecord }) {
   return <section className={panel} aria-labelledby="release-active">
     <h2 id="release-active">Release in progress: {shortSha(record.sha)}</h2>
-    <p role="status">{releaseStateLabel(record.state)}{record.blocked_reason ? ` — ${record.blocked_reason}` : ""}</p>
+    <p role="status">{statusLabel(record)} · {stepLabel(record.state === "CI_PENDING" ? "CI" : record.step)}{record.blocked_reason ? ` — ${record.blocked_reason}` : ""}</p>
     {record.state === "BLOCKED_ENVIRONMENT" && <p>Deployment is paused while the previous release keeps serving.</p>}
     {record.next_attempt_at && <p>Automatic retry {record.attempts} scheduled for {date(record.next_attempt_at)}.</p>}
     <GateList record={record} />
@@ -64,17 +76,58 @@ function ActiveRelease({ record }: { record: ReleaseRecord }) {
 
 function hasReleaseFacts(record: ReleaseRecord) {
   return Boolean(record.environment || record.added_migrations?.length || record.backup_point ||
-    record.timings || record.duration_seconds !== undefined || record.gates.recovery === "FORWARD_RECOVERY_REQUIRED");
+    record.build_preparation || record.timings || record.duration_seconds !== undefined || record.gates.recovery === "FORWARD_RECOVERY_REQUIRED");
 }
 
 function ReleaseDetail({ record }: { record: ReleaseRecord }) {
-  if (!hasReleaseFacts(record) && !record.outcome) return null;
+  if (!hasReleaseFacts(record) && !record.outcome && !record.ci_detail && !record.ci_workflow && !record.retry && !record.retry_action?.token) return null;
   return <section className={panel} aria-labelledby="release-detail">
-    <h2 id="release-detail">Latest release: <code>{shortSha(record.sha)}</code> · {releaseStateLabel(record.state)}</h2>
-    {record.outcome && <p>{record.outcome}</p>}
+    <h2 id="release-detail">Latest release: <code>{shortSha(record.sha)}</code> · {statusLabel(record)}</h2>
+    <p role="status">{record.outcome ?? record.blocked_reason ?? record.ci_detail}</p>
+    <ReleaseAttempt record={record} />
     <ReleaseFacts record={record} />
     {record.backup_point && <RestoreComparison comparison={record.restore_comparison} />}
   </section>;
+}
+
+function ReleaseAttempt({ record }: { record: ReleaseRecord }) {
+  const { retry, retry_action: action, ci_workflow: ci } = record;
+  return <>
+    {ci?.run_id && <p>CI workflow {ci.run_id} · attempt {ci.attempt} · checked {date(ci.checked_at)}</p>}
+    {retry && <p>Retry requested by {retry.trigger === "ADMIN" ? "Admin" : "CI rerun"} · {date(retry.requested_at)}</p>}
+    {["FAILED", "ROLLED_BACK"].includes(record.state) && <p>Last stage: {stepLabel(record.step)}</p>}
+    {action?.token ? <RetryRelease key={action.token} record={record} token={action.token} />
+      : action?.reason && ["CI_FAILED", "CI_PENDING", "BLOCKED", "BLOCKED_ENVIRONMENT", "FAILED", "ROLLED_BACK"].includes(record.state) &&
+        <p>Retry unavailable. {action.reason !== record.blocked_reason && action.reason}</p>}
+  </>;
+}
+
+function RetryRelease({ record, token }: { record: ReleaseRecord; token: string }) {
+  const pending = useRef<AbortController | null>(null);
+  const [message, setMessage] = useState<{ error: string | null } | null>(null);
+  const [sending, setSending] = useState(false);
+  useEffect(() => () => pending.current?.abort(), []);
+  async function submit() {
+    if (pending.current !== null) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setSending(true);
+    setMessage(null);
+    const error = await requestReleaseRetry(record, token, controller.signal);
+    if (controller.signal.aborted) return;
+    if (error) pending.current = null;
+    setMessage({ error });
+    setSending(false);
+  }
+  const label = sending ? "Requesting retry…" : message?.error === null ? "Retry queued" : "Retry";
+  const accessibleLabel = label === "Retry" ? `Retry release ${shortSha(record.sha)}` : `${label} for release ${shortSha(record.sha)}`;
+  return <div>
+    <button type="button" className="mf-button" aria-label={accessibleLabel} disabled={sending || message?.error === null} onClick={submit}>
+      {label}
+    </button>
+    {message?.error ? <p role="alert">{message.error}</p>
+      : message && <p role="status">Retry queued for the release agent.</p>}
+  </div>;
 }
 
 function ReleaseFacts({ record }: { record: ReleaseRecord }) {
@@ -82,6 +135,7 @@ function ReleaseFacts({ record }: { record: ReleaseRecord }) {
     {record.environment && <EnvironmentReadiness record={record} />}
     {Boolean(record.added_migrations?.length) && <MigrationSafety record={record} />}
     {record.backup_point && <BackupTimeline point={record.backup_point} />}
+    {record.build_preparation && <BuildPreparation preparation={record.build_preparation} />}
     {record.timings && <StepTimings record={record} />}
     {record.duration_seconds !== undefined && <p>Discovery to finish: {seconds(record.duration_seconds)} (includes waiting for CI and blocked time).</p>}
     {record.gates.recovery === "FORWARD_RECOVERY_REQUIRED" && <p role="alert">Application rollback is unsafe on this schema; the next merged fix is released automatically.</p>}
@@ -135,12 +189,28 @@ function BackupTimeline({ point }: { point: ReleaseBackupPoint }) {
     <h3>Release point</h3>
     <dl className="grid gap-3 sm:grid-cols-3">
       <div><dt>Dump and encrypted upload</dt><dd>{seconds(timings.dump_and_upload_seconds)}{point.bytes !== undefined && ` · ${gb(point.bytes)}`}</dd></div>
-      <div><dt>Checksum verification</dt><dd>{timings.stage_and_checksum_seconds !== undefined ? `${seconds(timings.stage_and_checksum_seconds)} · one read, staged for restore` : seconds(timings.checksum_read_seconds)}</dd></div>
+      <div><dt>{timings.checksum_read_seconds !== undefined && timings.archive_list_seconds === undefined ? "Checksum and archive listing" : "Checksum verification"}</dt><dd>{timings.stage_and_checksum_seconds !== undefined ? `${seconds(timings.stage_and_checksum_seconds)} · one read, staged for restore` : seconds(timings.checksum_read_seconds)}</dd></div>
       {timings.archive_list_seconds !== undefined && <div><dt>Archive listing</dt><dd>{seconds(timings.archive_list_seconds)}</dd></div>}
       {rehearsal && <div><dt>Restore rehearsal</dt><dd><RehearsalTiming rehearsal={rehearsal} /></dd></div>}
+      {timings.cleanup_seconds !== undefined && <div><dt>Staging and stale resource cleanup</dt><dd>{seconds(timings.cleanup_seconds)}</dd></div>}
+      {timings.retention_and_copy_seconds !== undefined && <div><dt>Retention and backup copies</dt><dd>{seconds(timings.retention_and_copy_seconds)}</dd></div>}
     </dl>
     {plan?.reason && <p>Serial restore used: {plan.reason}</p>}
     {rehearsal?.fallback && <p>{rehearsal.fallback}</p>}
+  </div>;
+}
+
+function BuildPreparation({ preparation }: { preparation: NonNullable<ReleaseRecord["build_preparation"]> }) {
+  const stages = BUILD_STAGES.filter(([key]) => preparation.stages_seconds[key] !== undefined);
+  return <div>
+    <h3>Build preparation</h3>
+    <p>{preparation.reused ? "Reused a verified build for this commit." : "Built for this commit."}</p>
+    {stages.length > 0 && <>
+      {preparation.reused && <p>Timings from the original build.</p>}
+      <dl className="grid gap-2 sm:grid-cols-2">
+        {stages.map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{seconds(preparation.stages_seconds[key])}</dd></div>)}
+      </dl>
+    </>}
   </div>;
 }
 
@@ -243,7 +313,7 @@ function ReleaseHistory({ releases, pagination, latestId }: Pick<ReleaseView, "r
       <thead><tr><th scope="col">Commit</th><th scope="col">State</th><th scope="col">Gates</th><th scope="col">Backup</th><th scope="col">Outcome</th></tr></thead>
       <tbody>{releases.map((record) => <tr key={record.release_id}>
         <th scope="row"><code>{shortSha(record.sha)}</code>{record.pull_request && <p><a href={record.pull_request.url}>PR #{record.pull_request.number}</a></p>}<p>{date(record.discovered_at)}</p></th>
-        <td>{releaseStateLabel(record.state)}{record.risk && <p>Risk {record.risk.toLowerCase()}</p>}</td>
+        <td>{statusLabel(record)}{record.risk && <p>Risk {record.risk.toLowerCase()}</p>}</td>
         <td><GateList record={record} /></td>
         <td>{record.backup_requirement && <p>{backupRequirementLabel(record.backup_requirement)}</p>}
           {record.backup_point ? <>{record.backup_point.destination} · <code>{shortSha(record.backup_point.snapshot_id)}</code>
@@ -263,6 +333,7 @@ function ReleaseHistory({ releases, pagination, latestId }: Pick<ReleaseView, "r
 function HistoryOutcome({ record, showDetails }: { record: ReleaseRecord; showDetails: boolean }) {
   return <>
     {record.blocked_reason ?? record.outcome ?? record.ci_detail ?? ""}
+    {showDetails && <ReleaseAttempt record={record} />}
     {record.duration_seconds !== undefined && <p>Release duration: {seconds(record.duration_seconds)}</p>}
     {showDetails && hasReleaseFacts(record) && <details className="mt-2">
       <summary className="cursor-pointer font-semibold">Release details<span className="sr-only"> for {shortSha(record.sha)}</span></summary>

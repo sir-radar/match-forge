@@ -113,17 +113,26 @@ approval, commands or restarts. A launchd job runs one cycle a minute. A file
 lock serializes cycles, and the state, append-only ledger and logs live in
 `.local/release-agent/` of the operating workspace.
 
-Each cycle fetches `main` into a private mirror and records every new
-first-parent commit, so release history is never lost. It deploys the newest
-commit whose required CI checks passed for that exact SHA and marks older
-pending commits superseded. Newer merges queue until the running release
-finishes. GitHub or network outages are recorded and retried. A release
-interrupted by a crash or host restart resumes at its recorded step because
-every step is idempotent.
+Each cycle fetches `main` into a private mirror and records first-parent
+commits. The agent checks the newest push run of `ci.yml` for each eligible
+merged SHA, then checks the required jobs in that run's latest attempt.
+It records the workflow run ID, attempt, check time and result on the release.
+A failed check stays eligible for reconciliation. A queued or running rerun
+is `CI_PENDING`. When it passes, the same release ID resumes automatically.
+The agent waits for GitHub after a temporary outage and rechecks commit identity
+and CI before the first migration or service switch.
+
+The newest validated merge can supersede older pending releases. Once a
+migration or service switch starts, the agent finishes that release or its
+recovery before starting a newer one. A restart during migration checks the
+ledger. If any expected version is still pending, the agent records a migration
+failure and follows the existing recovery procedure. It resumes deployment if
+the ledger proves every expected version landed. State written by this agent
+requires a version-2-aware agent, including for the supervisor's fallback.
 
 | Step | What runs | On failure |
 | --- | --- | --- |
-| CI | Required check runs for the merged SHA (`required_checks`) | Waits while pending; a failed check fails that commit |
+| CI | Latest push workflow attempt and required jobs (`required_checks`) for the exact merged SHA | Records `CI_FAILED` or `CI_PENDING` and checks again next cycle |
 | Prepare | Build-variable check, then `prepare_release.sh` from the mirror; writes `.build/authorization.json` | Missing configuration blocks (`BLOCKED_ENVIRONMENT`); a failed build is set aside and retried with backoff, then fails |
 | Assess | `release_risk` with the merged PR as the code review; migration ledger check; runtime-variable check | Undeclared or understated migrations fail; an unexplained ledger or missing configuration blocks |
 | Backup | Encrypted, checksum-verified release point when migrations exist | Blocks while no destination is reachable or a capacity limit holds |
@@ -131,20 +140,24 @@ every step is idempotent.
 | Deploy | Points `current` at the release and restarts both services | Retries, then recovers as below |
 | Verify | `/readyz`, API `/version` and web `/api/version` report the SHA and release ID | Rolls back when safe, otherwise requires a forward fix |
 
-Each build starts from a fresh clone of the merged commit. The uv, Go module
-and Go build caches and the Cargo target directory are shared by every
-release in `RELEASES_ROOT/.cache` (`MATCHFORGE_CACHE_ROOT`). pnpm and Cargo
-already download into their global stores. A build therefore downloads and
-compiles only new or changed dependencies, as each lockfile (`uv.lock`,
-`go.sum`, `pnpm-lock.yaml`, `Cargo.lock`) requires, and verifies every
-download against it. Go and Cargo key cached builds by their inputs, so a
-shared cache cannot change what is built. The Next.js build cache is not
-shared. Webpack keys it to absolute paths, and each release builds in its own
-directory, so a seeded cache missed: a rehearsal compiled in 6.2 s cold and
-5.9 s seeded. After the build the release drops `.next/cache/webpack`, `swc`
-and `.tsbuildinfo`, about 133 MB the server never reads, and keeps
-`.previewinfo` and `.rscinfo`, which hold the build's keys. Development
-checkouts keep their own caches in `.local/`, `target/` and `web/.next/`.
+Each build checks out the exact merged commit. The uv, Go module and Go build
+caches are shared by releases in `RELEASES_ROOT/.cache`
+(`MATCHFORGE_CACHE_ROOT`). pnpm uses its content-addressable store. Frozen
+dependency installation and Go's input-keyed compiler cache handle
+invalidation. Python runs from the locked environment and compiles bytecode as
+modules are imported. Preparation builds the Go API, Go storage tool and
+Next.js app. The Python distribution and Rust workspace builds run in CI when
+applicable. The operating services use the locked Python environment and the
+Go and Next.js outputs. The previous release's agent runs the first
+preparation after this change merges. The optimized preparation applies once
+that release becomes current.
+
+Webpack keys its cache to absolute paths, and each release builds in its own
+directory. The earlier cache-seeding test compiled in 6.2 s cold and 5.9 s
+seeded. After each build the release drops `.next/cache/webpack`, `swc` and
+`.tsbuildinfo` (about 133 MB), and keeps `.previewinfo` and `.rscinfo`, which
+hold the build's keys. Development checkouts keep their own caches in
+`.local/`, `target/` and `web/.next/`.
 
 The shared caches are not pruned automatically. Admin → Releases → Build
 caches shows their sizes, measured every ten minutes, and can clear any of
@@ -157,17 +170,21 @@ release build its downloads and compilation again, and affects no data.
 After a release is verified, the agent adds each pull request it shipped
 to `.local/release-agent/released-pulls.json`: number, branch, final commit,
 merge commit and release ID. A merge that was superseded counts as shipped
-with the next later merge that succeeds. A failed merge is never listed. Pull
-request details that GitHub cannot return yet are added in a later cycle.
-Storage cleanup reads the file to remove those pull requests' worktrees,
-temporary dumps and Compose containers
+with the next later merge that succeeds. A failed release or a superseded
+merge with an unresolved CI failure stays off the list. The agent retries
+publishing when GitHub has not returned the PR details yet. Storage cleanup
+reads the file to remove those pull requests' worktrees, temporary dumps and
+Compose containers
 ([storage lifecycle](storage-lifecycle.md#deployed-pull-requests)).
 
 A failed or blocked step is never recorded as successful. Admin → Releases
 streams the state over Server-Sent Events: running version, latest merge,
 gate results, retries, rollback outcomes, backup points and recovery
-readiness. For the latest merge it also shows configuration readiness (missing
-variable names, affected services and how to fix them, never values), each
+readiness. Build preparation shows the timings for checkout, the locked Python
+environment, the Go build, web dependencies, Next.js and artifact checks. A
+verified same-commit reuse shows the original build timings. For the latest
+merge it also shows configuration readiness (missing variable names, affected
+services and how to fix them, never values), each
 migration's declared and detected effect with its backup policy and
 compatibility, the release point's per-stage timings, restore mode and worker
 count, per-step timings, and duration from detection to finish. The API compares each
@@ -178,8 +195,46 @@ response. The comparison shows both archive sizes because restore times also
 depend on archive contents and host load. A checksum-only point, a failed or
 untimed restore, and a point without a comparable earlier rehearsal each have
 an explicit unavailable state. Open a release's details in History to see its
-recorded configuration, migration safety and per-step timings. Admin is read-only
-for releases.
+recorded configuration, migration safety and per-step timings.
+
+Retry is available for failed builds, builds waiting for automatic retry, and
+code-only releases whose previous version was restored and verified. Admin
+queues a request for the same release ID (`POST /v1/admin/releases/retry`).
+The agent accepts each request once under its release lock and runs current CI
+and the regular release steps again. The release stream reports the trigger,
+stage and outcome. A failed migration, failed rollback, unsafe forward
+recovery or blocked safety check displays the reason Retry is unavailable.
+Fix missing prerequisites through their existing procedures. Normal releases
+and CI reruns continue without an Admin action.
+
+#### Preparation benchmark and artifact reuse
+
+A same-host warm-cache pair on commit `0548e4a6` timed the previous preparation
+at 269.78 s and the optimized preparation at 132.82 s (50.8% faster). Both runs
+used temporary release and runtime directories. The optimized run measured
+1 s checkout, 33 s Python environment (including the import check), 5 s Go,
+11 s web dependency installation, 82 s Next.js and less than 1 s artifact
+checks at the timing resolution. Runner CPU time (user plus system) fell from
+185.73 s to 80.67 s. This pair measures preparation only, with one observation
+per revision. The operating release of PR #345 took 322.0 s
+to prepare and 354.5 s from discovery to verified health.
+
+Prepared builds are reused for the same SHA and build configuration. The
+agent verifies the manifest before reusing a build and before pending
+migrations. New manifests include the Next.js build ID alongside the Go
+binaries and build timestamp. An invalid candidate is rebuilt while the
+serving release stays in place.
+
+Skipping final builds on documentation-only and component-only merges
+requires cross-commit reuse. The Go binary embeds the commit and dependency
+lock hash. The Next.js build ID and version route embed the commit too.
+Cross-commit reuse would require the release record to bind the CI-approved
+release SHA to each separately verified artifact. Each artifact would need
+its source SHA, checked file digests, and a fingerprint covering its source
+and shared inputs, build configuration, lockfiles, toolchain, and platform.
+Service verification would check the release SHA and separately verify the
+artifact identities against that record. Exact-commit builds remain required
+until that contract and portable-artifact verification are in place.
 
 ### Environment configuration
 
@@ -327,8 +382,14 @@ Staged archives, rehearsal containers (labelled per workspace) and stale Restic
 locks are removed before each point and on idle cycles, so an interrupted
 cycle, a crash or a host restart leaves nothing behind for long. The agent
 turns launchd's SIGTERM into a normal exit so its own cleanup runs. Each point
-records per-stage timings (dump and upload, checksum or staging, listing,
-restore), the restore plan and the mode and worker count used.
+records archive capture and encrypted upload, checksum verification, archive
+listing, and restore timings. Streamed checksum verification and archive listing
+run together and share one duration. The restore duration includes isolated
+container startup and teardown. Staging and stale-resource cleanup are timed
+separately from retention and backup copies. Older records omit stages that were
+not measured. Compare measured releases by strategy, archive size, and worker
+count, using the release ledger and Admin → Releases. Use disposable benchmark
+runs to compare candidate settings on identical data.
 
 Restore reuse is not adopted. Treating a rehearsal of a point taken within the
 previous 24 hours as evidence for a new high-risk migration would prove only
@@ -346,6 +407,30 @@ upload, unchanged, took 196.8 s. The
 [benchmark record](../evidence/release-rehearsal-benchmark-2026-11-17.json)
 holds the figures; `scripts/benchmark_release_rehearsal.py` reproduces them
 without touching the operating database.
+
+A follow-up tuning test used the repository's rehearsal benchmark with
+PostgreSQL 18.6, eight tables of 500,000 rows, a 1.36 GB disposable database,
+a 749.8 MB uncompressed custom archive and a fresh encrypted Restic
+repository. Docker reported eight CPUs and 8.4 GB of memory. The tuned runs
+set `maintenance_work_mem` through `PGOPTIONS` for the `pg_restore` sessions.
+Dump and encrypted upload took 144.6 s. All four rehearsals used
+the same snapshot and verified the full checksum, table count and Goose
+ledger. Each configuration ran once. The runner took 1,015.8 s including
+seeding and cleanup.
+
+| Rehearsal | Maintenance memory | Checksum or staging | Archive listing | Restore | Verify and rehearse |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Serial streamed | 64 MB | 16.0 s | Included | 239.6 s | 256.4 s |
+| Serial streamed | 256 MB | 41.9 s | Included | 184.1 s | 227.4 s |
+| Staged, four workers | 64 MB | 4.9 s | 0.2 s | 75.1 s | 80.9 s |
+| Staged, four workers | 256 MB | 7.3 s | 0.4 s | 91.4 s | 99.8 s |
+
+Raising maintenance memory slowed the staged gate by 23.4%. The serial
+total was 11.3% faster, but checksum time varied substantially. Keep the
+default settings and the uncompressed custom format. The test archive is
+smaller than the operating archive and the dump and encrypted upload ran as
+one pipeline, so the figures cannot isolate encryption from storage I/O.
+The prior 32.5 GB matched benchmark remains the operating-scale comparison.
 
 On 18 November 2026, five real releases after PR #323 completed automatically.
 The two migrations were detected as `BEHAVIOR_CHANGE` and had reviewed

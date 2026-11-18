@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ReleaseAdmin } from "@/components/release-admin";
 import { parseReleaseView, type ReleaseView } from "@/lib/releases";
 
@@ -23,7 +23,57 @@ function fakeSource() {
 }
 
 describe("release Admin", () => {
-  it("shows the running build, blocked gates, recovery readiness and history without any release control", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("queues one retry and follows the deployment over the existing release stream", async () => {
+    const token = "a".repeat(32);
+    const candidate = { ...blocked, state: "FAILED", step: "PREPARE", blocked_reason: null,
+      outcome: "Build failed.", retry_action: { token } };
+    const initial = { ...view(), latest_merged: candidate, releases: [candidate] };
+    const { source, emit } = fakeSource();
+    const request = vi.fn(async () => new Response(null, { status: 202 }));
+    vi.stubGlobal("fetch", request);
+    render(<ReleaseAdmin initial={initial} createSource={() => source} />);
+    const retry = screen.getByRole("button", { name: /Retry release/ });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(await screen.findByText("Retry queued for the release agent.")).toBeVisible();
+    expect(retry).toBeDisabled();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith("/admin/api/releases/retry", expect.objectContaining({
+      body: JSON.stringify({ release_id: candidate.release_id, sha: candidate.sha, request_id: token }),
+    }));
+
+    const restarted = { ...candidate, state: "DEPLOYING", step: "DEPLOY", outcome: null,
+      retry_action: { reason: "Release in progress." },
+      retry: { trigger: "ADMIN", requested_at: "2026-11-17T10:10:00Z", request_id: token },
+      ci_workflow: { run_id: 42, attempt: 2, checked_at: "2026-11-17T10:11:00Z" } };
+    act(() => emit({ ...initial, latest_merged: restarted, releases: [restarted] }));
+    expect(screen.getByText("Deploying · Deploy and restart")).toBeVisible();
+    expect(screen.getByText(/CI workflow 42 · attempt 2/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Retry release/ })).toBeNull();
+
+    const deployed = { ...restarted, state: "SUCCEEDED", step: "VERIFY", outcome: "Health verified." };
+    act(() => emit({ ...initial, latest_merged: deployed, releases: [deployed] }));
+    expect(screen.getByRole("heading", { name: /Latest release.*Deployed/ })).toBeVisible();
+  });
+
+  it("keeps an eligible request retryable after a transport failure", async () => {
+    const candidate = { ...blocked, state: "FAILED", step: "PREPARE", blocked_reason: null,
+      outcome: "Build failed.", retry_action: { token: "a".repeat(32) } };
+    const request = vi.fn().mockRejectedValueOnce(new TypeError("offline")).mockResolvedValueOnce(new Response(null, { status: 202 }));
+    vi.stubGlobal("fetch", request);
+    render(<ReleaseAdmin initial={{ ...view(), latest_merged: candidate, releases: [candidate] }} createSource={() => fakeSource().source} />);
+    const retry = screen.getByRole("button", { name: /Retry release/ });
+    fireEvent.click(retry);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Retry could not be confirmed");
+    expect(retry).toBeEnabled();
+    fireEvent.click(retry);
+    expect(await screen.findByText("Retry queued for the release agent.")).toBeVisible();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows a blocked backup gate without offering a retry", () => {
     const { source } = fakeSource();
     render(<ReleaseAdmin initial={view()} createSource={() => source} />);
     expect(screen.getByText(/matches the deployed release/)).toBeVisible();
@@ -68,6 +118,22 @@ describe("release Admin", () => {
     disclosure.open = true;
     expect(row.getByText("Build: 4 min 48 s")).toBeVisible();
     expect(row.getByText(/Discovery to finish: 6 min 0 s/)).toBeVisible();
+  });
+
+  it("shows timings for a reused build and rejects a malformed duration", () => {
+    const { source, emit } = fakeSource();
+    const initial = view();
+    const latest = { ...blocked, build_preparation: { reused: true, stages_seconds: { next_build: 42, artifact_checks: 0 } } };
+    render(<ReleaseAdmin initial={initial} createSource={() => source} />);
+    expect(screen.queryByRole("heading", { name: "Build preparation" })).toBeNull();
+    act(() => emit({ ...initial, latest_merged: latest }));
+    expect(screen.getByText("Reused a verified build for this commit.")).toBeVisible();
+    expect(screen.getByText("Timings from the original build.")).toBeVisible();
+    expect(screen.getByText("Next.js build")).toBeVisible();
+    expect(screen.getByText("42 s")).toBeVisible();
+    act(() => emit({ ...initial, latest_merged: { ...latest, build_preparation: { reused: true, stages_seconds: { next_build: -1 } } } }));
+    expect(screen.getByRole("alert")).toHaveTextContent("incompatible");
+    expect(screen.getByText("42 s")).toBeVisible();
   });
 
   it("applies server-sent updates and reports incompatible ones", () => {
@@ -162,7 +228,7 @@ describe("release Admin", () => {
     };
     const restored = { ...blocked, state: "SUCCEEDED", blocked_reason: null, outcome: "Started and verified API and web.", added_migrations: [202611200400], backup_requirement: "VERIFIED_RESTORE", timings: { BACKUP: 900 },
       backup_point: { ...point, restore_rehearsal: { status: "PASS", duration_seconds: 400, mode: "STAGED_PARALLEL", jobs: 4 },
-        timings: { dump_and_upload_seconds: 300, stage_and_checksum_seconds: 250, archive_list_seconds: 0.6, restore_seconds: 400 } },
+        timings: { dump_and_upload_seconds: 300, stage_and_checksum_seconds: 250, archive_list_seconds: 0.6, restore_seconds: 400, cleanup_seconds: 0, retention_and_copy_seconds: 9.2 } },
       restore_comparison: comparison,
     };
     const older = { ...restored, release_id: "r1", sha: "d".repeat(40), outcome: "Earlier release verified.", restore_comparison: { status: "NO_COMPARABLE_BASELINE", current: { ...comparison.current, sha: "d".repeat(40) } } };
@@ -173,6 +239,8 @@ describe("release Admin", () => {
     expect(details.getByText(/6 min 40 s · Staged archive, parallel restore · 4 workers/)).toBeVisible();
     expect(details.getByText(/4 min 10 s · one read, staged for restore/)).toBeVisible();
     expect(details.getByText("0.6 s")).toBeVisible();
+    expect(details.getByText("Staging and stale resource cleanup").nextElementSibling).toHaveTextContent("0 s");
+    expect(details.getByText("Retention and backup copies").nextElementSibling).toHaveTextContent("9.2 s");
     expect(screen.getByText(/20 min 41 s previously/)).toHaveTextContent("67.8% faster");
     expect(screen.getByText("No earlier verified rehearsal with the same backup scope.")).toBeVisible();
     expect(screen.getByText("Started and verified API and web.")).toBeVisible();

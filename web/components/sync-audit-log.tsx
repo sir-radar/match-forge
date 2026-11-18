@@ -13,9 +13,9 @@ import { durationLabel, formatTime, plural, runLabel, runSummary, STATUS_LABELS,
 // operator reading history keeps their page, filters and scroll position.
 
 export type AuditFilters = { status: string; window: string; q: string; type: string; page_size: string };
-export const DEFAULT_AUDIT_FILTERS: AuditFilters = { status: "", window: "", q: "", type: "", page_size: "25" };
+const DEFAULT_AUDIT_FILTERS: AuditFilters = { status: "", window: "", q: "", type: "", page_size: "25" };
 
-export function auditQuery(filters: AuditFilters, defaults: Record<string, string> = {}, cursor?: string): URLSearchParams {
+function auditQuery(filters: AuditFilters, defaults: Record<string, string> = {}, cursor?: string): URLSearchParams {
   const query = new URLSearchParams(defaults);
   for (const [key, value] of Object.entries(filters)) if (value) query.set(key, value);
   if (cursor) query.set("cursor", cursor);
