@@ -171,11 +171,17 @@ type ReleaseRecord struct {
 	BlockedReason     *string                              `json:"blocked_reason,omitempty"`
 	Environment       *ReleaseEnvironment                  `json:"environment,omitempty"`
 	Timings           map[string]float64                   `json:"timings,omitempty"`
+	BuildPreparation  *ReleaseBuildPreparation             `json:"build_preparation,omitempty"`
 	DurationSeconds   *float64                             `json:"duration_seconds,omitempty"`
 	CIDetail          string                               `json:"ci_detail,omitempty"`
 	PullRequest       *ReleasePullRequest                  `json:"pull_request,omitempty"`
 	MigrationVersion  *int64                               `json:"migration_version,omitempty"`
 	Events            []ReleaseEvent                       `json:"events,omitempty"`
+}
+
+type ReleaseBuildPreparation struct {
+	Reused        bool               `json:"reused"`
+	StagesSeconds map[string]float64 `json:"stages_seconds"`
 }
 
 type ReleaseRunning struct {
