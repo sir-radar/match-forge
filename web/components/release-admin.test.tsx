@@ -120,6 +120,22 @@ describe("release Admin", () => {
     expect(row.getByText(/Discovery to finish: 6 min 0 s/)).toBeVisible();
   });
 
+  it("shows timings for a reused build and rejects a malformed duration", () => {
+    const { source, emit } = fakeSource();
+    const initial = view();
+    const latest = { ...blocked, build_preparation: { reused: true, stages_seconds: { next_build: 42, artifact_checks: 0 } } };
+    render(<ReleaseAdmin initial={initial} createSource={() => source} />);
+    expect(screen.queryByRole("heading", { name: "Build preparation" })).toBeNull();
+    act(() => emit({ ...initial, latest_merged: latest }));
+    expect(screen.getByText("Reused a verified build for this commit.")).toBeVisible();
+    expect(screen.getByText("Timings from the original build.")).toBeVisible();
+    expect(screen.getByText("Next.js build")).toBeVisible();
+    expect(screen.getByText("42 s")).toBeVisible();
+    act(() => emit({ ...initial, latest_merged: { ...latest, build_preparation: { reused: true, stages_seconds: { next_build: -1 } } } }));
+    expect(screen.getByRole("alert")).toHaveTextContent("incompatible");
+    expect(screen.getByText("42 s")).toBeVisible();
+  });
+
   it("applies server-sent updates and reports incompatible ones", () => {
     const { source, emit } = fakeSource();
     render(<ReleaseAdmin initial={view()} createSource={() => source} />);
