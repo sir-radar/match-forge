@@ -1,24 +1,106 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 )
 
 // Regenerable ignored output that a worktree removal may discard. Anything else
-// that Git ignores (for example `.local` task evidence) needs owner review.
+// that Git ignores (for example `.local/logs` or other `.local` task evidence)
+// needs owner review. The `.local` caches are the ones scripts/toolchain.sh
+// points the toolchain at; lock files and content keys rebuild them exactly.
 var regenerableIgnored = []string{
 	"node_modules/", "web/node_modules/", ".venv/", "target/", ".next/", "web/.next/",
 	".pytest_cache/", ".mypy_cache/", ".ruff_cache/", "__pycache__/", ".tools/", ".hypothesis/",
-	".local/bin/", ".local/dist/", "web/test-results/", "web/playwright-report/",
+	".local/bin/", ".local/dist/", ".local/go-cache/", ".local/go-mod-cache/", ".local/uv-cache/",
+	".local/golangci-lint-cache/", ".local/tool-build-cache/", ".local/tool-mod-cache/", ".local/venv/",
+	".fallow/", "web/test-results/", "web/playwright-report/",
 	"web/tsconfig.tsbuildinfo", "web/next-env.d.ts", ".coverage",
+}
+
+// primaryCopies are ignored files a worktree usually holds as a copy of the
+// primary checkout's file. A byte-identical copy is not unique content.
+var primaryCopies = []string{".env"}
+
+// maxPrimaryCopyBytes bounds the comparison of a primary copy.
+const maxPrimaryCopyBytes = 1 << 20
+
+// worktreeMeasureBudget bounds one worktree size measurement. The API runs as a
+// background launchd process whose I/O is throttled, so a worktree with a full
+// pnpm node_modules (about 90,000 entries) can take well over 30 seconds when
+// several trees are measured at once.
+const worktreeMeasureBudget = 3 * time.Minute
+
+// containsRegenerable reports whether an ignored directory Git lists as one entry
+// (for example `.local/`) holds known regenerable output, so its children must be
+// judged one by one instead of the whole directory needing review.
+func containsRegenerable(dir string) bool {
+	if !strings.HasSuffix(dir, "/") {
+		return false
+	}
+	return slices.ContainsFunc(regenerableIgnored, func(prefix string) bool {
+		return prefix != dir && strings.HasPrefix(prefix, dir)
+	})
+}
+
+// expandIgnored replaces an ignored directory that contains regenerable output
+// with its direct children, recursively, without following links.
+func expandIgnored(handle *os.Root, entry string) []string {
+	if !containsRegenerable(entry) || !filepath.IsLocal(strings.TrimSuffix(entry, "/")) {
+		return []string{entry}
+	}
+	dir, err := handle.Open(strings.TrimSuffix(entry, "/"))
+	if err != nil {
+		return []string{entry}
+	}
+	children, err := dir.ReadDir(-1)
+	dir.Close()
+	if err != nil {
+		return []string{entry}
+	}
+	var result []string
+	for _, child := range children {
+		name := entry + child.Name()
+		if child.IsDir() {
+			result = append(result, expandIgnored(handle, name+"/")...)
+		} else {
+			result = append(result, name)
+		}
+	}
+	return result
+}
+
+// copiedFromPrimary reports whether path in the worktree is a regular file with
+// exactly the content of the same file in the primary checkout.
+func copiedFromPrimary(handle *os.Root, primary, path string) bool {
+	if primary == "" || !slices.Contains(primaryCopies, path) {
+		return false
+	}
+	other, err := os.OpenRoot(primary)
+	if err != nil {
+		return false
+	}
+	defer other.Close()
+	read := func(root *os.Root) ([]byte, bool) {
+		info, err := root.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > maxPrimaryCopyBytes {
+			return nil, false
+		}
+		data, err := root.ReadFile(path)
+		return data, err == nil
+	}
+	mine, ok := read(handle)
+	theirs, ok2 := read(other)
+	return ok && ok2 && bytes.Equal(mine, theirs)
 }
 
 func regenerable(path string) bool {
@@ -96,7 +178,7 @@ func AssessWorktree(ctx context.Context, repository, path string, protections ma
 	}
 	for i, w := range entries {
 		if w.path == path {
-			r := assessWorktree(ctx, w, i == 0, common, repository, protections, cwds, maxEntries, now)
+			r := assessWorktree(ctx, w, i == 0, entries[0].path, common, repository, protections, cwds, maxEntries, now)
 			r.finish()
 			return r, true, nil
 		}
@@ -120,7 +202,7 @@ func ListWorktrees(ctx context.Context, repository string, protections map[strin
 		slots <- struct{}{}
 		go func() {
 			defer func() { <-slots; wg.Done() }()
-			r := assessWorktree(ctx, w, i == 0, common, repository, protections, cwds, maxEntries, now)
+			r := assessWorktree(ctx, w, i == 0, entries[0].path, common, repository, protections, cwds, maxEntries, now)
 			r.finish()
 			result[i] = r
 		}()
@@ -132,7 +214,7 @@ func ListWorktrees(ctx context.Context, repository string, protections map[strin
 // worktreeChecks bounds concurrent Git processes during one worktree listing.
 const worktreeChecks = 8
 
-func assessWorktree(ctx context.Context, w worktreeEntry, primary bool, common, repository string, protections map[string][]string, cwds []string, maxEntries int, now time.Time) ManagedResource {
+func assessWorktree(ctx context.Context, w worktreeEntry, primary bool, primaryPath, common, repository string, protections map[string][]string, cwds []string, maxEntries int, now time.Time) ManagedResource {
 	r := ManagedResource{Backend: "git", Kind: "worktree", Name: filepath.Base(w.path), Location: w.path, ObservedAt: now,
 		Purpose: "WORKTREE", Details: map[string]any{"head": w.head, "branch": strings.TrimPrefix(w.branch, "refs/heads/")}}
 	gitDir := worktreeGitDir(ctx, w.path, primary, common)
@@ -152,8 +234,12 @@ func assessWorktree(ctx context.Context, w worktreeEntry, primary bool, common, 
 		return r
 	}
 	status := worktreeStatus(ctx, &r)
-	unique := worktreeIgnored(ctx, &r)
-	recordMeasure(&r, measureTree(ctx, w.path, maxEntries, 30*time.Second))
+	unique := worktreeIgnored(ctx, &r, primaryPath)
+	m := measureTree(ctx, w.path, maxEntries, worktreeMeasureBudget)
+	recordMeasure(&r, m)
+	if !m.complete && !m.pending {
+		r.Details["measurement_errors"] = m.errors
+	}
 	r.EvidenceSHA256 = Fingerprint(r.IdentityKey, w.head, status, unique)
 	if len(unique) > 0 {
 		r.review("ignored files that may be unique task evidence: "+strings.Join(firstN(unique, 5), ", "),
@@ -211,16 +297,27 @@ func worktreeStatus(ctx context.Context, r *ManagedResource) string {
 }
 
 // worktreeIgnored lists ignored entries that are not known regenerable output.
-func worktreeIgnored(ctx context.Context, r *ManagedResource) []string {
+func worktreeIgnored(ctx context.Context, r *ManagedResource, primaryPath string) []string {
 	ignored, err := gitRead(ctx, r.Location, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory")
 	if err != nil {
 		r.classify(ReviewRequired, "cannot list ignored files")
 		return nil
 	}
+	handle, err := os.OpenRoot(r.Location)
+	if err != nil {
+		r.classify(ReviewRequired, "cannot open the worktree to inspect ignored files")
+		return nil
+	}
+	defer handle.Close()
 	var unique []string
 	for _, line := range strings.Split(strings.TrimSpace(ignored), "\n") {
-		if line != "" && !regenerable(line) && !regenerableLink(r.Location, line) {
-			unique = append(unique, line)
+		if line == "" {
+			continue
+		}
+		for _, entry := range expandIgnored(handle, line) {
+			if !regenerable(entry) && !regenerableLink(r.Location, entry) && !copiedFromPrimary(handle, primaryPath, entry) {
+				unique = append(unique, entry)
+			}
 		}
 	}
 	r.Details["ignored_unique"] = firstN(unique, 20)

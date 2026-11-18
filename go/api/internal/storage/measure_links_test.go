@@ -211,3 +211,37 @@ func TestReviewWorktreesShareManagementMeasurements(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalToolchainCachesAndPrimaryEnvCopyAreRegenerable(t *testing.T) {
+	InvalidateMeasurements()
+	t.Cleanup(InvalidateMeasurements)
+	repo, worktree := cleanWorktree(t)
+	must(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte(".local/\n.env\n"), 0o600))
+	git(t, repo, "commit", "-q", "-am", "ignore local output")
+	git(t, repo, "push", "-q", "origin", "main")
+	git(t, worktree, "checkout", "-q", "--detach", "origin/main")
+	for _, cache := range []string{"go-cache", "go-mod-cache", "uv-cache", "golangci-lint-cache", "venv"} {
+		write(t, filepath.Join(worktree, ".local", cache, "entry"), 64)
+	}
+	must(t, os.WriteFile(filepath.Join(repo, ".env"), []byte("KEY=value\n"), 0o600))
+	must(t, os.WriteFile(filepath.Join(worktree, ".env"), []byte("KEY=value\n"), 0o600))
+	assess := func() ManagedResource {
+		InvalidateMeasurements()
+		resources, err := ListWorktrees(context.Background(), repo, map[string][]string{}, nil, 10_000, time.Now())
+		must(t, err)
+		return byName(resources, "clean")
+	}
+	r := assess()
+	expect(t, r.Classification == Eligible && r.Allows(ActionDelete), "toolchain caches or a copied .env blocked a clean worktree: %+v", r)
+
+	// A .env that differs from the primary checkout may hold unique settings.
+	must(t, os.WriteFile(filepath.Join(worktree, ".env"), []byte("KEY=other\n"), 0o600))
+	r = assess()
+	expect(t, r.Classification == ReviewRequired && strings.Contains(strings.Join(r.Reasons, " "), ".env"), "a changed .env was treated as a copy: %+v", r)
+
+	// Logs and other .local content remain task evidence that needs review.
+	must(t, os.WriteFile(filepath.Join(worktree, ".env"), []byte("KEY=value\n"), 0o600))
+	write(t, filepath.Join(worktree, ".local", "logs", "check.log"), 64)
+	r = assess()
+	expect(t, r.Classification == ReviewRequired && strings.Contains(strings.Join(r.Reasons, " "), ".local/logs/"), "task logs were treated as regenerable: %+v", r)
+}
