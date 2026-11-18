@@ -149,10 +149,10 @@ func (c *maintenanceContext) abandoned(ctx context.Context) error {
 		c.add(Finding{Task: "abandoned", Severity: SeverityWarning, Count: intPtr(len(items)), Items: firstN(items, 20),
 			Message: "completed resources are blocked from five-hour cleanup"})
 	}
-	other := c.inv.Summary.DatabaseCount - 1
-	if other > c.m.Policy.Maintenance.MaxNonOperatingDatabases {
-		c.add(Finding{Task: "abandoned", Severity: SeverityWarning, Count: intPtr(other), Bytes: bytesPtr(c.inv.Summary.OtherDatabaseBytes),
-			Message: fmt.Sprintf("%d non-operating databases exceed the limit of %d", other, c.m.Policy.Maintenance.MaxNonOperatingDatabases)})
+	other, bytes := nonOperatingDatabases(c.inv.Resources)
+	if len(other) > c.m.Policy.Maintenance.MaxNonOperatingDatabases {
+		c.add(Finding{Task: "abandoned", Severity: SeverityWarning, Count: intPtr(len(other)), Bytes: bytesPtr(bytes),
+			Message: fmt.Sprintf("%d non-operating databases exceed the limit of %d", len(other), c.m.Policy.Maintenance.MaxNonOperatingDatabases)})
 	}
 	return nil
 }
@@ -265,13 +265,26 @@ func (c *maintenanceContext) recoveryIntegrity(ctx context.Context) error {
 	return nil
 }
 
-// redundantDatabases lists non-operating databases and what their review needs.
-func (c *maintenanceContext) redundantDatabases(context.Context) error {
-	var items []string
-	for _, r := range c.inv.Resources {
+// nonOperatingDatabases returns the databases other than the operating database
+// and PostgreSQL's own maintenance databases, with their total size.
+func nonOperatingDatabases(resources []ManagedResource) ([]ManagedResource, int64) {
+	var result []ManagedResource
+	var total int64
+	for _, r := range resources {
 		if r.Backend != "postgres" || r.Role == "AUTHORITATIVE_OPERATING_DATABASE" || r.Role == "SYSTEM_DATABASE" {
 			continue
 		}
+		result = append(result, r)
+		total += valueOr(r.AllocatedBytes)
+	}
+	return result, total
+}
+
+// redundantDatabases lists non-operating databases and what their review needs.
+func (c *maintenanceContext) redundantDatabases(context.Context) error {
+	var items []string
+	databases, bytes := nonOperatingDatabases(c.inv.Resources)
+	for _, r := range databases {
 		state := "not compared"
 		if r.Evidence != nil {
 			state = r.Evidence.Finding
@@ -285,7 +298,7 @@ func (c *maintenanceContext) redundantDatabases(context.Context) error {
 		items = append(items, fmt.Sprintf("%s: %s, %d bytes, %s", r.Name, r.Classification, valueOr(r.AllocatedBytes), state))
 	}
 	sort.Strings(items)
-	c.add(Finding{Task: "redundant_databases", Severity: SeverityInfo, Count: intPtr(len(items)), Bytes: bytesPtr(c.inv.Summary.OtherDatabaseBytes),
+	c.add(Finding{Task: "redundant_databases", Severity: SeverityInfo, Count: intPtr(len(items)), Bytes: bytesPtr(bytes),
 		Items: firstN(items, 20), Message: "non-operating databases and their review state"})
 	return nil
 }

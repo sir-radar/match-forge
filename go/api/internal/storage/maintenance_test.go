@@ -20,6 +20,20 @@ func TestMaintenanceSlotsAndPolicy(t *testing.T) {
 	}
 }
 
+func TestNonOperatingDatabasesExcludeSystemDatabases(t *testing.T) {
+	size := func(v int64) *int64 { return &v }
+	resources := []ManagedResource{
+		{Backend: "postgres", Name: "football", Role: "AUTHORITATIVE_OPERATING_DATABASE", AllocatedBytes: size(100)},
+		{Backend: "postgres", Name: "postgres", Role: "SYSTEM_DATABASE", AllocatedBytes: size(7)},
+		{Backend: "postgres", Name: "football_scratch", AllocatedBytes: size(3)},
+		{Backend: "postgres", Name: "football_restore_test", AllocatedBytes: size(5)},
+		{Backend: "git", Name: "worktree", AllocatedBytes: size(11)},
+	}
+	databases, bytes := nonOperatingDatabases(resources)
+	// The 18 November 2026 report counted the postgres maintenance database as a sixth.
+	expect(t, len(databases) == 2 && bytes == 8, "non-operating databases: %d, %d bytes", len(databases), bytes)
+}
+
 func TestBackupFindingSeverity(t *testing.T) {
 	now := time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC)
 	ok := func(verifiedAt time.Time) backupRun {
