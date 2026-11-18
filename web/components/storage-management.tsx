@@ -297,13 +297,11 @@ function ResourceDetails({ r, busy, onPreview, onCompare, onChanged }: {
 function OwnerDecision({ r, onChanged }: { r: ManagedResource; onChanged: () => Promise<void> }) {
   const [text, setText] = useState(""), [token, setToken] = useState(""), [message, setMessage] = useState(""), [busy, setBusy] = useState(false);
   const canDispose = r.classification === "REVIEW_REQUIRED" && r.evidence_sha256 !== "" && r.remediation.some((x) => x.includes("record that"));
-  const canProtect = r.classification !== "PROTECTED";
-  if (!canDispose && !canProtect) return null;
-  async function act(kind: "dispose" | "preserve" | "protect") {
+  if (!canDispose) return null;
+  async function recordDisposition() {
     setBusy(true); setMessage("");
     try {
-      if (kind === "protect") await storageManagement.protect(r, text, token);
-      else await storageManagement.dispose(r, kind === "dispose" ? "UNIQUE_DATA_NOT_REQUIRED" : "PRESERVE", text, token);
+      await storageManagement.dispose(r, text, token);
       setText(""); setToken(""); setMessage("Recorded."); await onChanged();
     } catch (cause) { setMessage(cause instanceof Error ? cause.message : "Not recorded."); }
     finally { setBusy(false); }
@@ -311,13 +309,11 @@ function OwnerDecision({ r, onChanged }: { r: ManagedResource; onChanged: () => 
   return <details className={panel}>
     <summary className="cursor-pointer">Record an owner decision</summary>
     <div className="mt-3 grid gap-3 sm:grid-cols-2">
-      <label>Reason (at least 20 characters for a disposition)<textarea className={`${field} min-h-20 py-2`} value={text} onChange={(e) => setText(e.target.value)} /></label>
+      <label>Reason (at least 20 characters)<textarea className={`${field} min-h-20 py-2`} value={text} onChange={(e) => setText(e.target.value)} /></label>
       <label>Owner credential<input type="password" autoComplete="off" className={field} value={token} onChange={(e) => setToken(e.target.value)} /></label>
     </div>
     <div className="mt-3 flex flex-wrap gap-2">
-      {canDispose && <button type="button" className={button} disabled={busy || text.trim().length < 20 || !token} onClick={() => void act("dispose")}>Unique content is not required</button>}
-      {canDispose && <button type="button" className={button} disabled={busy || text.trim().length < 20 || !token} onClick={() => void act("preserve")}>Preserve this resource</button>}
-      {canProtect && <button type="button" className={button} disabled={busy || text.trim().length < 5 || !token} onClick={() => void act("protect")}>Protect permanently</button>}
+      <button type="button" className={button} disabled={busy || text.trim().length < 20 || !token} onClick={() => void recordDisposition()}>Unique content is not required</button>
     </div>
     <p role="status">{message}</p>
   </details>;

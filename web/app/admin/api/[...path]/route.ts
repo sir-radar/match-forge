@@ -11,6 +11,7 @@ import { OWNER_SESSION_COOKIE } from "@/lib/owner-session";
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const GETS = [new RegExp("^resolution/(identity|fixtures|external|missing|results|parity|cutover|history|detail|overview)$"), new RegExp(`^sync-runs/${UUID}$`), /^rivalries$/];
 const POSTS = new Map<string, string>([
+  ["releases/retry", "/v1/admin/releases/retry"],
   ["resolution/preview", "/v1/admin/resolution/preview"],
   ["resolution/batch-preview", "/v1/admin/resolution/batch-preview"],
   ["resolution/apply", "/v1/admin/resolution/apply"],

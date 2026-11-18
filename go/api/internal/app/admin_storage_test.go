@@ -56,7 +56,6 @@ func TestStorageManagementDestructiveRoutesRequireOwnerCredential(t *testing.T) 
 	bodies := map[string]string{
 		"/v1/admin/storage/actions":      `{"action":"DELETE","resource_ids":["` + strings.Repeat("a", 64) + `"],"plan_sha256":"` + strings.Repeat("b", 64) + `","confirmation":"DELETE 1","confirmed":true}`,
 		"/v1/admin/storage/dispositions": `{"resource_id":"` + strings.Repeat("a", 64) + `","evidence_sha256":"` + strings.Repeat("b", 64) + `","disposition":"UNIQUE_DATA_NOT_REQUIRED","rationale":"not required at all, really"}`,
-		"/v1/admin/storage/protections":  `{"resource_id":"` + strings.Repeat("a", 64) + `","reason":"keep"}`,
 	}
 	for path, body := range bodies {
 		for _, token := range []string{"", "Bearer wrong"} {
@@ -82,5 +81,31 @@ func TestStorageManagementDestructiveRoutesRequireOwnerCredential(t *testing.T) 
 	app.Handler().ServeHTTP(w, r)
 	if w.Code != http.StatusConflict {
 		t.Fatalf("resources without manager: %d", w.Code)
+	}
+}
+
+func TestStorageAdminDoesNotGrantProtection(t *testing.T) {
+	application := newAdminTestApp(&storageStub{})
+	application.config.AdminCLIToken = "owner-secret"
+	resourceID := strings.Repeat("a", 64)
+	r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/v1/admin/storage/protections",
+		strings.NewReader(`{"resource_id":"`+resourceID+`","reason":"Keep a disposable resource"}`))
+	r.RemoteAddr = "127.0.0.1:12345"
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Authorization", "Bearer owner-secret")
+	w := httptest.NewRecorder()
+	application.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("got HTTP %d, want %d", w.Code, http.StatusNotFound)
+	}
+
+	body := dispositionBody{ResourceID: resourceID, Evidence: strings.Repeat("b", 64), Rationale: "Keep a disposable resource"}
+	body.Disposition = "PRESERVE"
+	if body.valid() {
+		t.Fatal("new preservation dispositions must be rejected")
+	}
+	body.Disposition = "UNIQUE_DATA_NOT_REQUIRED"
+	if !body.valid() {
+		t.Fatal("owner review must still be able to release unnecessary content")
 	}
 }

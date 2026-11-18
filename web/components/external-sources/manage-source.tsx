@@ -99,7 +99,7 @@ function setupSummary(source: ManagedSourceData) {
   return "Ready for review. Check the preview, then approve to start collecting.";
 }
 
-export function repairAdvice(code: unknown) {
+function repairAdvice(code: unknown) {
   switch (code) {
     case "AUTH_REQUIRED": case "PAID_ONLY": case "ACCESS_DENIED": case "ROBOTS_DENIED":
       return "The website does not permit automated access to this page. Use a public page that allows it.";

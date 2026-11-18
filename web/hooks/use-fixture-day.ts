@@ -17,7 +17,7 @@ type DayState = { date: string; groups: FixtureGroup[] | null; checkpoint: strin
 
 export type FixtureChangeListener = (event: ProductEvent) => void;
 
-export function fixtureDayScope(date: string): string | null {
+function fixtureDayScope(date: string): string | null {
   return DISPLAY_TIME_ZONE === "Africa/Lagos" ? `fixtures:${date}` : null;
 }
 
