@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "ADDITIVE_MIGRATION", "previous_build_compatible": true, "reason": "Creates one new append-only table for lifecycle cleanup run reports; no existing table, row or function changes. The previous build never reads or writes it."}
+-- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Creates one new table for lifecycle cleanup run reports with the existing append-only trigger function; no existing table, row or function changes. The previous build never reads or writes the table."}
 -- +goose Up
 -- One immutable report per five-hour cleanup check that selected work, and per
 -- dry run. The plan lists the resources selected for deletion in priority order,
