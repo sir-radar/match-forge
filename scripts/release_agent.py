@@ -258,18 +258,28 @@ class GitHubCLI:
         self.repository = repository
         self.required = required
 
+    attempts = 3
+    timeout_seconds = 15
+
     def api(self, path: str) -> Any:
-        try:
-            result = subprocess.run(
-                ["gh", "api", "-H", "Accept: application/vnd.github+json", path],
-                capture_output=True,
-                check=True,
-                text=True,
-                timeout=30,
-            )
-        except (OSError, subprocess.SubprocessError) as error:
-            raise Retry("GitHub is unavailable; CI status will be checked again.") from error
-        return json.loads(result.stdout)
+        # A cycle makes several calls and gives up on the first failure, so
+        # one dropped connection would otherwise discard the whole cycle.
+        # Retrying each call lets a flaky link still finish a cycle.
+        error: Exception | None = None
+        for _ in range(self.attempts):
+            try:
+                result = subprocess.run(
+                    ["gh", "api", "-H", "Accept: application/vnd.github+json", path],
+                    capture_output=True,
+                    check=True,
+                    text=True,
+                    timeout=self.timeout_seconds,
+                )
+            except (OSError, subprocess.SubprocessError) as failure:
+                error = failure
+                continue
+            return json.loads(result.stdout)
+        raise Retry("GitHub is unavailable; CI status will be checked again.") from error
 
     def checks(self, sha: str) -> tuple[str, str]:
         runs = self.api(f"repos/{self.repository}/commits/{sha}/check-runs?per_page=100")
