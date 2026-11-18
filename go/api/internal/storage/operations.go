@@ -59,8 +59,9 @@ type Manager struct {
 	run           sync.Mutex
 	// lastAutomatic is guarded by run.
 	lastAutomatic time.Time
-	// lastLifecycle is guarded by run.
+	// lastLifecycle and lastRun are guarded by run.
 	lastLifecycle time.Time
+	lastRun       *LifecycleRun
 }
 
 type Inventory struct {

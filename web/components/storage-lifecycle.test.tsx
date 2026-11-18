@@ -63,6 +63,25 @@ describe("five-hour cleanup", () => {
     expect(screen.getByText("COMPLETED")).toBeTruthy();
   });
 
+  it("shows the deployment window, the last check and what is always protected", async () => {
+    api({ ...lifecycle, policy: { ...lifecycle.policy, released_inactivity_seconds: 900 }, released_pulls: 3,
+      last_run: { checked_at: "2026-11-13T08:45:00Z", tracked: 4, eligible: 2, submitted: 2, deleted: 1, failed: 1, reclaimed_bytes: 5e8,
+        error: "cannot list Docker containers: exit status 1" },
+      protected: [{ name: "Docker Compose project football-forecasting", reason: "operating PostgreSQL, Redis and their volumes" }] });
+    render(<LifecyclePanel />);
+    expect(await screen.findByText(/go after 15 minutes without activity\. 3 deployed pull requests/)).toBeTruthy();
+    expect(screen.getByText(/1 deleted, 1 failed/).textContent).toMatch(/Stopped: cannot list Docker containers.*next check retries/);
+    fireEvent.click(screen.getByText(/Always protected \(1\)/));
+    expect(screen.getByText("Docker Compose project football-forecasting")).toBeTruthy();
+  });
+
+  it("says when no check has run and the deployment window is off", async () => {
+    api(lifecycle);
+    render(<LifecyclePanel />);
+    expect(await screen.findByText(/After a deployment: off/)).toBeTruthy();
+    expect(screen.getByText(/No check has run since the API started/)).toBeTruthy();
+  });
+
   it("says nothing is deleted before the migration is deployed", async () => {
     api({ ...lifecycle, deployed: false });
     render(<LifecyclePanel />);

@@ -105,11 +105,15 @@ export type LifecycleRecord = {
 };
 export type LifecycleStatus = {
   observed_at: string; deployed: boolean; reclaimed_bytes: number;
-  policy: { inactivity_seconds: number; check_interval_seconds: number; max_per_run: number; test_databases: boolean;
+  policy: { inactivity_seconds: number; released_inactivity_seconds?: number; check_interval_seconds: number; max_per_run: number; test_databases: boolean;
     worktrees?: { target_ref: string; roots: string[] };
     paths?: { path: string; kind: "BUILD_OUTPUT" | "DEPENDENCY_CACHE" | "TEMPORARY"; consumers: string[]; min_idle_seconds?: number }[]; approved_by: string; approval_record: string } | null;
   resources: LifecycleRecord[]; events: { identity_key: string; event: string; detail: Record<string, unknown>; recorded_at: string }[];
   unregistered_test_databases: { name: string; oid: number; bytes: number }[];
+  last_run: { checked_at: string; tracked: number; eligible: number; submitted: number; deleted: number; failed: number;
+    reclaimed_bytes: number; skipped?: string; error?: string } | null;
+  released_pulls: number;
+  protected: { name: string; reason: string }[];
 };
 export type MaintenanceFinding = { task: string; severity: "INFO" | "WARNING" | "CRITICAL"; message: string; count?: number; bytes?: number; items?: string[] };
 export type MaintenanceReport = {
@@ -132,7 +136,10 @@ export function parseLifecycle(value: unknown): LifecycleStatus {
     return { ...(record as unknown as LifecycleRecord), blockers: list(record.blockers ?? []).map(text), reclaimed_bytes: bytes(record.reclaimed_bytes) };
   });
   return { ...(r as unknown as LifecycleStatus), resources, events: list(r.events) as LifecycleStatus["events"],
-    unregistered_test_databases: list(r.unregistered_test_databases) as LifecycleStatus["unregistered_test_databases"] };
+    unregistered_test_databases: list(r.unregistered_test_databases) as LifecycleStatus["unregistered_test_databases"],
+    last_run: r.last_run == null ? null : (object(r.last_run) as unknown as NonNullable<LifecycleStatus["last_run"]>),
+    released_pulls: typeof r.released_pulls === "number" ? r.released_pulls : 0,
+    protected: list(r.protected ?? []).map((item) => { const p = object(item); return { name: text(p.name), reason: text(p.reason) }; }) };
 }
 
 export function parseMaintenance(value: unknown): MaintenanceStatus {

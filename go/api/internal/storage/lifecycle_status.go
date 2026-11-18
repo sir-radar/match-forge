@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,18 @@ type LifecycleStatus struct {
 	Events       []LifecycleEvent   `json:"events"`
 	Unregistered []UnregisteredTest `json:"unregistered_test_databases"`
 	Reclaimed    int64              `json:"reclaimed_bytes"`
+	// LastRun is the last check this API process completed.
+	LastRun *LifecycleRun `json:"last_run"`
+	// ReleasedPulls counts pull requests the release agent lists as deployed.
+	ReleasedPulls int `json:"released_pulls"`
+	// Protected lists what cleanup never removes, whatever a policy says.
+	Protected []ProtectedResource `json:"protected"`
+}
+
+// ProtectedResource is one resource cleanup always keeps, and why.
+type ProtectedResource struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
 }
 
 type LifecycleEvent struct {
@@ -36,7 +49,8 @@ type UnregisteredTest struct {
 }
 
 func (m *Manager) LifecycleStatus(ctx context.Context) (LifecycleStatus, error) {
-	s := LifecycleStatus{ObservedAt: m.now(), Resources: []LifecycleRecord{}, Events: []LifecycleEvent{}, Unregistered: []UnregisteredTest{}}
+	s := LifecycleStatus{ObservedAt: m.now(), Resources: []LifecycleRecord{}, Events: []LifecycleEvent{}, Unregistered: []UnregisteredTest{},
+		LastRun: m.LastLifecycleRun(), ReleasedPulls: len(loadReleasedPulls(m.Repository)), Protected: m.protectedResources()}
 	if m.Policy != nil {
 		s.Policy = m.Policy.LifecycleCleanup
 	}
@@ -67,8 +81,33 @@ func (m *Manager) LifecycleStatus(ctx context.Context) (LifecycleStatus, error) 
  WHERE state='DELETED'`).Scan(&s.Reclaimed); err != nil {
 		return s, err
 	}
-	s.Unregistered, err = m.unregisteredTests(ctx)
+	if s.Unregistered, err = m.unregisteredTests(ctx); err != nil {
+		return s, err
+	}
+	registered, err := Protections(ctx, m.Pool)
+	fixed := len(s.Protected)
+	for key, reasons := range registered {
+		s.Protected = append(s.Protected, ProtectedResource{Name: key, Reason: strings.Join(reasons, "; ")})
+	}
+	slices.SortFunc(s.Protected[fixed:], func(a, b ProtectedResource) int { return strings.Compare(a.Name, b.Name) })
 	return s, err
+}
+
+// protectedResources is what cleanup keeps regardless of the database registry:
+// the operating Compose project and the paths the policy reserves.
+func (m *Manager) protectedResources() []ProtectedResource {
+	result := []ProtectedResource{{Name: "Docker Compose project " + OperatingComposeProject,
+		Reason: "operating PostgreSQL, Redis and their volumes; reserved for the operating stack and never removed by cleanup"}}
+	var paths []string
+	reserved := m.reservedPaths()
+	for p := range reserved {
+		paths = append(paths, p)
+	}
+	slices.Sort(paths)
+	for _, p := range paths {
+		result = append(result, ProtectedResource{Name: p, Reason: reserved[p]})
+	}
+	return result
 }
 
 func (m *Manager) unregisteredTests(ctx context.Context) ([]UnregisteredTest, error) {
