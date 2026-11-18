@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -395,4 +396,50 @@ func expectPresent(t *testing.T, paths ...string) {
 		_, err := os.Lstat(path)
 		expect(t, err == nil, "%s was removed", path)
 	}
+}
+
+// A deployed pull request's worktree, wherever it lives, and its temporary dump
+// directory in the primary checkout go after the released window, without asking
+// GitHub and with the worktree's ignored files and Compose containers.
+func TestDatabaseLifecycleRemovesReleasedWorktreesAndDumps(t *testing.T) {
+	h := newLifecycleHarness(t, databasePool(t))
+	repo, root, paths := worktreeRepository(t)
+	released := filepath.Join(filepath.Dir(root), "elsewhere", "released")
+	git(t, repo, "worktree", "add", "-q", "-b", "task/released", released, "main")
+	must(t, os.WriteFile(filepath.Join(released, ".gitignore"), []byte(".local/\n"), 0o644))
+	git(t, released, "add", ".gitignore")
+	git(t, released, "commit", "-q", "-m", "released")
+	git(t, released, "push", "-q", "origin", "task/released")
+	git(t, repo, "merge", "-q", "--no-ff", "-m", "merge", "task/released")
+	git(t, repo, "push", "-q", "origin", "main")
+	git(t, repo, "fetch", "-q", "origin")
+	writeFile(t, filepath.Join(released, ".local", "logs", "go-tests.log"), 10)
+	dump := filepath.Join(repo, ".local", "tmp", "pr-41-operating-before")
+	writeFile(t, filepath.Join(dump, "operating.dump"), 10)
+	unrelated := filepath.Join(repo, ".local", "tmp", "pr-42-other")
+	writeFile(t, filepath.Join(unrelated, "operating.dump"), 10)
+	writeReleasedPulls(t, repo, ReleasedPull{Number: 41, HeadRef: "task/released", HeadSHA: git(t, released, "rev-parse", "HEAD")})
+	calls := fakeDocker(t, released)
+
+	h.m.Repository = repo
+	h.m.ProcessScan = func(context.Context) (ProcessUse, error) { return ProcessUse{}, nil }
+	h.m.PRVerifier = func(context.Context, string, string, string, string) (bool, error) {
+		return false, errors.New("GitHub is unreachable")
+	}
+	policy := h.m.Policy.LifecycleCleanup
+	policy.TestDatabases, policy.ReleasedInactivitySeconds = false, 900
+	policy.Worktrees = &WorktreeLifecycle{TargetRef: "refs/remotes/origin/main", Roots: []string{root}}
+	key := "git:" + git(t, released, "rev-parse", "--path-format=absolute", "--git-dir")
+
+	h.advance(time.Minute)
+	r := h.record(key)
+	expect(t, r.State == LifecycleWaiting && *r.Completion == "PR_MERGED", "released worktree should wait 15 minutes: %+v", r)
+	run := h.advance(16 * time.Minute)
+	_, worktreeErr := os.Lstat(released)
+	_, dumpErr := os.Lstat(dump)
+	expect(t, run.Deleted == 2 && os.IsNotExist(worktreeErr) && os.IsNotExist(dumpErr), "released resources not removed: %+v %v %v", run, worktreeErr, dumpErr)
+	log, err := os.ReadFile(calls)
+	must(t, err)
+	expect(t, strings.Contains(string(log), "rm --force --volumes c1"), "Compose containers not removed: %s", log)
+	expectPresent(t, paths["merged"], unrelated)
 }

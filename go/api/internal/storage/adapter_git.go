@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -199,9 +200,10 @@ func AssessWorktree(ctx context.Context, repository, path string, protections ma
 	if err != nil {
 		return ManagedResource{}, false, err
 	}
+	released := loadReleasedPulls(repository)
 	for i, w := range entries {
 		if w.path == path {
-			r := assessWorktree(ctx, w, i == 0, entries[0].path, common, repository, protections, cwds, maxEntries, now)
+			r := assessWorktree(ctx, w, i == 0, entries[0].path, common, repository, protections, cwds, maxEntries, now, released)
 			r.finish()
 			return r, true, nil
 		}
@@ -216,6 +218,7 @@ func ListWorktrees(ctx context.Context, repository string, protections map[strin
 		return nil, err
 	}
 	result := make([]ManagedResource, len(entries))
+	released := loadReleasedPulls(repository)
 	// Git checks are observed live for every worktree, a few at a time: one by
 	// one they take several seconds with dozens of worktrees.
 	slots := make(chan struct{}, worktreeChecks)
@@ -225,7 +228,7 @@ func ListWorktrees(ctx context.Context, repository string, protections map[strin
 		slots <- struct{}{}
 		go func() {
 			defer func() { <-slots; wg.Done() }()
-			r := assessWorktree(ctx, w, i == 0, entries[0].path, common, repository, protections, cwds, maxEntries, now)
+			r := assessWorktree(ctx, w, i == 0, entries[0].path, common, repository, protections, cwds, maxEntries, now, released)
 			r.finish()
 			result[i] = r
 		}()
@@ -237,7 +240,7 @@ func ListWorktrees(ctx context.Context, repository string, protections map[strin
 // worktreeChecks bounds concurrent Git processes during one worktree listing.
 const worktreeChecks = 8
 
-func assessWorktree(ctx context.Context, w worktreeEntry, primary bool, primaryPath, common, repository string, protections map[string][]string, cwds []string, maxEntries int, now time.Time) ManagedResource {
+func assessWorktree(ctx context.Context, w worktreeEntry, primary bool, primaryPath, common, repository string, protections map[string][]string, cwds []string, maxEntries int, now time.Time, released releasedPulls) ManagedResource {
 	r := ManagedResource{Backend: "git", Kind: "worktree", Name: filepath.Base(w.path), Location: w.path, ObservedAt: now,
 		Purpose: "WORKTREE", Details: map[string]any{"head": w.head, "branch": strings.TrimPrefix(w.branch, "refs/heads/")}}
 	gitDir := worktreeGitDir(ctx, w.path, primary, common)
@@ -264,6 +267,13 @@ func assessWorktree(ctx context.Context, w worktreeEntry, primary bool, primaryP
 		r.Details["measurement_errors"] = m.errors
 	}
 	r.EvidenceSHA256 = Fingerprint(r.IdentityKey, w.head, status, unique)
+	// A deployed pull request's worktree has nothing left to keep: its ignored
+	// files (logs, scratch dumps, notes) and Compose containers go with it.
+	if pull, ok := released.lookup(strings.TrimPrefix(w.branch, "refs/heads/"), w.head); ok {
+		r.Details["released_pull"] = pull.Number
+		r.classify(Eligible, fmt.Sprintf("pull request #%d is deployed; its ignored files and Docker containers are removed with it", pull.Number))
+		return r
+	}
 	if len(unique) > 0 {
 		r.review("ignored files that may be unique task evidence: "+strings.Join(firstN(unique, 5), ", "),
 			"Preserve or archive the ignored files, or record that they are not required.")
@@ -384,6 +394,9 @@ func (x worktreeExecutor) Delete(ctx context.Context, r ManagedResource) (Measur
 	before := measureTree(ctx, r.Location, 50_000_000, 10*time.Minute)
 	m.BeforeBytes = before.allocated
 	m.HostFreeBefore = freeBytes(filepath.Dir(r.Location))
+	if err = removeReleasedContainers(ctx, r, &m); err != nil {
+		return m, err
+	}
 	if err = makeModuleCacheWritable(r.Location); err != nil {
 		return m, errors.New("cannot make the Go module cache removable: " + err.Error())
 	}

@@ -21,11 +21,14 @@ const (
 // disposable test databases registered by the integration harness and Git
 // worktrees under declared roots whose branch is merged into the target ref.
 type LifecyclePolicy struct {
-	InactivitySeconds    int                `json:"inactivity_seconds"`
-	CheckIntervalSeconds int                `json:"check_interval_seconds"`
-	MaxPerRun            int                `json:"max_per_run"`
-	TestDatabases        bool               `json:"test_databases"`
-	Worktrees            *WorktreeLifecycle `json:"worktrees,omitempty"`
+	InactivitySeconds int `json:"inactivity_seconds"`
+	// ReleasedInactivitySeconds, when set, replaces the five-hour window for a
+	// worktree or temporary dump whose pull request runs in a verified release.
+	ReleasedInactivitySeconds int                `json:"released_inactivity_seconds,omitempty"`
+	CheckIntervalSeconds      int                `json:"check_interval_seconds"`
+	MaxPerRun                 int                `json:"max_per_run"`
+	TestDatabases             bool               `json:"test_databases"`
+	Worktrees                 *WorktreeLifecycle `json:"worktrees,omitempty"`
 	// Paths are regenerable build outputs, dependency caches and temporary
 	// directories inside the repository, each deleted as a whole.
 	Paths          []DisposablePath `json:"paths,omitempty"`
@@ -101,9 +104,16 @@ func validatePaths(paths []DisposablePath, protected []string) error {
 	return nil
 }
 
-// idleFor is the inactivity a resource needs: five hours, or more for a path
-// with a retention exemption.
-func (l LifecyclePolicy) idleFor(rec LifecycleRecord) time.Duration {
+// MinimumReleasedInactivity is the shortest wait after a deployment: one check
+// interval with no use, so a session that reopens the worktree keeps it.
+const MinimumReleasedInactivity = 15 * time.Minute
+
+// idleFor is the inactivity a resource needs: five hours, more for a path with
+// a retention exemption, or the released window once its pull request deploys.
+func (l LifecyclePolicy) idleFor(rec LifecycleRecord, obs LifecycleObservation) time.Duration {
+	if obs.Released && l.ReleasedInactivitySeconds > 0 {
+		return time.Duration(l.ReleasedInactivitySeconds) * time.Second
+	}
 	for _, d := range l.Paths {
 		if rec.Class == ClassDisposablePath && d.Path == rec.Location && time.Duration(d.MinIdleSeconds)*time.Second > l.inactivity() {
 			return time.Duration(d.MinIdleSeconds) * time.Second
@@ -118,6 +128,10 @@ func (l LifecyclePolicy) validateBounds() error {
 	}
 	if l.CheckIntervalSeconds < 900 || l.CheckIntervalSeconds > 1800 {
 		return errors.New("lifecycle cleanup checks every 15 to 30 minutes")
+	}
+	released := time.Duration(l.ReleasedInactivitySeconds) * time.Second
+	if l.ReleasedInactivitySeconds != 0 && (released < MinimumReleasedInactivity || released > l.inactivity()) {
+		return errors.New("the released window must be between 15 minutes and the inactivity window")
 	}
 	if l.MaxPerRun < 1 || l.MaxPerRun > 20 {
 		return errors.New("lifecycle cleanup deletes between 1 and 20 resources per run")
