@@ -50,12 +50,13 @@ type Manager struct {
 	Policy     *Policy
 	Logger     *slog.Logger
 	Now        func() time.Time
-	// OwnerProcess, PRVerifier and ProcessScan default to local ps, GitHub CLI
-	// and lsof checks.
-	OwnerProcess OwnerProcess
-	PRVerifier   PRVerifier
-	ProcessScan  ProcessScan
-	run          sync.Mutex
+	// OwnerProcess, PRVerifier, ProcessScan and DockerVolumes default to local ps,
+	// GitHub CLI, lsof and Docker CLI checks.
+	OwnerProcess  OwnerProcess
+	PRVerifier    PRVerifier
+	ProcessScan   ProcessScan
+	DockerVolumes DockerVolumeScan
+	run           sync.Mutex
 	// lastAutomatic is guarded by run.
 	lastAutomatic time.Time
 	// lastLifecycle is guarded by run.
