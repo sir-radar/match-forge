@@ -123,11 +123,12 @@ Hoffenheim is the first case:
       leaves it out.
     - The 21 and 29 November fixtures exist only on the unmerged `96cb84c5…`.
 
-### Automation policy proposal: `ProductTeamMergeAutomationPolicyV1`
+### Automation policy: `ProductTeamMergeAutomationPolicyV1`
 
-This is a proposal, amended on 18 November 2026 at the owner's request. Until the
-owner approves it and the prerequisites below are verified, every merge still needs
-its own decision. Code deployment is unaffected: a merge into `main` still
+The owner approved this policy as amended on 18 November 2026
+([decision](../evidence/owner-decision-approve-team-merge-automation-policy-2026-11-18.json)).
+It is **not active**. Until every activation prerequisite below is verified, every
+merge still needs its own decision. Code deployment is unaffected: a merge into `main` still
 authorizes a release. This policy is the separate boundary for data merges.
 
 #### Activation prerequisites
@@ -230,10 +231,9 @@ for review.
 - Approve the merge contract.
 - Approve the evidence thresholds.
 - Approve the Hoffenheim apply.
-- Approve each later batch, or approve `ProductTeamMergeAutomationPolicyV1`
-  above, including its survivor selection (proposal, amended 18 November 2026).
-  Approval does not activate it: the activation prerequisites must be verified
-  first.
+- Approve each later batch. `ProductTeamMergeAutomationPolicyV1` was approved as
+  amended on 18 November 2026. It replaces batch decisions only once its
+  activation prerequisites are verified.
 - Approve rules for multi-ID groups separately, when they are proposed.
 - Decide the other Hoffenheim IDs `96cb84c5…` and `14986908…`, a group of three.
 
