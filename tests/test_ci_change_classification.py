@@ -135,6 +135,12 @@ def test_ci_checks_whitespace_for_documentation_json(repository: Path) -> None:
         (("python/football/tests/test_elo.py",), {"python"}, False, False),
         (("python/football/src/football/forecasting/dixon_coles.py",), {"python"}, False, True),
         (
+            ("python/football/src/football/product/domain.py",),
+            FRONTEND | STORAGE | {"python"},
+            False,
+            True,
+        ),
+        (
             ("python/football/src/football/product/runtime.py",),
             FRONTEND | STORAGE | {"python"},
             False,
