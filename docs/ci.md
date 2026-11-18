@@ -1,47 +1,72 @@
 # Continuous integration
 
-The [CI workflow](../.github/workflows/ci.yml) runs on pull requests and pushes to
-`main`. Classify changes runs `git diff --check`. Prose and documentation-only
-JSON can skip the test jobs. A missing comparison commit runs the full suite.
-Only newer revisions of the same pull request supersede a run.
+The [CI workflow](../.github/workflows/ci.yml) runs on pull requests, pushes to
+`main`, and weekly. Only newer revisions of the same pull request supersede a
+run. Every run checks documentation hygiene. Pull requests and pushes also
+check diff whitespace when GitHub supplies the comparison commit.
 
-```text
-Classify changes ─┬─ Python unit and coverage ──────────┬─ Deterministic checks
-                  └─ Build and static checks ─┬─────────┤
-                                             ├─ Integration (storage)
-                                             ├─ Integration (browser)
-                                             └─ Standalone browser and accessibility checks
-```
+| PR change | Required checks |
+| --- | --- |
+| Prose or unreferenced documentation JSON | Documentation and diff only |
+| Python unit tests, normalization, or report formatting | Python format, lint, types, project status, package, dependency audit, and branch coverage |
+| Pure Dixon–Coles code or either numerical test module | Python checks including the full numerical tests |
+| Other Python source | Python, the Go integration build, storage, and live browser checks. Forecasting, dataset, and temporal changes also run the full numerical tests. |
+| Go HTTP limits | Go format, lint, unit tests, build, database-backed serving tests, and API smoke checks |
+| Go linter configuration | Go checks |
+| Other Go tests | Go and storage checks |
+| Other Go API source or Go dependencies | Go, storage, and frontend checks including live browser scenarios |
+| Rust source or workspace/toolchain files | Rust format, Clippy, tests, and build |
+| Next.js pages, components, styles, and ordinary frontend tests | Frontend lint, types, dependency audit, unit tests, build, standalone Chromium and WebKit, and accessibility checks |
+| Frontend API adapters, live-browser fixtures, dependency files, and runtime configuration | Frontend checks, the Go integration build, and live Chromium scenarios |
+| Migrations, shared contracts/data, storage/backup/recovery/release code, CI/build infrastructure, Python dependency changes, integration harness, uncertain paths or missing comparison commit | Full cross-component verification |
 
-`Deterministic checks` verifies that all required jobs succeed on code changes
-and skip on documentation-only changes. The Python job runs `make test-coverage`
-once with the existing branch coverage floor. The build job runs format, lint,
-architecture, project status, dependency audits, and the Rust, Go and frontend
-unit suites. It builds once and shares the API binaries, migration and backup
-tools, and frontend output as workflow artifacts for the same revision.
+The [classifier](../.github/scripts/classify-changes.sh) takes the union for
+multi-component diffs. It checks both sides of renames and deletions.
+Versioned schemas, project status, decisions discovered by glob, contract and
+evaluation inputs, and documentation JSON referenced from either revision
+trigger full CI. When a tool constructs an input filename, register the path
+pattern in the classifier. Unknown paths run full CI.
 
-The two integration jobs provision separate Compose stacks and disposable
-databases. [The integration test list](../scripts/storage-integration-tests.txt)
-assigns each Python test file to one job. Both replay migrations to verify that
-nothing remains pending. The storage job also runs Go database integration and
-the API smoke checks. The browser job runs the Python tests that launch
-Playwright against live data and installs only Chromium. The standalone job
-uses both Chromium and WebKit for the desktop, mobile and accessibility suite.
-Each integration job removes its Compose volumes after testing.
+Every push to `main`, including a docs-only push, runs every release check.
+The release agent waits for `Deterministic checks` on the merged commit. It
+requires success; an absent, failed, or cancelled check cannot authorize a
+release. Merging remains the only deployment authorization. The weekly run
+also exercises PITR, retention, interrupted expiration, and archive failure
+in a networkless PostgreSQL/pgBackRest container without host mounts. Its
+aggregate check is named `Scheduled verification` so it cannot satisfy the
+release gate on the same SHA.
 
-For local verification, run `make check integration web-e2e` in one Make process
-so each build runs once. The local integration target runs the full test list in
-its original order by default.
+The aggregate lists planned and observed results and why the plan was selected.
+Every selected job must succeed. Missing results, unexpected jobs, and invalid
+full plans fail the check. The coverage floor stays at 67%. The fast Python
+suite includes the fixed censored-grid cases and deterministic model
+regressions. For full Python runs, the ordinary and numerical suites run
+concurrently on one runner and must both pass before their coverage is combined.
+The numerical suite retains three real fits and all 60 Hypothesis examples.
+Use `make test-coverage` to run both locally or set
+`PYTEST_ADDOPTS='-m "not numerical"'` to run the fast suite.
 
-The locked Playwright version supplies Chromium Headless Shell and WebKit.
-System package and browser installation have separate timings and deadlines.
-APT fails on incomplete package indexes and bounds stalled connections. Both
-dependency audits remain in the seven-day advisory artifact.
+[The integration test list](../scripts/storage-integration-tests.txt) assigns
+each Python file exactly once. One storage runner executes the storage files,
+including recovery, backup, and stress tests. It retains the Go database and
+Redis checks and starts the API against a fresh disposable database for its
+smoke test. The live job uses a separate stack and runs the eight files
+that launch Chromium against a real API. Both jobs replay migrations twice to
+verify idempotence and remove their own Compose volumes. The focused Go serving
+job uses the existing API smoke harness with its own database and runs the
+database-backed Go serving tests. When storage is selected, it already covers
+that serving group and the smoke check.
 
-The uv package and Python caches, Go module/build/lint caches, pinned Go tools,
-Rust build cache, and pnpm store remain in use. The build job publishes the uv
-and Go caches. Integration jobs restore those caches. Build artifacts are
-specific to each workflow run and contain no database state or credentials.
+Standalone Chromium and WebKit run where the frontend was built and reuse its
+installed dependencies. The job uses the official Playwright Linux image
+with a pinned digest so it can run both engines with their system dependencies
+preinstalled. Update the image version and digest when the lockfile's
+Playwright version changes. The frontend archives its build when the live job needs
+it. Go similarly packages the binaries and Goose only for integration consumers.
+Artifacts are scoped to the workflow run. Dependency advisory artifacts for
+Python and the frontend are retained for seven days. Lock-keyed uv, Go, Rust,
+and pnpm caches remain in use. For local verification, run
+`make check integration web-e2e` with a disposable Compose stack.
 
 The authoritative `make sprint2-evaluate` remains separate. CI does not change
 the retained Sprint 2 `FAIL` or authorize Phase 3.
@@ -147,19 +172,41 @@ The separate [CI performance workflow](../.github/workflows/ci-performance.yml)
 runs weekly or on demand, with read-only access. It does not run on the PR
 critical path. Read its job summary or run
 `python3 scripts/ci_performance.py --repo OWNER/REPO` with an authenticated
-GitHub CLI (Python 3.11+). It reports PRs and main separately: job and step
-timings, median and p95, queue, runner time, outcomes, rerun counts and Go tool
-cache hit/miss counts. Detailed cache outcomes and package download timings
-are in the original job logs.
+GitHub CLI (Python 3.11+). Pass `--event pull_request`, `--event push`, or
+`--event schedule` to inspect one event. The report groups legacy full runs,
+component plans, and full-verification reasons separately. It includes
+per-step and per-job times, queue, runner time, skipped and failed job counts,
+rerun costs, and cache outcomes. Go project cache results distinguish exact
+matches, fallback restores and misses; Rust reports exact matches. Check
+original job logs for individual test durations and installation details.
 
-The initial median/p95 budgets in the script are advisory. Full PR and main
-targets are 15m/19m; format/lint feedback 90s/150s; Python unit 7m/9m;
-Rust/Go/frontend unit 40s/90s; build 60s/100s; isolated integration 10m/12m;
-standalone browser 95s/130s; longest job queue 10s/60s. They leave room for
-recent comparable stage durations and flag large changes without bypassing
-a test. A median warning needs five samples; a p95 needs ten. Wall and queue
-budgets use first-attempt successes with either split-job layout; the report
-counts reruns and failures separately.
+The advisory median/p95 targets are 3m/5m for component PRs and 15m/19m for
+full CI. Warnings need five samples for a median and ten for a p95. Workflow
+time and queue metrics use first-attempt successes; totals also track the
+runner cost of cancelled, failed and retried attempts.
+
+Immediately before component selection, the 24 latest completed runs per
+event yielded these first-attempt successes with full checks. The report
+sample was taken on November 17, 2026.
+
+| Event | Samples | Wall p50 / p95 | Runner time p50 / p95 | Longest queue p50 / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| PR | 15 | 801s / 983s | 1664s / 2021s | 3s / 194s |
+| Main | 17 | 832s / 1168s | 1605s / 1949s | 3s / 385s |
+
+[One warm PR run](https://github.com/sir-radar/match-forge/actions/runs/44139747767)
+spent 100s on the fitting test and 40s on the censored-grid property test.
+Storage integration was 585s at the PR median, including a 551s integration
+step. uv and pnpm setup in the build job took 9s and 11s respectively; the
+pinned Go tools cache hit on all 17 successful PR runs that restored it.
+The initial two-runner storage experiment used median per-file sums of reported test durations of at
+least one second from [that PR run](https://github.com/sir-radar/match-forge/actions/runs/44139747767)
+and two main runs ([#316](https://github.com/sir-radar/match-forge/actions/runs/44135576164),
+[#315](https://github.com/sir-radar/match-forge/actions/runs/44124975409)).
+Including the observed Go/API stage on Storage A, measured work was 127.5s
+and 127.3s respectively, with 356 test functions assigned to each. These sums
+omit shorter tests and runner/setup overhead. Compare hosted workflow and
+runner times to the baseline table when enough comparable runs accumulate.
 
 To investigate a warning, compare the same event, job, test scope and cache
 state on the same runner class. Check `created_at` against `started_at`

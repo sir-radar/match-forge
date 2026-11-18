@@ -321,6 +321,7 @@ def test_fit_uses_frozen_bounded_optimizer_and_rejects_nonidentified_boundaries(
     }
 
 
+@pytest.mark.numerical
 def test_synthetic_interior_fit_is_deterministic_and_input_order_independent() -> None:
     model = DixonColesSharedMatchPaceModel(_config())
     matches = _interior_matches()
