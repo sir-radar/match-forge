@@ -73,6 +73,12 @@ from football.product.team_merge import (
     run_preview,
     run_reverse,
 )
+from football.product.team_reconciliation import (
+    add_activation_arguments,
+    add_worker_arguments,
+    run_activation,
+    run_worker,
+)
 from football.providers.base import ProviderFetchError, UrllibHttpTransport
 from football.providers.fotmob import FotmobClient, normalize_daily_matches
 from football.providers.pitchapi import (
@@ -323,6 +329,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Plan, or with --confirm record, the reversal of the merge in force",
     )
     add_reverse_arguments(team_reverse)
+    team_reconciliation = commands.add_parser(
+        "team-reconciliation",
+        help="Audited pass of ProductTeamMergeAutomationPolicyV1; dry run unless --apply",
+    )
+    add_worker_arguments(team_reconciliation)
+    team_activation = commands.add_parser(
+        "team-reconciliation-activate",
+        help="Record the owner switch for unattended merges; refuses while any gate fails",
+    )
+    add_activation_arguments(team_activation)
     preview = commands.add_parser("development-provider-preview")
     preview.add_argument("--fixture-id", type=UUID, required=True)
     preview.add_argument("--knowledge-cutoff", type=datetime.fromisoformat, required=True)
@@ -372,12 +388,16 @@ def main(argv: list[str] | None = None) -> int:
         "team-merge-preview",
         "team-merge-apply",
         "team-merge-reverse",
+        "team-reconciliation",
+        "team-reconciliation-activate",
     }:
         return {
             "team-duplicate-census": run_census,
             "team-merge-preview": run_preview,
             "team-merge-apply": run_apply,
             "team-merge-reverse": run_reverse,
+            "team-reconciliation": run_worker,
+            "team-reconciliation-activate": run_activation,
             "identity-backlog": run_backlog,
             "identity-discovery": run_discovery,
             "result-recovery-audit": run_audit,
