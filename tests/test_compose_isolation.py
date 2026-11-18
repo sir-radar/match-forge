@@ -209,7 +209,10 @@ def test_nothing_runs_plain_docker_compose() -> None:
     files = subprocess.check_output(["git", "ls-files", *TRACKED_SOURCES], cwd=ROOT, text=True)
     offenders = []
     for name in files.split():
-        if name.startswith(("experiments/", "docs/")) or name == "tests/test_compose_isolation.py":
+        if name.startswith(("experiments/", "docs/")) or name in {
+            "tests/test_compose_isolation.py",
+            "scripts/compose.sh",
+        }:
             continue
         text = (ROOT / name).read_text(encoding="utf-8", errors="replace")
         for number, line in enumerate(text.splitlines(), 1):
