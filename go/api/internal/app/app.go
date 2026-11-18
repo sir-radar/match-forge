@@ -108,6 +108,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("GET /v1/admin/backup", application.backupView(false))
 	mux.HandleFunc("GET /v1/admin/releases", application.releases)
 	mux.HandleFunc("GET "+releaseStreamPath, application.releaseEvents)
+	mux.HandleFunc("POST /v1/admin/releases/retry", application.retryRelease)
 	mux.HandleFunc("POST /v1/admin/releases/build-cache/prune", application.pruneBuildCaches)
 	mux.HandleFunc("POST /v1/admin/backup/preview", application.backupView(true))
 	mux.HandleFunc("POST /v1/admin/backup", application.startBackup)
