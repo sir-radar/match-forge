@@ -36,7 +36,7 @@ func (m *Manager) maintenanceChecks(ctx context.Context, cadence string, now tim
 	var checks []func(context.Context) error
 	switch cadence {
 	case CadenceDaily:
-		checks = []func(context.Context) error{c.capacity, c.sampleWAL, c.growth, c.abandoned, c.backupHealth}
+		checks = []func(context.Context) error{c.capacity, c.rootBudgets, c.sampleWAL, c.growth, c.abandoned, c.backupHealth}
 	case CadenceWeekly:
 		checks = []func(context.Context) error{c.staleArtifacts, c.savings}
 	case CadenceMonthly:
@@ -76,6 +76,38 @@ func (c *maintenanceContext) capacity(context.Context) error {
 		c.add(Finding{Task: "capacity", Severity: SeverityWarning, Bytes: bytesPtr(c.inv.Summary.PostgresBytes), Message: "PostgreSQL cluster exceeds its warning budget"})
 	}
 	return nil
+}
+
+// rootBudgets measures each accounting root against its warning and critical
+// budget, within the policy's scan time limit.
+func (c *maintenanceContext) rootBudgets(ctx context.Context) error {
+	limited, cancel := context.WithTimeout(ctx, time.Duration(c.m.Policy.ScanSeconds)*time.Second)
+	defer cancel()
+	for _, root := range c.m.Policy.Roots {
+		c.add(rootFinding(ScanRoot(limited, *c.m.Policy, root), root))
+	}
+	return nil
+}
+
+// rootFinding compares a root measurement with its budgets. An incomplete scan
+// is a lower bound: it can prove a breach but never that the root is within budget.
+func rootFinding(r Resource, root RootPolicy) Finding {
+	bytes := valueOr(r.AllocatedBytes)
+	f := Finding{Task: "capacity", Severity: SeverityInfo, Bytes: bytesPtr(bytes), Items: []string{root.Path},
+		Message: root.Subsystem + " is within its capacity budget"}
+	switch {
+	case bytes >= root.CriticalBytes:
+		f.Severity, f.Message = SeverityCritical, root.Subsystem+" exceeds its critical budget"
+	case bytes >= root.WarningBytes:
+		f.Severity, f.Message = SeverityWarning, root.Subsystem+" exceeds its warning budget"
+	}
+	if !r.Complete {
+		f.Message += "; the scan was incomplete, so the size is a lower bound"
+		if f.Severity == SeverityInfo {
+			f.Severity = SeverityWarning
+		}
+	}
+	return f
 }
 
 // growth compares with the previous successful daily report.

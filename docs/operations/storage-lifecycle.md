@@ -397,7 +397,7 @@ block sets the thresholds:
 
 | Cadence | Checks |
 | --- | --- |
-| Daily | Host free space against `warning_free_bytes` and `reserve_bytes`; the PostgreSQL cluster against its budgets; growth per day since the previous daily report; unregistered test databases, lifecycle resources stuck in `BLOCKED`, and more non-operating databases than allowed; the latest verified backup against `backup_interval_seconds`, and failed attempts after it |
+| Daily | Host free space against `warning_free_bytes` and `reserve_bytes`; the PostgreSQL cluster against its budgets; each accounting root in `roots` against its `warning_bytes` and `critical_bytes`, within `scan_seconds` (an incomplete scan is a lower bound and warns); growth per day since the previous daily report; unregistered test databases, lifecycle resources stuck in `BLOCKED`, and more non-operating databases than allowed (the operating database and PostgreSQL's own `postgres` database do not count); the latest verified backup against `backup_interval_seconds`, and failed attempts after it |
 | Weekly | Managed-root children unchanged for `stale_after_days` (logs, caches, generated artifacts) with their class; verified bytes reclaimed in the last seven days |
 | Monthly | Verified backups with isolated restore in the last month and their recorded status; every non-operating database with its classification, evidence and disposition |
 
