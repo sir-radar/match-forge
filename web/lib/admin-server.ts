@@ -42,7 +42,7 @@ export async function adminGet<T>(path: string, parse: (value: unknown) => T, ti
   }
 }
 
-export function unwrap<T>(result: AdminResult<T>): T {
+function unwrap<T>(result: AdminResult<T>): T {
   if (!result.ok) throw new AdminRequestError(result.error);
   return result.data;
 }

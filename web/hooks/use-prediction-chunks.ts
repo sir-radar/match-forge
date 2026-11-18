@@ -11,7 +11,7 @@ import type { ExternalConsensus, ExternalPrediction, ExternalPredictionChunk } f
 // rows and can be retried. A refresh re-reads at least the rows already loaded
 // under a new snapshot and swaps them in at once, so the scroll position holds.
 
-export const PREDICTION_CHUNK_SIZE = 200;
+const PREDICTION_CHUNK_SIZE = 200;
 
 type Read = { as_of: string; next_cursor: string | null };
 export type PredictionChunksState = {

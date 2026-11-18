@@ -80,7 +80,7 @@ export type FixtureRivalry = {
   summary: string;
 };
 
-export const fixtureLifecycles = ["UPCOMING", "LIVE", "AWAITING_RESULT", "RECOVERY_IN_PROGRESS", "RECOVERY_BLOCKED", "FINISHED", "NOT_PLAYED"] as const;
+const fixtureLifecycles = ["UPCOMING", "LIVE", "AWAITING_RESULT", "RECOVERY_IN_PROGRESS", "RECOVERY_BLOCKED", "FINISHED", "NOT_PLAYED"] as const;
 export type FixtureLifecycle = (typeof fixtureLifecycles)[number];
 const recoveryBlockers = ["IDENTITY_BLOCKED", "SOURCE_UNAVAILABLE", "CONFLICTING_EVIDENCE", "PROVIDER_RESTRICTED", "EVIDENCE_UNQUALIFIED", "RESULT_UNAVAILABLE"] as const;
 export type RecoveryBlocker = (typeof recoveryBlockers)[number];
@@ -1417,7 +1417,7 @@ export function parsePredictionPage(value: unknown): ExternalPredictionPage {
   return { ...archive, pagination };
 }
 
-export function parsePredictionArchive(value: unknown): ExternalPredictionArchive {
+function parsePredictionArchive(value: unknown): ExternalPredictionArchive {
   const envelope = object(value, "prediction archive");
   const predictions = parsePredictions(value);
   const consensus = array(envelope.consensus, "consensus").map((entry) => {
@@ -1653,7 +1653,7 @@ export function parseRivalryLinkQueue(value: unknown): { clubs: RivalryMissingCl
   };
 }
 
-export const SCORE_AVAILABILITY = ["AVAILABLE", "AWAITING_PROVIDER_UPDATE", "SOURCE_NOT_COVERED", "IDENTITY_REVIEW_REQUIRED", "SOURCE_FRESHNESS_UNKNOWN"] as const;
+const SCORE_AVAILABILITY = ["AVAILABLE", "AWAITING_PROVIDER_UPDATE", "SOURCE_NOT_COVERED", "IDENTITY_REVIEW_REQUIRED", "SOURCE_FRESHNESS_UNKNOWN"] as const;
 export type ScoreAvailability = (typeof SCORE_AVAILABILITY)[number];
 
 // Unknown codes from a newer API are dropped, so the row falls back to the generic text.
@@ -1661,7 +1661,7 @@ function isScoreAvailability(value: unknown): value is ScoreAvailability {
   return typeof value === "string" && (SCORE_AVAILABILITY as readonly string[]).includes(value);
 }
 
-export const productEventInvalidations = ["fixture", "live", "context", "forecasts", "interpretation", "performance", "market_reliability", "predictions", "sync_run"] as const;
+const productEventInvalidations = ["fixture", "live", "context", "forecasts", "interpretation", "performance", "market_reliability", "predictions", "sync_run"] as const;
 export type ProductEventInvalidation = (typeof productEventInvalidations)[number];
 
 /** One committed change (schemas/contracts/product-event-v1.schema.json). */

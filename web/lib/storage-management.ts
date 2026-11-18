@@ -135,7 +135,7 @@ export function parseLifecycle(value: unknown): LifecycleStatus {
     unregistered_test_databases: list(r.unregistered_test_databases) as LifecycleStatus["unregistered_test_databases"] };
 }
 
-export function parseMaintenance(value: unknown): MaintenanceStatus {
+function parseMaintenance(value: unknown): MaintenanceStatus {
   const r = object(value);
   const reports = list(r.reports).map((item) => {
     const report = object(item);
