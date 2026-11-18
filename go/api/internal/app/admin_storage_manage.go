@@ -11,6 +11,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"football-forecasting/go/api/internal/storage"
 )
@@ -84,6 +85,9 @@ func validResourceIDs(ids []string) bool {
 	return true
 }
 
+// storageInventoryWait keeps the inventory response inside the handler deadline.
+const storageInventoryWait = 25 * time.Second
+
 func (application *App) storageResources(response http.ResponseWriter, request *http.Request) {
 	if !application.requireStorage(response, request) {
 		return
@@ -93,7 +97,16 @@ func (application *App) storageResources(response http.ResponseWriter, request *
 	}
 	// Read the queue first: a comparison reported finished is then already in the inventory.
 	comparisons := storage.CompareQueue()
-	inventory, err := application.storage.InventoryForRequest(request.Context())
+	// Answer before the handler deadline: the shared observation keeps running,
+	// and the next load returns it.
+	ctx, cancel := context.WithTimeout(request.Context(), storageInventoryWait)
+	defer cancel()
+	inventory, err := application.storage.DisplayInventory(ctx)
+	if errors.Is(err, storage.ErrInventoryPending) {
+		response.Header().Set("Retry-After", "5")
+		application.publicError(response, http.StatusServiceUnavailable, "Storage inventory is still being observed. Reload in a few seconds.")
+		return
+	}
 	if err != nil {
 		application.respondOperation(response, nil, err)
 		return
