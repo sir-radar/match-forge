@@ -136,11 +136,11 @@ const composeLabel = "com.docker.compose.project.working_dir"
 
 // removeReleasedContainers removes a deployed pull request's Compose containers
 // before its worktree and records what went in the measurement method.
-func removeReleasedContainers(ctx context.Context, r ManagedResource, m *Measurement) error {
+func removeReleasedContainers(ctx context.Context, repository string, r ManagedResource, m *Measurement) error {
 	if _, ok := r.Details["released_pull"]; !ok {
 		return nil
 	}
-	removed, err := removeWorktreeContainers(ctx, r.Location)
+	removed, err := removeWorktreeContainers(ctx, repository, r.Location)
 	if removed != "" {
 		m.Method += "; " + removed
 	}
@@ -148,14 +148,16 @@ func removeReleasedContainers(ctx context.Context, r ManagedResource, m *Measure
 }
 
 // removeWorktreeContainers removes the containers of every Docker Compose project
-// started from inside the worktree, with their volumes. A project's named volumes
-// are removed only when no other container still belongs to that project. It
-// returns what it removed; a host without Docker has nothing to remove.
-func removeWorktreeContainers(ctx context.Context, worktree string) (string, error) {
+// started only from inside the worktree, with their volumes. The operating
+// project is never touched: every checkout's compose.yaml names it, so
+// `docker compose up` in a worktree relabels the operating database with that
+// worktree's path. A project with any container started elsewhere is shared and
+// kept. It returns what it removed; a host without Docker has nothing to remove.
+func removeWorktreeContainers(ctx context.Context, repository, worktree string) (string, error) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		return "", nil
 	}
-	ids, projects, err := worktreeContainers(ctx, worktree)
+	ids, projects, err := worktreeContainers(ctx, worktree, operatingProject(repository))
 	if err != nil || len(ids) == 0 {
 		return "", err
 	}
@@ -174,23 +176,46 @@ func removeWorktreeContainers(ctx context.Context, worktree string) (string, err
 		strings.Join(projects, ", ")), nil
 }
 
-// worktreeContainers lists containers whose Compose working directory is the
-// worktree or a folder inside it, and their projects.
-func worktreeContainers(ctx context.Context, worktree string) (ids, projects []string, err error) {
+// operatingProject is the Compose project name of the primary checkout: the
+// top-level name in its compose.yaml, or Compose's default, the folder name.
+func operatingProject(repository string) string {
+	data, err := os.ReadFile(filepath.Join(repository, "compose.yaml"))
+	if err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			if name, ok := strings.CutPrefix(line, "name:"); ok {
+				return strings.Trim(strings.TrimSpace(name), `"'`)
+			}
+		}
+	}
+	return strings.ToLower(filepath.Base(repository))
+}
+
+// worktreeContainers lists containers of projects started only from the
+// worktree or a folder inside it, never the operating project.
+func worktreeContainers(ctx context.Context, worktree, operating string) (ids, projects []string, err error) {
 	output, err := exec.CommandContext(ctx, "docker", "ps", "--all", "--no-trunc", "--filter", "label="+composeLabel,
 		"--format", `{{.ID}}	{{.Label "com.docker.compose.project"}}	{{.Label "`+composeLabel+`"}}`).Output()
 	if err != nil {
 		return nil, nil, fmt.Errorf("cannot list Docker containers: %v", err)
 	}
+	members, shared := map[string][]string{}, map[string]bool{operating: true}
 	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
 		fields := strings.Split(line, "\t")
-		if len(fields) != 3 || fields[1] == "" || !(fields[2] == worktree || within(worktree, fields[2])) {
+		if len(fields) != 3 || fields[1] == "" {
 			continue
 		}
-		ids = append(ids, fields[0])
+		if fields[2] != worktree && !within(worktree, fields[2]) {
+			shared[fields[1]] = true
+			continue
+		}
 		if !slices.Contains(projects, fields[1]) {
 			projects = append(projects, fields[1])
 		}
+		members[fields[1]] = append(members[fields[1]], fields[0])
+	}
+	projects = slices.DeleteFunc(projects, func(p string) bool { return shared[p] })
+	for _, p := range projects {
+		ids = append(ids, members[p]...)
 	}
 	return ids, projects, nil
 }

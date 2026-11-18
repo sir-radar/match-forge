@@ -287,7 +287,7 @@ func fakeDocker(t *testing.T, worktree string) string {
 echo "$*" >> "` + log + `"
 case "$*" in
   "ps --all --quiet"*) exit 0 ;;
-  "ps --all"*) printf 'c1\tmf-task\t%s\nc2\tmf-other\t/elsewhere\n' "` + worktree + `/infrastructure" ;;
+  "ps --all"*) printf 'c1\tmf-task\t%s\nc2\tmf-other\t/elsewhere\nc3\tfootball-forecasting\t%s\nc4\tmf-shared\t%s\nc5\tmf-shared\t/elsewhere\n' "` + worktree + `/infrastructure" "` + worktree + `" "` + worktree + `" ;;
   "volume ls"*) echo mf-task_postgres-data ;;
 esac
 `
@@ -324,6 +324,8 @@ func writeReleasedPulls(t *testing.T, repo string, pulls ...ReleasedPull) {
 func TestReleasedWorktreeIsRemovedWithIgnoredFilesAndContainers(t *testing.T) {
 	InvalidateMeasurements()
 	repo, worktree, head := releasedWorktree(t)
+	// Every checkout's compose.yaml names the operating project.
+	must(t, os.WriteFile(filepath.Join(repo, "compose.yaml"), []byte("name: football-forecasting\n"), 0o600))
 	calls := fakeDocker(t, worktree)
 	resources, err := ListWorktrees(context.Background(), repo, map[string][]string{}, nil, 10_000, time.Now())
 	must(t, err)
@@ -347,6 +349,7 @@ func TestReleasedWorktreeIsRemovedWithIgnoredFilesAndContainers(t *testing.T) {
 	log, err := os.ReadFile(calls)
 	must(t, err)
 	expect(t, strings.Contains(string(log), "rm --force --volumes c1\n") && !strings.Contains(string(log), "c2") &&
+		!strings.Contains(string(log), "c3") && !strings.Contains(string(log), "c4") &&
 		strings.Contains(string(log), "volume rm mf-task_postgres-data"), "only the worktree's containers and volumes go: %s", log)
 	expect(t, strings.Contains(m.Method, "removed 1 Docker container(s) and 1 volume(s) of Compose project(s) mf-task"), "method: %s", m.Method)
 	expect(t, git(t, repo, "branch", "--list", "task/released") != "", "the branch must be kept")
@@ -370,4 +373,12 @@ func TestReleasedDumpOwnership(t *testing.T) {
 		_, ok := pulls.dumpOwner(name)
 		expect(t, ok == want, "%s: got %v", name, ok)
 	}
+}
+
+func TestOperatingProjectName(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "Match-Forge")
+	must(t, os.MkdirAll(dir, 0o755))
+	expect(t, operatingProject(dir) == "match-forge", "default project name: %s", operatingProject(dir))
+	must(t, os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("name: \"football-forecasting\"\nservices: {}\n"), 0o600))
+	expect(t, operatingProject(dir) == "football-forecasting", "named project: %s", operatingProject(dir))
 }

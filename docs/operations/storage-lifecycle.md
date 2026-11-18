@@ -341,7 +341,11 @@ request's branch and final commit. Then:
 - Before `git worktree remove`, the executor removes every container whose
   Compose working-directory label is the worktree or a folder inside it, with
   its anonymous volumes. A project's named volumes are removed only when no
-  other container belongs to that project. Containers started before the
+  other container belongs to that project. The operating project (the `name`
+  in the primary checkout's `compose.yaml`) is never touched: every checkout
+  names it, so `docker compose up` in a worktree relabels the operating
+  database with that worktree's path. A project with any container started
+  outside the worktree is shared and kept as well. Containers started before the
   repository moved carry the old path and are not matched. If Docker is not
   installed nothing is removed. If Docker cannot list or remove the
   containers, the deletion fails and is retried at the next check.
