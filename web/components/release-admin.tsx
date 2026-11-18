@@ -9,6 +9,14 @@ import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabe
 const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
 const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
 const gb = (value: number) => `${(value / 1_000_000_000).toLocaleString("en-GB", { maximumFractionDigits: 2 })} GB`;
+const BUILD_STAGES = [
+  ["checkout", "Source checkout"],
+  ["python_environment", "Python environment"],
+  ["go_build", "Go build"],
+  ["web_dependencies", "Web dependencies"],
+  ["next_build", "Next.js build"],
+  ["artifact_checks", "Artifact checks"],
+] as const;
 const ACTIVE = new Set(["PENDING", "WAITING_CI", "PREPARING", "ASSESSING", "BACKING_UP", "MIGRATING", "DEPLOYING", "VERIFYING", "BLOCKED", "BLOCKED_ENVIRONMENT"]);
 
 export function ReleaseAdmin({ page = 1, initial, initialError = null, createSource, requestPrune = requestBuildCachePrune }: { page?: number; initial: ReleaseView | null; initialError?: string | null; createSource?: Parameters<typeof watchReleases>[3]; requestPrune?: typeof requestBuildCachePrune }) {
@@ -64,7 +72,7 @@ function ActiveRelease({ record }: { record: ReleaseRecord }) {
 
 function hasReleaseFacts(record: ReleaseRecord) {
   return Boolean(record.environment || record.added_migrations?.length || record.backup_point ||
-    record.timings || record.duration_seconds !== undefined || record.gates.recovery === "FORWARD_RECOVERY_REQUIRED");
+    record.build_preparation || record.timings || record.duration_seconds !== undefined || record.gates.recovery === "FORWARD_RECOVERY_REQUIRED");
 }
 
 function ReleaseDetail({ record }: { record: ReleaseRecord }) {
@@ -82,6 +90,7 @@ function ReleaseFacts({ record }: { record: ReleaseRecord }) {
     {record.environment && <EnvironmentReadiness record={record} />}
     {Boolean(record.added_migrations?.length) && <MigrationSafety record={record} />}
     {record.backup_point && <BackupTimeline point={record.backup_point} />}
+    {record.build_preparation && <BuildPreparation preparation={record.build_preparation} />}
     {record.timings && <StepTimings record={record} />}
     {record.duration_seconds !== undefined && <p>Discovery to finish: {seconds(record.duration_seconds)} (includes waiting for CI and blocked time).</p>}
     {record.gates.recovery === "FORWARD_RECOVERY_REQUIRED" && <p role="alert">Application rollback is unsafe on this schema; the next merged fix is released automatically.</p>}
@@ -141,6 +150,20 @@ function BackupTimeline({ point }: { point: ReleaseBackupPoint }) {
     </dl>
     {plan?.reason && <p>Serial restore used: {plan.reason}</p>}
     {rehearsal?.fallback && <p>{rehearsal.fallback}</p>}
+  </div>;
+}
+
+function BuildPreparation({ preparation }: { preparation: NonNullable<ReleaseRecord["build_preparation"]> }) {
+  const stages = BUILD_STAGES.filter(([key]) => preparation.stages_seconds[key] !== undefined);
+  return <div>
+    <h3>Build preparation</h3>
+    <p>{preparation.reused ? "Reused a verified build for this commit." : "Built for this commit."}</p>
+    {stages.length > 0 && <>
+      {preparation.reused && <p>Timings from the original build.</p>}
+      <dl className="grid gap-2 sm:grid-cols-2">
+        {stages.map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{seconds(preparation.stages_seconds[key])}</dd></div>)}
+      </dl>
+    </>}
   </div>;
 }
 
