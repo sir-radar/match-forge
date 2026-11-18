@@ -86,6 +86,7 @@ storage tests/integration/test_external_source_jobs.py
 storage tests/integration/test_affected_only_enqueue.py
 storage tests/integration/test_team_merge.py
 storage tests/integration/test_team_merge_apply.py
+storage tests/integration/test_team_reconciliation.py
 storage tests/integration/test_migration_202611200300.py
 storage tests/integration/test_migration_202611200400.py
 storage tests/integration/test_migration_202611200600.py
