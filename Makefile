@@ -92,7 +92,7 @@ lint-migrations:
 # New migrations take their UTC creation time as the version. Never pick a
 # version by hand: parallel branches would choose the same one.
 migration-new:
-	@: "$${NAME:?usage: make migration-new NAME=snake_case_name}"; python3 -m scripts.new_migration "$$NAME"
+	@: "$${NAME:?usage: make migration-new NAME=snake_case_name}"; $(TOOL_ENV); uv run --locked python -m scripts.new_migration "$$NAME"
 
 lint-shell:
 	@bash -n .github/scripts/classify-changes.sh

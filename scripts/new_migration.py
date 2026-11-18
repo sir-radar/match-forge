@@ -5,6 +5,9 @@
 Versions are YYYYMMDDHHMMSS timestamps, so branches made in parallel do not
 pick the same number. CI (scripts/release_risk.py) rejects new migrations with
 hand-picked, future or out-of-order versions.
+
+Run it through the Makefile target, which uses the project's locked uv
+environment (Python 3.13), never a system `python3`.
 """
 
 from __future__ import annotations
@@ -49,7 +52,25 @@ def create(directory: Path, name: str, now: dt.datetime) -> Path:
     return path
 
 
+MINIMUM_PYTHON = (3, 13)
+INTEGRATION_MANIFEST = "scripts/storage-integration-tests.txt"
+
+
+def next_steps(path: Path) -> str:
+    """What CI requires before a BEHAVIOR_CHANGE migration can merge."""
+    test = f"tests/integration/test_migration_{path.name.split('_', 1)[0]}.py"
+    return (
+        "Declare the effect in the first line. A BEHAVIOR_CHANGE migration also needs"
+        f" {test}, registered once as 'storage {test}' in {INTEGRATION_MANIFEST}."
+    )
+
+
 def main() -> None:
+    if sys.version_info < MINIMUM_PYTHON:
+        sys.exit(
+            f"error: Python {'.'.join(map(str, MINIMUM_PYTHON))}+ is required;"
+            " run `make migration-new NAME=<name>` (uv run --locked python)."
+        )
     parser = argparse.ArgumentParser(description="Create a timestamped Goose migration.")
     parser.add_argument("name", help="snake_case description, for example team_merge_audit")
     args = parser.parse_args()
@@ -58,6 +79,7 @@ def main() -> None:
     except (ValueError, FileExistsError) as error:
         sys.exit(f"error: {error}")
     print(path.relative_to(MIGRATIONS.parents[1]))
+    print(next_steps(path), file=sys.stderr)
 
 
 if __name__ == "__main__":

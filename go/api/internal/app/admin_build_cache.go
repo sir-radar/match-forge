@@ -118,7 +118,10 @@ func (application *App) pruneBuildCaches(response http.ResponseWriter, request *
 
 // writeBuildCacheRequest creates the request file exclusively, owner-only.
 func writeBuildCacheRequest(root string, record BuildCacheRequest) error {
-	path := filepath.Join(root, buildCacheRequestPath)
+	return writeReleaseRequest(filepath.Join(root, buildCacheRequestPath), record)
+}
+
+func writeReleaseRequest(path string, record any) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -126,7 +129,7 @@ func writeBuildCacheRequest(root string, record BuildCacheRequest) error {
 	if err != nil {
 		return err
 	}
-	temporary, err := os.CreateTemp(filepath.Dir(path), ".build-cache-prune-*")
+	temporary, err := os.CreateTemp(filepath.Dir(path), ".release-request-*")
 	if err != nil {
 		return err
 	}
@@ -135,7 +138,7 @@ func writeBuildCacheRequest(root string, record BuildCacheRequest) error {
 		temporary.Close()
 		return err
 	}
-	if err := temporary.Chmod(0o600); err != nil {
+	if err := temporary.Sync(); err != nil {
 		temporary.Close()
 		return err
 	}
@@ -143,5 +146,13 @@ func writeBuildCacheRequest(root string, record BuildCacheRequest) error {
 		return err
 	}
 	// Link fails when a request already exists, so a pending one is never replaced.
-	return os.Link(temporary.Name(), path)
+	if err := os.Link(temporary.Name(), path); err != nil {
+		return err
+	}
+	directory, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	return directory.Sync()
 }
