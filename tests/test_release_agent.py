@@ -78,6 +78,7 @@ class FakeGitHub:
         self.status: dict[str, str] = {}
         self.available = True
         self.attempts: dict[str, int] = {}
+        self.pulls_unavailable: set[str] = set()
 
     def checks(self, sha: str) -> CIResult:
         if not self.available:
@@ -88,7 +89,14 @@ class FakeGitHub:
         )
 
     def pull_request(self, sha: str) -> dict[str, Any] | None:
-        return {"number": 300, "url": f"https://github.com/example/repo/pull/{sha[:4]}"}
+        if not self.available or sha in self.pulls_unavailable:
+            raise Retry("GitHub is unavailable; CI status will be checked again.")
+        return {
+            "number": 300,
+            "url": f"https://github.com/example/repo/pull/{sha[:4]}",
+            "head_ref": f"ft/{sha[:8]}",
+            "head_sha": sha[::-1],
+        }
 
 
 class FakeBuilder:
@@ -369,17 +377,26 @@ def test_failed_ci_recovers_same_record_after_pending_rerun(harness: Harness, le
     assert [r["sha"] for r in harness.state()["releases"]].count(sha) == 1
     harness.cycle()
     assert harness.builder.calls.count(sha) == 1
+    assert [p["merge_sha"] for p in released_pulls(harness)] == [sha]
 
 
-def test_earlier_ci_rerun_does_not_displace_newer_release(harness: Harness) -> None:
+@pytest.mark.parametrize("pending_rerun", [False, True])
+def test_earlier_ci_rerun_does_not_displace_newer_release(
+    harness: Harness, pending_rerun: bool
+) -> None:
     first = harness.merge(ci="FAILURE")
     harness.cycle()
+    if pending_rerun:
+        harness.github.status[first] = "PENDING"
+        harness.github.attempts[first] = 2
+        harness.cycle()
     second = harness.merge()
     assert harness.cycle()["running"]["sha"] == second
     harness.github.status[first] = "SUCCESS"
     assert harness.cycle()["running"]["sha"] == second
     assert harness.record(first)["state"] == "SUPERSEDED"
     assert first not in harness.builder.calls
+    assert [p["merge_sha"] for p in released_pulls(harness)] == [second]
 
 
 def queue_admin_retry(harness: Harness, sha: str, token: str) -> None:
@@ -515,6 +532,52 @@ def test_restart_after_applied_migration_uses_ledger_without_repeating(
     assert harness.cycle()["running"]["sha"] == sha
     assert harness.database.migrations == [sha]
     assert harness.record(sha)["gates"]["migration"] == "PASS"
+
+
+def released_pulls(harness: Harness) -> list[dict[str, Any]]:
+    path = harness.config.state_dir / "released-pulls.json"
+    return json.loads(path.read_text()) if path.exists() else []
+
+
+def test_released_pulls_list_every_merge_in_a_verified_release(harness: Harness) -> None:
+    first, second = harness.merge(), harness.merge()
+    failed = harness.merge(ci="FAILURE")
+    harness.cycle()
+    assert harness.record(first)["state"] == "SUPERSEDED"
+    release_id = harness.record(second)["release_id"]
+    pulls = released_pulls(harness)
+    # The superseded merge ships with the later one; the failed merge never ran.
+    assert [(p["merge_sha"], p["release_id"]) for p in pulls] == [
+        (second, release_id),
+        (first, release_id),
+    ]
+    assert pulls[0]["head_ref"] == f"ft/{second[:8]}" and pulls[0]["head_sha"] == second[::-1]
+    assert failed not in {p["merge_sha"] for p in pulls}
+    harness.cycle()
+    assert len(released_pulls(harness)) == 2, "a published pull request is listed once"
+    assert (harness.config.state_dir / "released-pulls.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_released_pulls_are_published_once_github_answers(harness: Harness) -> None:
+    older, latest = harness.merge(), harness.merge()
+    harness.github.pulls_unavailable.add(older)
+    harness.cycle()
+    assert harness.record(latest)["state"] == "SUCCEEDED"
+    assert [p["merge_sha"] for p in released_pulls(harness)] == [latest]
+    assert not harness.record(older).get("pull_released")
+    harness.github.pulls_unavailable.clear()
+    harness.cycle()
+    assert [p["merge_sha"] for p in released_pulls(harness)] == [latest, older]
+
+
+def test_merge_identity_must_be_available_before_deployment(harness: Harness) -> None:
+    sha = harness.merge()
+    harness.github.pulls_unavailable.add(sha)
+    assert harness.cycle()["running"]["sha"] == harness.origin.baseline
+    assert released_pulls(harness) == []
+    harness.github.pulls_unavailable.clear()
+    assert harness.cycle()["running"]["sha"] == sha
+    assert [p["merge_sha"] for p in released_pulls(harness)] == [sha]
 
 
 def test_concurrent_merges_release_latest_validated_commit_and_keep_history(
@@ -763,6 +826,34 @@ def test_github_uses_latest_push_run_and_jobs_from_its_exact_attempt(
     assert github.checks(sha) == CIResult(
         "SUCCESS", "1 required check(s) passed.", workflow["id"], 2
     )
+
+
+def test_github_pull_identity_includes_cleanup_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    sha = "1" * 40
+    head = "2" * 40
+    pull = {
+        "number": 359,
+        "html_url": "https://github.com/owner/repo/pull/359",
+        "merged_at": "2026-11-18T09:00:00Z",
+        "base": {"ref": "main"},
+        "merge_commit_sha": sha,
+        "head": {"ref": "ft/release-ci-rerun-retry", "sha": head},
+    }
+    other = [
+        {**pull, "merged_at": None},
+        {**pull, "base": {"ref": "other"}},
+        {**pull, "merge_commit_sha": head},
+    ]
+    github = GitHubCLI("owner/repo", ("Deterministic checks",))
+    monkeypatch.setattr(github, "api", lambda _: other)
+    assert github.pull_request(sha) is None
+    other.append(pull)
+    assert github.pull_request(sha) == {
+        "number": 359,
+        "url": pull["html_url"],
+        "head_ref": "ft/release-ci-rerun-retry",
+        "head_sha": head,
+    }
 
 
 def test_check_outcome_uses_latest_run_and_required_names() -> None:

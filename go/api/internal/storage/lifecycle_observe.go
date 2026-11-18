@@ -176,18 +176,24 @@ func (m *Manager) observeWorktree(ctx context.Context, rec LifecycleRecord, byKe
 	if !obs.Deletable {
 		obs.Blockers = append(obs.Blockers, r.Reasons...)
 	}
-	obs.Completion, obs.Blockers = m.mergeCompletion(ctx, r.Location, branch, head, wt, obs.Blockers)
+	_, obs.Released = r.Details["released_pull"]
+	obs.Completion, obs.Blockers = m.mergeCompletion(ctx, r.Location, branch, head, wt, obs.Released, obs.Blockers)
 	return obs
 }
 
 // mergeCompletion is PR_MERGED only when HEAD is contained in the target ref and
-// a merged pull request for this branch has exactly this HEAD.
-func (m *Manager) mergeCompletion(ctx context.Context, location, branch, head string, wt WorktreeLifecycle, blockers []string) (string, []string) {
+// a merged pull request for this branch has exactly this HEAD. The release
+// agent's record of a deployed pull request at this HEAD is that proof, so
+// GitHub is asked only for worktrees whose pull request is not yet deployed.
+func (m *Manager) mergeCompletion(ctx context.Context, location, branch, head string, wt WorktreeLifecycle, released bool, blockers []string) (string, []string) {
 	if branch == "" || head == "" {
 		return "", append(blockers, "detached HEAD: no branch or pull request to verify")
 	}
 	if exec.CommandContext(ctx, "git", "-C", location, "merge-base", "--is-ancestor", head, wt.TargetRef).Run() != nil {
 		return "", append(blockers, "HEAD is not merged into "+wt.TargetRef)
+	}
+	if released {
+		return "PR_MERGED", blockers
 	}
 	merged, err := m.prVerifier()(ctx, m.Repository, branch, head, baseBranch(wt.TargetRef))
 	switch {
