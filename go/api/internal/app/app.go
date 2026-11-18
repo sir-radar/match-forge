@@ -105,7 +105,6 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/storage/operations/{batch_id}/cancel", application.cancelStorageBatch)
 	mux.HandleFunc("POST /v1/admin/storage/compare", application.compareStorageDatabases)
 	mux.HandleFunc("POST /v1/admin/storage/dispositions", application.recordStorageDisposition)
-	mux.HandleFunc("POST /v1/admin/storage/protections", application.protectStorageResource)
 	mux.HandleFunc("GET /v1/admin/backup", application.backupView(false))
 	mux.HandleFunc("GET /v1/admin/releases", application.releases)
 	mux.HandleFunc("GET "+releaseStreamPath, application.releaseEvents)

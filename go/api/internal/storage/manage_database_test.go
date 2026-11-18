@@ -50,6 +50,13 @@ func managedDatabase(t *testing.T, m *Manager, oid int64) ManagedResource {
 	return ManagedResource{}
 }
 
+func registerProtection(t *testing.T, pool *pgxpool.Pool, r ManagedResource, role, reason string) {
+	t.Helper()
+	_, err := pool.Exec(context.Background(), `INSERT INTO football.storage_protections(backend,identity_key,identity,role,reason,recorded_by)
+ VALUES($1,$2,$3,$4,$5,'test')`, r.Backend, r.IdentityKey, r.Identity, role, reason)
+	must(t, err)
+}
+
 func waitTerminal(t *testing.T, pool *pgxpool.Pool, batch string) string {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
@@ -134,7 +141,7 @@ func TestDatabaseConnectedRenamedAndLaterProtectedDatabasesAreRefused(t *testing
 	plan, _, err := m.Preview(ctx, ActionDelete, []string{id})
 	expect(t, !(err != nil || len(plan.Items) != 1), "expected eligible after disconnect: %+v %v", plan, err)
 	// Protection recorded after preview makes the old plan stale.
-	must(t, m.Protect(ctx, id, "owner keeps this copy", "test"))
+	registerProtection(t, pool, managedDatabase(t, m, oid), "OWNER_PROTECTED", "legacy owner protection")
 	_, err = m.Submit(ctx, SubmitRequest{Action: ActionDelete, ResourceIDs: []string{id}, PlanSHA256: plan.PlanSHA256, Confirmation: "DELETE 1", Confirmed: true}, "test")
 	expect(t, err == ErrStalePlan, "stale approval accepted: %v", err)
 	// Renaming does not remove OID-bound protection.
@@ -165,7 +172,7 @@ func TestDatabaseProtectionAddedBeforeExecutionBlocksPendingOperation(t *testing
  VALUES($1,gen_random_uuid(),'DELETE',$2,'postgres',$3,$4,$5,$6,'test','typed:DELETE 1')`, op.ID, op.ResourceID, op.Location, op.IdentityKey, op.Identity, strings.Repeat("c", 64)); err != nil {
 		t.Fatal(err)
 	}
-	must(t, m.Protect(ctx, r.ResourceID, "classification changed concurrently", "test"))
+	registerProtection(t, pool, r, "REQUIRED_DATABASE", "database found to be required")
 	m.executeOne(ctx, op)
 	var state string
 	var exists bool
@@ -185,7 +192,7 @@ func TestDatabaseQuarantineRestoreAndMixedBatch(t *testing.T) {
 	for _, id := range []string{eligible.ResourceID, other.ResourceID} {
 		must(t, m.compareOne(ctx, id))
 	}
-	must(t, m.Protect(ctx, other.ResourceID, "independently required copy", "test"))
+	registerProtection(t, pool, other, "REQUIRED_RECOVERY", "independently required copy")
 	plan, _, err := m.Preview(ctx, ActionQuarantine, []string{eligible.ResourceID, other.ResourceID})
 	expect(t, !(err != nil || len(plan.Items) != 1 || len(plan.Blocked) != 1 || plan.Items[0].ResourceID != eligible.ResourceID), "mixed batch should keep the eligible item only: %+v %v", plan, err)
 	batch, err := m.Submit(ctx, SubmitRequest{Action: ActionQuarantine, ResourceIDs: []string{eligible.ResourceID}, PlanSHA256: plan.PlanSHA256, Confirmed: true}, "test")
@@ -245,9 +252,9 @@ func TestDatabaseUniqueRowsNeedOwnerDispositionBoundToEvidence(t *testing.T) {
 	must(t, m.compareOne(ctx, r.ResourceID))
 	r = managedDatabase(t, m, oid)
 	expect(t, !(r.Classification != ReviewRequired || r.Evidence == nil || r.Evidence.Finding != "UNIQUE_CANONICAL_IDENTITIES_PRESENT"), "unique row must require review: %+v", r)
-	err := m.Dispose(ctx, r.ResourceID, strings.Repeat("d", 64), "UNIQUE_DATA_NOT_REQUIRED", "synthetic test row created by this test", "test")
+	err := m.Dispose(ctx, r.ResourceID, strings.Repeat("d", 64), "synthetic test row created by this test", "test")
 	expect(t, err == ErrStalePlan, "disposition for other evidence accepted: %v", err)
-	must(t, m.Dispose(ctx, r.ResourceID, r.EvidenceSHA256, "UNIQUE_DATA_NOT_REQUIRED", "synthetic test row created by this test", "test"))
+	must(t, m.Dispose(ctx, r.ResourceID, r.EvidenceSHA256, "synthetic test row created by this test", "test"))
 	{
 		r = managedDatabase(t, m, oid)
 		expect(t, !(r.Classification != Eligible), "disposition did not resolve the review: %+v", r)
@@ -267,7 +274,7 @@ func TestDatabaseUniqueRowsNeedOwnerDispositionBoundToEvidence(t *testing.T) {
 		expect(t, !(r.Classification != ReviewRequired || r.EvidenceSHA256 == bound), "disposition survived a non-canonical write: %+v", r)
 	}
 	// A new canonical row changes the evidence too.
-	must(t, m.Dispose(ctx, r.ResourceID, r.EvidenceSHA256, "UNIQUE_DATA_NOT_REQUIRED", "synthetic test rows created by this test", "test"))
+	must(t, m.Dispose(ctx, r.ResourceID, r.EvidenceSHA256, "synthetic test rows created by this test", "test"))
 	execIn(t, pool, name, `INSERT INTO football.teams VALUES (gen_random_uuid())`)
 	must(t, m.compareOne(ctx, r.ResourceID))
 	{
@@ -363,7 +370,7 @@ func TestDatabaseWorktreeRevalidationMatchesInventoryAndSeesLiveChanges(t *testi
 	_, reason = m.revalidate(ctx, op)
 	expect(t, reason == "", "clean worktree refused again: %s", reason)
 
-	must(t, m.Protect(ctx, merged.ResourceID, "kept by owner", "test"))
+	registerProtection(t, pool, merged, "REQUIRED_EVIDENCE", "required evidence")
 	_, reason = m.revalidate(ctx, op)
 	expect(t, strings.Contains(reason, "no longer eligible"), "protection added after approval was not seen: %q", reason)
 

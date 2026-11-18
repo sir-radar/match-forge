@@ -235,11 +235,11 @@ func (application *App) recordStorageDisposition(response http.ResponseWriter, r
 	}
 	var body dispositionBody
 	if !decodeStorage(response, request, &body) || !body.valid() {
-		application.publicError(response, http.StatusBadRequest, "Invalid disposition. Explain the decision in 20 to 4000 characters.")
+		application.publicError(response, http.StatusBadRequest, "Only UNIQUE_DATA_NOT_REQUIRED is accepted. Explain the decision in 20 to 4000 characters.")
 		return
 	}
 	rationale := strings.TrimSpace(body.Rationale)
-	err := application.storage.Dispose(storage.DeferMeasurements(request.Context()), body.ResourceID, body.Evidence, body.Disposition, rationale, actor)
+	err := application.storage.Dispose(storage.DeferMeasurements(request.Context()), body.ResourceID, body.Evidence, rationale, actor)
 	if errors.Is(err, storage.ErrStalePlan) {
 		application.publicError(response, http.StatusConflict, "Evidence changed since you reviewed it; refresh first.")
 		return
@@ -249,32 +249,6 @@ func (application *App) recordStorageDisposition(response http.ResponseWriter, r
 		return
 	}
 	application.respondOperation(response, map[string]any{"recorded": err == nil}, err)
-}
-
-func (application *App) protectStorageResource(response http.ResponseWriter, request *http.Request) {
-	// Authenticate before revealing anything about storage readiness.
-	actor, ok := application.ownerActor(response, request)
-	if !ok {
-		return
-	}
-	if !application.requireStorage(response, request) {
-		return
-	}
-	var body struct {
-		ResourceID string `json:"resource_id"`
-		Reason     string `json:"reason"`
-	}
-	if !decodeStorage(response, request, &body) || !storageResourceID.MatchString(body.ResourceID) {
-		application.publicError(response, http.StatusBadRequest, "Invalid protection request.")
-		return
-	}
-	reason := strings.TrimSpace(body.Reason)
-	if len(reason) < 5 || len(reason) > 2000 {
-		application.publicError(response, http.StatusBadRequest, "Give a reason of 5 to 2000 characters.")
-		return
-	}
-	err := application.storage.Protect(storage.DeferMeasurements(request.Context()), body.ResourceID, reason, actor)
-	application.respondOperation(response, map[string]any{"protected": err == nil}, err)
 }
 
 type dispositionBody struct {
@@ -287,7 +261,7 @@ type dispositionBody struct {
 func (b dispositionBody) valid() bool {
 	rationale := strings.TrimSpace(b.Rationale)
 	return storageResourceID.MatchString(b.ResourceID) && storageResourceID.MatchString(b.Evidence) &&
-		(b.Disposition == "UNIQUE_DATA_NOT_REQUIRED" || b.Disposition == "PRESERVE") &&
+		b.Disposition == "UNIQUE_DATA_NOT_REQUIRED" &&
 		len(rationale) >= 20 && len(rationale) <= 4000
 }
 

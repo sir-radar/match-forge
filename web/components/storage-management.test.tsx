@@ -105,7 +105,10 @@ describe("Storage resource management", () => {
     fireEvent.click(within(row).getByRole("button", { name: /Details/ }));
     expect(screen.getByText("3 canonical identity row(s) exist only in this database")).toBeVisible();
     expect(screen.getByRole("button", { name: "Delete…" })).toBeDisabled();
-    expect(screen.getByText("Record an owner decision")).toBeVisible();
+    fireEvent.click(screen.getByText("Record an owner decision"));
+    expect(screen.getByRole("button", { name: "Unique content is not required" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Preserve this resource" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Protect permanently" })).not.toBeInTheDocument();
   });
 
   it("rejects a response where a protected resource exposes deletion", () => {
