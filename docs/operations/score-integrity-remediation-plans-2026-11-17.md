@@ -70,15 +70,16 @@ Hoffenheim is the first case:
   The Hoffenheim apply and every later batch still need their own decision.
 - The contract, guards, resolver, census, preview, apply and reverse commands
   and the reader wiring are implemented; see [CLI](../cli.md).
-- Census on the operating database, 17 November 2026, with 5 shared matches as
-  an illustrative threshold:
-  - 46,055 same-match history pairs;
-  - 1,772 candidate team-ID pairs, with 780 IDs in more than one pair (clubs
-    with three or more IDs);
-  - 38,788 pairs consistent on both sides.
+- Census on the operating database, 18 November 2026 after the Hoffenheim merge,
+  at the approved 5 shared matches:
+  - 16,197 same-match pairs in eligible history;
+  - 692 candidate team-ID pairs, with 458 IDs in more than one pair (clubs with
+    three or more IDs);
+  - 13,980 pairs consistent on both sides, in 17 competitions.
 
-  The finding's estimate of about 12,000 pairs, which matched on team names,
-  undercounts.
+  This agrees with the finding's estimate of about 12,000. The first census, on
+  17 November, read every retained history row, ineligible ones included, and
+  overstated the duplication (46,055 pairs, 38,788 consistent).
 - Hoffenheim preview at 3 pairs per season (illustrative):
   - gate passed;
   - 19 pairs over three competition seasons;
@@ -91,9 +92,10 @@ Hoffenheim is the first case:
   survives and `1c9a00ff…` is absorbed. 18 duplicate copies were resolved, and the
   survivor's eligible history went from 27 to 254 rows with no duplicate matches.
   Release point `71cd652bd4aa`, verified with a restore rehearsal, was taken first.
+- The census now reads eligible history at a knowledge time
+  ([#344](https://github.com/sir-radar/match-forge/pull/344)), so retired copies
+  leave it; the merged Hoffenheim pair is no longer counted.
 - Open after Hoffenheim:
-  - The census does not yet exclude resolved copies or merged IDs, so the merged
-    pair is still counted.
   - Hoffenheim holds two more IDs, `96cb84c5…` (207 shared matches) and
     `14986908…` (34), which need their own decisions.
 
