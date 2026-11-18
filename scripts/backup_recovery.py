@@ -8,7 +8,9 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
+import sys
 import tarfile
 import time
 from dataclasses import replace
@@ -415,6 +417,82 @@ def verify_artifact_readers(connection: psycopg.Connection[Any], data_root: Path
     return counts
 
 
+# The comment prefix the storage lifecycle accepts for a registered disposable database.
+DISPOSABLE_MARKER_PREFIX = "matchforge-disposable-test-database:v1:"
+
+_SELF_AUTHORITATIVE_SQL = """
+SELECT EXISTS (SELECT 1 FROM football.storage_protections p
+  WHERE p.backend='postgres' AND p.role='AUTHORITATIVE_OPERATING_DATABASE'
+  AND p.identity->>'system_identifier'=%s
+  AND (p.identity->>'oid')::bigint=(SELECT oid FROM pg_database WHERE datname=current_database()))
+"""
+
+_REGISTER_RESTORE_SQL = """
+INSERT INTO football.storage_lifecycle_resources(identity_key, resource_class, backend, identity,
+  location, owner_kind, owner_ref, created_at, last_activity_at)
+VALUES (%s, 'TEST_DATABASE', 'postgres', %s, %s, 'RESTORE_VERIFICATION', %s,
+  clock_timestamp(), clock_timestamp())
+"""
+
+
+def register_restore_database(control: psycopg.Connection[Any], database: str) -> bool:
+    """Record a new restore-test database for the five-hour lifecycle cleanup.
+
+    ``verify_restore`` drops the database in ``finally``; a killed process cannot. The
+    record binds the cluster, OID and name to a fresh marker and to this process (host,
+    PID, start time), so the lifecycle cleanup can drop the database once this process
+    has verifiably exited. Registration happens only on the authoritative operating
+    database, where the cleanup reads its registry; elsewhere it returns ``False``.
+    """
+    row = control.execute(
+        "SELECT system_identifier::text, "
+        "to_regclass('football.storage_lifecycle_resources') IS NOT NULL FROM pg_control_system()"
+    ).fetchone()
+    if row is None or not row[1]:
+        return False
+    cluster = str(row[0])
+    if control.execute(_SELF_AUTHORITATIVE_SQL, (cluster,)).fetchone() != (True,):
+        return False
+    found = control.execute(
+        "SELECT oid::bigint FROM pg_database WHERE datname=%s", (database,)
+    ).fetchone()
+    if found is None:
+        raise ValueError("restore database disappeared before registration")
+    oid = int(found[0])
+    marker = DISPOSABLE_MARKER_PREFIX + hashlib.sha256(os.urandom(32)).hexdigest()
+    started = subprocess.run(
+        ["ps", "-o", "lstart=", "-p", str(os.getpid())], capture_output=True, text=True, check=True
+    ).stdout
+    owner = {
+        "host": socket.gethostname(),
+        "pid": os.getpid(),
+        "process_started": " ".join(started.split()),
+        "marker": marker,
+    }
+    key = f"postgres:{cluster}:{oid}"
+    control.execute(
+        sql.SQL("COMMENT ON DATABASE {} IS {}").format(
+            sql.Identifier(database), sql.Literal(marker)
+        )
+    )
+    with control.transaction():
+        control.execute(
+            _REGISTER_RESTORE_SQL,
+            (
+                key,
+                json.dumps({"system_identifier": cluster, "oid": oid, "database": database}),
+                f"{cluster}/{database}",
+                json.dumps(owner),
+            ),
+        )
+        control.execute(
+            "INSERT INTO football.storage_lifecycle_events(identity_key, event, detail) "
+            "VALUES (%s, 'REGISTERED', %s)",
+            (key, json.dumps({"owner_kind": "RESTORE_VERIFICATION"})),
+        )
+    return True
+
+
 def verify_restore(
     root: Path,
     destination: Path,
@@ -439,6 +517,12 @@ def verify_restore(
             sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(database))
         )
         try:
+            if not register_restore_database(control, database):
+                print(
+                    "restore verification: no lifecycle registry; a database left by a "
+                    "killed run needs owner disposition",
+                    file=sys.stderr,
+                )
             with (root / "database.dump").open("rb") as dump:
                 subprocess.run(
                     compose_command(

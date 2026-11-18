@@ -79,7 +79,12 @@ func TestDatabaseMaintenanceReportsOncePerSlotAndRetriesInterrupted(t *testing.T
 	now := time.Date(2400, time.January, 11, 12, 0, 0, 0, time.UTC)
 	policy := &Policy{MaxEntries: 100_000, ReserveBytes: 1, WarningFreeBytes: 2, DatabaseWarningBytes: 1 << 50, DatabaseCriticalBytes: 1 << 51,
 		BackupIntervalSeconds: 2592000, Maintenance: &MaintenancePolicy{GrowthWarningBytesPerDay: 1 << 40, MaxNonOperatingDatabases: 0, StaleAfterDays: 30}}
-	manager := func() *Manager { return &Manager{Pool: pool, Policy: policy, Now: func() time.Time { return now }} }
+	orphan := int64(207_000_000_000)
+	volumes := []DockerVolume{{Name: "orphaned-anonymous", Anonymous: true, SizeBytes: &orphan, Containers: []string{}}}
+	manager := func() *Manager {
+		return &Manager{Pool: pool, Policy: policy, Now: func() time.Time { return now },
+			DockerVolumes: func(context.Context) ([]DockerVolume, error) { return volumes, nil }}
+	}
 	var wg sync.WaitGroup
 	counts := make([]int, 3)
 	for i := range counts {
@@ -103,7 +108,8 @@ func TestDatabaseMaintenanceReportsOncePerSlotAndRetriesInterrupted(t *testing.T
 			tasks[f.Task] = f
 		}
 	}
-	for _, task := range []string{"capacity", "growth", "backup", "stale_artifacts", "savings", "recovery_integrity", "redundant_databases"} {
+	expectAbandonedVolume(t, reports, "orphaned-anonymous", orphan)
+	for _, task := range []string{"capacity", "growth", "backup", "stale_artifacts", "savings", "recovery_integrity", "redundant_databases", "docker_volumes"} {
 		_, ok := tasks[task]
 		expect(t, ok, "missing %s finding: %v", task, tasks)
 	}
@@ -111,17 +117,57 @@ func TestDatabaseMaintenanceReportsOncePerSlotAndRetriesInterrupted(t *testing.T
 	_, err = pool.Exec(ctx, `UPDATE football.storage_maintenance_runs SET alerts=0 WHERE state='SUCCEEDED'`)
 	expect(t, err != nil, "a final report was rewritten")
 
-	// An interrupted report is retried after an hour; a second day measures growth.
+	// An interrupted report is retried after an hour; a second day measures growth
+	// and attributes it to its sources.
 	now = now.Add(24 * time.Hour)
+	grown := orphan + 3_000_000_000
+	volumes = []DockerVolume{{Name: "orphaned-anonymous", Anonymous: true, SizeBytes: &grown, Containers: []string{"restarted"}}}
 	_, err = pool.Exec(ctx, `INSERT INTO football.storage_maintenance_runs(cadence,slot,policy_sha256,started_at) VALUES('DAILY',$1,$2,$3)`,
 		maintenanceSlot(CadenceDaily, now), strings.Repeat("a", 64), now.Add(-2*time.Hour))
 	must(t, err)
 	reports, err = manager().RunMaintenance(ctx)
 	must(t, err)
 	expect(t, len(reports) == 1 && reports[0].Cadence == CadenceDaily, "interrupted daily report not retried: %+v", reports)
-	growth := false
-	for _, f := range reports[0].Findings {
-		growth = growth || (f.Task == "growth" && f.Bytes != nil)
+	expect(t, abandonedVolumes(reports) == nil, "a used volume is not abandoned: %+v", reports[0].Findings)
+	expectGrowthSources(t, reports[0], "docker_volumes: +3000000000 bytes/day", "postgres: ", "files: ")
+}
+
+func expectAbandonedVolume(t *testing.T, reports []MaintenanceReport, name string, size int64) {
+	t.Helper()
+	f := abandonedVolumes(reports)
+	expect(t, f != nil, "an unused anonymous volume must be reported as abandoned: %+v", reports)
+	expect(t, f.Bytes != nil && *f.Bytes == size, "abandoned volume bytes: %+v", f)
+	expect(t, len(f.Items) == 1 && strings.HasPrefix(f.Items[0], name+" (anonymous"), "abandoned volume items: %v", f.Items)
+}
+
+// expectGrowthSources requires a measured growth finding that names each source.
+func expectGrowthSources(t *testing.T, r MaintenanceReport, sources ...string) {
+	t.Helper()
+	growth := findingOf(r, "growth")
+	expect(t, growth != nil && growth.Bytes != nil, "daily report must measure growth: %+v", r.Findings)
+	joined := strings.Join(growth.Items, "; ")
+	for _, source := range sources {
+		expect(t, strings.Contains(joined, source), "growth must be attributed to %q: %v", source, growth.Items)
 	}
-	expect(t, growth, "second daily report must measure growth: %+v", reports[0].Findings)
+}
+
+func findingOf(r MaintenanceReport, task string) *Finding {
+	for i := range r.Findings {
+		if r.Findings[i].Task == task {
+			return &r.Findings[i]
+		}
+	}
+	return nil
+}
+
+// abandonedVolumes returns the abandoned-volume warning of any report, if one exists.
+func abandonedVolumes(reports []MaintenanceReport) *Finding {
+	for _, r := range reports {
+		for i, f := range r.Findings {
+			if f.Task == "abandoned" && f.Severity == SeverityWarning && strings.Contains(f.Message, "Docker volumes") {
+				return &r.Findings[i]
+			}
+		}
+	}
+	return nil
 }

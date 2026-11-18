@@ -286,7 +286,7 @@ worktree roots that overlap a protected path. Only two classes are tracked:
 
 | Class | Registered by | Complete when | Activity (restarts the window) | Never deleted while |
 | --- | --- | --- | --- | --- |
-| `TEST_DATABASE` | The integration harness (`database_isolation prepare`) records the run database's cluster, OID, name, marker digests and owning shell (host, PID, start time). Databases carrying the run's ownership marker are linked to it. | The owning process is verifiably gone on this host (PID absent, or reused by a process with another start time) | Client sessions, session time, row writes, temporary files or a statistics reset in `pg_stat_database`; any open session | A session is open; the comment differs from the recorded marker; the database was renamed; it is protected, reserved, owner-preserved or authoritative; the owner is on another host |
+| `TEST_DATABASE` | The integration harness (`database_isolation prepare`) records the run database's cluster, OID, name, marker digests and owning shell (host, PID, start time). Databases carrying the run's ownership marker are linked to it. Restore verification (`backup_recovery.py verify-restore`) registers each `football_restore_test_<32 hex>` database the same way as owner kind `RESTORE_VERIFICATION` (migration `20261118082359_storage_lifecycle_restore_owner`), owned by the verifying process, so a killed run's copy is dropped once that process is gone. It registers only when its `DATABASE_URL` is the authoritative operating database. | The owning process is verifiably gone on this host (PID absent, or reused by a process with another start time) | Client sessions, session time, row writes, temporary files or a statistics reset in `pg_stat_database`; any open session | A session is open; the comment differs from the recorded marker; the database was renamed; it is protected, reserved, owner-preserved or authoritative; the owner is on another host |
 | `WORKTREE` | Discovery of direct children of a declared root, by Git directory | HEAD is contained in `target_ref` **and** GitHub reports a merged pull request for the branch whose head is exactly HEAD into the target branch | HEAD, branch, status (including staged and untracked files) or the reflog changes; a process has its working directory inside; a Git lock or in-progress merge, rebase, cherry-pick or bisect | It is the primary checkout or locked; it has uncommitted, untracked or unpushed work; it holds ignored files that are not regenerable output; the merge cannot be confirmed |
 
 A resource is `ELIGIBLE` only when, at the same check, its lifecycle is
@@ -402,9 +402,22 @@ block sets the thresholds:
 
 | Cadence | Checks |
 | --- | --- |
-| Daily | Host free space against `warning_free_bytes` and `reserve_bytes`; the PostgreSQL cluster against its budgets; each accounting root in `roots` against its `warning_bytes` and `critical_bytes`, within `scan_seconds` (an incomplete scan is a lower bound and warns); growth per day since the previous daily report; unregistered test databases, lifecycle resources stuck in `BLOCKED`, and more non-operating databases than allowed (the operating database and PostgreSQL's own `postgres` database do not count); the latest verified backup against `backup_interval_seconds`, and failed attempts after it |
+| Daily | Host free space against `warning_free_bytes` and `reserve_bytes`; the PostgreSQL cluster against its budgets; each accounting root in `roots` against its `warning_bytes` and `critical_bytes`, within `scan_seconds` (an incomplete scan is a lower bound and warns); growth per day since the previous daily report, attributed to PostgreSQL databases, Docker volumes and files; every Docker volume with its size and the containers that mount it; unregistered test databases, lifecycle resources stuck in `BLOCKED`, more non-operating databases than allowed (the operating database and PostgreSQL's own `postgres` database do not count), and anonymous Docker volumes no container uses; the latest verified backup against `backup_interval_seconds`, and failed attempts after it |
 | Weekly | Managed-root children unchanged for `stale_after_days` (logs, caches, generated artifacts) with their class; verified bytes reclaimed in the last seven days |
 | Monthly | Verified backups with isolated restore in the last month and their recorded status; every non-operating database with its classification, evidence and disposition |
+
+Docker volumes are read with `docker system df -v` and `docker ps -a` in the
+current Docker context (`orbstack` on this host). PostgreSQL's `pg_database_size`
+does not see them, so orphaned anonymous volumes used to appear only as falling
+host free space. The daily report lists each volume (name, anonymous or named,
+size, the running or stopped containers that mount it) under `docker_volumes`,
+and an `abandoned` warning names every anonymous volume no container mounts.
+Sizes are the engine's rounded figures. The `growth` finding lists per-day change
+for `postgres`, `docker_volumes`, `files` (worktrees and managed roots) and
+`host_used`. Docker volumes include the one holding the PostgreSQL cluster, so
+Docker growth well above PostgreSQL growth points at other volumes. An unreadable
+engine is a `docker_volumes` warning, not a failed report. Nothing removes a
+volume; inspect it and run `docker volume rm` only with owner approval.
 
 Reports only measure and alert. `WARNING` and `CRITICAL` findings are logged as
 errors and shown in Storage Management. Deletion still happens only through the
