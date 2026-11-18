@@ -84,13 +84,20 @@ func (m *Manager) LifecycleStatus(ctx context.Context) (LifecycleStatus, error) 
 	if s.Unregistered, err = m.unregisteredTests(ctx); err != nil {
 		return s, err
 	}
-	registered, err := Protections(ctx, m.Pool)
-	fixed := len(s.Protected)
-	for key, reasons := range registered {
-		s.Protected = append(s.Protected, ProtectedResource{Name: key, Reason: strings.Join(reasons, "; ")})
-	}
-	slices.SortFunc(s.Protected[fixed:], func(a, b ProtectedResource) int { return strings.Compare(a.Name, b.Name) })
+	registered, err := m.registeredProtections(ctx)
+	s.Protected = append(s.Protected, registered...)
 	return s, err
+}
+
+// registeredProtections lists the storage_protections registry by identity.
+func (m *Manager) registeredProtections(ctx context.Context) ([]ProtectedResource, error) {
+	registered, err := Protections(ctx, m.Pool)
+	result := make([]ProtectedResource, 0, len(registered))
+	for key, reasons := range registered {
+		result = append(result, ProtectedResource{Name: key, Reason: strings.Join(reasons, "; ")})
+	}
+	slices.SortFunc(result, func(a, b ProtectedResource) int { return strings.Compare(a.Name, b.Name) })
+	return result, err
 }
 
 // protectedResources is what cleanup keeps regardless of the database registry:

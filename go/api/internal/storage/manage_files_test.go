@@ -296,7 +296,7 @@ for argument in "$@"; do
 done
 case "$*" in
   "ps --all --quiet"*) exit 0 ;;
-  "ps --all"*) printf 'c1\t` + own + `\t%s\nc2\tmf-other\t/elsewhere\nc3\tfootball-forecasting\t%s\nc4\tmf-shared\t%s\n' "` + physical + `/infrastructure" "` + physical + `" "` + physical + `" | awk -F '\t' -v p="$project" 'p == "" || $2 == p' ;;
+  "ps --all"*) printf 'id-own\t` + own + `\t%s\nid-other\tmf-other\t/elsewhere\nid-operating\tfootball-forecasting\t%s\nid-shared\tmf-shared\t%s\n' "` + physical + `/infrastructure" "` + physical + `" "` + physical + `" | awk -F '\t' -v p="$project" 'p == "" || $2 == p' ;;
   "volume ls"*) printf '%s_postgres-data\n%s-decoy_data\n' "$project" "$project" ;;
 esac
 `
@@ -358,8 +358,8 @@ func TestReleasedWorktreeIsRemovedWithIgnoredFilesAndContainers(t *testing.T) {
 	expect(t, err == nil && m.VerifiedAbsent, "released worktree removal: %+v %v", m, err)
 	log, err := os.ReadFile(calls)
 	must(t, err)
-	expect(t, strings.Contains(string(log), "rm --force --volumes c1\n") && !strings.Contains(string(log), "c2") &&
-		!strings.Contains(string(log), "c3") && !strings.Contains(string(log), "c4") &&
+	expect(t, strings.Contains(string(log), "rm --force --volumes id-own\n") && !strings.Contains(string(log), "id-other") &&
+		!strings.Contains(string(log), "id-operating") && !strings.Contains(string(log), "id-shared") &&
 		strings.Contains(string(log), "volume rm "+own+"_postgres-data\n") && !strings.Contains(string(log), "decoy"),
 		"only the worktree's containers and volumes go: %s", log)
 	expect(t, strings.Contains(m.Method, "removed 1 Docker container(s) and 1 volume(s) of Compose project "+own), "method: %s", m.Method)
