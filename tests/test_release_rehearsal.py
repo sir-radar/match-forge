@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -211,9 +212,21 @@ def test_cleanup_removes_staged_archives_left_by_an_interrupted_cycle(
     assert (backups.staging_dir / "unrelated.tmp").exists()
     # Only this agent's labelled containers are listed and removed.
     assert commands[0][-1] == f"label={backups.rehearsal_label}"
-    assert commands[1] == ["docker", "rm", "-f", "abc123"]
+    # --volumes also removes the image's anonymous data volume, which holds a full restore.
+    assert commands[1] == ["docker", "rm", "-f", "--volumes", "abc123"]
     other, _, _, _ = setup(tmp_path / "other")
     assert other.rehearsal_label != backups.rehearsal_label
+
+
+def test_every_rehearsal_container_removal_also_removes_its_volumes() -> None:
+    """The PostgreSQL image declares an anonymous data volume. ``docker rm -f`` keeps it,
+    even for a ``--rm`` container, so each rehearsal leaked a full restored database
+    (about 33 GB on 17 November 2026)."""
+    for script in ("scripts/release_agent.py", "scripts/benchmark_release_rehearsal.py"):
+        source = (ROOT / script).read_text()
+        removals = re.findall(r"""["']rm["'],\s*["']-f["'],\s*["']?([-\w]*)""", source)
+        assert removals, script
+        assert all(flag == "--volumes" for flag in removals), (script, removals)
 
 
 # -- disposable real components ----------------------------------------------------
@@ -320,4 +333,4 @@ def test_real_point_capture_verify_and_rehearsal(
         assert docker("ps", "-aq", "--filter", f"label={backups.rehearsal_label}").stdout == ""
         print(json.dumps({"jobs": jobs, "bytes": size, **point["timings"]}, sort_keys=True))
     finally:
-        docker("rm", "-f", source)
+        docker("rm", "-f", "--volumes", source)

@@ -31,6 +31,29 @@ var regenerableIgnored = []string{
 // primary checkout's file. A byte-identical copy is not unique content.
 var primaryCopies = []string{".env"}
 
+// goModuleCache is the per-worktree Go module cache. Go makes it read-only, so
+// it must be made writable before Git can remove the worktree.
+const goModuleCache = ".local/go-mod-cache"
+
+// makeModuleCacheWritable restores owner write permission on the worktree's own
+// Go module cache directories. A link in its place is left alone.
+func makeModuleCacheWritable(worktree string) error {
+	cache := filepath.Join(worktree, goModuleCache)
+	if info, err := os.Lstat(cache); err != nil || !info.IsDir() {
+		return nil
+	}
+	return filepath.WalkDir(cache, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.IsDir() {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		return os.Chmod(path, info.Mode().Perm()|0o700)
+	})
+}
+
 // maxPrimaryCopyBytes bounds the comparison of a primary copy.
 const maxPrimaryCopyBytes = 1 << 20
 
@@ -361,6 +384,9 @@ func (x worktreeExecutor) Delete(ctx context.Context, r ManagedResource) (Measur
 	before := measureTree(ctx, r.Location, 50_000_000, 10*time.Minute)
 	m.BeforeBytes = before.allocated
 	m.HostFreeBefore = freeBytes(filepath.Dir(r.Location))
+	if err = makeModuleCacheWritable(r.Location); err != nil {
+		return m, errors.New("cannot make the Go module cache removable: " + err.Error())
+	}
 	command := exec.CommandContext(ctx, "git", "-C", x.repository, "worktree", "remove", r.Location)
 	if output, err := command.CombinedOutput(); err != nil {
 		return m, errors.New("git worktree remove refused: " + strings.TrimSpace(string(output)))

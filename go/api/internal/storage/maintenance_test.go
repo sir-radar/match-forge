@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,41 @@ func TestMaintenanceSlotsAndPolicy(t *testing.T) {
 	for _, bad := range []MaintenancePolicy{{GrowthWarningBytesPerDay: 0, StaleAfterDays: 30}, {GrowthWarningBytesPerDay: 1, StaleAfterDays: 6}, {GrowthWarningBytesPerDay: 1, StaleAfterDays: 30, MaxNonOperatingDatabases: -1}} {
 		expect(t, bad.validate() != nil, "invalid thresholds accepted: %+v", bad)
 	}
+}
+
+func TestNonOperatingDatabasesExcludeSystemDatabases(t *testing.T) {
+	size := func(v int64) *int64 { return &v }
+	resources := []ManagedResource{
+		{Backend: "postgres", Name: "football", Role: "AUTHORITATIVE_OPERATING_DATABASE", AllocatedBytes: size(100)},
+		{Backend: "postgres", Name: "postgres", Role: "SYSTEM_DATABASE", AllocatedBytes: size(7)},
+		{Backend: "postgres", Name: "football_scratch", AllocatedBytes: size(3)},
+		{Backend: "postgres", Name: "football_restore_test", AllocatedBytes: size(5)},
+		{Backend: "git", Name: "worktree", AllocatedBytes: size(11)},
+	}
+	databases, bytes := nonOperatingDatabases(resources)
+	// The 18 November 2026 report counted the postgres maintenance database as a sixth.
+	expect(t, len(databases) == 2 && bytes == 8, "non-operating databases: %d, %d bytes", len(databases), bytes)
+}
+
+func TestDailyReportMeasuresRootBudgets(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	write(t, filepath.Join(root, "cache", "blob.bin"), 64<<10)
+	measure := func(warning, critical int64) Finding {
+		policy := &Policy{MaxEntries: 1000, ScanSeconds: 30,
+			Roots: []RootPolicy{{Path: root, Subsystem: "local_data", WarningBytes: warning, CriticalBytes: critical}}}
+		c := &maintenanceContext{m: &Manager{Policy: policy}, findings: []Finding{}}
+		must(t, c.rootBudgets(context.Background()))
+		expect(t, len(c.findings) == 1 && c.findings[0].Task == "capacity", "one capacity finding per root: %+v", c.findings)
+		return c.findings[0]
+	}
+	// On 18 November 2026 .local held 152 GB against a 100 GB critical budget, unreported.
+	expect(t, measure(1<<40, 1<<41).Severity == SeverityInfo, "a root within budget must not alert")
+	expect(t, measure(1<<10, 1<<40).Severity == SeverityWarning, "a root over its warning budget must warn")
+	f := measure(1<<10, 1<<11)
+	expect(t, f.Severity == SeverityCritical && *f.Bytes >= 64<<10, "a root over its critical budget must be critical: %+v", f)
+
+	partial := rootFinding(Resource{AllocatedBytes: bytesPtr(1), Complete: false}, RootPolicy{Subsystem: "x", WarningBytes: 10, CriticalBytes: 20})
+	expect(t, partial.Severity == SeverityWarning && strings.Contains(partial.Message, "lower bound"), "an incomplete scan cannot prove a root is within budget: %+v", partial)
 }
 
 func TestBackupFindingSeverity(t *testing.T) {

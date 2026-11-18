@@ -185,6 +185,11 @@ there (`go-cache`, `go-mod-cache`, `uv-cache`, `golangci-lint-cache`,
 `logs`, `tmp`, `sync-runs`, `reports` and `backup-staging`) still needs review.
 A worktree `.env` that is byte-identical to the primary checkout's `.env` is a
 copy, not unique content; a `.env` that differs still needs review.
+Go makes its module cache read-only, so removal first restores owner write
+permission on the directories of the worktree's own `.local/go-mod-cache`,
+without following links; otherwise `git worktree remove` fails part-way. Linked
+worktrees now use the primary checkout's caches (`scripts/toolchain.sh`), so new
+worktrees no longer hold their own copies.
 
 A worktree measurement has a three-minute budget. The API runs as a background
 launchd process with throttled I/O, and a worktree with a full pnpm
@@ -397,7 +402,7 @@ block sets the thresholds:
 
 | Cadence | Checks |
 | --- | --- |
-| Daily | Host free space against `warning_free_bytes` and `reserve_bytes`; the PostgreSQL cluster against its budgets; growth per day since the previous daily report; unregistered test databases, lifecycle resources stuck in `BLOCKED`, and more non-operating databases than allowed; the latest verified backup against `backup_interval_seconds`, and failed attempts after it |
+| Daily | Host free space against `warning_free_bytes` and `reserve_bytes`; the PostgreSQL cluster against its budgets; each accounting root in `roots` against its `warning_bytes` and `critical_bytes`, within `scan_seconds` (an incomplete scan is a lower bound and warns); growth per day since the previous daily report; unregistered test databases, lifecycle resources stuck in `BLOCKED`, and more non-operating databases than allowed (the operating database and PostgreSQL's own `postgres` database do not count); the latest verified backup against `backup_interval_seconds`, and failed attempts after it |
 | Weekly | Managed-root children unchanged for `stale_after_days` (logs, caches, generated artifacts) with their class; verified bytes reclaimed in the last seven days |
 | Monthly | Verified backups with isolated restore in the last month and their recorded status; every non-operating database with its classification, evidence and disposition |
 

@@ -219,7 +219,7 @@ def main() -> None:  # noqa: PLR0915 - one linear benchmark
         if args.output:
             args.output.write_text(text + "\n")
     finally:
-        docker("rm", "-f", source, check=False)
+        docker("rm", "-f", "--volumes", source, check=False)
         if cleaner is not None:
             # Rehearsal containers carry this benchmark's own state-directory label.
             cleaner.clean_up()
