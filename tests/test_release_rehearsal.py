@@ -255,13 +255,22 @@ def test_real_point_capture_verify_and_rehearsal(
         for _ in range(60):
             if (
                 docker(
-                    "exec", source, "pg_isready", "-U", "matchforge", "-d", "football"
+                    "exec",
+                    source,
+                    "pg_isready",
+                    "-h",
+                    "127.0.0.1",
+                    "-U",
+                    "matchforge",
+                    "-d",
+                    "football",
                 ).returncode
                 == 0
             ):  # noqa: E501
                 break
             time.sleep(1)
-        time.sleep(2)  # the image restarts the server once after initialization
+        else:
+            pytest.fail("The disposable source database did not become ready.")
         seed = (
             "CREATE SCHEMA football;"
             " CREATE TABLE public.goose_db_version (id serial PRIMARY KEY, version_id bigint,"
@@ -274,15 +283,7 @@ def test_real_point_capture_verify_and_rehearsal(
                 for i in range(6)
             )
         )
-        for _ in range(30):
-            if (
-                docker(
-                    "exec", source, "psql", "-U", "matchforge", "-d", "football", "-c", seed
-                ).returncode
-                == 0
-            ):  # noqa: E501
-                break
-            time.sleep(1)
+        docker("exec", source, "psql", "-U", "matchforge", "-d", "football", "-c", seed, check=True)
         backups, _, repo, password = setup(tmp_path, restore_jobs=jobs)
         restic(repo, password, "init")
         identity = json.loads(restic(repo, password, "cat", "config"))["id"]

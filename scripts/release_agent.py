@@ -1368,15 +1368,20 @@ class ResticBackups:
             if started_container.returncode != 0:
                 raise Retry("The isolated restore container could not start.")
         try:
+            # The image's initialization server listens only on its Unix socket.
+            # Wait for the final server so it cannot shut down during pg_restore.
             for _ in range(60):
                 if (
                     subprocess.run(
-                        ["docker", "exec", name, "pg_isready", "-U", user], capture_output=True
+                        ["docker", "exec", name, "pg_isready", "-h", "127.0.0.1", "-U", user],
+                        capture_output=True,
                     ).returncode
                     == 0
                 ):
                     break
                 time.sleep(2)
+            else:
+                raise Retry("The isolated restore database did not become ready.")
             free = container_free_bytes(name)
             if free is not None and free < int(observed["database_bytes"]):
                 raise Retry(
