@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
-from football.forecasting.pitchapi_v3 import _poisson_forecast
+from football.forecasting.pitchapi_v3 import TransferableGoalModelV1, _poisson_forecast
 from football.product.domain import (
     Agreement,
     FinishedMatch,
@@ -114,7 +114,8 @@ def test_product_tail_labels_preserve_analytic_probabilities(
 ) -> None:
     canonical = _poisson_forecast(2.5, 2.0)
     monkeypatch.setattr(
-        "football.product.domain.TransferableGoalModelV1.forecast_features",
+        TransferableGoalModelV1,
+        "forecast_features",
         lambda _model, _features: canonical,
     )
     target = datetime(2026, 9, 29, 18, tzinfo=UTC)

@@ -17,7 +17,7 @@ from football.forecasting.model_contracts import (
     rust_score_atoms,
 )
 from football.forecasting.multimodel_cli import _forecast_dict, _forecast_from_dict
-from football.forecasting.pitchapi_v3 import _poisson_forecast
+from football.forecasting.pitchapi_v3 import TransferableGoalModelV1, _poisson_forecast
 from football.forecasting.snapshot import build_forecast_snapshot
 from football.product.domain import MODEL_ARTIFACT_PATH
 
@@ -58,7 +58,8 @@ def test_champion_adapter_preserves_analytic_control_and_exact_support(
     )
     canonical = _poisson_forecast(*means)
     monkeypatch.setattr(
-        "football.product.domain.TransferableGoalModelV1.forecast_features",
+        TransferableGoalModelV1,
+        "forecast_features",
         lambda _model, _features: canonical,
     )
     artifact = load_champion_artifact(MODEL_ARTIFACT_PATH, history)
