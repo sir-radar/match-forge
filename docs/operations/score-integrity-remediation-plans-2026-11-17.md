@@ -99,12 +99,78 @@ Hoffenheim is the first case:
   - Hoffenheim holds two more IDs, `96cb84c5…` (207 shared matches) and
     `14986908…` (34), which need their own decisions.
 
+- Census rerun on 18 November 2026 at 09:30 UTC (5 shared matches, 3 pairs per
+  season), read-only. It matches the post-Hoffenheim figures above:
+  - 16,197 same-match pairs; 13,980 consistent; 692 candidate pairs.
+  - `PAIR_GATE_PASSED` 38, `MULTI_ID_REVIEW` 543, `PAIR_GATE_FAILED` 96,
+    `FIXTURE_RESOLUTION_HELD` 15.
+  - The candidates form 320 groups: 149 of two IDs, 146 of three, 16 of four,
+    6 of five, 2 of six and 1 of eleven. No group of three or more IDs has every
+    pair passing the gate.
+  - The commonest gate failures are `NO_PAIRED_FIXTURES` (253 candidates) and
+    `SEASON_BELOW_THRESHOLD` (225). The census pairs eligible history rows, while
+    the preview pairs serving fixtures. A pair whose history has no serving fixture
+    therefore fails the preview.
+  - 238 candidates touch a fixture held by another resolution. Most of those holds
+    are `IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED`.
+  - 4 of the 38 passing pairs share no name word (for example `Club Queretaro` and
+    `Gallos Blancos`). Under the policy below they stay in review.
+- Hoffenheim after the merge, read on 18 November 2026:
+  - Form returns 5 of 5 and 10 of 10 matches, newest first.
+  - A cutoff before the decision still sees the two IDs separately.
+  - Two gaps remain:
+    - The 18 October Bundesliga match exists only as `PROVISIONAL` copies, so form
+      leaves it out.
+    - The 21 and 29 November fixtures exist only on the unmerged `96cb84c5…`.
+
+### Automation policy proposal: `ProductTeamMergeAutomationPolicyV1`
+
+This is a proposal. Until the owner approves it, every merge still needs its own
+decision. Code deployment is unaffected: a merge into `main` still authorizes a
+release. This policy is the separate boundary for data merges.
+
+Under the policy, a worker may apply a merge without a per-merge decision only
+when every rule holds:
+
+1. **Census.** The pair is a census candidate at the approved 5 shared matches.
+2. **Gate.** `team-merge-preview` passes at the approved 3 pairs per season,
+   rebuilt under the identity lock at apply time.
+3. **Two IDs only.** Neither ID shares 5 or more matches with any third ID. Multi-ID
+   groups stay in review until a group rule is approved.
+4. **No holds.** No pair fixture is held by another resolution
+   (`FIXTURE_RESOLUTION_HELD`).
+5. **No history.** Neither ID has any earlier merge decision. In particular, a
+   reversed pair is never merged again automatically.
+6. **Names.** The normalized names share at least one word apart from generic
+   words such as "FC" or "Club". This only adds a hold: a shared name never
+   qualifies a pair on its own.
+7. **Survivor.** The survivor is the ID with more verified upcoming fixtures, then
+   more eligible history rows, then the lower UUID. Today the owner picks each
+   survivor, so this rule needs explicit approval.
+8. **Batches.** The first batch holds at most 3 merges, then at most 10. A batch
+   starts only after a release backup with a restore rehearsal of `PASS`, captured
+   after the last merge decision.
+9. **Checks before and after each merge:**
+   - the survivor's eligible history has no match twice;
+   - the absorbed ID has no eligible history left;
+   - published forecasts and settlements are unchanged in count and content;
+   - the census no longer counts the pair.
+10. **Failure.** A failed check reverses that merge with a `REVERSED` decision that
+    cites the policy, and stops the worker until the owner reviews it. Nothing is
+    deleted, and retries reuse the idempotent apply.
+
+Every automatic decision records the policy version and evidence digest in its
+`approval_reference`. Candidates outside these rules stay in the Resolution Center
+for review.
+
 ### Owner decisions
 
 - Approve the merge contract.
 - Approve the evidence thresholds.
 - Approve the Hoffenheim apply.
-- Approve each later batch.
+- Approve each later batch, or approve `ProductTeamMergeAutomationPolicyV1`
+  above, including its survivor rule (proposal, 18 November 2026).
+- Decide the other Hoffenheim IDs `96cb84c5…` and `14986908…`, a group of three.
 
 ## 2. Verified fixtures stuck LIVE
 
