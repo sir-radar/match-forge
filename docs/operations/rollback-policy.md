@@ -168,7 +168,9 @@ It uses the full retained agent history before trimming or paginating the Admin
 response. The comparison shows both archive sizes because restore times also
 depend on archive contents and host load. A checksum-only point, a failed or
 untimed restore, and a point without a comparable earlier rehearsal each have
-an explicit unavailable state. Admin is read-only for releases.
+an explicit unavailable state. Open a release's details in History to see its
+recorded configuration, migration safety and per-step timings. Admin is read-only
+for releases.
 
 ### Environment configuration
 
@@ -253,6 +255,17 @@ New versions must sort after every applied version.
   or understated effects, invalid declarations, duplicate or out-of-order
   versions and edits to committed migrations, naming the file, line and the
   declaration to add.
+- When a new migration declares `BEHAVIOR_CHANGE` or the SQL classifier
+  detects runtime behavior changes, CI also requires a committed
+  `tests/integration/test_migration_<version>.py` entry in the `storage` shard
+  of `scripts/storage-integration-tests.txt`. This applies to changes that
+  also rewrite data. The required storage job runs these tests against
+  disposable PostgreSQL after Goose applies the candidate migrations.
+  Missing test modules, empty collections and skipped or expected-failure
+  cases fail CI. Test the affected statements and observable side effects:
+  relevant INSERT, UPDATE and DELETE paths, accepted and rejected inputs,
+  and rollback of both the write and its side effects. Call changed functions
+  and procedures through their normal entry points.
 - A migration rejected before it ran (CI, or a release that failed at Assess)
   is fixed by a follow-up PR that adds or corrects its declaration; merging it
   releases automatically. Never rewrite a migration the operating database has
@@ -352,6 +365,17 @@ configuration failure. Exercise those paths and the serial fallback in
 disposable tests, and record additional operating samples when real releases
 use them. GitHub interruptions can delay the queue. The internal SSD point
 does not protect against device loss when the independent copy is unavailable.
+
+In the first four successful deployments after PR #321, build preparation
+took 270.7–304.9 s even for releases that needed no migration. Go and Next.js
+embed the exact commit in their release artifacts, and Next.js also embeds
+public build configuration. Reuse of final artifacts across commits would
+require a reviewed provenance change. The agent already reuses a prepared
+build for the same commit and build configuration and shares the toolchain
+caches. PostgreSQL's parallel dump requires directory format. The release
+point uses a streamed custom archive, so a parallel dump would require
+changes to capture, verification and restore together. [PostgreSQL 18 dump
+formats](https://www.postgresql.org/docs/18/app-pgdump.html).
 
 Destinations are tried in configured order, and the first reachable one takes
 the point:

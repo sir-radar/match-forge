@@ -359,6 +359,33 @@ def test_ci_check_rejects_history_edits_ordering_and_duplicates(tmp_path: Path) 
     assert "Duplicate" in problems[0]["message"]
 
 
+@pytest.mark.parametrize(
+    ("effect", "sql"),
+    [
+        ("BEHAVIOR_CHANGE", "DROP TRIGGER t ON football.t;"),
+        ("BEHAVIOR_CHANGE", "CREATE PROCEDURE p() LANGUAGE sql AS $$ SELECT 1 $$;"),
+        ("DATA_MUTATION", "DROP TRIGGER t ON football.t; UPDATE football.t SET id=1;"),
+    ],
+)
+def test_ci_requires_committed_behavior_test_in_storage_shard(
+    tmp_path: Path, effect: str, sql: str
+) -> None:
+    base = baseline(tmp_path)
+    migration = "infrastructure/migrations/202611170001_test.sql"
+    test_file = "tests/integration/test_migration_202611170001.py"
+    manifest = "scripts/storage-integration-tests.txt"
+    write(tmp_path, migration, declared(effect, sql))
+    write(tmp_path, test_file, "def test_runtime_behavior():\n    assert True\n")
+    assert test_file in check_migrations(tmp_path, base, commit(tmp_path))["problems"][0]["message"]
+    write(tmp_path, manifest, f"live {test_file}\n")
+    assert check_migrations(tmp_path, base, commit(tmp_path))["problems"]
+    write(tmp_path, manifest, f"storage {test_file}\n")
+    assert check_migrations(tmp_path, base, commit(tmp_path))["problems"] == []
+    (tmp_path / test_file).unlink()
+    (tmp_path / test_file).symlink_to("other_test.py")
+    assert check_migrations(tmp_path, base, commit(tmp_path))["problems"]
+
+
 def test_ci_check_ignores_documentation_and_code(tmp_path: Path) -> None:
     base = baseline(tmp_path)
     write(tmp_path, "docs/guide.md", "DROP TABLE everything;")
@@ -367,13 +394,15 @@ def test_ci_check_ignores_documentation_and_code(tmp_path: Path) -> None:
     assert result == {"problems": [], "accepted": [], "added_migrations": []}
 
 
-def test_ci_check_passes_on_repository_history() -> None:
-    """Every merged migration still passes, relative to the commit before it was added."""
+def test_ci_check_does_not_recheck_already_merged_migrations() -> None:
+    """A previously accepted trigger change would need a runtime test if proposed now."""
     head = git(ROOT, "rev-parse", "HEAD")
     first = git(ROOT, "log", "--diff-filter=A", "--format=%H", "-1", "--", PR_310)
     if not first or git(ROOT, "rev-parse", "--is-shallow-repository") == "true":
         pytest.skip("Full history is unavailable.")
-    assert check_migrations(ROOT, f"{first}^", first)["problems"] == []
+    problems = check_migrations(ROOT, f"{first}^", first)["problems"]
+    assert [problem["path"] for problem in problems] == [PR_310]
+    assert "tests/integration/test_migration_202611200300.py" in problems[0]["message"]
     assert check_migrations(ROOT, head, head)["problems"] == []
 
 
