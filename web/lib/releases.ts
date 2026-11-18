@@ -14,7 +14,7 @@ export type ReleaseRestorePlan = { mode: string; jobs: number; reason: string | 
 export type ReleaseBackupTimings = {
   dump_and_upload_seconds?: number; checksum_read_seconds?: number; stage_and_checksum_seconds?: number;
   archive_list_seconds?: number; restore_seconds?: number; restore_plan?: ReleaseRestorePlan;
-  cleanup_seconds?: number; retention_and_copy_seconds?: number;
+  cleanup_seconds?: number; retention_seconds?: number; retention_and_copy_seconds?: number;
 };
 export type ReleaseBackupPoint = {
   destination: string; snapshot_id: string; scope: string; scope_note: string; captured_at: string; verified_at: string; bytes?: number; toc_entries?: number;
@@ -143,6 +143,10 @@ function record(value: unknown): ReleaseRecord {
 export function parseReleaseView(value: unknown): ReleaseView {
   if (!isObject(value) || typeof value.installed !== "boolean" || !Array.isArray(value.releases) || !isObject(value.agent) || !isObject(value.recovery)) {
     throw new ContractError("Invalid release view");
+  }
+  if (isObject(value.backups) && value.backups.copies !== undefined &&
+      (!isObject(value.backups.copies) || Object.values(value.backups.copies).some((copy) => typeof copy !== "string"))) {
+    throw new ContractError("Invalid backup copy status");
   }
   const releases = value.releases.map(record);
   const pagination = parsePagination(value.pagination);

@@ -10,7 +10,11 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import os
+import secrets
 import subprocess
+import time
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,9 +29,11 @@ from scripts.release_agent import (
     Config,
     Git,
     GitHubCLI,
+    PostgresDatabase,
     Retry,
     check_outcome,
     launchd_jobs,
+    load_environment,
     wal_rate,
     write_private,
 )
@@ -221,7 +227,7 @@ class FakeBackups:
         self.created.append((record["sha"], requirement))
         return {"destination": "offsite", "snapshot_id": "f" * 64, "scope": "DATABASE_ONLY"}
 
-    def maintain(self, idle: bool) -> dict[str, Any]:
+    def maintain(self, idle: bool, publish: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         self.maintained.append(idle)
         return {"destinations": [], "message": ""}
 
@@ -1167,6 +1173,119 @@ def test_missing_runtime_variable_blocks_before_backup_and_migration(harness: Ha
     environment["DATABASE_URL"] = SECRET
     assert harness.cycle()["running"]["sha"] == sha
     assert harness.database.versions == [202611200100]
+
+
+@pytest.mark.skipif(
+    os.environ.get("MATCHFORGE_RELEASE_REAL_TESTS") != "1",
+    reason="set MATCHFORGE_RELEASE_REAL_TESTS=1",
+)
+def test_configuration_repair_resumes_verified_backup_and_real_migration(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(__file__).resolve().parents[1]
+    name = f"matchforge-release-config-test-{secrets.token_hex(4)}"
+    password = secrets.token_hex(16)
+
+    def docker(*args: str, check: bool = True) -> str:
+        return subprocess.run(
+            ["docker", *args], capture_output=True, text=True, check=check, timeout=120
+        ).stdout.strip()
+
+    try:
+        docker(
+            "run", "-d", "--rm", "--name", name, "-p", "127.0.0.1::5432",
+            "-e", "POSTGRES_USER=matchforge", "-e", "POSTGRES_DB=football",
+            "-e", f"POSTGRES_PASSWORD={password}", "postgres:18.6-bookworm",
+        )  # fmt: skip
+        port = docker("port", name, "5432/tcp").rsplit(":", 1)[1]
+        dsn = f"postgresql://matchforge:{password}@127.0.0.1:{port}/football"
+        psql = ("exec", name, "psql", "-h", "127.0.0.1", "-U", "matchforge", "-d", "football")
+        for _ in range(60):
+            if docker(*psql, "-Atc", "SELECT 1", check=False) == "1":
+                break
+            time.sleep(1)
+        else:
+            pytest.fail("The disposable configuration-repair database did not start.")
+        docker(
+            *psql,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-c",
+            "CREATE SCHEMA football; CREATE TABLE public.goose_db_version ("
+            "id serial PRIMARY KEY, version_id bigint NOT NULL, is_applied boolean NOT NULL,"
+            " tstamp timestamp DEFAULT now()); INSERT INTO public.goose_db_version "
+            "(version_id, is_applied) VALUES (0, true);",
+        )
+        assert (root / ".tools/bin/goose").is_file(), "Install the pinned Goose binary."
+        env = harness.config.runtime_env
+
+        def write_runtime(database_url: str) -> None:
+            env.write_text(
+                f"DATABASE_URL={database_url}\nNEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8080\n"
+            )
+            env.chmod(0o600)
+
+        class DisposableDatabase(PostgresDatabase):
+            def busy(self) -> bool:
+                return False  # This isolated server has no application workers.
+
+            def observe(self) -> dict[str, Any]:
+                return harness.database.observe()
+
+        new_agent = harness.agent
+
+        def agent() -> Agent:
+            instance = new_agent()
+            instance.database = DisposableDatabase(load_environment(env), root / ".tools")
+            return instance
+
+        create = harness.backups.create
+
+        def configuration_lost(record: dict[str, Any], requirement: str) -> dict[str, Any]:
+            point = create(record, requirement)
+            write_runtime("invalid")
+            return point
+
+        monkeypatch.setattr(harness, "agent", agent)
+        monkeypatch.setattr(harness.backups, "create", configuration_lost)
+        write_runtime(dsn)
+        sha = harness.merge(
+            {
+                "infrastructure/release/environment-contract.json": CONTRACT,
+                "infrastructure/migrations/202611200100_example.sql": ADDITIVE,
+            }
+        )
+        before = list(harness.services.log)
+        harness.cycle()
+        blocked = harness.record(sha)
+        assert blocked["state"] == "BLOCKED_ENVIRONMENT" and blocked["step"] == "MIGRATE"
+        assert blocked["gates"]["backup"] == "PASS" and blocked["deployment_started_at"] is None
+        assert harness.cycle()["running"]["sha"] == harness.origin.baseline
+        assert harness.services.log == before
+        assert docker(*psql, "-Atc", "SELECT to_regclass('football.example')") == ""
+
+        write_runtime(dsn)
+        assert harness.cycle()["running"]["release_id"] == blocked["release_id"]
+        assert harness.cycle()["running"]["sha"] == sha
+        record = harness.record(sha)
+        assert record["backup_point"] == blocked["backup_point"]
+        assert harness.backups.created == [(sha, "VERIFIED_CHECKSUM")]
+        assert harness.services.log == before + [("restart", "api"), ("restart", "web")]
+        assert docker(*psql, "-Atc", "SELECT to_regclass('football.example')") == "football.example"
+        assert (
+            docker(*psql, "-Atc", "SELECT count(*) FROM goose_db_version WHERE version_id <> 0")
+            == "1"
+        )
+        ledger = (harness.config.state_dir / "ledger.jsonl").read_text()
+        assert password not in ledger
+        events = [event["event"] for event in record["events"]]
+        assert events.count("ENVIRONMENT_BLOCKED") == events.count("MIGRATED") == 1
+        assert events.index("BACKUP_VERIFIED") < events.index("ENVIRONMENT_BLOCKED")
+        assert events.index("ENVIRONMENT_READY") < events.index("MIGRATED")
+        assert events[-1] == "SUCCEEDED"
+    finally:
+        docker("rm", "-f", "--volumes", name, check=False)
+    assert docker("ps", "-aq", "--filter", f"name={name}") == ""
 
 
 def test_disabled_features_do_not_block_and_enabled_ones_need_their_credentials(
