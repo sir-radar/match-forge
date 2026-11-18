@@ -33,7 +33,7 @@ function string(value: unknown, name: string): string {
   if (typeof value !== "string") fail(`${name} is missing`);
   return value;
 }
-export function text(value: unknown): string { return typeof value === "string" && value.length ? value : "—"; }
+function text(value: unknown): string { return typeof value === "string" && value.length ? value : "—"; }
 function integer(value: unknown): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) fail("invalid count");
   return value;
@@ -70,7 +70,7 @@ function parseAction(value: unknown): GuidedAction {
   return { action: string(item.action, "action"), label: string(item.label, "action label"), effect: string(item.effect, "action effect"), eligible: item.eligible, blocked_reason: typeof item.blocked_reason === "string" ? item.blocked_reason : null, approval_required: item.approval_required, options, fields: Array.isArray(item.fields) ? item.fields.map((field) => string(field, "field")) : undefined };
 }
 
-export function parseGuidance(value: unknown): Guidance {
+function parseGuidance(value: unknown): Guidance {
   const data = record(value);
   const list = (entry: unknown) => (Array.isArray(entry) ? entry : fail("invalid list")).map((item) => string(item, "list entry"));
   return {
