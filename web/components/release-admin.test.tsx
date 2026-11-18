@@ -67,7 +67,7 @@ describe("release Admin", () => {
     expect(row.getByText("Build: 4 min 48 s")).not.toBeVisible();
     disclosure.open = true;
     expect(row.getByText("Build: 4 min 48 s")).toBeVisible();
-    expect(row.getByText(/Merge to finish: 6 min 0 s/)).toBeVisible();
+    expect(row.getByText(/Discovery to finish: 6 min 0 s/)).toBeVisible();
   });
 
   it("applies server-sent updates and reports incompatible ones", () => {

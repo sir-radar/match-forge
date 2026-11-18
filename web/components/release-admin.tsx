@@ -81,7 +81,7 @@ function ReleaseFacts({ record, releases }: { record: ReleaseRecord; releases: R
     {Boolean(record.added_migrations?.length) && <MigrationSafety record={record} />}
     {record.backup_point && <BackupTimeline record={record} baseline={restoreBaseline(releases, record)} />}
     {record.timings && <StepTimings record={record} />}
-    {record.duration_seconds !== undefined && <p>Merge to finish: {seconds(record.duration_seconds)} (includes waiting for CI and blocked time).</p>}
+    {record.duration_seconds !== undefined && <p>Discovery to finish: {seconds(record.duration_seconds)} (includes waiting for CI and blocked time).</p>}
     {record.gates.recovery === "FORWARD_RECOVERY_REQUIRED" && <p role="alert">Application rollback is unsafe on this schema; the next merged fix is released automatically.</p>}
   </>;
 }

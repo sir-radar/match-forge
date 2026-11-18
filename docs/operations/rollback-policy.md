@@ -162,10 +162,8 @@ variable names, affected services and how to fix them, never values), each
 migration's declared and detected effect with its backup policy and
 compatibility, the release point's per-stage timings with the restore mode and
 worker count compared with the previous rehearsal, per-step timings and the
-merge-to-finish duration. Open a release's details in History to see the same
-recorded measurements and safety evidence after newer merges arrive.
-Admin is for investigation only; it has no release
-controls and releases do not wait for it.
+duration from agent discovery to finish. Open a release's details in History
+to see the recorded measurements and safety evidence after newer merges arrive.
 
 ### Environment configuration
 
