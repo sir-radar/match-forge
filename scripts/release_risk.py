@@ -314,6 +314,31 @@ def ordering_problem(before: dict[int, str], added: list[int]) -> str | None:
     return None
 
 
+def behavior_test_problem(
+    root: Path, head: str, path: str, effect: str, analysis: Analysis | None
+) -> str | None:
+    if effect != "BEHAVIOR_CHANGE" and not (analysis and analysis.runtime_behavior_change):
+        return None
+    version = Path(path).name.split("_", 1)[0]
+    test = f"tests/integration/test_migration_{version}.py"
+    manifest = "scripts/storage-integration-tests.txt"
+    entry = git(root, "ls-tree", head, "--", test)
+    if entry.startswith((b"100644 blob ", b"100755 blob ")):
+        with contextlib.suppress(subprocess.CalledProcessError):
+            entries = git(root, "show", f"{head}:{manifest}").decode().splitlines()
+            if [line.split() for line in entries].count(["storage", test]) == 1:
+                return None
+    return f"Add {test} and register it once as 'storage {test}' in {manifest}."
+
+
+def migration_problem(path: str, reason: str, analysis: Analysis | None) -> dict[str, Any]:
+    line = 1
+    if analysis is not None and "line " in reason:
+        with contextlib.suppress(ValueError):
+            line = int(reason.split("line ", 1)[1].split(":", 1)[0])
+    return {"path": path, "line": line, "message": reason}
+
+
 def check_migrations(root: Path, base: str, head: str) -> dict[str, Any]:
     """Pre-merge check of a change's migrations with the release agent's own rules.
 
@@ -346,12 +371,11 @@ def check_migrations(root: Path, base: str, head: str) -> dict[str, Any]:
             continue  # removing SQL that Goose never runs cannot change the database
         risk, reason, declared, analysis = path_risk(root, head, path, metadata, review)
         if risk == "UNKNOWN":
-            line = 1
-            if analysis is not None and "line " in reason:
-                with contextlib.suppress(ValueError):
-                    line = int(reason.split("line ", 1)[1].split(":", 1)[0])
-            problems.append({"path": path, "line": line, "message": reason})
+            problems.append(migration_problem(path, reason, analysis))
         elif declared is not None:
+            if problem := behavior_test_problem(root, head, path, declared["effect"], analysis):
+                problems.append({"path": path, "line": 1, "message": problem})
+                continue
             accepted.append(
                 {
                     "path": path,

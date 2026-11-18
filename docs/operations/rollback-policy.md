@@ -162,7 +162,9 @@ variable names, affected services and how to fix them, never values), each
 migration's declared and detected effect with its backup policy and
 compatibility, the release point's per-stage timings with the restore mode and
 worker count compared with the previous rehearsal, per-step timings and the
-merge-to-finish duration. Admin is for investigation only; it has no release
+merge-to-finish duration. Open a release's details in History to see the same
+recorded measurements and safety evidence after newer merges arrive.
+Admin is for investigation only; it has no release
 controls and releases do not wait for it.
 
 ### Environment configuration
@@ -248,6 +250,17 @@ New versions must sort after every applied version.
   or understated effects, invalid declarations, duplicate or out-of-order
   versions and edits to committed migrations, naming the file, line and the
   declaration to add.
+- When a new migration declares `BEHAVIOR_CHANGE` or the SQL classifier
+  detects runtime behavior changes, CI also requires a committed
+  `tests/integration/test_migration_<version>.py` entry in the `storage` shard
+  of `scripts/storage-integration-tests.txt`. This applies to changes that
+  also rewrite data. The required storage job runs these tests against
+  disposable PostgreSQL after Goose applies the candidate migrations.
+  Missing test modules, empty collections and skipped or expected-failure
+  cases fail CI. Test the affected statements and observable side effects:
+  relevant INSERT, UPDATE and DELETE paths, accepted and rejected inputs,
+  and rollback of both the write and its side effects. Call changed functions
+  and procedures through their normal entry points.
 - A migration rejected before it ran (CI, or a release that failed at Assess)
   is fixed by a follow-up PR that adds or corrects its declaration; merging it
   releases automatically. Never rewrite a migration the operating database has
@@ -319,6 +332,25 @@ upload, unchanged, took 196.8 s. The
 [benchmark record](../evidence/release-rehearsal-benchmark-2026-11-17.json)
 holds the figures; `scripts/benchmark_release_rehearsal.py` reproduces them
 without touching the operating database.
+
+On 18 November 2026, releases `e4057236` and `ac2dd828` each captured a
+fresh encrypted point and passed a staged four-worker restore. Their backup
+steps took 1,538.7 s and 1,018.2 s. Dump and upload took 508.8 s and 236.6 s,
+checksum and staging took 326.9 s and 163.7 s, and restore took 689.0 s
+and 606.3 s. The earlier operating serial restore took 1,240.9 s on a
+similarly sized archive. Compare modes using the controlled benchmark above:
+operating writes, I/O and Restic deduplication vary between captures.
+
+In the first four successful deployments after PR #321, build preparation
+took 270.7–304.9 s even for releases that needed no migration. Go and Next.js
+embed the exact commit in their release artifacts, and Next.js also embeds
+public build configuration. Reuse of final artifacts across commits would
+require a reviewed provenance change. The agent already reuses a prepared
+build for the same commit and build configuration and shares the toolchain
+caches. PostgreSQL's parallel dump requires directory format. The release
+point uses a streamed custom archive, so a parallel dump would require
+changes to capture, verification and restore together. [PostgreSQL 18 dump
+formats](https://www.postgresql.org/docs/18/app-pgdump.html).
 
 Destinations are tried in configured order, and the first reachable one takes
 the point:

@@ -7,6 +7,9 @@ so a run pointed at the operating database stops before its first write.
 from __future__ import annotations
 
 import os
+import re
+from collections.abc import Generator
+from pathlib import Path
 
 import pytest
 
@@ -26,3 +29,32 @@ except DatabaseIsolationError as error:
 
 install(_POLICY)
 os.environ.update(child_environment(_POLICY))
+
+
+_MIGRATION_TEST = re.compile(r"test_migration_[0-9]+[.]py")
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """Reject an explicitly selected migration test module with no runnable cases."""
+    selected = {
+        Path(arg.split("::", 1)[0]).resolve()
+        for arg in session.config.args
+        if _MIGRATION_TEST.fullmatch(Path(arg.split("::", 1)[0]).name)
+    }
+    missing = selected - {item.path for item in session.items}
+    if missing:
+        names = ", ".join(sorted(path.name for path in missing))
+        raise pytest.UsageError(f"Migration behavior tests collected no cases: {names}")
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_makereport(
+    item: pytest.Item,
+) -> Generator[None, pytest.TestReport, pytest.TestReport]:
+    report = yield
+    if _MIGRATION_TEST.fullmatch(item.path.name) and (
+        report.skipped or hasattr(report, "wasxfail")
+    ):
+        report.outcome = "failed"
+        report.longrepr = f"Required migration behavior test did not pass: {report.longrepr}"
+    return report

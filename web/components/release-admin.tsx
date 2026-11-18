@@ -25,7 +25,7 @@ export function ReleaseAdmin({ page = 1, initial, initialError = null, createSou
       <RecoveryReadiness view={view} />
       <BackupStorage view={view} />
       {view.build_cache && <BuildCaches view={view} requestPrune={requestPrune} />}
-      <ReleaseHistory releases={view.releases} pagination={view.pagination} />
+      <ReleaseHistory releases={view.releases} pagination={view.pagination} latestId={view.latest_merged?.release_id} />
     </>}
   </div>;
 }
@@ -62,25 +62,35 @@ function ActiveRelease({ record }: { record: ReleaseRecord }) {
   </section>;
 }
 
-/** Read-only detail for the latest merge: configuration, migration safety and timings. */
+function hasReleaseFacts(record: ReleaseRecord) {
+  return Boolean(record.environment || record.added_migrations?.length || record.backup_point ||
+    record.timings || record.duration_seconds !== undefined || record.gates.recovery === "FORWARD_RECOVERY_REQUIRED");
+}
+
 function ReleaseDetail({ record, releases }: { record: ReleaseRecord; releases: ReleaseRecord[] }) {
-  const migrations = record.added_migrations ?? [];
-  if (!record.environment && migrations.length === 0 && !record.timings) return null;
+  if (!hasReleaseFacts(record)) return null;
   return <section className={panel} aria-labelledby="release-detail">
     <h2 id="release-detail">Latest release: <code>{shortSha(record.sha)}</code> · {releaseStateLabel(record.state)}</h2>
+    <ReleaseFacts record={record} releases={releases} />
+  </section>;
+}
+
+function ReleaseFacts({ record, releases }: { record: ReleaseRecord; releases: ReleaseRecord[] }) {
+  return <>
     {record.environment && <EnvironmentReadiness record={record} />}
-    {migrations.length > 0 && <MigrationSafety record={record} />}
+    {Boolean(record.added_migrations?.length) && <MigrationSafety record={record} />}
     {record.backup_point && <BackupTimeline record={record} baseline={restoreBaseline(releases, record)} />}
     {record.timings && <StepTimings record={record} />}
+    {record.duration_seconds !== undefined && <p>Merge to finish: {seconds(record.duration_seconds)} (includes waiting for CI and blocked time).</p>}
     {record.gates.recovery === "FORWARD_RECOVERY_REQUIRED" && <p role="alert">Application rollback is unsafe on this schema; the next merged fix is released automatically.</p>}
-  </section>;
+  </>;
 }
 
 function EnvironmentReadiness({ record }: { record: ReleaseRecord }) {
   const environment = record.environment!;
   const problems = environment.problems ?? [];
-  return <div aria-labelledby="release-environment">
-    <h3 id="release-environment">Configuration</h3>
+  return <div>
+    <h3>Configuration</h3>
     <p>{environment.status === "READY" ? "All required variables are set and well formed." : environment.status === "NOT_DECLARED" ? "This commit declares no environment contract." : "Required configuration is missing or invalid."} Checked {date(environment.checked_at)}.{environment.retry && ` ${environment.retry}`}</p>
     {problems.length > 0 && <>
       <ul>{problems.map((problem) => <li key={`${problem.scope}-${problem.name}`}><code>{problem.name}</code> · {problem.problem.toLowerCase()} · {problem.scope} · affects {problem.services.join(", ") || "the release"} — {problem.instruction}</li>)}</ul>
@@ -90,8 +100,8 @@ function EnvironmentReadiness({ record }: { record: ReleaseRecord }) {
 }
 
 function MigrationSafety({ record }: { record: ReleaseRecord }) {
-  return <div aria-labelledby="release-migrations">
-    <h3 id="release-migrations">Migrations</h3>
+  return <div>
+    <h3>Migrations</h3>
     <p>Backup policy: {record.backup_requirement === "VERIFIED_RESTORE" ? "verified checksum and isolated restore rehearsal" : record.backup_requirement === "VERIFIED_CHECKSUM" ? "verified checksum" : gateLabel(record.backup_requirement)} · {record.rollback === "FORWARD_RECOVERY_ONLY" ? "forward recovery only; the API is stopped before migrating" : "application rollback available"}</p>
     <ul>{(record.added_migrations ?? []).map((version) => {
       const declared = record.migration_effects?.[String(version)];
@@ -107,8 +117,8 @@ function MigrationSafety({ record }: { record: ReleaseRecord }) {
 function BackupTimeline({ record, baseline }: { record: ReleaseRecord; baseline: ReleaseRecord | null }) {
   const point = record.backup_point!, timings = point.timings ?? {}, rehearsal = point.restore_rehearsal, plan = timings.restore_plan;
   const previous = baseline?.backup_point?.restore_rehearsal;
-  return <div aria-labelledby="release-backup-timeline">
-    <h3 id="release-backup-timeline">Release point</h3>
+  return <div>
+    <h3>Release point</h3>
     <dl className="grid gap-3 sm:grid-cols-3">
       <div><dt>Dump and encrypted upload</dt><dd>{seconds(timings.dump_and_upload_seconds)}{point.bytes !== undefined && ` · ${gb(point.bytes)}`}</dd></div>
       <div><dt>Checksum verification</dt><dd>{timings.stage_and_checksum_seconds !== undefined ? `${seconds(timings.stage_and_checksum_seconds)} · one read, staged for restore` : seconds(timings.checksum_read_seconds)}</dd></div>
@@ -122,10 +132,9 @@ function BackupTimeline({ record, baseline }: { record: ReleaseRecord; baseline:
 
 function StepTimings({ record }: { record: ReleaseRecord }) {
   const timings = record.timings ?? {};
-  return <div aria-labelledby="release-step-timings">
-    <h3 id="release-step-timings">Step timings</h3>
+  return <div>
+    <h3>Step timings</h3>
     <ul className="flex flex-wrap gap-2">{RELEASE_STEPS.filter((step) => timings[step] !== undefined).map((step) => <li key={step} className="rounded-sm border border-[var(--outline)] px-2 py-1 text-sm">{stepLabel(step)}: {seconds(timings[step])}</li>)}</ul>
-    {record.duration_seconds !== undefined && <p>Merge to finish: {seconds(record.duration_seconds)} (includes waiting for CI and blocked time).</p>}
   </div>;
 }
 
@@ -211,7 +220,7 @@ function BuildCaches({ view, requestPrune }: { view: ReleaseView; requestPrune: 
   </section>;
 }
 
-function ReleaseHistory({ releases, pagination }: Pick<ReleaseView, "releases" | "pagination">) {
+function ReleaseHistory({ releases, pagination, latestId }: Pick<ReleaseView, "releases" | "pagination"> & { latestId?: string }) {
   const { page, total_pages: totalPages } = pagination;
   const href = (number: number) => `/admin/releases?page=${number}#release-history`;
   return <section aria-labelledby="release-history"><h2 id="release-history">Release history</h2>
@@ -223,7 +232,7 @@ function ReleaseHistory({ releases, pagination }: Pick<ReleaseView, "releases" |
         <td>{releaseStateLabel(record.state)}{record.risk && <p>Risk {record.risk.toLowerCase()}</p>}</td>
         <td><GateList record={record} /></td>
         <td>{record.backup_point ? <>{record.backup_point.destination} · <code>{shortSha(record.backup_point.snapshot_id)}</code>{record.backup_point.restore_rehearsal && <p>Restore rehearsal {record.backup_point.restore_rehearsal.status.toLowerCase()}</p>}</> : gateLabel(record.gates.backup)}</td>
-        <td>{record.blocked_reason ?? record.outcome ?? record.ci_detail ?? ""}</td>
+        <td><HistoryOutcome record={record} releases={releases} showDetails={record.release_id !== latestId} /></td>
       </tr>)}</tbody>
     </table></TableScroll>}
     {totalPages > 1 && <nav className="resolution-pagination flex-wrap" aria-label="Release history pages">
@@ -232,4 +241,14 @@ function ReleaseHistory({ releases, pagination }: Pick<ReleaseView, "releases" |
       {page < totalPages && <Link href={href(page + 1)} prefetch={false} className="mf-button">Next</Link>}
     </nav>}
   </section>;
+}
+
+function HistoryOutcome({ record, releases, showDetails }: { record: ReleaseRecord; releases: ReleaseRecord[]; showDetails: boolean }) {
+  return <>
+    {record.blocked_reason ?? record.outcome ?? record.ci_detail ?? ""}
+    {showDetails && hasReleaseFacts(record) && <details className="mt-2">
+      <summary className="cursor-pointer font-semibold">Release details<span className="sr-only"> for {shortSha(record.sha)}</span></summary>
+      <div className="mt-2 space-y-3"><ReleaseFacts record={record} releases={releases} /></div>
+    </details>}
+  </>;
 }

@@ -54,6 +54,22 @@ describe("release Admin", () => {
     expect(history.queryByRole("link", { name: "Next" })).toBeNull();
   });
 
+  it("keeps recorded timings and failures available for earlier releases", () => {
+    const failed = { ...blocked, release_id: "r1", sha: serving, state: "FAILED", blocked_reason: null, outcome: "Required CI check failed.",
+      timings: { PREPARE: 287.9, BACKUP: 0, MIGRATE: 0, DEPLOY: 0, VERIFY: 0 }, duration_seconds: 360 };
+    const initial = parseReleaseView({ ...view(), releases: [blocked, failed], pagination: { page: 1, page_size: 20, total_items: 2, total_pages: 1 } });
+    render(<ReleaseAdmin initial={initial} createSource={() => fakeSource().source} />);
+    const row = within(screen.getByRole("row", { name: new RegExp(serving.slice(0, 12)) }));
+    expect(row.getByText("Required CI check failed.")).toBeVisible();
+    const summary = row.getByText("Release details", { selector: "summary" });
+    const disclosure = summary.closest("details")!;
+    expect(disclosure).not.toHaveAttribute("open");
+    expect(row.getByText("Build: 4 min 48 s")).not.toBeVisible();
+    disclosure.open = true;
+    expect(row.getByText("Build: 4 min 48 s")).toBeVisible();
+    expect(row.getByText(/Merge to finish: 6 min 0 s/)).toBeVisible();
+  });
+
   it("applies server-sent updates and reports incompatible ones", () => {
     const { source, emit } = fakeSource();
     render(<ReleaseAdmin initial={view()} createSource={() => source} />);
