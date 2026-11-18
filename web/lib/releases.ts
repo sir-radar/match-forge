@@ -27,17 +27,22 @@ type RestoreComparison =
   | { status: "NO_COMPARABLE_BASELINE"; current: RestoreSample }
   | { status: "COMPARABLE"; current: RestoreSample; previous: RestoreSample; improvement_percent: number };
 
+type ReleasePull = { number: number; url: string };
+type ReleaseCI = { run_id: number | null; attempt: number | null; checked_at: string };
+type IncludedMerge = { sha: string; pull_request: ReleasePull; ci_workflow: ReleaseCI };
+
 export type ReleaseRecord = {
   release_id: string; sha: string; kind: string; state: string; step: string; attempts: number;
-  discovered_at: string; finished_at?: string; next_attempt_at?: string | null; gates: ReleaseGates;
+  discovered_at: string; finished_at?: string; step_started_at?: string;
+  superseded_by?: string; included_merges?: IncludedMerge[]; next_attempt_at?: string | null; gates: ReleaseGates;
   risk?: string; added_migrations?: number[]; backup_requirement?: string; rollback?: string; writers_fenced?: boolean;
   migration_effects?: Record<string, ReleaseMigrationEffect | null>; migration_analysis?: Record<string, ReleaseMigrationAnalysis | null>;
   outcome?: string; blocked_reason?: string | null; ci_detail?: string;
   environment?: ReleaseEnvironment | null; timings?: Record<string, number>; duration_seconds?: number;
   build_preparation?: { reused: boolean; stages_seconds: Record<string, number> };
-  pull_request?: { number: number; url: string } | null; migration_version?: number | null;
+  pull_request?: ReleasePull | null; migration_version?: number | null;
   backup_point?: ReleaseBackupPoint | null; restore_comparison?: RestoreComparison;
-  ci_workflow?: { run_id: number | null; attempt: number | null; checked_at: string };
+  ci_workflow?: ReleaseCI;
   retry_action?: { token?: string; reason?: string };
   retry?: { trigger: "ADMIN" | "CI_RERUN"; requested_at: string; request_id?: string };
   events?: ReleaseEvent[];
@@ -65,7 +70,11 @@ export type ReleaseView = {
   running: ReleaseRunning | null; previous: ReleaseRunning | null; latest_merged: ReleaseRecord | null;
   releases: ReleaseRecord[];
   pagination: Pagination;
-  agent: { last_cycle_at: string; remote: string; message: string; health: string };
+  agent: { last_cycle_at: string; remote: string; message: string; health: string; activity?: string };
+  queue?: {
+    target: ReleaseRecord | null; blocked_on: ReleaseRecord | null; pending: number;
+    oldest_detected_at?: string; last_failure: ReleaseRecord | null;
+  };
   recovery: {
     pitr: string; wal_rate_bytes_per_day: number | null;
     archive?: { archive_mode: string; archived_count: number; failed_count: number; last_failed_at: string | null };
@@ -121,6 +130,23 @@ function isBuildPreparation(value: unknown): boolean {
     Object.values(value.stages_seconds).every((seconds) => typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0);
 }
 
+function isIncludedMerge(value: unknown): boolean {
+  return isObject(value) && typeof value.sha === "string" && /^[a-f0-9]{40}$/.test(value.sha) &&
+    isObject(value.pull_request) && positiveNumber(value.pull_request.number) &&
+    typeof value.pull_request.url === "string" && /^https:\/\//.test(value.pull_request.url) &&
+    isCIWorkflow(value.ci_workflow);
+}
+
+function isOptionalString(value: unknown): value is string | undefined {
+  return value === undefined || typeof value === "string";
+}
+
+function hasValidQueueEvidence(record: Record<string, unknown>): boolean {
+  const { included_merges: included, step_started_at: started, superseded_by: successor } = record;
+  return isOptionalString(started) && isOptionalString(successor) &&
+    (included === undefined || Array.isArray(included) && included.every(isIncludedMerge));
+}
+
 function record(value: unknown): ReleaseRecord {
   if (!isObject(value) || typeof value.release_id !== "string" || typeof value.sha !== "string" || typeof value.state !== "string" || !isObject(value.gates)) {
     throw new ContractError("Invalid release record");
@@ -136,7 +162,29 @@ function record(value: unknown): ReleaseRecord {
   if (value.build_preparation !== undefined && !isBuildPreparation(value.build_preparation)) {
     throw new ContractError("Invalid build preparation");
   }
+  if (!hasValidQueueEvidence(value)) {
+    throw new ContractError("Invalid release queue evidence");
+  }
   return value as unknown as ReleaseRecord;
+}
+
+function nullableRecord(value: unknown): ReleaseRecord | null {
+  return value == null ? null : record(value);
+}
+
+function releaseQueue(value: unknown): ReleaseView["queue"] {
+  if (value === undefined) return undefined;
+  if (!isObject(value) || typeof value.pending !== "number" || !Number.isSafeInteger(value.pending) || value.pending < 0 ||
+      !isOptionalString(value.oldest_detected_at)) {
+    throw new ContractError("Invalid release queue");
+  }
+  return {
+    pending: value.pending,
+    oldest_detected_at: value.oldest_detected_at,
+    target: nullableRecord(value.target),
+    blocked_on: nullableRecord(value.blocked_on),
+    last_failure: nullableRecord(value.last_failure),
+  };
 }
 
 /** Validates the API projection; an unexpected shape is reported, not rendered. */
@@ -150,7 +198,10 @@ export function parseReleaseView(value: unknown): ReleaseView {
   if (pagination.page_size !== 20 || releases.length !== Math.min(20, pagination.total_items - first)) {
     throw new ContractError("Invalid release history page");
   }
-  return { ...(value as unknown as ReleaseView), releases, pagination, latest_merged: value.latest_merged == null ? null : record(value.latest_merged) };
+  return {
+    ...(value as unknown as ReleaseView), releases, pagination, queue: releaseQueue(value.queue),
+    latest_merged: nullableRecord(value.latest_merged),
+  };
 }
 
 const STATE_LABELS: Record<string, string> = {

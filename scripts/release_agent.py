@@ -26,6 +26,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.request
 from collections.abc import Callable, Iterator
@@ -52,10 +53,11 @@ from scripts.release_environment import (
     load_contract,
     validate,
 )
-from scripts.release_risk import SHA, classify, merge_review, migration_checksums
+from scripts.release_risk import SHA, classify, merge_review, migration_blobs
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+BACKUP_CAPTURE_TIMEOUT_SECONDS = 3600
 HISTORY_LIMIT = 100
 WAL_SAMPLE_SECONDS = 900
 WAL_SAMPLE_LIMIT = 96
@@ -103,6 +105,12 @@ class Fail(Exception):
 
 class CIWait(Exception):  # noqa: N818 - a control signal, not an error
     """CI or merge identity could not be verified before deployment."""
+
+
+class Reselect(Exception):  # noqa: N818 - a control signal, not an error
+    def __init__(self, target: dict[str, Any]) -> None:
+        super().__init__()
+        self.target = target
 
 
 class EnvironmentBlock(Block):
@@ -276,6 +284,7 @@ class GitHubCLI:
         self.repository = repository
         self.required = required or ("Deterministic checks",)
         self.branch = branch
+        self.passed_attempts: dict[tuple[str, int, int], CIResult] = {}
 
     attempts = 3
     timeout_seconds = 15
@@ -321,6 +330,9 @@ class GitHubCLI:
             return CIResult(
                 "PENDING", "The latest CI workflow attempt is still running.", run_id, attempt
             )
+        identity = (sha, run_id, attempt)
+        if identity in self.passed_attempts:
+            return self.passed_attempts[identity]
         path = f"{base}/runs/{run_id}"
         jobs = self.api(f"{path}/attempts/{attempt}/jobs?per_page=100")
         status, detail = check_outcome(
@@ -352,7 +364,12 @@ class GitHubCLI:
                 run_id,
                 attempt,
             )
-        return CIResult(status, detail, run_id, attempt)
+        result = CIResult(status, detail, run_id, attempt)
+        if status == "SUCCESS":
+            # The completed attempt's jobs are immutable. Each lookup still
+            # asks GitHub for the latest run and sees a rerun or replacement.
+            self.passed_attempts[identity] = result
+        return result
 
     def matches_run(self, run: dict[str, Any], sha: str) -> bool:
         return (run.get("head_sha"), run.get("head_branch"), run.get("event")) == (
@@ -372,6 +389,7 @@ class GitHubCLI:
                 head = pull["head"]
                 return {
                     "number": pull["number"],
+                    "merged_at": pull["merged_at"],
                     "url": pull["html_url"],
                     "head_ref": head["ref"],
                     "head_sha": head["sha"],
@@ -440,7 +458,7 @@ class Git:
                 "--prune",
                 self.remote_url,
                 f"+refs/heads/{self.branch}:refs/heads/{self.branch}",
-                timeout=600,
+                timeout=60,
             )
         except (OSError, subprocess.SubprocessError) as error:
             raise Retry("The Git remote is unreachable; merges will be fetched again.") from error
@@ -481,8 +499,9 @@ class ScriptBuilder:
         # Compile exactly the validated build variables into the web bundle;
         # nothing inherited from the agent's own environment.
         inherited = {k: v for k, v in os.environ.items() if not k.startswith("NEXT_PUBLIC_")}
-        with log.open("ab") as output:
-            result = subprocess.run(
+        with (
+            log.open("ab") as output,
+            subprocess.Popen(
                 [
                     str(ROOT / "scripts/prepare_release.sh"),
                     sha,
@@ -491,17 +510,26 @@ class ScriptBuilder:
                 ],
                 stdout=output,
                 stderr=subprocess.STDOUT,
-                timeout=3600,
+                start_new_session=True,
                 env={
                     **inherited,
                     **build_env,
                     "MATCHFORGE_RELEASE_SOURCE": str(self.mirror),
                     "MATCHFORGE_RELEASE_TOOLS": str(self.config.workspace / ".tools"),
                 },
-                check=False,
-            )
-        if result.returncode != 0:
-            raise Retry(f"Build failed with exit status {result.returncode}; see {log.name}.")
+            ) as process,
+        ):
+            try:
+                status = process.wait(timeout=3600)
+            except BaseException as error:
+                # A timed-out or interrupted shell may still own Go or Next.js
+                # workers. Stop the whole build before releasing the agent lock.
+                kill_process_group(process)
+                if isinstance(error, subprocess.TimeoutExpired):
+                    raise Retry(f"Build timed out after one hour; see {log.name}.") from error
+                raise
+        if status != 0:
+            raise Retry(f"Build failed with exit status {status}; see {log.name}.")
         return self.config.releases_root / sha
 
 
@@ -1301,41 +1329,55 @@ class ResticBackups:
         self, target: ResticDestination, database: str, filename: str, release_id: str
     ) -> tuple[str, int, str]:
         # Buffer outputs in files: a full pipe would stall the stream being written.
-        report = self.scratch()
-        dump = subprocess.Popen(
-            self.compose("pg_dump", "--dbname", database, "--format=custom", "--compress=0"),
-            cwd=ROOT,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            env={**os.environ, **self.environment},
-        )
-        backup = subprocess.Popen(
-            [
-                self.restic,
-                "--repo",
-                target.repository,
-                "--no-cache",
-                "backup",
-                "--json",
-                "--stdin",
-                "--stdin-filename",
-                filename,
-                "--tag",
-                self.TAG,
-                "--tag",
-                f"release:{release_id}",
-            ],
-            stdin=subprocess.PIPE,
-            stdout=report,
-            stderr=subprocess.DEVNULL,
-            env=target.environment,
-        )
-        assert dump.stdout is not None and backup.stdin is not None
-        digest, size = stream_digest(dump.stdout, backup.stdin)
-        backup.stdin.close()
-        failed = dump.wait(timeout=3600) != 0 or backup.wait(timeout=3600) != 0
-        report.seek(0)
-        output = report.read().decode()
+        with self.scratch() as report, contextlib.ExitStack() as children:
+            dump = children.enter_context(
+                subprocess.Popen(
+                    self.compose(
+                        "pg_dump", "--dbname", database, "--format=custom", "--compress=0"
+                    ),
+                    cwd=ROOT,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    env={**os.environ, **self.environment},
+                    start_new_session=True,
+                )
+            )
+            children.callback(stop_running_process_group, dump)
+            backup = children.enter_context(
+                subprocess.Popen(
+                    [
+                        self.restic,
+                        "--repo",
+                        target.repository,
+                        "--no-cache",
+                        "backup",
+                        "--json",
+                        "--stdin",
+                        "--stdin-filename",
+                        filename,
+                        "--tag",
+                        self.TAG,
+                        "--tag",
+                        f"release:{release_id}",
+                    ],
+                    stdin=subprocess.PIPE,
+                    stdout=report,
+                    stderr=subprocess.DEVNULL,
+                    env=target.environment,
+                    start_new_session=True,
+                )
+            )
+            children.callback(stop_running_process_group, backup)
+            assert dump.stdout is not None and backup.stdin is not None
+            try:
+                with backup_capture_deadline(dump, backup):
+                    digest, size = stream_digest(dump.stdout, backup.stdin)
+                    backup.stdin.close()
+                    failed = (dump.wait(), backup.wait()) != (0, 0)
+            except BrokenPipeError as error:
+                raise Retry("The release database dump or encrypted upload failed.") from error
+            report.seek(0)
+            output = report.read().decode()
         if failed or size == 0:
             raise Retry("The release database dump or encrypted upload failed.")
         summary = [json.loads(line) for line in output.splitlines() if '"summary"' in line]
@@ -1589,6 +1631,58 @@ def container_free_bytes(name: str) -> int | None:
 SNAPSHOT = re.compile(r"[0-9a-f]{64}")
 
 
+@contextlib.contextmanager
+def agent_heartbeat(lock: IO[str]) -> Iterator[None]:
+    """Update the open lock's timestamp while a single cycle owns it."""
+    stop = threading.Event()
+    fd = lock.fileno()
+
+    def refresh() -> None:
+        while not stop.wait(30):
+            os.utime(fd, None)
+
+    os.utime(fd, None)
+    thread = threading.Thread(target=refresh, name="release-heartbeat")
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+
+
+def kill_process_group(process: subprocess.Popen[bytes]) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+
+def stop_running_process_group(process: subprocess.Popen[bytes]) -> None:
+    if process.poll() is None:
+        kill_process_group(process)
+
+
+@contextlib.contextmanager
+def backup_capture_deadline(*processes: subprocess.Popen[bytes]) -> Iterator[None]:
+    expired = threading.Event()
+
+    def expire() -> None:
+        expired.set()
+        for process in processes:
+            kill_process_group(process)
+
+    # The pipe can block before wait() sees either process, so the deadline
+    # covers the transfer itself as well as both exit statuses.
+    timer = threading.Timer(BACKUP_CAPTURE_TIMEOUT_SECONDS, expire)
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+        timer.join()
+        if expired.is_set():
+            raise Retry("The release database dump and encrypted upload timed out.")
+
+
 def stream_digest(
     source: IO[bytes], sink: IO[bytes], sink_may_stop: bool = False
 ) -> tuple[str, int]:
@@ -1647,7 +1741,8 @@ class Agent:
                 yield False
                 return
             try:
-                yield True
+                with agent_heartbeat(handle):
+                    yield True
             finally:
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
@@ -1655,7 +1750,7 @@ class Agent:
         if not self.state_path.exists():
             return {"schema_version": SCHEMA_VERSION, "running": None, "releases": []}
         value: dict[str, Any] = json.loads(self.state_path.read_text())
-        if value.get("schema_version") not in {1, SCHEMA_VERSION}:
+        if value.get("schema_version") not in {1, 2, SCHEMA_VERSION}:
             raise ValueError("Unsupported release state version.")
         return value
 
@@ -1670,8 +1765,15 @@ class Agent:
         finally:
             os.close(descriptor)
 
-    def event(self, record: dict[str, Any] | None, kind: str, detail: str) -> None:
-        entry = {"at": iso(self.clock()), "event": kind, "detail": detail}
+    def event(
+        self,
+        record: dict[str, Any] | None,
+        kind: str,
+        detail: str,
+        *,
+        included_merges: list[dict[str, Any]] | None = None,
+    ) -> None:
+        entry: dict[str, Any] = {"at": iso(self.clock()), "event": kind, "detail": detail}
         if record is not None:
             entry |= {
                 "release_id": record["release_id"],
@@ -1680,6 +1782,8 @@ class Agent:
             }
             record.setdefault("events", []).append(entry)
             record["events"] = record["events"][-30:]
+        if included_merges is not None:
+            entry = entry | {"included_merges": included_merges}
         with (self.config.state_dir / "ledger.jsonl").open("a") as ledger:
             ledger.write(json.dumps(entry, sort_keys=True) + "\n")
             ledger.flush()
@@ -1732,58 +1836,85 @@ class Agent:
                 agent["message"] = "Install the release agent with a baseline commit first."
                 self.save()
                 return "NOT_INSTALLED"
-            try:
-                self.git.fetch()
-                agent.update(remote="AVAILABLE", message="")
-                fetched = True
-            except Retry as reason:
-                agent.update(remote="UNAVAILABLE", message=str(reason))
-                fetched = False
-            record = None
-            try:
-                self.verify_baseline()
-                if (committed := self.committed_release()) is not None:
-                    record = committed
-                elif fetched:
-                    commits = self.discover()
-                    eligible = self.eligible_commits(commits)
-                    self.reconcile_retry_requests(set(eligible))
-                    record = self.select(eligible)
-                if record is not None:
-                    self.advance(record)
-            except Block as reason:
-                agent["message"] = str(reason)
+            worked = self.process_releases()
             self.observe_recovery()
-            if fetched:
-                self.publish_released_pulls()
+            self.publish_released_pulls()
+            agent["activity"] = "WAITING"
             self.save()
-            idle = record is None and not any(
-                r["state"] != "CI_FAILED" for r in self.open_records()
-            )
+            idle = not worked and not any(r["state"] != "CI_FAILED" for r in self.open_records())
             self.maintain_build_cache(idle)
             self.maintain_backups(idle)
             return "OK"
 
+    def process_releases(self) -> bool:
+        agent = self.state["agent"]
+        record = self.committed_release()
+        worked = False
+        agent.update(activity="CHECKING", target_sha=None, blocked_on_sha=None, message="")
+        self.save()
+        try:
+            self.verify_baseline()
+            # Bound consecutive deployments/reselections so maintenance and
+            # supervisor handoff still happen when the branch stays busy.
+            for _ in range(3):
+                if record is None:
+                    self.publish_released_pulls()
+                    commits = self.fetch_commits()
+                    self.reconcile_retry_requests(set(self.eligible_commits(commits)))
+                    record = self.select(commits, self.verified_prefix(commits))
+                if record is None:
+                    break
+                agent.update(activity="WORKING", target_sha=record["sha"])
+                worked = True
+                try:
+                    self.advance(record)
+                except Reselect as change:
+                    if record["gates"]["ci"] == "PASS":
+                        record["state"] = "PENDING"
+                    record = change.target
+                    agent["target_sha"] = record["sha"]
+                    continue
+                if record["state"] != "SUCCEEDED":
+                    break
+                self.save()
+                record = None
+                agent.update(activity="CHECKING", target_sha=None)
+        except (Block, Retry) as reason:
+            agent["message"] = str(reason)
+        return worked
+
+    def fetch_commits(self) -> list[str]:
+        agent = self.state["agent"]
+        try:
+            self.git.fetch()
+        except Retry:
+            agent["remote"] = "UNAVAILABLE"
+            raise
+        agent.update(remote="AVAILABLE", message="")
+        return self.discover()
+
     # -- released pull requests ---------------------------------------------
 
     def shipped_merges(self) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
-        """Yield each unpublished merge that runs, with the release that shipped it.
-
-        Records are first-parent merges in order, so a superseded merge ships
-        with the next later merge that succeeded. A failed merge never ships.
-        """
+        """Yield unpublished merges with the healthy release that included them."""
         shipped_by: dict[str, Any] | None = None
+        included: set[str] | None = None
         for record in reversed(self.state["releases"]):
             if record["kind"] != "MERGE":
                 continue
             if record["state"] == "SUCCEEDED":
                 shipped_by = record
-            if (
-                shipped_by is not None
-                and record["state"] in {"SUCCEEDED", "SUPERSEDED"}
-                and not record.get("pull_released")
-                and not (record.get("ci_failed_at") or record["gates"]["ci"] == "FAIL")
+                manifest = record.get("included_merges")
+                included = {merge["sha"] for merge in manifest} if manifest is not None else None
+            if shipped_by is None or record.get("pull_released"):
+                continue
+            if included is not None:
+                if record["sha"] in included:
+                    yield record, shipped_by
+            elif record["state"] in {"SUCCEEDED", "SUPERSEDED"} and not (
+                record.get("ci_failed_at") or record["gates"]["ci"] == "FAIL"
             ):
+                # Releases from the previous agent have no inclusion manifest.
                 yield record, shipped_by
 
     def publish_released_pulls(self) -> None:
@@ -1798,7 +1929,11 @@ class Agent:
         except (OSError, ValueError):
             published = []
         added = False
+        published_shas = {pull["merge_sha"] for pull in published}
         for record, shipped_by in self.shipped_merges():
+            if record["sha"] in published_shas:
+                record["pull_released"] = True
+                continue
             pull = record.get("pull_request") or {}
             if not record.get("merge_pr_verified") or not pull.get("head_sha"):
                 try:
@@ -1977,10 +2112,10 @@ class Agent:
     def discover(self) -> list[str]:
         commits = self.git.merged_since(self.state["running"]["sha"])
         known = {r["sha"]: r for r in self.state["releases"]}
-        for sha in commits[-HISTORY_LIMIT:]:
+        for sha in commits:
             if sha not in known:
                 record = self.new_record(sha)
-                self.state["releases"].append(record)
+                known[sha] = record
                 self.event(record, "MERGE_DETECTED", "Merged into the release branch.")
             elif legacy_ci_failure(known[sha]):
                 record = known[sha]
@@ -1995,8 +2130,11 @@ class Agent:
                 record = known[sha]
                 if record["state"] == "FAILED" or record.get("next_attempt_at"):
                     record["retry_token"] = secrets.token_hex(16)
-        # Trim before choosing a candidate so its mutation intent will be persisted.
-        self.state["releases"] = self.state["releases"][-HISTORY_LIMIT:]
+        # Keep the entire undeployed first-parent sequence, even if a backlog
+        # exceeds the retained history. Older records remain ordered for cleanup.
+        pending = set(commits)
+        history = [r for r in self.state["releases"] if r["sha"] not in pending]
+        self.state["releases"] = history[-HISTORY_LIMIT:] + [known[sha] for sha in commits]
         return commits
 
     def eligible_commits(self, commits: list[str]) -> list[str]:
@@ -2027,12 +2165,24 @@ class Agent:
     def committed_release(self) -> dict[str, Any] | None:
         return next((r for r in self.open_records() if self.in_flight(r)), None)
 
-    def select(self, commits: list[str]) -> dict[str, Any] | None:
-        records = {r["sha"]: r for r in self.open_records()}
-        for sha in reversed(commits):
-            if (record := records.get(sha)) is not None and self.check_ci(record):
-                return record
-        return None
+    def verified_prefix(self, commits: list[str]) -> list[dict[str, Any]]:
+        records = {r["sha"]: r for r in self.state["releases"]}
+        self.state["agent"]["blocked_on_sha"] = None
+        prefix = []
+        for sha in commits:
+            record = records[sha]
+            if not self.check_ci(record):
+                self.state["agent"]["blocked_on_sha"] = sha
+                break
+            prefix.append(record)
+        return prefix
+
+    def select(self, commits: list[str], prefix: list[dict[str, Any]]) -> dict[str, Any] | None:
+        eligible = set(self.eligible_commits(commits))
+        return next(
+            (r for r in reversed(prefix) if r["sha"] in eligible and r["state"] not in TERMINAL),
+            None,
+        )
 
     def check_ci(self, record: dict[str, Any]) -> bool:
         """Reconcile the same record using current, commit-pinned GitHub evidence."""
@@ -2048,9 +2198,10 @@ class Agent:
         if not self.record_ci(record, result):
             return False
         if record.get("pull_request") is None:
-            record.update(
-                state="BLOCKED", blocked_reason="Waiting for the merged PR for this commit."
-            )
+            if record["state"] not in TERMINAL:
+                record.update(
+                    state="BLOCKED", blocked_reason="Waiting for the merged PR for this commit."
+                )
             return False
         return True
 
@@ -2071,6 +2222,8 @@ class Agent:
             ci_detail=result.detail,
             ci_workflow={"run_id": result.run_id, "attempt": result.attempt, "checked_at": now},
         )
+        if record["state"] in TERMINAL:
+            return gate == "PASS"
         if gate == "FAIL":
             record["ci_failed_at"] = record.get("ci_failed_at") or now
         if gate != "PASS":
@@ -2163,22 +2316,38 @@ class Agent:
             self.event(record, "RETRY_REJECTED", reason)
         self.save()
 
-    def begin_deployment(self, record: dict[str, Any]) -> None:
-        if record.get("deployment_started_at"):
-            return
+    def refresh_target(self, record: dict[str, Any]) -> list[dict[str, Any]]:
         try:
-            self.git.fetch()
-            commits = self.eligible_commits(self.git.merged_since(self.state["running"]["sha"]))
-            if record["sha"] not in commits:
-                raise Block("The candidate is outside the first-parent release sequence.")
-            if not self.check_ci(record):
-                raise CIWait
+            commits = self.fetch_commits()
+            prefix = self.verified_prefix(commits)
+            target = self.select(commits, prefix)
         except (Retry, Block) as reason:
             record.update(state="BLOCKED", blocked_reason=str(reason))
             raise CIWait from reason
-        self.supersede_older(record, commits[: commits.index(record["sha"])])
+        if target is not None and target is not record:
+            raise Reselect(target)
+        if target is None:
+            raise CIWait
+        return prefix
+
+    def begin_deployment(self, record: dict[str, Any], prefix: list[dict[str, Any]]) -> None:
+        record["included_merges"] = [
+            {
+                "sha": included["sha"],
+                "pull_request": included["pull_request"],
+                "ci_workflow": included["ci_workflow"],
+            }
+            for included in prefix[: prefix.index(record) + 1]
+        ]
+        self.supersede_older(record, [merge["sha"] for merge in record["included_merges"][:-1]])
         self.state["deployment_cursor"] = record["sha"]
         record["deployment_started_at"] = iso(self.clock())
+        self.event(
+            record,
+            "MERGES_VERIFIED",
+            "Recorded the merged PRs and passing CI for cutover.",
+            included_merges=record["included_merges"],
+        )
         self.save()
 
     def supersede_older(self, target: dict[str, Any], older: list[str]) -> None:
@@ -2210,9 +2379,11 @@ class Agent:
                 record["deployment_started_at"] = record["updated_at"] if interrupted else None
                 if interrupted and record.get("writers_fenced"):
                     record["api_pause_started"] = True
-            record.update(state=STEP_STATE[step], updated_at=iso(self.clock()))
-            self.save()
             started = self.clock()
+            record.update(
+                state=STEP_STATE[step], updated_at=iso(started), step_started_at=iso(started)
+            )
+            self.save()
             try:
                 try:
                     handlers[step](record)
@@ -2521,7 +2692,7 @@ class Agent:
 
     def check_ledger(self, candidate: str) -> None:
         schema_sha = self.state.get("schema_sha") or self.state["running"]["sha"]
-        expected = set(migration_checksums(self.git.mirror, schema_sha))
+        expected = set(migration_blobs(self.git.mirror, schema_sha))
         raw = self.git.show(candidate, APPLIED_ONLY_PATH)
         dispositions = {int(entry["version"]) for entry in json.loads(raw)} if raw else set()
         applied = set(self.database.applied())
@@ -2549,6 +2720,7 @@ class Agent:
             return
         if record.get("backup_point"):
             return
+        self.refresh_target(record)
         record["gates"]["backup"] = "PENDING"
         try:
             record["backup_point"] = self.backups.create(record, requirement)
@@ -2583,23 +2755,18 @@ class Agent:
         self.check_ledger(record["sha"])
         try:
             self.check_runtime(record)
-        except (EnvironmentBlock, Rebuild):
+            # The exact commit and CI gates must pass before stopping writers.
+            prefix = self.refresh_target(record)
+        except (EnvironmentBlock, Rebuild, CIWait, Reselect):
             self.restore_previous_api(record)
             raise
         if record["writers_fenced"] and not record.get("api_stopped"):
-            self.services.stop("api")
-            record["api_stopped"] = True
-            self.event(
+            self.pause_api(
                 record, "WRITERS_FENCED", "Stopped the API before an incompatible migration."
             )
-            self.save()
         if self.database.busy():
             self.drain_writers(record)
-        try:
-            self.begin_deployment(record)
-        except CIWait:
-            self.restore_previous_api(record)
-            raise
+        self.begin_deployment(record, prefix)
         self.database.migrate(self.release_dir(record["sha"]))
         if not set(pending).issubset(self.database.applied()):
             raise Fail("Goose finished but the ledger does not contain every release migration.")
@@ -2660,11 +2827,15 @@ class Agent:
 
     def step_deploy(self, record: dict[str, Any]) -> None:
         current = self.config.releases_root / "current"
-        if "deployment_started_at" in record or (
-            record["gates"]["migration"] == "NOT_REQUIRED"
-            and current.resolve() != self.release_dir(record["sha"])
+        if not record.get("deployment_started_at") and (
+            "deployment_started_at" in record
+            or (
+                record["gates"]["migration"] == "NOT_REQUIRED"
+                and current.resolve() != self.release_dir(record["sha"])
+            )
         ):
-            self.begin_deployment(record)
+            self.check_runtime(record)
+            self.begin_deployment(record, self.refresh_target(record))
         if self.probe_all(record["sha"], record["release_id"]) is not None:
             return
         point_symlink(current, self.release_dir(record["sha"]))

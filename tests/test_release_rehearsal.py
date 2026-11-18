@@ -16,6 +16,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,36 @@ def restic(repo: Path, password: Path, *args: str, stdin: bytes | None = None) -
         capture_output=True,
         check=True,
     ).stdout.decode()
+
+
+@needs_restic
+def test_backup_capture_times_out_while_dump_pipe_is_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backups, _, repo, password = setup(tmp_path)
+    restic(repo, password, "init")
+    identity = json.loads(restic(repo, password, "cat", "config"))["id"]
+    backups.config.state_dir.mkdir(parents=True)
+    target = ResticDestination(
+        "local", str(repo), {"RESTIC_PASSWORD_FILE": str(password)}, identity
+    )
+    monkeypatch.setattr(
+        backups, "compose", lambda *_: [sys.executable, "-c", "import signal; signal.pause()"]
+    )
+    monkeypatch.setattr("scripts.release_agent.BACKUP_CAPTURE_TIMEOUT_SECONDS", 0.1)
+    children: list[subprocess.Popen[bytes]] = []
+    popen = subprocess.Popen
+
+    def record_child(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        child = popen(*args, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr("scripts.release_agent.subprocess.Popen", record_child)
+    with pytest.raises(Retry, match="upload timed out"):
+        backups.capture(target, "football", "p.dump", "r1")
+    assert len(children) == 2
+    assert all(child.returncode is not None for child in children)
 
 
 class Observed:

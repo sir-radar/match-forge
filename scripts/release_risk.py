@@ -51,18 +51,26 @@ def git(root: Path, *args: str) -> bytes:
     )
 
 
-def migration_checksums(root: Path, commit: str) -> dict[int, str]:
+def migration_blobs(root: Path, commit: str) -> dict[int, str]:
+    """Read the version inventory from Git's tree without reading each SQL blob."""
     migrations: dict[int, str] = {}
-    for name in git(
-        root, "ls-tree", "-rz", "--name-only", commit, "infrastructure/migrations"
-    ).split(b"\0"):
-        path = name.decode()
+    entries = git(root, "ls-tree", "-rz", commit, "infrastructure/migrations")
+    for entry in entries.split(b"\0")[:-1]:
+        metadata, path = entry.decode().split("\t", 1)
         if match := MIGRATION.fullmatch(path):
             version = int(match[1])
-            if version <= 0 or version in migrations:
+            _, kind, blob = metadata.split()
+            if kind != "blob" or version <= 0 or version in migrations:
                 raise ValueError(f"Duplicate or invalid Goose version {version} ({path}).")
-            migrations[version] = hashlib.sha256(git(root, "show", f"{commit}:{path}")).hexdigest()
+            migrations[version] = blob
     return migrations
+
+
+def migration_checksums(root: Path, commit: str) -> dict[int, str]:
+    return {
+        version: hashlib.sha256(git(root, "cat-file", "blob", blob)).hexdigest()
+        for version, blob in migration_blobs(root, commit).items()
+    }
 
 
 def reviewed_effect(changes: dict[str, Any], path: str, *, migration: bool) -> tuple[str, str]:
@@ -271,7 +279,7 @@ def classify(
         paths = changed_paths(root, deployed, candidate)
         if reviews.keys() - paths.keys():
             raise ValueError("Effect review covers paths outside the release diff.")
-        before, after = (migration_checksums(root, sha) for sha in commits)
+        before, after = (migration_blobs(root, sha) for sha in commits)
         added = sorted(after.keys() - before.keys())
         if problem := ordering_problem(before, added):
             raise ValueError(problem)
@@ -398,8 +406,8 @@ def check_migrations(
     problems: list[dict[str, Any]] = []
     accepted: list[dict[str, Any]] = []
     try:
-        before = migration_checksums(root, base)
-        after = migration_checksums(root, head)
+        before = migration_blobs(root, base)
+        after = migration_blobs(root, head)
         paths = changed_paths(root, base, head)
     except ValueError as error:
         problems.append({"path": "infrastructure/migrations", "line": 1, "message": str(error)})

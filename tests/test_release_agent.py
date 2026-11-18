@@ -399,7 +399,7 @@ def test_failed_ci_recovers_same_record_after_pending_rerun(harness: Harness, le
 
 
 @pytest.mark.parametrize("pending_rerun", [False, True])
-def test_earlier_ci_rerun_does_not_displace_newer_release(
+def test_newer_merge_waits_for_intermediate_ci_before_coalescing(
     harness: Harness, pending_rerun: bool
 ) -> None:
     first = harness.merge(ci="FAILURE")
@@ -409,12 +409,71 @@ def test_earlier_ci_rerun_does_not_displace_newer_release(
         harness.github.attempts[first] = 2
         harness.cycle()
     second = harness.merge()
-    assert harness.cycle()["running"]["sha"] == second
+    assert harness.cycle()["running"]["sha"] == harness.origin.baseline
+    assert harness.builder.calls == [harness.origin.baseline]
+
     harness.github.status[first] = "SUCCESS"
+    harness.github.attempts[first] = 2
     assert harness.cycle()["running"]["sha"] == second
     assert harness.record(first)["state"] == "SUPERSEDED"
     assert first not in harness.builder.calls
-    assert [p["merge_sha"] for p in released_pulls(harness)] == [second]
+    assert [p["merge_sha"] for p in released_pulls(harness)] == [second, first]
+    included = harness.record(second)["included_merges"]
+    assert [entry["sha"] for entry in included] == [first, second]
+    assert [entry["ci_workflow"]["attempt"] for entry in included] == [2, 1]
+    ledger = (harness.config.state_dir / "ledger.jsonl").read_text().splitlines()
+    recorded = [
+        event for line in ledger if (event := json.loads(line))["event"] == "MERGES_VERIFIED"
+    ]
+    assert [event["included_merges"] for event in recorded] == [included]
+
+
+def test_reselects_after_prepare_and_backs_up_only_the_combined_target(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = harness.merge({"infrastructure/migrations/202611200100_example.sql": ADDITIVE})
+    prepare = harness.builder.prepare
+    commits = []
+
+    def merge_during_prepare(sha: str, log: Path, env: dict[str, str]) -> Path:
+        if sha == first:
+            commits.append(harness.merge({"README.md": "new docs\n"}))
+            commits.append(
+                harness.merge({"infrastructure/migrations/202611200200_example.sql": INCOMPATIBLE})
+            )
+        return prepare(sha, log, env)
+
+    monkeypatch.setattr(harness.builder, "prepare", merge_during_prepare)
+    state = harness.cycle()
+    middle, target = commits
+    assert state["running"]["sha"] == target
+    assert harness.builder.calls == [harness.origin.baseline, first, target]
+    assert harness.backups.created == [(target, "VERIFIED_RESTORE")]
+    assert harness.database.migrations == [target]
+    assert harness.database.versions == [202611200100, 202611200200]
+    assert [entry["sha"] for entry in harness.record(target)["included_merges"]] == [
+        first,
+        middle,
+        target,
+    ]
+
+
+def test_reselects_before_backup_when_known_head_ci_finishes_during_prepare(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = harness.merge({"infrastructure/migrations/202611200100_example.sql": ADDITIVE})
+    target = harness.merge({"README.md": "Already queued\n"}, ci="PENDING")
+    original = harness.builder.prepare
+
+    def finish_ci_during_prepare(sha: str, log: Path, env: dict[str, str]) -> Path:
+        if sha == first:
+            harness.github.status[target] = "SUCCESS"
+        return original(sha, log, env)
+
+    monkeypatch.setattr(harness.builder, "prepare", finish_ci_during_prepare)
+    assert harness.cycle()["running"]["sha"] == target
+    assert harness.backups.created == [(target, "VERIFIED_CHECKSUM")]
+    assert harness.database.migrations == [target]
 
 
 def queue_admin_retry(harness: Harness, sha: str, token: str) -> None:
@@ -576,15 +635,13 @@ def test_released_pulls_list_every_merge_in_a_verified_release(harness: Harness)
     assert (harness.config.state_dir / "released-pulls.json").stat().st_mode & 0o777 == 0o600
 
 
-def test_released_pulls_are_published_once_github_answers(harness: Harness) -> None:
+def test_coalesced_release_waits_for_all_pull_request_identities(harness: Harness) -> None:
     older, latest = harness.merge(), harness.merge()
     harness.github.pulls_unavailable.add(older)
-    harness.cycle()
-    assert harness.record(latest)["state"] == "SUCCEEDED"
-    assert [p["merge_sha"] for p in released_pulls(harness)] == [latest]
-    assert not harness.record(older).get("pull_released")
+    assert harness.cycle()["running"]["sha"] == harness.origin.baseline
+    assert released_pulls(harness) == []
     harness.github.pulls_unavailable.clear()
-    harness.cycle()
+    assert harness.cycle()["running"]["sha"] == latest
     assert [p["merge_sha"] for p in released_pulls(harness)] == [latest, older]
 
 
@@ -775,6 +832,28 @@ def test_unexplained_applied_migration_blocks_until_a_reviewed_disposition(
     assert harness.record(sha)["state"] == "SUPERSEDED"
 
 
+def test_cutover_github_outage_keeps_migration_writers_serving(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = harness.merge({"infrastructure/migrations/202611200100_example.sql": INCOMPATIBLE})
+    original = harness.backups.create
+
+    def backup_then_outage(record: dict[str, Any], requirement: str) -> dict[str, Any]:
+        point = original(record, requirement)
+        harness.github.available = False
+        return point
+
+    monkeypatch.setattr(harness.backups, "create", backup_then_outage)
+    assert harness.cycle()["running"]["sha"] == harness.origin.baseline
+    assert harness.record(sha)["gates"]["backup"] == "PASS"
+    assert harness.database.migrations == []
+    assert ("stop", "api") not in harness.services.log
+
+    harness.github.available = True
+    assert harness.cycle()["running"]["sha"] == sha
+    assert harness.backups.created == [(sha, "VERIFIED_RESTORE")]
+
+
 def test_github_outage_is_recorded_and_retried(harness: Harness) -> None:
     sha = harness.merge()
     harness.github.available = False
@@ -867,6 +946,45 @@ def test_github_uses_latest_push_run_and_jobs_from_its_exact_attempt(
     assert github.checks(sha) == CIResult(
         "SUCCESS", "1 required check(s) passed.", workflow["id"], 2
     )
+    calls.clear()
+    assert github.checks(sha).status == "SUCCESS"
+    assert len(calls) == 1 and "/workflows/ci.yml/runs?" in calls[0]
+    workflow.update(run_attempt=3, status="in_progress")
+    assert github.checks(sha).status == "PENDING"
+
+
+def test_followup_merge_deploys_without_waiting_for_launchd(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = harness.merge({"README.md": "First release\n"})
+    restart = harness.services.restart
+    followup = []
+
+    def merge_on_restart(name: str) -> None:
+        if not followup:
+            followup.append(harness.merge({"README.md": "Next release\n"}))
+        restart(name)
+
+    monkeypatch.setattr(harness.services, "restart", merge_on_restart)
+    state = harness.cycle()
+    assert state["running"]["sha"] == followup[0]
+    assert state["previous"]["sha"] == first
+    assert harness.record(first)["state"] == "SUCCEEDED"
+    assert harness.builder.calls == [harness.origin.baseline, first, followup[0]]
+
+
+def test_verified_successor_can_include_a_failed_build(harness: Harness) -> None:
+    first = harness.merge({"README.md": "Build failure\n"})
+    harness.builder.failures[first] = harness.config.max_attempts
+    for _ in range(harness.config.max_attempts):
+        harness.now += timedelta(minutes=10)
+        harness.cycle()
+    assert harness.record(first)["state"] == "FAILED"
+    newer = harness.merge({"README.md": "Corrected build\n"})
+    assert harness.cycle()["running"]["sha"] == newer
+    assert harness.record(first)["state"] == "FAILED"
+    assert harness.record(first)["superseded_by"] == newer
+    assert [p["merge_sha"] for p in released_pulls(harness)] == [newer, first]
 
 
 def test_github_pull_identity_includes_cleanup_fields(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -891,6 +1009,7 @@ def test_github_pull_identity_includes_cleanup_fields(monkeypatch: pytest.Monkey
     other.append(pull)
     assert github.pull_request(sha) == {
         "number": 359,
+        "merged_at": pull["merged_at"],
         "url": pull["html_url"],
         "head_ref": "ft/release-ci-rerun-retry",
         "head_sha": head,

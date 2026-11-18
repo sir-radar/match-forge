@@ -55,3 +55,58 @@ test("an Admin retry submits the pinned commit and shows stream updates", async 
   await expect(page.getByText(/Retry requested by Admin/)).toBeVisible();
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
+
+
+test("shows the actual release target and the coalesced pull requests", async ({ page, request }) => {
+  const api = `http://127.0.0.1:${process.env.MOCK_ADMIN_PORT ?? "58097"}`;
+  const snapshot = await request.get(`${api}/v1/admin/releases?page=1`, {
+    headers: { Origin: `http://127.0.0.1:${process.env.PLAYWRIGHT_WEB_PORT ?? "3009"}` },
+  });
+  expect(snapshot.ok()).toBeTruthy();
+  const initial = await snapshot.json();
+  const makePull = (number: number) => ({ number, url: `https://github.com/example/repo/pull/${number}` });
+  const ci = { run_id: 123, attempt: 1, checked_at: initial.updated_at };
+  const target = {
+    ...initial.releases[0], sha: "a".repeat(40), state: "BACKING_UP", step: "BACKUP",
+    pull_request: makePull(360), step_started_at: initial.updated_at,
+  };
+  const latest = {
+    ...initial.releases[1], sha: "b".repeat(40), state: "CI_PENDING", step: "CI",
+    pull_request: makePull(363), retry_action: undefined, outcome: undefined,
+  };
+  const waiting = {
+    ...initial, latest_merged: latest,
+    agent: { ...initial.agent, activity: "WORKING" },
+    queue: {
+      target, blocked_on: latest, pending: 3, oldest_detected_at: "2026-11-17T09:00:00Z",
+      last_failure: initial.releases[1],
+    },
+  };
+  const deployed = {
+    ...target, state: "SUCCEEDED", step: "VERIFY", outcome: "Health verified.",
+    included_merges: [
+      { sha: "c".repeat(40), pull_request: makePull(354), ci_workflow: ci },
+      { sha: target.sha, pull_request: target.pull_request, ci_workflow: ci },
+    ],
+  };
+  let current: unknown = waiting;
+  await page.route(/\/v1\/admin\/releases\/events\?/, (route) => route.fulfill({
+    contentType: "text/event-stream",
+    headers: { "Access-Control-Allow-Origin": "*" },
+    body: `retry: 500\nevent: release\ndata: ${JSON.stringify(current)}\n\n`,
+  }));
+  await page.goto("/admin/releases");
+  const queue = page.getByRole("region", { name: "Deployment queue" });
+  await expect(queue.getByRole("link", { name: "PR #360" })).toBeVisible();
+  await expect(queue.getByRole("link", { name: "PR #363" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Release in progress: aaaaaaaaaaaa/ })).toBeVisible();
+  current = {
+    ...waiting, latest_merged: deployed, agent: { ...waiting.agent, activity: "WAITING" },
+    queue: { ...waiting.queue, target: null, blocked_on: null, pending: 0 },
+  };
+  const detail = page.getByRole("region", { name: /Latest release/ });
+  await expect(detail.getByRole("heading", { name: "Included pull requests" })).toBeVisible();
+  await expect(detail.getByRole("link", { name: "PR #354" })).toBeVisible();
+  await expect(detail.getByRole("link", { name: "PR #360" })).toBeVisible();
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+});

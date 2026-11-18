@@ -344,3 +344,42 @@ func assertTimingProjection(t *testing.T, record ReleaseRecord) {
 		t.Fatalf("backup timings not projected: %+v", point)
 	}
 }
+
+func TestReleaseQueueReportsActualTargetAndFailureOutsideHistoryPage(t *testing.T) {
+	running := &ReleaseRunning{SHA: "running"}
+	records := []ReleaseRecord{
+		{SHA: "old", Kind: "MERGE", State: "FAILED", FinishedAt: "2026-11-18T12:00:00Z"},
+		{SHA: "running", Kind: "MERGE", State: "SUCCEEDED"},
+		{SHA: "target", Kind: "MERGE", State: "BACKING_UP", DiscoveredAt: "2026-11-18T13:01:00Z"},
+		{SHA: "blocker", Kind: "MERGE", State: "CI_PENDING", DiscoveredAt: "2026-11-18T13:02:00Z"},
+		{SHA: "latest", Kind: "MERGE", State: "PENDING", DiscoveredAt: "2026-11-18T13:05:00Z"},
+	}
+	queue := projectReleaseQueue(records, running, ReleaseAgentStatus{TargetSHA: "target", BlockedOnSHA: "blocker"})
+	if queue.Pending != 3 || queue.Target == nil || queue.Target.SHA != "target" ||
+		queue.BlockedOn == nil || queue.BlockedOn.SHA != "blocker" || queue.LastFailure == nil ||
+		queue.LastFailure.SHA != "old" || queue.OldestDetectedAt != records[2].DiscoveredAt {
+		t.Fatalf("unexpected queue: %+v", queue)
+	}
+}
+
+func TestReleaseAgentHeartbeatExpiresAfterInterruptedCycle(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, ".local", "release-agent")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "agent.lock")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	heartbeat := time.Date(2026, time.November, 18, 14, 30, 0, 0, time.UTC)
+	if err := os.Chtimes(path, heartbeat, heartbeat); err != nil {
+		t.Fatal(err)
+	}
+	if !recentReleaseAgentHeartbeat(root, heartbeat.Add(time.Minute)) {
+		t.Fatal("recent heartbeat was ignored")
+	}
+	if recentReleaseAgentHeartbeat(root, heartbeat.Add(time.Hour)) {
+		t.Fatal("stale heartbeat was treated as active")
+	}
+}

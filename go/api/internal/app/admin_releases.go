@@ -164,6 +164,12 @@ type ReleaseRetry struct {
 	RequestID   string `json:"request_id,omitempty"`
 }
 
+type ReleaseIncludedMerge struct {
+	SHA         string             `json:"sha"`
+	PullRequest ReleasePullRequest `json:"pull_request"`
+	CIWorkflow  ReleaseCIWorkflow  `json:"ci_workflow"`
+}
+
 type ReleaseRecord struct {
 	ReleaseID         string                               `json:"release_id"`
 	SHA               string                               `json:"sha"`
@@ -171,6 +177,9 @@ type ReleaseRecord struct {
 	State             string                               `json:"state"`
 	Step              string                               `json:"step"`
 	Attempts          int                                  `json:"attempts"`
+	StepStartedAt     string                               `json:"step_started_at,omitempty"`
+	SupersededBy      string                               `json:"superseded_by,omitempty"`
+	IncludedMerges    []ReleaseIncludedMerge               `json:"included_merges,omitempty"`
 	DiscoveredAt      string                               `json:"discovered_at"`
 	FinishedAt        string                               `json:"finished_at,omitempty"`
 	NextAttemptAt     *string                              `json:"next_attempt_at,omitempty"`
@@ -267,11 +276,22 @@ type ReleaseBackups struct {
 	Copies       map[string]string          `json:"copies,omitempty"`
 }
 
+type ReleaseQueue struct {
+	Target           *ReleaseRecord `json:"target"`
+	BlockedOn        *ReleaseRecord `json:"blocked_on"`
+	Pending          int            `json:"pending"`
+	OldestDetectedAt string         `json:"oldest_detected_at,omitempty"`
+	LastFailure      *ReleaseRecord `json:"last_failure"`
+}
+
 type ReleaseAgentStatus struct {
-	LastCycleAt string `json:"last_cycle_at"`
-	Remote      string `json:"remote"`
-	Message     string `json:"message"`
-	Health      string `json:"health"`
+	Activity     string `json:"activity,omitempty"`
+	TargetSHA    string `json:"target_sha,omitempty"`
+	BlockedOnSHA string `json:"blocked_on_sha,omitempty"`
+	LastCycleAt  string `json:"last_cycle_at"`
+	Remote       string `json:"remote"`
+	Message      string `json:"message"`
+	Health       string `json:"health"`
 }
 
 type releaseState struct {
@@ -294,6 +314,7 @@ type ReleaseView struct {
 	ServingMatches bool               `json:"serving_matches"`
 	Running        *ReleaseRunning    `json:"running"`
 	Previous       *ReleaseRunning    `json:"previous"`
+	Queue          *ReleaseQueue      `json:"queue,omitempty"`
 	LatestMerged   *ReleaseRecord     `json:"latest_merged"`
 	Releases       []ReleaseRecord    `json:"releases"`
 	Pagination     *Pagination        `json:"pagination,omitempty"`
@@ -343,6 +364,7 @@ func projectReleases(body []byte, servingCommit string, now time.Time) ReleaseVi
 		view.Agent.Health = "STALE"
 	}
 	compareReleaseRestores(state.Releases)
+	view.Queue = projectReleaseQueue(state.Releases, state.Running, state.Agent)
 	for index := len(state.Releases) - 1; index >= 0 && len(view.Releases) < releaseHistoryLimit; index-- {
 		record := state.Releases[index]
 		boundFindings(record.MigrationAnalysis)
@@ -353,6 +375,61 @@ func projectReleases(body []byte, servingCommit string, now time.Time) ReleaseVi
 		}
 	}
 	return view
+}
+
+func projectReleaseQueue(records []ReleaseRecord, running *ReleaseRunning, agent ReleaseAgentStatus) *ReleaseQueue {
+	if running == nil {
+		return nil
+	}
+	queue := &ReleaseQueue{}
+	pending := true
+	for index := len(records) - 1; index >= 0; index-- {
+		record := &records[index]
+		boundFindings(record.MigrationAnalysis)
+		if record.SHA == running.SHA {
+			pending = false
+		}
+		if pending && record.Kind == "MERGE" {
+			queue.Pending++
+			queue.OldestDetectedAt = record.DiscoveredAt
+			if record.SHA == agent.TargetSHA {
+				queue.Target = record
+			}
+			if record.SHA == agent.BlockedOnSHA {
+				queue.BlockedOn = record
+			}
+		}
+		if releaseFailed(record) && completedLater(record, queue.LastFailure) {
+			queue.LastFailure = record
+		}
+	}
+	return queue
+}
+
+func releaseFailed(record *ReleaseRecord) bool {
+	return record.State == "FAILED" || record.State == "ROLLED_BACK" || record.State == "CI_FAILED"
+}
+
+func completedLater(record, previous *ReleaseRecord) bool {
+	if previous == nil {
+		return true
+	}
+	return releaseFailureTime(record) > releaseFailureTime(previous)
+}
+
+func releaseFailureTime(record *ReleaseRecord) string {
+	if record.FinishedAt != "" {
+		return record.FinishedAt
+	}
+	if record.CIWorkflow != nil {
+		return record.CIWorkflow.CheckedAt
+	}
+	return record.DiscoveredAt
+}
+
+func recentReleaseAgentHeartbeat(root string, now time.Time) bool {
+	info, err := os.Stat(filepath.Join(root, ".local/release-agent/agent.lock"))
+	return err == nil && now.Sub(info.ModTime()) <= releaseAgentStaleAfter
 }
 
 // Use the agent's full retained history, ordered oldest first, before trimming
@@ -429,7 +506,11 @@ func (application *App) releaseView(page int) ReleaseView {
 	if buildWorktreeState == "clean" {
 		serving = buildCommitSHA
 	}
-	view := projectReleases(body, serving, time.Now())
+	now := time.Now()
+	view := projectReleases(body, serving, now)
+	if view.Installed && view.Agent.Health == "STALE" && recentReleaseAgentHeartbeat(application.config.RepoRoot, now) {
+		view.Agent.Health = "CURRENT"
+	}
 	view.paginateHistory(page)
 	// A request recorded since the agent's last cycle shows as pending at once.
 	if pending := readBuildCacheRequest(application.config.RepoRoot); pending != nil && view.Installed {
@@ -502,6 +583,7 @@ type releaseStream struct {
 	size        int64
 	changed     time.Time
 	quiet       time.Duration
+	stale       bool
 }
 
 // tick sends the view when the state file changed, or a keep-alive when quiet.
@@ -510,8 +592,11 @@ func (stream *releaseStream) tick() bool {
 	if _, info, _ := readReleaseState(stream.application.config.RepoRoot); info != nil {
 		size, changed = info.Size(), info.ModTime()
 	}
-	if size != stream.size || !changed.Equal(stream.changed) {
-		stream.size, stream.changed, stream.quiet = size, changed, 0
+	now := time.Now()
+	stale := !changed.IsZero() && now.Sub(changed) > releaseAgentStaleAfter &&
+		!recentReleaseAgentHeartbeat(stream.application.config.RepoRoot, now)
+	if size != stream.size || !changed.Equal(stream.changed) || stale != stream.stale {
+		stream.size, stream.changed, stream.quiet, stream.stale = size, changed, 0, stale
 		data, _ := json.Marshal(stream.application.releaseView(stream.page))
 		return stream.write("event: release\ndata: " + string(data) + "\n\n")
 	}
