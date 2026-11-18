@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
-import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, effectLabel, gateLabel, releaseStateLabel, requestBuildCachePrune, restoreBaseline, restoreModeLabel, seconds, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabel, effectLabel, gateLabel, releaseStateLabel, requestBuildCachePrune, restoreModeLabel, seconds, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
 const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
@@ -21,7 +21,7 @@ export function ReleaseAdmin({ page = 1, initial, initialError = null, createSou
     {view?.installed && <>
       <RunningVersion view={view} />
       {view.latest_merged && ACTIVE.has(view.latest_merged.state) && <ActiveRelease record={view.latest_merged} />}
-      {view.latest_merged && <ReleaseDetail record={view.latest_merged} releases={view.releases} />}
+      {view.latest_merged && <ReleaseDetail record={view.latest_merged} />}
       <RecoveryReadiness view={view} />
       <BackupStorage view={view} />
       {view.build_cache && <BuildCaches view={view} requestPrune={requestPrune} />}
@@ -56,21 +56,23 @@ function ActiveRelease({ record }: { record: ReleaseRecord }) {
   return <section className={panel} aria-labelledby="release-active">
     <h2 id="release-active">Release in progress: {shortSha(record.sha)}</h2>
     <p role="status">{releaseStateLabel(record.state)}{record.blocked_reason ? ` — ${record.blocked_reason}` : ""}</p>
-    {record.state === "BLOCKED_ENVIRONMENT" && <p>Nothing was built, migrated or restarted for this blocked check; the previous release keeps serving.</p>}
+    {record.state === "BLOCKED_ENVIRONMENT" && <p>Deployment is paused while the previous release keeps serving.</p>}
     {record.next_attempt_at && <p>Automatic retry {record.attempts} scheduled for {date(record.next_attempt_at)}.</p>}
     <GateList record={record} />
   </section>;
 }
 
 /** Read-only detail for the latest merge: configuration, migration safety and timings. */
-function ReleaseDetail({ record, releases }: { record: ReleaseRecord; releases: ReleaseRecord[] }) {
-  const migrations = record.added_migrations ?? [];
-  if (!record.environment && migrations.length === 0 && !record.timings) return null;
+function ReleaseDetail({ record }: { record: ReleaseRecord }) {
+  const hasMigrations = (record.added_migrations?.length ?? 0) > 0;
+  const details = [record.environment, hasMigrations, record.timings, record.backup_point, record.outcome];
+  if (!details.some(Boolean)) return null;
   return <section className={panel} aria-labelledby="release-detail">
     <h2 id="release-detail">Latest release: <code>{shortSha(record.sha)}</code> · {releaseStateLabel(record.state)}</h2>
+    {record.outcome && <p>{record.outcome}</p>}
     {record.environment && <EnvironmentReadiness record={record} />}
-    {migrations.length > 0 && <MigrationSafety record={record} />}
-    {record.backup_point && <BackupTimeline record={record} baseline={restoreBaseline(releases, record)} />}
+    {hasMigrations && <MigrationSafety record={record} />}
+    {record.backup_point && <BackupTimeline point={record.backup_point} comparison={record.restore_comparison} />}
     {record.timings && <StepTimings record={record} />}
     {record.gates.recovery === "FORWARD_RECOVERY_REQUIRED" && <p role="alert">Application rollback is unsafe on this schema; the next merged fix is released automatically.</p>}
   </section>;
@@ -92,7 +94,7 @@ function EnvironmentReadiness({ record }: { record: ReleaseRecord }) {
 function MigrationSafety({ record }: { record: ReleaseRecord }) {
   return <div aria-labelledby="release-migrations">
     <h3 id="release-migrations">Migrations</h3>
-    <p>Backup policy: {record.backup_requirement === "VERIFIED_RESTORE" ? "verified checksum and isolated restore rehearsal" : record.backup_requirement === "VERIFIED_CHECKSUM" ? "verified checksum" : gateLabel(record.backup_requirement)} · {record.rollback === "FORWARD_RECOVERY_ONLY" ? "forward recovery only; the API is stopped before migrating" : "application rollback available"}</p>
+    <p>Backup policy: {backupRequirementLabel(record.backup_requirement)} · {record.rollback === "FORWARD_RECOVERY_ONLY" ? "forward recovery only; the API is stopped before migrating" : "application rollback available"}</p>
     <ul>{(record.added_migrations ?? []).map((version) => {
       const declared = record.migration_effects?.[String(version)];
       const analysis = record.migration_analysis?.[String(version)];
@@ -104,19 +106,32 @@ function MigrationSafety({ record }: { record: ReleaseRecord }) {
   </div>;
 }
 
-function BackupTimeline({ record, baseline }: { record: ReleaseRecord; baseline: ReleaseRecord | null }) {
-  const point = record.backup_point!, timings = point.timings ?? {}, rehearsal = point.restore_rehearsal, plan = timings.restore_plan;
-  const previous = baseline?.backup_point?.restore_rehearsal;
+function RestoreComparison({ comparison }: { comparison: ReleaseRecord["restore_comparison"] }) {
+  if (comparison?.status === "CURRENT_UNAVAILABLE") return <p>This point lacks the verified restore details required for comparison.</p>;
+  if (comparison?.status === "NO_COMPARABLE_BASELINE") return <p>No earlier verified rehearsal with the same backup scope.</p>;
+  if (comparison?.status !== "COMPARABLE") return <p>Restore comparison unavailable.</p>;
+  const { current, previous, improvement_percent: improvement } = comparison;
+  const change = Math.abs(improvement).toLocaleString("en-GB", { maximumFractionDigits: 1 });
+  return <p>Restore comparison: {seconds(previous.seconds)} previously (<code>{shortSha(previous.sha)}</code>, {gb(previous.bytes)}, {restoreModeLabel(previous.mode)}) → {seconds(current.seconds)} now ({gb(current.bytes)}). {change === "0" ? "No measurable change." : `${change}% ${improvement > 0 ? "faster" : "slower"}.`}</p>;
+}
+
+function RehearsalTiming({ rehearsal }: { rehearsal: NonNullable<ReleaseBackupPoint["restore_rehearsal"]> }) {
+  return <>{rehearsal.status === "PASS" ? "Passed" : rehearsal.status} · {seconds(rehearsal.duration_seconds)} · {restoreModeLabel(rehearsal.mode)}{(rehearsal.jobs ?? 0) > 1 && ` · ${rehearsal.jobs} workers`}</>;
+}
+
+function BackupTimeline({ point, comparison }: { point: ReleaseBackupPoint; comparison: ReleaseRecord["restore_comparison"] }) {
+  const timings = point.timings ?? {}, rehearsal = point.restore_rehearsal, plan = timings.restore_plan;
   return <div aria-labelledby="release-backup-timeline">
     <h3 id="release-backup-timeline">Release point</h3>
     <dl className="grid gap-3 sm:grid-cols-3">
       <div><dt>Dump and encrypted upload</dt><dd>{seconds(timings.dump_and_upload_seconds)}{point.bytes !== undefined && ` · ${gb(point.bytes)}`}</dd></div>
       <div><dt>Checksum verification</dt><dd>{timings.stage_and_checksum_seconds !== undefined ? `${seconds(timings.stage_and_checksum_seconds)} · one read, staged for restore` : seconds(timings.checksum_read_seconds)}</dd></div>
-      {rehearsal && <div><dt>Restore rehearsal</dt><dd>{rehearsal.status === "PASS" ? "Passed" : rehearsal.status} · {seconds(rehearsal.duration_seconds)} · {restoreModeLabel(rehearsal.mode)}{rehearsal.jobs && rehearsal.jobs > 1 ? ` · ${rehearsal.jobs} workers` : ""}</dd></div>}
+      {timings.archive_list_seconds !== undefined && <div><dt>Archive listing</dt><dd>{seconds(timings.archive_list_seconds)}</dd></div>}
+      {rehearsal && <div><dt>Restore rehearsal</dt><dd><RehearsalTiming rehearsal={rehearsal} /></dd></div>}
     </dl>
     {plan?.reason && <p>Serial restore used: {plan.reason}</p>}
     {rehearsal?.fallback && <p>{rehearsal.fallback}</p>}
-    {rehearsal && previous && baseline && <p>Previous rehearsal ({shortSha(baseline.sha)}{baseline.backup_point?.bytes ? `, ${gb(baseline.backup_point.bytes)}` : ""}): {seconds(previous.duration_seconds)} · {restoreModeLabel(previous.mode)}{previous.duration_seconds > 0 && ` · ${Math.round((1 - rehearsal.duration_seconds / previous.duration_seconds) * 100)} % ${rehearsal.duration_seconds <= previous.duration_seconds ? "faster" : "slower"}`}</p>}
+    <RestoreComparison comparison={comparison} />
   </div>;
 }
 
@@ -125,7 +140,7 @@ function StepTimings({ record }: { record: ReleaseRecord }) {
   return <div aria-labelledby="release-step-timings">
     <h3 id="release-step-timings">Step timings</h3>
     <ul className="flex flex-wrap gap-2">{RELEASE_STEPS.filter((step) => timings[step] !== undefined).map((step) => <li key={step} className="rounded-sm border border-[var(--outline)] px-2 py-1 text-sm">{stepLabel(step)}: {seconds(timings[step])}</li>)}</ul>
-    {record.duration_seconds !== undefined && <p>Merge to finish: {seconds(record.duration_seconds)} (includes waiting for CI and blocked time).</p>}
+    {record.duration_seconds !== undefined && <p>Release duration: {seconds(record.duration_seconds)} (from detection, including CI waits and blocked time).</p>}
   </div>;
 }
 
@@ -215,15 +230,18 @@ function ReleaseHistory({ releases, pagination }: Pick<ReleaseView, "releases" |
   const { page, total_pages: totalPages } = pagination;
   const href = (number: number) => `/admin/releases?page=${number}#release-history`;
   return <section aria-labelledby="release-history"><h2 id="release-history">Release history</h2>
-    {releases.length === 0 ? <p>No releases recorded yet.</p> : <TableScroll label="Release history"><table>
+    {releases.length === 0 ? <p>No releases recorded yet.</p> : <TableScroll label="Release history table"><table>
       <caption className="sr-only">Merged commits, newest first, with gate results and the reason for each outcome</caption>
       <thead><tr><th scope="col">Commit</th><th scope="col">State</th><th scope="col">Gates</th><th scope="col">Backup</th><th scope="col">Outcome</th></tr></thead>
       <tbody>{releases.map((record) => <tr key={record.release_id}>
         <th scope="row"><code>{shortSha(record.sha)}</code>{record.pull_request && <p><a href={record.pull_request.url}>PR #{record.pull_request.number}</a></p>}<p>{date(record.discovered_at)}</p></th>
         <td>{releaseStateLabel(record.state)}{record.risk && <p>Risk {record.risk.toLowerCase()}</p>}</td>
         <td><GateList record={record} /></td>
-        <td>{record.backup_point ? <>{record.backup_point.destination} · <code>{shortSha(record.backup_point.snapshot_id)}</code>{record.backup_point.restore_rehearsal && <p>Restore rehearsal {record.backup_point.restore_rehearsal.status.toLowerCase()}</p>}</> : gateLabel(record.gates.backup)}</td>
-        <td>{record.blocked_reason ?? record.outcome ?? record.ci_detail ?? ""}</td>
+        <td>{record.backup_requirement && <p>{backupRequirementLabel(record.backup_requirement)}</p>}
+          {record.backup_point ? <>{record.backup_point.destination} · <code>{shortSha(record.backup_point.snapshot_id)}</code>
+            {record.backup_point.restore_rehearsal && <p><RehearsalTiming rehearsal={record.backup_point.restore_rehearsal} /></p>}
+            <RestoreComparison comparison={record.restore_comparison} /></> : gateLabel(record.gates.backup)}</td>
+        <td>{record.blocked_reason ?? record.outcome ?? record.ci_detail ?? ""}{record.duration_seconds !== undefined && <p>Release duration: {seconds(record.duration_seconds)}</p>}</td>
       </tr>)}</tbody>
     </table></TableScroll>}
     {totalPages > 1 && <nav className="resolution-pagination flex-wrap" aria-label="Release history pages">

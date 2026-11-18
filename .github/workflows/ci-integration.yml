@@ -89,17 +89,41 @@ jobs:
         if: inputs.shard == 'live'
         run: tar -xzf .local/ci-frontend.tar.gz
 
-      - name: Install Playwright system packages
+      - name: Start pinned Playwright browser server
         if: inputs.shard == 'live'
-        timeout-minutes: 15
-        working-directory: web
-        run: bash ../.github/scripts/install-playwright-deps.sh chromium
+        timeout-minutes: 8
+        env:
+          # Keep in sync with the standalone frontend job and web/pnpm-lock.yaml.
+          PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.56.1-noble@sha256:f1e7e01021efd65dd1a2c56064be399f3e4de00fd021ac561325f2bfbb2b837a
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if timeout --kill-after=5s 120s docker pull "$PLAYWRIGHT_IMAGE"; then
+              break
+            fi
+            if [[ "$attempt" == 3 ]]; then
+              echo "::error::Could not pull the pinned Playwright image after three attempts"
+              exit 1
+            fi
+            sleep "$((attempt * 5))"
+          done
 
-      - name: Install Playwright browsers
-        if: inputs.shard == 'live'
-        timeout-minutes: 4
-        working-directory: web
-        run: pnpm exec playwright install --only-shell chromium
+          # The browser reaches the same loopback API and Next server as before.
+          # Mount only the locked Playwright npm install; the container needs no CI or database environment.
+          docker run --detach --pull=never --name matchforge-live-playwright --network host --ipc host \
+            --user pwuser --mount "type=bind,src=$PWD/web/node_modules,dst=/browser/node_modules,readonly" \
+            "$PLAYWRIGHT_IMAGE" node /browser/node_modules/@playwright/test/cli.js \
+            run-server --host 127.0.0.1 --port 58531
+          for attempt in {1..15}; do
+            if curl --fail --silent --max-time 1 http://127.0.0.1:58531/json >/dev/null; then
+              echo 'MATCHFORGE_CI_PLAYWRIGHT_WS=ws://127.0.0.1:58531/' >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs matchforge-live-playwright
+          echo "::error::The pinned Playwright browser server did not start"
+          exit 1
 
       - name: Install checksum-pinned Restic
         if: inputs.shard == 'storage'
@@ -131,6 +155,13 @@ jobs:
           PYTEST_ADDOPTS: --durations=0 --durations-min=1.0 -rs
           COMPOSE_PROJECT_NAME: matchforge-ci-${{ github.run_id }}-${{ inputs.shard }}
         run: make integration-check
+
+      - name: Tear down Playwright browser server
+        if: always() && inputs.shard == 'live'
+        run: |
+          if docker container inspect matchforge-live-playwright >/dev/null 2>&1; then
+            docker rm -f matchforge-live-playwright
+          fi
 
       - name: Tear down integration services
         if: always() && steps.integration-env.outcome == 'success'

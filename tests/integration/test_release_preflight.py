@@ -3,6 +3,7 @@
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import LiteralString
 from uuid import uuid4
 
 import psycopg
@@ -12,6 +13,7 @@ from football.work.storage import WorkRegistry
 
 from scripts.release_agent import PostgresDatabase
 from scripts.release_preflight import observe_database, validate_operating
+from scripts.release_sql import analyze
 
 
 def test_preflight_blocks_concurrent_backup_without_mutating_it() -> None:
@@ -89,3 +91,55 @@ def test_migration_blocks_only_unexpired_work_leases(expired: bool) -> None:
                     assert database.busy()
         finally:
             registry.cancel(work_id)
+
+
+def test_behavior_change_ddl_only_affects_subsequent_writes() -> None:
+    trigger: LiteralString = """
+        CREATE TRIGGER release_behavior_test
+        BEFORE INSERT OR UPDATE ON release_behavior_rows
+        FOR EACH ROW EXECUTE FUNCTION pg_temp.release_behavior_value();
+    """
+    replace_function: LiteralString = """
+        CREATE OR REPLACE FUNCTION pg_temp.release_behavior_value() RETURNS trigger
+        LANGUAGE plpgsql AS $function$
+        BEGIN
+            NEW.value := NEW.value + 100;
+            RETURN NEW;
+        END;
+        $function$;
+    """
+    for sql in (trigger, replace_function):
+        analysis = analyze(sql)
+        assert analysis.effect == "BEHAVIOR_CHANGE"
+        assert analysis.runtime_behavior_change
+        assert not analysis.immediate_data_change
+
+    with psycopg.connect(os.environ["TEST_DATABASE_URL"]) as connection:
+        connection.execute(
+            "CREATE TEMP TABLE release_behavior_rows (id int PRIMARY KEY, value int)"
+        )
+        connection.execute("INSERT INTO release_behavior_rows VALUES (1, 7)")
+        connection.execute(
+            """
+            CREATE FUNCTION pg_temp.release_behavior_value() RETURNS trigger
+            LANGUAGE plpgsql AS $function$
+            BEGIN
+                NEW.value := NEW.value + 10;
+                RETURN NEW;
+            END;
+            $function$;
+            """
+        )
+        connection.execute(trigger)
+        assert connection.execute("SELECT value FROM release_behavior_rows").fetchall() == [(7,)]
+        assert connection.execute(
+            "INSERT INTO release_behavior_rows VALUES (2, 7) RETURNING value"
+        ).fetchone() == (17,)
+
+        connection.execute(replace_function)
+        assert connection.execute(
+            "SELECT value FROM release_behavior_rows ORDER BY id"
+        ).fetchall() == [(7,), (17,)]
+        assert connection.execute(
+            "UPDATE release_behavior_rows SET value = 7 WHERE id = 1 RETURNING value"
+        ).fetchone() == (107,)
