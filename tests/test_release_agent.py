@@ -23,6 +23,7 @@ from scripts.release_agent import (
     Block,
     Config,
     Git,
+    GitHubCLI,
     Retry,
     check_outcome,
     launchd_jobs,
@@ -503,6 +504,30 @@ def test_baseline_must_be_served_before_releases_continue(tmp_path: Path) -> Non
     state = harness.cycle()
     assert "one-time service setup" in state["agent"]["message"]
     assert all(r["sha"] != sha for r in state["releases"])
+
+
+def test_github_cli_retries_dropped_connections(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def flaky(command: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        if len(calls) < 3:
+            raise subprocess.TimeoutExpired(command, 15)
+        return subprocess.CompletedProcess(command, 0, stdout='{"ok": true}')
+
+    monkeypatch.setattr(subprocess, "run", flaky)
+    github = GitHubCLI("owner/repo", ())
+    assert github.api("repos/owner/repo") == {"ok": True} and len(calls) == 3
+
+    def down(command: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        raise subprocess.CalledProcessError(1, command)
+
+    calls.clear()
+    monkeypatch.setattr(subprocess, "run", down)
+    with pytest.raises(Retry):
+        github.api("repos/owner/repo")
+    assert len(calls) == GitHubCLI.attempts
 
 
 def test_check_outcome_uses_latest_run_and_required_names() -> None:
