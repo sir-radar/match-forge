@@ -176,6 +176,13 @@ func (m *Manager) observeWorktree(ctx context.Context, rec LifecycleRecord, byKe
 	if !obs.Deletable {
 		obs.Blockers = append(obs.Blockers, r.Reasons...)
 	}
+	// A protected path (authoritative backups, the operating data root) kept
+	// inside a worktree keeps the whole worktree.
+	for p, reason := range m.reservedPaths() {
+		if p == r.Location || within(r.Location, p) {
+			obs.Blockers = append(obs.Blockers, reason+": "+p)
+		}
+	}
 	_, obs.Released = r.Details["released_pull"]
 	obs.Completion, obs.Blockers = m.mergeCompletion(ctx, r.Location, branch, head, wt, obs.Released, obs.Blockers)
 	return obs
