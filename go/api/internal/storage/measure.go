@@ -118,6 +118,7 @@ func InvalidateMeasurements() {
 	measurements.touched = map[string]uint64{}
 	measurements.notify()
 	measurements.mu.Unlock()
+	touchInventory()
 }
 
 // invalidateMeasurementsAt drops the measurements an action on path makes
@@ -128,6 +129,7 @@ func invalidateMeasurementsAt(path string) {
 	defer measurements.mu.Unlock()
 	measurements.epoch++
 	measurements.touched[path] = measurements.epoch
+	touchInventory()
 	for cached := range measurements.entries {
 		if overlaps(cached, path) {
 			delete(measurements.entries, cached)
@@ -163,6 +165,7 @@ func (c *measureCache) store(path string, started uint64, m treeMeasure) {
 		}
 	}
 	c.entries[path] = m
+	touchInventory()
 }
 
 func measureTree(ctx context.Context, path string, maxEntries int, budget time.Duration) treeMeasure {

@@ -1,0 +1,41 @@
+{
+  "contract": "OwnerDecisionRecordV1",
+  "decision_id": "APPROVE_PRODUCT_TEAM_MERGE_AUTOMATION_POLICY_V1",
+  "recorded_at": "2026-11-18T12:00:00Z",
+  "title": "Approve ProductTeamMergeAutomationPolicyV1 as amended, without activating it",
+  "status": "APPROVED",
+  "owner": "repository owner / sir-radar",
+  "source": "Owner reply in the Claude Code session, 18 November 2026: \"Approve as amended\", answering \"Do you approve the amended policy in #354?\"",
+  "depends_on": "APPROVE_PRODUCT_TEAM_MERGE_CONTRACT_AND_THRESHOLDS_V1",
+  "policy_ref": "docs/operations/score-integrity-remediation-plans-2026-11-17.md#automation-policy-productteammergeautomationpolicyv1",
+  "pull_request": "https://github.com/sir-radar/match-forge/pull/354",
+  "approved": {
+    "policy": "ProductTeamMergeAutomationPolicyV1",
+    "merge_contract": "ProductTeamMergeV1",
+    "thresholds": {"min_pairs_per_season": 3, "census_min_shared_pairs": 5},
+    "eligibility": "two-ID candidates only; approved gate; no earlier merge decision; shared name word as an additional hold",
+    "exclusions": [
+      "unresolved fixture identity",
+      "missing eligible results",
+      "conflicting history",
+      "active quarantine"
+    ],
+    "survivor_selection": "canonical identity, provider mappings, operational fixtures and history integrity must agree or abstain; disagreement or all abstaining holds the pair; no UUID tie-break",
+    "batches": {"first": 3, "later_max": 10, "backup": "release backup with restore rehearsal PASS captured after the last merge decision"},
+    "failure": "reverse the failed merge with a REVERSED decision citing the policy and stop the worker until owner review"
+  },
+  "activation": {
+    "active": false,
+    "requires_all_merged_deployed_and_verified": [
+      "https://github.com/sir-radar/match-forge/pull/356 plus 7 days of sync with no new serving fixture on an absorbed ID for a match the survivor holds",
+      "provisional fixture reconciliation for matches held only as PROVISIONAL copies",
+      "census and preview pairing the same evidence (NO_PAIRED_FIXTURES held, never guessed)",
+      "the reconciliation worker that applies this policy"
+    ]
+  },
+  "not_approved": {
+    "multi_id_groups": "manual review until separately approved group rules exist",
+    "other_hoffenheim_ids": "96cb84c5-bf2c-59aa-a550-dcc3231ac1c9 and 14986908-5c93-5643-8551-79d5717191a7 remain a multi-ID group under manual review",
+    "activation": "unattended merging stays off until every activation prerequisite is verified"
+  }
+}

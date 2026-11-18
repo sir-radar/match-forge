@@ -281,6 +281,7 @@ func (m *Manager) closeAndWait(ctx context.Context, conn *pgx.Conn) {
 }
 
 func (m *Manager) compareOne(ctx context.Context, resourceID string) error {
+	defer touchInventory()
 	auth, target, err := m.compareTarget(ctx, resourceID)
 	if err != nil {
 		return err
