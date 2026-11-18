@@ -361,17 +361,19 @@ request's branch and final commit. Then:
   asked. HEAD must still be contained in `target_ref`.
 - It is deleted once it has been unused for `released_inactivity_seconds`.
   Any activity restarts that window.
-- Before `git worktree remove`, cleanup verifies that the Compose project
-  belongs exclusively to the worktree. Its name must match the `mf-wt-…` name
-  derived from the worktree's physical path, and every container in that project
-  must have been started inside the worktree. Cleanup removes stopped containers
-  and unused volumes with the project label and name prefix. The operating and
-  shared projects stay intact. A running Compose service started from the
-  worktree blocks its removal. Docker refuses container removal if a service
-  starts after the check. If the Docker engine cannot answer, cleanup stops
-  before removing the worktree.
-- A worktree that overlaps the operating data root or a policy
-  `protected_paths` entry stays protected.
+- Before `git worktree remove`, cleanup verifies ownership of the
+  [Compose project](../../README.md#compose-projects). Its name must match the
+  `mf-wt-…` name that `scripts/compose-project.sh` derives from the physical
+  worktree path. Every container in that project must have been started from
+  the worktree or a folder inside it. Cleanup removes stopped containers with
+  their anonymous volumes, then unused named volumes with the project label
+  and name prefix. The operating and shared projects stay intact.
+- A running Compose service started from the worktree blocks its removal.
+  Docker also refuses container removal if a service starts after the check.
+  If Docker cannot list or remove the containers, cleanup stops before
+  removing the worktree and retries at the next check.
+- Worktree removal is blocked when it overlaps the operating data root or a
+  policy `protected_paths` entry.
 
 Temporary dumps in the primary checkout belong to a pull request by name: a
 directory directly in `.local/tmp/` named `pr-<number>`, `pr-<number>-<purpose>`
@@ -524,8 +526,8 @@ The Five-hour cleanup tab shows the deployment inactivity window and the count
 of pull requests recorded by the release agent. Always protected lists the
 operating Compose project, reserved paths and registered protections with
 their reasons. The latest scheduled check shows eligible resources, deletions,
-failures and reclaimed bytes, including checks that selected nothing. That
-summary resets when the API restarts. The durable run history shows selected
+failures, reclaimed bytes and why a check stopped. It includes checks that
+selected nothing and resets when the API restarts. The durable run history shows selected
 resources with estimates and outcomes, deferred resources, and exclusions
 with their reasons. Run dry run previews the next cleanup plan.
 

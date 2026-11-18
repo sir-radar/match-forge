@@ -634,7 +634,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             cursor.execute(
                 """
                 SELECT fixture.fixture_id, fixture.competition_id,
-                       fixture.home_team_id, fixture.away_team_id,
+                       home_mapping.effective_team_id, away_mapping.effective_team_id,
                        fixture.history_source_snapshot_id
                 FROM (
                     SELECT fixture_id, competition_id, home_team_id, away_team_id,
@@ -658,6 +658,32 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                   ON competition_mapping.competition_id = fixture.competition_id
                 JOIN football.providers provider
                   ON provider.id = competition_mapping.provider_id AND provider.code = %s
+                -- A provider still mapped to a merged team ID matches the survivor's
+                -- fixture, so no second serving fixture is created. The provider's own
+                -- team IDs are returned, so its native bindings stay as recorded and a
+                -- reversal finds them unchanged.
+                JOIN LATERAL (
+                    SELECT hm.effective_team_id FROM football.product_effective_team_mappings hm
+                    WHERE hm.provider_id = provider.id AND hm.provider_team_id = %s
+                      AND hm.valid_to IS NULL
+                      AND football.product_mapping_trusted('team', hm.id, hm.effective_team_id)
+                      AND football.product_team_merge_at(
+                              hm.effective_team_id, statement_timestamp())
+                          = football.product_team_merge_at(
+                              fixture.home_team_id, statement_timestamp())
+                    ORDER BY hm.effective_team_id = fixture.home_team_id DESC LIMIT 1
+                ) home_mapping ON true
+                JOIN LATERAL (
+                    SELECT am.effective_team_id FROM football.product_effective_team_mappings am
+                    WHERE am.provider_id = provider.id AND am.provider_team_id = %s
+                      AND am.valid_to IS NULL
+                      AND football.product_mapping_trusted('team', am.id, am.effective_team_id)
+                      AND football.product_team_merge_at(
+                              am.effective_team_id, statement_timestamp())
+                          = football.product_team_merge_at(
+                              fixture.away_team_id, statement_timestamp())
+                    ORDER BY am.effective_team_id = fixture.away_team_id DESC LIMIT 1
+                ) away_mapping ON true
                 WHERE competition_mapping.provider_competition_id = %s
                   AND competition_mapping.provider_competition_scope IN ('', %s)
                   AND competition_mapping.valid_to IS NULL
@@ -667,14 +693,6 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                   AND competition_mapping.mapping_confidence = 1
                   AND football.product_mapping_trusted(
                       'competition', competition_mapping.id, competition_mapping.competition_id)
-                  AND EXISTS (SELECT 1 FROM football.product_effective_team_mappings hm
-                      WHERE hm.provider_id = provider.id AND hm.provider_team_id = %s
-                        AND hm.effective_team_id = fixture.home_team_id AND hm.valid_to IS NULL
-                        AND football.product_mapping_trusted('team', hm.id, hm.effective_team_id))
-                  AND EXISTS (SELECT 1 FROM football.product_effective_team_mappings am
-                      WHERE am.provider_id = provider.id AND am.provider_team_id = %s
-                        AND am.effective_team_id = fixture.away_team_id AND am.valid_to IS NULL
-                        AND football.product_mapping_trusted('team', am.id, am.effective_team_id))
                   AND ((fixture.source_kickoff_precision = 'EXACT'
                         AND fixture.kickoff_at BETWEEN %s AND %s)
                        OR (fixture.source_kickoff_precision = 'DATE_ONLY'
@@ -686,10 +704,10 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                     row.kickoff_at - timedelta(days=1),
                     row.kickoff_at + timedelta(days=1),
                     self.provider_code,
-                    row.provider_competition_id,
-                    self._competition_scope(row),
                     row.provider_home_team_id,
                     row.provider_away_team_id,
+                    row.provider_competition_id,
+                    self._competition_scope(row),
                     row.kickoff_at - self.kickoff_tolerance,
                     row.kickoff_at + self.kickoff_tolerance,
                     row.kickoff_at,

@@ -116,7 +116,7 @@ export type LifecyclePlan = {
 };
 type LifecycleRun = {
   checked_at: string; tracked: number; eligible: number; deleted: number; failed: number; reclaimed_bytes: number;
-  dry_run: boolean; stopped: boolean;
+  dry_run: boolean; error?: string;
 };
 export type LifecycleStatus = {
   observed_at: string; deployed: boolean; reclaimed_bytes: number; runs: LifecyclePlan[]; dry_run_running: boolean;
@@ -149,11 +149,11 @@ function count(value: unknown): number {
 function parseLifecycleRun(value: unknown): LifecycleRun {
   const run = object(value);
   const checkedAt = text(run.checked_at);
-  if (!Number.isFinite(Date.parse(checkedAt)) || typeof run.dry_run !== "boolean"
-    || (run.stopped !== undefined && typeof run.stopped !== "boolean")) throw new Error("Invalid cleanup check");
+  if (!Number.isFinite(Date.parse(checkedAt)) || typeof run.dry_run !== "boolean") throw new Error("Invalid cleanup check");
   return {
     checked_at: checkedAt, tracked: count(run.tracked), eligible: count(run.eligible), deleted: count(run.deleted),
-    failed: count(run.failed), reclaimed_bytes: count(run.reclaimed_bytes), dry_run: run.dry_run, stopped: run.stopped === true,
+    failed: count(run.failed), reclaimed_bytes: count(run.reclaimed_bytes), dry_run: run.dry_run,
+    error: run.error === undefined ? undefined : text(run.error),
   };
 }
 

@@ -26,15 +26,15 @@ Stop and go to [Rollback](#rollback) when any of these happens:
 2. Take a logical dump with the server's own `pg_dump` (the host client may be older than the server) and record its checksum:
 
    ```bash
-   docker compose exec -T -e PGOPTIONS="-c default_transaction_read_only=on" postgres pg_dump -U "$POSTGRES_USER" -Fc -Z 1 "$POSTGRES_DB" > .local/p02/rollout/operating-before.dump
+   ./scripts/compose.sh exec -T -e PGOPTIONS="-c default_transaction_read_only=on" postgres pg_dump -U "$POSTGRES_USER" -Fc -Z 1 "$POSTGRES_DB" > .local/p02/rollout/operating-before.dump
    shasum -a 256 .local/p02/rollout/operating-before.dump > .local/p02/rollout/operating-before.dump.sha256
    ```
 
 3. Restore the dump into a scratch database and compare it with the source. The restore is verified only when the table counts and the step 1.4 hashes match on both:
 
    ```bash
-   docker compose exec -T postgres createdb -U "$POSTGRES_USER" football_p02_restore_check
-   docker compose exec -T postgres pg_restore -U "$POSTGRES_USER" -d football_p02_restore_check --no-owner < .local/p02/rollout/operating-before.dump
+   ./scripts/compose.sh exec -T postgres createdb -U "$POSTGRES_USER" football_p02_restore_check
+   ./scripts/compose.sh exec -T postgres pg_restore -U "$POSTGRES_USER" -d football_p02_restore_check --no-owner < .local/p02/rollout/operating-before.dump
    ```
 
 4. Set `run_start` to the current time and capture the preservation hashes on the operating database and on the restore check:

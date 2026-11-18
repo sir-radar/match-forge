@@ -66,12 +66,12 @@ describe("five-hour cleanup", () => {
   it("shows the deployment window, latest scheduled check and protected resources", async () => {
     api({ ...lifecycle, policy: { ...lifecycle.policy, released_inactivity_seconds: 900 }, released_pulls: 3,
       last_run: { checked_at: "2026-11-13T08:45:00Z", tracked: 4, eligible: 2, deleted: 1, failed: 1, reclaimed_bytes: 5e8,
-        dry_run: false, stopped: true },
+        dry_run: false, error: "Docker is unavailable" },
       protected: [{ name: "Docker Compose project football-forecasting", reason: "Operating services and their volumes" }] });
     render(<LifecyclePanel />);
     expect(await screen.findByText(/15-minute inactivity window.*3 deployed pull requests/)).toBeTruthy();
     expect(screen.getByText(/4 tracked, 2 eligible/)).toHaveTextContent("1 deleted, 1 failed, 500 MB reclaimed");
-    expect(screen.getByText(/Check stopped/)).toBeTruthy();
+    expect(screen.getByText(/Check stopped.*Docker is unavailable/)).toBeTruthy();
     fireEvent.click(screen.getByText("Always protected (1)"));
     expect(screen.getByText("Docker Compose project football-forecasting")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();

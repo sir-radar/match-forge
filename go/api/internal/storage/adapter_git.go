@@ -394,7 +394,7 @@ func (x worktreeExecutor) Delete(ctx context.Context, r ManagedResource) (Measur
 	before := measureTree(ctx, r.Location, 50_000_000, 10*time.Minute)
 	m.BeforeBytes = before.allocated
 	m.HostFreeBefore = freeBytes(filepath.Dir(r.Location))
-	if err = removeReleasedContainers(ctx, x.repository, r, &m); err != nil {
+	if err = removeReleasedContainers(ctx, r, &m); err != nil {
 		return m, err
 	}
 	if err = makeModuleCacheWritable(r.Location); err != nil {

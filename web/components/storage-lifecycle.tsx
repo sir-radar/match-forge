@@ -164,7 +164,7 @@ function LastCleanupCheck({ run }: { run: LifecycleStatus["last_run"] }) {
   return <p className="mt-1 text-sm">
     Last scheduled {run.dry_run ? "dry run" : "check"} at {formatStorageTime(run.checked_at)}. {run.tracked} tracked, {run.eligible} eligible.
     {" "}{run.dry_run ? "Nothing deleted." : `${run.deleted} deleted, ${run.failed} failed, ${formatStorageBytes(run.reclaimed_bytes)} reclaimed.`}
-    {run.stopped && <> <span className="text-[var(--error)]">Check stopped. See the API logs for details.</span></>}
+    {run.error && <> <span className="text-[var(--error)]">Check stopped. {run.error}</span></>}
   </p>;
 }
 

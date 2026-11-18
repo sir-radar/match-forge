@@ -244,6 +244,27 @@ def test_preview_passes_the_gate_and_names_the_rows_a_merge_retires(
     )
 
 
+def test_preview_pairs_history_only_copies_like_the_census(
+    connection: psycopg.Connection[Any],
+) -> None:
+    # The historical source's copies have eligible history but no serving fixture,
+    # as for most openfootball rows. The census pairs them, so the preview must too.
+    connection.execute(
+        "DELETE FROM football.product_fixtures WHERE fixture_id=ANY(%s)",
+        ([_fixture_id("historical", n) for n in range(4)],),
+    )
+    assert census(connection, 3)["candidate_team_pairs"] == 1
+    result = preview(connection, OPERATIONAL, HISTORICAL, 3)
+    evidence = result["evidence"]
+    assert evidence["gate"] == {"passed": True, "failures": []}
+    assert len(evidence["pairs"]) == 4
+    assert {pair["status"][0] for pair in evidence["pairs"]} == {"FINISHED"}
+    assert evidence["seasons"][0]["absorbed_fixtures"] == 4
+    assert sorted(
+        row["fixture_id"] for row in result["impact"]["history_rows_becoming_ineligible"]
+    ) == [str(_fixture_id("historical", n)) for n in range(4)]
+
+
 def test_preview_refuses_conflicts_meetings_shared_providers_and_thin_seasons(
     connection: psycopg.Connection[Any],
 ) -> None:

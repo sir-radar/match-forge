@@ -26,7 +26,8 @@ type LifecycleRun struct {
 	DryRun         bool      `json:"dry_run"`
 	Pressure       bool      `json:"pressure"`
 	Skipped        string    `json:"skipped,omitempty"`
-	Stopped        bool      `json:"stopped,omitempty"`
+	// Error is why the last check stopped; the next check retries.
+	Error string `json:"error,omitempty"`
 }
 
 // RunLifecycleCleanup applies the owner-approved five-hour policy once: register
@@ -61,14 +62,22 @@ func (m *Manager) RunLifecycleCleanup(ctx context.Context) (LifecycleRun, error)
 	}
 	defer conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, lifecycleLockKey)
 	err = m.lifecycleOnce(ctx, &run)
-	run.Stopped = err != nil
-	m.run.Lock()
-	m.lastRun = &run
-	m.run.Unlock()
+	m.recordRun(run, err)
 	return run, err
 }
 
-func (m *Manager) lastLifecycleRun() *LifecycleRun {
+// recordRun keeps the last completed check for the Storage Management view.
+func (m *Manager) recordRun(run LifecycleRun, err error) {
+	if err != nil {
+		run.Error = err.Error()
+	}
+	m.run.Lock()
+	defer m.run.Unlock()
+	m.lastRun = &run
+}
+
+// LastLifecycleRun is the last check this process completed, or nil.
+func (m *Manager) LastLifecycleRun() *LifecycleRun {
 	m.run.Lock()
 	defer m.run.Unlock()
 	if m.lastRun == nil {

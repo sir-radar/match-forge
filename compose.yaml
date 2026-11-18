@@ -1,4 +1,6 @@
-name: football-forecasting
+# scripts/compose.sh sets the name: football-forecasting for the operating
+# checkout, a per-worktree name elsewhere. Plain `docker compose` stops here.
+name: ${MATCHFORGE_COMPOSE_PROJECT:?Run Docker Compose through scripts/compose.sh}
 
 services:
   postgres:
