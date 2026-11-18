@@ -171,6 +171,7 @@ def test_staged_rehearsal_reads_restic_once_and_always_removes_the_archive(
     assert calls == ["stage", "rehearse:file:4"]  # no separate checksum read-back
     assert point["toc_entries"] == 7 and point["verified_at"]
     assert "stage_and_checksum_seconds" in point["timings"]
+    assert point["timings"]["cleanup_seconds"] >= 0
     assert not list(backups.staging_dir.glob("stage-*"))
 
     # A failed restore still removes the staged archive.

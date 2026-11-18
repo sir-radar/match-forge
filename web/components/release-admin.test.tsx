@@ -162,7 +162,7 @@ describe("release Admin", () => {
     };
     const restored = { ...blocked, state: "SUCCEEDED", blocked_reason: null, outcome: "Started and verified API and web.", added_migrations: [202611200400], backup_requirement: "VERIFIED_RESTORE", timings: { BACKUP: 900 },
       backup_point: { ...point, restore_rehearsal: { status: "PASS", duration_seconds: 400, mode: "STAGED_PARALLEL", jobs: 4 },
-        timings: { dump_and_upload_seconds: 300, stage_and_checksum_seconds: 250, archive_list_seconds: 0.6, restore_seconds: 400 } },
+        timings: { dump_and_upload_seconds: 300, stage_and_checksum_seconds: 250, archive_list_seconds: 0.6, restore_seconds: 400, cleanup_seconds: 0, retention_and_copy_seconds: 9.2 } },
       restore_comparison: comparison,
     };
     const older = { ...restored, release_id: "r1", sha: "d".repeat(40), outcome: "Earlier release verified.", restore_comparison: { status: "NO_COMPARABLE_BASELINE", current: { ...comparison.current, sha: "d".repeat(40) } } };
@@ -173,6 +173,8 @@ describe("release Admin", () => {
     expect(details.getByText(/6 min 40 s · Staged archive, parallel restore · 4 workers/)).toBeVisible();
     expect(details.getByText(/4 min 10 s · one read, staged for restore/)).toBeVisible();
     expect(details.getByText("0.6 s")).toBeVisible();
+    expect(details.getByText("Staging and stale resource cleanup").nextElementSibling).toHaveTextContent("0 s");
+    expect(details.getByText("Retention and backup copies").nextElementSibling).toHaveTextContent("9.2 s");
     expect(screen.getByText(/20 min 41 s previously/)).toHaveTextContent("67.8% faster");
     expect(screen.getByText("No earlier verified rehearsal with the same backup scope.")).toBeVisible();
     expect(screen.getByText("Started and verified API and web.")).toBeVisible();

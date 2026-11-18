@@ -318,8 +318,14 @@ Staged archives, rehearsal containers (labelled per workspace) and stale Restic
 locks are removed before each point and on idle cycles, so an interrupted
 cycle, a crash or a host restart leaves nothing behind for long. The agent
 turns launchd's SIGTERM into a normal exit so its own cleanup runs. Each point
-records per-stage timings (dump and upload, checksum or staging, listing,
-restore), the restore plan and the mode and worker count used.
+records archive capture and encrypted upload, checksum verification, archive
+listing, and restore timings. Streamed checksum verification and archive listing
+run together and share one duration. The restore duration includes isolated
+container startup and teardown. Staging and stale-resource cleanup are timed
+separately from retention and backup copies. Older records omit stages that were
+not measured. Compare measured releases by strategy, archive size, and worker
+count, using the release ledger and Admin → Releases. Use disposable benchmark
+runs to compare candidate settings on identical data.
 
 Restore reuse is not adopted. Treating a rehearsal of a point taken within the
 previous 24 hours as evidence for a new high-risk migration would prove only

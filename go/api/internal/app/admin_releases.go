@@ -63,6 +63,8 @@ type ReleaseBackupTimings struct {
 	StageAndChecksumSeconds *float64            `json:"stage_and_checksum_seconds,omitempty"`
 	ArchiveListSeconds      *float64            `json:"archive_list_seconds,omitempty"`
 	RestoreSeconds          *float64            `json:"restore_seconds,omitempty"`
+	CleanupSeconds          *float64            `json:"cleanup_seconds,omitempty"`
+	RetentionAndCopySeconds *float64            `json:"retention_and_copy_seconds,omitempty"`
 	RestorePlan             *ReleaseRestorePlan `json:"restore_plan,omitempty"`
 }
 

@@ -275,7 +275,7 @@ const releaseObservabilityState = `{
        "findings": [%[2]s]}},
      "timings": {"PREPARE": 312.4, "ASSESS": 2.1},
      "backup_point": {"snapshot_id": "s", "bytes": 30341515266, "restore_rehearsal": {"status": "PASS", "duration_seconds": 400.5, "mode": "STAGED_PARALLEL", "jobs": 4, "fallback": null},
-       "timings": {"dump_and_upload_seconds": 300.1, "stage_and_checksum_seconds": 250.2, "archive_list_seconds": 0.4, "restore_seconds": 400.5,
+       "timings": {"dump_and_upload_seconds": 300.1, "stage_and_checksum_seconds": 250.2, "archive_list_seconds": 0.4, "restore_seconds": 400.5, "cleanup_seconds": 0, "retention_and_copy_seconds": 9.2,
          "restore_plan": {"mode": "STAGED_PARALLEL", "jobs": 4, "reason": null, "archive_bytes": 30341515266, "free_bytes": 257000000000, "required_bytes": 121000000000}}},
      "duration_seconds": 1500.2}
   ]
@@ -323,5 +323,8 @@ func assertTimingProjection(t *testing.T, record ReleaseRecord) {
 	point := record.BackupPoint
 	if point.Timings == nil || point.Timings.RestorePlan.Jobs != 4 || point.RestoreRehearsal.Mode != "STAGED_PARALLEL" || point.Timings.ChecksumReadSeconds != nil {
 		t.Fatalf("backup timings not projected: %+v", point.Timings)
+	}
+	if *point.Timings.CleanupSeconds != 0 || *point.Timings.RetentionAndCopySeconds != 9.2 {
+		t.Fatalf("backup maintenance timings not projected: %+v", point.Timings)
 	}
 }
