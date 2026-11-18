@@ -385,3 +385,102 @@ def test_provider_reuses_existing_fixture_representative_without_rebinding_nativ
     ).fetchone() == (member,)
     assert reverse_merge(connection, HISTORICAL, APPROVAL, confirm=True)["status"] == "REVERSED"
     assert sync._resolve_fixture(row) == member
+
+
+def _scheduled_survivor_fixture(c: psycopg.Connection[Any]) -> tuple[UUID, FotmobLiveScore]:
+    """A verified upcoming survivor fixture and the absorbed provider's view of it."""
+    fixture, kickoff = UUID(int=9600), KICKOFF + timedelta(days=60)
+    c.execute(
+        "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+        (fixture, COMPETITION, SEASON),
+    )
+    c.execute(
+        """INSERT INTO football.product_fixtures (fixture_id,competition_id,home_team_id,
+               away_team_id,kickoff_at,status,forecast_availability,updated_at,identity_status)
+           VALUES (%s,%s,%s,%s,%s,'SCHEDULED','NOT_ENOUGH_HISTORY',%s,'VERIFIED')""",
+        (fixture, COMPETITION, OPERATIONAL, THIRD, kickoff, KICKOFF),
+    )
+    # The historical provider knows the opponent, and still maps "h1" to the absorbed ID.
+    c.execute(
+        """INSERT INTO football.team_provider_mappings (team_id,provider_id,provider_team_id,
+               first_seen_at,last_seen_at,mapping_method,mapping_confidence,source_snapshot_id)
+           VALUES (%s,%s,'t1',%s,%s,'deterministic',1,%s)""",
+        (THIRD, HIST_PROVIDER, KICKOFF, KICKOFF, SNAPSHOT),
+    )
+    c.commit()
+    row = FotmobLiveScore(
+        provider_match_id="new-match",
+        provider_competition_id="league-h",
+        provider_home_team_id="h1",
+        provider_away_team_id="t1",
+        home_team_name="Historical",
+        away_team_name="Third",
+        kickoff_at=kickoff,
+        status="SCHEDULED",
+        provider_status=None,
+        home_score=None,
+        away_score=None,
+        clock=None,
+        minute=None,
+        added_time=None,
+        period=None,
+        source_updated_at=None,
+        cache_expires_at=None,
+        observed_at=kickoff - timedelta(days=2),
+        provider_competition_name="Test League",
+        result_score_basis="UNKNOWN",
+    )
+    return fixture, row
+
+
+def test_provider_on_absorbed_id_reuses_survivor_fixture_until_reversal(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    fixture, row = _scheduled_survivor_fixture(connection)
+    sync = OperationalProviderSync(connection, tmp_path, provider_code="hist_test")
+    assert sync._resolve_fixture(row) is None
+    assert (
+        apply_merge(connection, OPERATIONAL, HISTORICAL, 3, APPROVAL, confirm=True)["status"]
+        == "APPLIED"
+    )
+    assert sync._resolve_fixture(row) == fixture
+    assert reverse_merge(connection, HISTORICAL, APPROVAL, confirm=True)["status"] == "REVERSED"
+    assert sync._resolve_fixture(row) is None
+
+
+def test_provider_sync_binds_native_match_to_survivor_fixture_without_rebinding_teams(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    fixture, row = _scheduled_survivor_fixture(connection)
+    assert (
+        apply_merge(connection, OPERATIONAL, HISTORICAL, 3, APPROVAL, confirm=True)["status"]
+        == "APPLIED"
+    )
+    fixtures_before = connection.execute(
+        "SELECT count(*) FROM football.product_fixtures"
+    ).fetchone()
+    sync = OperationalProviderSync(connection, tmp_path, provider_code="hist_test")
+    assert sync._resolve_fixture(row, SNAPSHOT) == fixture
+    connection.commit()
+    assert (
+        connection.execute("SELECT count(*) FROM football.product_fixtures").fetchone()
+        == fixtures_before
+    )
+    assert connection.execute(
+        """SELECT match_id FROM football.match_provider_mappings
+           WHERE provider_id=%s AND provider_match_id='new-match' AND valid_to IS NULL""",
+        (HIST_PROVIDER,),
+    ).fetchone() == (fixture,)
+    # The native team binding still names the absorbed ID, so a reversal can use it.
+    assert connection.execute(
+        """SELECT team_id FROM football.team_provider_mappings
+           WHERE provider_id=%s AND provider_team_id='h1' AND valid_to IS NULL""",
+        (HIST_PROVIDER,),
+    ).fetchall() == [(HISTORICAL,)]
+    # A second observation resolves to the same fixture and writes no new binding.
+    assert sync._resolve_fixture(row, SNAPSHOT) == fixture
+    assert connection.execute(
+        """SELECT count(*) FROM football.match_provider_mappings
+           WHERE provider_id=%s AND provider_match_id='new-match'""",
+        (HIST_PROVIDER,),
+    ).fetchone() == (1,)
