@@ -34,24 +34,25 @@ doctor:
 	./scripts/doctor.sh
 
 up:
-	docker compose up -d --wait
+	./scripts/compose.sh up -d --wait
 
 down:
-	docker compose down
+	./scripts/compose.sh down
 
+# Refused for the operating project, whose volumes hold the authoritative data.
 clean:
-	docker compose down --volumes
+	./scripts/compose.sh down --volumes
 
 migrate: up
-	@set -a; . ./.env; set +a; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; goose -dir $(MIGRATIONS_DIR) postgres "$$DATABASE_URL" up
+	@. ./scripts/load-env.sh; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; goose -dir $(MIGRATIONS_DIR) postgres "$$DATABASE_URL" up
 
 migration-status: up
-	@set -a; . ./.env; set +a; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; goose -dir $(MIGRATIONS_DIR) postgres "$$DATABASE_URL" status
+	@. ./scripts/load-env.sh; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; goose -dir $(MIGRATIONS_DIR) postgres "$$DATABASE_URL" status
 
 # Dev and sync targets depend on this, not on migrate: they refuse to start
 # while migrations are pending instead of applying them to DATABASE_URL.
 migrations-current: up
-	@set -a; . ./.env; set +a; $(TOOL_ENV); ./scripts/check-migrations-current.sh $(MIGRATIONS_DIR)
+	@. ./scripts/load-env.sh; $(TOOL_ENV); ./scripts/check-migrations-current.sh $(MIGRATIONS_DIR)
 
 format:
 	@$(TOOL_ENV); uv run ruff check --fix python tests experiments scripts
@@ -96,7 +97,7 @@ migration-new:
 lint-shell:
 	@bash -n .github/scripts/classify-changes.sh
 	@sh -n scripts/storage-integration.sh
-	@sh -n scripts/bootstrap.sh scripts/doctor.sh scripts/integration.sh scripts/storage-integration.sh scripts/toolchain.sh scripts/code-intelligence.sh scripts/check-migrations-current.sh
+	@sh -n scripts/bootstrap.sh scripts/doctor.sh scripts/integration.sh scripts/storage-integration.sh scripts/toolchain.sh scripts/code-intelligence.sh scripts/check-migrations-current.sh scripts/compose.sh scripts/compose-project.sh scripts/load-env.sh
 	@sh -n scripts/rehearse_pitr.sh
 	@sh -n scripts/prepare_release.sh && sh -n scripts/start_release.sh && sh -n scripts/release_service.sh scripts/run_release_agent.sh
 
@@ -133,7 +134,7 @@ integration: build
 
 # CI times build separately; local integration still builds its prerequisites.
 integration integration-check:
-	docker compose up -d --wait
+	./scripts/compose.sh up -d --wait
 	@case "$${INTEGRATION_SHARD:-all}" in \
 	  all|storage) ./scripts/storage-integration.sh && ./scripts/integration.sh ;; \
 	  live) ./scripts/storage-integration.sh ;; \
@@ -156,16 +157,16 @@ project-status-check:
 	@$(TOOL_ENV); uv run python -m football.project_status docs/project-status.json
 
 identity-check: migrations-current
-	@set -a; . ./.env; set +a; $(TOOL_ENV); uv run python -m football.product.identity_audit --database-url "$$DATABASE_URL"
+	@. ./scripts/load-env.sh; $(TOOL_ENV); uv run python -m football.product.identity_audit --database-url "$$DATABASE_URL"
 
 entity-crosswalk-review: migrations-current
-	@set -a; . ./.env; set +a; $(TOOL_ENV); uv run python -m football.product.crosswalk_resolution --database-url "$$DATABASE_URL"
+	@. ./scripts/load-env.sh; $(TOOL_ENV); uv run python -m football.product.crosswalk_resolution --database-url "$$DATABASE_URL"
 
 entity-crosswalk-apply: migrations-current
-	@set -a; . ./.env; set +a; $(TOOL_ENV); uv run python -m football.product.crosswalk_resolution --database-url "$$DATABASE_URL" --apply
+	@. ./scripts/load-env.sh; $(TOOL_ENV); uv run python -m football.product.crosswalk_resolution --database-url "$$DATABASE_URL" --apply
 
 canonical-history-audit: migrations-current
-	@set -a; . ./.env; set +a; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; uv run python -m scripts.audit_canonical_history --database-url "$$DATABASE_URL"
+	@. ./scripts/load-env.sh; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; uv run python -m scripts.audit_canonical_history --database-url "$$DATABASE_URL"
 
 pretraining-snapshot-check:
 	@$(TOOL_ENV); uv run python scripts/verify_pretraining_snapshot.py $(if $(SNAPSHOT_ROOT),--root "$(SNAPSHOT_ROOT)",) $(if $(RESTORE_TO),--restore-to "$(RESTORE_TO)",)
@@ -174,22 +175,22 @@ pretraining-check: project-status-check identity-check pretraining-snapshot-chec
 
 sprint2-evaluate: up
 	@test -z "$$(git status --porcelain)" || { echo "Sprint 2 evaluation requires a clean worktree" >&2; exit 2; }
-	@set -a; . ./.env; set +a; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; uv run football --database-url "$$DATABASE_URL" --data-root "$(CURDIR)/.local/football-data" --report-root "$(SPRINT2_REPORT_ROOT)" --code-commit-sha "$(CODE_COMMIT_SHA)" --dependency-lock-sha256 "$(DEPENDENCY_LOCK_SHA256)" --authoritative-worktree-clean evaluate sprint2
+	@. ./scripts/load-env.sh; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; uv run football --database-url "$$DATABASE_URL" --data-root "$(CURDIR)/.local/football-data" --report-root "$(SPRINT2_REPORT_ROOT)" --code-commit-sha "$(CODE_COMMIT_SHA)" --dependency-lock-sha256 "$(DEPENDENCY_LOCK_SHA256)" --authoritative-worktree-clean evaluate sprint2
 
 h2h-context-evaluate:
 	@$(TOOL_ENV); uv run python -m scripts.run_h2h_incremental_signal_research
 
 full-coverage-v2-reevaluate:
-	@set -a; . ./.env; set +a; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; uv run python -m scripts.run_full_coverage_v2_reevaluation --database-url "$$DATABASE_URL"
+	@. ./scripts/load-env.sh; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; uv run python -m scripts.run_full_coverage_v2_reevaluation --database-url "$$DATABASE_URL"
 
 full-coverage-v2-replacement-evaluate:
-	@set -a; . ./.env; set +a; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; uv run python -m scripts.run_full_coverage_v2_replacement_holdout --database-url "$$DATABASE_URL"
+	@. ./scripts/load-env.sh; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; uv run python -m scripts.run_full_coverage_v2_replacement_holdout --database-url "$$DATABASE_URL"
 
 v2-final-readiness:
-	@set -a; . ./.env; set +a; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; uv run python -m scripts.run_full_coverage_v2_final --database-url "$$DATABASE_URL" --readiness
+	@. ./scripts/load-env.sh; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; uv run python -m scripts.run_full_coverage_v2_final --database-url "$$DATABASE_URL" --readiness
 
 v2-final-evaluate:
-	@set -a; . ./.env; set +a; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; uv run python -m scripts.run_full_coverage_v2_final --database-url "$$DATABASE_URL"
+	@. ./scripts/load-env.sh; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; uv run python -m scripts.run_full_coverage_v2_final --database-url "$$DATABASE_URL"
 
 model-fit:
 	@$(TOOL_ENV); uv run football models fit --model-id "$(MODEL_ID)" --training-data "$(TRAINING_DATA)" --config "$(MODEL_CONFIG)" --artifact-root "$(ARTIFACT_ROOT)"
