@@ -468,6 +468,7 @@ func TestDatabaseLifecycleRemovesReleasedWorktreesAndDumps(t *testing.T) {
 	expect(t, run.Deleted == 2 && os.IsNotExist(worktreeErr) && os.IsNotExist(dumpErr), "released resources not removed: %+v %v %v", run, worktreeErr, dumpErr)
 	log, err := os.ReadFile(calls)
 	must(t, err)
-	expect(t, strings.Contains(string(log), "rm --force --volumes c1"), "Compose containers not removed: %s", log)
+	expect(t, strings.Contains(string(log), "rm --force --volumes id-own\n") && !strings.Contains(string(log), "id-operating"),
+		"only the worktree's own Compose containers go: %s", log)
 	expectPresent(t, paths["merged"], unrelated)
 }
