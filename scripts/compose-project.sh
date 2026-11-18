@@ -47,7 +47,13 @@ matchforge_worktree_project() {
 # current directory) and, in a linked worktree, its own ports and connection URLs.
 matchforge_compose_env() {
 	matchforge_root=$(cd "${1:-.}" && pwd -P) || return 1
-	matchforge_kind=$(matchforge_checkout_kind "$matchforge_root") || return 1
+	# Outside a Git checkout (an application restored from a recovery archive)
+	# only a project the caller names explicitly is used.
+	if [ -n "${MATCHFORGE_COMPOSE_PROJECT:-}" ] && ! git -C "$matchforge_root" rev-parse --git-dir >/dev/null 2>&1; then
+		matchforge_kind=explicit
+	else
+		matchforge_kind=$(matchforge_checkout_kind "$matchforge_root") || return 1
+	fi
 	# An explicit name (CI uses one per run) is honoured, except the reserved one
 	# outside the operating checkout.
 	if [ -n "${MATCHFORGE_COMPOSE_PROJECT:-}" ]; then

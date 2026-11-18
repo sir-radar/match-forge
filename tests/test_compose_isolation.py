@@ -122,6 +122,14 @@ def test_a_folder_that_is_not_a_git_checkout_gets_no_project(tmp_path: Path) -> 
     (tmp_path / ".env").write_text(ENV)
     with pytest.raises(RuntimeError, match="not a Git checkout"):
         resolve(tmp_path, GIT_CEILING_DIRECTORIES=str(tmp_path.parent))
+    # A restored application uses only the project its caller names.
+    env = resolve(
+        tmp_path,
+        GIT_CEILING_DIRECTORIES=str(tmp_path.parent),
+        MATCHFORGE_COMPOSE_PROJECT="matchforge-ci-7",
+    )
+    assert env["MATCHFORGE_COMPOSE_PROJECT"] == "matchforge-ci-7"
+    assert env["POSTGRES_PORT"] == "5432"
 
 
 def fake_docker(tmp_path: Path) -> dict[str, str]:
