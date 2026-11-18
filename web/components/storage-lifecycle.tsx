@@ -5,7 +5,7 @@ import { TableScroll } from "@/components/table-scroll";
 import { formatStorageBytes, formatStorageTime } from "@/lib/storage";
 import {
   storageManagement,
-  type LifecycleRecord, type LifecycleState, type LifecycleStatus, type MaintenanceReport, type MaintenanceStatus,
+  type LifecyclePlan, type LifecyclePlanItem, type LifecycleRecord, type LifecycleState, type LifecycleStatus, type MaintenanceReport, type MaintenanceStatus,
 } from "@/lib/storage-management";
 
 const panel = "rounded-sm border border-[var(--outline)] p-4";
@@ -67,8 +67,102 @@ function owner(record: LifecycleRecord): string {
   return `${record.owner_kind === "HARNESS_CHILD" ? "Child of test run" : "Test run"} ${String(pid ?? "?")} on ${String(host ?? "?")}`;
 }
 
+const outcomeLabel: Record<NonNullable<LifecyclePlanItem["outcome"]>, string> = {
+  WOULD_DELETE: "Would delete", DELETED: "Deleted", FAILED: "Failed", REJECTED: "Skipped at revalidation", PENDING: "Running",
+};
+
+function runKind(plan: LifecyclePlan): string {
+  if (plan.trigger === "MANUAL_DRY_RUN") return "Manual dry run";
+  return plan.dry_run ? "Scheduled dry run" : "Scheduled cleanup";
+}
+
+function sizeOf(item: LifecyclePlanItem): string {
+  return item.estimated_bytes == null ? "Measured at deletion" : formatStorageBytes(item.estimated_bytes);
+}
+
+/** One cleanup plan: what is selected and why everything else is not. */
+function PlanView({ plan }: { plan: LifecyclePlan }) {
+  const free = plan.host_free_bytes == null ? "unknown" : formatStorageBytes(plan.host_free_bytes);
+  return <div className="grid gap-3" aria-label={`${runKind(plan)} plan`}>
+    <p className="text-sm">
+      {runKind(plan)} at {formatStorageTime(plan.planned_at)}: {plan.dry_run ? "would delete" : "selected"} {plan.selected.length}
+      {" "}resource{plan.selected.length === 1 ? "" : "s"}, estimated {formatStorageBytes(plan.estimated_bytes)}
+      {plan.unestimated_count > 0 && ` plus ${plan.unestimated_count} not measured yet`}.
+      {!plan.dry_run && ` Deleted ${plan.deleted}, failed ${plan.failed}, verified reclaimed ${formatStorageBytes(plan.reclaimed_bytes)}.`}
+      {" "}Free space {free}
+      {plan.pressure_free_bytes_below != null && (plan.pressure
+        ? `, below the ${formatStorageBytes(plan.pressure_free_bytes_below)} pressure threshold: largest first, up to ${plan.limit} per check.`
+        : `, above the ${formatStorageBytes(plan.pressure_free_bytes_below)} pressure threshold.`)}
+      {plan.pressure_free_bytes_below == null && "."}
+    </p>
+    <TableScroll label="Selected for deletion">
+      <table className="w-full min-w-[40rem] text-left text-sm">
+        <caption className="sr-only">Resources selected by this plan, in deletion order</caption>
+        <thead><tr><th scope="col">Order</th><th scope="col">Resource</th><th scope="col">Estimated</th><th scope="col">Outcome</th><th scope="col">Reclaimed</th></tr></thead>
+        <tbody>
+          {plan.selected.length === 0 && <tr><td colSpan={5}>Nothing is eligible.</td></tr>}
+          {plan.selected.map((item, i) => <tr key={item.identity_key} className="border-t border-[var(--outline)] align-top">
+            <td>{i + 1}</td>
+            <td><span className="font-semibold">{classLabel[item.resource_class] ?? item.resource_class}</span><br /><span className="break-all">{item.location}</span></td>
+            <td>{sizeOf(item)}</td>
+            <td>{item.outcome ? outcomeLabel[item.outcome] : "—"}</td>
+            <td>{item.reclaimed_bytes == null ? "—" : formatStorageBytes(item.reclaimed_bytes)}</td>
+          </tr>)}
+        </tbody>
+      </table>
+    </TableScroll>
+    {plan.deferred.length > 0 && <p className="text-sm">
+      Deferred to a later check by the per-run limit: {plan.deferred.map((d) => d.location).join(", ")}.
+    </p>}
+    {plan.excluded.length > 0 && <details className={panel}>
+      <summary className="cursor-pointer font-semibold">Not selected ({plan.excluded.length}) and why</summary>
+      <ul className="mt-2 grid gap-2 text-sm">{plan.excluded.map((item) => <li key={item.identity_key}>
+        <span className="break-all font-semibold">{item.location}</span> · {stateLabel[item.state as LifecycleState] ?? item.state}
+        {item.estimated_bytes != null && ` · ${formatStorageBytes(item.estimated_bytes)}`}
+        <ul className="list-disc pl-5">{item.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+      </li>)}</ul>
+    </details>}
+    {plan.excluded.length === 0 && plan.excluded_count > 0 && <p className="text-sm">
+      {plan.excluded_count} other tracked resource{plan.excluded_count === 1 ? " was" : "s were"} not eligible; their reasons are in Tracked resources below.
+    </p>}
+  </div>;
+}
+
+function RunHistory({ runs, onView }: { runs: LifecyclePlan[]; onView: (plan: LifecyclePlan) => void }) {
+  if (runs.length === 0) return <p className="text-sm">No cleanup checks have selected anything yet, and no dry run has been recorded.</p>;
+  return <TableScroll label="Cleanup run history">
+    <table className="w-full min-w-[48rem] text-left text-sm">
+      <caption className="sr-only">Lifecycle cleanup runs and dry runs, newest first</caption>
+      <thead><tr><th scope="col">Planned</th><th scope="col">Run</th><th scope="col">Pressure</th><th scope="col">Selected</th>
+        <th scope="col">Estimated</th><th scope="col">Deleted / failed</th><th scope="col">Reclaimed</th><th scope="col"><span className="sr-only">Plan</span></th></tr></thead>
+      <tbody>{runs.map((r) => <tr key={r.run_id ?? r.planned_at} className="border-t border-[var(--outline)]">
+        <td>{formatStorageTime(r.planned_at)}</td><td>{runKind(r)}</td><td>{r.pressure ? "Yes" : "No"}</td>
+        <td>{r.selected.length}{r.deferred.length ? ` (+${r.deferred.length} deferred)` : ""}</td>
+        <td>{formatStorageBytes(r.estimated_bytes)}</td>
+        <td>{r.dry_run ? "—" : `${r.deleted} / ${r.failed}`}</td>
+        <td>{r.dry_run ? "—" : formatStorageBytes(r.reclaimed_bytes)}</td>
+        <td><button type="button" className={button} onClick={() => onView(r)}>View plan</button></td>
+      </tr>)}</tbody>
+    </table>
+  </TableScroll>;
+}
+
 export function LifecyclePanel() {
   const { value, error, refresh } = useLoader<LifecycleStatus>(storageManagement.lifecycle);
+  const [shown, setShown] = useState<LifecyclePlan | null>(null);
+  const [dryRunning, setDryRunning] = useState(false);
+  const [dryRunNote, setDryRunNote] = useState("");
+  const dryRun = async () => {
+    setDryRunning(true); setDryRunNote("");
+    try {
+      const result = await storageManagement.dryRun();
+      if (result.state === "COMPLETE") { setShown(result.plan); setDryRunNote("Dry run finished. Nothing was deleted."); }
+      else setDryRunNote("The dry run is still running. Its plan appears in the run history when it finishes.");
+      await refresh();
+    } catch (cause) {
+      setDryRunNote(cause instanceof Error ? cause.message : "Dry run failed.");
+    } finally { setDryRunning(false); }
+  };
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
@@ -86,9 +180,24 @@ export function LifecyclePanel() {
           p.paths?.length && `${p.paths.length} build output and cache director${p.paths.length === 1 ? "y" : "ies"}`].filter(Boolean).join(", ")} after{" "}
         {Math.round(p.inactivity_seconds / 3600)} hours without activity. Checks every {Math.round(p.check_interval_seconds / 60)} minutes,
         at most {p.max_per_run} per run. Approved by {p.approved_by} ({p.approval_record}).
+        {p.pressure && ` When free space falls below ${formatStorageBytes(p.pressure.free_bytes_below)}, eligible resources go largest first, up to ${p.pressure.max_per_run} per check; eligibility rules do not change.`}
       </p> : <p className="mt-1 text-sm">Not enabled by the storage policy. Resources are tracked only after it is enabled.</p>}
+      {p?.dry_run && <p className="mt-1 text-sm font-semibold" role="note">Dry-run mode: checks record what they would delete and delete nothing.</p>}
       <p className="mt-1 text-sm">Measured reclaimed by this policy: {formatStorageBytes(value.reclaimed_bytes)}.</p>
     </div>
+    {p && <section className={panel} aria-labelledby="cleanup-plan-heading">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 id="cleanup-plan-heading" className="text-lg font-semibold">Cleanup plan</h3>
+        <button type="button" className={button} disabled={dryRunning || value.dry_run_running} onClick={() => void dryRun()}>
+          {dryRunning || value.dry_run_running ? "Dry run running…" : "Run dry run"}</button>
+      </div>
+      <p className="mt-1 text-sm">A dry run evaluates every tracked resource exactly as the next check would, with fresh observations, and deletes nothing.</p>
+      <div role="status" aria-live="polite" className="text-sm">{dryRunNote}</div>
+      {(shown ?? value.runs[0]) ? <div className="mt-3"><PlanView plan={(shown ?? value.runs[0])!} /></div>
+        : <p className="mt-2 text-sm">No plan yet. Run a dry run to see what would be deleted.</p>}
+      <h4 className="mt-4 font-semibold">Run history</h4>
+      <RunHistory runs={value.runs} onView={setShown} />
+    </section>}
     <TableScroll label="Tracked resources">
       <table className="w-full min-w-[56rem] text-left text-sm">
         <caption className="sr-only">Resources tracked by the five-hour cleanup policy</caption>

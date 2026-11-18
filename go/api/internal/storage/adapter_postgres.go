@@ -44,12 +44,14 @@ type databaseRow struct {
 const consumerBackend = `a.backend_type<>'autovacuum worker'`
 
 func readDatabases(ctx context.Context, pool *pgxpool.Pool) ([]databaseRow, error) {
-	rows, err := pool.Query(ctx, `SELECT d.datname,d.oid::bigint,pg_database_size(d.oid),d.datallowconn,
+	// ORDER BY names the output column: repeating pg_database_size there would
+	// stat every database's files a second time.
+	rows, err := pool.Query(ctx, `SELECT d.datname,d.oid::bigint,pg_database_size(d.oid) AS size_bytes,d.datallowconn,
  (SELECT count(*) FROM pg_stat_activity a WHERE a.datid=d.oid AND a.pid<>pg_backend_pid() AND `+consumerBackend+`)::int,
  coalesce(shobj_description(d.oid,'pg_database'),''),
  concat_ws('|',d.datname,s.sessions,s.session_time,s.tup_inserted,s.tup_updated,s.tup_deleted,s.temp_files,s.stats_reset)
  FROM pg_database d LEFT JOIN pg_stat_database s ON s.datid=d.oid
- WHERE NOT d.datistemplate ORDER BY pg_database_size(d.oid) DESC`)
+ WHERE NOT d.datistemplate ORDER BY size_bytes DESC`)
 	if err != nil {
 		return nil, err
 	}

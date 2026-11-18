@@ -166,6 +166,24 @@ discards a measurement of an affected tree that started before it.
 measurements as Server-Sent Events and ends with `complete`; Storage Management
 reloads its inventory once at that point instead of polling.
 
+Page loads share one inventory observation. Each observation runs dozens of
+Git commands, an `lsof` scan and a PostgreSQL size query, and under load on
+18 November it took longer than the 30-second request deadline, so every load
+failed with 504 and started the work again. Now concurrent loads wait for one
+observation that runs detached from the request. A load reuses it for up to 15
+seconds unless something changed after it started: an action, a measurement, a
+comparison, a disposition or a lifecycle check. If the observation is still
+running after 25 seconds the API answers 503 with `Retry-After`, and the next
+load returns the finished result. Only this display view is shared. Previews,
+submissions, execution and lifecycle checks observe again every time. The
+database size query also evaluates `pg_database_size` once per database
+instead of twice.
+
+Resources and Databases filter by type, protection, measured size (100 MB, 1 GB
+or 5 GB and more) and cleanup ("Can be deleted" when Delete or Permanently
+delete is offered, "Deletion blocked" otherwise). An unmeasured resource matches
+only "Any size". The selection bar shows the measured size of the filtered view.
+
 Inside a measured tree a symbolic link counts as the link entry itself. Its
 target is never followed, measured or removed, so a link does not make a
 measurement incomplete. The resource reports how many links it holds, how many
@@ -437,9 +455,74 @@ registration that failed) are listed as unregistered and never deleted
 automatically; dispose of them through the resource workflow above. Fixture
 launcher rehearsals keep their reservation protection and stay outside this policy.
 `GET /v1/admin/storage/lifecycle` reports the policy, tracked resources with
-deadlines and blockers, the last 100 events and the unregistered databases.
+deadlines and blockers, the last 100 events, the unregistered databases and the
+latest 20 run reports.
 Failed or blocked deletions are logged as errors and recorded as
 `DELETE_FAILED` or `REJECTED` events.
+
+#### Dry runs, disk pressure and run history
+
+Migration `20261118092736_storage_lifecycle_runs` adds the append-only
+`storage_lifecycle_runs`. Each check builds one plan from its decisions:
+
+- **Selected:** resources decided `ELIGIBLE` at this check, in deletion order,
+  up to the per-run limit. Each has an estimated size (inventory allocation for
+  databases and worktrees, a recent measurement for declared paths; otherwise
+  "measured at deletion").
+- **Deferred:** eligible resources over the limit. A later check takes them.
+- **Excluded:** every other tracked resource, with its reasons. These are its
+  blockers and live use, the inactivity deadline, or a deletion already running.
+
+Only `ELIGIBLE` resources can be selected, so a plan never includes a
+protected, active, unmerged or unverified resource, or one that holds unique
+ignored files. A database with unique rows is never tracked by this policy. The
+three databases with unique historical records
+(`football_phase3a_serie_a_20260922`, `football_liga_f_recovery_20260910` and
+`football_v4_access_r04_20261102`) stay `REVIEW_REQUIRED` in the resource
+workflow above.
+
+An executed check deletes the selected resources one at a time through the
+claim, fresh-inventory revalidation, SQL guard and measurement described above.
+It records each outcome (`DELETED` with verified bytes, `FAILED`, `REJECTED`
+when revalidation refused it, `PENDING`). A scheduled check is recorded only when
+it selects or defers something. Its excluded resources are counted, and their
+reasons stay on the tracked resource rows.
+
+**Manual dry run.** `POST /v1/admin/storage/lifecycle/dry-run` (Run dry run on
+the Five-hour cleanup tab) evaluates every tracked resource now with fresh
+observations and the same rules, ordering and limit as the next check. It
+registers no candidate, saves no decision, takes no claim, removes no staging
+directory and deletes nothing. It records the full plan, including every
+excluded resource and its reasons. Unmeasured sizes are queued and shown as
+unknown. Resources not yet registered appear after the next scheduled check.
+One dry run runs at a time. A dry run that outlasts 25 seconds keeps running,
+and its plan appears in the run history.
+
+**Dry-run mode.** `"dry_run": true` in `lifecycle_cleanup` makes every scheduled
+check record its plan with outcome `WOULD_DELETE` and delete nothing. Tracking
+and decisions continue, so turning it off resumes deletion at the next check
+without restarting any inactivity window. Use it after enabling a new resource
+class or root, to confirm the first plans before permitting deletion.
+
+**Disk pressure.** An optional `pressure` block prioritizes cleanup when the
+repository's disk runs low:
+
+```json
+"pressure": { "free_bytes_below": 107374182400, "max_per_run": 20 }
+```
+
+When host free space at the check is below `free_bytes_below`, the selected
+resources are ordered largest estimated size first (unmeasured last). Up to
+`pressure.max_per_run` are deleted per check, between `max_per_run` and 20.
+Otherwise the stable identity order and `max_per_run` apply. Pressure changes
+nothing else. It never makes a resource eligible, shortens an inactivity or
+released window, or relaxes a blocker or protection, and there is no emergency
+deletion. Unknown free space is not pressure. The plan records the free space,
+the threshold and whether pressure applied.
+
+The Five-hour cleanup tab shows the latest plan (selected with estimates and
+outcomes, deferred, and excluded with reasons), the run history with estimated
+and verified reclaimed bytes, and the Run dry run control.
 
 ### Scheduled maintenance
 

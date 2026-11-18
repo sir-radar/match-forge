@@ -167,6 +167,21 @@ function Badge({ value }: { value: string }) {
 }
 
 type Sort = "size" | "name" | "class";
+type Cleanup = "all" | "deletable" | "blocked";
+const sizeFloors: { value: string; label: string; bytes: number }[] = [
+  { value: "0", label: "Any size", bytes: 0 }, { value: "100mb", label: "100 MB or more", bytes: 100e6 },
+  { value: "1gb", label: "1 GB or more", bytes: 1e9 }, { value: "5gb", label: "5 GB or more", bytes: 5e9 },
+];
+const deletable = (r: ManagedResource) => r.actions.includes("DELETE") || r.actions.includes("PURGE");
+
+/** Applies the explorer's filters. Size uses measured allocation; an unmeasured resource only matches "Any size". */
+export function filterResources(resources: ManagedResource[], f: { query: string; backend: string; klass: string; minBytes: number; cleanup: Cleanup }) {
+  const query = f.query.toLowerCase();
+  return resources.filter((r) => (f.backend === "all" || r.backend === f.backend) && (f.klass === "all" || r.classification === f.klass)
+    && (f.minBytes === 0 || (r.allocated_bytes ?? -1) >= f.minBytes)
+    && (f.cleanup === "all" || (f.cleanup === "deletable") === deletable(r))
+    && `${r.name} ${r.location} ${r.purpose}`.toLowerCase().includes(query));
+}
 function ResourceExplorer({ resources, databases, comparisons, selected, setSelected, busy, onPreview, onCompare, onChanged }: {
   resources: ManagedResource[]; databases: boolean; comparisons: CompareStatus[]; selected: Set<string>; setSelected: (s: Set<string>) => void;
   busy: boolean; onPreview: (a: StorageActionName, ids: string[]) => void; onCompare: (ids: string[]) => void; onChanged: () => Promise<void>;
@@ -175,12 +190,14 @@ function ResourceExplorer({ resources, databases, comparisons, selected, setSele
   const [backend, setBackend] = useState("all");
   const [klass, setKlass] = useState("all");
   const [sort, setSort] = useState<Sort>("size");
+  const [minSize, setMinSize] = useState("0");
+  const [cleanup, setCleanup] = useState<Cleanup>("all");
   const [open, setOpen] = useState<string | null>(null);
-  const filtered = useMemo(() => resources
-    .filter((r) => (backend === "all" || r.backend === backend) && (klass === "all" || r.classification === klass)
-      && `${r.name} ${r.location} ${r.purpose}`.toLowerCase().includes(query.toLowerCase()))
+  const minBytes = sizeFloors.find((s) => s.value === minSize)?.bytes ?? 0;
+  const filtered = useMemo(() => filterResources(resources, { query, backend, klass, minBytes, cleanup })
     .sort((x, y) => sort === "name" ? x.name.localeCompare(y.name) : sort === "class" ? x.classification.localeCompare(y.classification)
-      : (y.allocated_bytes ?? 0) - (x.allocated_bytes ?? 0)), [resources, backend, klass, query, sort]);
+      : (y.allocated_bytes ?? 0) - (x.allocated_bytes ?? 0)), [resources, backend, klass, query, sort, minBytes, cleanup]);
+  const filteredBytes = filtered.reduce((sum, r) => sum + (r.allocated_bytes ?? 0), 0);
   const selectable = filtered.filter((r) => r.actions.length > 0);
   const chosen = resources.filter((r) => selected.has(r.resource_id));
   const toggle = (id: string) => { const next = new Set(selected); if (next.has(id)) next.delete(id); else next.add(id); setSelected(next); };
@@ -188,17 +205,21 @@ function ResourceExplorer({ resources, databases, comparisons, selected, setSele
   const comparing = new Map(comparisons.map((c) => [c.resource_id, c]));
   const comparable = resources.filter((r) => r.backend === "postgres" && r.role !== "AUTHORITATIVE_OPERATING_DATABASE" && r.name !== "postgres" && !r.quarantine && r.active_consumers === 0);
   return <div className="space-y-3">
-    <div className="grid gap-3 sm:grid-cols-4">
+    <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
       <label className="text-sm">Search<input className={field} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Name or path" /></label>
       {!databases && <label className="text-sm">Type<select className={field} value={backend} onChange={(e) => setBackend(e.target.value)}>
         <option value="all">All types</option><option value="postgres">Databases</option><option value="git">Worktrees</option><option value="filesystem">Files</option></select></label>}
       <label className="text-sm">Protection<select className={field} value={klass} onChange={(e) => setKlass(e.target.value)}>
         <option value="all">All</option><option value="PROTECTED">Protected</option><option value="REVIEW_REQUIRED">Review required</option><option value="ELIGIBLE">Eligible</option></select></label>
+      <label className="text-sm">Size<select className={field} value={minSize} onChange={(e) => setMinSize(e.target.value)}>
+        {sizeFloors.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}</select></label>
+      <label className="text-sm">Cleanup<select className={field} value={cleanup} onChange={(e) => setCleanup(e.target.value as Cleanup)}>
+        <option value="all">All</option><option value="deletable">Can be deleted</option><option value="blocked">Deletion blocked</option></select></label>
       <label className="text-sm">Sort<select className={field} value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
         <option value="size">Largest first</option><option value="name">Name</option><option value="class">Protection</option></select></label>
     </div>
     <div className="flex flex-wrap items-center gap-2" aria-label="Bulk actions" role="group">
-      <span className="text-sm">{chosen.length} selected of {selectable.length} actionable in this view ({filtered.length} shown)</span>
+      <span className="text-sm">{chosen.length} selected of {selectable.length} actionable in this view ({filtered.length} shown, {formatStorageBytes(filteredBytes)} measured)</span>
       <button type="button" className={button} disabled={!selectable.length} onClick={() => setSelected(new Set([...selected, ...selectable.map((r) => r.resource_id)]))}>Select all actionable</button>
       <button type="button" className={button} disabled={!chosen.length} onClick={() => setSelected(new Set())}>Clear</button>
       {databases && <button type="button" className={button} disabled={busy || !comparable.length} onClick={() => onCompare(comparable.slice(0, 50).map((r) => r.resource_id))}>Compare all unchecked ({Math.min(comparable.length, 50)})</button>}
