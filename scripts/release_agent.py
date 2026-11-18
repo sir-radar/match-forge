@@ -947,7 +947,9 @@ class ResticBackups:
                 check=False,
             ).stdout.split()
             for name in names:
-                subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+                subprocess.run(
+                    ["docker", "rm", "-f", "--volumes", name], capture_output=True, timeout=60
+                )
                 removed.append(f"container {name[:12]}")
         if target is not None:
             with contextlib.suppress(Block):
@@ -1350,7 +1352,9 @@ class ResticBackups:
             mode = "STAGED_PARALLEL"
         else:
             if archive is not None:
-                subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
+                subprocess.run(
+                    ["docker", "rm", "-f", "--volumes", name], capture_output=True, check=False
+                )
                 mode = "STAGED_SERIAL"
                 fallback = "Docker refused the read-only archive mount; restored serially."
             started_container = start(mount=False)
@@ -1430,7 +1434,9 @@ class ResticBackups:
                 .split("|")
             )
         finally:
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
+            subprocess.run(
+                ["docker", "rm", "-f", "--volumes", name], capture_output=True, check=False
+            )
         restored = [int(v) for v in versions.split(",") if v]
         if int(tables) != observed["football_tables"] or restored != point["applied_migrations"]:
             raise Retry("Isolated restore differs from the operating database.")
