@@ -85,6 +85,18 @@ Hoffenheim is the first case:
   - 17 duplicate history rows would leave eligible history;
   - 9 split opponent pairs.
 
+- Hoffenheim was merged on 18 November 2026 after the owner's approval
+  ([decision](../evidence/owner-decision-approve-hoffenheim-team-merge-2026-11-17.json),
+  [outcome](../evidence/team-merge-hoffenheim-apply-2026-11-18.json)). `25a7b6c5…`
+  survives and `1c9a00ff…` is absorbed. 18 duplicate copies were resolved, and the
+  survivor's eligible history went from 27 to 254 rows with no duplicate matches.
+  Release point `71cd652bd4aa`, verified with a restore rehearsal, was taken first.
+- Open after Hoffenheim:
+  - The census does not yet exclude resolved copies or merged IDs, so the merged
+    pair is still counted.
+  - Hoffenheim holds two more IDs, `96cb84c5…` (207 shared matches) and
+    `14986908…` (34), which need their own decisions.
+
 ### Owner decisions
 
 - Approve the merge contract.
