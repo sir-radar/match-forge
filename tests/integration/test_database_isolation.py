@@ -16,6 +16,7 @@ import pytest
 from psycopg.rows import dict_row
 from psycopg.sql import SQL, Identifier
 
+from scripts import backup_recovery
 from tests.integration import database_isolation as isolation
 from tests.integration.test_team_identity_correction import isolated_database
 
@@ -266,4 +267,52 @@ def test_prepare_registers_the_run_database_for_lifecycle_cleanup(
     assert owner["owned_marker"] == isolation.owned_marker_for(run.token)
     assert owner["pid"] == os.getpid() and owner["process_started"]
     assert run.token not in str(owner)
+    assert events == [("REGISTERED",)]
+
+
+def test_restore_verification_registers_its_database_for_lifecycle_cleanup(
+    authoritative_copy: str,
+) -> None:
+    """A killed restore leaves a database the five-hour cleanup can verify and drop."""
+    url = os.environ["TEST_DATABASE_URL"]
+    name = "football_restore_test_" + uuid4().hex
+    with _raw_connect(psycopg.conninfo.make_conninfo(url, dbname="postgres")) as admin:
+        admin.execute(SQL("CREATE DATABASE {}").format(Identifier(name)))
+        try:
+            found = admin.execute("SELECT oid FROM pg_database WHERE datname=%s", (name,))
+            oid = found.fetchone()[0]
+            # No lifecycle registry here: nothing is registered and no marker is written.
+            with _raw_connect(psycopg.conninfo.make_conninfo(url, dbname=name)) as unregistered:
+                assert backup_recovery.register_restore_database(unregistered, name) is False
+            assert admin.execute(
+                "SELECT shobj_description(%s, 'pg_database')", (oid,)
+            ).fetchone() == (None,)
+            with _raw_connect(authoritative_copy) as control:
+                cluster = control.execute(
+                    "SELECT system_identifier::text FROM pg_control_system()"
+                ).fetchone()[0]
+                assert backup_recovery.register_restore_database(control, name) is True
+                key = f"postgres:{cluster}:{oid}"
+                row = control.execute(
+                    "SELECT resource_class, owner_kind, state, identity, owner_ref FROM "
+                    "football.storage_lifecycle_resources WHERE identity_key=%s",
+                    (key,),
+                ).fetchone()
+                events = control.execute(
+                    "SELECT event FROM football.storage_lifecycle_events WHERE identity_key=%s",
+                    (key,),
+                ).fetchall()
+            comment = admin.execute(
+                "SELECT shobj_description(%s, 'pg_database')", (oid,)
+            ).fetchone()[0]
+        finally:
+            admin.execute(SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(Identifier(name)))
+    assert row is not None
+    resource_class, owner_kind, state, identity, owner = row
+    assert (resource_class, state) == ("TEST_DATABASE", "ACTIVE")
+    assert owner_kind == "RESTORE_VERIFICATION"
+    assert identity == {"system_identifier": cluster, "oid": oid, "database": name}
+    assert comment == owner["marker"]
+    assert comment.startswith(isolation.MARKER_PREFIX)
+    assert owner["pid"] == os.getpid() and owner["process_started"]
     assert events == [("REGISTERED",)]
