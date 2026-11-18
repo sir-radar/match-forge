@@ -230,6 +230,8 @@ Two read-only commands support canonical-team merges (contract
   to the owner.
 - `team-merge-preview --survivor ID --absorbed ID --min-pairs-per-season N`
   prints the evidence a merge decision must carry, its gate result and its impact.
+  It pairs the same copies as the census: serving fixtures, plus eligible history
+  rows that have no serving fixture (shown as `FINISHED` with the recorded score).
   The gate fails on a score or side conflict, a meeting between the two IDs, a
   provider that maps them to different club IDs, an unscored or non-unique fixture
   pair, or a competition season (July to

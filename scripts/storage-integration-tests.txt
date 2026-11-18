@@ -91,3 +91,4 @@ storage tests/integration/test_migration_202611200300.py
 storage tests/integration/test_migration_202611200400.py
 storage tests/integration/test_migration_202611200600.py
 storage tests/integration/test_migration_20261118082359.py
+storage tests/integration/test_migration_20261118092736.py

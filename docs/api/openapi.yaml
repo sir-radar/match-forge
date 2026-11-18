@@ -565,7 +565,7 @@ paths:
     get:
       operationId: storageResources
       summary: Live classified inventory of databases, worktrees and policy-managed files
-      description: Each resource carries a server-computed classification (PROTECTED, REVIEW_REQUIRED, ELIGIBLE), reasons, remediation and the actions currently allowed. The authoritative operating database is bound by cluster system identifier and OID and never exposes an action. Directory sizes come from a cache or a background measurement; an unmeasured resource is reported with measurement_state PENDING and null byte counts and stays REVIEW_REQUIRED until a later reload; details.symlinks counts links inside a measured tree (never followed). refresh=1 drops cached sizes and queues new measurements.
+      description: Each resource carries a server-computed classification (PROTECTED, REVIEW_REQUIRED, ELIGIBLE), reasons, remediation and the actions currently allowed. The authoritative operating database is bound by cluster system identifier and OID and never exposes an action. Directory sizes come from a cache or a background measurement; an unmeasured resource is reported with measurement_state PENDING and null byte counts and stays REVIEW_REQUIRED until a later reload; details.symlinks counts links inside a measured tree (never followed). refresh=1 drops cached sizes and queues new measurements. Concurrent loads share one observation, reused for up to 15 seconds unless an action, measurement, comparison, disposition or lifecycle check changed something since it started; previews and execution always observe again.
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       parameters:
         - { name: refresh, in: query, required: false, schema: { enum: ['1'] } }
@@ -573,6 +573,7 @@ paths:
         '200': { description: Inventory, summary, warnings and queued database comparisons }
         '403': { $ref: '#/components/responses/AdminDenied' }
         '409': { description: Storage management migration has not been deployed }
+        '503': { description: The shared observation is still running after 25 seconds; it continues and a reload shortly returns it. Retry-After is set. }
   /v1/admin/storage/measurements/events:
     get:
       operationId: storageMeasurementEvents
@@ -641,12 +642,28 @@ paths:
     get:
       operationId: storageLifecycle
       summary: Five-hour cleanup policy, tracked test databases and worktrees, audit events and unregistered test databases
-      description: Read-only. Each tracked resource carries its state (ACTIVE, WAITING, ELIGIBLE, BLOCKED, DELETING, DELETED, ABSENT), last verified activity, completion, eligible_at deadline, blockers and measured reclaimed bytes. deployed is false until migration 202611130100 is applied; policy is null when the storage policy does not enable lifecycle cleanup.
+      description: Read-only. Each tracked resource carries its state (ACTIVE, WAITING, ELIGIBLE, BLOCKED, DELETING, DELETED, ABSENT), last verified activity, completion, eligible_at deadline, blockers and measured reclaimed bytes. deployed is false until migration 202611130100 is applied; policy is null when the storage policy does not enable lifecycle cleanup. runs lists the latest 20 run reports (scheduled checks that selected work and dry runs, newest first): trigger (SCHEDULED, MANUAL_DRY_RUN), dry_run, host_free_bytes, pressure and pressure_free_bytes_below, order (IDENTITY, LARGEST_FIRST), limit, selected items in deletion order with estimated_bytes and outcome (WOULD_DELETE, DELETED, FAILED, REJECTED, PENDING) and reclaimed_bytes, deferred items, excluded items with reasons (manual dry runs only; scheduled reports carry excluded_count), estimated_bytes, unestimated_count, deleted, failed and verified reclaimed_bytes. dry_run_running reports a manual dry run in progress.
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       responses:
         '200': { description: Lifecycle status }
         '403': { $ref: '#/components/responses/AdminDenied' }
         '409': { description: Storage management migration has not been deployed }
+  /v1/admin/storage/lifecycle/dry-run:
+    post:
+      operationId: storageLifecycleDryRun
+      summary: Evaluate the five-hour cleanup policy now without registering, deciding, claiming or deleting anything
+      description: Uses fresh observations and the same eligibility, ordering and per-run limit as the next scheduled check, and appends the plan to the run history (migration 20261118092736). Sizes not measured yet are queued and reported as null. One dry run runs at a time. The request body is an empty JSON object.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        '200': { description: 'state COMPLETE with the plan' }
+        '202': { description: 'state RUNNING: another dry run is running, or this one outlasted 25 seconds and its plan appears in the lifecycle run history' }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '409': { description: The storage policy does not enable lifecycle cleanup, or the storage management migration has not been deployed }
   /v1/admin/storage/maintenance:
     get:
       operationId: storageMaintenance
