@@ -12,7 +12,7 @@ with its first parent. Push checks use the previous `main` commit.
 | Prose or unreferenced documentation JSON | Documentation and diff only |
 | Python unit tests, normalization, or report formatting | Python format, lint, types, project status, package, dependency audit, and branch coverage |
 | Pure Dixon–Coles code or either numerical test module | Python checks including the full numerical tests |
-| Other Python source | Python, the Go integration build, storage, and live browser checks. Changes to forecasting, the product forecast module (`product/domain.py`), datasets, and temporal code also run the full numerical tests. |
+| Other Python source | Python, the Go integration build, storage, and live browser checks. Forecasting, dataset, and temporal changes also run the full numerical tests. |
 | Go HTTP limits | Go format, lint, unit tests, build, database-backed serving tests, and API smoke checks |
 | Go linter configuration | Go checks |
 | Other Go tests | Go and storage checks |

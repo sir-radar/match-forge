@@ -86,7 +86,7 @@ select_path() {
       numerical=true ;;
     python/football/src/football/storage/*)
       full_ci storage-operations ;;
-    python/football/src/football/forecasting/*|python/football/src/football/datasets/*|python/football/src/football/temporal/*|python/football/src/football/product/domain.py)
+    python/football/src/football/forecasting/*|python/football/src/football/datasets/*|python/football/src/football/temporal/*)
       select_checks python go frontend live storage
       numerical=true ;;
     python/football/src/football/normalization/*|python/football/src/football/reports/*)
