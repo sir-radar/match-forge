@@ -18,7 +18,10 @@ check diff whitespace when GitHub supplies the comparison commit.
 | Rust source or workspace/toolchain files | Rust format, Clippy, tests, and build |
 | Next.js pages, components, styles, and ordinary frontend tests | Frontend lint, types, dependency audit, unit tests, build, standalone Chromium and WebKit, and accessibility checks |
 | Frontend API adapters, live-browser fixtures, dependency files, and runtime configuration | Frontend checks, the Go integration build, and live Chromium scenarios |
-| Migrations, shared contracts/data, storage/backup/recovery/release code, CI/build infrastructure, Python dependency changes, integration harness, uncertain paths or missing comparison commit | Full cross-component verification |
+| Release-agent decision modules (`release_agent`, `release_preflight`, `release_risk`, `release_sql`) | Python checks, the Go integration build, and storage integration including the release preflight tests |
+| Research, evaluation and audit scripts, and local developer or reporting tools | Python checks |
+| Makefile recipes of language-scoped targets | That component's checks; `build-go` adds storage and live checks |
+| Migrations, shared contracts/data, storage/backup/recovery code, deployment entrypoints and release environment, CI/build infrastructure, other Makefile changes, Python dependency changes, integration harness, uncertain paths or missing comparison commit | Full cross-component verification |
 
 The [classifier](../.github/scripts/classify-changes.sh) takes the union for
 multi-component diffs. It checks both sides of renames and deletions.
@@ -26,6 +29,20 @@ Versioned schemas, project status, decisions discovered by glob, contract and
 evaluation inputs, and documentation JSON referenced from either revision
 trigger full CI. When a tool constructs an input filename, register the path
 pattern in the classifier. Unknown paths run full CI.
+
+Scripts are classified by who calls them. A script reached from Go, the web
+app, deployment configuration or integration tests, directly or through other
+scripts, keeps at least the Python, Go and storage checks; the regression
+tests fail if a script in that set is classified more narrowly. Backup,
+recovery, deployment entrypoints (`prepare_release.sh`, `start_release.sh`,
+`release_service.sh`, `run_release_agent.sh`), the release environment and
+schema guard, toolchain and harness scripts, and any script not listed run
+full CI. [The Makefile classifier](../.github/scripts/classify_makefile.py)
+compares the changed targets of both revisions. Global variables, directives,
+aggregate and operational targets, new or unknown targets, and an added or
+removed Makefile run full CI, as does any failure of the helper itself.
+Release safety checks run in the classifier job on every pull request
+regardless of the selected plan.
 
 Every push to `main`, including a docs-only push, runs every release check.
 The release agent waits for `Deterministic checks` on the merged commit. It
