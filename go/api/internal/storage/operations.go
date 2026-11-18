@@ -831,21 +831,8 @@ func (m *Manager) Operations(ctx context.Context, limit int) ([]OperationRecord,
 	})
 }
 
-// Protect records an owner protection for a resource. Protection can be added
-// through Storage Management but never removed there.
-func (m *Manager) Protect(ctx context.Context, resourceID, reason, actor string) error {
-	r, err := m.find(ctx, resourceID)
-	if err != nil {
-		return err
-	}
-	identity, _ := json.Marshal(r.Identity)
-	_, err = m.Pool.Exec(ctx, `INSERT INTO football.storage_protections(backend,identity_key,identity,role,reason,recorded_by)
- VALUES($1,$2,$3,'OWNER_PROTECTED',$4,$5) ON CONFLICT(identity_key,role) DO NOTHING`, r.Backend, r.IdentityKey, identity, reason, actor)
-	return err
-}
-
-// Dispose records an owner disposition bound to the resource's current evidence.
-func (m *Manager) Dispose(ctx context.Context, resourceID, evidence, disposition, rationale, actor string) error {
+// Dispose records that the content covered by the current evidence is not required.
+func (m *Manager) Dispose(ctx context.Context, resourceID, evidence, rationale, actor string) error {
 	r, err := m.find(ctx, resourceID)
 	if err != nil {
 		return err
@@ -858,7 +845,7 @@ func (m *Manager) Dispose(ctx context.Context, resourceID, evidence, disposition
 		return ErrStalePlan
 	}
 	_, err = m.Pool.Exec(ctx, `INSERT INTO football.storage_dispositions(identity_key,evidence_sha256,disposition,rationale,recorded_by)
- VALUES($1,$2,$3,$4,$5)`, r.IdentityKey, evidence, disposition, rationale, actor)
+ VALUES($1,$2,'UNIQUE_DATA_NOT_REQUIRED',$3,$4)`, r.IdentityKey, evidence, rationale, actor)
 	return err
 }
 

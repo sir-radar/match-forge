@@ -457,3 +457,65 @@ def test_new_migration_uses_the_utc_second_and_never_overwrites(tmp_path: Path) 
     assert new_migration.create(tmp_path, "second", NOW).name == "20261118120001_second.sql"
     with pytest.raises(ValueError, match="snake_case"):
         new_migration.create(tmp_path, "Bad-Name", NOW)
+
+
+def test_migration_new_target_uses_the_locked_uv_python() -> None:
+    """System python3 is 3.9/3.10 on macOS and lacks datetime.UTC; uv pins 3.13."""
+    makefile = (ROOT / "Makefile").read_text().splitlines()
+    recipe = makefile[makefile.index("migration-new:") + 1]
+    assert "uv run --locked python -m scripts.new_migration" in recipe
+    assert "$(TOOL_ENV)" in recipe and "python3" not in recipe
+
+
+def test_new_migration_refuses_an_unsupported_interpreter(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(new_migration.sys, "version_info", (3, 10, 6))
+    monkeypatch.setattr(new_migration, "MIGRATIONS", tmp_path)
+    with pytest.raises(SystemExit, match="make migration-new"):
+        new_migration.main()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_new_migration_versions_are_utc_whatever_the_local_zone(tmp_path: Path) -> None:
+    lagos_evening = dt.datetime(2026, 11, 18, 23, 30, 5, tzinfo=dt.timezone(dt.timedelta(hours=1)))
+    new_york_evening = dt.datetime(
+        2026, 11, 18, 17, 30, 5, tzinfo=dt.timezone(-dt.timedelta(hours=5))
+    )
+    assert new_migration.next_version(tmp_path, lagos_evening) == 20261118223005
+    assert new_migration.next_version(tmp_path, new_york_evening) == 20261118223005
+
+
+def test_new_migration_versions_stay_unique_and_increasing(tmp_path: Path) -> None:
+    (tmp_path / "202611200700_legacy.sql").write_text("")  # 12-digit legacy head
+    names = [new_migration.create(tmp_path, f"m{i}", NOW).name for i in range(5)]
+    versions = [int(name.split("_", 1)[0]) for name in names]
+    assert versions == sorted(set(versions)) and len(versions) == 5
+    assert versions[0] == 20261118120000
+    # A newest timestamp at the end of a day rolls over to a valid next-day second.
+    (tmp_path / "20261118235959_late.sql").write_text("")
+    assert new_migration.next_version(tmp_path, NOW) == 20261119000000
+
+
+def test_generated_migration_passes_ci_once_its_integration_test_is_registered(
+    tmp_path: Path,
+) -> None:
+    baseline(tmp_path)
+    write(tmp_path, LEGACY, declared("ADDITIVE_MIGRATION", "CREATE TABLE football.t (id int);"))
+    base = commit(tmp_path)
+    directory = tmp_path / "infrastructure/migrations"
+    path = new_migration.create(directory, "audit_trigger", NOW)
+    relative = str(path.relative_to(tmp_path))
+
+    path.write_text(declared("ADDITIVE_MIGRATION", "CREATE TABLE football.audit (id int);"))
+    assert check_migrations(tmp_path, base, commit(tmp_path), now=NOW)["problems"] == []
+
+    path.write_text(declared("BEHAVIOR_CHANGE", "DROP TRIGGER t ON football.t;"))
+    problems = check_migrations(tmp_path, base, commit(tmp_path), now=NOW)["problems"]
+    test = "tests/integration/test_migration_20261118120000.py"
+    assert [p["path"] for p in problems] == [relative]
+    assert test in problems[0]["message"] and test in new_migration.next_steps(path)
+
+    write(tmp_path, test, "def test_runtime_behavior():\n    assert True\n")
+    write(tmp_path, new_migration.INTEGRATION_MANIFEST, f"storage {test}\n")
+    assert check_migrations(tmp_path, base, commit(tmp_path), now=NOW)["problems"] == []

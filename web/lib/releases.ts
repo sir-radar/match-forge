@@ -14,6 +14,7 @@ export type ReleaseRestorePlan = { mode: string; jobs: number; reason: string | 
 export type ReleaseBackupTimings = {
   dump_and_upload_seconds?: number; checksum_read_seconds?: number; stage_and_checksum_seconds?: number;
   archive_list_seconds?: number; restore_seconds?: number; restore_plan?: ReleaseRestorePlan;
+  cleanup_seconds?: number; retention_and_copy_seconds?: number;
 };
 export type ReleaseBackupPoint = {
   destination: string; snapshot_id: string; scope: string; scope_note: string; captured_at: string; verified_at: string; bytes?: number; toc_entries?: number;
@@ -36,6 +37,9 @@ export type ReleaseRecord = {
   build_preparation?: { reused: boolean; stages_seconds: Record<string, number> };
   pull_request?: { number: number; url: string } | null; migration_version?: number | null;
   backup_point?: ReleaseBackupPoint | null; restore_comparison?: RestoreComparison;
+  ci_workflow?: { run_id: number | null; attempt: number | null; checked_at: string };
+  retry_action?: { token?: string; reason?: string };
+  retry?: { trigger: "ADMIN" | "CI_RERUN"; requested_at: string; request_id?: string };
   events?: ReleaseEvent[];
 };
 export type ReleaseRunning = { sha: string; release_id: string; verified: boolean; migration_version: number | null; deployed_at: string | null };
@@ -94,6 +98,24 @@ function isRestoreComparison(value: unknown): boolean {
   }
 }
 
+function isRetryAction(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  if (typeof value.token === "string") return /^[0-9a-f]{32}$/.test(value.token) && value.reason === undefined;
+  return value.token === undefined && typeof value.reason === "string";
+}
+
+function isRetry(value: unknown): boolean {
+  if (!isObject(value) || typeof value.requested_at !== "string") return false;
+  if (value.trigger === "CI_RERUN") return value.request_id === undefined;
+  return value.trigger === "ADMIN" && typeof value.request_id === "string" && /^[0-9a-f]{32}$/.test(value.request_id);
+}
+
+function isCIWorkflow(value: unknown): boolean {
+  if (!isObject(value) || typeof value.checked_at !== "string") return false;
+  if (value.run_id === null) return value.attempt === null;
+  return positiveNumber(value.run_id) && positiveNumber(value.attempt);
+}
+
 function isBuildPreparation(value: unknown): boolean {
   return isObject(value) && typeof value.reused === "boolean" && isObject(value.stages_seconds) &&
     Object.values(value.stages_seconds).every((seconds) => typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0);
@@ -105,6 +127,11 @@ function record(value: unknown): ReleaseRecord {
   }
   if (value.restore_comparison !== undefined && !isRestoreComparison(value.restore_comparison)) {
     throw new ContractError("Invalid restore comparison");
+  }
+  if (value.retry_action !== undefined && !isRetryAction(value.retry_action) ||
+      value.retry !== undefined && !isRetry(value.retry) ||
+      value.ci_workflow !== undefined && !isCIWorkflow(value.ci_workflow)) {
+    throw new ContractError("Invalid release retry or CI evidence");
   }
   if (value.build_preparation !== undefined && !isBuildPreparation(value.build_preparation)) {
     throw new ContractError("Invalid build preparation");
@@ -127,9 +154,9 @@ export function parseReleaseView(value: unknown): ReleaseView {
 }
 
 const STATE_LABELS: Record<string, string> = {
-  PENDING: "Pending", WAITING_CI: "Waiting for CI", PREPARING: "Building", ASSESSING: "Assessing",
+  PENDING: "Pending", WAITING_CI: "Waiting for CI", CI_PENDING: "Waiting for CI", CI_FAILED: "CI failed", RETRYING: "Retrying", PREPARING: "Building", ASSESSING: "Assessing",
   BACKING_UP: "Backing up", MIGRATING: "Migrating", DEPLOYING: "Deploying", VERIFYING: "Verifying health",
-  BLOCKED: "Blocked", BLOCKED_ENVIRONMENT: "Waiting for configuration", SUCCEEDED: "Succeeded", FAILED: "Failed", ROLLED_BACK: "Rolled back", SUPERSEDED: "Superseded",
+  BLOCKED: "Blocked", BLOCKED_ENVIRONMENT: "Waiting for configuration", SUCCEEDED: "Deployed", FAILED: "Failed", ROLLED_BACK: "Rolled back", SUPERSEDED: "Superseded",
 };
 export const releaseStateLabel = (state: string) => STATE_LABELS[state] ?? state;
 export const RELEASE_GATES: [keyof ReleaseGates, string][] = [
@@ -147,7 +174,7 @@ export const backupRequirementLabel = (requirement: string | undefined) => {
   return gateLabel(requirement);
 };
 export const RELEASE_STEPS = ["PREPARE", "ASSESS", "BACKUP", "MIGRATE", "DEPLOY", "VERIFY"] as const;
-const STEP_LABELS: Record<string, string> = { PREPARE: "Build", ASSESS: "Assess", BACKUP: "Backup", MIGRATE: "Migrate", DEPLOY: "Deploy and restart", VERIFY: "Verify health" };
+const STEP_LABELS: Record<string, string> = { CI: "CI", PREPARE: "Build", ASSESS: "Assess", BACKUP: "Backup", MIGRATE: "Migrate", DEPLOY: "Deploy and restart", VERIFY: "Verify health" };
 export const stepLabel = (step: string) => STEP_LABELS[step] ?? step;
 const EFFECT_LABELS: Record<string, string> = {
   ADDITIVE_MIGRATION: "Additive schema", BEHAVIOR_CHANGE: "Changes future writes", DATA_MUTATION: "Changes data", DESTRUCTIVE: "Removes data",
@@ -186,5 +213,22 @@ export async function requestBuildCachePrune(caches: BuildCacheName[]): Promise<
     return { ok: false, error: isObject(body) && typeof body.error === "string" ? body.error : `The request was refused (HTTP ${response.status}).` };
   } catch {
     return { ok: false, error: "The request could not be sent. Check the local API and retry." };
+  }
+}
+
+/** Queues the agent-issued retry token, then the release stream reports progress. */
+export async function requestReleaseRetry(record: Pick<ReleaseRecord, "release_id" | "sha">, token: string, signal?: AbortSignal): Promise<string | null> {
+  try {
+    const deadline = AbortSignal.timeout(10_000);
+    const response = await fetch("/admin/api/releases/retry", {
+      method: "POST", cache: "no-store", signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ release_id: record.release_id, sha: record.sha, request_id: token }),
+    });
+    if (response.status === 202) return null;
+    const body: unknown = await response.json().catch(() => null);
+    return isObject(body) && typeof body.error === "string" ? body.error : `Retry was refused (HTTP ${response.status}).`;
+  } catch {
+    return "Retry could not be confirmed. You can submit the same request again.";
   }
 }

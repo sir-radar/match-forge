@@ -45,7 +45,7 @@ export function OwnerSessionProvider({ initialExpiry, children }: { initialExpir
   return <OwnerContext.Provider value={value}>{children}</OwnerContext.Provider>;
 }
 
-export function useOwnerSession(): OwnerSession {
+function useOwnerSession(): OwnerSession {
   const value = useContext(OwnerContext);
   if (!value) throw new Error("OwnerSessionProvider is missing");
   return value;
@@ -79,7 +79,7 @@ export async function postSourceAction(code: string, body: object): Promise<Acti
   return result as ActionResult;
 }
 
-export async function controlSourceRun(runId: string, action: "stop" | "retry"): Promise<ActionResult> {
+async function controlSourceRun(runId: string, action: "stop" | "retry"): Promise<ActionResult> {
   const response = await fetch(`/admin/api/external-sources/runs/${encodeURIComponent(runId)}/${action}`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
   });

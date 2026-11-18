@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import socket
 import subprocess
 import time
 import urllib.error
@@ -66,19 +67,30 @@ def api_fixture_identity(monkeypatch):
     )
 
 
+def browser_addresses() -> tuple[str, str]:
+    # Hold both sockets until the kernel has assigned distinct loopback ports.
+    with socket.socket() as api, socket.socket() as web:
+        api.bind(("127.0.0.1", 0))
+        web.bind(("127.0.0.1", 0))
+        return f"127.0.0.1:{api.getsockname()[1]}", str(web.getsockname()[1])
+
+
 @contextmanager
 def running_application(database, repository, log_path):
+    address, web_port = browser_addresses()
+    backend = f"http://{address}"
     env = os.environ | {
         "DATABASE_URL": database,
-        "API_ADDR": "127.0.0.1:58081",
-        "WEB_ORIGIN": "http://127.0.0.1:3009",
+        "API_ADDR": address,
+        "WEB_ORIGIN": f"http://127.0.0.1:{web_port}",
+        "PLAYWRIGHT_WEB_PORT": web_port,
         "MATCHFORGE_REPO_ROOT": str(repository),
         "MATCHFORGE_OPERATIONAL_SYNC_INTERVAL": "0",
         "MATCHFORGE_HISTORY_SYNC_ENABLED": "false",
         # The disposable application must never run the host's storage policy.
         "MATCHFORGE_STORAGE_POLICY": "",
         "MATCHFORGE_REAL_PROVIDER_E2E": "false",
-        "MATCHFORGE_REMEDIATION_BACKEND": "http://127.0.0.1:58081",
+        "MATCHFORGE_REMEDIATION_BACKEND": backend,
     }
     with log_path.open("w") as log:
         process = subprocess.Popen(
@@ -92,7 +104,7 @@ def running_application(database, repository, log_path):
             while time.monotonic() < deadline:
                 assert process.poll() is None, log_path.read_text()
                 try:
-                    with urllib.request.urlopen("http://127.0.0.1:58081/healthz", timeout=1):
+                    with urllib.request.urlopen(f"{backend}/healthz", timeout=1):
                         break
                 except (urllib.error.URLError, TimeoutError):
                     time.sleep(0.05)
