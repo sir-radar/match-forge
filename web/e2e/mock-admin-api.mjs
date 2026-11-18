@@ -9,6 +9,38 @@ const origin = process.env.MOCK_ADMIN_ORIGIN ?? "http://127.0.0.1:3009";
 const digest = "a".repeat(64);
 const log = [];
 
+const releaseDate = "2026-11-18T02:16:31Z";
+const releaseGates = { ci: "PASS", backup: "PASS", migration: "PASS", service: "PASS", recovery: "NOT_REQUIRED" };
+const releaseHistory = Array.from({ length: 21 }, (_, index) => ({
+  release_id: `release-${index}`, sha: String(index).padStart(2, "0").repeat(20), kind: "MERGE",
+  state: "SUCCEEDED", step: "VERIFY", attempts: 0, discovered_at: releaseDate, gates: releaseGates,
+}));
+const firstRestore = { sha: releaseHistory[20].sha, bytes: 30_000_000_000, seconds: 1200 };
+const latestRestore = { sha: releaseHistory[0].sha, bytes: 31_000_000_000, seconds: 600, mode: "STAGED_PARALLEL", jobs: 4 };
+const latestRelease = {
+  ...releaseHistory[0],
+  backup_requirement: "VERIFIED_RESTORE",
+  backup_point: {
+    destination: "internal-ssd", snapshot_id: digest, bytes: latestRestore.bytes,
+    restore_rehearsal: { status: "PASS", duration_seconds: latestRestore.seconds, mode: latestRestore.mode, jobs: latestRestore.jobs },
+    timings: { dump_and_upload_seconds: 300, stage_and_checksum_seconds: 145, archive_list_seconds: 0.5 },
+  },
+  restore_comparison: { status: "COMPARABLE", current: latestRestore, previous: firstRestore, improvement_percent: 50 },
+};
+releaseHistory[0] = latestRelease;
+
+function releasePage(number) {
+  const page = Math.min(number, 2);
+  return {
+    installed: true, updated_at: releaseDate, serving_commit: latestRelease.sha, serving_matches: true,
+    running: { sha: latestRelease.sha, release_id: latestRelease.release_id, verified: true, migration_version: 202611200600, deployed_at: releaseDate },
+    previous: null, latest_merged: latestRelease, releases: releaseHistory.slice((page - 1) * 20, page * 20),
+    pagination: { page, page_size: 20, total_items: 21, total_pages: 2 },
+    agent: { last_cycle_at: releaseDate, remote: "AVAILABLE", message: "", health: "CURRENT" },
+    recovery: { pitr: "DISABLED", wal_rate_bytes_per_day: null },
+  };
+}
+
 const teamKey = (n) => `team:00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const identity = Array.from({ length: 25 }, (_, index) => ({
   case_key: teamKey(index + 1), kind: "team", name: `Club ${index + 1}`, provider: index % 2 ? "fotmob" : "api_football", country: "England",
@@ -300,6 +332,7 @@ createServer(async (request, response) => {
   if (request.method === "POST" && url.pathname === "/v1/admin/sync/result-recovery") return send(response, 202, run("QUEUED", {}));
   if (request.method === "GET" && url.pathname === "/v1/admin/sync-runs/00000000-0000-4000-8000-0000000000aa") return send(response, 200, run("SUCCEEDED", { status: "COMPLETED_UNRESOLVED", request_outcome: "NOT_RETURNED" }));
   if (request.method === "GET" && url.pathname === "/v1/admin/market-readiness/scopes") return send(response, 200, { competitions: marketScopes });
+  if (request.method === "GET" && url.pathname === "/v1/admin/releases") return send(response, 200, releasePage(Number(url.searchParams.get("page") ?? 1)));
   if (request.method === "GET" && url.pathname === "/v1/admin/live-sync/providers") return send(response, 200, liveProviders(url.searchParams.get("window") ?? "24h"));
   return fail(response, 404, "not_found", "unknown mock route");
 }).listen(port, "127.0.0.1");

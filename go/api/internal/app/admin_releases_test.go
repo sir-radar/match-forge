@@ -158,6 +158,64 @@ func TestReleaseHistoryPages(t *testing.T) {
 	}
 }
 
+func TestRestoreComparisonUsesFullRetainedHistory(t *testing.T) {
+	state := releaseState{Releases: make([]ReleaseRecord, 54)}
+	for i := range state.Releases {
+		id := fmt.Sprintf("r%d", i+1)
+		state.Releases[i] = ReleaseRecord{ReleaseID: id, Kind: "MERGE", SHA: id}
+	}
+	setRestoreTestPoint(t, &state.Releases[1], "DATABASE_ONLY", "PASS", 100)
+	setRestoreTestPoint(t, &state.Releases[7], "DATABASE_ONLY", "PASS", 80)
+	setRestoreTestPoint(t, &state.Releases[38], "GOVERNED_SCOPE", "PASS", 120)
+	setRestoreTestPoint(t, &state.Releases[39], "DATABASE_ONLY", "FAIL", 40)
+	setRestoreTestPoint(t, &state.Releases[40], "DATABASE_ONLY", "PASS", 0)
+	setRestoreTestPoint(t, &state.Releases[41], "DATABASE_ONLY", "PASS", 40)
+	setRestoreTestPoint(t, &state.Releases[53], "DATABASE_ONLY", "PASS", 50)
+	body, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for page := 1; page <= 3; page++ {
+		view := projectReleases(body, "", time.Time{})
+		view.paginateHistory(page)
+		assertRestoreComparison(t, *view.LatestMerged, "r42", 50, 40, -25)
+		switch page {
+		case 1:
+			assertRestoreComparison(t, view.Releases[12], "r8", 40, 80, 50)
+			for _, index := range []int{13, 14} {
+				if got := view.Releases[index].RestoreComparison.Status; got != "CURRENT_UNAVAILABLE" {
+					t.Errorf("page %d index %d status = %q", page, index, got)
+				}
+			}
+			if got := view.Releases[15].RestoreComparison.Status; got != "NO_COMPARABLE_BASELINE" {
+				t.Errorf("different scope status = %q", got)
+			}
+		case 3:
+			assertRestoreComparison(t, view.Releases[6], "r2", 80, 100, 20)
+		}
+	}
+}
+
+func setRestoreTestPoint(t *testing.T, record *ReleaseRecord, scope, status string, seconds int) {
+	t.Helper()
+	body := fmt.Sprintf(`{"scope":%q,"bytes":1000,"verified_at":"2026-11-17T10:00:00Z",
+		"restore_rehearsal":{"status":%q,"duration_seconds":%d}}`, scope, status, seconds)
+	if err := json.Unmarshal([]byte(body), &record.BackupPoint); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertRestoreComparison(t *testing.T, record ReleaseRecord, sha string, current, previous, improvement float64) {
+	t.Helper()
+	got := record.RestoreComparison
+	if got == nil || got.Status != "COMPARABLE" || got.Previous.SHA != sha ||
+		got.Current.Seconds != current || got.Previous.Seconds != previous ||
+		got.ImprovementPercent == nil || *got.ImprovementPercent < improvement-1e-9 ||
+		*got.ImprovementPercent > improvement+1e-9 {
+		t.Fatalf("restore comparison for %s: %+v", record.ReleaseID, got)
+	}
+}
+
 func TestReleaseRoutesAreAdminOnlyAndStreamChanges(t *testing.T) {
 	root, serving := t.TempDir(), strings.Repeat("a", 40)
 	writeReleaseState(t, root, serving, time.Now().UTC().Format(time.RFC3339))

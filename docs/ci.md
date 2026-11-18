@@ -53,6 +53,27 @@ in a networkless PostgreSQL/pgBackRest container without host mounts. Its
 aggregate check is named `Scheduled verification` so it cannot satisfy the
 release gate on the same SHA.
 
+Both browser paths use the same digest-pinned Playwright image. Update both
+image references when changing the version locked in `web/pnpm-lock.yaml`.
+The standalone job runs Chromium and WebKit inside the image. The live
+integration shard runs its database and Next.js test servers on the runner
+and connects to the image's Chromium through a loopback-only Playwright
+server. The live job reuses the locked package install and pnpm store cache.
+It bounds and retries the image pull, checks server startup, and fails if
+either step cannot finish. Browser test failures still fail their job.
+
+Before this change, the live shard installed Ubuntu packages on each run.
+[PR #323](https://github.com/sir-radar/match-forge/pull/323) recorded three
+mirror timeouts in the older standalone job. In [run 44197783399](https://github.com/sir-radar/match-forge/actions/runs/44197783399),
+the failed apt step took 15m 12s, and the passing retry took 50 s. The live jobs in main runs
+[44214552965](https://github.com/sir-radar/match-forge/actions/runs/44214552965)
+and [44214588113](https://github.com/sir-radar/match-forge/actions/runs/44214588113)
+spent 216 s and 30 s installing those packages, plus 3 s each downloading
+Chromium. The standalone image initialized in 20 s and 30 s in those runs.
+Track the live job's `Start pinned Playwright browser server` step and total
+live job time across repeated runs. Registry availability and cold image pulls
+remain part of the startup cost.
+
 The aggregate lists planned and observed results and why the plan was selected.
 Every selected job must succeed. Missing results, unexpected jobs, and invalid
 full plans fail the check. The coverage floor stays at 67%. The fast Python

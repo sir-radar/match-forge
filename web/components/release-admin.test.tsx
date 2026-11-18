@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ReleaseAdmin } from "@/components/release-admin";
 import { parseReleaseView, type ReleaseView } from "@/lib/releases";
@@ -76,7 +76,7 @@ describe("release Admin", () => {
     const succeeded = { ...blocked, state: "SUCCEEDED", blocked_reason: null, outcome: "Health, readiness and running commit verified.", gates: { ...gates, backup: "PASS", migration: "PASS", service: "PASS" } };
     act(() => emit({ ...view(), serving_commit: next, running: { ...view().running, sha: next }, latest_merged: succeeded, releases: [succeeded] }));
     expect(screen.queryByRole("heading", { name: /Release in progress/ })).toBeNull();
-    expect(screen.getByText("Health, readiness and running commit verified.")).toBeVisible();
+    expect(screen.getAllByText("Health, readiness and running commit verified.")).toHaveLength(2);
     act(() => emit({ installed: "yes" }));
     expect(screen.getByRole("alert")).toHaveTextContent("incompatible");
   });
@@ -150,15 +150,41 @@ describe("release Admin", () => {
     expect(screen.getByText(/Backup policy: verified checksum ·/)).toBeVisible();
     expect(screen.getByText("Build: 5 min 12 s")).toBeVisible();
     expect(screen.queryByRole("button")).toBeNull();
-    cleanup();
+  });
 
-    const baseline = { ...blocked, release_id: "r0", sha: "c".repeat(40), state: "SUCCEEDED", backup_point: { destination: "internal-ssd", snapshot_id: "e".repeat(64), scope: "DATABASE_ONLY", scope_note: "", captured_at: "2026-11-17T15:06:50Z", verified_at: "2026-11-17T15:16:32Z", bytes: 30_341_515_266, restore_rehearsal: { status: "PASS", duration_seconds: 1240.9 } } };
-    const restored = { ...blocked, state: "SUCCEEDED", blocked_reason: null, added_migrations: [202611200400], backup_requirement: "VERIFIED_RESTORE", timings: { BACKUP: 900 },
-      backup_point: { ...baseline.backup_point, snapshot_id: "f".repeat(64), restore_rehearsal: { status: "PASS", duration_seconds: 400, mode: "STAGED_PARALLEL", jobs: 4, fallback: null },
-        timings: { dump_and_upload_seconds: 300, stage_and_checksum_seconds: 250, restore_seconds: 400, restore_plan: { mode: "STAGED_PARALLEL", jobs: 4, reason: null, archive_bytes: 1, free_bytes: 2, required_bytes: 1 } } } };
-    render(<ReleaseAdmin initial={parseReleaseView({ ...view(), latest_merged: restored, releases: [restored, baseline], pagination: { page: 1, page_size: 20, total_items: 2, total_pages: 1 } })} createSource={() => fakeSource().source} />);
-    expect(screen.getByText(/6 min 40 s · Staged archive, parallel restore · 4 workers/)).toBeVisible();
-    expect(screen.getByText(/4 min 10 s · one read, staged for restore/)).toBeVisible();
-    expect(screen.getByText(/Previous rehearsal .*20 min 41 s · Serial streamed restore · 68 % faster/)).toBeVisible();
+  it("shows the server comparison on another page and updates it over SSE", () => {
+    const point = { destination: "internal-ssd", snapshot_id: "e".repeat(64), scope: "DATABASE_ONLY", scope_note: "", captured_at: "2026-11-17T15:06:50Z", verified_at: "2026-11-17T15:16:32Z", bytes: 30_341_515_266 };
+    const comparison = {
+      status: "COMPARABLE",
+      previous: { sha: "c".repeat(40), bytes: 30_000_000_000, seconds: 1240.9 },
+      current: { sha: next, bytes: point.bytes, seconds: 400, mode: "STAGED_PARALLEL", jobs: 4 },
+      improvement_percent: 67.765,
+    };
+    const restored = { ...blocked, state: "SUCCEEDED", blocked_reason: null, outcome: "Started and verified API and web.", added_migrations: [202611200400], backup_requirement: "VERIFIED_RESTORE", timings: { BACKUP: 900 },
+      backup_point: { ...point, restore_rehearsal: { status: "PASS", duration_seconds: 400, mode: "STAGED_PARALLEL", jobs: 4 },
+        timings: { dump_and_upload_seconds: 300, stage_and_checksum_seconds: 250, archive_list_seconds: 0.6, restore_seconds: 400 } },
+      restore_comparison: comparison,
+    };
+    const older = { ...restored, release_id: "r1", sha: "d".repeat(40), outcome: "Earlier release verified.", restore_comparison: { status: "NO_COMPARABLE_BASELINE", current: { ...comparison.current, sha: "d".repeat(40) } } };
+    const page = { ...view(), latest_merged: restored, releases: [older], pagination: { page: 2, page_size: 20, total_items: 21, total_pages: 2 } };
+    const { source, emit } = fakeSource();
+    render(<ReleaseAdmin page={2} initial={parseReleaseView(page)} createSource={() => source} />);
+    const details = within(screen.getByRole("region", { name: /Latest release/ }));
+    expect(details.getByText(/6 min 40 s · Staged archive, parallel restore · 4 workers/)).toBeVisible();
+    expect(details.getByText(/4 min 10 s · one read, staged for restore/)).toBeVisible();
+    expect(details.getByText("0.6 s")).toBeVisible();
+    expect(screen.getByText(/20 min 41 s previously/)).toHaveTextContent("67.8% faster");
+    expect(screen.getByText("No earlier verified rehearsal with the same backup scope.")).toBeVisible();
+    expect(screen.getByText("Started and verified API and web.")).toBeVisible();
+
+    const slower = { ...comparison, previous: { ...comparison.previous, seconds: 320 }, improvement_percent: -25 };
+    act(() => emit({ ...page, latest_merged: { ...restored, restore_comparison: slower } }));
+    expect(screen.getByText(/5 min 20 s previously/)).toHaveTextContent("25% slower");
+    act(() => emit({ ...page, latest_merged: { ...restored, restore_comparison: { ...slower, improvement_percent: null } } }));
+    expect(screen.getByRole("alert")).toHaveTextContent("incompatible record");
+    expect(screen.getByText(/5 min 20 s previously/)).toHaveTextContent("25% slower");
+
+    act(() => emit({ ...page, latest_merged: { ...restored, restore_comparison: { status: "CURRENT_UNAVAILABLE" } } }));
+    expect(screen.getByText("This point lacks the verified restore details required for comparison.")).toBeVisible();
   });
 });

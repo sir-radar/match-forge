@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -63,6 +64,21 @@ type ReleaseBackupTimings struct {
 	ArchiveListSeconds      *float64            `json:"archive_list_seconds,omitempty"`
 	RestoreSeconds          *float64            `json:"restore_seconds,omitempty"`
 	RestorePlan             *ReleaseRestorePlan `json:"restore_plan,omitempty"`
+}
+
+// ReleaseRestoreSample describes a completed restore of a verified backup point.
+type ReleaseRestoreSample struct {
+	SHA     string  `json:"sha"`
+	Bytes   int64   `json:"bytes"`
+	Seconds float64 `json:"seconds"`
+	Mode    string  `json:"mode,omitempty"`
+}
+
+type ReleaseRestoreComparison struct {
+	Status             string                `json:"status"`
+	Current            *ReleaseRestoreSample `json:"current,omitempty"`
+	Previous           *ReleaseRestoreSample `json:"previous,omitempty"`
+	ImprovementPercent *float64              `json:"improvement_percent,omitempty"`
 }
 
 type ReleaseBackupPoint struct {
@@ -146,6 +162,7 @@ type ReleaseRecord struct {
 	MigrationAnalysis map[string]*ReleaseMigrationAnalysis `json:"migration_analysis,omitempty"`
 	BackupRequirement string                               `json:"backup_requirement,omitempty"`
 	BackupPoint       *ReleaseBackupPoint                  `json:"backup_point,omitempty"`
+	RestoreComparison *ReleaseRestoreComparison            `json:"restore_comparison,omitempty"`
 	WritersFenced     bool                                 `json:"writers_fenced,omitempty"`
 	Rollback          string                               `json:"rollback,omitempty"`
 	Outcome           string                               `json:"outcome,omitempty"`
@@ -297,6 +314,7 @@ func projectReleases(body []byte, servingCommit string, now time.Time) ReleaseVi
 	if !recentRelease(now, state.Agent.LastCycleAt) && !recentRelease(now, state.UpdatedAt) {
 		view.Agent.Health = "STALE"
 	}
+	compareReleaseRestores(state.Releases)
 	for index := len(state.Releases) - 1; index >= 0 && len(view.Releases) < releaseHistoryLimit; index-- {
 		record := state.Releases[index]
 		boundFindings(record.MigrationAnalysis)
@@ -307,6 +325,49 @@ func projectReleases(body []byte, servingCommit string, now time.Time) ReleaseVi
 		}
 	}
 	return view
+}
+
+// Use the agent's full retained history, ordered oldest first, before trimming
+// or paginating it. A change in restore mode is the reason to compare; a change
+// in what the backup covers is not.
+func compareReleaseRestores(records []ReleaseRecord) {
+	previousByScope := make(map[string]*ReleaseRestoreSample)
+	for index := range records {
+		record := &records[index]
+		record.RestoreComparison = nil
+		point := record.BackupPoint
+		if point == nil {
+			continue
+		}
+		comparison := &ReleaseRestoreComparison{Status: "CURRENT_UNAVAILABLE"}
+		record.RestoreComparison = comparison
+		current := releaseRestoreSample(record.SHA, point)
+		if current == nil {
+			continue
+		}
+		comparison.Status = "NO_COMPARABLE_BASELINE"
+		comparison.Current = current
+		if previous := previousByScope[point.Scope]; previous != nil {
+			improvement := (1 - current.Seconds/previous.Seconds) * 100
+			if !math.IsInf(improvement, 0) {
+				comparison.Status = "COMPARABLE"
+				comparison.Previous = previous
+				comparison.ImprovementPercent = &improvement
+			}
+		}
+		previousByScope[point.Scope] = current
+	}
+}
+
+func releaseRestoreSample(sha string, point *ReleaseBackupPoint) *ReleaseRestoreSample {
+	rehearsal := point.RestoreRehearsal
+	if rehearsal == nil || rehearsal.Status != "PASS" || rehearsal.DurationSeconds <= 0 ||
+		point.Scope == "" || point.VerifiedAt == "" || point.Bytes <= 0 || sha == "" {
+		return nil
+	}
+	return &ReleaseRestoreSample{
+		SHA: sha, Bytes: point.Bytes, Seconds: rehearsal.DurationSeconds, Mode: rehearsal.Mode,
+	}
 }
 
 // boundFindings keeps the first statements of each migration's analysis.
