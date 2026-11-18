@@ -7,6 +7,7 @@ reason=
 selected=
 go_checks=false
 numerical=false
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 select_checks() {
   local job
@@ -23,6 +24,23 @@ full_ci() {
   select_checks python go rust frontend live storage
   go_checks=true
   numerical=true
+}
+
+classify_makefile() {
+  local jobs job
+  if ! jobs=$(python3 "$script_dir/classify_makefile.py" "$base"); then
+    full_ci uncertain-makefile
+    return
+  fi
+  [[ -n "$jobs" ]] || { full_ci uncertain-makefile; return; }
+  for job in $jobs; do
+    case "$job" in
+      full) full_ci makefile-shared; return ;;
+      go_checks) go_checks=true ;;
+      python|go|rust|frontend|live|storage) select_checks "$job" ;;
+      *) full_ci uncertain-makefile; return ;;
+    esac
+  done
 }
 
 select_path() {
@@ -44,7 +62,20 @@ select_path() {
       ;;
     infrastructure/migrations/*)
       full_ci migrations ;;
-    .github/*|scripts/*|infrastructure/*|compose.yaml|.env.example|Makefile)
+    Makefile)
+      classify_makefile ;;
+    scripts/release_agent.py|scripts/release_preflight.py|scripts/release_risk.py|scripts/release_sql.py)
+      # Release-agent decisions: their unit tests plus the database-backed
+      # preflight tests. The deployment entrypoints they call stay full CI.
+      select_checks python go storage ;;
+    scripts/check_docs.py|scripts/check_architecture_boundaries.py|scripts/ci_performance.py|scripts/verify_code_intelligence.py|scripts/code-intelligence.sh|scripts/dev.sh|scripts/dev_watch.py|scripts/bootstrap.sh|scripts/doctor.sh)
+      # Local developer and reporting tools; nothing at runtime calls them.
+      select_checks python ;;
+    scripts/acquire_*.py|scripts/analyze_*.py|scripts/audit_*.py|scripts/benchmark_*.py|scripts/build_historical_*.py|scripts/fit_*.py|scripts/gate5_*.py|scripts/inspect_*.py|scripts/investigate_pitchapi_*.py|scripts/prepare_full_coverage_*.py|scripts/prepare_pitchapi_*.py|scripts/project_v4_*.py|scripts/qualify_*.py|scripts/rivalry_*.py|scripts/run_*.py|scripts/screen_*.py|scripts/stage_phase3a_*.py|scripts/verify_phase3a_*.py|scripts/verify_pretraining_snapshot.py)
+      # Research and evaluation programs. tests/test_ci_change_classification.py
+      # fails if runtime code, deployment or integration tests reach one.
+      select_checks python ;;
+    .github/*|scripts/*|infrastructure/*|compose.yaml|.env.example)
       full_ci ci-or-operations ;;
     python/football/src/football/contracts/*|config/*|data/*)
       full_ci shared-input ;;
