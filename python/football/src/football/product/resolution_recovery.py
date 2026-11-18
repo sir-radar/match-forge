@@ -20,7 +20,7 @@ from football.product.identity_admission import (
     verify_source_identifier,
 )
 from football.product.operational_provider_sync import OperationalProviderSync
-from football.product.sync import HISTORY_JOB_LEASE
+from football.product.sync_support import HISTORY_JOB_LEASE
 from football.storage.locks import (
     FIXTURE_CROSSWALK_LOCK,
     IDENTITY_ADMISSION_LOCK,

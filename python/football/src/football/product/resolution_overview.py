@@ -1,14 +1,14 @@
 """Resolution Center overview: authoritative counts and prioritized next actions.
 
-Every number comes from the same owners as the tabs. Sections run in their own
-savepoints with a bounded statement timeout, so one slow or failing source is
-reported as unavailable while the others still render.
+Every number comes from the same owners as the tabs. Each section has its own
+read-only transaction. The overview reports slow or failing sections as
+unavailable while returning the completed counts.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -24,8 +24,11 @@ from football.product.resolution_results import RESULT_CASES
 from football.product.result_recovery import RECOVERY_PROVIDERS
 
 EMPTY = {"provider": "", "status": "", "kind": "", "q": "", "case_key": ""}
-# Below the 25s API deadline so a slow section is reported, not the whole overview.
-SECTION_TIMEOUT = "15s"
+# Leave room below the 25s API deadline for bridge startup and response handling.
+SECTION_TIMEOUT_SECONDS = 15
+# Work already running at the response deadline can finish on this pool. Reuse it
+# across requests so repeated reads cannot start unbounded file scans or queries.
+OVERVIEW_EXECUTOR = ThreadPoolExecutor(max_workers=7, thread_name_prefix="resolution-overview")
 
 
 def status_counts(connection: Connection[Any], cte: str) -> dict[str, int]:
@@ -109,7 +112,7 @@ def section(
     try:
         with connect() as connection:
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            connection.execute(f"SET LOCAL statement_timeout='{SECTION_TIMEOUT}'")
+            connection.execute(f"SET LOCAL statement_timeout='{SECTION_TIMEOUT_SECONDS}s'")
             return read(connection), None
     except (psycopg.Error, ValueError, OSError) as error:
         failure, _ = classify(error)
@@ -128,11 +131,22 @@ def overview(connect: Callable[[], Connection[Any]], repo: Path, root: Path) -> 
         "migration": lambda c: migration_counts(c, repo),
     }
     generated = datetime.now(UTC).isoformat()
-    with ThreadPoolExecutor(max_workers=len(reads)) as pool:
-        futures = {name: pool.submit(section, connect, read) for name, read in reads.items()}
+    futures = {
+        OVERVIEW_EXECUTOR.submit(section, connect, read): name for name, read in reads.items()
+    }
+    done, pending = wait(futures, timeout=SECTION_TIMEOUT_SECONDS)
+    for future in pending:
+        future.cancel()
     sections: dict[str, Any] = {}
     errors: dict[str, Any] = {}
-    for name, future in futures.items():
+    for future, name in futures.items():
+        if future not in done:
+            errors[name] = {
+                "code": "timeout",
+                "error": "This overview section did not finish in time. Retry to check again.",
+                "retryable": True,
+            }
+            continue
         value, error = future.result()
         if error is None:
             sections[name] = value

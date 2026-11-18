@@ -12,15 +12,13 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid5
 
 from football.contracts.source import canonical_json_bytes
-from football.forecasting.pitchapi_v3 import (
-    MatchHistoryFeaturesV1,
-    TransferableGoalModelV1,
-    TransferableParametersV1,
-    team_history_features,
-)
+
+if TYPE_CHECKING:
+    from football.forecasting.pitchapi_v3 import TransferableParametersV1
 
 PRODUCT_NAMESPACE = UUID("4944b082-913a-4b04-9c42-76374ff3d840")
 MODEL_ARTIFACT_PATH = Path("docs/evaluation/pitchapi-v3-models/pitchapi-v3-reference-artifact.json")
@@ -137,6 +135,13 @@ def forecast_from_history(
     window = forecast_history_window(history, target_kickoff, home_team_id, away_team_id)
     if window is None:
         return None
+    from football.forecasting.pitchapi_v3 import (
+        MatchHistoryFeaturesV1,
+        TransferableGoalModelV1,
+        TransferableParametersV1,
+        team_history_features,
+    )
+
     home_history = _team_history(window, home_team_id)
     away_history = _team_history(window, away_team_id)
     if parameters is None:

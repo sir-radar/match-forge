@@ -1,9 +1,16 @@
+import hashlib
+import json
+from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
-from uuid import uuid4
+from unittest.mock import Mock
+from uuid import UUID, uuid4
 
 import pytest
+from football.product import result_recovery
+from football.product.domain import stable_id
 from football.product.operational_support import SyncCounts
 from football.product.result_recovery import (
     IDENTITY_CONFLICT,
@@ -14,12 +21,14 @@ from football.product.result_recovery import (
     ReturnedResult,
     _Acquisition,
     _disposition,
+    _replay_api_football,
     classify,
     exhausted,
     next_check,
     operational_route,
     select_dates,
 )
+from football.storage.locks import IDENTITY_ADMISSION_LOCK
 
 NOW = datetime(2026, 11, 14, 12, tzinfo=UTC)
 SCHEDULED = CanonicalResult("SCHEDULED", None, None, "UNKNOWN", True)
@@ -267,6 +276,93 @@ def test_recovery_stops_at_the_horizon_only_for_missing_finals(
         assert kept is not None and kept.startswith(outcome)
     else:
         assert kept == detail
+
+
+def test_retained_api_football_replay_validates_bytes_and_uses_exact_fixture_proof(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    observed_at = NOW - timedelta(hours=1)
+    kickoff = NOW - timedelta(hours=4)
+    fixture_id, competition_id, snapshot_id = (UUID(int=i) for i in range(1, 4))
+    fixture = {"id": 123, "date": kickoff.isoformat(), "status": {"short": "FT"}}
+    row = {
+        "fixture": fixture,
+        "league": {"id": 39, "season": 2026},
+        "teams": {"home": {"id": 10}, "away": {"id": 20}},
+        "goals": {"home": 2, "away": 1},
+    }
+    payload = json.dumps(
+        {
+            "response": [
+                "not a fixture",
+                {"fixture": {"id": True}},
+                {**row, "fixture": {**fixture, "id": 999}},
+                {**row, "fixture": {**fixture, "status": {"short": "NS"}}},
+                {**row, "goals": {"home": 2, "away": None}},
+                {**row, "fixture": {**fixture, "id": 124}},
+                {**row, "fixture": {**fixture, "id": 125}},
+                row,
+            ]
+        }
+    ).encode()
+    (tmp_path / "retained.json").write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    connection = Mock()
+    connection.transaction.side_effect = nullcontext
+    snapshots = [
+        (UUID(int=4), observed_at - timedelta(hours=2), "missing.json", digest),
+        (UUID(int=5), observed_at - timedelta(hours=1), "retained.json", "0" * 64),
+        (snapshot_id, observed_at, "retained.json", digest),
+    ]
+    proof = (fixture_id, competition_id, stable_id("season", competition_id, 2026))
+    connection.execute.side_effect = [
+        Mock(fetchall=Mock(return_value=rows))
+        for rows in (snapshots, [], [(fixture_id, competition_id, UUID(int=6))], [proof])
+    ]
+    lock = Mock()
+    monkeypatch.setattr(result_recovery, "acquire_locks", lock)
+    sync = Mock(connection=connection, data_root=tmp_path)
+    sync._store_fixtures.return_value = [row]
+    sync._qualify_finished_history.return_value = 1
+    counts = SyncCounts()
+
+    _replay_api_football(sync, NOW.date(), frozenset({"123", "124", "125"}), counts)
+
+    connection.commit.assert_called_once_with()
+    connection.transaction.assert_called_once_with()
+    lock.assert_called_once_with(connection, (IDENTITY_ADMISSION_LOCK,))
+    date_query, remote_id_missing, wrong_season, verified = connection.execute.call_args_list
+    assert date_query.args[1] == ("fixtures-2026-11-14",)
+    assert [call.args[1][3] for call in (remote_id_missing, wrong_season, verified)] == [
+        "124",
+        "125",
+        "123",
+    ]
+    assert verified.args[1] == (
+        "39",
+        "10",
+        "20",
+        "123",
+        kickoff.isoformat(),
+        observed_at,
+        2,
+        1,
+        "FT",
+        observed_at,
+    )
+    sync._store_fixtures.assert_called_once_with([row], snapshot_id, observed_at)
+    sync._qualify_finished_history.assert_called_once_with([row], snapshot_id, observed_at)
+    assert counts.stored_observations_reconciled == counts.history_inserted == 1
+    assert len(counts.failure_reasons) == 2
+    assert (
+        counts.failure_reasons[
+            "RETAINED_REPLAY_BLOCKED: retained response checksum mismatch: retained.json"
+        ]
+        == 1
+    )
+    assert any(
+        "missing.json" in reason and count == 1 for reason, count in counts.failure_reasons.items()
+    )
 
 
 def test_unavailable_result_is_not_scheduled_again() -> None:

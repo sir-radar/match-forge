@@ -1,5 +1,10 @@
 """Unit coverage for the Resolution Center bridge, file listing and overview."""
 
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor, wait
+from threading import Event
+
 import pytest
 from football.product import resolution_overview as overview_module
 from football.product.resolution_center import data_root, execute, handle, read_view, validate_case
@@ -45,6 +50,19 @@ def test_approval_requires_explicit_versioned_request():
             "evidence_version": "a" * 64,
         },
         applying=True,
+    )
+
+
+def test_resolution_worker_startup_does_not_import_forecasting() -> None:
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; import football.product.resolution_center; "
+            "assert 'football.forecasting' not in sys.modules",
+        ],
+        check=True,
+        timeout=30,
     )
 
 
@@ -306,6 +324,46 @@ def test_overview_reports_failed_sections_without_zeroes(monkeypatch, tmp_path):
     counts = {row["key"]: row["count"] for row in result["categories"]}
     assert counts["in_progress"] is None and counts["awaiting_evidence"] == 3
     assert result["priorities"][0]["priority"] == 1
+
+
+def test_overview_returns_completed_counts_without_waiting_for_file_scan(monkeypatch, tmp_path):
+    scanning = Event()
+    release_scan = Event()
+
+    def slow_scan(connection, root):
+        scanning.set()
+        release_scan.wait()
+        return {"total": 5}
+
+    def bounded_wait(futures, timeout):
+        assert timeout == overview_module.SECTION_TIMEOUT_SECONDS
+        assert scanning.wait(5)
+        slow = next(future for future, name in futures.items() if name == "missing")
+        done, _ = wait(set(futures) - {slow}, timeout=5)
+        assert len(done) == len(futures) - 1
+        return done, {slow}
+
+    with ThreadPoolExecutor(max_workers=7) as pool:
+        monkeypatch.setattr(overview_module, "OVERVIEW_EXECUTOR", pool)
+        monkeypatch.setattr(overview_module, "wait", bounded_wait)
+        monkeypatch.setattr(overview_module, "missing_counts", slow_scan)
+
+        def migration_counts(connection, repo):
+            return {"parity": {}, "cutover": {}}
+
+        monkeypatch.setattr(overview_module, "migration_counts", migration_counts)
+        with ThreadPoolExecutor(max_workers=1) as caller:
+            request = caller.submit(overview_module.overview, FakeConnection, tmp_path, tmp_path)
+            try:
+                result = request.result(timeout=8)
+                assert result["errors"]["missing"]["code"] == "timeout"
+                assert result["errors"]["missing"]["retryable"]
+                assert "missing" not in result["sections"]
+                assert result["sections"]["identity"] == {"BLOCKED": 3}
+                counts = {row["key"]: row["count"] for row in result["categories"]}
+                assert counts["recoverable"] is None
+            finally:
+                release_scan.set()
 
 
 def test_work_counts_without_resolution_tables():
