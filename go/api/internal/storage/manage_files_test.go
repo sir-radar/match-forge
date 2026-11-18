@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -274,4 +275,110 @@ func TestCacheOnlyWorktreeIsRemovedDespiteReadOnlyModuleCache(t *testing.T) {
 	expect(t, r.Classification == Eligible && r.Allows(ActionDelete), "a worktree holding only caches must be eligible: %+v", r)
 	m, err := worktreeExecutor{repository: repo}.Delete(context.Background(), r)
 	expect(t, err == nil && m.VerifiedAbsent, "removal with a read-only module cache: %+v %v", m, err)
+}
+
+// fakeDocker puts a docker command on PATH that records its arguments and lists
+// one container started from worktree and one started elsewhere.
+func fakeDocker(t *testing.T, worktree string) string {
+	t.Helper()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "calls")
+	script := `#!/bin/sh
+echo "$*" >> "` + log + `"
+case "$*" in
+  "ps --all --quiet"*) exit 0 ;;
+  "ps --all"*) printf 'c1\tmf-task\t%s\nc2\tmf-other\t/elsewhere\nc3\tfootball-forecasting\t%s\nc4\tmf-shared\t%s\nc5\tmf-shared\t/elsewhere\n' "` + worktree + `/infrastructure" "` + worktree + `" "` + worktree + `" ;;
+  "volume ls"*) echo mf-task_postgres-data ;;
+esac
+`
+	must(t, os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log
+}
+
+func releasedWorktree(t *testing.T) (repo, worktree, head string) {
+	t.Helper()
+	repo, worktree = cleanWorktree(t)
+	must(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("node_modules/\n.local/\n"), 0o600))
+	git(t, repo, "commit", "-q", "-am", "ignore local")
+	git(t, repo, "push", "-q", "origin", "main")
+	git(t, worktree, "switch", "-q", "-c", "task/released", "origin/main")
+	write(t, filepath.Join(worktree, "feature.txt"), 10)
+	git(t, worktree, "add", ".")
+	git(t, worktree, "commit", "-q", "-m", "feature")
+	git(t, worktree, "push", "-q", "origin", "task/released")
+	git(t, repo, "fetch", "-q", "origin")
+	write(t, filepath.Join(worktree, ".local", "logs", "go-tests.log"), 10)
+	write(t, filepath.Join(worktree, ".local", "tmp", "operating-before.dump"), 10)
+	return repo, worktree, git(t, worktree, "rev-parse", "HEAD")
+}
+
+func writeReleasedPulls(t *testing.T, repo string, pulls ...ReleasedPull) {
+	t.Helper()
+	data, err := json.Marshal(pulls)
+	must(t, err)
+	must(t, os.MkdirAll(filepath.Join(repo, ".local", "release-agent"), 0o700))
+	must(t, os.WriteFile(filepath.Join(repo, releasedPullsPath), data, 0o600))
+}
+
+func TestReleasedWorktreeIsRemovedWithIgnoredFilesAndContainers(t *testing.T) {
+	InvalidateMeasurements()
+	repo, worktree, head := releasedWorktree(t)
+	// Every checkout's compose.yaml names the operating project.
+	must(t, os.WriteFile(filepath.Join(repo, "compose.yaml"), []byte("name: football-forecasting\n"), 0o600))
+	calls := fakeDocker(t, worktree)
+	resources, err := ListWorktrees(context.Background(), repo, map[string][]string{}, nil, 10_000, time.Now())
+	must(t, err)
+	r := byName(resources, "clean")
+	expect(t, r.Classification == ReviewRequired, "logs need review until the pull request deploys: %+v", r)
+
+	// A deployed pull request at another commit does not release this worktree.
+	writeReleasedPulls(t, repo, ReleasedPull{Number: 7, HeadRef: "task/released", HeadSHA: strings.Repeat("a", 40)})
+	resources, err = ListWorktrees(context.Background(), repo, map[string][]string{}, nil, 10_000, time.Now())
+	must(t, err)
+	expect(t, byName(resources, "clean").Classification == ReviewRequired, "a different HEAD must not be released")
+
+	writeReleasedPulls(t, repo, ReleasedPull{Number: 7, HeadRef: "task/released", HeadSHA: head})
+	resources, err = ListWorktrees(context.Background(), repo, map[string][]string{}, nil, 10_000, time.Now())
+	must(t, err)
+	r = byName(resources, "clean")
+	expect(t, r.Classification == Eligible && r.Allows(ActionDelete) && r.Details["released_pull"] == 7, "released worktree: %+v", r)
+
+	m, err := worktreeExecutor{repository: repo}.Delete(context.Background(), r)
+	expect(t, err == nil && m.VerifiedAbsent, "released worktree removal: %+v %v", m, err)
+	log, err := os.ReadFile(calls)
+	must(t, err)
+	expect(t, strings.Contains(string(log), "rm --force --volumes c1\n") && !strings.Contains(string(log), "c2") &&
+		!strings.Contains(string(log), "c3") && !strings.Contains(string(log), "c4") &&
+		strings.Contains(string(log), "volume rm mf-task_postgres-data"), "only the worktree's containers and volumes go: %s", log)
+	expect(t, strings.Contains(m.Method, "removed 1 Docker container(s) and 1 volume(s) of Compose project(s) mf-task"), "method: %s", m.Method)
+	expect(t, git(t, repo, "branch", "--list", "task/released") != "", "the branch must be kept")
+}
+
+func TestReleasedWorktreeKeepsUncommittedWork(t *testing.T) {
+	InvalidateMeasurements()
+	repo, worktree, head := releasedWorktree(t)
+	writeReleasedPulls(t, repo, ReleasedPull{Number: 7, HeadRef: "task/released", HeadSHA: head})
+	write(t, filepath.Join(worktree, "unsaved.txt"), 10)
+	resources, err := ListWorktrees(context.Background(), repo, map[string][]string{}, nil, 10_000, time.Now())
+	must(t, err)
+	r := byName(resources, "clean")
+	expect(t, r.Classification == ReviewRequired && !r.Allows(ActionDelete), "untracked work must be kept: %+v", r)
+}
+
+func TestReleasedDumpOwnership(t *testing.T) {
+	pulls := releasedPulls{releasedKey("ft/a-b", strings.Repeat("a", 40)): {Number: 276, HeadRef: "ft/a-b"}}
+	for name, want := range map[string]bool{"pr-276": true, "pr-276-gxc9ZZ": true, "ft-a-b": true,
+		"pr-2760": false, "pr-27": false, "ft-a-b-other": false, "release-activation": false} {
+		_, ok := pulls.dumpOwner(name)
+		expect(t, ok == want, "%s: got %v", name, ok)
+	}
+}
+
+func TestOperatingProjectName(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "Match-Forge")
+	must(t, os.MkdirAll(dir, 0o755))
+	expect(t, operatingProject(dir) == "match-forge", "default project name: %s", operatingProject(dir))
+	must(t, os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("name: \"football-forecasting\"\nservices: {}\n"), 0o600))
+	expect(t, operatingProject(dir) == "football-forecasting", "named project: %s", operatingProject(dir))
 }
