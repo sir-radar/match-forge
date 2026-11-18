@@ -5,18 +5,22 @@ from __future__ import annotations
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 import psycopg
 import pytest
+from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.team_merge import apply_merge, census, reverse_merge
+from football.providers.fotmob import FotmobLiveScore
 from psycopg.conninfo import make_conninfo
 from psycopg.errors import RaiseException
 
 from tests.integration.test_team_identity_correction import isolated_database
 from tests.integration.test_team_merge import (
     COMPETITION,
+    HIST_PROVIDER,
     HISTORICAL,
     HISTORICAL_OPPONENTS,
     KICKOFF,
@@ -327,3 +331,57 @@ def test_merge_rolls_back_after_a_fixture_resolution_fails(
         "SELECT count(*) FROM football.product_team_merge_decisions"
     ).fetchone() == (0,)
     assert _history(connection, HISTORICAL, _now(connection)) == before
+
+
+def test_provider_reuses_existing_fixture_representative_without_rebinding_native_ids(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    member, representative = _fixture_id("historical", 0), _fixture_id("operational", 0)
+    connection.execute(
+        "UPDATE football.product_fixtures SET away_team_id=%s WHERE fixture_id=%s",
+        (HISTORICAL_OPPONENTS[0], representative),
+    )
+    connection.execute(
+        """INSERT INTO football.match_provider_mappings (
+               match_id,provider_id,provider_match_id,first_seen_at,last_seen_at,
+               mapping_method,mapping_confidence,source_snapshot_id
+           ) VALUES (%s,%s,'known-match',%s,%s,'deterministic',1,%s)""",
+        (member, HIST_PROVIDER, KICKOFF, KICKOFF, SNAPSHOT),
+    )
+    connection.commit()
+    row = FotmobLiveScore(
+        provider_match_id="known-match",
+        provider_competition_id="league-h",
+        provider_home_team_id="h1",
+        provider_away_team_id="hx0",
+        home_team_name="Historical",
+        away_team_name="Opponent",
+        kickoff_at=KICKOFF,
+        status="FINISHED",
+        provider_status=None,
+        home_score=2,
+        away_score=0,
+        clock=None,
+        minute=None,
+        added_time=None,
+        period=None,
+        source_updated_at=None,
+        cache_expires_at=None,
+        observed_at=KICKOFF + timedelta(hours=3),
+        provider_competition_name="Test League",
+        result_score_basis="REGULATION_90",
+    )
+    sync = OperationalProviderSync(connection, tmp_path, provider_code="hist_test")
+    assert sync._resolve_fixture(row) == member
+    assert (
+        apply_merge(connection, OPERATIONAL, HISTORICAL, 3, APPROVAL, confirm=True)["status"]
+        == "APPLIED"
+    )
+    assert sync._resolve_fixture(row) == representative
+    assert connection.execute(
+        """SELECT match_id FROM football.match_provider_mappings
+           WHERE provider_id=%s AND provider_match_id='known-match' AND valid_to IS NULL""",
+        (HIST_PROVIDER,),
+    ).fetchone() == (member,)
+    assert reverse_merge(connection, HISTORICAL, APPROVAL, confirm=True)["status"] == "REVERSED"
+    assert sync._resolve_fixture(row) == member

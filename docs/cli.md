@@ -270,6 +270,8 @@ From a merge on, history and form name the survivor:
   limits, then returns the newest matches first.
 - Applying or reversing a decision queues upcoming affected fixtures through the
   existing forecast and context worklists. Published forecasts stay immutable.
+- Operational sync can follow a known native fixture to its verified representative
+  through a team merge and keep the original provider binding available for reversal.
 
 A cutoff before the decision still sees the separate IDs.
 

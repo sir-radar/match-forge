@@ -140,7 +140,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         )
 
     def _candidate_mapping_conflict(
-        self, row: FixtureObservation, candidate: Sequence[Any]
+        self, row: FixtureObservation, candidate: Sequence[Any], *, honor_team_merge: bool = False
     ) -> str | None:
         provider_values = (
             (
@@ -182,22 +182,39 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                     "effective_team_id" if table == "team_provider_mappings" else canonical_column
                 )
                 scoped = table == "competition_provider_mappings"
-                scope_filter = "AND mapping.provider_competition_scope IN ('', %s)"
+                scope_filter = "AND mapping.provider_competition_scope IN ('', %(scope)s)"
+                # A trusted native mapping can point to an absorbed team.
+                # Keep the original binding so reversal can use it again.
+                merge_match = (
+                    "false"
+                    if scoped or not honor_team_merge
+                    else """
+                    football.product_mapping_trusted('team', mapping.id, mapping.effective_team_id)
+                    AND football.product_team_merge_at(
+                        mapping.effective_team_id, statement_timestamp()
+                    ) = football.product_team_merge_at(%(candidate)s, statement_timestamp())
+                """
+                )
                 cursor.execute(
-                    f"""SELECT mapping.{read_column}
+                    f"""SELECT mapping.{read_column}, ({merge_match})
                           FROM football.{read_table} mapping
                           JOIN football.providers provider ON provider.id = mapping.provider_id
-                         WHERE provider.code = %s
-                           AND mapping.{provider_column} = %s
+                         WHERE provider.code = %(provider)s
+                           AND mapping.{provider_column} = %(native_id)s
                            AND mapping.valid_to IS NULL
                            {scope_filter if scoped else ""}""",
-                    (self.provider_code, provider_value)
-                    + ((self._competition_scope(row),) if scoped else ()),
+                    {
+                        "candidate": candidate_value,
+                        "provider": self.provider_code,
+                        "native_id": provider_value,
+                        "scope": self._competition_scope(row) if scoped else None,
+                    },
                 )
                 existing = cursor.fetchone()
                 if (
                     existing is not None
                     and existing[0] != candidate_value
+                    and not existing[1]
                     and existing[0] != self._provider_scoped_identity(table, provider_value)
                 ):
                     return f"verified {table} contradicts exact-name candidate"
@@ -387,7 +404,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         if (
             candidate is None
             or not self._verified_provider_entities(row)
-            or self._candidate_mapping_conflict(row, candidate) is not None
+            or self._candidate_mapping_conflict(row, candidate, honor_team_merge=True) is not None
         ):
             return None
         return cast(UUID, candidate[0])
