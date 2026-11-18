@@ -1,0 +1,45 @@
+{
+  "contract": "ProductTeamMergeApplyEvidenceV1",
+  "recorded_at": "2026-11-18T02:40:00Z",
+  "decision_ref": "docs/evidence/owner-decision-approve-hoffenheim-team-merge-2026-11-17.json",
+  "release": {
+    "running_commit": "ac2dd82873b48118b75090623d1cc9628f2e8eb7",
+    "migration_version": "202611200600",
+    "deployed_at": "2026-11-18T02:16:31Z"
+  },
+  "backup": {
+    "release_point": "71cd652bd4aa9f494dc396e85a7e1dff79ae99145f2c591a4a83b0e325f29889",
+    "captured_at": "2026-11-18T01:59:19Z",
+    "verified_at": "2026-11-18T02:06:00Z",
+    "restore_rehearsal": "PASS",
+    "destination": "internal-ssd encrypted Restic repository"
+  },
+  "plan": {"status": "PLANNED", "gate_passed": true, "pairs": 19, "already_resolved": 1, "blocked": []},
+  "apply": {
+    "status": "APPLIED",
+    "decision_id": "2851b060-ef06-41da-b70a-222f70304590",
+    "evidence_sha256": "1be89dfa68d2c9a961dbdf6e146fb130a01e5275d93ba3cdf67eff09e996cd46",
+    "resolved_pairs": 18,
+    "baseline_at": "2026-11-18T02:17:51Z"
+  },
+  "verification": {
+    "eligible_history_rows": {
+      "survivor_before": 27, "absorbed_before": 241,
+      "survivor_after": 254, "absorbed_after": 0,
+      "duplicate_matches_in_survivor_history": 0,
+      "at_pre_merge_cutoff": {"survivor": 27, "absorbed": 241}
+    },
+    "form_30_rows": {"survivor_before": 30, "survivor_after": 26,
+      "note": "Duplicate copies are filtered after the per-team limit, as before the merge, so four retired copies inside the window leave 26 distinct matches."},
+    "resolver": {"absorbed_resolves_to_survivor_now": true, "absorbed_resolves_to_itself_before_decision": true},
+    "census": {
+      "pair_still_counted": true,
+      "note": "team-duplicate-census reads raw product_team_match_history and neither excludes DUPLICATE_RESOLVED copies nor resolves merged IDs, so it does not yet fall as merges land.",
+      "further_hoffenheim_ids": {
+        "96cb84c5-bf2c-59aa-a550-dcc3231ac1c9": 207,
+        "14986908-5c93-5643-8551-79d5717191a7": 34
+      }
+    },
+    "settlement_queue_generation": {"before": 4894412, "after": 4894425}
+  }
+}

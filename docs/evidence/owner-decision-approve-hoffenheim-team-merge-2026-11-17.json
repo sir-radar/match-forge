@@ -1,0 +1,25 @@
+{
+  "contract": "OwnerDecisionRecordV1",
+  "decision_id": "APPROVE_HOFFENHEIM_TEAM_MERGE_V1",
+  "recorded_at": "2026-11-18T02:40:00Z",
+  "title": "Approve the first canonical-team merge: Hoffenheim",
+  "status": "APPROVED",
+  "owner": "repository owner / sir-radar",
+  "source": "Owner reply in the Claude Code session, 17 November 2026: \"Yes, after merges\", answering \"Approve the Hoffenheim merge once #320, #313, #317 and #318 are merged and deployed?\"",
+  "depends_on": "APPROVE_PRODUCT_TEAM_MERGE_CONTRACT_AND_THRESHOLDS_V1",
+  "approved": {
+    "survivor_team_id": "25a7b6c5-46a6-5d1d-ae31-143e65f213a7",
+    "absorbed_team_id": "1c9a00ff-8955-5a45-9ebf-2cc87be528be",
+    "min_pairs_per_season": 3,
+    "conditions": [
+      "PRs #320, #313, #317 and #318 merged and deployed",
+      "a verified encrypted backup before the apply"
+    ]
+  },
+  "not_approved": {
+    "other_hoffenheim_ids": "96cb84c5-bf2c-59aa-a550-dcc3231ac1c9 and 14986908-5c93-5643-8551-79d5717191a7 need their own decision",
+    "bundesliga_batch": "separate owner decision",
+    "later_batches": "separate owner decision per batch"
+  },
+  "outcome_ref": "docs/evidence/team-merge-hoffenheim-apply-2026-11-18.json"
+}
