@@ -113,17 +113,26 @@ approval, commands or restarts. A launchd job runs one cycle a minute. A file
 lock serializes cycles, and the state, append-only ledger and logs live in
 `.local/release-agent/` of the operating workspace.
 
-Each cycle fetches `main` into a private mirror and records every new
-first-parent commit, so release history is never lost. It deploys the newest
-commit whose required CI checks passed for that exact SHA and marks older
-pending commits superseded. Newer merges queue until the running release
-finishes. GitHub or network outages are recorded and retried. A release
-interrupted by a crash or host restart resumes at its recorded step because
-every step is idempotent.
+Each cycle fetches `main` into a private mirror and records first-parent
+commits. The agent checks the newest push run of `ci.yml` for each eligible
+merged SHA, then checks the required jobs in that run's latest attempt.
+It records the workflow run ID, attempt, check time and result on the release.
+A failed check stays eligible for reconciliation. A queued or running rerun
+is `CI_PENDING`. When it passes, the same release ID resumes automatically.
+The agent waits for GitHub after a temporary outage and rechecks commit identity
+and CI before the first migration or service switch.
+
+The newest validated merge can supersede older pending releases. Once a
+migration or service switch starts, the agent finishes that release or its
+recovery before starting a newer one. A restart during migration checks the
+ledger. If any expected version is still pending, the agent records a migration
+failure and follows the existing recovery procedure. It resumes deployment if
+the ledger proves every expected version landed. State written by this agent
+requires a version-2-aware agent, including for the supervisor's fallback.
 
 | Step | What runs | On failure |
 | --- | --- | --- |
-| CI | Required check runs for the merged SHA (`required_checks`) | Waits while pending; a failed check fails that commit |
+| CI | Latest push workflow attempt and required jobs (`required_checks`) for the exact merged SHA | Records `CI_FAILED` or `CI_PENDING` and checks again next cycle |
 | Prepare | Build-variable check, then `prepare_release.sh` from the mirror; writes `.build/authorization.json` | Missing configuration blocks (`BLOCKED_ENVIRONMENT`); a failed build is set aside and retried with backoff, then fails |
 | Assess | `release_risk` with the merged PR as the code review; migration ledger check; runtime-variable check | Undeclared or understated migrations fail; an unexplained ledger or missing configuration blocks |
 | Backup | Encrypted, checksum-verified release point when migrations exist | Blocks while no destination is reachable or a capacity limit holds |
@@ -169,8 +178,17 @@ response. The comparison shows both archive sizes because restore times also
 depend on archive contents and host load. A checksum-only point, a failed or
 untimed restore, and a point without a comparable earlier rehearsal each have
 an explicit unavailable state. Open a release's details in History to see its
-recorded configuration, migration safety and per-step timings. Admin is read-only
-for releases.
+recorded configuration, migration safety and per-step timings.
+
+Retry is available for failed builds, builds waiting for automatic retry, and
+code-only releases whose previous version was restored and verified. Admin
+queues a request for the same release ID (`POST /v1/admin/releases/retry`).
+The agent accepts each request once under its release lock and runs current CI
+and the regular release steps again. The release stream reports the trigger,
+stage and outcome. A failed migration, failed rollback, unsafe forward
+recovery or blocked safety check displays the reason Retry is unavailable.
+Fix missing prerequisites through their existing procedures. Normal releases
+and CI reruns continue without an Admin action.
 
 ### Environment configuration
 

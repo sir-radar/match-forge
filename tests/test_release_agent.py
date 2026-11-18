@@ -21,6 +21,7 @@ import pytest
 from scripts.release_agent import (
     Agent,
     Block,
+    CIResult,
     Config,
     Git,
     GitHubCLI,
@@ -28,6 +29,7 @@ from scripts.release_agent import (
     check_outcome,
     launchd_jobs,
     wal_rate,
+    write_private,
 )
 from scripts.release_schema_guard import problem
 
@@ -75,12 +77,15 @@ class FakeGitHub:
     def __init__(self) -> None:
         self.status: dict[str, str] = {}
         self.available = True
+        self.attempts: dict[str, int] = {}
 
-    def checks(self, sha: str) -> tuple[str, str]:
+    def checks(self, sha: str) -> CIResult:
         if not self.available:
             raise Retry("GitHub is unavailable; CI status will be checked again.")
         status = self.status.get(sha, "PENDING")
-        return status, f"Deterministic checks: {status.lower()}"
+        return CIResult(
+            status, f"Deterministic checks: {status.lower()}", 1, self.attempts.get(sha, 1)
+        )
 
     def pull_request(self, sha: str) -> dict[str, Any] | None:
         return {"number": 300, "url": f"https://github.com/example/repo/pull/{sha[:4]}"}
@@ -321,11 +326,195 @@ def test_merge_releases_automatically_and_reports_the_running_commit(harness: Ha
 def test_waits_for_ci_and_never_releases_a_failed_commit(harness: Harness) -> None:
     sha = harness.merge(ci="PENDING")
     assert harness.cycle()["running"]["sha"] == harness.origin.baseline
-    assert harness.record(sha)["state"] == "WAITING_CI"
+    assert harness.record(sha)["state"] == "CI_PENDING"
     harness.github.status[sha] = "FAILURE"
     harness.cycle()
-    assert harness.record(sha)["state"] == "FAILED" and harness.record(sha)["gates"]["ci"] == "FAIL"
+    assert (
+        harness.record(sha)["state"] == "CI_FAILED" and harness.record(sha)["gates"]["ci"] == "FAIL"
+    )
     assert harness.builder.calls == [harness.origin.baseline]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_failed_ci_recovers_same_record_after_pending_rerun(harness: Harness, legacy: bool) -> None:
+    sha = harness.merge(ci="FAILURE")
+    harness.cycle()
+    failed = harness.record(sha)
+    if legacy:
+        agent = harness.agent()
+        state = agent.load()
+        state["schema_version"] = 1
+        record = next(r for r in state["releases"] if r["sha"] == sha)
+        record.update(state="FAILED", finished_at=failed["updated_at"])
+        write_private(agent.state_path, state)
+
+    harness.github.status[sha] = "PENDING"
+    harness.github.attempts[sha] = 2
+    harness.cycle()
+    pending = harness.record(sha)
+    assert pending["state"] == "CI_PENDING"
+    assert pending["ci_workflow"]["attempt"] == 2
+    assert harness.builder.calls == [harness.origin.baseline]
+
+    # A stale API replica must not authorize the previous attempt.
+    harness.github.attempts[sha] = 1
+    harness.github.status[sha] = "SUCCESS"
+    harness.cycle()
+    assert harness.record(sha)["state"] == "CI_PENDING"
+    harness.github.attempts[sha] = 2
+    assert harness.cycle()["running"]["sha"] == sha
+    deployed = harness.record(sha)
+    assert deployed["release_id"] == failed["release_id"]
+    assert deployed["retry"]["trigger"] == "CI_RERUN"
+    assert [r["sha"] for r in harness.state()["releases"]].count(sha) == 1
+    harness.cycle()
+    assert harness.builder.calls.count(sha) == 1
+
+
+def test_earlier_ci_rerun_does_not_displace_newer_release(harness: Harness) -> None:
+    first = harness.merge(ci="FAILURE")
+    harness.cycle()
+    second = harness.merge()
+    assert harness.cycle()["running"]["sha"] == second
+    harness.github.status[first] = "SUCCESS"
+    assert harness.cycle()["running"]["sha"] == second
+    assert harness.record(first)["state"] == "SUPERSEDED"
+    assert first not in harness.builder.calls
+
+
+def queue_admin_retry(harness: Harness, sha: str, token: str) -> None:
+    requests = harness.config.state_dir / "requests"
+    requests.mkdir(exist_ok=True)
+    write_private(
+        requests / f"release-retry-{token}.json",
+        {
+            "sha": sha,
+            "release_id": harness.record(sha)["release_id"],
+            "request_id": token,
+            "requested_at": harness.now.isoformat(),
+        },
+    )
+
+
+def test_admin_retry_survives_restart_and_revalidates_ci(harness: Harness) -> None:
+    sha = harness.merge()
+    harness.builder.failures[sha] = harness.config.max_attempts
+    for _ in range(harness.config.max_attempts):
+        harness.now += timedelta(hours=1)
+        harness.cycle()
+    failed = harness.record(sha)
+    assert failed["state"] == "FAILED"
+    token = failed["retry_action"]["token"]
+    queue_admin_retry(harness, sha, token)
+
+    harness.github.available = False
+    assert harness.cycle()["running"]["sha"] == harness.origin.baseline
+    assert harness.record(sha)["state"] == "RETRYING"
+    queue_admin_retry(harness, sha, token)  # Replay after the write and before acknowledgement.
+    harness.github.available = True
+    harness.github.status[sha] = "PENDING"
+    harness.github.attempts[sha] = 2
+    harness.cycle()
+    assert harness.record(sha)["state"] == "CI_PENDING"
+    harness.github.status[sha] = "SUCCESS"
+    assert harness.cycle()["running"]["sha"] == sha
+    deployed = harness.record(sha)
+    assert deployed["release_id"] == failed["release_id"]
+    assert deployed["retry"]["request_id"] == token
+    assert [e["event"] for e in deployed["events"]].count("RETRY_REQUESTED") == 1
+
+
+def test_admin_retry_after_verified_code_only_rollback(harness: Harness) -> None:
+    sha = harness.merge()
+    harness.services.broken.add(("api", sha))
+    harness.cycle()
+    rolled_back = harness.record(sha)
+    assert rolled_back["state"] == "ROLLED_BACK"
+    queue_admin_retry(harness, sha, rolled_back["retry_action"]["token"])
+    harness.services.broken.clear()
+    assert harness.cycle()["running"]["sha"] == sha
+    assert harness.record(sha)["gates"]["migration"] == "NOT_REQUIRED"
+    assert harness.database.migrations == []
+
+
+def test_ci_rerun_does_not_bypass_backup_or_restore(harness: Harness) -> None:
+    sha = harness.merge(
+        {"infrastructure/migrations/202611200100_example.sql": INCOMPATIBLE}, ci="FAILURE"
+    )
+    harness.cycle()
+    harness.github.status[sha] = "SUCCESS"
+    harness.github.attempts[sha] = 2
+    harness.backups.available = False
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED"
+    assert record["gates"]["ci"] == "PASS"
+    assert record["gates"]["backup"] == "BLOCKED"
+    assert "token" not in record["retry_action"]
+    queue_admin_retry(harness, sha, "a" * 32)
+    assert harness.cycle()["running"]["sha"] == harness.origin.baseline
+    assert harness.database.migrations == []
+
+
+def test_ci_is_rechecked_after_build_before_any_deployment(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = harness.merge()
+    prepare = harness.builder.prepare
+
+    def start_rerun(*args: Any) -> Path:
+        release = prepare(*args)
+        harness.github.status[sha] = "PENDING"
+        harness.github.attempts[sha] = 2
+        return release
+
+    monkeypatch.setattr(harness.builder, "prepare", start_rerun)
+    assert harness.cycle()["running"]["sha"] == harness.origin.baseline
+    assert harness.record(sha)["state"] == "CI_PENDING"
+    harness.github.status[sha] = "SUCCESS"
+    assert harness.cycle()["running"]["sha"] == sha
+    assert harness.builder.calls.count(sha) == 1
+
+
+def test_interrupted_migration_with_pending_ledger_never_replays(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = harness.merge({"infrastructure/migrations/202611200100_example.sql": INCOMPATIBLE})
+    called = []
+
+    def interrupt(release: Path) -> None:
+        called.append(release)
+        raise RuntimeError("host interrupted during Goose")
+
+    monkeypatch.setattr(harness.database, "migrate", interrupt)
+    with pytest.raises(RuntimeError, match="host interrupted"):
+        harness.agent().cycle()
+    assert harness.cycle()["running"]["sha"] == harness.origin.baseline
+    record = harness.record(sha)
+    assert record["state"] == "FAILED"
+    assert record["gates"]["migration"] == "FAIL"
+    assert "pending versions" in record["outcome"]
+    assert "token" not in record["retry_action"]
+    assert len(called) == 1
+
+
+def test_restart_after_applied_migration_uses_ledger_without_repeating(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = harness.merge({"infrastructure/migrations/202611200100_example.sql": INCOMPATIBLE})
+    migrate = harness.database.migrate
+
+    def crash_after_commit(release: Path) -> None:
+        migrate(release)
+        raise RuntimeError("host interrupted after Goose")
+
+    monkeypatch.setattr(harness.database, "migrate", crash_after_commit)
+    with pytest.raises(RuntimeError, match="host interrupted"):
+        harness.agent().cycle()
+    harness.github.available = False
+    assert harness.cycle()["running"]["sha"] == sha
+    assert harness.database.migrations == [sha]
+    assert harness.record(sha)["gates"]["migration"] == "PASS"
 
 
 def test_concurrent_merges_release_latest_validated_commit_and_keep_history(
@@ -336,7 +525,7 @@ def test_concurrent_merges_release_latest_validated_commit_and_keep_history(
     state = harness.cycle()
     assert state["running"]["sha"] == second
     assert harness.record(first)["state"] == "SUPERSEDED"
-    assert harness.record(third)["state"] == "WAITING_CI"
+    assert harness.record(third)["state"] == "CI_PENDING"
     harness.github.status[third] = "SUCCESS"
     assert harness.cycle()["running"]["sha"] == third
     assert [r["sha"] for r in harness.state()["releases"]] == [
@@ -530,6 +719,52 @@ def test_github_cli_retries_dropped_connections(monkeypatch: pytest.MonkeyPatch)
     assert len(calls) == GitHubCLI.attempts
 
 
+def test_github_uses_latest_push_run_and_jobs_from_its_exact_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sha = "a" * 40
+    workflow = {
+        "id": 44214588113,
+        "run_number": 42,
+        "run_attempt": 2,
+        "status": "queued",
+        "head_sha": sha,
+        "head_branch": "main",
+        "event": "push",
+    }
+    other = {**workflow, "id": 44214588114, "run_number": 43, "event": "pull_request"}
+    check = {
+        "id": 1,
+        "name": "Deterministic checks",
+        "status": "completed",
+        "conclusion": "success",
+        "head_sha": sha,
+        "run_id": workflow["id"],
+    }
+    jobs = [{**check, "head_sha": "b" * 40}]
+    calls = []
+
+    def api(path: str) -> dict[str, Any]:
+        calls.append(path)
+        if "/workflows/ci.yml/runs?" in path:
+            return {"workflow_runs": [other, workflow]}
+        if "/jobs?" in path:
+            assert f"/runs/{workflow['id']}/attempts/2/jobs?" in path
+            return {"jobs": jobs}
+        return workflow
+
+    github = GitHubCLI("owner/repo", ("Deterministic checks",))
+    monkeypatch.setattr(github, "api", api)
+    assert github.checks(sha).status == "PENDING"
+    assert len(calls) == 1
+    workflow["status"] = "completed"
+    assert github.checks(sha).status == "PENDING"
+    jobs.append(check)
+    assert github.checks(sha) == CIResult(
+        "SUCCESS", "1 required check(s) passed.", workflow["id"], 2
+    )
+
+
 def test_check_outcome_uses_latest_run_and_required_names() -> None:
     runs = [
         {"id": 1, "name": "Deterministic checks", "status": "completed", "conclusion": "failure"},
@@ -564,7 +799,7 @@ def test_schema_guard_rejects_pending_and_unknown_migrations() -> None:
 def test_backup_maintenance_runs_only_between_releases(harness: Harness) -> None:
     sha = harness.merge(ci="PENDING")
     harness.cycle()
-    assert harness.record(sha)["state"] == "WAITING_CI" and harness.backups.maintained == [False]
+    assert harness.record(sha)["state"] == "CI_PENDING" and harness.backups.maintained == [False]
     harness.github.status[sha] = "SUCCESS"
     harness.cycle()
     harness.cycle()
