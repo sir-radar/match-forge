@@ -381,10 +381,10 @@ def test_native_archive_crosswalk_preview_requires_origin_country_and_original_b
                 target_snapshot,
             ),
         )
-        assert (
-            admit_provider_mappings(c, tmp_path, target_provider)[0]["disposition"]
-            == "ORIGIN_ANCHOR"
-        )
+        decisions = admit_provider_mappings(c, tmp_path, target_provider, target_snapshot)
+        assert [(d["provider_id"], d["disposition"]) for d in decisions] == [
+            (target_identifier, "ORIGIN_ANCHOR")
+        ]
         native_store = HistoricalBackfillStore(
             c, "api_football", "Synthetic native", "test-crosswalk", data_root=tmp_path
         )

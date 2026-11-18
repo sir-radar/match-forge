@@ -17,10 +17,9 @@ import psycopg
 import pytest
 
 from tests.integration import test_live_context as live
+from tests.integration.test_remediation_browser import browser_addresses
 from tests.integration.test_team_identity_correction import isolated_database
 
-API = "127.0.0.1:58083"
-WEB_ORIGIN = "http://127.0.0.1:3009"
 ROUNDS = int(os.environ.get("MATCHFORGE_LIVE_EVENTS_ROUNDS", "5"))
 RUN = "00000000-0000-4000-8000-0000000000e4"
 
@@ -29,10 +28,12 @@ class Api:
     """The real Go API on a disposable database, restartable on the same port."""
 
     def __init__(self, database: str, log: Path) -> None:
+        address, self.web_port = browser_addresses()
+        self.backend = f"http://{address}"
         self.env = os.environ | {
             "DATABASE_URL": database,
-            "API_ADDR": API,
-            "WEB_ORIGIN": WEB_ORIGIN,
+            "API_ADDR": address,
+            "WEB_ORIGIN": f"http://127.0.0.1:{self.web_port}",
             "MATCHFORGE_REPO_ROOT": str(Path.cwd()),
             "MATCHFORGE_OPERATIONAL_SYNC_INTERVAL": "0",
             "MATCHFORGE_HISTORY_SYNC_ENABLED": "false",
@@ -57,7 +58,7 @@ class Api:
         while time.monotonic() < deadline:
             assert self.process.poll() is None, self.log.read_text()
             try:
-                with urllib.request.urlopen(f"http://{API}/healthz", timeout=1):
+                with urllib.request.urlopen(f"{self.backend}/healthz", timeout=1):
                     return
             except (urllib.error.URLError, TimeoutError):
                 time.sleep(0.05)
@@ -75,12 +76,13 @@ class Api:
         self.process = None
 
 
-def _wait(signals: Path, name: str, timeout: float = 90) -> None:
-    deadline = time.monotonic() + timeout
+def _wait(signals: Path, name: str, cancelled: threading.Event) -> None:
+    deadline = time.monotonic() + 90
     while not (signals / f"{name}.ready").exists():
         if time.monotonic() > deadline:
             raise TimeoutError(f"browser never reached {name}")
-        time.sleep(0.02)
+        if cancelled.wait(0.02):
+            raise RuntimeError("browser run ended while waiting for a signal")
 
 
 def _commit(database: str, query: str, *args: object) -> float:
@@ -89,17 +91,19 @@ def _commit(database: str, query: str, *args: object) -> float:
     return time.time() * 1000
 
 
-def _drive(database: str, signals: Path, api: Api, committed: dict[str, float]) -> None:
+def _drive(
+    database: str, signals: Path, api: Api, committed: dict[str, float], cancelled: threading.Event
+) -> None:
     fixture = str(live.FIXTURE)
     result = """UPDATE football.product_fixtures SET status='FINISHED',home_score=%s,away_score=%s,
         result_score_basis='REGULATION_90' WHERE fixture_id=%s"""
     for round_number in range(1, ROUNDS + 1):
-        _wait(signals, f"result-{round_number}")
+        _wait(signals, f"result-{round_number}", cancelled)
         name = f"result-{round_number}"
         committed[name] = _commit(database, result, round_number + 1, 1, fixture)
         (signals / f"result-{round_number}.done").touch()
     # The API restarts while a correction commits; the open page must replay it.
-    _wait(signals, "restart")
+    _wait(signals, "restart", cancelled)
     api.stop()
     _commit(database, result, 9, 9, fixture)
     api.start()
@@ -115,14 +119,14 @@ def _drive(database: str, signals: Path, api: Api, committed: dict[str, float]) 
             WHERE run_id=%s""",
     }
     for name, query in steps.items():
-        _wait(signals, name)
+        _wait(signals, name, cancelled)
         _commit(database, query, RUN)
         (signals / f"{name}.done").touch()
 
 
-def _stream_until_change(checkpoint: str, timeout: float = 10) -> dict[str, Any]:
+def _stream_until_change(backend: str, checkpoint: str, timeout: float = 10) -> dict[str, Any]:
     query = urllib.parse.urlencode({"scopes": "fixtures:2030-01-01", "checkpoint": checkpoint})
-    with urllib.request.urlopen(f"http://{API}/v1/events?{query}", timeout=timeout) as response:
+    with urllib.request.urlopen(f"{backend}/v1/events?{query}", timeout=timeout) as response:
         event = ""
         for raw in response:
             line = raw.decode().rstrip("\n")
@@ -152,20 +156,21 @@ def test_committed_changes_reach_open_pages_without_polling(live_fixture, tmp_pa
     signals = tmp_path / "signals"
     signals.mkdir()
     api = Api(live_fixture, tmp_path / "api.log")
-    api.start()
     committed: dict[str, float] = {}
     failure: list[BaseException] = []
+    cancelled = threading.Event()
 
     def drive() -> None:
         try:
-            _drive(live_fixture, signals, api, committed)
+            _drive(live_fixture, signals, api, committed, cancelled)
         except BaseException as error:  # surfaced after the browser run
             failure.append(error)
 
     driver = threading.Thread(target=drive, daemon=True)
-    driver.start()
     try:
-        backend = f"http://{API}"
+        api.start()
+        driver.start()
+        backend = api.backend
         result = subprocess.run(
             [
                 *("pnpm", "exec", "playwright", "test", "live-events-backend.spec.ts"),
@@ -176,6 +181,7 @@ def test_committed_changes_reach_open_pages_without_polling(live_fixture, tmp_pa
             | {
                 "MATCHFORGE_LIVE_EVENTS_BACKEND": backend,
                 "MATCHFORGE_REMEDIATION_BACKEND": backend,
+                "PLAYWRIGHT_WEB_PORT": api.web_port,
                 "MATCHFORGE_LIVE_EVENTS_SIGNALS": str(signals),
                 "MATCHFORGE_LIVE_EVENTS_ROUNDS": str(ROUNDS),
             },
@@ -219,9 +225,12 @@ def test_committed_changes_reach_open_pages_without_polling(live_fixture, tmp_pa
                 "UPDATE football.product_fixtures SET home_score=4 WHERE fixture_id=%s",
                 (live.FIXTURE,),
             )
-        change = _stream_until_change(f"v1;fixtures:2030-01-01={head}")
+        change = _stream_until_change(backend, f"v1;fixtures:2030-01-01={head}")
         assert change["entity_id"] == str(live.FIXTURE)
         assert change["offset"] == head + 1
         assert change["payload"]["home_score"] == 4
     finally:
+        cancelled.set()
+        if driver.ident is not None:
+            driver.join()
         api.stop()

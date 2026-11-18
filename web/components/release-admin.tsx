@@ -144,9 +144,11 @@ function BackupTimeline({ point }: { point: ReleaseBackupPoint }) {
     <h3>Release point</h3>
     <dl className="grid gap-3 sm:grid-cols-3">
       <div><dt>Dump and encrypted upload</dt><dd>{seconds(timings.dump_and_upload_seconds)}{point.bytes !== undefined && ` · ${gb(point.bytes)}`}</dd></div>
-      <div><dt>Checksum verification</dt><dd>{timings.stage_and_checksum_seconds !== undefined ? `${seconds(timings.stage_and_checksum_seconds)} · one read, staged for restore` : seconds(timings.checksum_read_seconds)}</dd></div>
+      <div><dt>{timings.checksum_read_seconds !== undefined && timings.archive_list_seconds === undefined ? "Checksum and archive listing" : "Checksum verification"}</dt><dd>{timings.stage_and_checksum_seconds !== undefined ? `${seconds(timings.stage_and_checksum_seconds)} · one read, staged for restore` : seconds(timings.checksum_read_seconds)}</dd></div>
       {timings.archive_list_seconds !== undefined && <div><dt>Archive listing</dt><dd>{seconds(timings.archive_list_seconds)}</dd></div>}
       {rehearsal && <div><dt>Restore rehearsal</dt><dd><RehearsalTiming rehearsal={rehearsal} /></dd></div>}
+      {timings.cleanup_seconds !== undefined && <div><dt>Staging and stale resource cleanup</dt><dd>{seconds(timings.cleanup_seconds)}</dd></div>}
+      {timings.retention_and_copy_seconds !== undefined && <div><dt>Retention and backup copies</dt><dd>{seconds(timings.retention_and_copy_seconds)}</dd></div>}
     </dl>
     {plan?.reason && <p>Serial restore used: {plan.reason}</p>}
     {rehearsal?.fallback && <p>{rehearsal.fallback}</p>}
