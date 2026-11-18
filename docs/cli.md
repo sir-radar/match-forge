@@ -215,6 +215,30 @@ recovery keeps that reason separate from score qualification. The audit uses
 refusals from the same provider that checked the retained observation or a
 later one.
 
+Two read-only commands support canonical-team merges (contract
+`ProductTeamMergeV1`, table `football.product_team_merge_decisions`):
+
+- `team-duplicate-census --min-shared N` counts eligible history rows that
+  record one match twice under different team IDs: same competition, exact kickoff
+  and score, a different source provider and no shared team ID. A team-ID pair
+  sharing at least `N` such matches is a candidate. `consistent_fixture_pairs`
+  counts pairs whose home and away IDs are both candidates; it is the metric to
+  drive to zero.
+- `team-merge-preview --survivor ID --absorbed ID --min-pairs-per-season N`
+  prints the evidence a merge decision must carry, its gate result and its impact.
+  The gate fails on a score or side conflict, a meeting between the two IDs, a
+  provider that maps them to different club IDs, or a competition season (July to
+  June by kickoff) with fewer than `N` exact pairs. A season where one side has
+  fewer than `N` fixtures needs all of them paired. Each pair keeps the survivor's
+  copy unless only the absorbed copy is eligible history. The exit status is 3
+  when the gate fails.
+
+Both thresholds are owner decisions and have no defaults. Neither command writes
+anything. A merge decision is append-only, resolves at its knowledge time through
+`football.product_team_merge_at`, refuses chains and is undone only by a later
+`REVERSED` decision. No product reader resolves through it yet, and there is no
+apply command.
+
 Rivalry maintenance (`uv run --locked python -m football.product.cli
 rivalry-maintenance`) imports `data/rivalries/registry-v1.json` (or `--registry PATH`),
 when the last completed discovery is a week old nominates and verifies candidates

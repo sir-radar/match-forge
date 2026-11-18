@@ -1,0 +1,445 @@
+"""Read-only evidence for canonical-team merges (ProductTeamMergeV1).
+
+One real club can hold two canonical team IDs: a historical one (openfootball,
+Football-Data.co.uk) and an operational one (API-Football, FotMob). Each ID sees
+each match once, but the club's form is split and competition aggregates count the
+match twice. ``football.product_team_merge_decisions`` records a merge append-only;
+this module never writes it. It measures the duplication (``census``) and builds the
+evidence and gate result a merge decision must carry (``preview``).
+
+The gate thresholds are inputs, not defaults: they are an owner decision and must be
+fixed before a census or preview is used to justify a merge.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import psycopg
+from psycopg import Connection
+from psycopg.rows import dict_row
+
+CONTRACT = "ProductTeamMergeV1"
+
+# Eligible history rows recording one real match twice: same competition, exact
+# kickoff and score, different source provider, and no shared team ID.
+_HISTORY_PAIRS = """
+SELECT a.fixture_id AS left_fixture,b.fixture_id AS right_fixture,a.competition_id,
+       a.home_team_id AS left_home,b.home_team_id AS right_home,
+       a.away_team_id AS left_away,b.away_team_id AS right_away
+FROM football.product_team_match_history a
+JOIN football.product_team_match_history b
+  ON b.competition_id=a.competition_id AND b.kickoff_at=a.kickoff_at
+ AND b.fixture_id>a.fixture_id
+ AND (b.home_goals,b.away_goals) IS NOT DISTINCT FROM (a.home_goals,a.away_goals)
+ AND b.source_provider_code<>a.source_provider_code
+WHERE a.home_team_id NOT IN (b.home_team_id,b.away_team_id)
+  AND a.away_team_id NOT IN (b.home_team_id,b.away_team_id)
+"""
+
+
+def _sha256(value: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()
+    ).hexdigest()
+
+
+def census(connection: Connection[Any], min_shared: int) -> dict[str, Any]:
+    """Count same-match history pairs and the team-ID pairs that explain them.
+
+    A pair whose home IDs and away IDs each co-occur in at least ``min_shared``
+    pairs is a consistent duplicate; the rest are coincidences of kickoff and score
+    (two 1-1 draws at the same time in one league) or need review. The metric to
+    drive to zero is ``consistent_fixture_pairs``.
+    """
+    if min_shared < 2:
+        raise ValueError("min_shared must be at least 2")
+    rows = connection.execute(_HISTORY_PAIRS).fetchall()
+    sides: Counter[tuple[UUID, UUID]] = Counter()
+    for *_ids, lh, rh, la, ra in rows:
+        sides[(min(lh, rh), max(lh, rh))] += 1
+        sides[(min(la, ra), max(la, ra))] += 1
+    consistent = 0
+    by_competition: Counter[str] = Counter()
+    for _l, _r, competition, lh, rh, la, ra in rows:
+        if (
+            sides[(min(lh, rh), max(lh, rh))] >= min_shared
+            and sides[(min(la, ra), max(la, ra))] >= min_shared
+        ):
+            consistent += 1
+            by_competition[str(competition)] += 1
+    candidates = sorted(
+        ((pair, n) for pair, n in sides.items() if n >= min_shared), key=lambda item: -item[1]
+    )
+    names = _team_names(connection, {team for pair, _ in candidates for team in pair})
+    # A club with three or more IDs appears in several pairs; every ID then merges
+    # into one survivor, because merge chains are refused.
+    membership = Counter(team for pair, _ in candidates for team in pair)
+    return {
+        "contract": CONTRACT,
+        "thresholds": {"min_shared_pairs": min_shared},
+        "same_match_pairs": len(rows),
+        "consistent_fixture_pairs": consistent,
+        "unexplained_fixture_pairs": len(rows) - consistent,
+        "candidate_team_pairs": len(candidates),
+        "teams_in_several_candidate_pairs": sum(1 for n in membership.values() if n > 1),
+        "consistent_pairs_by_competition": dict(by_competition.most_common()),
+        "candidates": [
+            {
+                "teams": [str(left), str(right)],
+                "names": [names.get(left), names.get(right)],
+                "shared_pairs": n,
+            }
+            for (left, right), n in candidates
+        ],
+    }
+
+
+def _team_names(connection: Connection[Any], teams: set[UUID]) -> dict[UUID, str]:
+    if not teams:
+        return {}
+    return dict(
+        connection.execute(
+            "SELECT team_id,name FROM football.product_teams WHERE team_id=ANY(%s)",
+            (list(teams),),
+        ).fetchall()
+    )
+
+
+def _providers(connection: Connection[Any], team: UUID) -> dict[str, list[str]]:
+    found: dict[str, list[str]] = defaultdict(list)
+    for code, provider_team_id in connection.execute(
+        """SELECT p.code,m.provider_team_id FROM football.team_provider_mappings m
+           JOIN football.providers p ON p.id=m.provider_id
+           WHERE m.team_id=%s AND m.valid_to IS NULL ORDER BY 1,2""",
+        (team,),
+    ).fetchall():
+        found[code].append(provider_team_id)
+    return dict(found)
+
+
+_PAIR_FIXTURES = """
+WITH absorbed AS (
+    SELECT f.*,f.home_team_id=%(absorbed)s AS is_home,
+           CASE WHEN f.home_team_id=%(absorbed)s THEN f.away_team_id ELSE f.home_team_id END
+               AS opponent
+    FROM football.product_fixtures f
+    WHERE %(absorbed)s IN (f.home_team_id,f.away_team_id)
+), survivor AS (
+    SELECT f.*,f.home_team_id=%(survivor)s AS is_home,
+           CASE WHEN f.home_team_id=%(survivor)s THEN f.away_team_id ELSE f.home_team_id END
+               AS opponent
+    FROM football.product_fixtures f
+    WHERE %(survivor)s IN (f.home_team_id,f.away_team_id)
+)
+SELECT a.fixture_id AS absorbed_fixture,s.fixture_id AS survivor_fixture,
+       a.competition_id,a.kickoff_at,
+       a.status AS absorbed_status,s.status AS survivor_status,
+       a.home_score AS absorbed_home,a.away_score AS absorbed_away,
+       s.home_score AS survivor_home,s.away_score AS survivor_away,
+       a.is_home=s.is_home AS same_side,a.opponent AS absorbed_opponent,
+       s.opponent AS survivor_opponent,
+       EXISTS (SELECT 1 FROM football.product_team_match_history h
+               WHERE h.fixture_id=a.fixture_id) AS absorbed_in_history,
+       EXISTS (SELECT 1 FROM football.product_team_match_history h
+               WHERE h.fixture_id=s.fixture_id) AS survivor_in_history
+FROM absorbed a
+JOIN survivor s ON s.competition_id=a.competition_id AND s.kickoff_at=a.kickoff_at
+ORDER BY a.kickoff_at,a.fixture_id
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class _PairOutcome:
+    record: dict[str, Any]
+    failures: tuple[str, ...]
+    exact: bool
+    ineligible: dict[str, str] | None
+
+
+def _classify_pair(pair: dict[str, Any]) -> _PairOutcome:
+    """Gate findings for one paired fixture and the history row it would retire.
+
+    The survivor's copy is the representative, so the merged club keeps its own
+    fixture, unless only the absorbed copy is eligible history: a merge never leaves a
+    match without an eligible copy.
+    """
+    fixture = pair["absorbed_fixture"]
+    scored = pair["absorbed_home"] is not None and pair["survivor_home"] is not None
+    same_score = (pair["absorbed_home"], pair["absorbed_away"]) == (
+        pair["survivor_home"],
+        pair["survivor_away"],
+    )
+    failures: list[str] = []
+    if not pair["same_side"]:
+        failures.append(f"SIDE_CONFLICT:{fixture}")
+    if scored and not same_score:
+        failures.append(f"SCORE_CONFLICT:{fixture}")
+    if pair["absorbed_in_history"] and not pair["survivor_in_history"]:
+        representative, member = fixture, pair["survivor_fixture"]
+        member_in_history = False
+    else:
+        representative, member = pair["survivor_fixture"], fixture
+        member_in_history = pair["absorbed_in_history"]
+    record = {
+        "absorbed_fixture_id": str(fixture),
+        "survivor_fixture_id": str(pair["survivor_fixture"]),
+        "competition_id": str(pair["competition_id"]),
+        "kickoff_at": pair["kickoff_at"].isoformat(),
+        "season": football_season(pair["kickoff_at"]),
+        "status": [pair["absorbed_status"], pair["survivor_status"]],
+        "score": [
+            [pair["absorbed_home"], pair["absorbed_away"]],
+            [pair["survivor_home"], pair["survivor_away"]],
+        ],
+        "same_side": pair["same_side"],
+        "in_history": [pair["absorbed_in_history"], pair["survivor_in_history"]],
+        "representative_fixture_id": str(representative),
+    }
+    return _PairOutcome(
+        record,
+        tuple(failures),
+        bool(pair["same_side"]) and (same_score or not scored),
+        {"fixture_id": str(member), "representative_fixture_id": str(representative)}
+        if member_in_history
+        else None,
+    )
+
+
+def _season_report(
+    seasons: list[dict[str, Any]], per_season: Counter[tuple[str, str]], minimum: int
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Exact pairs in every competition season where both IDs have fixtures.
+
+    A season needs ``minimum`` exact pairs, or every fixture of the side with fewer
+    fixtures paired when that side has fewer than ``minimum`` (a short cup run).
+    """
+    failures: list[str] = []
+    season_report = []
+    for row in seasons:
+        key = (row["competition_id"], row["season"])
+        exact = per_season.get(key, 0)
+        required = min(minimum, row["survivor_fixtures"], row["absorbed_fixtures"])
+        season_report.append({**row, "exact_pairs": exact, "required_pairs": required})
+        if exact < required:
+            failures.append(f"SEASON_BELOW_THRESHOLD:{key[0]}:{key[1]}:{exact}")
+    return season_report, failures
+
+
+def preview(
+    connection: Connection[Any], survivor: UUID, absorbed: UUID, min_pairs_per_season: int
+) -> dict[str, Any]:
+    """Evidence, gate result and impact of merging ``absorbed`` into ``survivor``.
+
+    Read-only. The gate passes only when every condition of the plan holds:
+    paired fixtures exist; every overlapping season has at least
+    ``min_pairs_per_season`` exact pairs; no pair conflicts on score or side; no
+    provider maps the two IDs to different club IDs; and the two IDs never meet.
+    """
+    if survivor == absorbed:
+        raise ValueError("survivor and absorbed must differ")
+    if min_pairs_per_season < 1:
+        raise ValueError("min_pairs_per_season must be at least 1")
+    params = {"survivor": survivor, "absorbed": absorbed}
+    with connection.cursor(row_factory=dict_row) as cursor:
+        pairs = cursor.execute(_PAIR_FIXTURES, params).fetchall()
+    seasons = _season_rows(connection, params)
+    meetings = connection.execute(
+        """SELECT count(*) FROM football.product_fixtures
+           WHERE (home_team_id,away_team_id) IN ((%(survivor)s,%(absorbed)s),
+                                                 (%(absorbed)s,%(survivor)s))""",
+        params,
+    ).fetchone()
+    providers = {
+        "survivor": _providers(connection, survivor),
+        "absorbed": _providers(connection, absorbed),
+    }
+    provider_conflicts = sorted(
+        code
+        for code in set(providers["survivor"]) & set(providers["absorbed"])
+        if set(providers["survivor"][code]) != set(providers["absorbed"][code])
+    )
+
+    failures: list[str] = []
+    records: list[dict[str, Any]] = []
+    per_season: Counter[tuple[str, str]] = Counter()
+    split_opponents: Counter[tuple[UUID, UUID]] = Counter()
+    eligibility_changes: list[dict[str, Any]] = []
+    for pair in pairs:
+        outcome = _classify_pair(pair)
+        records.append(outcome.record)
+        failures.extend(outcome.failures)
+        if outcome.exact:
+            per_season[(str(pair["competition_id"]), football_season(pair["kickoff_at"]))] += 1
+        if pair["absorbed_opponent"] != pair["survivor_opponent"]:
+            split_opponents[(pair["survivor_opponent"], pair["absorbed_opponent"])] += 1
+        if outcome.ineligible is not None:
+            eligibility_changes.append(outcome.ineligible)
+    if not pairs:
+        failures.append("NO_PAIRED_FIXTURES")
+    if meetings is not None and meetings[0]:
+        failures.append(f"TEAMS_MEET:{meetings[0]}")
+    failures.extend(f"PROVIDER_ID_CONFLICT:{code}" for code in provider_conflicts)
+    season_report, season_failures = _season_report(seasons, per_season, min_pairs_per_season)
+    failures.extend(season_failures)
+
+    impact = _impact(connection, survivor, absorbed)
+    names = _team_names(
+        connection, {survivor, absorbed} | {team for pair in split_opponents for team in pair}
+    )
+    evidence: dict[str, Any] = {
+        "contract": CONTRACT,
+        "survivor_team_id": str(survivor),
+        "absorbed_team_id": str(absorbed),
+        "names": {"survivor": names.get(survivor), "absorbed": names.get(absorbed)},
+        "thresholds": {"min_pairs_per_season": min_pairs_per_season},
+        "providers": providers,
+        "gate": {"passed": not failures, "failures": sorted(set(failures))},
+        "seasons": season_report,
+        "pairs": records,
+    }
+    return {
+        "evidence": evidence,
+        "evidence_sha256": _sha256(evidence),
+        "impact": {
+            **impact,
+            "history_rows_becoming_ineligible": eligibility_changes,
+            "split_opponents": [
+                {
+                    "survivor_side": str(left),
+                    "absorbed_side": str(right),
+                    "names": [names.get(left), names.get(right)],
+                    "pairs": n,
+                }
+                for (left, right), n in split_opponents.most_common()
+            ],
+        },
+    }
+
+
+def football_season(kickoff: datetime) -> str:
+    """July-June football year of a kickoff, for example ``2024-25``.
+
+    Many retained season rows carry no dates, so the gate buckets by kickoff. A
+    calendar-year league is split into two buckets, which only makes the gate stricter.
+    """
+    start = kickoff.year if kickoff.month >= 7 else kickoff.year - 1
+    return f"{start}-{(start + 1) % 100:02d}"
+
+
+def _season_rows(connection: Connection[Any], params: dict[str, Any]) -> list[dict[str, Any]]:
+    """Fixture counts per competition and football year in which both IDs play."""
+    counts: dict[tuple[str, str], dict[str, int]] = defaultdict(
+        lambda: {"survivor": 0, "absorbed": 0}
+    )
+    for role in ("survivor", "absorbed"):
+        for competition, kickoff in connection.execute(
+            """SELECT competition_id,kickoff_at FROM football.product_fixtures
+               WHERE %(team)s IN (home_team_id,away_team_id)""",
+            {"team": params[role]},
+        ).fetchall():
+            counts[(str(competition), football_season(kickoff))][role] += 1
+    return [
+        {
+            "competition_id": key[0],
+            "season": key[1],
+            "survivor_fixtures": value["survivor"],
+            "absorbed_fixtures": value["absorbed"],
+        }
+        for key, value in sorted(counts.items(), key=lambda item: (item[0][1], item[0][0]))
+        if value["survivor"] and value["absorbed"]
+    ]
+
+
+def _impact(connection: Connection[Any], survivor: UUID, absorbed: UUID) -> dict[str, Any]:
+    counts = {}
+    for role, team in (("survivor", survivor), ("absorbed", absorbed)):
+        fixtures, history, forecasts = connection.execute(
+            """SELECT count(*),
+                      count(*) FILTER (WHERE EXISTS (
+                          SELECT 1 FROM football.product_team_match_history h
+                          WHERE h.fixture_id=f.fixture_id)),
+                      (SELECT count(*) FROM football.product_prematch_forecasts pf
+                       JOIN football.product_fixtures x ON x.fixture_id=pf.fixture_id
+                       WHERE %(team)s IN (x.home_team_id,x.away_team_id))
+               FROM football.product_fixtures f
+               WHERE %(team)s IN (f.home_team_id,f.away_team_id)""",
+            {"team": team},
+        ).fetchone() or (0, 0, 0)
+        counts[role] = {"fixtures": fixtures, "history_rows": history, "forecasts": forecasts}
+    return {"teams": counts}
+
+
+def add_census_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--min-shared",
+        type=int,
+        required=True,
+        help="pairs a team-ID pair must share to count as a duplicate (owner threshold)",
+    )
+    parser.add_argument("--output", type=Path, help="write the full census JSON here")
+
+
+def add_preview_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--survivor", type=UUID, required=True)
+    parser.add_argument("--absorbed", type=UUID, required=True)
+    parser.add_argument(
+        "--min-pairs-per-season",
+        type=int,
+        required=True,
+        help="exact pairs every overlapping season needs (owner threshold)",
+    )
+    parser.add_argument("--output", type=Path, help="write the full preview JSON here")
+
+
+def _read_only(url: str) -> Connection[Any]:
+    connection = psycopg.connect(url)
+    connection.read_only = True
+    return connection
+
+
+def run_census(args: argparse.Namespace) -> int:
+    with _read_only(args.database_url) as connection:
+        result = census(connection, args.min_shared)
+    if args.output:
+        args.output.write_text(json.dumps(result, indent=1, default=str) + "\n")
+    summary = {key: value for key, value in result.items() if key != "candidates"}
+    print(json.dumps(summary, indent=1, default=str))
+    return 0
+
+
+def run_preview(args: argparse.Namespace) -> int:
+    with _read_only(args.database_url) as connection:
+        result = preview(connection, args.survivor, args.absorbed, args.min_pairs_per_season)
+    if args.output:
+        args.output.write_text(json.dumps(result, indent=1, default=str) + "\n")
+    evidence = result["evidence"]
+    print(
+        json.dumps(
+            {
+                "names": evidence["names"],
+                "gate": evidence["gate"],
+                "pairs": len(evidence["pairs"]),
+                "seasons": evidence["seasons"],
+                "evidence_sha256": result["evidence_sha256"],
+                "impact": {
+                    "teams": result["impact"]["teams"],
+                    "history_rows_becoming_ineligible": len(
+                        result["impact"]["history_rows_becoming_ineligible"]
+                    ),
+                    "split_opponents": len(result["impact"]["split_opponents"]),
+                },
+            },
+            indent=1,
+            default=str,
+        )
+    )
+    return 0 if evidence["gate"]["passed"] else 3

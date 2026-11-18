@@ -62,6 +62,26 @@ Hoffenheim is the first case:
 6. **Idempotence and reversal.** Rerunning an applied merge writes nothing. A merge is reversed by a later decision, never by deletion.
 7. **Detection.** Add a census metric for eligible same-match pairs across team IDs. It should fall to 0 as merges land, and a new pair alerts.
 
+### Progress
+
+- The contract, guards, resolver, `team-duplicate-census` and `team-merge-preview`
+  are implemented, without reader wiring or an apply command; see
+  [CLI](../cli.md).
+- Census on the operating database, 17 November 2026, with 5 shared matches as
+  an illustrative threshold:
+  - 46,055 same-match history pairs;
+  - 1,772 candidate team-ID pairs, with 780 IDs in more than one pair (clubs
+    with three or more IDs);
+  - 38,788 pairs consistent on both sides.
+
+  The finding's estimate of about 12,000 pairs, which matched on team names,
+  undercounts.
+- Hoffenheim preview at 3 pairs per season (illustrative):
+  - gate passed;
+  - 19 pairs over three competition seasons;
+  - 17 duplicate history rows would leave eligible history;
+  - 9 split opponent pairs.
+
 ### Owner decisions
 
 - Approve the merge contract.

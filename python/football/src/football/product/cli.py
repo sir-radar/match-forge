@@ -63,6 +63,12 @@ from football.product.result_recovery import (
 from football.product.result_recovery_audit import add_audit_arguments, run_audit
 from football.product.sync import HistoryWorkerFactory, ProductSync
 from football.product.sync_progress import sync_run_progress
+from football.product.team_merge import (
+    add_census_arguments,
+    add_preview_arguments,
+    run_census,
+    run_preview,
+)
 from football.providers.base import ProviderFetchError, UrllibHttpTransport
 from football.providers.fotmob import FotmobClient, normalize_daily_matches
 from football.providers.pitchapi import (
@@ -293,6 +299,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Read-only recovery path for every fixture whose result is missing after kickoff",
     )
     add_audit_arguments(recovery_audit)
+    team_census = commands.add_parser(
+        "team-duplicate-census",
+        help="Read-only count of matches recorded twice under different canonical team IDs",
+    )
+    add_census_arguments(team_census)
+    team_preview = commands.add_parser(
+        "team-merge-preview",
+        help="Read-only evidence, gate and impact of one canonical-team merge",
+    )
+    add_preview_arguments(team_preview)
     preview = commands.add_parser("development-provider-preview")
     preview.add_argument("--fixture-id", type=UUID, required=True)
     preview.add_argument("--knowledge-cutoff", type=datetime.fromisoformat, required=True)
@@ -338,8 +354,12 @@ def main(argv: list[str] | None = None) -> int:
         "identity-backlog",
         "identity-discovery",
         "result-recovery-audit",
+        "team-duplicate-census",
+        "team-merge-preview",
     }:
         return {
+            "team-duplicate-census": run_census,
+            "team-merge-preview": run_preview,
             "identity-backlog": run_backlog,
             "identity-discovery": run_discovery,
             "result-recovery-audit": run_audit,
