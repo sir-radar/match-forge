@@ -20,11 +20,12 @@ func (h *lifecycleHarness) eligibleTestDatabases(rows ...int) ([]int64, []string
 		name, oid, key := h.registeredTestDatabase()
 		if n > 0 {
 			conn := connectTo(h.t, h.pool, name)
-			_, err := conn.Exec(context.Background(), `CREATE TABLE filler AS SELECT g, repeat('x', 200) AS pad FROM generate_series(1,$1) g`, n)
+			// Autovacuum would later vacuum or analyze the new table on its own
+			// schedule, writing catalog rows: real activity that restarts the
+			// window. The test table opts out so the clock is deterministic.
+			_, err := conn.Exec(context.Background(), `CREATE TABLE filler (g integer, pad text) WITH (autovacuum_enabled = false)`)
 			must(h.t, err)
-			// Analyze now: an autovacuum analyze later writes catalog rows,
-			// which is real activity and would restart the window.
-			_, err = conn.Exec(context.Background(), `ANALYZE filler`)
+			_, err = conn.Exec(context.Background(), `INSERT INTO filler SELECT g, repeat('x', 200) FROM generate_series(1,$1) g`, n)
 			must(h.t, err)
 			must(h.t, conn.Close(context.Background()))
 			h.awaitStatistics(oid, n)
