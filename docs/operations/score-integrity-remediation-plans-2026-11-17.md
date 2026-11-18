@@ -125,39 +125,101 @@ Hoffenheim is the first case:
 
 ### Automation policy proposal: `ProductTeamMergeAutomationPolicyV1`
 
-This is a proposal. Until the owner approves it, every merge still needs its own
-decision. Code deployment is unaffected: a merge into `main` still authorizes a
-release. This policy is the separate boundary for data merges.
+This is a proposal, amended on 18 November 2026 at the owner's request. Until the
+owner approves it and the prerequisites below are verified, every merge still needs
+its own decision. Code deployment is unaffected: a merge into `main` still
+authorizes a release. This policy is the separate boundary for data merges.
 
-Under the policy, a worker may apply a merge without a per-merge decision only
-when every rule holds:
+#### Activation prerequisites
+
+Unattended merging stays off until each item is merged, deployed (the running
+commit on `/version` includes it) and verified on the operating database:
+
+1. **Provider sync through merges**
+   ([#356](https://github.com/sir-radar/match-forge/pull/356)). After deployment,
+   7 days of sync must create no new serving fixture on an absorbed ID for a match
+   the survivor already holds.
+2. **Provisional fixture reconciliation.** A verified fixture must exist for a
+   match held only as `PROVISIONAL` copies on merged or candidate IDs, such as
+   Hoffenheim on 18 October. Until then, form misses that match.
+3. **History integrity.** Census and preview must pair the same evidence.
+   Today a pair present in eligible history but absent from serving fixtures fails
+   with `NO_PAIRED_FIXTURES`. The worker must hold such a pair, never guess it.
+4. **The worker.** The worker that applies this policy must be built, reviewed,
+   merged and deployed. It reuses `team-merge-apply` and `team-merge-reverse`.
+5. **Owner decision.** The owner approves this policy in a recorded decision under
+   `docs/evidence/`.
+
+#### Eligibility
+
+A worker may apply a merge without a per-merge decision only when every rule holds:
 
 1. **Census.** The pair is a census candidate at the approved 5 shared matches.
 2. **Gate.** `team-merge-preview` passes at the approved 3 pairs per season,
    rebuilt under the identity lock at apply time.
-3. **Two IDs only.** Neither ID shares 5 or more matches with any third ID. Multi-ID
-   groups stay in review until a group rule is approved.
-4. **No holds.** No pair fixture is held by another resolution
-   (`FIXTURE_RESOLUTION_HELD`).
-5. **No history.** Neither ID has any earlier merge decision. In particular, a
-   reversed pair is never merged again automatically.
-6. **Names.** The normalized names share at least one word apart from generic
+3. **Two IDs only.** Neither ID shares 5 or more matches with any third ID. Every
+   multi-ID group stays in manual review until separately approved group rules
+   exist.
+4. **No earlier decision.** Neither ID has any earlier merge decision. A reversed
+   pair is never merged again automatically.
+5. **Names.** The normalized names share at least one word apart from generic
    words such as "FC" or "Club". This only adds a hold: a shared name never
    qualifies a pair on its own.
-7. **Survivor.** The survivor is the ID with more verified upcoming fixtures, then
-   more eligible history rows, then the lower UUID. Today the owner picks each
-   survivor, so this rule needs explicit approval.
-8. **Batches.** The first batch holds at most 3 merges, then at most 10. A batch
+
+#### Exclusions
+
+Any one of these holds the pair for review:
+
+- **Unresolved fixture identity.** A paired fixture, or an upcoming fixture of
+  either ID, is `PROVISIONAL` or has an open `REVIEW_REQUIRED` or `CONTRADICTORY`
+  provider-mapping decision.
+- **Missing eligible results.**
+  - A paired match has no eligible history copy.
+  - A finished paired fixture has no score.
+  - The preview reports `NO_PAIRED_FIXTURES`.
+- **Conflicting history.**
+  - Any `SCORE_CONFLICT`, `SIDE_CONFLICT`, `PAIR_NOT_ONE_TO_ONE` or
+    `PROVIDER_ID_CONFLICT`.
+  - A paired match whose two copies have different history eligibility for any
+    reason other than the duplicate itself.
+- **Active quarantine.** Either ID has a fixture under an active resolution other
+  than `UNIQUE` or this merge's own `DUPLICATE_RESOLVED`, for example
+  `AMBIGUOUS_QUARANTINED` or `IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED`. Either ID
+  also has a quarantined result.
+
+#### Survivor selection
+
+Each check must name the same ID, or abstain. If two checks name different IDs,
+or if every check abstains, the pair is held. There is no UUID tie-break.
+
+1. **Canonical identity.** An ID with no current verified identity cannot survive,
+   for example one under a pending team-identity correction or a provider-scoped
+   team.
+2. **Provider mappings.** The survivor holds the trusted
+   (`product_mapping_trusted`) mappings of the providers that feed scheduled and
+   live sync. If both IDs hold such mappings, the check abstains, and rule 3
+   decides.
+3. **Operational fixtures.** The survivor holds every verified upcoming fixture of
+   the pair. If both IDs hold verified upcoming fixtures, the schedule is split
+   and the pair is held.
+4. **History integrity.** With this survivor, every paired match keeps one
+   eligible copy. The survivor's eligible history must not lose a match it
+   already has.
+
+#### Batches, checks and failure
+
+1. **Batches.** The first batch holds at most 3 merges, then at most 10. A batch
    starts only after a release backup with a restore rehearsal of `PASS`, captured
    after the last merge decision.
-9. **Checks before and after each merge:**
+2. **Checks before and after each merge:**
    - the survivor's eligible history has no match twice;
    - the absorbed ID has no eligible history left;
+   - form for the survivor returns its limit newest first, with no retired copy;
    - published forecasts and settlements are unchanged in count and content;
    - the census no longer counts the pair.
-10. **Failure.** A failed check reverses that merge with a `REVERSED` decision that
-    cites the policy, and stops the worker until the owner reviews it. Nothing is
-    deleted, and retries reuse the idempotent apply.
+3. **Failure.** A failed check reverses that merge with a `REVERSED` decision that
+   cites the policy, and stops the worker until the owner reviews it. Nothing is
+   deleted, and retries reuse the idempotent apply.
 
 Every automatic decision records the policy version and evidence digest in its
 `approval_reference`. Candidates outside these rules stay in the Resolution Center
@@ -169,7 +231,10 @@ for review.
 - Approve the evidence thresholds.
 - Approve the Hoffenheim apply.
 - Approve each later batch, or approve `ProductTeamMergeAutomationPolicyV1`
-  above, including its survivor rule (proposal, 18 November 2026).
+  above, including its survivor selection (proposal, amended 18 November 2026).
+  Approval does not activate it: the activation prerequisites must be verified
+  first.
+- Approve rules for multi-ID groups separately, when they are proposed.
 - Decide the other Hoffenheim IDs `96cb84c5…` and `14986908…`, a group of three.
 
 ## 2. Verified fixtures stuck LIVE
