@@ -374,9 +374,13 @@ default 4, limited by host and Docker CPUs). Staging needs free space for the
 archive, twice the database and `restore_reserve_bytes`. With less, with
 `restore_jobs` set to 1, or with fewer than two CPUs, the original path runs:
 the checksum read-back, then a second read streamed into a serial restore. If
-Docker refuses the mount, the verified staged file is streamed to a serial
-restore. Verification is never skipped. Docker's free space must also cover
-the database, or the rehearsal retries with the measured figures.
+parallel startup fails or parallel `pg_restore` exits unsuccessfully or times
+out, the agent removes the failed container and its volume, then streams the
+same verified archive to a fresh isolated container for one serial attempt.
+The ledger records the fallback reason, actual worker count and elapsed time
+for both attempts. A failure in the serial attempt leaves the backup gate
+closed. Docker's free space must also cover the database, or the rehearsal
+retries with the measured figures.
 
 Staged archives, rehearsal containers (labelled per workspace) and stale Restic
 locks are removed before each point and on idle cycles, so an interrupted
@@ -386,8 +390,8 @@ records archive capture and encrypted upload, checksum verification, archive
 listing, and restore timings. Streamed checksum verification and archive listing
 run together and share one duration. The restore duration includes isolated
 container startup and teardown. Staging and stale-resource cleanup are timed
-separately from retention and backup copies. Older records omit stages that were
-not measured. Compare measured releases by strategy, archive size, and worker
+separately from retention. Older releases may report one combined retention
+and copy duration. Older records omit unmeasured stages. Compare measured releases by strategy, archive size, and worker
 count, using the release ledger and Admin → Releases. Use disposable benchmark
 runs to compare candidate settings on identical data.
 
@@ -432,6 +436,30 @@ smaller than the operating archive and the dump and encrypted upload ran as
 one pipeline, so the figures cannot isolate encryption from storage I/O.
 The prior 32.5 GB matched benchmark remains the operating-scale comparison.
 
+Use `--backup-gate` to measure the full pre-migration backup gate with a
+second disposable Restic repository attached. Run the same benchmark
+against the old release agent and the proposed implementation, using the
+same table count, row count and worker count. Each run creates fresh
+repositories and removes its PostgreSQL containers and volumes on exit.
+
+```sh
+mkdir -p .local/tmp .local/logs
+control=$(mktemp -d "$PWD/.local/tmp/backup-gate-control.XXXXXX")
+trap 'rm -rf "$control"' EXIT
+git archive 8236cfac scripts | tar -x -C "$control"
+PYTHONPATH="$control" uv run --locked python scripts/benchmark_release_rehearsal.py \
+  --backup-gate --tables 8 --rows 500000 --jobs 4 --output .local/logs/gate-before.json
+PYTHONPATH="$PWD" uv run --locked python scripts/benchmark_release_rehearsal.py \
+  --backup-gate --tables 8 --rows 500000 --jobs 4 --output .local/logs/gate-after.json
+```
+
+The old run includes the copy in the gate. The new run reports it
+separately, including checksum and archive verification. Compare these
+runs on the same host under similar load. The change removes the measured
+inline copy time from the release gate. Differences in the dump and restore
+times also reflect host load. Keep the staged archive sync, restore worker
+count, and compression settings fixed when measuring copy deferral.
+
 On 18 November 2026, five real releases after PR #323 completed automatically.
 The two migrations were detected as `BEHAVIOR_CHANGE` and had reviewed
 `DATA_MUTATION` declarations, so both used a fresh `VERIFIED_RESTORE` point.
@@ -454,11 +482,13 @@ baseline. Verify and rehearse took 1,016.5 s and 770.6 s on the approximately
 archive, so compare that benchmark within its own run. The recorded release duration starts when the agent detects the merge and
 includes time waiting for CI and the release queue. Keep tracking the backup
 stages separately, especially dump/upload and hash/stage, which varied most.
-The follow-up observed no operating checksum-only migration or forced
-configuration failure. Exercise those paths and the serial fallback in
-disposable tests, and record additional operating samples when real releases
-use them. GitHub interruptions can delay the queue. The internal SSD point
-does not protect against device loss when the independent copy is unavailable.
+Disposable release tests repair a runtime configuration fault after backup
+and verify that the same release keeps its backup and applies its Goose
+migration once. A separate fault test creates a partial rehearsal database,
+injects a parallel worker failure and verifies serial recovery on a fresh
+volume. The storage CI shard runs both scenarios. GitHub interruptions can
+delay the queue. The internal SSD point does not protect against device loss
+when the independent copy is unavailable.
 
 In the first four successful deployments after PR #321, build preparation
 took 270.7–304.9 s even for releases that needed no migration. Go and Next.js
@@ -482,9 +512,14 @@ the point:
   protects against database corruption and operational mistakes, **not**
   against disk failure or loss of the Mac.
 - `ENROLLED_DRIVE` reuses the NTC drive enrollment. With `"copy": true` it is a
-  secondary: after each verified point, and every idle cycle while the drive is
-  mounted, `restic copy` brings it up to date with the points it lacks. A
-  disconnected drive is reported as waiting and never blocks a release.
+  secondary. The existing idle maintenance cycle copies verified points when
+  the enrolled drive is attached. The agent reads back each new copy from NTC,
+  checks its full SHA-256 against the primary record and lists the archive to
+  confirm it contains the Goose ledger. Interrupted or failed copies retry
+  automatically. Restic skips copies already present and the agent records each
+  verified copy before moving to the next. Admin → Releases shows Pending,
+  Running, Completed or Failed. A disconnected drive stays Pending and the
+  optional copy runs outside the release backup gate.
 - `RESTIC_REPOSITORY` destinations (SFTP, S3 or REST) must be marked
   independent, match their enrolled ID and must not share a filesystem with the
   workspace.

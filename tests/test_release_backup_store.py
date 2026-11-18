@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import secrets
@@ -151,6 +152,7 @@ def test_local_repository_capacity_retention_and_copies(
 
     # Three points; the oldest is the only verified one and must survive retention.
     ids = []
+    payload = secrets.token_bytes(4096)
     for index in range(3):
         report = restic(
             primary,
@@ -162,7 +164,7 @@ def test_local_repository_capacity_retention_and_copies(
             f"p{index}.dump",
             "--tag",
             ResticBackups.TAG,
-            stdin=secrets.token_bytes(4096),
+            stdin=payload,
         )
         ids.append(
             [json.loads(x) for x in report.splitlines() if '"summary"' in x][-1]["snapshot_id"]
@@ -176,6 +178,8 @@ def test_local_repository_capacity_retention_and_copies(
                     "verified_at": "2026-11-17T00:00:00Z",
                     "captured_at": "2026-11-17T00:00:00Z",
                     "kind": "RELEASE",
+                    "filename": "p0.dump",
+                    "sha256": "0" * 64,
                     "copies": {},
                 },
             ],
@@ -188,14 +192,43 @@ def test_local_repository_capacity_retention_and_copies(
     }
     assert result["status"] == "PRUNED" and remaining == {ids[0], ids[2]}
 
-    # The copy destination receives the verified point and stays current on rerun.
-    assert backups.copy_points() == {"ntc": "CURRENT"}
-    assert len(json.loads(restic(second, second_password, "snapshots", "--json"))) == 1
-    assert backups.copy_points() == {"ntc": "CURRENT"}
+    # This test uses raw bytes so a small lister stub supplies the ledger entry.
+    # The real rehearsal test covers pg_restore against a copied PostgreSQL archive.
+    monkeypatch.setattr(
+        backups,
+        "compose",
+        lambda *_: ["sh", "-c", "printf '1; 0 0 TABLE DATA public goose_db_version\n'"],
+    )
+    backups.clock = lambda: datetime(2026, 11, 17, 1, tzinfo=UTC)
+    events: list[tuple[str, str]] = []
 
-    # A disconnected copy destination never blocks; it waits.
-    shutil.move(second, tmp_path / "detached")
-    assert backups.copy_points()["ntc"] == "WAITING_FOR_DESTINATION"
+    def maintain(idle: bool) -> dict[str, str]:
+        report = backups.maintain(
+            idle, lambda status: events.append(("ntc", status["copies"]["ntc"]))
+        )
+        return report["copies"]  # type: ignore[no-any-return]
+
+    detached = tmp_path / "detached"
+    shutil.move(second, detached)
+    assert maintain(True) == {"ntc": "PENDING"} and not events
+    shutil.move(detached, second)
+    assert maintain(False) == {"ntc": "PENDING"} and not events
+    assert json.loads(restic(second, second_password, "snapshots", "--json")) == []
+
+    assert maintain(True) == {"ntc": "FAILED"}
+    assert events == [("ntc", "RUNNING"), ("ntc", "FAILED")]
+    catalog = backups.catalog()
+    assert catalog["points"][0]["copies"] == {}
+    catalog["points"][0]["sha256"] = hashlib.sha256(payload).hexdigest()
+    backups.save_catalog(catalog)
+
+    assert maintain(True) == {"ntc": "COMPLETED"}
+    assert events[-2:] == [("ntc", "RUNNING"), ("ntc", "COMPLETED")]
+    snapshots = json.loads(restic(second, second_password, "snapshots", "--json"))
+    assert len(snapshots) == 1 and snapshots[0]["original"] == ids[0]
+    assert backups.catalog()["points"][0]["copies"] == {"ntc": "COPIED"}
+    events.clear()
+    assert maintain(True) == {"ntc": "COMPLETED"} and not events
 
     # A point that would cross the free-space floor is blocked, not written.
     monkeypatch.setattr(
@@ -208,12 +241,10 @@ def test_local_repository_capacity_retention_and_copies(
     # A group-readable repository directory is refused.
     primary.chmod(0o750)
     with pytest.raises(Block, match="owner-only"):
-        backups.available()
+        backups.resolve(local)
 
 
 def test_verification_hashes_the_whole_stream_after_the_lister_stops(tmp_path: Path) -> None:
-    import hashlib
-
     from scripts.release_agent import stream_digest
 
     payload = secrets.token_bytes(8 << 20)
