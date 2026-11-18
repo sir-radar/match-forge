@@ -63,23 +63,31 @@ describe("five-hour cleanup", () => {
     expect(screen.getByText("COMPLETED")).toBeTruthy();
   });
 
-  it("shows the deployment window, the last check and what is always protected", async () => {
+  it("shows the deployment window, latest scheduled check and protected resources", async () => {
     api({ ...lifecycle, policy: { ...lifecycle.policy, released_inactivity_seconds: 900 }, released_pulls: 3,
-      last_run: { checked_at: "2026-11-13T08:45:00Z", tracked: 4, eligible: 2, submitted: 2, deleted: 1, failed: 1, reclaimed_bytes: 5e8,
-        error: "cannot list Docker containers: exit status 1" },
-      protected: [{ name: "Docker Compose project football-forecasting", reason: "operating PostgreSQL, Redis and their volumes" }] });
+      last_run: { checked_at: "2026-11-13T08:45:00Z", tracked: 4, eligible: 2, deleted: 1, failed: 1, reclaimed_bytes: 5e8,
+        dry_run: false, error: "Docker is unavailable" },
+      protected: [{ name: "Docker Compose project football-forecasting", reason: "Operating services and their volumes" }] });
     render(<LifecyclePanel />);
-    expect(await screen.findByText(/go after 15 minutes without activity\. 3 deployed pull requests/)).toBeTruthy();
-    expect(screen.getByText(/1 deleted, 1 failed/).textContent).toMatch(/Stopped: cannot list Docker containers.*next check retries/);
-    fireEvent.click(screen.getByText(/Always protected \(1\)/));
+    expect(await screen.findByText(/15-minute inactivity window.*3 deployed pull requests/)).toBeTruthy();
+    expect(screen.getByText(/4 tracked, 2 eligible/)).toHaveTextContent("1 deleted, 1 failed, 500 MB reclaimed");
+    expect(screen.getByText(/Check stopped.*Docker is unavailable/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Always protected (1)"));
     expect(screen.getByText("Docker Compose project football-forecasting")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it("says when no check has run and the deployment window is off", async () => {
-    api(lifecycle);
+  it("distinguishes an unreported check from a disabled deployment window", async () => {
+    api({ ...lifecycle, released_pulls: 0, last_run: null });
     render(<LifecyclePanel />);
-    expect(await screen.findByText(/After a deployment: off/)).toBeTruthy();
-    expect(screen.getByText(/No check has run since the API started/)).toBeTruthy();
+    expect(await screen.findByText(/shorter deployment cleanup window is off.*0 deployed pull requests/)).toBeTruthy();
+    expect(screen.getByText(/No scheduled check reported/)).toBeTruthy();
+  });
+
+  it("rejects malformed deployment and protection data", () => {
+    expect(() => parseLifecycle({ ...lifecycle, released_pulls: -1 })).toThrow("Invalid cleanup count");
+    expect(() => parseLifecycle({ ...lifecycle, protected: [{ name: "/r/.git", reason: 7 }] })).toThrow("Invalid storage text");
   });
 
   it("says nothing is deleted before the migration is deployed", async () => {
@@ -116,7 +124,7 @@ const item = (over: Record<string, unknown>) => ({ identity_key: "postgres:1:901
 const dryPlan = { run_id: 7, trigger: "MANUAL_DRY_RUN", dry_run: true, planned_at: "2026-11-13T09:00:00Z", finished_at: "2026-11-13T09:00:05Z",
   host_free_bytes: 5e10, pressure: true, pressure_free_bytes_below: 1e11, order: "LARGEST_FIRST", limit: 5, tracked: 3,
   selected: [item({ outcome: "WOULD_DELETE" }), item({ identity_key: "fs:1:2", resource_class: "DISPOSABLE_PATH", location: "/r/target", estimated_bytes: null, outcome: "WOULD_DELETE" })],
-  deferred: [], excluded: [item({ identity_key: "git:/r/.git/worktrees/a", resource_class: "WORKTREE", location: "/r/.claude/worktrees/a", state: "BLOCKED",
+  deferred: [item({ identity_key: "fs:1:9", location: "/r/deferred" })], excluded: [item({ identity_key: "git:/r/.git/worktrees/a", resource_class: "WORKTREE", location: "/r/.claude/worktrees/a", state: "BLOCKED",
     estimated_bytes: 2e9, reasons: ["ignored files that may be unique task evidence: .local/logs/"] })],
   excluded_count: 1, estimated_bytes: 3e9, unestimated_count: 1, deleted: 0, failed: 0, reclaimed_bytes: 0 };
 const executed = { ...dryPlan, run_id: 6, trigger: "SCHEDULED", dry_run: false, pressure: false, order: "IDENTITY", planned_at: "2026-11-13T08:00:00Z",
@@ -132,6 +140,7 @@ describe("automatic cleanup plan", () => {
     expect(within(rows[1]).getByText("Would delete")).toBeTruthy();
     expect(within(rows[2]).getByText("Measured at deletion")).toBeTruthy();
     expect(screen.getByText(/would delete 2 resources, estimated 3 GB plus 1 not measured yet/)).toBeTruthy();
+    expect(screen.getByText(/Deferred to a later check.*\/r\/deferred/)).toBeTruthy();
     expect(screen.getByText(/below the 100 GB pressure threshold: largest first, up to 5 per check/)).toBeTruthy();
     expect(screen.getByText("ignored files that may be unique task evidence: .local/logs/")).toBeTruthy();
     expect(screen.getByText(/eligibility rules do not change/)).toBeTruthy();

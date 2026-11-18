@@ -244,6 +244,7 @@ function BackupTimeline({ point }: { point: ReleaseBackupPoint }) {
       {timings.archive_list_seconds !== undefined && <div><dt>Archive listing</dt><dd>{seconds(timings.archive_list_seconds)}</dd></div>}
       {rehearsal && <div><dt>Restore rehearsal</dt><dd><RehearsalTiming rehearsal={rehearsal} /></dd></div>}
       {timings.cleanup_seconds !== undefined && <div><dt>Staging and stale resource cleanup</dt><dd>{seconds(timings.cleanup_seconds)}</dd></div>}
+      {timings.retention_seconds !== undefined && <div><dt>Retention</dt><dd>{seconds(timings.retention_seconds)}</dd></div>}
       {timings.retention_and_copy_seconds !== undefined && <div><dt>Retention and backup copies</dt><dd>{seconds(timings.retention_and_copy_seconds)}</dd></div>}
     </dl>
     {plan?.reason && <p>Serial restore used: {plan.reason}</p>}
@@ -289,6 +290,17 @@ function RecoveryReadiness({ view }: { view: ReleaseView }) {
 const PROTECTION: Record<string, string> = { DATABASE_CORRUPTION: "database corruption", OPERATIONAL_MISTAKE: "operational mistakes", DISK_FAILURE: "disk failure", DEVICE_LOSS: "device loss" };
 const protection = (values: string[] | undefined) => (values ?? []).map((value) => PROTECTION[value] ?? value).join(" and ");
 
+function copyStatus(copy: string | undefined, available: boolean) {
+  if (copy === "PENDING" || copy === "WAITING_FOR_DESTINATION") {
+    return available ? "Pending · queued for backup maintenance" : "Pending · waiting for the drive";
+  }
+  if (copy === "RUNNING") return "Running · copying and verifying";
+  if (copy === "COMPLETED") return "Completed · copies are current";
+  if (copy === "CURRENT") return "Current · checksums not recorded by this agent version";
+  if (copy === "FAILED" || copy?.startsWith("COPY_FAILED:")) return "Failed · will retry automatically";
+  return "Not yet observed";
+}
+
 function BackupDestination({ destination: d, copy }: { destination: ReleaseBackupDestination; copy?: string }) {
   const point = d.latest_point;
   return <div>
@@ -299,7 +311,7 @@ function BackupDestination({ destination: d, copy }: { destination: ReleaseBacku
       {d.available && <p>{d.points.toLocaleString("en-GB")} retained points{d.last_integrity_check_at && ` · integrity checked ${date(d.last_integrity_check_at)}`}</p>}
       {d.max_repository_bytes !== undefined && d.repository_bytes !== undefined && <p>{gb(d.repository_bytes)} of {gb(d.max_repository_bytes)} allocation · {gb(d.free_bytes ?? 0)} free on disk, floor {gb(d.min_free_bytes ?? 0)} · keeps last {d.keep_last}, {d.keep_daily} daily, {d.keep_weekly} weekly and always the newest verified point</p>}
       {d.protects_against && <p>Protects against {protection(d.protects_against)}; not against {protection(d.does_not_protect_against)}.</p>}
-      {copy && copy !== "CURRENT" && <p>Copy status: {copy === "WAITING_FOR_DESTINATION" ? "waiting for the drive" : copy}</p>}
+      {d.role === "COPY" && <p role="status">Copy status: {copyStatus(copy, d.available)}</p>}
     </dd>
   </div>;
 }
@@ -310,7 +322,7 @@ function BackupStorage({ view }: { view: ReleaseView }) {
     <h2 id="release-backups">Backup storage</h2>
     {!backups ? <p>Not yet observed by the release agent.</p> : <>
       <dl className="grid gap-3 sm:grid-cols-2">{backups.destinations.map((d) => <BackupDestination key={d.name} destination={d} copy={backups.copies?.[d.name]} />)}</dl>
-      {backups.activity === "MAINTAINING" && <p role="status">Taking or checking a scheduled backup.</p>}
+      {backups.activity === "MAINTAINING" && <p role="status">Backup maintenance in progress.</p>}
       {backups.message && <p role="status">{backups.message}</p>}
     </>}
   </section>;

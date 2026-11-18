@@ -155,6 +155,23 @@ func (m *Manager) reservedPaths() map[string]string {
 	return reserved
 }
 
+// protectWorktreePaths blocks worktree removal when it would remove reserved files.
+func (m *Manager) protectWorktreePaths(r *ManagedResource) {
+	var reasons []string
+	for path, reason := range m.reservedPaths() {
+		if overlaps(r.Location, path) {
+			reasons = append(reasons, reason+": "+path)
+		}
+	}
+	if len(reasons) == 0 {
+		return
+	}
+	slices.Sort(reasons)
+	r.classify(Protected, reasons...)
+	r.Actions = r.availableActions()
+	r.Recovery = RecoveryProtected
+}
+
 // trackedFilesInside refuses a directory that holds files Git tracks: tracked
 // documentation and source are retired by pull request, never by this policy.
 // It fails closed when Git cannot answer.

@@ -129,6 +129,18 @@ jobs:
         if: inputs.shard == 'storage'
         run: python3 scripts/install_restic.py
 
+      - name: Verify release recovery with disposable PostgreSQL and Restic
+        if: inputs.shard == 'storage'
+        env:
+          MATCHFORGE_RELEASE_REAL_TESTS: '1'
+        run: |
+          set -euo pipefail
+          release_test_dir="$(mktemp -d)"
+          trap 'rm -rf "$release_test_dir"' EXIT
+          uv run --locked pytest -q --basetemp "$release_test_dir" \
+            tests/test_release_rehearsal.py tests/test_release_backup_store.py \
+            tests/test_release_agent.py::test_configuration_repair_resumes_verified_backup_and_real_migration
+
       - name: Create ephemeral CI environment
         id: integration-env
         shell: bash

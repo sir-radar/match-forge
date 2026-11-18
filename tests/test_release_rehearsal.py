@@ -272,9 +272,9 @@ def docker(*args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
 
 
 @pytest.mark.skipif(not (REAL and RESTIC.exists()), reason="set MATCHFORGE_RELEASE_REAL_TESTS=1")
-@pytest.mark.parametrize("jobs", [1, 4])
+@pytest.mark.parametrize(("jobs", "fail_parallel"), [(1, False), (4, False), (4, True)])
 def test_real_point_capture_verify_and_rehearsal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: int, fail_parallel: bool
 ) -> None:
     source = f"matchforge-release-test-{secrets.token_hex(4)}"
     docker(
@@ -351,10 +351,54 @@ def test_real_point_capture_verify_and_rehearsal(
             "timings": {},
         }
         observed = {"database_bytes": 64 << 20, "football_tables": 6}
+        attempted: list[str] = []
+        failed_volumes: list[str] = []
+        if fail_parallel:
+            run = subprocess.run
+
+            def fail_after_create(command: list[str], **kwargs: Any) -> Any:
+                if command[:2] == ["docker", "exec"] and "--jobs" in command:
+                    name = command[2]
+                    attempted.append(name)
+                    assert (
+                        docker(
+                            "exec",
+                            name,
+                            "psql",
+                            "-U",
+                            "matchforge",
+                            "-d",
+                            "postgres",
+                            "-v",
+                            "ON_ERROR_STOP=1",
+                            "-c",
+                            "CREATE DATABASE football",
+                            check=True,
+                        ).returncode
+                        == 0
+                    )
+                    return subprocess.CompletedProcess(command, 42, b"", b"injected worker failure")
+                if command[:3] == ["docker", "exec", "-i"] and "--exit-on-error" in command:
+                    assert attempted and command[3] != attempted[-1]
+                    # A fresh volume is required, even when the earlier attempt wrote data.
+                    assert docker("inspect", attempted[-1]).returncode != 0
+                    assert all(
+                        docker("volume", "inspect", volume).returncode != 0
+                        for volume in failed_volumes
+                    )
+                return run(command, **kwargs)
+
+            monkeypatch.setattr(subprocess, "run", fail_after_create)
         rehearsal = backups.verify_and_rehearse(target, point, observed)
         assert rehearsal["status"] == "PASS" and rehearsal["network_isolated"]
-        assert rehearsal["mode"] == ("STAGED_PARALLEL" if jobs > 1 else "SERIAL_STREAM")
-        assert rehearsal["jobs"] == jobs
+        if fail_parallel:
+            assert attempted
+            assert rehearsal["mode"] == "STAGED_SERIAL"
+            assert rehearsal["jobs"] == 1
+            assert "parallel" in rehearsal["fallback"].lower()
+        else:
+            assert rehearsal["mode"] == ("STAGED_PARALLEL" if jobs > 1 else "SERIAL_STREAM")
+            assert rehearsal["jobs"] == jobs
         assert point["toc_entries"] > 6
         assert not list(backups.staging_dir.glob("stage-*"))
         # A mismatched ledger is detected after a real restore.
@@ -363,6 +407,28 @@ def test_real_point_capture_verify_and_rehearsal(
         # A wrong recorded checksum is rejected before any restore starts.
         with pytest.raises(Retry, match="checksum"):
             backups.verify_and_rehearse(target, point | {"sha256": "0" * 64}, observed)
+        if fail_parallel:
+            # Verify the actual independently encrypted bytes, then rehearse from the copy.
+            copy_dir, copy_password = tmp_path / "copy", tmp_path / "copy.password"
+            copy_password.write_text(secrets.token_hex(16))
+            copy_password.chmod(0o600)
+            restic(copy_dir, copy_password, "init")
+            copy_id = json.loads(restic(copy_dir, copy_password, "cat", "config"))["id"]
+            copy = ResticDestination(
+                "copy", str(copy_dir), {"RESTIC_PASSWORD_FILE": str(copy_password)}, copy_id
+            )
+            copy_point = point | {"repository_id": identity}
+            catalog = {"points": [copy_point], "checks": {}}
+            backups.copy_and_verify(catalog, copy, {identity: target}, [copy_point])
+            assert copy_point["copies"] == {"copy": "COPIED"}
+            snapshots = json.loads(restic(copy_dir, copy_password, "snapshots", "--json"))
+            assert len(snapshots) == 1 and snapshots[0]["original"] == snapshot
+            monkeypatch.undo()
+            monkeypatch.setattr(backups, "rehearsal_image", lambda: IMAGE)
+            restored = backups.rehearse(
+                copy, copy_point | {"snapshot_id": snapshots[0]["id"]}, observed
+            )
+            assert restored["status"] == "PASS"
         assert docker("ps", "-aq", "--filter", f"label={backups.rehearsal_label}").stdout == ""
         print(json.dumps({"jobs": jobs, "bytes": size, **point["timings"]}, sort_keys=True))
     finally:

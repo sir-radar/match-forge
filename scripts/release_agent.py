@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import IO, Any, Protocol
 from urllib.parse import urlencode
 
+from scripts.backup_destination import BackupError, Restic
 from scripts.release_backup_store import (
     LOCAL_DOES_NOT_PROTECT_AGAINST,
     LOCAL_PROTECTS_AGAINST,
@@ -93,6 +94,10 @@ RESTORE_EFFECTS = {"DATA_MUTATION", "DESTRUCTIVE"}
 
 class Retry(Exception):
     """A transient failure; the step runs again after a backoff, up to a limit."""
+
+
+class ParallelRestoreFailed(Retry):
+    """The staged archive needs one retry with a fresh, serial restore."""
 
 
 class Block(Exception):
@@ -671,7 +676,7 @@ class CommandServices:
 
 class Backups(Protocol):
     def create(self, record: dict[str, Any], requirement: str) -> dict[str, Any]: ...
-    def maintain(self, idle: bool) -> dict[str, Any]: ...
+    def maintain(self, idle: bool, publish: Callable[[dict[str, Any]], None]) -> dict[str, Any]: ...
 
 
 @dataclass
@@ -682,6 +687,7 @@ class ResticDestination:
     repository_id: str
     kind: str = "RESTIC_REPOSITORY"
     policy: StorePolicy | None = None
+    enrolled: Restic | None = None
     copy: bool = False
 
     @property
@@ -737,7 +743,7 @@ class ResticBackups:
         if spec.get("independent") is not True:
             raise Block(f"{name} is not an independent destination.")
         if spec["kind"] == "ENROLLED_DRIVE":
-            from scripts.backup_destination import BackupConfig, BackupError, destination
+            from scripts.backup_destination import BackupConfig, destination
 
             saved = os.environ.copy()
             os.environ.update(self.environment)
@@ -756,6 +762,7 @@ class ResticBackups:
                 enrolled.repository_id,
                 kind="ENROLLED_DRIVE",
                 copy=copy,
+                enrolled=restic,
             )
         if spec["kind"] != "RESTIC_REPOSITORY":
             raise Block(f"{name} has an unsupported destination kind.")
@@ -809,18 +816,19 @@ class ResticBackups:
         """Remove only locks whose process has exited or that Restic deems stale."""
         self.run(target, "unlock", timeout=120)
 
-    def run(self, target: ResticDestination, *args: str, timeout: int = 600, **kwargs: Any) -> str:
+    def run(self, target: ResticDestination, *args: str, timeout: int = 600) -> str:
         try:
-            return subprocess.run(  # type: ignore[no-any-return]
+            if target.enrolled is not None:
+                return target.enrolled.run(*args, timeout=timeout)
+            return subprocess.run(
                 [self.restic, "--repo", target.repository, "--no-cache", *args],
                 env=target.environment,
                 capture_output=True,
                 text=True,
                 check=True,
                 timeout=timeout,
-                **kwargs,
             ).stdout
-        except (OSError, subprocess.SubprocessError) as error:
+        except (BackupError, OSError, subprocess.SubprocessError) as error:
             raise Block(f"{target.name}: repository is unreachable.") from error
 
     def reachable(self) -> tuple[list[ResticDestination], dict[str, str]]:
@@ -1011,8 +1019,7 @@ class ResticBackups:
             point["retention_result"] = self.apply_retention(target, {snapshot})
         except Block as reason:
             point["retention_result"] = {"status": "DEFERRED", "reason": str(reason)}
-        point["copies"] = self.copy_points()
-        timings["retention_and_copy_seconds"] = elapsed(started)
+        timings["retention_seconds"] = elapsed(started)
         return point
 
     # -- restore rehearsal -----------------------------------------------------
@@ -1191,10 +1198,14 @@ class ResticBackups:
             raise Retry("The stored release point is missing the migration ledger.")
         return sum(1 for line in contents.splitlines() if line and not line.startswith(";"))
 
-    def copy_points(self) -> dict[str, str]:
-        """Copy every catalogued point to each reachable copy destination; never raises."""
+    def copy_points(
+        self,
+        destinations: list[ResticDestination],
+        idle: bool,
+        publish_copy: Callable[[str, str], None],
+    ) -> dict[str, str]:
+        """Replicate verified points only during maintenance. Persist each verified copy."""
         catalog = self.catalog()
-        destinations, reasons = self.reachable()
         sources = {d.repository_id: d for d in destinations}
         results: dict[str, str] = {}
         for spec in self.config.backup_destinations:
@@ -1202,79 +1213,123 @@ class ResticBackups:
                 continue
             name = spec["name"]
             target = next((d for d in destinations if d.name == name), None)
+            results[name] = "PENDING"
             if target is None:
-                results[name] = "WAITING_FOR_DESTINATION"
                 continue
-            pending = [
-                p
-                for p in catalog["points"]
-                if p.get("repository_id") != target.repository_id
-                and p.get("repository_id") in sources
-                and not p.get("forgotten_at")
-                and (p.get("copies") or {}).get(name) != "COPIED"
-            ]
+            pending = self.pending_copies(catalog, target)
+            if not pending:
+                results[name] = "COMPLETED"
+                continue
+            available = [point for point in pending if point["repository_id"] in sources]
+            if not idle or not available:
+                continue
+            publish_copy(name, "RUNNING")
             try:
-                for repository_id in {p["repository_id"] for p in pending}:
-                    source = sources[repository_id]
-                    ids = [p["snapshot_id"] for p in pending if p["repository_id"] == repository_id]
-                    self.run(
-                        target,
-                        "copy",
-                        "--from-repo",
-                        source.repository,
-                        "--from-password-file",
-                        source.environment["RESTIC_PASSWORD_FILE"],
-                        *ids,
-                        timeout=7200,
-                    )
-                for point in pending:
-                    point.setdefault("copies", {})[name] = "COPIED"
-                results[name] = "CURRENT"
-            except (Block, KeyError) as error:
-                results[name] = f"COPY_FAILED: {error}"
-        self.save_catalog(catalog)
-        results.update({f"{n}_unavailable": r for n, r in reasons.items() if n in results})
+                self.copy_and_verify(catalog, target, sources, available)
+            except (Block, Retry, KeyError, OSError, ValueError, subprocess.SubprocessError):
+                results[name] = "FAILED"
+            else:
+                if len(available) == len(pending):
+                    results[name] = "COMPLETED"
+            publish_copy(name, results[name])
         return results
 
-    def maintain(self, idle: bool) -> dict[str, Any]:
-        """Take scheduled points, check integrity and sync copies; report storage state.
+    @staticmethod
+    def pending_copies(catalog: dict[str, Any], target: ResticDestination) -> list[dict[str, Any]]:
+        return [
+            p
+            for p in catalog["points"]
+            if p.get("verified_at")
+            and not p.get("forgotten_at")
+            and p.get("repository_id") != target.repository_id
+            and (p.get("copies") or {}).get(target.name) != "COPIED"
+        ]
 
-        Runs only while no release needs the agent, and never raises: failures are
-        reported for Admin and retried next cycle.
-        """
+    def copy_and_verify(
+        self,
+        catalog: dict[str, Any],
+        target: ResticDestination,
+        sources: dict[str, ResticDestination],
+        pending: list[dict[str, Any]],
+    ) -> None:
+        for repository_id in dict.fromkeys(p["repository_id"] for p in pending):
+            source = sources[repository_id]
+            points = [p for p in pending if p["repository_id"] == repository_id]
+            self.run(
+                target,
+                "copy",
+                "--from-repo",
+                source.repository,
+                "--from-password-file",
+                source.environment["RESTIC_PASSWORD_FILE"],
+                *(point["snapshot_id"] for point in points),
+                timeout=7200,
+            )
+            snapshots = json.loads(self.run(target, "snapshots", "--json", "--tag", self.TAG))
+            copied = {
+                snapshot.get("original") or snapshot["id"]: snapshot["id"] for snapshot in snapshots
+            }
+            for point in points:
+                snapshot = copied[point["snapshot_id"]]
+                self.verify(target, snapshot, point["filename"], point["sha256"])
+                point.setdefault("copies", {})[target.name] = "COPIED"
+                self.save_catalog(catalog)
+
+    def scheduled_point(self, now: datetime) -> None:
+        points = [
+            p
+            for p in self.catalog()["points"]
+            if p.get("verified_at") and not p.get("forgotten_at")
+        ]
+        last = parse_time(points[-1]["captured_at"]) if points else None
+        if last is not None and now - last < timedelta(hours=self.config.backup_schedule_hours):
+            return
+        rehearsed = [
+            parse_time(p["captured_at"])
+            for p in points
+            if (p.get("restore_rehearsal") or {}).get("status") == "PASS"
+        ]
+        due = not rehearsed or now - rehearsed[-1] >= timedelta(
+            days=self.config.restore_rehearsal_days
+        )
+        record = {"release_id": f"s{now:%Y%m%dT%H%M%S}"}
+        try:
+            self.create(record, "VERIFIED_RESTORE" if due else "VERIFIED_CHECKSUM", "SCHEDULED")
+        except Block as reason:
+            if not due or "isolated restore" not in str(reason):
+                raise
+            self.create(record, "VERIFIED_CHECKSUM", "SCHEDULED")
+
+    def maintain(self, idle: bool, publish: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+        """Take scheduled points, check integrity and sync copies between releases."""
         now = self.clock()
         status: dict[str, Any] = {"observed_at": iso(now), "destinations": [], "message": ""}
         status |= self.idle_clean_up(idle)
-        catalog = self.catalog()
-        points = [
-            p for p in catalog["points"] if p.get("verified_at") and not p.get("forgotten_at")
-        ]
-        try:
-            if idle and self.config.backup_destinations:
-                last = parse_time(points[-1]["captured_at"]) if points else None
-                if last is None or now - last >= timedelta(hours=self.config.backup_schedule_hours):
-                    rehearsed = [
-                        parse_time(p["captured_at"])
-                        for p in points
-                        if (p.get("restore_rehearsal") or {}).get("status") == "PASS"
-                    ]
-                    due = not rehearsed or now - rehearsed[-1] >= timedelta(
-                        days=self.config.restore_rehearsal_days
-                    )
-                    record = {"release_id": f"s{now:%Y%m%dT%H%M%S}"}
-                    try:
-                        self.create(
-                            record, "VERIFIED_RESTORE" if due else "VERIFIED_CHECKSUM", "SCHEDULED"
-                        )
-                    except Block as reason:
-                        if not due or "isolated restore" not in str(reason):
-                            raise
-                        self.create(record, "VERIFIED_CHECKSUM", "SCHEDULED")
-                self.check_integrity()
-                status["copies"] = self.copy_points()
-        except (Block, Retry) as reason:
-            status["message"] = str(reason)
+        if idle and self.config.backup_destinations:
+            try:
+                self.scheduled_point(now)
+            except (Block, Retry) as reason:
+                status["message"] = str(reason)
         destinations, reasons = self.reachable()
+
+        def publish_copy(name: str, state: str) -> None:
+            status.setdefault("copies", {})[name] = state
+            status["destinations"] = self.describe_destinations(destinations, reasons)
+            publish(status)
+
+        status["copies"] = self.copy_points(destinations, idle, publish_copy)
+        if idle:
+            try:
+                self.check_integrity(destinations)
+            except Block as reason:
+                status["message"] = str(reason)
+        status["destinations"] = self.describe_destinations(destinations, reasons)
+        return status
+
+    def describe_destinations(
+        self, destinations: list[ResticDestination], reasons: dict[str, str]
+    ) -> list[dict[str, Any]]:
+        entries = []
         catalog = self.catalog()
         for spec in self.config.backup_destinations:
             target = next((d for d in destinations if d.name == spec["name"]), None)
@@ -1306,14 +1361,13 @@ class ResticBackups:
                 entry |= {"repository_bytes": used, "free_bytes": free} | target.policy.describe()
                 entry["protects_against"] = list(LOCAL_PROTECTS_AGAINST)
                 entry["does_not_protect_against"] = list(LOCAL_DOES_NOT_PROTECT_AGAINST)
-            status["destinations"].append(entry)
-        return status
+            entries.append(entry)
+        return entries
 
-    def check_integrity(self) -> None:
+    def check_integrity(self, destinations: list[ResticDestination]) -> None:
         """Read a twentieth of each primary repository's data at the configured interval."""
         catalog = self.catalog()
         now = self.clock()
-        destinations, _ = self.reachable()
         for target in destinations:
             if target.policy is None:
                 continue
@@ -1435,7 +1489,7 @@ class ResticBackups:
             raise Retry("The stored release point is missing the migration ledger.")
         return sum(1 for line in contents.splitlines() if line and not line.startswith(";"))
 
-    def rehearse(  # noqa: C901 - one container lifecycle with three input modes
+    def rehearse(
         self,
         target: ResticDestination,
         point: dict[str, Any],
@@ -1443,23 +1497,48 @@ class ResticBackups:
         archive: Path | None = None,
         jobs: int = 1,
     ) -> dict[str, Any]:
-        """Restore into a disposable, network-less PostgreSQL container and compare.
+        """Restore a verified point, retrying a failed parallel restore on a fresh volume."""
+        started = time.monotonic()
+        fallback = None
+        try:
+            tables = self.rehearse_once(target, point, observed, archive, jobs)
+        except ParallelRestoreFailed as error:
+            fallback = str(error)
+            jobs = 1
+            try:
+                tables = self.rehearse_once(target, point, observed, archive, jobs)
+            except Retry as serial_error:
+                raise Retry(f"{fallback} Serial fallback failed: {serial_error}") from serial_error
+        return {
+            "status": "PASS",
+            "football_tables": tables,
+            "applied_migrations_match": True,
+            "duration_seconds": elapsed(started),
+            "network_isolated": True,
+            "mode": (
+                "STAGED_PARALLEL" if jobs > 1 else "STAGED_SERIAL" if archive else "SERIAL_STREAM"
+            ),
+            "jobs": jobs,
+            "fallback": fallback,
+        }
 
-        With ``archive`` (a staged, checksum-verified file) the file is mounted
-        read-only and restored with ``jobs`` workers; if the mount is refused the
-        same file is streamed to a serial restore. Without it, the point is read
-        from Restic again and streamed.
-        """
+    def rehearse_once(
+        self,
+        target: ResticDestination,
+        point: dict[str, Any],
+        observed: dict[str, Any],
+        archive: Path | None,
+        jobs: int,
+    ) -> int:
+        """Restore and validate in a new disposable container."""
+        parallel = jobs > 1
         image = self.rehearsal_image()
         name = f"matchforge-release-rehearsal-{secrets.token_hex(4)}"
         user = self.environment["POSTGRES_USER"]
-        started = time.monotonic()
-        mode, fallback = "SERIAL_STREAM", None
         mounted = "/rehearsal/archive.dump"
-
-        def start(mount: bool) -> subprocess.CompletedProcess[bytes]:
-            volume = ["--volume", f"{archive}:{mounted}:ro"] if mount else []
-            return subprocess.run(
+        volume = ["--volume", f"{archive}:{mounted}:ro"] if parallel else []
+        try:
+            started_container = subprocess.run(
                 [
                     "docker",
                     "run",
@@ -1485,20 +1564,10 @@ class ResticBackups:
                 timeout=120,
                 check=False,
             )
-
-        if archive is not None and jobs > 1 and start(mount=True).returncode == 0:
-            mode = "STAGED_PARALLEL"
-        else:
-            if archive is not None:
-                subprocess.run(
-                    ["docker", "rm", "-f", "--volumes", name], capture_output=True, check=False
-                )
-                mode = "STAGED_SERIAL"
-                fallback = "Docker refused the read-only archive mount; restored serially."
-            started_container = start(mount=False)
             if started_container.returncode != 0:
+                if parallel:
+                    raise ParallelRestoreFailed("Docker refused parallel restore startup.")
                 raise Retry("The isolated restore container could not start.")
-        try:
             # The image's initialization server listens only on its Unix socket.
             # Wait for the final server so it cannot shut down during pg_restore.
             for _ in range(60):
@@ -1530,36 +1599,7 @@ class ResticBackups:
                 "--no-acl",
                 "--exit-on-error",
             ]
-            reader: subprocess.Popen[bytes] | None = None
-            if mode == "STAGED_PARALLEL":
-                result = subprocess.run(
-                    ["docker", "exec", name, *restore, "--jobs", str(jobs), mounted],
-                    capture_output=True,
-                    timeout=7200,
-                )
-            elif mode == "STAGED_SERIAL":
-                assert archive is not None
-                with archive.open("rb") as source:
-                    result = subprocess.run(
-                        ["docker", "exec", "-i", name, *restore],
-                        stdin=source,
-                        capture_output=True,
-                        timeout=7200,
-                    )
-            else:
-                reader = self.read_back(target, point["snapshot_id"], point["filename"])
-                result = subprocess.run(
-                    ["docker", "exec", "-i", name, *restore],
-                    stdin=reader.stdout,
-                    capture_output=True,
-                    timeout=7200,
-                )
-            if (reader is not None and reader.wait(timeout=60) != 0) or result.returncode != 0:
-                lines = result.stderr.decode(errors="replace").strip().splitlines()
-                raise Retry(
-                    "Isolated restore rehearsal failed: "
-                    + (lines[-1][:200] if lines else "no output")
-                )
+            self.restore_archive(name, restore, target, point, archive, jobs, mounted)
             database = self.environment.get("POSTGRES_DB", "football")
             query = (
                 "SELECT (SELECT count(*) FROM pg_tables WHERE schemaname='football'),"
@@ -1583,16 +1623,54 @@ class ResticBackups:
         restored = [int(v) for v in versions.split(",") if v]
         if int(tables) != observed["football_tables"] or restored != point["applied_migrations"]:
             raise Retry("Isolated restore differs from the operating database.")
-        return {
-            "status": "PASS",
-            "football_tables": int(tables),
-            "applied_migrations_match": True,
-            "duration_seconds": round(time.monotonic() - started, 1),
-            "network_isolated": True,
-            "mode": mode,
-            "jobs": jobs if mode == "STAGED_PARALLEL" else 1,
-            "fallback": fallback,
-        }
+        return int(tables)
+
+    def restore_archive(
+        self,
+        name: str,
+        restore: list[str],
+        target: ResticDestination,
+        point: dict[str, Any],
+        archive: Path | None,
+        jobs: int,
+        mounted: str,
+    ) -> None:
+        reader: subprocess.Popen[bytes] | None = None
+        source: IO[bytes] | None
+        try:
+            with contextlib.ExitStack() as resources:
+                if jobs > 1:
+                    command = ["docker", "exec", name, *restore, "--jobs", str(jobs), mounted]
+                    source = None
+                else:
+                    command = ["docker", "exec", "-i", name, *restore]
+                    if archive is not None:
+                        source = resources.enter_context(archive.open("rb"))
+                    else:
+                        reader = self.read_back(target, point["snapshot_id"], point["filename"])
+                        assert reader.stdout is not None
+                        source = resources.enter_context(reader.stdout)
+                result = subprocess.run(
+                    command, stdin=source, capture_output=True, timeout=7200, check=False
+                )
+                if jobs > 1 and result.returncode != 0:
+                    raise ParallelRestoreFailed(
+                        f"Parallel pg_restore exited with status {result.returncode}."
+                    )
+                if result.returncode != 0 or (reader is not None and reader.wait(timeout=60) != 0):
+                    lines = result.stderr.decode(errors="replace").strip().splitlines()
+                    raise Retry(
+                        "Isolated restore rehearsal failed: "
+                        + (lines[-1][:200] if lines else "no output")
+                    )
+        except subprocess.TimeoutExpired as error:
+            if jobs > 1:
+                raise ParallelRestoreFailed("Parallel pg_restore timed out.") from error
+            raise Retry("Isolated serial restore timed out.") from error
+        finally:
+            if reader is not None and reader.poll() is None:
+                reader.kill()
+                reader.wait(timeout=60)
 
 
 def elapsed(started: float) -> float:
@@ -2066,8 +2144,13 @@ class Agent:
                 "since": iso(self.clock()),
             }
             self.save()
+
+        def publish(status: dict[str, Any]) -> None:
+            self.state["backups"] = previous | status | {"activity": "MAINTAINING"}
+            self.save()
+
         try:
-            status = self.backups.maintain(idle)
+            status = self.backups.maintain(idle, publish)
         except Exception as error:  # noqa: BLE001 - maintenance must never stop releases
             status = previous | {"message": f"Backup maintenance failed: {type(error).__name__}."}
         self.state["backups"] = status | {"activity": "IDLE"}
@@ -2655,8 +2738,8 @@ class Agent:
             raise Fail(
                 f"Migration {undeclared[0]} changes data without a matchforge-release declaration."
             )
-        self.check_ledger(sha)
         self.check_runtime(record)
+        self.check_ledger(sha)
         record["added_migrations"] = added
         record["migration_analysis"] = {
             m[1]: change.get("analysis")
@@ -2721,6 +2804,7 @@ class Agent:
         if record.get("backup_point"):
             return
         self.refresh_target(record)
+        self.check_environment(record, {"runtime", "build"})
         record["gates"]["backup"] = "PENDING"
         try:
             record["backup_point"] = self.backups.create(record, requirement)
@@ -2728,14 +2812,20 @@ class Agent:
             record["gates"]["backup"] = "BLOCKED"
             raise
         record["gates"]["backup"] = "PASS"
-        self.event(
-            record,
-            "BACKUP_VERIFIED",
-            f"Release point {record['backup_point']['snapshot_id'][:12]} verified.",
-        )
+        point = record["backup_point"]
+        detail = f"Release point {point['snapshot_id'][:12]} verified."
+        if fallback := (point.get("restore_rehearsal") or {}).get("fallback"):
+            detail += f" {fallback} Rehearsal passed with a fresh serial restore."
+        self.event(record, "BACKUP_VERIFIED", detail)
 
     def step_migrate(self, record: dict[str, Any]) -> None:
         added = record.get("added_migrations", [])
+        if added and not record.get("deployment_started_at"):
+            try:
+                self.check_environment(record, {"runtime", "build"})
+            except EnvironmentBlock:
+                self.restore_previous_api(record)
+                raise
         applied = set(self.database.applied())
         pending = [v for v in added if v not in applied]
         if pending and record.get("deployment_started_at"):

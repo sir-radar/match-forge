@@ -226,6 +226,9 @@ func (m *Manager) addWorktrees(ctx context.Context, inv *Inventory, protections 
 		inv.Warnings = append(inv.Warnings, "Worktree inventory incomplete: "+err.Error())
 		return
 	}
+	for i := range worktrees {
+		m.protectWorktreePaths(&worktrees[i])
+	}
 	inv.Resources = append(inv.Resources, worktrees...)
 }
 
@@ -633,6 +636,7 @@ func (m *Manager) revalidateWorktree(ctx context.Context, op operationRow) (Mana
 	if !ok || r.ResourceID != op.ResourceID {
 		return ManagedResource{}, "resource no longer exists"
 	}
+	m.protectWorktreePaths(&r)
 	return r, approvalStillHolds(r, op)
 }
 
