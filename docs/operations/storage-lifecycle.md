@@ -316,6 +316,53 @@ bytes are recorded on the operation and the lifecycle row. A restart settles an
 interrupted deletion from the operation: verified absence becomes `DELETED`,
 anything else `BLOCKED` with the reason, and the next check re-derives the state.
 
+#### Deployed pull requests
+
+The release agent lists each pull request whose merge runs in a verified
+release in `.local/release-agent/released-pulls.json`
+([automated releases](rollback-policy.md#automated-releases)). The owner asked
+on 18 November 2026 for that pull request's worktree, everything Git ignores
+in it, its Docker containers and its temporary dumps to be removed after
+deployment. Set `released_inactivity_seconds` in `lifecycle_cleanup` to turn
+this on. Validation accepts 15 minutes up to the policy's
+`inactivity_seconds`. Without it, released resources wait the normal window.
+
+```json
+"lifecycle_cleanup": { "inactivity_seconds": 18000, "released_inactivity_seconds": 900, "...": "..." }
+```
+
+A worktree counts as released when its branch and HEAD equal a listed pull
+request's branch and final commit. Then:
+
+- Storage Management offers Delete for it, with or without the policy setting,
+  even though it holds ignored files (logs, `.local/tmp` dumps, notes, a
+  differing `.env`). Uncommitted or untracked work, a running process, a Git
+  lock and protection still keep it.
+- With the setting, the five-hour check tracks it in any folder Git lists, not only the policy's
+  worktree roots. The listed merge is the proof of merge, so GitHub is not
+  asked. HEAD must still be contained in `target_ref`.
+- It is deleted once it has been unused for `released_inactivity_seconds`.
+  Any activity restarts that window.
+- Before `git worktree remove`, the executor removes every container whose
+  Compose working-directory label is the worktree or a folder inside it, with
+  its anonymous volumes. A project's named volumes are removed only when no
+  other container belongs to that project. The operating project (the `name`
+  in the primary checkout's `compose.yaml`) is never touched: every checkout
+  names it, so `docker compose up` in a worktree relabels the operating
+  database with that worktree's path. A project with any container started
+  outside the worktree is shared and kept as well. Containers started before the
+  repository moved carry the old path and are not matched. If Docker is not
+  installed nothing is removed. If Docker cannot list or remove the
+  containers, the deletion fails and is retried at the next check.
+
+Temporary dumps in the primary checkout belong to a pull request by name: a
+directory directly in `.local/tmp/` named `pr-<number>`, `pr-<number>-<purpose>`
+or exactly the task branch with `/` replaced by `-` (for example
+`ft-release-worktree-cleanup`). Each such directory of a listed pull request is
+tracked as a `DISPOSABLE_PATH` and removed like the paths below once no process
+uses it for `released_inactivity_seconds`. Files and directories with other
+names in `.local/tmp/` are never selected.
+
 #### Build outputs, caches and temporary directories
 
 Migration `202611130300_storage_lifecycle_paths` adds the class `DISPOSABLE_PATH`.
@@ -348,7 +395,8 @@ by this policy.
 
 `.local/tmp` is for disposable scratch output. The example shows a
 `TEMPORARY` declaration for the whole directory. The operating policy leaves it
-out. Enable it only under a new owner decision and after an isolated rehearsal:
+out; only directories of a deployed pull request are removed
+([deployed pull requests](#deployed-pull-requests)). Enable it only under a new owner decision and after an isolated rehearsal:
 
 1. Inventory the exact repository-relative path and its contents. Move any
    durable evidence to its governed store and verify its path, checksums and

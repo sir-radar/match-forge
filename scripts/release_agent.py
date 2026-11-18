@@ -78,6 +78,10 @@ BUILD_CACHES = {
     "cargo-target": "cargo-target",
 }
 BUILD_CACHE_REQUEST = "requests/build-cache-prune.json"
+# Pull requests whose merge runs in a verified release. Storage cleanup reads it
+# (go/api/internal/storage/released.go) to remove their worktrees and dumps.
+RELEASED_PULLS = "released-pulls.json"
+RELEASED_PULLS_LIMIT = 500
 BUILD_CACHE_SAMPLE_SECONDS = 600
 GATES = ("ci", "backup", "migration", "service", "recovery")
 RESTORE_EFFECTS = {"DATA_MUTATION", "DESTRUCTIVE"}
@@ -290,7 +294,13 @@ class GitHubCLI:
         merged = [p for p in pulls if p.get("merged_at")]
         if not merged:
             return None
-        return {"number": merged[0]["number"], "url": merged[0]["html_url"]}
+        head = merged[0]["head"]
+        return {
+            "number": merged[0]["number"],
+            "url": merged[0]["html_url"],
+            "head_ref": head["ref"],
+            "head_sha": head["sha"],
+        }
 
 
 def check_outcome(runs: list[dict[str, Any]], required: tuple[str, ...]) -> tuple[str, str]:
@@ -1639,11 +1649,68 @@ class Agent:
             except Block as reason:
                 agent["message"] = str(reason)
             self.observe_recovery()
+            if fetched:
+                self.publish_released_pulls()
             self.save()
             idle = record is None and not self.open_records()
             self.maintain_build_cache(idle)
             self.maintain_backups(idle)
             return "OK"
+
+    # -- released pull requests ---------------------------------------------
+
+    def shipped_merges(self) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+        """Yield each unpublished merge that runs, with the release that shipped it.
+
+        Records are first-parent merges in order, so a superseded merge ships
+        with the next later merge that succeeded. A failed merge never ships.
+        """
+        shipped_by: dict[str, Any] | None = None
+        for record in reversed(self.state["releases"]):
+            if record["kind"] != "MERGE":
+                continue
+            if record["state"] == "SUCCEEDED":
+                shipped_by = record
+            if (
+                shipped_by is not None
+                and record["state"] in {"SUCCEEDED", "SUPERSEDED"}
+                and not record.get("pull_released")
+            ):
+                yield record, shipped_by
+
+    def publish_released_pulls(self) -> None:
+        """List each pull request whose merge now runs in a verified release.
+
+        Storage cleanup uses the branch and final commit to remove that pull
+        request's worktree, temporary dumps and Compose containers.
+        """
+        path = self.config.state_dir / RELEASED_PULLS
+        try:
+            published: list[dict[str, Any]] = json.loads(path.read_text())
+        except (OSError, ValueError):
+            published = []
+        added = False
+        for record, shipped_by in self.shipped_merges():
+            pull = record.get("pull_request") or {}
+            if not pull.get("head_sha"):
+                try:
+                    pull = self.github.pull_request(record["sha"]) or {}
+                except Retry:
+                    break  # the rest is published on a later cycle
+                record["pull_request"] = pull or None
+            if pull:
+                published.append(
+                    pull
+                    | {
+                        "merge_sha": record["sha"],
+                        "release_id": shipped_by.get("release_id"),
+                        "released_at": iso(self.clock()),
+                    }
+                )
+                added = True
+            record["pull_released"] = True
+        if added:
+            write_private(path, published[-RELEASED_PULLS_LIMIT:])
 
     # -- shared build caches ------------------------------------------------
 
@@ -1939,16 +2006,32 @@ class Agent:
     def prepared(self, sha: str) -> bool:
         release = self.release_dir(sha)
         marker = release / ".build/prepared.json"
-        if not marker.is_file():
-            return False
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            stored_sha = json.loads(marker.read_text()).get("sha")
+            return stored_sha == sha and self.artifacts_match(release)
+        return False
+
+    @staticmethod
+    def artifacts_match(release: Path) -> bool:
         check = subprocess.run(
             ["shasum", "-a", "256", "-c", ".build/sha256"], cwd=release, capture_output=True
         )
-        return check.returncode == 0 and json.loads(marker.read_text()).get("sha") == sha
+        return check.returncode == 0
+
+    @staticmethod
+    def preparation_timings(release: Path) -> dict[str, int]:
+        path = release / ".build/preparation.tsv"
+        with contextlib.suppress(OSError, ValueError):
+            return {
+                stage: seconds
+                for stage, value in (line.split("\t") for line in path.read_text().splitlines())
+                if (seconds := int(value)) >= 0
+            }
+        return {}
 
     def built_fingerprint(self, sha: str) -> str | None:
         marker = self.release_dir(sha) / ".build/prepared.json"
-        with contextlib.suppress(OSError, ValueError):
+        with contextlib.suppress(OSError, ValueError, AttributeError):
             value = json.loads(marker.read_text()).get("build_environment") or {}
             return value.get("fingerprint")
         return None
@@ -2007,6 +2090,8 @@ class Agent:
 
     def check_runtime(self, record: dict[str, Any]) -> None:
         """Before migrating or deploying: runtime variables, and the build still current."""
+        if not self.prepared(record["sha"]):
+            raise Rebuild("Prepared release files failed checksum or commit verification.")
         build = self.check_environment(record, {"runtime", "build"})
         if build is not None and self.built_fingerprint(record["sha"]) != fingerprint(build):
             raise Rebuild("Build-time configuration changed after the build; rebuilding first.")
@@ -2016,10 +2101,11 @@ class Agent:
         build = self.check_environment(record, {"build"})
         wanted = fingerprint(build) if build is not None else None
         running = (self.state.get("running") or {}).get("sha")
+        reused = self.prepared(sha)
         if (
             wanted is not None
             and sha != running
-            and self.prepared(sha)
+            and reused
             and self.built_fingerprint(sha) != wanted
         ):
             # An unreleased build compiled other build-time values. Keep it for
@@ -2032,7 +2118,10 @@ class Agent:
                 "BUILD_CONFIGURATION_CHANGED",
                 "Build-time configuration changed; set the unreleased build aside to rebuild.",
             )
-        if not self.prepared(sha):
+            reused = False
+        if not reused:
+            if sha == running:
+                raise Fail("The serving release failed verification; its files cannot be replaced.")
             if release.exists() or release.is_symlink():
                 quarantine = self.config.releases_root / ".incomplete"
                 quarantine.mkdir(exist_ok=True)
@@ -2041,6 +2130,8 @@ class Agent:
             logs = self.config.state_dir / "logs"
             logs.mkdir(mode=0o700, exist_ok=True)
             self.builder.prepare(sha, logs / f"{record['release_id']}-prepare.log", build or {})
+            if not self.artifacts_match(release):
+                raise Retry("Prepared release files failed checksum verification.")
             pull = record.get("pull_request") or {}
             write_private(
                 release / ".build/authorization.json",
@@ -2065,7 +2156,12 @@ class Agent:
                     },
                 },
             )
-        self.event(record, "PREPARED", f"Built {sha} with verified binary checksums.")
+        record["build_preparation"] = {
+            "reused": reused,
+            "stages_seconds": self.preparation_timings(release),
+        }
+        action = "Reused the build for" if reused else "Built"
+        self.event(record, "PREPARED", f"{action} {sha} with verified checksums.")
 
     def step_assess(self, record: dict[str, Any]) -> None:
         running, sha = self.state["running"]["sha"], record["sha"]
