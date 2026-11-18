@@ -64,10 +64,14 @@ from football.product.result_recovery_audit import add_audit_arguments, run_audi
 from football.product.sync import HistoryWorkerFactory, ProductSync
 from football.product.sync_progress import sync_run_progress
 from football.product.team_merge import (
+    add_apply_arguments,
     add_census_arguments,
     add_preview_arguments,
+    add_reverse_arguments,
+    run_apply,
     run_census,
     run_preview,
+    run_reverse,
 )
 from football.providers.base import ProviderFetchError, UrllibHttpTransport
 from football.providers.fotmob import FotmobClient, normalize_daily_matches
@@ -309,6 +313,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Read-only evidence, gate and impact of one canonical-team merge",
     )
     add_preview_arguments(team_preview)
+    team_apply = commands.add_parser(
+        "team-merge-apply",
+        help="Plan, or with --confirm record, one owner-approved canonical-team merge",
+    )
+    add_apply_arguments(team_apply)
+    team_reverse = commands.add_parser(
+        "team-merge-reverse",
+        help="Plan, or with --confirm record, the reversal of the merge in force",
+    )
+    add_reverse_arguments(team_reverse)
     preview = commands.add_parser("development-provider-preview")
     preview.add_argument("--fixture-id", type=UUID, required=True)
     preview.add_argument("--knowledge-cutoff", type=datetime.fromisoformat, required=True)
@@ -356,10 +370,14 @@ def main(argv: list[str] | None = None) -> int:
         "result-recovery-audit",
         "team-duplicate-census",
         "team-merge-preview",
+        "team-merge-apply",
+        "team-merge-reverse",
     }:
         return {
             "team-duplicate-census": run_census,
             "team-merge-preview": run_preview,
+            "team-merge-apply": run_apply,
+            "team-merge-reverse": run_reverse,
             "identity-backlog": run_backlog,
             "identity-discovery": run_discovery,
             "result-recovery-audit": run_audit,

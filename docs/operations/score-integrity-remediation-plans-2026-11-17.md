@@ -64,9 +64,12 @@ Hoffenheim is the first case:
 
 ### Progress
 
-- The contract, guards, resolver, `team-duplicate-census` and `team-merge-preview`
-  are implemented, without reader wiring or an apply command; see
-  [CLI](../cli.md).
+- The owner approved the contract and the thresholds (3 pairs per season, 5
+  shared matches) on 17 November 2026
+  ([decision](../evidence/owner-decision-approve-team-merge-contract-2026-11-17.json)).
+  The Hoffenheim apply and every later batch still need their own decision.
+- The contract, guards, resolver, census, preview, apply and reverse commands
+  and the reader wiring are implemented; see [CLI](../cli.md).
 - Census on the operating database, 17 November 2026, with 5 shared matches as
   an illustrative threshold:
   - 46,055 same-match history pairs;

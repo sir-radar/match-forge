@@ -26,6 +26,9 @@ from uuid import UUID
 import psycopg
 from psycopg import Connection
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
 CONTRACT = "ProductTeamMergeV1"
 
@@ -378,6 +381,207 @@ def _impact(connection: Connection[Any], survivor: UUID, absorbed: UUID) -> dict
     return {"teams": counts}
 
 
+def _blocking_resolutions(
+    connection: Connection[Any], pairs: list[dict[str, Any]]
+) -> tuple[list[str], set[str]]:
+    """Pairs another resolution already owns, and those this merge already resolved.
+
+    A member or representative under an active non-UNIQUE resolution belongs to some
+    other decision; it is never overwritten here.
+    """
+    blocked: list[str] = []
+    done: set[str] = set()
+    for pair in pairs:
+        representative = pair["representative_fixture_id"]
+        member = (
+            pair["absorbed_fixture_id"]
+            if representative == pair["survivor_fixture_id"]
+            else pair["survivor_fixture_id"]
+        )
+        rows = connection.execute(
+            """SELECT member_fixture_id::text,representative_fixture_id::text,resolution_status
+               FROM football.fixture_identity_resolutions
+               WHERE active AND member_fixture_id=ANY(%s::uuid[])""",
+            ([member, representative],),
+        ).fetchall()
+        for found_member, found_representative, status in rows:
+            if status == "UNIQUE" and found_representative == found_member:
+                continue
+            if (found_member, found_representative, status) == (
+                member,
+                representative,
+                "DUPLICATE_RESOLVED",
+            ):
+                done.add(member)
+                continue
+            blocked.append(f"RESOLUTION_HELD:{found_member}:{status}")
+    return blocked, done
+
+
+def apply_merge(
+    connection: Connection[Any],
+    survivor: UUID,
+    absorbed: UUID,
+    min_pairs_per_season: int,
+    approval_reference: str,
+    *,
+    confirm: bool,
+) -> dict[str, Any]:
+    """Record one approved merge and resolve its duplicate fixtures, or plan it.
+
+    Everything happens in one transaction under the identity fence: the preview is
+    rebuilt there, so the evidence recorded is the evidence checked. Without
+    ``confirm`` the transaction is rolled back after planning. Re-running an applied
+    merge writes nothing. A merge is undone only by a REVERSED decision.
+    """
+    if not approval_reference.strip():
+        raise ValueError("an approval reference is required")
+    with connection.transaction() as transaction:
+        acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+        planned = preview(connection, survivor, absorbed, min_pairs_per_season)
+        evidence, digest = planned["evidence"], planned["evidence_sha256"]
+        current = connection.execute(
+            """SELECT decision_id,disposition,survivor_team_id,evidence_sha256
+               FROM football.product_team_merge_current(%s,'infinity')""",
+            (absorbed,),
+        ).fetchone()
+        blocked, done = _blocking_resolutions(connection, evidence["pairs"])
+        result: dict[str, Any] = {
+            "survivor_team_id": str(survivor),
+            "absorbed_team_id": str(absorbed),
+            "evidence_sha256": digest,
+            "gate": evidence["gate"],
+            "pairs": len(evidence["pairs"]),
+            "already_resolved": len(done),
+            "blocked": blocked,
+            "applied": False,
+        }
+        if current is not None and current[1] == "MERGED":
+            if current[2] != survivor:
+                result["status"] = "REFUSED_MERGED_ELSEWHERE"
+            elif not blocked and len(done) == len(evidence["pairs"]):
+                result.update(status="ALREADY_APPLIED", decision_id=str(current[0]))
+            else:
+                result["status"] = "REFUSED_INCOMPLETE_EARLIER_APPLY"
+            transaction.force_rollback = True
+            return result
+        if not evidence["gate"]["passed"] or blocked:
+            result["status"] = "REFUSED_GATE" if not evidence["gate"]["passed"] else "REFUSED_HELD"
+            transaction.force_rollback = True
+            return result
+        if not confirm:
+            result["status"] = "PLANNED"
+            transaction.force_rollback = True
+            return result
+        row = connection.execute(
+            """INSERT INTO football.product_team_merge_decisions (disposition,survivor_team_id,
+                   absorbed_team_id,evidence,evidence_sha256,approval_reference)
+               VALUES ('MERGED',%s,%s,%s,%s,%s) RETURNING decision_id""",
+            (survivor, absorbed, Jsonb(evidence), digest, approval_reference),
+        ).fetchone()
+        assert row is not None
+        decision = row[0]
+        resolved = 0
+        for pair in evidence["pairs"]:
+            representative = pair["representative_fixture_id"]
+            member = (
+                pair["absorbed_fixture_id"]
+                if representative == pair["survivor_fixture_id"]
+                else pair["survivor_fixture_id"]
+            )
+            if member in done:
+                continue
+            pair_evidence = {
+                "contract": CONTRACT,
+                "team_merge_decision_id": str(decision),
+                "pair": pair,
+            }
+            # Only a UNIQUE self-resolution can be active here (others refuse above);
+            # it is superseded, never deleted.
+            connection.execute(
+                """UPDATE football.fixture_identity_resolutions SET active=false
+                   WHERE member_fixture_id=%s AND active""",
+                (member,),
+            )
+            connection.execute(
+                """INSERT INTO football.fixture_identity_resolutions (
+                       canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
+                       resolution_status,selected_competition_id,resolution_reason,
+                       evidence_json,evidence_sha256,resolution_version,active,created_at)
+                   VALUES (%s,%s,%s,'DUPLICATE_RESOLVED',%s,
+                           'Canonical team merge (ProductTeamMergeV1)',%s,%s,%s,true,
+                           clock_timestamp())""",
+                (
+                    representative,
+                    member,
+                    representative,
+                    pair["competition_id"],
+                    Jsonb(pair_evidence),
+                    _sha256(pair_evidence),
+                    f"team-merge:{decision}",
+                ),
+            )
+            resolved += 1
+        result.update(
+            status="APPLIED", applied=True, decision_id=str(decision), resolved_pairs=resolved
+        )
+        return result
+
+
+def reverse_merge(
+    connection: Connection[Any], absorbed: UUID, approval_reference: str, *, confirm: bool
+) -> dict[str, Any]:
+    """Undo the merge in force for ``absorbed`` with a later REVERSED decision.
+
+    The fixture resolutions that merge created are deactivated, not deleted, so each
+    copy again counts under its own team ID. History is re-recorded by the decision
+    trigger. Earlier cutoffs still see the merge they saw.
+    """
+    if not approval_reference.strip():
+        raise ValueError("an approval reference is required")
+    with connection.transaction() as transaction:
+        acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+        current = connection.execute(
+            """SELECT decision_id,disposition,survivor_team_id
+               FROM football.product_team_merge_current(%s,'infinity')""",
+            (absorbed,),
+        ).fetchone()
+        if current is None or current[1] != "MERGED":
+            transaction.force_rollback = True
+            return {"absorbed_team_id": str(absorbed), "status": "NOT_MERGED"}
+        merged, _disposition, survivor = current
+        version = f"team-merge:{merged}"
+        resolutions = connection.execute(
+            """SELECT count(*) FROM football.fixture_identity_resolutions
+               WHERE resolution_version=%s AND active""",
+            (version,),
+        ).fetchone()
+        result: dict[str, Any] = {
+            "absorbed_team_id": str(absorbed),
+            "survivor_team_id": str(survivor),
+            "reverses_decision_id": str(merged),
+            "resolutions_to_deactivate": resolutions[0] if resolutions else 0,
+        }
+        if not confirm:
+            transaction.force_rollback = True
+            return result | {"status": "PLANNED"}
+        evidence = {"contract": CONTRACT, "reverses_decision_id": str(merged)}
+        row = connection.execute(
+            """INSERT INTO football.product_team_merge_decisions (disposition,survivor_team_id,
+                   absorbed_team_id,evidence,evidence_sha256,approval_reference,
+                   reverses_decision_id)
+               VALUES ('REVERSED',%s,%s,%s,%s,%s,%s) RETURNING decision_id""",
+            (survivor, absorbed, Jsonb(evidence), _sha256(evidence), approval_reference, merged),
+        ).fetchone()
+        assert row is not None
+        connection.execute(
+            """UPDATE football.fixture_identity_resolutions SET active=false
+               WHERE resolution_version=%s AND active""",
+            (version,),
+        )
+        return result | {"status": "REVERSED", "decision_id": str(row[0])}
+
+
 def add_census_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--min-shared",
@@ -398,6 +602,26 @@ def add_preview_arguments(parser: argparse.ArgumentParser) -> None:
         help="exact pairs every overlapping season needs (owner threshold)",
     )
     parser.add_argument("--output", type=Path, help="write the full preview JSON here")
+
+
+def add_apply_arguments(parser: argparse.ArgumentParser) -> None:
+    add_preview_arguments(parser)
+    parser.add_argument(
+        "--approval-reference",
+        required=True,
+        help="the owner decision that approves this merge (evidence path or decision ID)",
+    )
+    parser.add_argument(
+        "--confirm",
+        action="store_true",
+        help="write the decision; without it the plan is printed and rolled back",
+    )
+
+
+def add_reverse_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--absorbed", type=UUID, required=True)
+    parser.add_argument("--approval-reference", required=True)
+    parser.add_argument("--confirm", action="store_true")
 
 
 def _read_only(url: str) -> Connection[Any]:
@@ -443,3 +667,28 @@ def run_preview(args: argparse.Namespace) -> int:
         )
     )
     return 0 if evidence["gate"]["passed"] else 3
+
+
+def run_apply(args: argparse.Namespace) -> int:
+    with psycopg.connect(args.database_url) as connection:
+        result = apply_merge(
+            connection,
+            args.survivor,
+            args.absorbed,
+            args.min_pairs_per_season,
+            args.approval_reference,
+            confirm=args.confirm,
+        )
+    if args.output:
+        args.output.write_text(json.dumps(result, indent=1, default=str) + "\n")
+    print(json.dumps(result, indent=1, default=str))
+    return 0 if result["status"] in {"APPLIED", "ALREADY_APPLIED", "PLANNED"} else 3
+
+
+def run_reverse(args: argparse.Namespace) -> int:
+    with psycopg.connect(args.database_url) as connection:
+        result = reverse_merge(
+            connection, args.absorbed, args.approval_reference, confirm=args.confirm
+        )
+    print(json.dumps(result, indent=1, default=str))
+    return 0 if result["status"] in {"REVERSED", "PLANNED"} else 3
