@@ -915,7 +915,9 @@ class ResticBackups:
         self, record: dict[str, Any], requirement: str, kind: str = "RELEASE"
     ) -> dict[str, Any]:
         target, skipped = self.available()
+        started = time.monotonic()
         self.clean_up(target)
+        timings: dict[str, Any] = {"cleanup_seconds": elapsed(started)}
         observed = self.database.observe()
         if requirement == "VERIFIED_RESTORE":
             needed = 2 * observed["database_bytes"] + self.config.restore_reserve_bytes
@@ -926,7 +928,6 @@ class ResticBackups:
         database = self.environment.get("POSTGRES_DB", "football")
         applied = self.database.applied()
         captured_at = utcnow()
-        timings: dict[str, Any] = {}
         started = time.monotonic()
         digest, size, snapshot = self.capture(target, database, filename, record["release_id"])
         timings["dump_and_upload_seconds"] = elapsed(started)
@@ -977,11 +978,13 @@ class ResticBackups:
         catalog = self.catalog()
         catalog["points"].append({**point, "release_id": record["release_id"], "copies": {}})
         self.save_catalog(catalog)
+        started = time.monotonic()
         try:
             point["retention_result"] = self.apply_retention(target, {snapshot})
         except Block as reason:
             point["retention_result"] = {"status": "DEFERRED", "reason": str(reason)}
         point["copies"] = self.copy_points()
+        timings["retention_and_copy_seconds"] = elapsed(started)
         return point
 
     # -- restore rehearsal -----------------------------------------------------
@@ -1106,7 +1109,11 @@ class ResticBackups:
                     target, point, observed, archive=staged, jobs=plan["jobs"]
                 )
             finally:
+                started = time.monotonic()
                 staged.unlink(missing_ok=True)
+                timings["cleanup_seconds"] = round(
+                    timings.get("cleanup_seconds", 0) + elapsed(started), 1
+                )
         else:
             started = time.monotonic()
             point["toc_entries"] = self.verify(
@@ -1450,15 +1457,20 @@ class ResticBackups:
             if started_container.returncode != 0:
                 raise Retry("The isolated restore container could not start.")
         try:
+            # The image's initialization server listens only on its Unix socket.
+            # Wait for the final server so it cannot shut down during pg_restore.
             for _ in range(60):
                 if (
                     subprocess.run(
-                        ["docker", "exec", name, "pg_isready", "-U", user], capture_output=True
+                        ["docker", "exec", name, "pg_isready", "-h", "127.0.0.1", "-U", user],
+                        capture_output=True,
                     ).returncode
                     == 0
                 ):
                     break
                 time.sleep(2)
+            else:
+                raise Retry("The isolated restore database did not become ready.")
             free = container_free_bytes(name)
             if free is not None and free < int(observed["database_bytes"]):
                 raise Retry(
