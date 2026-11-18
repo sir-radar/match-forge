@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os/exec"
 	"strings"
-	"time"
 )
 
 // ScanWorktrees lists worktrees for the dry-run review. Sizes use the same
@@ -43,7 +42,7 @@ func inspectWorktree(ctx context.Context, path string, maxEntries int) Resource 
 		}
 		observations[key] = value
 	}
-	m := measureTree(ctx, path, maxEntries, 30*time.Second)
+	m := measureTree(ctx, path, maxEntries, worktreeMeasureBudget)
 	logical, allocated := m.logical, m.allocated
 	r.LogicalBytes, r.AllocatedBytes, r.Complete = logical, &allocated, m.complete
 	observations["measurement_state"] = "COMPLETE"

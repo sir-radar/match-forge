@@ -177,6 +177,21 @@ symbolic link in place of a regenerable ignored directory (for example `.tools`
 or `web/node_modules` linked to a shared copy); a regular file or directory of
 that name, or a link anywhere else among ignored files, still needs review.
 
+Git lists an ignored `.local/` as one entry, so Storage Management judges its
+children one by one. The toolchain caches that `scripts/toolchain.sh` places
+there (`go-cache`, `go-mod-cache`, `uv-cache`, `golangci-lint-cache`,
+`tool-build-cache`, `tool-mod-cache`), `.local/venv`, `.local/bin` and
+`.local/dist` are regenerable. Everything else under `.local/` (for example
+`logs`, `tmp`, `sync-runs`, `reports` and `backup-staging`) still needs review.
+A worktree `.env` that is byte-identical to the primary checkout's `.env` is a
+copy, not unique content; a `.env` that differs still needs review.
+
+A worktree measurement has a three-minute budget. The API runs as a background
+launchd process with throttled I/O, and a worktree with a full pnpm
+`node_modules` holds about 90,000 entries, which the earlier 30-second budget
+could not finish when several trees were measured together. A measurement that
+still ends incomplete reports its errors in `details.measurement_errors`.
+
 Identity is immutable: databases by cluster system identifier and OID (renaming
 keeps protection), files by device and inode, worktrees by their Git directory.
 The API registers the database it is connected to as the authoritative
