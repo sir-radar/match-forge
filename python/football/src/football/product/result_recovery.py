@@ -17,7 +17,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from psycopg import Connection, Error
@@ -26,16 +26,17 @@ from football.product.api_football import ApiFootballError, CapabilityStatus
 from football.product.domain import stable_id
 from football.product.external_predictions import settle_external_predictions
 from football.product.fixture_reconciliation import reconcile_product_fixtures
-from football.product.history_requalification import _rows as retained_fixture_rows
 from football.product.history_requests import HistoryDeferred
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.operational_support import FixtureObservation, SyncCounts
-from football.product.sync import ProductSync
 from football.product.sync_support import _api_football_score_basis, _mapping
 from football.providers.base import ProviderFetchError
 from football.providers.fotmob import FotmobResponse
 from football.providers.pitchapi import PitchApiResponse
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
+
+if TYPE_CHECKING:
+    from football.product.sync import ProductSync
 
 Calendar = FotmobResponse | PitchApiResponse
 
@@ -1117,6 +1118,8 @@ def _replay_api_football(
     The same identity proof and result owners run with each snapshot's original
     acquisition time; a stored row newer than the snapshot is never overwritten.
     """
+    from football.product.history_requalification import _rows as retained_fixture_rows
+
     snapshots = sync.connection.execute(
         """SELECT * FROM (
              SELECT s.id,s.acquired_at,s.manifest_path,s.manifest_sha256

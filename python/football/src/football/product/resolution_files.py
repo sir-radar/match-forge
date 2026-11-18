@@ -13,7 +13,7 @@ from psycopg.types.json import Jsonb
 
 from football.product.domain import sha256_json
 from football.product.resolution_data import data_detail
-from football.product.sync import HISTORY_JOB_LEASE
+from football.product.sync_support import HISTORY_JOB_LEASE
 from football.storage.raw import ImmutableFileConflict, ImmutableFileStore
 from football.work.contracts import (
     RetryClassification,
