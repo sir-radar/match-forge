@@ -277,18 +277,27 @@ func TestCacheOnlyWorktreeIsRemovedDespiteReadOnlyModuleCache(t *testing.T) {
 	expect(t, err == nil && m.VerifiedAbsent, "removal with a read-only module cache: %+v %v", m, err)
 }
 
-// fakeDocker puts a docker command on PATH that records its arguments and lists
-// one container started from worktree and one started elsewhere.
+// fakeDocker puts a docker command on PATH that records its arguments and, like
+// Docker, filters containers and volumes by the project label it is given. The
+// worktree's own project has a container started inside it; the operating
+// project and an unrelated project list containers started from it too.
 func fakeDocker(t *testing.T, worktree string) string {
 	t.Helper()
 	dir := t.TempDir()
 	log := filepath.Join(dir, "calls")
+	physical, err := filepath.EvalSymlinks(worktree)
+	must(t, err)
+	own := WorktreeComposeProject(physical)
 	script := `#!/bin/sh
 echo "$*" >> "` + log + `"
+project=
+for argument in "$@"; do
+  case "$argument" in label=com.docker.compose.project=*) project=${argument#label=com.docker.compose.project=} ;; esac
+done
 case "$*" in
   "ps --all --quiet"*) exit 0 ;;
-  "ps --all"*) printf 'c1\tmf-task\t%s\nc2\tmf-other\t/elsewhere\nc3\tfootball-forecasting\t%s\nc4\tmf-shared\t%s\nc5\tmf-shared\t/elsewhere\n' "` + worktree + `/infrastructure" "` + worktree + `" "` + worktree + `" ;;
-  "volume ls"*) echo mf-task_postgres-data ;;
+  "ps --all"*) printf 'id-own\t` + own + `\t%s\nid-other\tmf-other\t/elsewhere\nid-operating\tfootball-forecasting\t%s\nid-shared\tmf-shared\t%s\n' "` + physical + `/infrastructure" "` + physical + `" "` + physical + `" | awk -F '\t' -v p="$project" 'p == "" || $2 == p' ;;
+  "volume ls"*) printf '%s_postgres-data\n%s-decoy_data\n' "$project" "$project" ;;
 esac
 `
 	must(t, os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755))
@@ -324,9 +333,10 @@ func writeReleasedPulls(t *testing.T, repo string, pulls ...ReleasedPull) {
 func TestReleasedWorktreeIsRemovedWithIgnoredFilesAndContainers(t *testing.T) {
 	InvalidateMeasurements()
 	repo, worktree, head := releasedWorktree(t)
-	// Every checkout's compose.yaml names the operating project.
-	must(t, os.WriteFile(filepath.Join(repo, "compose.yaml"), []byte("name: football-forecasting\n"), 0o600))
 	calls := fakeDocker(t, worktree)
+	physical, err := filepath.EvalSymlinks(worktree)
+	must(t, err)
+	own := WorktreeComposeProject(physical)
 	resources, err := ListWorktrees(context.Background(), repo, map[string][]string{}, nil, 10_000, time.Now())
 	must(t, err)
 	r := byName(resources, "clean")
@@ -348,10 +358,11 @@ func TestReleasedWorktreeIsRemovedWithIgnoredFilesAndContainers(t *testing.T) {
 	expect(t, err == nil && m.VerifiedAbsent, "released worktree removal: %+v %v", m, err)
 	log, err := os.ReadFile(calls)
 	must(t, err)
-	expect(t, strings.Contains(string(log), "rm --force --volumes c1\n") && !strings.Contains(string(log), "c2") &&
-		!strings.Contains(string(log), "c3") && !strings.Contains(string(log), "c4") &&
-		strings.Contains(string(log), "volume rm mf-task_postgres-data"), "only the worktree's containers and volumes go: %s", log)
-	expect(t, strings.Contains(m.Method, "removed 1 Docker container(s) and 1 volume(s) of Compose project(s) mf-task"), "method: %s", m.Method)
+	expect(t, strings.Contains(string(log), "rm --force --volumes id-own\n") && !strings.Contains(string(log), "id-other") &&
+		!strings.Contains(string(log), "id-operating") && !strings.Contains(string(log), "id-shared") &&
+		strings.Contains(string(log), "volume rm "+own+"_postgres-data\n") && !strings.Contains(string(log), "decoy"),
+		"only the worktree's containers and volumes go: %s", log)
+	expect(t, strings.Contains(m.Method, "removed 1 Docker container(s) and 1 volume(s) of Compose project "+own), "method: %s", m.Method)
 	expect(t, git(t, repo, "branch", "--list", "task/released") != "", "the branch must be kept")
 }
 
@@ -375,10 +386,49 @@ func TestReleasedDumpOwnership(t *testing.T) {
 	}
 }
 
-func TestOperatingProjectName(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "Match-Forge")
-	must(t, os.MkdirAll(dir, 0o755))
-	expect(t, operatingProject(dir) == "match-forge", "default project name: %s", operatingProject(dir))
-	must(t, os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("name: \"football-forecasting\"\nservices: {}\n"), 0o600))
-	expect(t, operatingProject(dir) == "football-forecasting", "named project: %s", operatingProject(dir))
+func TestReleasedCleanupRemovesOnlyTheWorktreesOwnComposeProject(t *testing.T) {
+	wt := "/r/.local/worktrees/task"
+	own := WorktreeComposeProject(wt)
+	line := func(id, project, dir string) string { return id + "\t" + project + "\t" + dir }
+	project, ids := ownedContainers(line("a", own, wt)+"\n"+line("b", own, wt+"/web"), own, wt)
+	expect(t, project == own && len(ids) == 2, "own project: %q %v", project, ids)
+	project, ids = ownedContainers("", own, wt)
+	expect(t, project == own && len(ids) == 0, "volumes left after containers went: %q %v", project, ids)
+	for name, output := range map[string]string{
+		"started elsewhere": line("a", own, wt) + "\n" + line("b", own, "/r"),
+		"sibling prefix":    line("a", own, wt+"-other"),
+		"other project":     line("a", OperatingComposeProject, wt),
+		"malformed":         "a\t" + own,
+	} {
+		project, ids = ownedContainers(output, own, wt)
+		expect(t, project == "" && ids == nil, "%s: kept nothing back: %q %v", name, project, ids)
+	}
+	project, ids = ownedContainers(line("a", OperatingComposeProject, wt), OperatingComposeProject, wt)
+	expect(t, project == "" && ids == nil, "operating project is never owned")
+	missing, _ := ownedComposeProject(filepath.Join(t.TempDir(), "missing"))
+	expect(t, missing == "", "unresolvable path owns a project")
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	must(t, err)
+	resolved, physical := ownedComposeProject(dir)
+	expect(t, resolved == WorktreeComposeProject(dir) && physical == dir, "resolved path")
+	for _, p := range []string{OperatingComposeProject, "match-forge", "release-worktree-cleanup"} {
+		_, err := removeProjectVolumes(context.Background(), p)
+		expect(t, err != nil, "volumes of %s are not refused", p)
+	}
+}
+
+func TestReleasedWorktreeWaitsWhileDockerDoesNotAnswer(t *testing.T) {
+	InvalidateMeasurements()
+	repo, worktree, head := releasedWorktree(t)
+	dir := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2\nexit 1\n"), 0o755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	writeReleasedPulls(t, repo, ReleasedPull{Number: 7, HeadRef: "task/released", HeadSHA: head})
+	resources, err := ListWorktrees(context.Background(), repo, map[string][]string{}, nil, 10_000, time.Now())
+	must(t, err)
+	r := byName(resources, "clean")
+	_, err = worktreeExecutor{repository: repo}.Delete(context.Background(), r)
+	expect(t, err != nil && strings.Contains(err.Error(), "cannot list Docker containers"), "delete went ahead without Docker: %v", err)
+	_, statErr := os.Stat(filepath.Join(worktree, "feature.txt"))
+	expect(t, statErr == nil, "the worktree must stay until its containers can be checked")
 }

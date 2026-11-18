@@ -84,7 +84,13 @@ def test_complete_snapshot_file_restore_isolated_from_original(
                 str(tmp_path / "independent-restored"),
             ],
             cwd=independent,
-            env={**os.environ, "PYTHONPATH": str(independent / "python/football/src")},
+            # The extracted copy is not a Git checkout, so it is told which
+            # Compose project the test runs against.
+            env={
+                **os.environ,
+                "PYTHONPATH": str(independent / "python/football/src"),
+                "MATCHFORGE_COMPOSE_PROJECT": compose_project(),
+            },
             capture_output=True,
             text=True,
             timeout=120,
@@ -154,7 +160,7 @@ def test_complete_snapshot_file_restore_isolated_from_original(
 def restore_fresh_cluster(archive: Path, database: str, digest: str) -> None:
     container = "matchforge-recovery-test-" + uuid4().hex
     source = subprocess.check_output(
-        ["docker", "compose", "ps", "-q", "postgres"],
+        [str(ROOT / "scripts/compose.sh"), "ps", "-q", "postgres"],
         cwd=ROOT,
         text=True,
     ).strip()
@@ -565,3 +571,12 @@ def test_governed_scope_restores_every_original_and_only_skips_approved_exclusio
             )
     finally:
         subprocess.run(compose_command("dropdb", "--force", database), cwd=ROOT, check=True)
+
+
+def compose_project() -> str:
+    """The Compose project scripts/compose.sh resolves for this checkout."""
+    script = (
+        ". ./scripts/compose-project.sh && matchforge_compose_env . "
+        '&& echo "$MATCHFORGE_COMPOSE_PROJECT"'
+    )
+    return subprocess.check_output(["sh", "-c", script], cwd=ROOT, text=True).strip()

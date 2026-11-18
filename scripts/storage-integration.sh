@@ -26,9 +26,7 @@ done < scripts/storage-integration-tests.txt
 [ "$#" -gt 0 ] || { printf 'Integration shard is empty: %s\n' "$shard" >&2; exit 8; }
 
 [ -f .env ] || { printf 'Missing .env\n' >&2; exit 8; }
-set -a
-. ./.env
-set +a
+. ./scripts/load-env.sh
 : "${POSTGRES_USER:?Set POSTGRES_USER in .env}"
 : "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
 : "${POSTGRES_PORT:?Set POSTGRES_PORT in .env}"
@@ -48,7 +46,7 @@ cleanup() {
 		uv run python -m tests.integration.database_isolation sweep "$TEST_DATABASE_URL" || true
 	fi
 	if [ "$DATABASE_CREATED" -eq 1 ]; then
-		docker compose exec -T postgres dropdb --if-exists --force -U "$POSTGRES_USER" "$TEST_DATABASE" >/dev/null 2>&1
+		./scripts/compose.sh exec -T postgres dropdb --if-exists --force -U "$POSTGRES_USER" "$TEST_DATABASE" >/dev/null 2>&1
 	fi
 	if [ -n "$TEST_DATA_ROOT" ]; then
 		rm -rf "$TEST_DATA_ROOT"
@@ -57,7 +55,7 @@ cleanup() {
 
 trap cleanup EXIT HUP INT TERM
 
-docker compose exec -T postgres createdb -U "$POSTGRES_USER" "$TEST_DATABASE"
+./scripts/compose.sh exec -T postgres createdb -U "$POSTGRES_USER" "$TEST_DATABASE"
 DATABASE_CREATED=1
 TEST_DATA_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/matchforge-storage-test.XXXXXX")
 

@@ -154,7 +154,7 @@ def scope_matches(
 
 def database_free_bytes(data_directory: str) -> int:
     result = subprocess.run(
-        ["docker", "compose", "exec", "-T", "postgres", "df", "-Pk", data_directory],
+        [str(ROOT / "scripts/compose.sh"), "exec", "-T", "postgres", "df", "-Pk", data_directory],
         cwd=ROOT,
         check=True,
         capture_output=True,

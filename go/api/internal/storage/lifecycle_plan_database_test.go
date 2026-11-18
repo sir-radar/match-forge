@@ -27,9 +27,14 @@ func (h *lifecycleHarness) eligibleTestDatabases(rows ...int) ([]int64, []string
 			must(h.t, err)
 			_, err = conn.Exec(context.Background(), `INSERT INTO filler SELECT g, repeat('x', 200) FROM generate_series(1,$1) g`, n)
 			must(h.t, err)
+			// The insert also leaves the catalogs over autovacuum's thresholds,
+			// and autovacuum updating pg_class there moves tup_updated a few
+			// seconds later. Vacuuming everything now leaves it nothing to do.
+			_, err = conn.Exec(context.Background(), `VACUUM (ANALYZE)`)
+			must(h.t, err)
 			must(h.t, conn.Close(context.Background()))
-			h.awaitStatistics(oid, n)
 		}
+		h.awaitStatistics(oid, n)
 		oids, keys = append(oids, oid), append(keys, key)
 	}
 	h.running.Store(false)
@@ -39,8 +44,10 @@ func (h *lifecycleHarness) eligibleTestDatabases(rows ...int) ([]int64, []string
 }
 
 // awaitStatistics waits until PostgreSQL publishes the rows a closed session
-// wrote. Backends flush statistics asynchronously; a late flush is real
-// activity and would rightly restart the inactivity window mid-test.
+// wrote and every counter the activity fingerprint reads (readDatabases) holds
+// still. Backends flush statistics asynchronously, session counts and session
+// time included; a late flush is real activity and would rightly restart the
+// inactivity window mid-test.
 func (h *lifecycleHarness) awaitStatistics(oid int64, rows int) {
 	h.t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
@@ -48,7 +55,8 @@ func (h *lifecycleHarness) awaitStatistics(oid int64, rows int) {
 	for stable < 3 {
 		var inserted int64
 		var counters string
-		must(h.t, h.pool.QueryRow(context.Background(), `SELECT coalesce(tup_inserted,0), concat_ws('|',tup_inserted,tup_updated,tup_deleted)
+		must(h.t, h.pool.QueryRow(context.Background(), `SELECT coalesce(tup_inserted,0),
+ concat_ws('|',sessions,session_time,tup_inserted,tup_updated,tup_deleted,temp_files,stats_reset)
  FROM pg_stat_database WHERE datid=$1::oid`, oid).Scan(&inserted, &counters))
 		if inserted >= int64(rows) && counters == previous {
 			stable++

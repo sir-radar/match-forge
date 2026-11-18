@@ -361,17 +361,27 @@ request's branch and final commit. Then:
   asked. HEAD must still be contained in `target_ref`.
 - It is deleted once it has been unused for `released_inactivity_seconds`.
   Any activity restarts that window.
-- Before `git worktree remove`, the executor removes every container whose
-  Compose working-directory label is the worktree or a folder inside it, with
-  its anonymous volumes. A project's named volumes are removed only when no
-  other container belongs to that project. The operating project (the `name`
-  in the primary checkout's `compose.yaml`) is never touched: every checkout
-  names it, so `docker compose up` in a worktree relabels the operating
-  database with that worktree's path. A project with any container started
-  outside the worktree is shared and kept as well. Containers started before the
-  repository moved carry the old path and are not matched. If Docker is not
-  installed nothing is removed. If Docker cannot list or remove the
-  containers, the deletion fails and is retried at the next check.
+- Before `git worktree remove`, the executor removes the worktree's own
+  Docker Compose project ([Compose projects](../../README.md#compose-projects))
+  and nothing else. Ownership must be proven: the project name must be the one
+  `scripts/compose-project.sh` derives from the worktree's physical path
+  (`mf-wt-…`, never `football-forecasting`), and every container of that
+  project must have been started from the worktree or a folder inside it. Its
+  containers go with their anonymous volumes, then the named volumes that carry
+  the project's label and name prefix. A project with any container started
+  elsewhere, or one that cannot be resolved, is kept. Containers started under
+  the old shared name are never matched. If Docker is not installed nothing is
+  removed. If Docker cannot list or remove the containers, the deletion stops
+  before the worktree is touched and the next check retries it.
+- A worktree that holds a protected path (the operating data root or a policy
+  `protected_paths` entry) is blocked.
+
+Storage Management, under Five-hour cleanup, shows the deployment window and
+how many pull requests the release agent lists, the last check (tracked,
+eligible, deleted, failed, reclaimed bytes and why it stopped), each resource's
+blockers, and what is always protected: the operating Compose project, reserved
+paths and registered protections. Each decision and deletion is in the audit
+trail.
 
 Temporary dumps in the primary checkout belong to a pull request by name: a
 directory directly in `.local/tmp/` named `pr-<number>`, `pr-<number>-<purpose>`

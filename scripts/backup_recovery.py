@@ -592,7 +592,7 @@ def verify_restore(
 def verify_cluster_restore(root: Path, report: dict[str, Any]) -> dict[str, Any]:
     """Replay global roles and original ownership outside the source cluster."""
     source = subprocess.check_output(
-        ["docker", "compose", "ps", "-q", "postgres"], cwd=ROOT, text=True, timeout=15
+        [str(ROOT / "scripts/compose.sh"), "ps", "-q", "postgres"], cwd=ROOT, text=True, timeout=15
     ).strip()
     image = subprocess.check_output(
         ["docker", "inspect", "--format", "{{.Image}}", source], text=True, timeout=15
