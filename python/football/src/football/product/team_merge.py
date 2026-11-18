@@ -126,19 +126,40 @@ def _providers(connection: Connection[Any], team: UUID) -> dict[str, list[str]]:
     return dict(found)
 
 
-_PAIR_FIXTURES = """
+# Every recorded copy of a team's matches: serving fixtures, and eligible history rows
+# with no serving fixture. The census pairs history, so the preview must see the same
+# copies; a history-only copy is a finished match with its recorded score.
+_TEAM_COPIES = """
+SELECT f.fixture_id,f.competition_id,f.kickoff_at,f.status,f.home_score,f.away_score,
+       f.home_team_id,f.away_team_id
+FROM football.product_fixtures f
+WHERE %(team)s IN (f.home_team_id,f.away_team_id)
+UNION ALL
+SELECT h.fixture_id,h.competition_id,h.kickoff_at,'FINISHED',h.home_goals,h.away_goals,
+       h.home_team_id,h.away_team_id
+FROM football.product_eligible_fixture_history_at(statement_timestamp(), ARRAY(
+    SELECT DISTINCT d.fixture_id FROM football.product_match_history_decisions d
+    WHERE %(team)s IN (d.home_team_id,d.away_team_id))) h
+WHERE %(team)s IN (h.home_team_id,h.away_team_id)
+  AND NOT EXISTS (SELECT 1 FROM football.product_fixtures f WHERE f.fixture_id=h.fixture_id)
+"""
+
+
+def _team_copies(role: str) -> str:
+    return _TEAM_COPIES.replace("%(team)s", f"%({role})s")
+
+
+_PAIR_FIXTURES = f"""
 WITH absorbed AS (
     SELECT f.*,f.home_team_id=%(absorbed)s AS is_home,
            CASE WHEN f.home_team_id=%(absorbed)s THEN f.away_team_id ELSE f.home_team_id END
                AS opponent
-    FROM football.product_fixtures f
-    WHERE %(absorbed)s IN (f.home_team_id,f.away_team_id)
+    FROM ({_team_copies("absorbed")}) f
 ), survivor AS (
     SELECT f.*,f.home_team_id=%(survivor)s AS is_home,
            CASE WHEN f.home_team_id=%(survivor)s THEN f.away_team_id ELSE f.home_team_id END
                AS opponent
-    FROM football.product_fixtures f
-    WHERE %(survivor)s IN (f.home_team_id,f.away_team_id)
+    FROM ({_team_copies("survivor")}) f
 )
 SELECT a.fixture_id AS absorbed_fixture,s.fixture_id AS survivor_fixture,
        a.competition_id,a.kickoff_at,
@@ -356,8 +377,7 @@ def _season_rows(connection: Connection[Any], params: dict[str, Any]) -> list[di
     )
     for role in ("survivor", "absorbed"):
         for competition, kickoff in connection.execute(
-            """SELECT competition_id,kickoff_at FROM football.product_fixtures
-               WHERE %(team)s IN (home_team_id,away_team_id)""",
+            f"SELECT competition_id,kickoff_at FROM ({_TEAM_COPIES}) copies",
             {"team": params[role]},
         ).fetchall():
             counts[(str(competition), football_season(kickoff))][role] += 1
