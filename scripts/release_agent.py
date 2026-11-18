@@ -78,6 +78,10 @@ BUILD_CACHES = {
     "cargo-target": "cargo-target",
 }
 BUILD_CACHE_REQUEST = "requests/build-cache-prune.json"
+# Pull requests whose merge runs in a verified release. Storage cleanup reads it
+# (go/api/internal/storage/released.go) to remove their worktrees and dumps.
+RELEASED_PULLS = "released-pulls.json"
+RELEASED_PULLS_LIMIT = 500
 BUILD_CACHE_SAMPLE_SECONDS = 600
 GATES = ("ci", "backup", "migration", "service", "recovery")
 RESTORE_EFFECTS = {"DATA_MUTATION", "DESTRUCTIVE"}
@@ -290,7 +294,13 @@ class GitHubCLI:
         merged = [p for p in pulls if p.get("merged_at")]
         if not merged:
             return None
-        return {"number": merged[0]["number"], "url": merged[0]["html_url"]}
+        head = merged[0]["head"]
+        return {
+            "number": merged[0]["number"],
+            "url": merged[0]["html_url"],
+            "head_ref": head["ref"],
+            "head_sha": head["sha"],
+        }
 
 
 def check_outcome(runs: list[dict[str, Any]], required: tuple[str, ...]) -> tuple[str, str]:
@@ -1651,11 +1661,68 @@ class Agent:
             except Block as reason:
                 agent["message"] = str(reason)
             self.observe_recovery()
+            if fetched:
+                self.publish_released_pulls()
             self.save()
             idle = record is None and not self.open_records()
             self.maintain_build_cache(idle)
             self.maintain_backups(idle)
             return "OK"
+
+    # -- released pull requests ---------------------------------------------
+
+    def shipped_merges(self) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+        """Yield each unpublished merge that runs, with the release that shipped it.
+
+        Records are first-parent merges in order, so a superseded merge ships
+        with the next later merge that succeeded. A failed merge never ships.
+        """
+        shipped_by: dict[str, Any] | None = None
+        for record in reversed(self.state["releases"]):
+            if record["kind"] != "MERGE":
+                continue
+            if record["state"] == "SUCCEEDED":
+                shipped_by = record
+            if (
+                shipped_by is not None
+                and record["state"] in {"SUCCEEDED", "SUPERSEDED"}
+                and not record.get("pull_released")
+            ):
+                yield record, shipped_by
+
+    def publish_released_pulls(self) -> None:
+        """List each pull request whose merge now runs in a verified release.
+
+        Storage cleanup uses the branch and final commit to remove that pull
+        request's worktree, temporary dumps and Compose containers.
+        """
+        path = self.config.state_dir / RELEASED_PULLS
+        try:
+            published: list[dict[str, Any]] = json.loads(path.read_text())
+        except (OSError, ValueError):
+            published = []
+        added = False
+        for record, shipped_by in self.shipped_merges():
+            pull = record.get("pull_request") or {}
+            if not pull.get("head_sha"):
+                try:
+                    pull = self.github.pull_request(record["sha"]) or {}
+                except Retry:
+                    break  # the rest is published on a later cycle
+                record["pull_request"] = pull or None
+            if pull:
+                published.append(
+                    pull
+                    | {
+                        "merge_sha": record["sha"],
+                        "release_id": shipped_by.get("release_id"),
+                        "released_at": iso(self.clock()),
+                    }
+                )
+                added = True
+            record["pull_released"] = True
+        if added:
+            write_private(path, published[-RELEASED_PULLS_LIMIT:])
 
     # -- shared build caches ------------------------------------------------
 
