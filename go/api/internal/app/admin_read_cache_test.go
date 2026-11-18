@@ -70,18 +70,88 @@ func TestReadCacheComputationOutlivesAnImpatientCaller(t *testing.T) {
 	}
 }
 
-// With Redis unreachable every read is computed from PostgreSQL and counted.
+// With Redis unreachable the first read is computed from PostgreSQL and later
+// reads are served from the value this process computed.
 func TestReadCacheFallsBackWhenRedisIsDown(t *testing.T) {
 	cache := newReadCache("127.0.0.1:1", quietLogger())
 	var calls atomic.Int64
 	for range 2 {
-		if _, err := cache.Read(context.Background(), testCachePolicy, "r1", nil, countingCompute(&calls, 0)); err != nil {
-			t.Fatal(err)
+		result, err := cache.Read(context.Background(), testCachePolicy, "r1", nil, countingCompute(&calls, 0))
+		if err != nil || string(result.Value) != `{"n":1}` {
+			t.Fatalf("read = %s, %v", result.Value, err)
 		}
 	}
 	report := cache.report(context.Background())
-	if calls.Load() != 2 || report.RedisErrors < 2 || report.RedisReachable {
+	if calls.Load() != 1 || report.RedisErrors < 2 || report.RedisReachable {
 		t.Fatalf("calls %d, report %+v", calls.Load(), report)
+	}
+}
+
+// An entry whose revision never changes is refreshed in the background once it
+// passes half of its maximum age, so it does not expire into a cold read.
+func TestReadCacheRefreshesUnchangedRevisionBeforeExpiry(t *testing.T) {
+	cache := newReadCache("", quietLogger())
+	key := testCachePolicy.key()
+	cache.local[key] = cacheEntry{Revision: "r1", ComputedAt: time.Now().Add(-testCachePolicy.MaxAge/2 - time.Second), Value: json.RawMessage(`{"n":0}`)}
+	var calls atomic.Int64
+	result, err := cache.Read(context.Background(), testCachePolicy, "r1", nil, countingCompute(&calls, 0))
+	if err != nil || !result.Cached || !result.Refreshing || string(result.Value) != `{"n":0}` {
+		t.Fatalf("ageing entry should be served and refreshed: %+v, %v", result, err)
+	}
+	waitFor(t, func() bool {
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		return string(cache.local[key].Value) == `{"n":1}`
+	})
+}
+
+// The process keeps a bounded number of local entries.
+func TestReadCacheBoundsLocalEntries(t *testing.T) {
+	cache := newReadCache("", quietLogger())
+	var calls atomic.Int64
+	for index := range maxLocalEntries + 5 {
+		if _, err := cache.Read(context.Background(), testCachePolicy, "r1", []string{strconv.Itoa(index)}, countingCompute(&calls, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(cache.local) != maxLocalEntries {
+		t.Fatalf("local entries = %d, want %d", len(cache.local), maxLocalEntries)
+	}
+}
+
+// Concurrent Data Sync loads with Redis unreachable: once the slow coverage has
+// been computed every following load shows it instead of COMPUTING.
+func TestSyncRunsKeepCoverageUnderConcurrentLoadWithoutRedis(t *testing.T) {
+	application := NewWithSyncRunner(Config{AllowedOrigin: "http://127.0.0.1:3000", HandlerTimeout: 300 * time.Millisecond, RedisAddress: "127.0.0.1:1"},
+		quietLogger(), readinessStub{}, unavailableProductStore{},
+		&slowCoverageRunner{syncRunnerStub: syncRunnerStub{runs: []SyncRun{{ID: "one", Type: SyncMVP, Status: "SUCCEEDED"}}}})
+	load := func() string {
+		response := httptest.NewRecorder()
+		application.Handler().ServeHTTP(response, localAdminTestRequest(http.MethodGet, "/v1/admin/sync-runs", nil))
+		var body struct {
+			Status string `json:"coverage_status"`
+		}
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil {
+			t.Errorf("response = %d %s", response.Code, response.Body)
+		}
+		return body.Status
+	}
+	if status := load(); status != coverageComputing {
+		t.Fatalf("cold status = %s", status)
+	}
+	waitFor(t, func() bool { return load() == coverageCurrent })
+	var group sync.WaitGroup
+	var lost atomic.Int64
+	for range 20 {
+		group.Go(func() {
+			if load() != coverageCurrent {
+				lost.Add(1)
+			}
+		})
+	}
+	group.Wait()
+	if lost.Load() != 0 {
+		t.Fatalf("%d of 20 concurrent loads lost coverage", lost.Load())
 	}
 }
 
