@@ -14,7 +14,8 @@ const externalAgreementSQL = `COALESCE(convert_from(comparison.record_bytes,'UTF
 // outcome-blind policy, or reviewed before kickoff.
 const externalEligibleSQL = `(pf.identity_status='VERIFIED' AND (ep.effective_match_status='MATCHED'
         OR (ep.effective_match_status='CONTEXTUAL'
-            AND (context.basis='POLICY' OR context.decided_at<pf.kickoff_at)))
+            AND (context.basis='POLICY' OR context.decided_at<pf.kickoff_at)
+            AND context.evidence->>'historical_recovery' IS DISTINCT FROM 'true'))
     AND ep.date_status IN ('VERIFIED','NOT_APPLICABLE') AND NOT ep.source_revision_conflict
     AND ep.collected_at<pf.kickoff_at AND ep.revision_started_at<pf.kickoff_at
     AND ep.last_observed_at<=statement_timestamp()
@@ -54,7 +55,11 @@ const externalAssociationColumns = `CASE WHEN ep.effective_match_status='MATCHED
             WHEN ep.effective_match_status='AMBIGUOUS' AND context.reason IS NULL THEN 'SOURCE_EVIDENCE_CONFLICT'
             ELSE COALESCE(context.reason,'NOT_EVALUATED') END,
         context.basis,context.policy_version,context.decided_at,
-        COALESCE(cardinality(context.candidate_fixture_ids),0),home.name,away.name,pc.name,
+        COALESCE(cardinality(context.candidate_fixture_ids),0),
+        CASE WHEN context.classification IN ('UNMATCHED','NEEDS_REVIEW')
+             THEN context.evidence->'candidates' END,
+        COALESCE(validation.generation>validation.completed_generation,false),
+        home.name,away.name,pc.name,
         COALESCE(result.evidence->>'fixture_association' IN
             ('VERIFIED_CANONICAL','VERIFIED_PROVIDER_ONLY','CONTEXTUAL_MATCH'),false),
         result.evidence->>'blocker',result.evidence->>'evaluation'`
@@ -198,7 +203,8 @@ func scanExternalPrediction(row pgx.CollectableRow) (ExternalPrediction, error) 
 		&item.ResultUpdatedAt, &comparisonError, &item.SourceCode, &item.FixtureIdentityStatus,
 		&item.FixtureAssociation, &item.SourceDateStatus, &item.Association.Classification,
 		&item.Association.Reason, &item.Association.Basis, &item.Association.PolicyVersion,
-		&item.Association.DecidedAt, &item.Association.CandidateCount, &item.Association.FixtureHomeTeam,
+		&item.Association.DecidedAt, &item.Association.CandidateCount, &item.Association.Candidates,
+		&item.Association.RefreshPending, &item.Association.FixtureHomeTeam,
 		&item.Association.FixtureAwayTeam, &item.Association.FixtureCompetition,
 		&item.Association.SettlementEligible, &item.Association.SettlementBlocker,
 		&item.Association.Evaluation, &rivalry.ID, &rivalry.Name, &rivalry.Kind, &rivalry.Types,

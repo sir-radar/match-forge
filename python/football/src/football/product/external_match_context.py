@@ -8,7 +8,7 @@ catalogue, and requires exactly one fixture to survive.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Literal
 
@@ -22,6 +22,17 @@ from football.product.domain import normalize_team_name
 
 NameRule = Literal["EXACT", "VARIANT"]
 CompetitionRelation = Literal["MATCH", "COMPATIBLE", "UNKNOWN", "CONFLICT"]
+
+# Complete names only, scoped to the senior Concacaf Nations League by the caller.
+_CONCACAF_TEAM_NAMES = {
+    "french guyana": "french guiana",
+    "saint vincent": "saint vincent and the grenadines",
+    "st vincent grenadines": "saint vincent and the grenadines",
+    "st vincent and the grenadines": "saint vincent and the grenadines",
+    "saint vincent grenadines": "saint vincent and the grenadines",
+}
+_SEASON_SUFFIX = re.compile(r"\b((?:19|20)\d{2})(?:\s*[/–-]\s*((?:19|20)\d{2}|\d{2}))?\s*$")
+
 
 # Club-form words that do not distinguish one club from another.
 _AFFIXES = frozenset(
@@ -113,6 +124,8 @@ def _marker(word: str, index: int, length: int) -> str:
         return "WOMEN"
     if re.fullmatch(r"u(1[5-9]|2[0-3])", word):
         return "U" + word[1:]
+    if word == "academy":
+        return "ACADEMY"
     if word in _RESERVE or (word == "b" and 0 < index == length - 1):
         return "RESERVE"
     return ""
@@ -127,6 +140,29 @@ def _phrase_variant(core: tuple[tuple[str, bool], ...]) -> tuple[tuple[str, bool
         return core
     replacement = _PHRASE_VARIANTS.get(" ".join(word for word, _ in core))
     return tuple((word, False) for word in replacement.split()) if replacement else core
+
+
+@lru_cache(maxsize=65536)
+def scoped_name_form(text: str, concacaf: bool) -> NameForm:
+    form = name_form(text)
+    if not concacaf:
+        return form
+    alias = _CONCACAF_TEAM_NAMES.get(" ".join(form.words))
+    return replace(name_form(alias), markers=form.markers) if alias else form
+
+
+def competition_season(text: str) -> tuple[str, tuple[int, int] | None]:
+    """Read a trailing edition such as 2026/27 without changing the competition ID."""
+    match = _SEASON_SUFFIX.search(text)
+    if not match:
+        return text, None
+    start = int(match[1])
+    end = int(match[2]) if match[2] else start
+    if end < 100:
+        end += start // 100 * 100
+    if end < start:
+        return text, None
+    return text[: match.start()].rstrip(" -–"), (start, end)
 
 
 def match_name(source: NameForm, team: NameForm) -> NameRule | None:
@@ -218,14 +254,18 @@ class CompetitionContext:
     name: tuple[str, ...] = ()
     # Women's and age-group markers the competition text prints for both teams.
     markers: frozenset[str] = frozenset()
+    season: tuple[int, int] | None = None
 
 
 def competition_context(text: str, countries: frozenset[str]) -> CompetitionContext:
     """Read country, tier and cup facts; free-text names never decide a conflict."""
+    text, season = competition_season(text)
     words = re.findall(r"[a-z0-9]+", fold(text).replace("&", " and "))
     if " ".join(words) in _UNKNOWN_TEXT:
         return CompetitionContext(known=False)
     country, rest = _leading_country(text, words, countries)
+    if words[0] in {"international", "intl", "world"}:
+        country, rest = "world", words[1:]
     international = country in _INTERNATIONAL_COUNTRIES or (
         country is None and words[0] in _INTERNATIONAL
     )
@@ -238,6 +278,7 @@ def competition_context(text: str, countries: frozenset[str]) -> CompetitionCont
         cup=any(word in _CUP_WORDS for word in rest),
         name=tuple(rest),
         markers=competition_markers(text),
+        season=season,
     )
 
 
@@ -269,11 +310,9 @@ def competition_relation(
     international = target in _INTERNATIONAL_COUNTRIES
     if _structured_conflict(source, target, international, competition_type, division):
         return "CONFLICT"
-    target_name = tuple(re.findall(r"[a-z0-9]+", fold(name)))
-    if source.name and (
-        source.name == target_name
-        or _contains(target_name, source.name)
-        or competition_name_key(" ".join(source.name)) == competition_name_key(name)
+    base_name, _ = competition_season(name)
+    if source.name and competition_name_key(" ".join(source.name)) == competition_name_key(
+        base_name
     ):
         return "MATCH"
     if source.country or source.international:
@@ -297,8 +336,3 @@ def _structured_conflict(
     if source.cup and not international and competition_type == "LEAGUE":
         return True
     return source.division is not None and division is not None and source.division != division
-
-
-def _contains(haystack: tuple[str, ...], needle: tuple[str, ...]) -> bool:
-    size = len(needle)
-    return any(haystack[index : index + size] == needle for index in range(len(haystack)))

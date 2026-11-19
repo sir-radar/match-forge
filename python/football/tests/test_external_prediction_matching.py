@@ -74,7 +74,7 @@ def test_unique_fixture_matches_without_native_id() -> None:
     assert (decision.classification, decision.reason) == ("CONTEXTUAL_MATCH", "UNIQUE_SAME_DAY")
     assert decision.fixture_id == target.fixture_id
     evidence = decision.evidence(source())
-    assert evidence["policy_version"] == "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V3"
+    assert evidence["policy_version"] == "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
     assert evidence["candidates"][0]["home_rule"] == "EXACT"
 
 
@@ -464,3 +464,96 @@ def test_reordered_competition_names_match(printed: str, catalogue: str, relatio
         )
         == relation
     )
+
+
+def test_premier_league_cup_identifies_unmarked_u21_teams() -> None:
+    prediction = source(
+        "Nottingham Forest..", "Newcastle United..", competition="Premier League Cup"
+    )
+    target = fixture(
+        "Nottingham Forest U21",
+        "Newcastle United U21",
+        competition="Premier League Cup",
+        kind="CUP",
+    )
+    decision = decide(prediction, [target], COUNTRIES)
+    assert decision.fixture_id == target.fixture_id
+
+
+def test_concacaf_names_match_scoped_national_variants() -> None:
+    prediction = source(
+        "French Guiana", "Saint Vincent", competition="International CONCACAF Nations League"
+    )
+    target = fixture(
+        "French Guyana",
+        "St. Vincent / Grenadines",
+        competition="CONCACAF Nations League",
+        country="World",
+        kind="CUP",
+    )
+    decision = decide(prediction, [target], COUNTRIES)
+    assert decision.fixture_id == target.fixture_id
+
+
+@pytest.mark.parametrize("marker", ["", "U18", "U19", "U23", "Academy", "Reserves", "Women"])
+def test_u21_cup_cannot_match_an_incompatible_team_category(marker: str) -> None:
+    prediction = source(
+        "Nottingham Forest..", "Newcastle United..", competition="Premier League Cup"
+    )
+    target = fixture(
+        f"Nottingham Forest {marker}",
+        f"Newcastle United {marker}",
+        competition="Premier League Cup",
+        kind="CUP",
+    )
+    assert decide(prediction, [target], COUNTRIES).fixture_id is None
+
+
+def test_unknown_competition_category_retains_candidate_for_review() -> None:
+    prediction = source("Forest", "Newcastle", competition="Youth Cup")
+    target = fixture("Forest U21", "Newcastle U21", competition="Youth Cup", kind="CUP")
+    decision = decide(prediction, [target], COUNTRIES)
+    assert decision.reason == "TEAM_CATEGORY_UNCONFIRMED"
+    assert decision.candidates[0].fixture.fixture_id == target.fixture_id
+
+
+@pytest.mark.parametrize(
+    ("home", "away"), [("Guyana", "Saint Vincent"), ("French Guiana", "Saint Lucia")]
+)
+def test_concacaf_variants_keep_distinct_national_teams(home: str, away: str) -> None:
+    prediction = source(home, away, competition="International CONCACAF Nations League")
+    target = fixture(
+        "French Guyana",
+        "St. Vincent / Grenadines",
+        competition="CONCACAF Nations League",
+        country="World",
+        kind="CUP",
+    )
+    assert decide(prediction, [target], COUNTRIES).fixture_id is None
+
+
+def test_explicit_conflicting_edition_cannot_associate() -> None:
+    prediction = source(competition="England Premier League 2025/26")
+    target = fixture(competition="Premier League 2026/27")
+    decision = decide(prediction, [target], COUNTRIES)
+    assert decision.reason == "COMPETITION_SEASON_UNCONFIRMED"
+    assert (
+        decide(
+            source(competition="England Premier League 2026-2027"), [target], COUNTRIES
+        ).fixture_id
+        == target.fixture_id
+    )
+
+
+def test_named_competition_does_not_associate_to_a_different_catalogue_competition() -> None:
+    prediction = source(competition="England FA Cup")
+    target = fixture(competition="EFL Cup", kind="CUP")
+    unrelated = fixture("Arsenal", "Leeds", competition="FA Cup", kind="CUP")
+    decision = decide(prediction, [target, unrelated], COUNTRIES)
+    assert decision.reason == "COMPETITION_UNCONFIRMED"
+
+
+def test_adjacent_day_does_not_override_explicit_kickoff() -> None:
+    target = fixture(kickoff=datetime(2026, 10, 18, 13, tzinfo=UTC))
+    prediction = source(source_kickoff_at=datetime(2026, 10, 17, 14, tzinfo=UTC))
+    assert decide(prediction, [target], COUNTRIES).reason == "KICKOFF_MISMATCH"

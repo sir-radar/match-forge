@@ -428,12 +428,20 @@ uv run python -m football.product.cli external-match-audit --output .local/tmp/c
 uv run python -m football.product.cli external-contextual-backfill --limit 200
 ```
 
-The census reports per-source, competition and date classifications, the
-blind check against verified bindings and perturbed negative controls.
-An identity-only change also wakes open V1 and V2 policy decisions in the
-affected match window when older decisions did not list the fixture as a
-candidate. This retry uses the normal worker and does not extend that wakeup
-to finalized results or owner reviews.
+The census includes stored and proposed decisions grouped by source, date,
+competition, classification and reason. Each record includes candidate checks,
+the last evaluation time and whether refresh is queued. It also reports blind
+verification and perturbed negative controls. For routine monitoring, pass
+`--from-date YYYY-MM-DD --date YYYY-MM-DD` to restrict the report to recent
+prediction dates and inspect repeated reasons per source in `status_census`.
+
+Alias updates and season-bound changes enqueue affected dates through the
+existing bounded worker. An identity-only change also wakes open policy
+decisions in the affected match window when they omitted that fixture. The
+policy upgrade processes pending, older `UNMATCHED` and `NEEDS_REVIEW` picks in
+bounded batches. Existing verified and contextual associations, owner reviews
+and finalized results are outside the backfill selection. The V4 operating
+backfill requires explicit owner approval after isolated rehearsal.
 
 Before an operating rollout, keep a verified pre-change dump and compare the
 read-only audit against the isolated rehearsal. Apply the approved migration

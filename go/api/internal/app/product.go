@@ -750,18 +750,38 @@ type ExternalPrediction struct {
 // ExternalAssociation explains how a pick was linked to a MatchForge fixture.
 // Contextual links are external-only and never change canonical identity.
 type ExternalAssociation struct {
-	Classification     string     `json:"classification"`
-	Reason             string     `json:"reason"`
-	Basis              *string    `json:"basis"`
-	PolicyVersion      *string    `json:"policy_version"`
-	DecidedAt          *time.Time `json:"decided_at"`
-	CandidateCount     int        `json:"candidate_count"`
-	FixtureHomeTeam    *string    `json:"fixture_home_team"`
-	FixtureAwayTeam    *string    `json:"fixture_away_team"`
-	FixtureCompetition *string    `json:"fixture_competition"`
-	SettlementEligible bool       `json:"settlement_eligible"`
-	SettlementBlocker  *string    `json:"settlement_blocker"`
-	Evaluation         *string    `json:"evaluation"`
+	Classification     string                         `json:"classification"`
+	Reason             string                         `json:"reason"`
+	Basis              *string                        `json:"basis"`
+	PolicyVersion      *string                        `json:"policy_version"`
+	DecidedAt          *time.Time                     `json:"decided_at"`
+	CandidateCount     int                            `json:"candidate_count"`
+	Candidates         []ExternalAssociationCandidate `json:"candidates,omitempty"`
+	RefreshPending     bool                           `json:"refresh_pending"`
+	FixtureHomeTeam    *string                        `json:"fixture_home_team"`
+	FixtureAwayTeam    *string                        `json:"fixture_away_team"`
+	FixtureCompetition *string                        `json:"fixture_competition"`
+	SettlementEligible bool                           `json:"settlement_eligible"`
+	SettlementBlocker  *string                        `json:"settlement_blocker"`
+	Evaluation         *string                        `json:"evaluation"`
+}
+
+type ExternalAssociationCandidate struct {
+	FixtureID           string    `json:"fixture_id"`
+	EffectiveFixtureID  string    `json:"effective_fixture_id"`
+	HomeTeam            string    `json:"home_team"`
+	AwayTeam            string    `json:"away_team"`
+	KickoffAt           time.Time `json:"kickoff_at"`
+	Competition         string    `json:"competition"`
+	HomeRule            *string   `json:"home_rule"`
+	AwayRule            *string   `json:"away_rule"`
+	Orientation         string    `json:"orientation"`
+	CompetitionRelation string    `json:"competition_relation"`
+	DateRelation        *string   `json:"date_relation"`
+	IdentityStatus      string    `json:"identity_status"`
+	ResolutionStatus    *string   `json:"resolution_status"`
+	CategoryUnconfirmed bool      `json:"category_unconfirmed"`
+	SeasonRelation      *string   `json:"season_relation"`
 }
 
 type ExternalPredictionSource struct {

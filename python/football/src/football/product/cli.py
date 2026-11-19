@@ -278,6 +278,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Read-only census of external prediction associations under the contextual policy",
     )
     match_audit.add_argument("--output", type=Path, required=True)
+    match_audit.add_argument("--from-date", type=date.fromisoformat, help="First prediction date")
+    match_audit.add_argument("--date", type=date.fromisoformat, help="Last prediction date")
     quarantine = commands.add_parser(
         "result-quarantine",
         help="Preview, or with --apply reconcile, quarantines for disputed provider finals",
@@ -1339,12 +1341,11 @@ def _run_external_match_audit(args: argparse.Namespace) -> int:
         connection.read_only = True
         connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
         with connection.transaction():
-            result = census(connection)
+            result = census(connection, from_date=args.from_date, through_date=args.date)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    result.pop("predictions")
-    for key in ("by_competition", "by_prediction_date"):
-        result.pop(key)
+    for key in ("predictions", "by_competition", "by_prediction_date", "status_census"):
+        result.pop(key, None)
     print(json.dumps(result, sort_keys=True))
     return 0
 

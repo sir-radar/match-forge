@@ -319,6 +319,8 @@ export type ExternalAssociation = {
   policy_version: string | null;
   decided_at: string | null;
   candidate_count: number;
+  candidates?: ExternalAssociationCandidate[];
+  refresh_pending?: boolean;
   fixture_home_team: string | null;
   fixture_away_team: string | null;
   fixture_competition: string | null;
@@ -326,6 +328,43 @@ export type ExternalAssociation = {
   settlement_blocker: string | null;
   evaluation: "PROSPECTIVE" | "RETROSPECTIVE" | null;
 };
+
+export type ExternalAssociationCandidate = {
+  fixture_id: string;
+  home_team: string;
+  away_team: string;
+  kickoff_at: string;
+  competition: string;
+  home_rule: string | null;
+  away_rule: string | null;
+  orientation: string;
+  competition_relation: string;
+  date_relation: string | null;
+  identity_status: string;
+  resolution_status: string | null;
+  category_unconfirmed?: boolean;
+  season_relation?: string | null;
+};
+
+export function parseExternalAssociationCandidate(value: unknown): ExternalAssociationCandidate {
+  const item = object(value, "association candidate");
+  return {
+    fixture_id: text(item.fixture_id, "candidate.fixture_id"),
+    home_team: text(item.home_team, "candidate.home_team"),
+    away_team: text(item.away_team, "candidate.away_team"),
+    kickoff_at: timestamp(item.kickoff_at, "candidate.kickoff_at"),
+    competition: text(item.competition, "candidate.competition"),
+    home_rule: nullableText(item.home_rule, "candidate.home_rule"),
+    away_rule: nullableText(item.away_rule, "candidate.away_rule"),
+    orientation: text(item.orientation, "candidate.orientation"),
+    competition_relation: text(item.competition_relation, "candidate.competition_relation"),
+    date_relation: nullableText(item.date_relation, "candidate.date_relation"),
+    identity_status: text(item.identity_status, "candidate.identity_status"),
+    resolution_status: nullableText(item.resolution_status, "candidate.resolution_status"),
+    category_unconfirmed: item.category_unconfirmed === undefined ? undefined : boolean(item.category_unconfirmed, "candidate.category_unconfirmed"),
+    season_relation: item.season_relation === undefined ? undefined : nullableText(item.season_relation, "candidate.season_relation"),
+  };
+}
 
 export type ExternalSource = {
   prospectively_captured_selections?: number;
@@ -716,6 +755,8 @@ function parseAssociation(value: unknown): ExternalAssociation {
     policy_version: nullableText(item.policy_version, "association.policy_version"),
     decided_at: nullableTimestamp(item.decided_at, "association.decided_at"),
     candidate_count: integer(item.candidate_count, "association.candidate_count", 0),
+    candidates: item.candidates === undefined ? undefined : array(item.candidates, "association.candidates").map(parseExternalAssociationCandidate),
+    refresh_pending: item.refresh_pending === undefined ? undefined : boolean(item.refresh_pending, "association.refresh_pending"),
     fixture_home_team: nullableText(item.fixture_home_team, "association.fixture_home_team"),
     fixture_away_team: nullableText(item.fixture_away_team, "association.fixture_away_team"),
     fixture_competition: nullableText(item.fixture_competition, "association.fixture_competition"),

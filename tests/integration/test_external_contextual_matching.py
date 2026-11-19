@@ -231,6 +231,10 @@ def test_provisional_copy_at_the_same_kickoff_keeps_the_verified_record(database
 def test_identity_only_resolution_wakes_legacy_prediction_without_candidates(
     database, legacy_version
 ):
+    assert_identity_resolution_wakes_prediction(database, legacy_version)
+
+
+def assert_identity_resolution_wakes_prediction(database, legacy_version):
     finish(database, 2, 1)
     captured = KICKOFF - timedelta(hours=5)
     finalized = imported(
@@ -565,3 +569,111 @@ def test_identical_fixture_rewrite_does_not_requeue_its_predictions(database):
     # A real score correction still reaches the prediction's settlement.
     finish(database, 2, 2)
     assert refresh_generation(database, prediction) > before
+
+
+@pytest.mark.parametrize(
+    (
+        "source_name",
+        "canonical_name",
+        "country",
+        "home",
+        "away",
+        "canonical_home",
+        "canonical_away",
+    ),
+    [
+        (
+            "Premier League Cup",
+            "Premier League Cup",
+            "England",
+            "Nottingham Forest..",
+            "Newcastle United..",
+            "Nottingham Forest U21",
+            "Newcastle United U21",
+        ),
+        (
+            "International CONCACAF Nations League",
+            "CONCACAF Nations League",
+            "World",
+            "French Guiana",
+            "Saint Vincent",
+            "French Guyana",
+            "St. Vincent / Grenadines",
+        ),
+    ],
+)
+def test_v4_backfill_recovers_legacy_picks_in_bounded_batches(
+    database, source_name, canonical_name, country, home, away, canonical_home, canonical_away
+):
+    kickoff = datetime(2026, 10, 17, 19, tzinfo=UTC)
+    with psycopg.connect(database) as c:
+        c.execute(
+            "UPDATE football.product_competitions SET name=%s,country=%s,competition_type='CUP'",
+            (canonical_name, country),
+        )
+        c.execute(
+            "UPDATE football.product_teams SET name=%s WHERE team_id=%s", (canonical_home, HOME)
+        )
+        c.execute(
+            "UPDATE football.product_teams SET name=%s WHERE team_id=%s", (canonical_away, AWAY)
+        )
+        c.execute("UPDATE football.product_fixtures SET kickoff_at=%s", (kickoff,))
+
+    predictions = [
+        imported(
+            database,
+            pick(
+                source_page=f"https://example.test/contextual/{index}",
+                prediction_date=kickoff.date(),
+                original_date_text=kickoff.strftime("%d %b %Y"),
+                competition=source_name,
+                home_team=home,
+                away_team=away,
+            ),
+            kickoff - timedelta(hours=index + 1),
+        )
+        for index in range(2)
+    ]
+    with psycopg.connect(database) as c:
+        c.execute("SELECT football.authorize_worker_publication()")
+        for prediction in predictions:
+            c.execute(
+                """INSERT INTO football.external_prediction_context_matches (
+                   prediction_id,policy_version,basis,classification,reason,
+                   candidate_fixture_ids,evidence,evidence_sha256)
+                   VALUES (%s,'EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V3','POLICY',
+                           'UNMATCHED','NO_CORRESPONDING_FIXTURE','{}','{}',%s)""",
+                (prediction, "a" * 64),
+            )
+    finish(database, 2, 1)
+    before = protected(database)
+    for remaining in (1, 0, 0):
+        with psycopg.connect(database) as c:
+            batch = backfill_contextual_associations(c, datetime.now(UTC), limit=1)
+        assert batch["remaining"] == remaining
+    assert batch["processed"] == 0
+    for prediction in predictions:
+        old, new = decisions(database, prediction)
+        assert (new["classification"], new["fixture_id"]) == ("CONTEXTUAL_MATCH", FIXTURE)
+        assert new["previous_context_match_id"] == old["context_match_id"]
+        assert new["evidence"]["historical_recovery"] is True
+        [settlement] = results(database, prediction)
+        assert settlement["settlement_state"] == "WON"
+        assert settlement["evidence"]["evaluation"] == "RETROSPECTIVE"
+    settle(database)
+    assert all(len(decisions(database, prediction)) == 2 for prediction in predictions)
+    assert protected(database) == before
+
+
+def test_new_fixture_arrival_rechecks_a_completed_unmatched_pick(database):
+    day = KICKOFF.date() + timedelta(days=10)
+    prediction = imported(
+        database,
+        pick(prediction_date=day, original_date_text=day.strftime("%d %b %Y")),
+        KICKOFF - timedelta(hours=1),
+    )
+    settle(database)
+    assert decisions(database, prediction)[-1]["classification"] == "UNMATCHED"
+    add_twin(database, identity="VERIFIED", kickoff=KICKOFF + timedelta(days=10))
+    settle(database)
+    assert decisions(database, prediction)[-1]["fixture_id"] == TWIN

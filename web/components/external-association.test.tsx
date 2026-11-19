@@ -35,7 +35,7 @@ it.each([
   [{ classification: "NEEDS_REVIEW", reason: "DATE_OFFSET" }, "Date or kickoff mismatch"],
   [{ classification: "NEEDS_REVIEW", reason: "OPPONENT_UNCONFIRMED" }, "Awaiting fixture review"],
   [{ classification: "UNMATCHED", reason: "NO_CORRESPONDING_FIXTURE" }, "No corresponding fixture found"],
-  [{ classification: "UNMATCHED", reason: "NOT_EVALUATED" }, "Source fixture reference missing"],
+  [{ classification: "UNMATCHED", reason: "NOT_EVALUATED" }, "Awaiting fixture evaluation"],
   [{ classification: "CONTEXTUAL_MATCH", reason: "REVIEWED_ASSOCIATION", basis: "REVIEW", evaluation: "RETROSPECTIVE" }, "Retrospectively associated"],
   [{ classification: "VERIFIED", reason: "VERIFIED_PROVIDER_ID" }, "Verified fixture"],
 ] as const)("labels %o as %s", (change, label) => {
@@ -63,4 +63,25 @@ it("offers only the external-only actions the backend lists, with retained candi
   expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Confirm prediction fixture", "Reject candidate", "Re-run fixture matching"]);
   expect(screen.getAllByRole("radio")).toHaveLength(2);
   expect(screen.getByText(/Handled by External prediction association/)).toHaveTextContent("canonical fixtures are unchanged");
+});
+
+it("renders retained checks and pending refresh on an unmatched prediction", () => {
+  const candidate = {
+    fixture_id: "f1", home_team: "Everton U21", away_team: "Chelsea U21",
+    kickoff_at: "2026-10-17T14:00:00Z", competition: "Youth Cup",
+    home_rule: null, away_rule: null, orientation: "HOME_AWAY",
+    competition_relation: "MATCH", date_relation: "SAME_DAY", identity_status: "VERIFIED",
+    resolution_status: null, category_unconfirmed: true, season_relation: null,
+  };
+  const pending = { ...association, classification: "NEEDS_REVIEW", reason: "TEAM_CATEGORY_UNCONFIRMED",
+    refresh_pending: true, candidates: [candidate] };
+  const [item] = parsePredictions({ predictions: [{ ...raw, association: pending }] });
+  render(<AssociationSummary item={item} />);
+  fireEvent.click(screen.getByText("Team category unconfirmed"));
+  expect(screen.getByText("Refresh queued")).toBeInTheDocument();
+  expect(screen.getByText(/Everton U21 vs Chelsea U21/)).toBeInTheDocument();
+  expect(screen.getByText(/Home unconfirmed · Away unconfirmed/)).toBeInTheDocument();
+  expect(() => parsePredictions({ predictions: [{ ...raw, association: {
+    ...pending, candidates: [{ ...candidate, kickoff_at: "invalid" }],
+  } }] })).toThrow("candidate.kickoff_at must be a timestamp with a timezone");
 });

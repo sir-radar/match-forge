@@ -4,9 +4,10 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { failureFromException, type AdminFailure, type AdminResult } from "@/lib/admin-errors";
 import { resolutionApi, type CaseDetail, type Decision, type GuidedAction, type Preview } from "@/lib/resolution";
+import { parseExternalAssociationCandidate } from "@/lib/contracts";
 import { plainLabel, type ResolutionQuery } from "@/lib/resolution-url";
 import { SectionFailure } from "@/components/resolution/section-state";
-import { associationExplanation } from "@/components/external-association";
+import { associationExplanation, associationRefresh, associationTime, CandidateChecks } from "@/components/external-association";
 
 // In-page case review: the problem first, the recommended fix prepopulated,
 // a preview of the exact change, and owner approval only when applying.
@@ -58,16 +59,43 @@ function Facts({ detail }: { detail: CaseDetail }) {
   const downstream = (detail.downstream_work ?? {}) as Record<string, unknown>;
   const review = detail.latest_review as Record<string, unknown> | null;
   const candidates = distinctCandidates(Array.isArray(detail.candidates) ? detail.candidates as Record<string, unknown>[] : []);
+  const external = detail.case_key.startsWith("external_prediction:");
+  const source = external ? detail.source as Record<string, unknown> | undefined : undefined;
+  const decision = external ? detail.decision as Record<string, unknown> | undefined : undefined;
   return <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[max-content_1fr]">
     <dt className="mf-muted">Status</dt><dd>{plainLabel(detail.status)}</dd>
+    {source && <>
+      <dt className="mf-muted">Source fixture</dt><dd>{String(source.home_team_text)} vs {String(source.away_team_text)} · {String(source.competition_text)} · {String(source.prediction_date)}</dd>
+      <dt className="mf-muted">Refresh</dt><dd>{associationRefresh(source.refresh_pending === true, detail.status === "NOT_EVALUATED" ? null : externalBasis(detail))}</dd>
+      {typeof decision?.policy_version === "string" && <><dt className="mf-muted">Policy</dt><dd className="break-all">{decision.policy_version}</dd></>}
+      {typeof detail.last_evaluated_at === "string" && <><dt className="mf-muted">Last evaluation</dt><dd>{associationTime(detail.last_evaluated_at)}</dd></>}
+    </>}
     {review && <><dt className="mf-muted">Last decision</dt><dd>{plainLabel(String(review.action))} — {String(review.reason)} ({new Date(String(review.recorded_at)).toLocaleString("en-GB")})</dd></>}
-    {!!candidates.length && <><dt className="mf-muted">Candidates</dt><dd><ul>{candidates.slice(0, 10).map((item, index) => <li key={index}>{candidateLabel(item)}</li>)}</ul></dd></>}
+    {!!candidates.length && <><dt className="mf-muted">Candidates</dt><dd><ul className="space-y-2">{(external ? candidates : candidates.slice(0, 10)).map((item, index) => <li key={index}>{external ? <ExternalCaseCandidate item={item} /> : candidateLabel(item)}</li>)}</ul></dd></>}
     {!!work.length && <><dt className="mf-muted">Recovery work</dt><dd>{work.slice(0, 5).map((item) => plainLabel(String(item.state))).join(", ")}</dd></>}
     {downstream.status !== undefined && <><dt className="mf-muted">Downstream</dt><dd>{plainLabel(String(downstream.status))}</dd></>}
     {typeof detail.current_route === "string" && <><dt className="mf-muted">Production route</dt><dd>{plainLabel(detail.current_route)}</dd></>}
     {typeof detail.rehearsal_status === "string" && <><dt className="mf-muted">Latest rehearsal</dt><dd>{plainLabel(detail.rehearsal_status)}</dd></>}
     {Array.isArray(detail.verification_history) && !!detail.verification_history.length && <><dt className="mf-muted">Rechecks</dt><dd><ul>{(detail.verification_history as Record<string, unknown>[]).slice(0, 5).map((item, index) => <li key={index}>{plainLabel(String(item.state))}{item.verified_at ? ` · ${new Date(String(item.verified_at)).toLocaleString("en-GB")}` : ""}</li>)}</ul></dd></>}
   </dl>;
+}
+
+function externalBasis(detail: CaseDetail): string | null {
+  const history = detail.decision_history;
+  const last = Array.isArray(history) ? history.at(-1) : null;
+  return last?.basis === "REVIEW" ? "REVIEW" : null;
+}
+
+function ExternalCaseCandidate({ item }: { item: Record<string, unknown> }) {
+  let candidate: ReturnType<typeof parseExternalAssociationCandidate> | undefined;
+  try {
+    candidate = parseExternalAssociationCandidate(item);
+  } catch {
+    candidate = undefined;
+  }
+  return candidate
+    ? <CandidateChecks candidate={candidate} />
+    : <p>{candidateLabel(item)} · Matching checks unavailable</p>;
 }
 
 // Identity candidates are mappings; external candidates are fixtures, often
