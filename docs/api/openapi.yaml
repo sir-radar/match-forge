@@ -799,6 +799,17 @@ paths:
                 type: object
                 required: [installed, serving_commit, serving_matches, running, previous, latest_merged, releases, agent, recovery]
                 properties:
+                  active_operations:
+                    type: array
+                    items: { $ref: '#/components/schemas/ReleaseOperation' }
+                    description: Unfinished operations, including those outside the current history page.
+                  latest_merged:
+                    oneOf:
+                      - $ref: '#/components/schemas/ReleaseOperationMilestones'
+                      - type: 'null'
+                  releases:
+                    type: array
+                    items: { $ref: '#/components/schemas/ReleaseOperationMilestones' }
                   pagination:
                     description: Present when `page` is supplied. Counts cover retained release history.
                     $ref: '#/components/schemas/Pagination'
@@ -819,6 +830,28 @@ paths:
         '200': { description: text/event-stream of release events, content: { text/event-stream: { schema: { type: string } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '403': { $ref: '#/components/responses/AdminDenied' }
+  /v1/admin/releases/operations/retry:
+    post:
+      operationId: retryPostDeploymentOperation
+      summary: Request a retry of a transient operation failure
+      description: The agent validates the retry token and checks authorization and recovery prerequisites again.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation_id, request_id]
+              properties:
+                operation_id: { type: string, pattern: '^[a-z][a-z0-9-]{0,79}$' }
+                request_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+      responses:
+        '202': { description: Retry request recorded }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '409': { description: Retry eligibility changed }
   /v1/admin/releases/build-cache/prune:
     post:
       operationId: pruneReleaseBuildCaches
@@ -1364,6 +1397,60 @@ components:
     Unavailable: { description: Product data unavailable, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     ResolutionError: { description: Classified Resolution Center failure; the status matches the code, content: { application/json: { schema: { $ref: '#/components/schemas/ResolutionError' } } } }
   schemas:
+    ReleaseOperationMilestones:
+      type: object
+      description: Independent milestone fields on a release record.
+      properties:
+        service_deployed_at: { type: string, format: date-time }
+        operations_completed_at: { type: string, format: date-time }
+        operations_state: { enum: [PENDING, OPERATIONS_COMPLETED, NOT_REQUIRED] }
+        deployment_duration_seconds: { type: number, minimum: 0 }
+        rollout_state: { enum: [SERVICE_DEPLOYED, ROLLOUT_COMPLETE] }
+        operations:
+          type: array
+          items: { $ref: '#/components/schemas/ReleaseOperation' }
+    ReleaseOperation:
+      type: object
+      required: [id, handler, classification, purpose, environment, database, source_pr, merge_sha, depends_on, status]
+      properties:
+        id: { type: string }
+        handler: { type: string }
+        classification: { enum: [AUTOMATIC, APPROVAL_REQUIRED, MANUAL] }
+        purpose: { type: string }
+        environment: { type: string }
+        database: { type: string }
+        source_pr: { type: integer, minimum: 1 }
+        merge_sha: { type: string }
+        depends_on: { type: array, items: { type: string } }
+        status: { enum: [NOT_REQUIRED, PENDING, WAITING_FOR_PREREQUISITES, WAITING_FOR_APPROVAL, RUNNING, RETRY_SCHEDULED, COMPLETED, FAILED, BLOCKED, CANCELLED, SUPERSEDED] }
+        started_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time }
+        changed: { type: integer, minimum: 0 }
+        processed: { type: integer, minimum: 0 }
+        remaining: { type: integer, minimum: 0 }
+        checkpoint: { type: string }
+        retry_attempts: { type: integer, minimum: 0 }
+        retry_token: { type: string }
+        next_attempt_at: { type: string, format: date-time }
+        reason: { type: string }
+        verification: { type: string }
+        verification_requirement: { type: string }
+        recovery_instructions: { type: string }
+        verified_decisions: { type: integer, minimum: 0 }
+        superseded_by: { type: string }
+        executing_sha: { type: string }
+        verified_sha: { type: string }
+        declaration_sha256: { type: string }
+        cutoff: { type: string, format: date-time }
+        approval_reference: { type: string }
+        backup_evidence:
+          type: object
+          required: [snapshot_id, sha256, verified_at, restore]
+          properties:
+            snapshot_id: { type: string }
+            sha256: { type: string }
+            verified_at: { type: string, format: date-time }
+            restore: { type: string }
     WorkState: { type: string, enum: [PENDING, RUNNING, RETRY_WAIT, SUCCEEDED, FAILED, CANCELLED, BLOCKED] }
     WorkItem:
       type: object

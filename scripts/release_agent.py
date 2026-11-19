@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import IO, Any, Protocol
 from urllib.parse import urlencode
 
+from scripts import release_operations as operations
 from scripts.backup_destination import BackupError, Restic
 from scripts.release_backup_store import (
     LOCAL_DOES_NOT_PROTECT_AGAINST,
@@ -160,6 +161,26 @@ def write_private(path: Path, value: Any) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(temporary, path)
+    descriptor = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+@contextlib.contextmanager
+def resource_lock(directory: Path, resource: str) -> Iterator[bool]:
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (directory / f"{resource}.lock").open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def remove_tree(path: Path) -> None:
@@ -907,6 +928,14 @@ class ResticBackups:
             if p.get("repository_id") == target.repository_id and p.get("verified_at")
         ]
         keep = set(extra)
+        for path in (self.config.state_dir / "operation-status").glob("*.json"):
+            status = operations.read_status(self.config.state_dir, path.stem)
+            point = status.get("backup_evidence") or {}
+            if (
+                status["status"] != "COMPLETED"
+                and point.get("repository_id") == target.repository_id
+            ):
+                keep.add(point["snapshot_id"])
         rehearsed = [
             p for p in points if (p.get("restore_rehearsal") or {}).get("status") == "PASS"
         ]
@@ -1837,11 +1866,6 @@ class Agent:
         for record in self.state["releases"]:
             record["retry_action"] = self.retry_action(record)
         write_private(self.state_path, self.state)
-        descriptor = os.open(self.state_path.parent, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
 
     def event(
         self,
@@ -1914,7 +1938,12 @@ class Agent:
                 agent["message"] = "Install the release agent with a baseline commit first."
                 self.save()
                 return "NOT_INSTALLED"
+            try:
+                self.adopt_operations()
+            except Block as reason:
+                agent["message"] = str(reason)
             worked = self.process_releases()
+            operations.update_milestones(self.state, self.config.state_dir)
             self.observe_recovery()
             self.publish_released_pulls()
             agent["activity"] = "WAITING"
@@ -1923,6 +1952,82 @@ class Agent:
             self.maintain_build_cache(idle)
             self.maintain_backups(idle)
             return "OK"
+
+    def operations_for_merge(self, merge: dict[str, Any]) -> list[dict[str, Any]]:
+        sha = merge["sha"]
+        if not self.git.show(sha, "scripts/release_operations.py"):
+            return []
+        try:
+            base = self.git.run("rev-parse", f"{sha}^1")
+            path = operations.changed_manifest(self.git.run, base, sha)
+            declared = operations.parse_manifest(
+                self.git.show(sha, path) or "", operations.git_migrations(self.git.run, sha)
+            )
+        except (ValueError, subprocess.CalledProcessError) as error:
+            raise Block(f"Invalid operation declaration for {sha[:12]}: {error}") from error
+        return [
+            operations.bind_origin(operation, sha, merge["pull_request"]["number"])
+            for operation in declared
+        ]
+
+    def register_operations(self, target: dict[str, Any], included: list[dict[str, Any]]) -> None:
+        definitions = self.state.setdefault("operations", {})
+        by_sha = {merge["sha"]: self.operations_for_merge(merge) for merge in included}
+        entries = [entry for declared in by_sha.values() for entry in declared]
+        try:
+            combined = operations.merge_definitions(definitions, entries)
+        except ValueError as error:
+            raise Block(str(error)) from error
+        definitions.update(combined)
+        for origin in self.state["releases"]:
+            if origin["sha"] in by_sha:
+                origin["operation_ids"] = [entry["id"] for entry in by_sha[origin["sha"]]]
+        target["operation_ids"] = [entry["id"] for entry in entries]
+
+    def adopt_operations(self) -> None:
+        """Reconcile the cutover that first activated this agent and historical V4."""
+        if self.state.get("operation_registry_active"):
+            return
+        running = self.state["running"]
+        if not running.get("verified") or not self.git.show(
+            running["sha"], "scripts/release_operations.py"
+        ):
+            return
+        records = {record["sha"]: record for record in self.state["releases"]}
+        current = records[running["sha"]]
+        incident = records.get(operations.V4_MERGE)
+        if incident and incident["state"] == "SUCCEEDED":
+            operation = operations.V4_DECLARATION
+            self.state.setdefault("operations", {})[operation["id"]] = operations.bind_origin(
+                operation, operations.V4_MERGE, 369
+            )
+            incident.update(
+                operation_ids=[operation["id"]], service_deployed_at=incident["finished_at"]
+            )
+        if "operation_ids" not in current:
+            self.register_operations(current, current.get("included_merges", []))
+        self.mark_service_deployed(current, current["finished_at"] or running["deployed_at"])
+        self.state["operation_registry_active"] = True
+        self.save()
+
+    def mark_service_deployed(self, record: dict[str, Any], at: str) -> None:
+        record["service_deployed_at"] = at
+        if started := record.get("deployment_started_at"):
+            record["deployment_duration_seconds"] = round(
+                (parse_time(at) - parse_time(started)).total_seconds(), 1
+            )
+        shipped = {merge["sha"] for merge in record.get("included_merges", [])} - {record["sha"]}
+        activated = self.state.setdefault("operation_activation", {})
+        for origin in self.state["releases"]:
+            if origin["sha"] in shipped and "operation_ids" in origin:
+                origin["service_deployed_at"] = at
+            for key in origin.get("operation_ids", []):
+                if origin.get("service_deployed_at") and key not in activated:
+                    activated[key] = {
+                        "serving_sha": record["sha"],
+                        "cutoff": origin["service_deployed_at"],
+                    }
+        operations.update_milestones(self.state, self.config.state_dir)
 
     def process_releases(self) -> bool:
         agent = self.state["agent"]
@@ -2150,7 +2255,8 @@ class Agent:
             self.save()
 
         try:
-            status = self.backups.maintain(idle, publish)
+            with resource_lock(self.config.state_dir, "release-backups") as acquired:
+                status = self.backups.maintain(idle, publish) if acquired else previous
         except Exception as error:  # noqa: BLE001 - maintenance must never stop releases
             status = previous | {"message": f"Backup maintenance failed: {type(error).__name__}."}
         self.state["backups"] = status | {"activity": "IDLE"}
@@ -2217,7 +2323,13 @@ class Agent:
         # exceeds the retained history. Older records remain ordered for cleanup.
         pending = set(commits)
         history = [r for r in self.state["releases"] if r["sha"] not in pending]
-        self.state["releases"] = history[-HISTORY_LIMIT:] + [known[sha] for sha in commits]
+        retained = {r["sha"] for r in history[-HISTORY_LIMIT:]}
+        self.state["releases"] = [
+            r
+            for r in history
+            if r["sha"] in retained
+            or (r.get("operation_ids") and not r.get("operations_completed_at"))
+        ] + [known[sha] for sha in commits]
         return commits
 
     def eligible_commits(self, commits: list[str]) -> list[str]:
@@ -2422,6 +2534,8 @@ class Agent:
             }
             for included in prefix[: prefix.index(record) + 1]
         ]
+        if self.git.show(record["sha"], "scripts/release_operations.py"):
+            self.register_operations(record, record["included_merges"])
         self.supersede_older(record, [merge["sha"] for merge in record["included_merges"][:-1]])
         self.state["deployment_cursor"] = record["sha"]
         record["deployment_started_at"] = iso(self.clock())
@@ -2442,7 +2556,7 @@ class Agent:
             if record["state"] not in TERMINAL:
                 self.finish(record, "SUPERSEDED", f"Superseded by {target['sha'][:12]}.")
 
-    def advance(self, record: dict[str, Any]) -> None:  # noqa: C901 - one branch per outcome
+    def advance(self, record: dict[str, Any]) -> None:
         now = self.clock()
         if record.get("next_attempt_at") and parse_time(record["next_attempt_at"]) > now:
             return
@@ -2455,8 +2569,32 @@ class Agent:
             "DEPLOY": self.step_deploy,
             "VERIFY": self.step_verify,
         }
+        with contextlib.ExitStack() as resources:
+            self.advance_steps(record, handlers, resources)
+
+    def advance_steps(  # noqa: C901 - one branch per release outcome
+        self,
+        record: dict[str, Any],
+        handlers: dict[str, Callable[[dict[str, Any]], None]],
+        resources: contextlib.ExitStack,
+    ) -> None:
+        fenced = False
         while record["state"] not in TERMINAL:
             step = record["step"]
+            if (
+                not fenced
+                and record.get("operation_conflict")
+                and step in {"MIGRATE", "DEPLOY", "VERIFY"}
+            ):
+                fenced = resources.enter_context(
+                    resource_lock(self.config.state_dir, "operating-operation")
+                )
+                if not fenced:
+                    record.update(
+                        state="BLOCKED", blocked_reason="Waiting for an operation checkpoint."
+                    )
+                    return
+                resources.callback(self.save)
             if "deployment_started_at" not in record and step == "MIGRATE":
                 interrupted = record["state"] == "MIGRATING"
                 record["deployment_started_at"] = record["updated_at"] if interrupted else None
@@ -2741,6 +2879,7 @@ class Agent:
         self.check_runtime(record)
         self.check_ledger(sha)
         record["added_migrations"] = added
+        record["operation_conflict"] = operations.conflicts(paths, added)
         record["migration_analysis"] = {
             m[1]: change.get("analysis")
             for change in classification["changes"]
@@ -2807,7 +2946,10 @@ class Agent:
         self.check_environment(record, {"runtime", "build"})
         record["gates"]["backup"] = "PENDING"
         try:
-            record["backup_point"] = self.backups.create(record, requirement)
+            with resource_lock(self.config.state_dir, "release-backups") as acquired:
+                if not acquired:
+                    raise Block("Waiting for an operation recovery point to finish.")
+                record["backup_point"] = self.backups.create(record, requirement)
         except Block:
             record["gates"]["backup"] = "BLOCKED"
             raise
@@ -2975,6 +3117,8 @@ class Agent:
         self.finish(
             record, "SUCCEEDED", "Health, readiness, running commit and release ID verified."
         )
+        if "operation_ids" in record:
+            self.mark_service_deployed(record, record["finished_at"])
 
     def recover(self, record: dict[str, Any], reason: str) -> None:
         record["gates"]["service"] = "FAIL"
