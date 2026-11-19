@@ -172,6 +172,13 @@ List relevant durable evidence, where applicable:
 
 Do not add transient evidence documents merely to fill this section.
 
+## Post-Deployment Operations
+
+Link the new [operation declaration](operations/rollback-policy.md#post-deployment-operations).
+For `REQUIRED`, explain each handler, expected verification, separate owner
+authorization, prerequisites, recovery point and compatibility with later
+releases. Record `NONE` for a rollout that needs only service deployment.
+
 ## Documentation
 
 Say which canonical documents changed and which files were added or deleted. For a PR that finishes a feature, also confirm:

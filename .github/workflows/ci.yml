@@ -116,6 +116,10 @@ jobs:
           fi
           python3 -m scripts.release_risk --check-base "$BASE_SHA" --check-head HEAD
 
+      - name: Check post-deployment operation declaration
+        if: github.event_name != 'schedule' && env.BASE_SHA != ''
+        run: python3 -m scripts.release_operations "$BASE_SHA" HEAD
+
   python:
     name: Python checks
     needs: changes

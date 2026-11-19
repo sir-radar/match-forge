@@ -60,6 +60,9 @@ select_path() {
         full_ci uncertain-docs-input
       fi
       ;;
+    infrastructure/release/operations/*.json)
+      # Validated separately for every PR before the component jobs.
+      ;;
     infrastructure/migrations/*)
       full_ci migrations ;;
     Makefile)

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MatchForge post-deployment operation declaration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "classification", "operations"],
+  "properties": {
+    "version": {"const": 1},
+    "classification": {"enum": ["NONE", "REQUIRED"]},
+    "operations": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {"$ref": "#/$defs/operation"}
+    }
+  },
+  "if": {"properties": {"classification": {"const": "NONE"}}},
+  "then": {"properties": {"operations": {"maxItems": 0}}},
+  "else": {"properties": {"operations": {"minItems": 1}}},
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,79}$"},
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "handler", "classification", "purpose", "environment", "database", "migrations", "depends_on"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "handler": {"type": "string", "pattern": "^[a-z][a-z0-9-]*@[1-9][0-9]*$"},
+        "classification": {"enum": ["AUTOMATIC", "APPROVAL_REQUIRED", "MANUAL"]},
+        "purpose": {"type": "string", "minLength": 1, "maxLength": 250, "pattern": "\\S"},
+        "environment": {"const": "operating"},
+        "database": {"const": "football"},
+        "migrations": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[0-9]{12,14}$"}
+        },
+        "depends_on": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/id"}
+        }
+      }
+    }
+  }
+}

@@ -31,8 +31,29 @@ type ReleasePull = { number: number; url: string };
 type ReleaseCI = { run_id: number | null; attempt: number | null; checked_at: string };
 type IncludedMerge = { sha: string; pull_request: ReleasePull; ci_workflow: ReleaseCI };
 
+const OPERATION_LABELS = {
+  NOT_REQUIRED: "Not required", PENDING: "Pending", WAITING_FOR_PREREQUISITES: "Waiting for prerequisites",
+  WAITING_FOR_APPROVAL: "Waiting for owner approval", RUNNING: "Running", RETRY_SCHEDULED: "Retry scheduled",
+  COMPLETED: "Completed", FAILED: "Failed", BLOCKED: "Blocked", CANCELLED: "Cancelled", SUPERSEDED: "Superseded",
+} as const;
+export type ReleaseOperation = {
+  id: string; handler: string; classification: "AUTOMATIC" | "APPROVAL_REQUIRED" | "MANUAL";
+  purpose: string; environment: string; database: string; source_pr: number; merge_sha: string;
+  verification_requirement?: string; recovery_instructions?: string; superseded_by?: string;
+  verified_decisions?: number; depends_on: string[]; status: keyof typeof OPERATION_LABELS;
+  started_at?: string; completed_at?: string; executing_sha?: string; verified_sha?: string;
+  cutoff?: string; checkpoint?: string; processed?: number; changed?: number; remaining?: number;
+  reason?: string; retry_attempts?: number; retry_token?: string; next_attempt_at?: string;
+  approval_reference?: string; declaration_sha256?: string; verification?: string;
+  backup_evidence?: { snapshot_id: string; sha256: string; verified_at: string; restore: string };
+};
+export const operationLabel = (status: ReleaseOperation["status"]) => OPERATION_LABELS[status];
+
 export type ReleaseRecord = {
   release_id: string; sha: string; kind: string; state: string; step: string; attempts: number;
+  service_deployed_at?: string; operations_completed_at?: string; deployment_duration_seconds?: number;
+  operations_state?: "PENDING" | "OPERATIONS_COMPLETED" | "NOT_REQUIRED";
+  rollout_state?: "SERVICE_DEPLOYED" | "ROLLOUT_COMPLETE"; operations?: ReleaseOperation[];
   discovered_at: string; finished_at?: string; step_started_at?: string;
   superseded_by?: string; included_merges?: IncludedMerge[]; next_attempt_at?: string | null; gates: ReleaseGates;
   risk?: string; added_migrations?: number[]; backup_requirement?: string; rollback?: string; writers_fenced?: boolean;
@@ -69,6 +90,7 @@ export type ReleaseView = {
   installed: boolean; message?: string; updated_at?: string; serving_commit: string; serving_matches: boolean;
   running: ReleaseRunning | null; previous: ReleaseRunning | null; latest_merged: ReleaseRecord | null;
   releases: ReleaseRecord[];
+  active_operations?: ReleaseOperation[];
   pagination: Pagination;
   agent: { last_cycle_at: string; remote: string; message: string; health: string; activity?: string };
   queue?: {
@@ -147,6 +169,31 @@ function hasValidQueueEvidence(record: Record<string, unknown>): boolean {
     (included === undefined || Array.isArray(included) && included.every(isIncludedMerge));
 }
 
+function isReleaseOperation(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  const definition = ["id", "handler", "purpose", "environment", "database", "merge_sha"];
+  const progress = ["started_at", "completed_at", "executing_sha", "verified_sha", "cutoff", "checkpoint",
+    "reason", "retry_token", "next_attempt_at", "approval_reference", "declaration_sha256", "verification",
+    "verification_requirement", "recovery_instructions", "superseded_by"];
+  return definition.every((field) => typeof value[field] === "string" && value[field] !== "") &&
+    progress.every((field) => isOptionalString(value[field])) &&
+    ["AUTOMATIC", "APPROVAL_REQUIRED", "MANUAL"].some((item) => item === value.classification) &&
+    typeof value.status === "string" && Object.hasOwn(OPERATION_LABELS, value.status) &&
+    positiveNumber(value.source_pr) && Array.isArray(value.depends_on) &&
+    value.depends_on.every((dependency) => typeof dependency === "string") &&
+    ["processed", "changed", "remaining", "retry_attempts", "verified_decisions"].every((field) =>
+      value[field] === undefined || typeof value[field] === "number" && Number.isSafeInteger(value[field]) && value[field] >= 0) &&
+    (value.backup_evidence === undefined || validOperationBackup(value.backup_evidence));
+}
+
+function validOperationBackup(backup: unknown): boolean {
+  return isObject(backup) && ["snapshot_id", "sha256", "verified_at", "restore"].every((field) => typeof backup[field] === "string");
+}
+
+function validOperations(value: unknown): boolean {
+  return value === undefined || Array.isArray(value) && value.every(isReleaseOperation);
+}
+
 function record(value: unknown): ReleaseRecord {
   if (!isObject(value) || typeof value.release_id !== "string" || typeof value.sha !== "string" || typeof value.state !== "string" || !isObject(value.gates)) {
     throw new ContractError("Invalid release record");
@@ -164,6 +211,17 @@ function record(value: unknown): ReleaseRecord {
   }
   if (!hasValidQueueEvidence(value)) {
     throw new ContractError("Invalid release queue evidence");
+  }
+  if (!validOperations(value.operations) ||
+      !isOptionalString(value.service_deployed_at) || !isOptionalString(value.operations_completed_at) ||
+      value.rollout_state !== undefined &&
+      value.rollout_state !== "SERVICE_DEPLOYED" && value.rollout_state !== "ROLLOUT_COMPLETE") {
+    throw new ContractError("Invalid release operation milestones");
+  }
+  if (value.deployment_duration_seconds !== undefined &&
+      (typeof value.deployment_duration_seconds !== "number" ||
+        !Number.isFinite(value.deployment_duration_seconds) || value.deployment_duration_seconds < 0)) {
+    throw new ContractError("Invalid deployment duration");
   }
   return value as unknown as ReleaseRecord;
 }
@@ -196,6 +254,7 @@ export function parseReleaseView(value: unknown): ReleaseView {
       (!isObject(value.backups.copies) || Object.values(value.backups.copies).some((copy) => typeof copy !== "string"))) {
     throw new ContractError("Invalid backup copy status");
   }
+  if (!validOperations(value.active_operations)) throw new ContractError("Invalid release operations");
   const releases = value.releases.map(record);
   const pagination = parsePagination(value.pagination);
   const first = (pagination.page - 1) * pagination.page_size;
@@ -273,12 +332,20 @@ export async function requestBuildCachePrune(caches: BuildCacheName[]): Promise<
 
 /** Queues the agent-issued retry token, then the release stream reports progress. */
 export async function requestReleaseRetry(record: Pick<ReleaseRecord, "release_id" | "sha">, token: string, signal?: AbortSignal): Promise<string | null> {
+  return sendRetry("retry", { release_id: record.release_id, sha: record.sha, request_id: token }, signal);
+}
+
+export async function requestOperationRetry(operation: string, token: string, signal: AbortSignal): Promise<string | null> {
+  return sendRetry("operations/retry", { operation_id: operation, request_id: token }, signal);
+}
+
+async function sendRetry(path: string, payload: Record<string, string>, signal?: AbortSignal): Promise<string | null> {
   try {
     const deadline = AbortSignal.timeout(10_000);
-    const response = await fetch("/admin/api/releases/retry", {
+    const response = await fetch(`/admin/api/releases/${path}`, {
       method: "POST", cache: "no-store", signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ release_id: record.release_id, sha: record.sha, request_id: token }),
+      body: JSON.stringify(payload),
     });
     if (response.status === 202) return null;
     const body: unknown = await response.json().catch(() => null);

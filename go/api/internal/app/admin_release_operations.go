@@ -1,0 +1,145 @@
+package app
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"time"
+)
+
+// Operation definitions and progress are written by the release agent. The
+// Admin API projects bounded evidence and can request a retry of an issued token.
+type ReleaseOperationDefinition struct {
+	ID                      string   `json:"id"`
+	Handler                 string   `json:"handler"`
+	Classification          string   `json:"classification"`
+	Purpose                 string   `json:"purpose"`
+	Environment             string   `json:"environment"`
+	Database                string   `json:"database"`
+	SourcePR                int      `json:"source_pr"`
+	MergeSHA                string   `json:"merge_sha"`
+	VerificationRequirement string   `json:"verification_requirement,omitempty"`
+	RecoveryInstructions    string   `json:"recovery_instructions,omitempty"`
+	DependsOn               []string `json:"depends_on"`
+}
+
+type ReleaseOperationProgress struct {
+	Status            string `json:"status"`
+	StartedAt         string `json:"started_at,omitempty"`
+	CompletedAt       string `json:"completed_at,omitempty"`
+	ExecutingSHA      string `json:"executing_sha,omitempty"`
+	VerifiedSHA       string `json:"verified_sha,omitempty"`
+	Cutoff            string `json:"cutoff,omitempty"`
+	Checkpoint        string `json:"checkpoint,omitempty"`
+	VerifiedDecisions *int   `json:"verified_decisions,omitempty"`
+	SupersededBy      string `json:"superseded_by,omitempty"`
+	Processed         *int   `json:"processed,omitempty"`
+	Changed           *int   `json:"changed,omitempty"`
+	Remaining         *int   `json:"remaining,omitempty"`
+	Reason            string `json:"reason,omitempty"`
+	RetryAttempts     *int   `json:"retry_attempts,omitempty"`
+	RetryToken        string `json:"retry_token,omitempty"`
+	LastRetry         string `json:"last_retry,omitempty"`
+	NextAttemptAt     string `json:"next_attempt_at,omitempty"`
+	Approval          string `json:"approval_reference,omitempty"`
+	DeclarationHash   string `json:"declaration_sha256,omitempty"`
+	Verification      string `json:"verification,omitempty"`
+	Backup            *struct {
+		SnapshotID string `json:"snapshot_id"`
+		SHA256     string `json:"sha256"`
+		VerifiedAt string `json:"verified_at"`
+		Restore    string `json:"restore"`
+	} `json:"backup_evidence,omitempty"`
+}
+
+type ReleaseOperation struct {
+	ReleaseOperationDefinition
+	ReleaseOperationProgress
+}
+
+func (state *releaseState) operation(id string) ReleaseOperation {
+	progress, ok := state.OperationProgress[id]
+	if !ok {
+		progress.Status = "PENDING"
+	}
+	return ReleaseOperation{state.Operations[id], progress}
+}
+
+func (state *releaseState) projectOperations() []ReleaseOperation {
+	var active []ReleaseOperation
+
+	for id := range state.Operations {
+		op := state.operation(id)
+		if op.Status != "COMPLETED" {
+			active = append(active, op)
+		}
+	}
+	slices.SortFunc(active, func(a, b ReleaseOperation) int {
+		if a.SourcePR != b.SourcePR {
+			return a.SourcePR - b.SourcePR
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	for index := range state.Releases {
+		record := &state.Releases[index]
+		for _, id := range record.OperationIDs {
+			record.Operations = append(record.Operations, state.operation(id))
+		}
+		record.OperationIDs = nil
+	}
+	return active
+}
+
+var releaseOperationID = regexp.MustCompile("^[a-z][a-z0-9-]{0,79}$")
+
+type operationRetryRequest struct {
+	OperationID string `json:"operation_id"`
+	RequestID   string `json:"request_id"`
+	RequestedAt string `json:"requested_at,omitempty"`
+}
+
+func (application *App) retryReleaseOperation(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "private, no-store")
+	var form operationRetryRequest
+	if !decodeStorage(response, request, &form) || !releaseOperationID.MatchString(form.OperationID) ||
+		!releaseRetryToken.MatchString(form.RequestID) || form.RequestedAt != "" {
+		application.publicError(response, http.StatusBadRequest, "Invalid operation retry request.")
+		return
+	}
+	root := application.config.RepoRoot
+	acknowledged, allowed := operationRetryTarget(root, form)
+	if !allowed {
+		application.publicError(response, http.StatusConflict, "Retry eligibility changed. Refresh the release and try again.")
+		return
+	}
+	if !acknowledged {
+		form.RequestedAt = time.Now().UTC().Format(time.RFC3339)
+		path := filepath.Join(root, releaseRequestsPath, "operation-retry-"+form.RequestID+".json")
+		if err := writeReleaseRequest(path, form); err != nil && !errors.Is(err, os.ErrExist) {
+			application.publicError(response, http.StatusInternalServerError, "Could not queue the operation retry.")
+			return
+		}
+	}
+	response.WriteHeader(http.StatusAccepted)
+}
+
+func operationRetryTarget(root string, form operationRetryRequest) (acknowledged, allowed bool) {
+	body, _, _ := readReleaseState(root)
+	var state releaseState
+	if json.Unmarshal(body, &state) != nil {
+		return false, false
+	}
+	op := state.operation(form.OperationID)
+	if op.ID == "" {
+		return false, false
+	}
+	if op.LastRetry == form.RequestID {
+		return true, true
+	}
+	return false, op.Status == "FAILED" && op.RetryToken == form.RequestID
+}

@@ -172,6 +172,15 @@ type ReleaseIncludedMerge struct {
 }
 
 type ReleaseRecord struct {
+	OperationsState           string   `json:"operations_state,omitempty"`
+	DeploymentDurationSeconds *float64 `json:"deployment_duration_seconds,omitempty"`
+
+	ServiceDeployedAt     string             `json:"service_deployed_at,omitempty"`
+	OperationsCompletedAt string             `json:"operations_completed_at,omitempty"`
+	RolloutState          string             `json:"rollout_state,omitempty"`
+	OperationIDs          []string           `json:"operation_ids,omitempty"`
+	Operations            []ReleaseOperation `json:"operations,omitempty"`
+
 	ReleaseID         string                               `json:"release_id"`
 	SHA               string                               `json:"sha"`
 	Kind              string                               `json:"kind"`
@@ -296,6 +305,9 @@ type ReleaseAgentStatus struct {
 }
 
 type releaseState struct {
+	Operations        map[string]ReleaseOperationDefinition `json:"operations"`
+	OperationProgress map[string]ReleaseOperationProgress   `json:"operation_progress"`
+
 	UpdatedAt  string             `json:"updated_at"`
 	Running    *ReleaseRunning    `json:"running"`
 	Previous   *ReleaseRunning    `json:"previous"`
@@ -308,6 +320,8 @@ type releaseState struct {
 
 // ReleaseView is the Admin projection of release state plus the serving build.
 type ReleaseView struct {
+	ActiveOperations []ReleaseOperation `json:"active_operations,omitempty"`
+
 	Installed      bool               `json:"installed"`
 	Message        string             `json:"message,omitempty"`
 	UpdatedAt      string             `json:"updated_at,omitempty"`
@@ -364,6 +378,8 @@ func projectReleases(body []byte, servingCommit string, now time.Time) ReleaseVi
 	if !recentRelease(now, state.Agent.LastCycleAt) && !recentRelease(now, state.UpdatedAt) {
 		view.Agent.Health = "STALE"
 	}
+
+	view.ActiveOperations = state.projectOperations()
 	compareReleaseRestores(state.Releases)
 	view.Queue = projectReleaseQueue(state.Releases, state.Running, state.Agent)
 	for index := len(state.Releases) - 1; index >= 0 && len(view.Releases) < releaseHistoryLimit; index-- {

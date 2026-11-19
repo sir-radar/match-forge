@@ -162,6 +162,10 @@ def test_restore_plan_falls_back_to_serial_without_space_cpus_or_opt_in(
     plan = backups.restore_plan(90 * GIB, observed)
     assert plan["mode"] == "SERIAL_STREAM" and "Staging needs" in plan["reason"]
 
+    monkeypatch.setattr("scripts.release_agent.docker_cpus", lambda: 2)
+    plan = backups.restore_plan(GIB, observed)
+    assert plan["mode"] == "STAGED_PARALLEL" and plan["jobs"] == 2
+
     monkeypatch.setattr("scripts.release_agent.docker_cpus", lambda: 1)
     assert backups.restore_plan(GIB, observed)["mode"] == "SERIAL_STREAM"
 
@@ -334,6 +338,9 @@ def test_real_point_capture_verify_and_rehearsal(
             ],  # noqa: E501
         )
         monkeypatch.setattr(backups, "rehearsal_image", lambda: IMAGE)
+        # Keep the requested restore mode independent of the runner's CPU count.
+        monkeypatch.setattr("scripts.release_agent.os.cpu_count", lambda: 4)
+        monkeypatch.setattr("scripts.release_agent.docker_cpus", lambda: 4)
         monkeypatch.setattr(
             "scripts.release_agent.shutil.disk_usage",
             lambda _: shutil._ntuple_diskusage(1000 * GIB, 0, 1000 * GIB),  # type: ignore[attr-defined]
