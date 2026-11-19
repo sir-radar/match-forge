@@ -1,18 +1,4 @@
-"""EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V3: external-only fixture association.
-
-The policy links an external pick to one existing MatchForge fixture when the
-source's teams, competition and date leave exactly one credible fixture. It is
-outcome-blind: it reads teams, competition and kickoff, never status or scores.
-
-V3 reads women's and age-group markers that a source prints only in its
-competition name ("Clubs CAF Champions League Women") as markers of both teams.
-The candidate's own competition name then counts for its teams too, so a women's
-pick still never pairs with a men's fixture. Without such a competition marker,
-V3 decides exactly as V2.
-
-A contextual match is evidence for external settlement only. It never creates
-provider mappings, team identities, duplicate resolutions or canonical history.
-"""
+"""Outcome-blind external association against one existing fixture."""
 
 from __future__ import annotations
 
@@ -24,7 +10,11 @@ from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from football.product.competition_identity import competition_markers
+from football.product.competition_identity import (
+    CompetitionNameKey,
+    competition_markers,
+    competition_name_key,
+)
 from football.product.external_match_context import (
     CompetitionContext,
     CompetitionRelation,
@@ -32,11 +22,13 @@ from football.product.external_match_context import (
     NameRule,
     competition_context,
     competition_relation,
+    competition_season,
+    country_key,
     match_name,
-    name_form,
+    scoped_name_form,
 )
 
-POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V3"
+POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
 
 Classification = Literal["VERIFIED", "CONTEXTUAL_MATCH", "NEEDS_REVIEW", "UNMATCHED"]
 DateRelation = Literal[
@@ -62,6 +54,12 @@ ACCEPTED_DATES = frozenset({"EXACT_KICKOFF", "SAME_DAY", "MIDNIGHT_ADJACENT"})
 UNRESOLVED_RESOLUTIONS = frozenset(
     {"AMBIGUOUS_QUARANTINED", "IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED"}
 )
+
+
+# The competition organizer documents the Premier League Cup as Under-21.
+# The geographic and name checks prevent applying the rule to another cup.
+_PREMIER_LEAGUE_CUP = competition_name_key("Premier League Cup")
+_CONCACAF_NATIONS_LEAGUE = competition_name_key("Concacaf Nations League")
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +91,10 @@ class CandidateFixture:
     effective_fixture_id: UUID
     resolution_status: str | None = None
     earlier_kickoffs: tuple[datetime, ...] = ()
+    competition_id: UUID | None = None
+    season_id: UUID | None = None
+    season_start: date | None = None
+    season_end: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +105,9 @@ class Assessment:
     reversed: bool
     competition: CompetitionRelation
     date: DateRelation | None
+    category_unconfirmed: bool = False
+    season_relation: Literal["MATCH", "UNKNOWN", "CONFLICT"] | None = None
+    competition_markers: frozenset[str] = frozenset()
 
     @property
     def paired(self) -> bool:
@@ -114,6 +119,8 @@ class Assessment:
             self.paired
             and not self.reversed
             and self.competition != "CONFLICT"
+            and self.season_relation not in {"CONFLICT", "UNKNOWN"}
+            and not self.category_unconfirmed
             and (
                 self.date in ACCEPTED_DATES
                 # Some source pages print a pick under the day after kickoff. A named
@@ -139,6 +146,10 @@ class Assessment:
             "away_team": fixture.away_names[0],
             "competition": fixture.competition_name,
             "competition_country": fixture.competition_country,
+            "competition_markers": sorted(self.competition_markers),
+            "category_unconfirmed": self.category_unconfirmed,
+            "season_id": str(fixture.season_id) if fixture.season_id else None,
+            "season_relation": self.season_relation,
             "identity_status": fixture.identity_status,
             "resolution_status": fixture.resolution_status,
             "home_rule": self.home,
@@ -202,21 +213,34 @@ def decide(
     countries: frozenset[str],
 ) -> Decision:
     """Classify one prediction against the fixtures in its search window."""
-    home, away = name_form(source.home_team), name_form(source.away_team)
+    context = competition_context(source.competition, countries)
+    source_key = competition_name_key(" ".join(context.name))
+    concacaf = source_key == _CONCACAF_NATIONS_LEAGUE
+    home, away = (scoped_name_form(name, concacaf) for name in (source.home_team, source.away_team))
     if not home.core or not away.core:
         return Decision("UNMATCHED", "SOURCE_CONTEXT_MISSING")
-    context = competition_context(source.competition, countries)
-    assessments = [
-        _assess(source, home, away, context, fixture)
-        for fixture in fixtures
-        if _mentions(home, fixture) or _mentions(away, fixture)
-    ]
+    assessments = []
+    for fixture in fixtures:
+        scoped = concacaf and _is_concacaf(fixture)
+        if _mentions(home, fixture, scoped) or _mentions(away, fixture, scoped):
+            assessments.append(_assess(source, home, away, context, fixture, scoped))
     paired = _ranked(item for item in assessments if item.paired)
     if paired:
-        return _classify_paired(source, context.known, paired)
+        # A known scope or a named competition elsewhere in the window makes
+        # a dissimilar candidate label a reason to review.
+        named = source_key in {_PREMIER_LEAGUE_CUP, _CONCACAF_NATIONS_LEAGUE} or (
+            bool(source_key.words)
+            and any(
+                _competition_key(fixture.competition_name) == source_key for fixture in fixtures
+            )
+        )
+        return _classify_paired(source, context, paired, named=named)
     if not fixtures:
         return Decision("UNMATCHED", "NO_FIXTURES_FOR_DATE")
     # One-sided fixtures on nearby days are kept so a reviewer can see what was close.
+    category = _ranked(item for item in assessments if item.date and item.category_unconfirmed)
+    if category:
+        return Decision("NEEDS_REVIEW", "TEAM_CATEGORY_UNCONFIRMED", candidates=category)
     near = _ranked(item for item in assessments if item.date and (item.home or item.away))
     if any(_plausible_opponent_miss(item) for item in near):
         return Decision("NEEDS_REVIEW", "OPPONENT_UNCONFIRMED", candidates=near[:NEAR_CANDIDATES])
@@ -236,12 +260,16 @@ def _plausible_opponent_miss(item: Assessment) -> bool:
 
 
 def _classify_paired(
-    source: SourcePrediction, competition_known: bool, paired: tuple[Assessment, ...]
+    source: SourcePrediction,
+    context: CompetitionContext,
+    paired: tuple[Assessment, ...],
+    *,
+    named: bool,
 ) -> Decision:
     chosen, reason = _single_fixture(paired)
     if chosen is None:
         return Decision("NEEDS_REVIEW", reason, candidates=paired)
-    review = _review_reason(source, competition_known, chosen)
+    review = _review_reason(source, context, chosen, named=named)
     if review:
         return Decision("NEEDS_REVIEW", review, candidates=paired)
     return Decision("CONTEXTUAL_MATCH", reason, chosen.fixture.effective_fixture_id, paired)
@@ -269,6 +297,8 @@ def _verified_twin(paired: tuple[Assessment, ...]) -> Assessment | None:
     """
     if any(not item.strong for item in paired) or len({i.fixture.kickoff_at for i in paired}) > 1:
         return None
+    if _different_seasons(paired):
+        return None
     verified = [
         item
         for item in paired
@@ -281,13 +311,28 @@ def _verified_twin(paired: tuple[Assessment, ...]) -> Assessment | None:
     return verified[0]
 
 
+def _different_seasons(paired: tuple[Assessment, ...]) -> bool:
+    seasons: dict[UUID, set[UUID]] = {}
+    for item in paired:
+        fixture = item.fixture
+        if fixture.competition_id and fixture.season_id:
+            seasons.setdefault(fixture.competition_id, set()).add(fixture.season_id)
+    return any(len(ids) > 1 for ids in seasons.values())
+
+
 def _review_reason(
-    source: SourcePrediction, competition_known: bool, chosen: Assessment
+    source: SourcePrediction,
+    context: CompetitionContext,
+    chosen: Assessment,
+    *,
+    named: bool,
 ) -> str | None:
     if source.conflicting_evidence:
         return "SOURCE_EVIDENCE_CONFLICT"
     weak_name = "VARIANT" in (chosen.home, chosen.away)
-    if not competition_known and (weak_name or chosen.date == "MIDNIGHT_ADJACENT"):
+    if named and chosen.competition != "MATCH":
+        return "COMPETITION_UNCONFIRMED"
+    if not context.known and (weak_name or chosen.date == "MIDNIGHT_ADJACENT"):
         return "WEAK_CORROBORATION"
     return None
 
@@ -297,6 +342,10 @@ def _blocker(item: Assessment) -> str:
         return "KICKOFF_MISMATCH"
     if item.date == "RESCHEDULED":
         return "RESCHEDULED_KICKOFF"
+    if item.season_relation in {"CONFLICT", "UNKNOWN"}:
+        return "COMPETITION_SEASON_UNCONFIRMED"
+    if item.category_unconfirmed:
+        return "TEAM_CATEGORY_UNCONFIRMED"
     if item.date == "ADJACENT_DAY":
         return "DATE_OFFSET"
     if item.reversed:
@@ -321,42 +370,81 @@ def _ranked(items: Iterable[Assessment]) -> tuple[Assessment, ...]:
     )
 
 
+@lru_cache(maxsize=4096)
+def _competition_key(name: str) -> CompetitionNameKey:
+    return competition_name_key(competition_season(name)[0])
+
+
+def _is_concacaf(fixture: CandidateFixture) -> bool:
+    return _competition_key(fixture.competition_name) == _CONCACAF_NATIONS_LEAGUE and country_key(
+        fixture.competition_country
+    ) in {"world", "international"}
+
+
+def _season_relation(
+    context: CompetitionContext, fixture: CandidateFixture
+) -> Literal["MATCH", "UNKNOWN", "CONFLICT"] | None:
+    if context.season is None:
+        return None
+    _, edition = competition_season(fixture.competition_name)
+    if edition is None and fixture.season_start and fixture.season_end:
+        edition = (fixture.season_start.year, fixture.season_end.year)
+    if edition is None:
+        return "UNKNOWN"
+    if context.season[0] == context.season[1] == edition[0] or context.season == edition:
+        return "MATCH"
+    return "CONFLICT"
+
+
 def _assess(
     source: SourcePrediction,
     home: NameForm,
     away: NameForm,
     context: CompetitionContext,
     fixture: CandidateFixture,
+    concacaf: bool,
 ) -> Assessment:
-    fixture_markers = competition_markers(fixture.competition_name) if context.markers else None
-    home, away = (_with_markers(form, context.markers) for form in (home, away))
-    straight = (
-        _best(home, fixture.home_names, fixture_markers),
-        _best(away, fixture.away_names, fixture_markers),
+    relation = competition_relation(
+        context,
+        name=fixture.competition_name,
+        country=fixture.competition_country,
+        competition_type=fixture.competition_type,
+        division=fixture.division,
     )
-    swapped = (
-        _best(home, fixture.away_names, fixture_markers),
-        _best(away, fixture.home_names, fixture_markers),
+    markers = competition_markers(fixture.competition_name)
+    scoped_u21 = (
+        relation == "MATCH"
+        and fixture.competition_type == "CUP"
+        and country_key(fixture.competition_country) == "england"
+        and _competition_key(fixture.competition_name) == _PREMIER_LEAGUE_CUP
     )
+    source_markers = context.markers or (frozenset({"U21"}) if scoped_u21 else frozenset())
+    home, away = (_with_markers(form, source_markers) for form in (home, away))
+    home_names = _team_forms(fixture.home_names, markers, concacaf)
+    away_names = _team_forms(fixture.away_names, markers, concacaf)
+    straight = (_best(home, home_names), _best(away, away_names))
+    swapped = (_best(home, away_names), _best(away, home_names))
     reversed_only = None in straight and None not in swapped
     rules = swapped if reversed_only else straight
+    category_unconfirmed = (
+        not source_markers
+        and None in rules
+        and (_same_base(home, home_names) and _same_base(away, away_names))
+    )
     return Assessment(
         fixture=fixture,
         home=rules[0],
         away=rules[1],
         reversed=reversed_only,
-        competition=competition_relation(
-            context,
-            name=fixture.competition_name,
-            country=fixture.competition_country,
-            competition_type=fixture.competition_type,
-            division=fixture.division,
-        ),
+        competition=relation,
         date=date_relation(source, fixture),
+        category_unconfirmed=category_unconfirmed,
+        season_relation=_season_relation(context, fixture),
+        competition_markers=source_markers if scoped_u21 else markers,
     )
 
 
-def _mentions(source: NameForm, fixture: CandidateFixture) -> bool:
+def _mentions(source: NameForm, fixture: CandidateFixture, concacaf: bool) -> bool:
     """Cheap first-word screen; match_name requires the first words to correspond."""
     word, abbreviated = source.core[0]
     leading = source.canonical.split(" ", 1)[0]
@@ -364,45 +452,62 @@ def _mentions(source: NameForm, fixture: CandidateFixture) -> bool:
         key in (word, leading)
         or (abbreviated and key.startswith(word))
         or (key_abbreviated and word.startswith(key))
-        for key, key_abbreviated in _leading_words(fixture.home_names + fixture.away_names)
+        for key, key_abbreviated in _leading_words(
+            fixture.home_names + fixture.away_names, concacaf
+        )
     )
 
 
 @lru_cache(maxsize=262144)
-def _leading_words(names: tuple[str, ...]) -> frozenset[tuple[str, bool]]:
-    forms = [name_form(name) for name in names]
+def _leading_words(names: tuple[str, ...], concacaf: bool) -> frozenset[tuple[str, bool]]:
+    forms = [scoped_name_form(name, concacaf) for name in names]
     return frozenset(
         {form.core[0] for form in forms if form.core}
         | {(form.canonical.split(" ", 1)[0], False) for form in forms if form.canonical}
     )
 
 
-def _with_markers(form: NameForm, markers: frozenset[str] | None) -> NameForm:
-    return replace(form, markers=form.markers | markers) if markers else form
+def _with_markers(form: NameForm, markers: frozenset[str]) -> NameForm:
+    return replace(form, markers=markers) if markers and not form.markers else form
 
 
-def _best(
-    source: NameForm, names: tuple[str, ...], fixture_markers: frozenset[str] | None
-) -> NameRule | None:
-    """Best name rule; ``fixture_markers`` is set only when the source competition marks teams."""
-    rules = {match_name(source, _with_markers(name_form(name), fixture_markers)) for name in names}
+@lru_cache(maxsize=262144)
+def _team_forms(
+    names: tuple[str, ...], competition: frozenset[str], concacaf: bool
+) -> tuple[NameForm, ...]:
+    canonical, *aliases = (scoped_name_form(name, concacaf) for name in names)
+    markers = canonical.markers or competition
+    return tuple(
+        _with_markers(form, markers)
+        for form in (canonical, *aliases)
+        if not form.markers or form.markers == markers
+    )
+
+
+def _best(source: NameForm, names: tuple[NameForm, ...]) -> NameRule | None:
+    rules = {match_name(source, name) for name in names}
     return "EXACT" if "EXACT" in rules else "VARIANT" if "VARIANT" in rules else None
+
+
+def _same_base(source: NameForm, names: tuple[NameForm, ...]) -> bool:
+    return any(source.words == name.words for name in names)
 
 
 def date_relation(source: SourcePrediction, fixture: CandidateFixture) -> DateRelation | None:
     """How the fixture's kickoff relates to the day the source published the pick."""
+    offset = _day_offset(source, fixture.kickoff_at)
     if source.source_kickoff_at is not None:
         if source.source_kickoff_at == fixture.kickoff_at:
             return "EXACT_KICKOFF"
-        if _day_offset(source, fixture.kickoff_at) == 0:
-            return "KICKOFF_MISMATCH"
-    offset = _day_offset(source, fixture.kickoff_at)
+        if source.source_kickoff_at in fixture.earlier_kickoffs:
+            return "RESCHEDULED"
+        return "KICKOFF_MISMATCH" if abs(offset) <= 1 else None
+    if offset and any(_day_offset(source, kickoff) == 0 for kickoff in fixture.earlier_kickoffs):
+        return "RESCHEDULED"
     if offset == 0:
         return "SAME_DAY"
     if abs(offset) == 1:
         return "MIDNIGHT_ADJACENT" if _near_boundary(source, fixture.kickoff_at) else "ADJACENT_DAY"
-    if any(_day_offset(source, kickoff) == 0 for kickoff in fixture.earlier_kickoffs):
-        return "RESCHEDULED"
     return None
 
 

@@ -7,7 +7,7 @@ the policy agrees with independently verified native-ID bindings.
 
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -37,6 +37,10 @@ CENSUS_FACTS = (
         "SELECT ep.prediction_id,",
         """SELECT ep.prediction_id,ep.collected_at,ep.original_date_text,eff.effective_match_status,
     eff.effective_fixture_id,eff.date_status,result.settlement_state,
+    context.classification AS current_classification,context.reason AS current_reason,
+    context.policy_version AS current_policy,context.basis AS current_basis,
+    context.decided_at AS last_evaluated_at,
+    work.generation>work.completed_generation AS refresh_pending,
     ep.provider_code IS NOT NULL OR EXISTS (
         SELECT 1 FROM football.external_prediction_fixture_evidence e
         WHERE e.prediction_id=ep.prediction_id
@@ -45,6 +49,10 @@ CENSUS_FACTS = (
     )
     + """JOIN football.external_prediction_effective eff USING (prediction_id)
 LEFT JOIN football.external_prediction_latest_results result USING (prediction_id)
+LEFT JOIN football.external_prediction_context_current context USING (prediction_id)
+LEFT JOIN football.external_prediction_refresh_work work USING (prediction_id)
+WHERE (%(start)s::date IS NULL OR ep.prediction_date>=%(start)s)
+  AND (%(end)s::date IS NULL OR ep.prediction_date<=%(end)s)
 ORDER BY ep.prediction_date,ep.prediction_id"""
 )
 
@@ -71,16 +79,18 @@ class _Catalogue:
         start, end = (
             datetime.combine(day, time.min, UTC) for day in search_window(prediction_date)
         )
-        found = self._indexes[
-            bisect_left(self._kickoffs, start) : bisect_right(self._kickoffs, end)
-        ]
+        found = self._indexes[bisect_left(self._kickoffs, start) : bisect_left(self._kickoffs, end)]
         return [self._fixtures[index] for index in sorted(set(found))]
 
 
-def census(connection: Connection[Any]) -> dict[str, Any]:
-    """Classify every retained prediction; the caller owns the read-only transaction."""
+def census(
+    connection: Connection[Any], *, from_date: date | None = None, through_date: date | None = None
+) -> dict[str, Any]:
+    """Classify retained predictions; the caller owns the read-only transaction."""
+    if from_date and through_date and from_date > through_date:
+        raise ValueError("audit start date must not be after its end date")
     with connection.cursor(row_factory=dict_row) as cursor:
-        rows = cursor.execute(CENSUS_FACTS).fetchall()
+        rows = cursor.execute(CENSUS_FACTS, {"start": from_date, "end": through_date}).fetchall()
         if not rows:
             return {"policy_version": POLICY_VERSION, "total": 0, "predictions": []}
         countries = load_countries(cursor)
@@ -148,6 +158,17 @@ def _record(row: dict[str, Any], decision: Decision) -> dict[str, Any]:
         "settlement_state": row["settlement_state"] or "UNSETTLED",
         "native_reference": row["native_reference"],
         "current": "VERIFIED" if verified else row["effective_match_status"],
+        "current_classification": "VERIFIED" if verified else row["current_classification"],
+        "current_reason": "VERIFIED_PROVIDER_ID" if verified else row["current_reason"],
+        "current_policy": row["current_policy"],
+        "current_basis": row["current_basis"],
+        "current_fixture_id": str(row["effective_fixture_id"])
+        if row["effective_fixture_id"]
+        else None,
+        "last_evaluated_at": (
+            row["last_evaluated_at"].isoformat() if row["last_evaluated_at"] else None
+        ),
+        "refresh_pending": row["refresh_pending"],
         "verified_fixture_id": str(verified_fixture) if verified_fixture else None,
         "policy_classification": decision.classification,
         "policy_reason": decision.reason,
@@ -155,6 +176,7 @@ def _record(row: dict[str, Any], decision: Decision) -> dict[str, Any]:
         "date_relation": decision.evidence(source_prediction(row))["date_relation"],
         "candidate_count": len({item.fixture.effective_fixture_id for item in decision.candidates}),
         "candidate_dates": sorted({str(item.date) for item in decision.candidates}),
+        "candidates": [item.evidence() for item in decision.candidates],
     }
 
 
@@ -198,6 +220,7 @@ def _summary(records: list[dict[str, Any]]) -> dict[str, Any]:
         "by_source": _breakdown(records, "source_code"),
         "by_competition": _breakdown(records, "competition"),
         "by_prediction_date": _breakdown(records, "prediction_date"),
+        "status_census": _status_census(records),
         "missing_native_reference": sum(not r["native_reference"] for r in records),
         "newly_settleable": sum(r["newly_settleable"] for r in records),
         "prospective_candidates": sum(r["prospective"] for r in records),
@@ -210,6 +233,30 @@ def _summary(records: list[dict[str, Any]]) -> dict[str, Any]:
         "calibration": _calibration(records),
         "predictions": records,
     }
+
+
+def _status_census(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    fields = ("source_code", "prediction_date", "competition")
+    counts: Counter[tuple[str, ...]] = Counter()
+    for row in records:
+        scope = tuple(str(row[field]) for field in fields)
+        counts[
+            (
+                *scope,
+                "stored",
+                row["current_classification"] or row["current"],
+                row["current_reason"] or "NOT_EVALUATED",
+            )
+        ] += 1
+        proposed_reason = (
+            "VERIFIED_PROVIDER_ID" if row["classification"] == "VERIFIED" else row["policy_reason"]
+        )
+        counts[(*scope, "proposed", row["classification"], proposed_reason)] += 1
+    keys = (*fields, "decision", "classification", "reason")
+    return [
+        {**dict(zip(keys, values, strict=True)), "count": count}
+        for values, count in sorted(counts.items())
+    ]
 
 
 def _breakdown(records: list[dict[str, Any]], key: str) -> dict[str, dict[str, int]]:

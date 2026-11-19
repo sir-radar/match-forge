@@ -16,6 +16,7 @@ from psycopg import Cursor
 from football.product.domain import sha256_json
 from football.product.external_match_context import country_key
 from football.product.external_prediction_matching import (
+    POLICY_VERSION,
     CandidateFixture,
     Decision,
     SourcePrediction,
@@ -43,7 +44,8 @@ WITH selected AS (
     JOIN fixtures f ON f.fixture_id=o.canonical_fixture_id
     WHERE o.kickoff_at<>f.kickoff_at GROUP BY o.canonical_fixture_id
 )
-SELECT f.fixture_id,f.kickoff_at,f.identity_status,
+SELECT f.fixture_id,f.kickoff_at,f.identity_status,f.competition_id,m.season_id,
+    s.start_date AS season_start,s.end_date AS season_end,
     ARRAY[home.name]||coalesce(home_alias.names,'{}') AS home_names,
     ARRAY[away.name]||coalesce(away_alias.names,'{}') AS away_names,
     c.name AS competition_name,c.country,c.competition_type,c.division,
@@ -55,6 +57,8 @@ FROM fixtures f
 JOIN football.product_teams home ON home.team_id=f.home_team_id
 JOIN football.product_teams away ON away.team_id=f.away_team_id
 JOIN football.product_competitions c ON c.competition_id=f.competition_id
+JOIN football.matches m ON m.id=f.fixture_id
+JOIN football.seasons s ON s.id=m.season_id
 LEFT JOIN aliases home_alias ON home_alias.team_id=f.home_team_id
 LEFT JOIN aliases away_alias ON away_alias.team_id=f.away_team_id
 LEFT JOIN earlier ON earlier.fixture_id=f.fixture_id
@@ -129,6 +133,10 @@ def _candidate(row: dict[str, Any]) -> CandidateFixture:
         effective_fixture_id=row["effective_fixture_id"],
         resolution_status=row["resolution_status"],
         earlier_kickoffs=tuple(row["earlier_kickoffs"]),
+        competition_id=row["competition_id"],
+        season_id=row["season_id"],
+        season_start=row["season_start"],
+        season_end=row["season_end"],
     )
 
 
@@ -138,7 +146,11 @@ SELECT * FROM football.external_prediction_context_current WHERE prediction_id=%
 
 
 def refresh_contextual_association(
-    cursor: Cursor[dict[str, Any]], prediction_id: UUID, *, retry: bool = False
+    cursor: Cursor[dict[str, Any]],
+    prediction_id: UUID,
+    *,
+    retry: bool = False,
+    historical_backfill: bool = False,
 ) -> bool:
     """Append a policy decision when it differs from the current one.
 
@@ -147,8 +159,10 @@ def refresh_contextual_association(
     holds until the owner asks for a retry.
     """
     effective = cursor.execute(
-        "SELECT effective_match_status FROM football.external_prediction_effective "
-        "WHERE prediction_id=%s",
+        """SELECT ep.effective_match_status, result.settlement_state IN ('WON','LOST','VOID')
+            AS finalized FROM football.external_prediction_effective ep
+            LEFT JOIN football.external_prediction_latest_results result USING (prediction_id)
+            WHERE ep.prediction_id=%s""",
         (prediction_id,),
     ).fetchone()
     if effective is None or effective["effective_match_status"] == "MATCHED":
@@ -156,9 +170,41 @@ def refresh_contextual_association(
     current = cursor.execute(CURRENT_CONTEXT, (prediction_id,)).fetchone()
     if current is not None and current["basis"] == "REVIEW" and not retry:
         return False
+    if (
+        effective["finalized"]
+        and current
+        and current["policy_version"] != POLICY_VERSION
+        and not retry
+    ):
+        return False
+    if historical_backfill and (
+        effective["finalized"] or (current and current["classification"] == "CONTEXTUAL_MATCH")
+    ):
+        return False
     source, decision = contextual_decision(cursor, prediction_id)
     evidence = decision.evidence(source)
+    _retain_recovery_classification(evidence, decision, current, historical_backfill)
     return _append(cursor, prediction_id, current, "POLICY", decision.classification, evidence)
+
+
+def _retain_recovery_classification(
+    evidence: dict[str, Any],
+    decision: Decision,
+    current: dict[str, Any] | None,
+    historical_backfill: bool,
+) -> None:
+    if current and current["evidence"].get("historical_recovery"):
+        evidence["historical_recovery"] = True
+        return
+    if decision.fixture_id is None:
+        return
+    was_open = current and current["classification"] != "CONTEXTUAL_MATCH"
+    if (historical_backfill or was_open) and any(
+        item.fixture.effective_fixture_id == decision.fixture_id
+        and item.fixture.kickoff_at <= datetime.now(UTC)
+        for item in decision.candidates
+    ):
+        evidence["historical_recovery"] = True
 
 
 def review_contextual_association(

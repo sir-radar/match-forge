@@ -1663,7 +1663,7 @@ selections alone cannot supply a calibrated probability or a return estimate.
 
 #### Contextual association
 
-`EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2` links a pick without a verified
+`EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4` links a pick without a verified
 native ID to one existing fixture for external settlement only. It never
 creates provider mappings, identity admissions, duplicate resolutions or
 history rows, and verified bindings always take precedence. The policy reads
@@ -1676,8 +1676,20 @@ teams, competition, kickoff and identity resolutions, never status or scores:
   short club numbers such as "04", and with English city exonyms (Munich,
   Vienna, Prague) read as the local spelling. "WFC" and "LFC" mark women's
   sides.
-- Country, tier and cup-or-league facts in the source label can conflict;
-  free-text competition names only support a match.
+- An exact competition name can supply a verified team category. A Premier
+  League Cup pick can omit U21 when the fixture is in England's Premier
+  League Cup and both canonical teams carry U21. Explicit team categories,
+  including academy and reserve, take precedence. An unconfirmed category
+  with otherwise matching names is retained for review.
+- The senior Concacaf Nations League permits the complete alias phrases
+  French Guiana/French Guyana and Saint Vincent/St. Vincent and the
+  Grenadines. These aliases apply to the named competition. Guyana and
+  Saint Lucia remain distinct.
+- Country, tier and cup-or-league facts can conflict. A named competition
+  present elsewhere in the candidate window also blocks a different
+  competition. An explicitly supplied edition must agree with the fixture's
+  edition text or canonical season bounds. The competition's catalogue
+  display season is independent of the fixture's season ID.
 - The kickoff must fall on the source's publication day in its timezone
   (R2Bet UTC+01:00; others UTC or the collector's day), or within three hours
   of that day's midnight. A kickoff on the neighbouring day also qualifies
@@ -1691,6 +1703,16 @@ teams, competition, kickoff and identity resolutions, never status or scores:
 - V2 replaced V1 on 2026-11-14 with the name and neighbouring-day rules above.
   Decisions keep the version they were made under; owner reviews are unchanged.
 
+The [Premier League's format](https://www.premierleague.com/en/news/58756)
+identifies its cup as Under-21. The [Concacaf November schedule](https://www.concacaf.com/competitions/nations-league/news/2026-27-concacaf-nations-league-november-schedule-confirmed)
+and [match page](https://www.concacaf.com/competitions/nations-league/matches/939e50115d074199aae3065df9a862d2/french-guiana-vs-st.-vincent-%26/lineups)
+confirm French Guiana and St. Vincent and the Grenadines played in the
+2026/27 edition, on November 17 in the host timezone and 00:00 UTC on
+November 18. The stored API-Football competition label `2025` and
+canonical season dates ending November 11 warrant a separate identity
+review. The prediction supplied no edition. V4 evaluates the teams,
+competition and UTC kickoff without changing either season record.
+
 Decisions are appended to `football.external_prediction_context_matches`
 with the candidate set and reasons (`NEEDS_REVIEW` and `UNMATCHED` included)
 and the [evidence contract](../schemas/contracts/external-prediction-contextual-match-v1.schema.json).
@@ -1702,7 +1724,9 @@ Center holds until a REVALIDATE. A revoked or superseded association appends a
 A contextual match settles only on a VERIFIED fixture under the existing
 result rules. It counts prospectively when the capture precedes kickoff with a
 verified source date and the association was made by the policy or reviewed
-before kickoff; otherwise the settlement is labelled `RETROSPECTIVE`.
+before kickoff. Recovery of a previously open pick after kickoff is recorded
+as `RETROSPECTIVE` and excluded from prospective metrics. Verified bindings,
+owner reviews and finalized outcomes are excluded from the policy backfill.
 
 External Predictions displays all matching captures for the selected day in
 capture order. Older days are available through the date picker and day

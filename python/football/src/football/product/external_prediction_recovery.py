@@ -447,48 +447,54 @@ def reconcile_external_predictions(
     return result
 
 
+_OPEN_CONTEXTUAL_BACKFILL = """
+    FROM football.external_prediction_effective ep
+    LEFT JOIN football.external_prediction_context_current context USING (prediction_id)
+    LEFT JOIN football.external_prediction_latest_results result USING (prediction_id)
+    WHERE ep.effective_match_status<>'MATCHED'
+      AND coalesce(result.settlement_state,'PENDING')='PENDING'
+      AND (context.prediction_id IS NULL
+           OR (context.basis='POLICY' AND context.policy_version<>%s
+               AND context.classification IN ('UNMATCHED','NEEDS_REVIEW')))
+"""
+
+
 def backfill_contextual_associations(
     connection: Connection[Any], requested_at: datetime, *, limit: int
 ) -> dict[str, Any]:
-    """Process at most limit open predictions without a decision under the current policy.
-
-    Each prediction commits on its own, so a stopped run resumes where it ended.
-    Verified associations and owner reviews are never selected.
-    """
+    """Advance an approved upgrade in bounded batches with a commit per prediction."""
     if requested_at.utcoffset() is None:
         raise ValueError("external settlement requires an aware request time")
     if type(limit) is not int or limit < 1:
         raise ValueError("backfill limit must be a positive integer")
     with connection.transaction():
         selected = connection.execute(
-            """SELECT ep.prediction_id FROM football.external_prediction_effective ep
-            LEFT JOIN football.external_prediction_context_current context USING (prediction_id)
-            WHERE ep.effective_match_status<>'MATCHED'
-              AND (context.prediction_id IS NULL
-                   OR (context.basis='POLICY' AND context.policy_version<>%s))
-            ORDER BY ep.prediction_date,ep.prediction_id LIMIT %s""",
+            "SELECT ep.prediction_id"
+            + _OPEN_CONTEXTUAL_BACKFILL
+            + " ORDER BY ep.prediction_date,ep.prediction_id LIMIT %s",
             (POLICY_VERSION, limit),
         ).fetchall()
     counts: Counter[str] = Counter()
     associations: Counter[str] = Counter()
     for (prediction_id,) in selected:
-        category, _, association = _process_prediction(
-            connection, prediction_id, requested_at, manual=True
-        )
+        try:
+            category, _, association = _process_with_lock_retry(
+                connection, prediction_id, requested_at, historical_backfill=True
+            )
+        except LockNotAvailable:
+            if connection.closed:
+                raise
+            category = association = "DEFERRED"
         counts[category] += 1
         associations[association] += 1
     with connection.transaction():
         remaining = connection.execute(
-            """SELECT count(*) FROM football.external_prediction_effective ep
-            LEFT JOIN football.external_prediction_context_current context USING (prediction_id)
-            WHERE ep.effective_match_status<>'MATCHED'
-              AND (context.prediction_id IS NULL
-                   OR (context.basis='POLICY' AND context.policy_version<>%s))""",
-            (POLICY_VERSION,),
+            "SELECT count(*)" + _OPEN_CONTEXTUAL_BACKFILL, (POLICY_VERSION,)
         ).fetchone()
     return {
         "policy_version": POLICY_VERSION,
-        "processed": len(selected),
+        "processed": len(selected) - counts["DEFERRED"],
+        "deferred": counts["DEFERRED"],
         "remaining": remaining[0] if remaining else 0,
         "counts": dict(counts),
         "associations": dict(associations),
@@ -502,12 +508,22 @@ LOCK_RETRY_DELAYS: tuple[float, ...] = (0.5, 1.0, 2.0)
 
 
 def _process_with_lock_retry(
-    connection: Connection[Any], prediction_id: UUID, requested_at: datetime
+    connection: Connection[Any],
+    prediction_id: UUID,
+    requested_at: datetime,
+    *,
+    historical_backfill: bool = False,
 ) -> tuple[str, int, str]:
     """Settle one prediction manually, retrying a transient lock timeout."""
     for delay in (*LOCK_RETRY_DELAYS, None):
         try:
-            return _process_prediction(connection, prediction_id, requested_at, manual=True)
+            return _process_prediction(
+                connection,
+                prediction_id,
+                requested_at,
+                manual=True,
+                historical_backfill=historical_backfill,
+            )
         except LockNotAvailable:
             if delay is None or connection.closed:
                 raise
@@ -534,13 +550,25 @@ def _process_prediction(
     requested_at: datetime,
     *,
     manual: bool = False,
+    historical_backfill: bool = False,
 ) -> tuple[str, int, str]:
     with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
         cursor.execute("SELECT football.authorize_worker_publication()")
         if not _lock_prediction(cursor, prediction_id, manual=manual):
             return "DEFERRED", 0, "DEFERRED"
+        if (
+            historical_backfill
+            and cursor.execute(
+                "SELECT ep.prediction_id" + _OPEN_CONTEXTUAL_BACKFILL + " AND ep.prediction_id=%s",
+                (POLICY_VERSION, prediction_id),
+            ).fetchone()
+            is None
+        ):
+            return "SKIPPED", 0, "SKIPPED"
         refresh_prediction_binding(connection, prediction_id)
-        refresh_contextual_association(cursor, prediction_id)
+        refresh_contextual_association(
+            cursor, prediction_id, historical_backfill=historical_backfill
+        )
         _review_date(connection, prediction_id)
         row = _settlement_input(cursor, prediction_id)
         state, reason = _evaluate(row)
@@ -623,6 +651,7 @@ def _settlement_input(cursor: Cursor[dict[str, Any]], prediction_id: UUID) -> di
         """SELECT ep.market,ep.selection,ep.binding_id,ep.date_status,ep.collected_at,
             fixture.kickoff_at,context.context_match_id,context.basis AS context_basis,
             context.policy_version,context.decided_at AS context_decided_at,
+            context.evidence->>'historical_recovery'='true' AS context_historical_recovery,
             CASE WHEN ep.effective_match_status='CONTEXTUAL' THEN fixture.fixture_id END
                 AS context_fixture_id,
             binding.evidence->>'method' AS binding_method,binding.decided_at AS binding_decided_at,
@@ -847,7 +876,8 @@ def _evaluation(
     if basis is None or row["kickoff_at"] is None:
         return None
     prospective = (
-        row["date_status"] in ("VERIFIED", "NOT_APPLICABLE")
+        not row.get("context_historical_recovery")
+        and row["date_status"] in ("VERIFIED", "NOT_APPLICABLE")
         and row["collected_at"] < row["kickoff_at"]
         and not (reviewed and decided_at is not None and decided_at >= row["kickoff_at"])
     )

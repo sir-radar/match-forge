@@ -7,13 +7,13 @@
   "additionalProperties": false,
   "required": ["policy_version", "classification", "reason", "fixture_id", "date_relation", "source", "candidates"],
   "properties": {
-    "policy_version": {"enum": ["EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V1", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V3"]},
+    "policy_version": {"enum": ["EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V1", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V3", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"]},
     "classification": {"enum": ["CONTEXTUAL_MATCH", "NEEDS_REVIEW", "UNMATCHED"]},
     "reason": {
       "enum": [
         "UNIQUE_SAME_DAY", "UNIQUE_MIDNIGHT_ADJACENT", "UNIQUE_ADJACENT_DAY", "UNIQUE_EXACT_KICKOFF", "UNIQUE_VERIFIED_TWIN",
         "MULTIPLE_CANDIDATES", "SOURCE_EVIDENCE_CONFLICT", "CANONICAL_IDENTITY_UNRESOLVED",
-        "WEAK_CORROBORATION", "HOME_AWAY_REVERSED", "COMPETITION_MISMATCH", "DATE_OFFSET",
+        "WEAK_CORROBORATION", "TEAM_CATEGORY_UNCONFIRMED", "COMPETITION_UNCONFIRMED", "COMPETITION_SEASON_UNCONFIRMED", "HOME_AWAY_REVERSED", "COMPETITION_MISMATCH", "DATE_OFFSET",
         "RESCHEDULED_KICKOFF", "KICKOFF_MISMATCH", "OPPONENT_UNCONFIRMED",
         "SOURCE_CONTEXT_MISSING", "NO_FIXTURES_FOR_DATE", "NO_CORRESPONDING_FIXTURE", "ONE_TEAM_ONLY",
         "REVIEWED_ASSOCIATION", "REVIEWED_REJECTION"
@@ -53,6 +53,10 @@
           "away_team": {"type": "string"},
           "competition": {"type": "string"},
           "competition_country": {"type": "string"},
+          "competition_markers": {"type": "array", "items": {"type": "string"}},
+          "category_unconfirmed": {"type": "boolean"},
+          "season_id": {"type": ["string", "null"], "format": "uuid"},
+          "season_relation": {"enum": ["MATCH", "UNKNOWN", "CONFLICT", null]},
           "identity_status": {"enum": ["VERIFIED", "PROVISIONAL", "QUARANTINED"]},
           "resolution_status": {"type": ["string", "null"]},
           "home_rule": {"enum": ["EXACT", "VARIANT", null]},
@@ -63,6 +67,7 @@
         }
       }
     },
+    "historical_recovery": {"type": "boolean"},
     "review": {
       "type": "object",
       "additionalProperties": false,

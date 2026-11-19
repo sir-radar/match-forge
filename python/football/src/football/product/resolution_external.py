@@ -48,9 +48,11 @@ def external_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
             """SELECT ep.prediction_id,ep.source_code,ep.source_page,ep.prediction_date,
                 ep.original_date_text,ep.competition_text,ep.home_team_text,ep.away_team_text,
                 ep.market,ep.selection,ep.collected_at,eff.effective_match_status,
-                eff.effective_fixture_id,eff.date_status
+                eff.effective_fixture_id,eff.date_status,
+                coalesce(work.generation>work.completed_generation,false) AS refresh_pending
             FROM football.external_predictions ep
             JOIN football.external_prediction_effective eff USING (prediction_id)
+            LEFT JOIN football.external_prediction_refresh_work work USING (prediction_id)
             WHERE ep.prediction_id=%s""",
             (prediction,),
         ).fetchone()
@@ -84,6 +86,7 @@ def external_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
             "decision": evidence,
             "candidates": evidence["candidates"] if evidence else [],
             "decision_history": history,
+            "last_evaluated_at": history[-1]["decided_at"].isoformat() if history else None,
             "settlement": settlement,
             "verified_association": source["effective_match_status"] == "MATCHED",
             "proposed_action": (
