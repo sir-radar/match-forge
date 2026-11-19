@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
-import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabel, effectLabel, gateLabel, releaseStateLabel, requestBuildCachePrune, requestReleaseRetry, restoreModeLabel, seconds, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabel, effectLabel, gateLabel, operationLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseRetry, restoreModeLabel, seconds, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
 const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
@@ -29,6 +29,7 @@ export function ReleaseAdmin({ page = 1, initial, initialError = null, createSou
     {view && !view.installed && <section className={panel}><h2>Automated releases not installed</h2><p>{view.message ?? "Complete the one-time release agent setup."}</p></section>}
     {view?.installed && <>
       <RunningVersion view={view} />
+      <ActiveOperations operations={view.active_operations} />
       {view.queue && <DeploymentQueue view={view} />}
       {candidate && ACTIVE.has(candidate.state) && <ActiveRelease record={candidate} />}
       {view.latest_merged && <ReleaseDetail record={view.latest_merged} />}
@@ -37,6 +38,65 @@ export function ReleaseAdmin({ page = 1, initial, initialError = null, createSou
       {view.build_cache && <BuildCaches view={view} requestPrune={requestPrune} />}
       <ReleaseHistory releases={view.releases} pagination={view.pagination} latestId={view.latest_merged?.release_id} />
     </>}
+  </div>;
+}
+
+function ActiveOperations({ operations }: { operations?: ReleaseOperation[] }) {
+  if (!operations?.length) return null;
+  return <section className={panel} aria-labelledby="active-release-operations">
+    <h2 id="active-release-operations">Outstanding post-deployment operations</h2>
+    <ul className="space-y-3">{operations.map((operation) =>
+      <li key={operation.id}><OperationDetails operation={operation} allowRetry /></li>)}</ul>
+  </section>;
+}
+
+function OperationDetails({ operation, allowRetry = false }: { operation: ReleaseOperation; allowRetry?: boolean }) {
+  const { backup_evidence: backup, retry_token: token } = operation;
+  return <details>
+    <summary className="cursor-pointer font-semibold">{operation.purpose} · {operationLabel(operation.status)}</summary>
+    <dl className="mt-2 break-words">
+      <dt>Operation</dt><dd><code>{operation.id}</code> ({operation.handler})</dd>
+      <dt>Origin</dt><dd>PR #{operation.source_pr} · <code>{shortSha(operation.merge_sha)}</code></dd>
+      <dt>Target</dt><dd>{operation.environment} · {operation.database}</dd>
+      <dt>Started</dt><dd>{date(operation.started_at)}</dd>
+      {operation.completed_at && <><dt>Completed</dt><dd>{date(operation.completed_at)}</dd></>}
+      {operation.reason && <><dt>{operation.status === "SUPERSEDED" || operation.status === "CANCELLED" ? "Decision" : "Blocker"}</dt><dd>{operation.reason}</dd></>}
+      {operation.superseded_by && <><dt>Successor</dt><dd>{operation.superseded_by}</dd></>}
+      {operation.recovery_instructions && operation.reason && <><dt>Recovery</dt><dd>{operation.recovery_instructions}</dd></>}
+      {operation.depends_on.length > 0 && <><dt>Dependencies</dt><dd>{operation.depends_on.join(", ")}</dd></>}
+      {operation.classification === "APPROVAL_REQUIRED" && <><dt>Owner approval</dt><dd>{operation.approval_reference ?? "Required before mutation"}</dd></>}
+      {operation.declaration_sha256 && <><dt>Declaration checksum</dt><dd><code>{operation.declaration_sha256}</code></dd></>}
+      {operation.cutoff && <><dt>Cohort cutoff</dt><dd>{date(operation.cutoff)}</dd></>}
+      {operation.processed !== undefined && <><dt>Processed</dt><dd>{operation.processed}</dd></>}
+      {operation.changed !== undefined && <><dt>Decisions appended</dt><dd>{operation.changed}</dd></>}
+      {operation.remaining !== undefined && <><dt>Remaining eligible</dt><dd>{operation.remaining}</dd></>}
+      {operation.checkpoint && <><dt>Audit checkpoint</dt><dd><code>{operation.checkpoint}</code></dd></>}
+      {operation.retry_attempts !== undefined && <><dt>Retry attempts</dt><dd>{operation.retry_attempts}</dd></>}
+      {operation.next_attempt_at && <><dt>Next retry</dt><dd>{date(operation.next_attempt_at)}</dd></>}
+      {backup && <><dt>Recovery point</dt><dd><code>{shortSha(backup.snapshot_id)}</code> · isolated restore {backup.restore} · {date(backup.verified_at)}</dd></>}
+      {operation.verified_decisions !== undefined && <><dt>Current decisions verified</dt><dd>{operation.verified_decisions}</dd></>}
+      {!operation.verification && operation.verification_requirement && <><dt>Required verification</dt><dd>{operation.verification_requirement}</dd></>}
+      {operation.verification && <><dt>Verification</dt><dd>{operation.verification} {operation.verified_sha && <code>{shortSha(operation.verified_sha)}</code>}</dd></>}
+    </dl>
+    {allowRetry && token && <RetryAction key={token} target={`operation ${operation.id}`}
+      request={(signal) => requestOperationRetry(operation.id, token, signal)} />}
+  </details>;
+}
+
+function ReleaseMilestones({ record, details = false }: { record: ReleaseRecord; details?: boolean }) {
+  if (!record.service_deployed_at) return null;
+  const operations = record.operations ?? [];
+  const complete = operations.filter((operation) => operation.status === "COMPLETED").length;
+  const running = operations.filter((operation) => operation.status === "RUNNING").length;
+  const attention = operations.filter((operation) => ["BLOCKED", "FAILED", "WAITING_FOR_APPROVAL", "CANCELLED", "SUPERSEDED"].includes(operation.status)).length;
+  return <div>
+    <p><strong>Service deployment</strong> · Healthy at {date(record.service_deployed_at)}{record.deployment_duration_seconds !== undefined && ` · ${seconds(record.deployment_duration_seconds)}`}</p>
+    <p><strong>Operational completion</strong> · {record.operations_completed_at
+      ? operations.length ? `Completed at ${date(record.operations_completed_at)}` : "No operations required"
+      : `${complete} of ${operations.length} completed · ${running} running · ${attention} need attention · ${operations.length - complete - running - attention} pending`}</p>
+    <p>{record.rollout_state === "ROLLOUT_COMPLETE" ? "Rollout complete" : "Rollout in progress"}</p>
+    {details && operations.length > 0 && <ul className="space-y-2">{operations.map((operation) =>
+      <li key={operation.id}><OperationDetails operation={operation} /></li>)}</ul>}
   </div>;
 }
 
@@ -111,6 +171,7 @@ function ActiveRelease({ record }: { record: ReleaseRecord }) {
 }
 
 function hasReleaseFacts(record: ReleaseRecord) {
+  if (record.service_deployed_at) return true;
   return [
     record.environment, record.added_migrations?.length, record.backup_point, record.build_preparation,
     record.included_merges?.length, record.superseded_by, record.timings, record.duration_seconds !== undefined,
@@ -142,6 +203,11 @@ function ReleaseAttempt({ record }: { record: ReleaseRecord }) {
 }
 
 function RetryRelease({ record, token }: { record: ReleaseRecord; token: string }) {
+  return <RetryAction target={`release ${shortSha(record.sha)}`}
+    request={(signal) => requestReleaseRetry(record, token, signal)} />;
+}
+
+function RetryAction({ target, request }: { target: string; request: (signal: AbortSignal) => Promise<string | null> }) {
   const pending = useRef<AbortController | null>(null);
   const [message, setMessage] = useState<{ error: string | null } | null>(null);
   const [sending, setSending] = useState(false);
@@ -152,14 +218,14 @@ function RetryRelease({ record, token }: { record: ReleaseRecord; token: string 
     pending.current = controller;
     setSending(true);
     setMessage(null);
-    const error = await requestReleaseRetry(record, token, controller.signal);
+    const error = await request(controller.signal);
     if (controller.signal.aborted) return;
     if (error) pending.current = null;
     setMessage({ error });
     setSending(false);
   }
   const label = sending ? "Requesting retry…" : message?.error === null ? "Retry queued" : "Retry";
-  const accessibleLabel = label === "Retry" ? `Retry release ${shortSha(record.sha)}` : `${label} for release ${shortSha(record.sha)}`;
+  const accessibleLabel = label === "Retry" ? `Retry ${target}` : `${label} for ${target}`;
   return <div>
     <button type="button" className="mf-button" aria-label={accessibleLabel} disabled={sending || message?.error === null} onClick={submit}>
       {label}
@@ -172,6 +238,7 @@ function RetryRelease({ record, token }: { record: ReleaseRecord; token: string 
 function ReleaseFacts({ record }: { record: ReleaseRecord }) {
   return <>
     <ReleaseMembership record={record} />
+    <ReleaseMilestones record={record} details />
     {record.environment && <EnvironmentReadiness record={record} />}
     {Boolean(record.added_migrations?.length) && <MigrationSafety record={record} />}
     {record.backup_point && <BackupTimeline point={record.backup_point} />}
@@ -376,7 +443,7 @@ function ReleaseHistory({ releases, pagination, latestId }: Pick<ReleaseView, "r
       <thead><tr><th scope="col">Commit</th><th scope="col">State</th><th scope="col">Gates</th><th scope="col">Backup</th><th scope="col">Outcome</th></tr></thead>
       <tbody>{releases.map((record) => <tr key={record.release_id}>
         <th scope="row"><code>{shortSha(record.sha)}</code>{record.pull_request && <p><a href={record.pull_request.url}>PR #{record.pull_request.number}</a></p>}<p>{date(record.discovered_at)}</p></th>
-        <td>{statusLabel(record)}{record.risk && <p>Risk {record.risk.toLowerCase()}</p>}</td>
+        <td>{statusLabel(record)}<ReleaseMilestones record={record} />{record.risk && <p>Risk {record.risk.toLowerCase()}</p>}</td>
         <td><GateList record={record} /></td>
         <td>{record.backup_requirement && <p>{backupRequirementLabel(record.backup_requirement)}</p>}
           {record.backup_point ? <>{record.backup_point.destination} · <code>{shortSha(record.backup_point.snapshot_id)}</code>

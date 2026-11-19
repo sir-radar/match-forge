@@ -103,6 +103,13 @@ docs/<short-name>
 chore/<short-name>
 ```
 
+## Release declaration
+
+Add a unique [post-deployment operation declaration](operations/rollback-policy.md#post-deployment-operations)
+for each PR. Add a `NONE` declaration when there is no follow-up operation.
+Keep merged declarations immutable and put an operation's stable ID in its first
+declaration.
+
 ## Before every commit
 
 1. Review repository status.

@@ -459,6 +459,49 @@ _OPEN_CONTEXTUAL_BACKFILL = """
 """
 
 
+def contextual_backfill_plan(
+    connection: Connection[Any], cutoff: datetime, *, limit: int
+) -> tuple[list[UUID], int]:
+    """Bound release work by the population that existed at its verified deployment."""
+    scope = _OPEN_CONTEXTUAL_BACKFILL + " AND ep.collected_at<=%s"
+    with connection.transaction():
+        selected = connection.execute(
+            "SELECT ep.prediction_id"
+            + scope
+            + " ORDER BY ep.prediction_date,ep.prediction_id LIMIT %s",
+            (POLICY_VERSION, cutoff, limit),
+        ).fetchall()
+        remaining = connection.execute(
+            "SELECT count(*)" + scope, (POLICY_VERSION, cutoff)
+        ).fetchone()
+    return [row[0] for row in selected], int(remaining[0]) if remaining else 0
+
+
+def process_contextual_backfill_batch(
+    connection: Connection[Any],
+    requested_at: datetime,
+    prediction_ids: list[UUID],
+    *,
+    before_each: Callable[[], None] | None = None,
+) -> tuple[Counter[str], Counter[str]]:
+    counts: Counter[str] = Counter()
+    associations: Counter[str] = Counter()
+    for prediction_id in prediction_ids:
+        if before_each is not None:
+            before_each()
+        try:
+            category, _, association = _process_with_lock_retry(
+                connection, prediction_id, requested_at, historical_backfill=True
+            )
+        except LockNotAvailable:
+            if connection.closed:
+                raise
+            category = association = "DEFERRED"
+        counts[category] += 1
+        associations[association] += 1
+    return counts, associations
+
+
 def backfill_contextual_associations(
     connection: Connection[Any], requested_at: datetime, *, limit: int
 ) -> dict[str, Any]:
@@ -474,19 +517,9 @@ def backfill_contextual_associations(
             + " ORDER BY ep.prediction_date,ep.prediction_id LIMIT %s",
             (POLICY_VERSION, limit),
         ).fetchall()
-    counts: Counter[str] = Counter()
-    associations: Counter[str] = Counter()
-    for (prediction_id,) in selected:
-        try:
-            category, _, association = _process_with_lock_retry(
-                connection, prediction_id, requested_at, historical_backfill=True
-            )
-        except LockNotAvailable:
-            if connection.closed:
-                raise
-            category = association = "DEFERRED"
-        counts[category] += 1
-        associations[association] += 1
+    counts, associations = process_contextual_backfill_batch(
+        connection, requested_at, [row[0] for row in selected]
+    )
     with connection.transaction():
         remaining = connection.execute(
             "SELECT count(*)" + _OPEN_CONTEXTUAL_BACKFILL, (POLICY_VERSION,)

@@ -1540,3 +1540,89 @@ def test_understated_or_uncertain_sql_never_reaches_backup_or_migration(
     assert record["state"] == "FAILED" and "understates" in record["outcome"]
     assert harness.backups.created == [] and harness.database.migrations == []
     assert harness.state()["running"]["sha"] == harness.origin.baseline
+
+
+def test_active_operation_checkpoint_does_not_delay_compatible_deployment(harness: Harness) -> None:
+    """Real Git cutovers and real cross-process file locks, with disposable service fakes."""
+    import threading
+
+    from scripts.release_agent import iso, resource_lock
+    from scripts.release_operation_worker import Worker
+    from scripts.release_operations import DECLARATIONS
+
+    operation = {
+        "id": "verify-history",
+        "handler": "verify-migration-ledger@1",
+        "classification": "AUTOMATIC",
+        "purpose": "Verify history migration after cutover.",
+        "environment": "operating",
+        "database": "football",
+        "migrations": ["20261117000100"],
+        "depends_on": [],
+    }
+
+    def declaration(name: str, entries: list[dict[str, Any]]) -> dict[str, str]:
+        return {
+            f"{DECLARATIONS}/{name}.json": json.dumps(
+                {
+                    "version": 1,
+                    "classification": "REQUIRED" if entries else "NONE",
+                    "operations": entries,
+                }
+            )
+        }
+
+    first = harness.merge(
+        {
+            "scripts/release_operations.py": "# enables operations\n",
+            "infrastructure/migrations/20261117000100_example.sql": ADDITIVE,
+        }
+        | declaration("first", [operation])
+    )
+    harness.cycle()
+    assert harness.record(first)["rollout_state"] == "SERVICE_DEPLOYED"
+    acquired = threading.Event()
+    checkpoint = threading.Event()
+
+    def batch() -> None:
+        with resource_lock(harness.config.state_dir, "operating-operation") as locked:
+            assert locked
+            Worker(harness.agent(), {}).save(operation["id"], {"status": "RUNNING"})
+            acquired.set()
+            assert checkpoint.wait(20)
+        Worker(harness.agent(), {}).save(
+            operation["id"],
+            {
+                "status": "COMPLETED",
+                "completed_at": iso(harness.now),
+            },
+        )
+
+    worker = threading.Thread(target=batch)
+    worker.start()
+    try:
+        assert acquired.wait(10)
+        newer = harness.merge(
+            {"web/app/page.tsx": "export default null\n"} | declaration("web", [])
+        )
+        assert harness.cycle()["running"]["sha"] == newer
+        assert worker.is_alive()
+        assert harness.record(first)["rollout_state"] == "SERVICE_DEPLOYED"
+        assert harness.record(newer)["rollout_state"] == "ROLLOUT_COMPLETE"
+        migration = harness.merge(
+            {
+                "infrastructure/migrations/20261117000200_example.sql": ADDITIVE,
+            }
+            | declaration("migration", [])
+        )
+        harness.cycle()
+        assert harness.record(migration)["blocked_reason"] == "Waiting for an operation checkpoint."
+        assert harness.state()["running"]["sha"] == newer
+    finally:
+        checkpoint.set()
+        worker.join(20)
+    assert not worker.is_alive()
+    harness.cycle()
+    assert harness.state()["running"]["sha"] == migration
+    assert harness.record(first)["rollout_state"] == "ROLLOUT_COMPLETE"
+    assert harness.state()["operations"][operation["id"]]["merge_sha"] == first

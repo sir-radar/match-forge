@@ -674,6 +674,99 @@ all writes are kept. Otherwise the release fails with
 recovery from a release point or governed point is never automatic; restore it
 to isolated roots first, following [the recovery runbook](../recovery.md).
 
+### Post-deployment operations
+
+Every PR adds one uniquely named JSON declaration under
+`infrastructure/release/operations/`. Use
+`{"version":1,"classification":"NONE","operations":[]}` for changes that
+require no follow-up. Use `REQUIRED` with one or more operations when the rollout
+needs a backfill, reconciliation, recovery or independent verification. The
+[manifest schema](../../infrastructure/release/post-deployment-manifest.schema.json)
+defines the fields. Deterministic checks validate structure, immutable declarations,
+registered handler versions, required Goose versions, operation IDs and the
+dependency graph on the PR and exact merged commit. Reviewers must check
+whether new behavior also requires historical work. CI cannot infer that
+requirement from a general SQL or application change.
+
+Declare `AUTOMATIC` for a handler that expressly permits automatic execution.
+Declare `APPROVAL_REQUIRED` for separately authorized writes and `MANUAL` when an
+operator must execute the registered procedure. Merging the PR authorizes
+deployment. The agent binds each operation to its originating PR, exact merge
+SHA and the verified deployment that activated it. Combined releases carry all
+included declarations. A subsequent release keeps each previous operation's
+identity, evidence and progress.
+
+Admin → Releases shows the verified service deployment timestamp independently
+from operational completion. When all required operations pass verification, the
+release reaches `ROLLOUT_COMPLETE`. A release with `NONE` completes on service
+verification. An earlier release can finish its operations while a newer release
+serves. Admin keeps unfinished operations visible even after those releases
+leave the recent history page.
+
+The existing launchd job supervises the short-lived batch worker alongside the
+deployment cycles. There is one operating database batch at a time. A compatible
+code release can proceed while it runs. A cutover that adds migrations or changes
+registered handler dependencies waits for the current checkpoint. The worker
+holds at the boundary while the cutover is pending. It rechecks serving code and
+the Goose ledger before resuming. The V4 handler treats changes in its declared
+source paths or migrations as incompatible until they can be reviewed.
+
+A new handler needs a versioned entry in `scripts/release_operations.py`, a fixed
+dispatcher in `scripts/release_operation_worker.py`, and tests for authorization,
+resource claims, limited execution, retries, verification and recovery. Deploy
+the handler before a PR declares it. The manifest only supplies validated data.
+Handler code owns commands, limits, database access and verification. The
+registered `verify-migration-ledger@1` handler is read-only. The V4 backfill limits
+each batch to 25 predictions collected by the verified deployment cutoff. It
+uses the existing per-prediction transaction and rechecks eligibility under the
+prediction lock. Already evaluated unmatched predictions leave the cohort.
+
+For an approval-required operation, record the owner's decision in an owner-only
+JSON file next to the trusted runtime environment at
+`operation-approvals/<operation-id>.json`. Use these fields:
+
+- `operation` set to `EXECUTE_POST_DEPLOYMENT_OPERATION`
+- `declaration_sha256` from Admin, binding the declaration, source commit and cutoff
+- `database` with the approved database `name`, `oid` and `system_identifier`
+- `reference` identifying the exact owner decision
+- `expires_at` as an ISO 8601 timestamp with a UTC offset
+
+The worker confirms the primary `football` database against the Compose
+transport and authoritative storage protection record. For V4 it takes a
+checksum-verified, isolated-restore-tested operation point using the existing
+Restic procedure. It reuses the point for subsequent batches while its repository
+identity, checksum, restore receipt and retention remain valid. A release's
+checksum-only backup cannot satisfy the V4 restore gate. Remove the approval
+file to revoke future writes. The worker rechecks it before each prediction transaction. Use
+`VERIFY_MANUAL_POST_DEPLOYMENT_OPERATION` for an operator's manual verification
+receipt. A separately authorized cancellation or supersession goes under
+`operation-dispositions/<operation-id>.json` with `declaration_sha256`, a
+`reference`, and `status` equal to `CANCELLED` or `SUPERSEDED`. Supersession
+also names a registered `superseded_by` operation. These dispositions retain the
+audit and leave the original rollout incomplete.
+
+Operation statuses and audit receipts are owner-only files under
+`.local/release-agent/operation-status/` and `operation-evidence/`. An interrupted
+batch resumes from the same recorded IDs. Committed V4 decisions are already
+ineligible, and append-only audit IDs identify prior effects. Completion records
+a read-only eligibility check, including when earlier work has already exhausted
+the cohort. Operational evidence can show a remaining unresolved prediction count
+different from the count still eligible for processing.
+
+Prerequisites and approval are checked each cycle. Transient database failures
+retry with bounded exponential backoff. An exhausted transient retry can be
+requested from Admin using the agent's token. The worker validates the request
+and repeats every gate. Permanent database or integrity failures require operator
+review. A failure keeps committed batches and the operating database in place.
+Investigate the failed batch and its recovery point before taking corrective
+action. Restore only into an isolated environment under the existing recovery
+runbook.
+
+PR #369 predates mandatory declarations. The agent adopts its pinned source
+merge and checks live V4 eligibility before requesting an approval or a backup.
+The 156-prediction rehearsal is comparison evidence. Operating eligibility and
+retained verification establish the remaining work.
+
 ### One-time setup
 
 1. Keep the operating workspace, releases root, runtime environment and local
