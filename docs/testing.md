@@ -376,9 +376,9 @@ Agents run steps 2–6 in the background with output captured to a log, as
 [AGENTS.md "Long-running commands"](../AGENTS.md#long-running-commands)
 requires.
 
-Pull requests select checks by component. Unknown paths, high-risk changes
-and unavailable comparison commits run full CI. The push to `main` and the
-weekly scheduled run always run the complete suite. See
+Pull requests and verified single-merge pushes select checks by component.
+Unknown paths, high-risk changes, ambiguous pushes and unavailable comparisons
+run full CI. The weekly scheduled run always runs the complete suite. See
 [continuous integration](ci.md) for the selection rules and release gate.
 Run `make test-coverage` locally to include the full numerical regressions.
 

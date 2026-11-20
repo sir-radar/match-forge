@@ -1,0 +1,599 @@
+"""Select CI jobs from the exact Git trees compared by the workflow."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import os
+import re
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
+from pathlib import Path
+
+VERSION = "2"
+STORAGE = frozenset({"storage", "storage-identity", "storage-recovery"})
+FULL = STORAGE | {"python", "go", "rust", "frontend", "browser", "live", "policy"}
+JOBS = FULL | {"go-serving", "rehearsal"}
+INTEGRATION = STORAGE | {"live", "go-serving"}
+SHA = re.compile(r"[a-f0-9]{40}")
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME_ROOTS = (
+    "go",
+    "web",
+    "python/football/src",
+    "tests/integration",
+    "compose.yaml",
+    "infrastructure",
+)
+SCRIPT_REFERENCE = re.compile(
+    r"""scripts[/.]([A-Za-z0-9_/-]+(?:\.[A-Za-z0-9_-]+)?)|"""
+    r"""from scripts import ([A-Za-z0-9_, \t]+)"""
+)
+RESEARCH = [
+    "acquire",
+    "analyze",
+    "audit",
+    "benchmark",
+    "build_historical",
+    "fit",
+    "gate5",
+    "inspect",
+    "investigate_pitchapi",
+    "prepare_full_coverage",
+    "prepare_pitchapi",
+    "project_v4",
+    "qualify",
+    "rivalry",
+    "run",
+    "screen",
+    "stage_phase3a",
+    "verify_phase3a",
+]
+DELIVERY = frozenset(
+    f"scripts/{name}.py"
+    for name in (
+        "install_pr_delivery",
+        "pr_assessment",
+        "pr_controller",
+        "pr_delivery",
+        "pr_follow_ups",
+        "pr_github",
+        "pr_policy",
+        "pr_service",
+        "pr_settings",
+    )
+) | {
+    ".github/workflows/pr-delivery-events.yml",
+    "schemas/contracts/pr-self-review.schema.json",
+    "tests/test_pr_delivery.py",
+    "AGENTS.md",
+    "CLAUDE.md",
+}
+RELEASE_DECISIONS = frozenset(
+    f"scripts/{name}.py"
+    for name in ("release_agent", "release_preflight", "release_risk", "release_sql")
+)
+LOCAL = {
+    "scripts/bootstrap.sh",
+    "scripts/doctor.sh",
+    "scripts/check_docs.py",
+    "scripts/dev.sh",
+    "scripts/dev_watch.py",
+    "scripts/check_architecture_boundaries.py",
+    "scripts/verify_code_intelligence.py",
+    "scripts/code-intelligence.sh",
+    "scripts/verify_pretraining_snapshot.py",
+}
+CI_POLICY = {
+    ".github/workflows/ci-performance.yml",
+    "scripts/ci_performance.py",
+    "tests/test_ci_change_classification.py",
+    "tests/test_ci_performance.py",
+}
+NUMERICAL = (
+    "python/football/src/football/forecasting/dixon_coles*.py",
+    "python/football/tests/test_dixon_coles_shared_match_pace.py",
+    "python/football/tests/test_market_projection.py",
+)
+PYTHON_RUNTIME = STORAGE | {"python", "go", "frontend", "browser", "live"}
+WEB_LIVE = (
+    "web/app/api/*",
+    "web/lib/api.ts",
+    "web/lib/admin-server.ts",
+    "web/lib/contracts.ts",
+    "web/lib/live-events.ts",
+    "web/lib/*resolution*.ts",
+    "web/lib/owner-session.ts",
+    "web/package.json",
+    "web/pnpm-lock.yaml",
+    "web/next.config.*",
+    "web/playwright*.config.*",
+    "web/e2e/*backend*",
+    "web/e2e/*real*",
+    "web/e2e/resolution-*.spec.ts",
+)
+WEB_STATIC = ("web/*.test.*", "web/*.spec.*", "web/eslint.config.*", "web/vitest.config.*")
+PROSE = ("*.md", "*.mdx", "*.rst")
+
+
+@dataclass(frozen=True)
+class Scope:
+    reason: str
+    jobs: frozenset[str] = frozenset()
+    go_checks: bool = False
+    numerical: bool = False
+
+    @classmethod
+    def full(cls, reason: str) -> Scope:
+        return cls(reason, FULL, go_checks=True, numerical=True)
+
+
+@dataclass(frozen=True)
+class Change:
+    path: str
+    status: str
+
+
+@dataclass
+class Selection:
+    base: str
+    head: str
+    mode: str
+    changes: list[tuple[Change, Scope]] = field(default_factory=list)
+    extra: Scope = Scope("component-selection")
+
+    @property
+    def jobs(self) -> set[str]:
+        jobs = set(self.extra.jobs).union(*(scope.jobs for _, scope in self.changes))
+        if jobs & INTEGRATION:
+            jobs.add("go")
+        if "live" in jobs:
+            jobs.update(("frontend", "browser"))
+        if "browser" in jobs:
+            jobs.add("frontend")
+        if "storage" in jobs:
+            jobs.discard("go-serving")
+        return jobs
+
+    @property
+    def reason(self) -> str:
+        if self.extra.reason != "component-selection":
+            return self.extra.reason
+        scopes = [scope for _, scope in self.changes]
+        if wide := next((scope.reason for scope in scopes if scope.jobs == FULL), None):
+            return wide
+        if not self.jobs:
+            return "documentation-only"
+        if self.jobs == {"policy"}:
+            return (
+                "delivery-policy"
+                if any(s.reason == "delivery-policy" for s in scopes)
+                else "ci-policy"
+            )
+        return "component-selection"
+
+    def outputs(self) -> dict[str, str]:
+        scopes = [self.extra, *(scope for _, scope in self.changes)]
+        return {
+            "policy_version": VERSION,
+            "base": self.base,
+            "sha": self.head,
+            "mode": self.mode,
+            "integration": str(bool(self.jobs & INTEGRATION)).lower(),
+            "plan": json.dumps(sorted(self.jobs), separators=(",", ":")),
+            "go_checks": str(any(scope.go_checks for scope in scopes)).lower(),
+            "numerical": str(any(scope.numerical for scope in scopes)).lower(),
+            "reason": self.reason,
+        }
+
+
+def git(*args: str) -> bytes:
+    return subprocess.run(["git", *args], check=True, stdout=subprocess.PIPE).stdout
+
+
+def matches(path: str, patterns: tuple[str, ...]) -> bool:
+    return any(fnmatchcase(path, pattern) for pattern in patterns)
+
+
+def grep(revision: str, pattern: str, paths: tuple[str, ...], fixed: bool = False) -> list[str]:
+    flags = "-IF" if fixed else "-IE"
+    result = subprocess.run(
+        ["git", "grep", flags, "-e", pattern, revision, "--", *paths],
+        stdout=subprocess.PIPE,
+        check=False,
+    )
+    if result.returncode not in {0, 1}:
+        raise subprocess.CalledProcessError(result.returncode, result.args)
+    return result.stdout.decode(errors="replace").splitlines()
+
+
+def references(text: str, scripts: set[str]) -> set[str]:
+    found: set[str] = set()
+    for match in SCRIPT_REFERENCE.finditer(text):
+        raw, imports = match.groups()
+        if raw:
+            found.update({f"scripts/{raw}", f"scripts/{raw.split('.')[0]}.py"} & scripts)
+        else:
+            found.update(
+                {f"scripts/{name.strip().split(' as ', 1)[0]}.py" for name in imports.split(",")}
+                & scripts
+            )
+    return found
+
+
+def runtime_references(
+    revision: str, paths: tuple[str, ...], scripts: set[str]
+) -> dict[str, set[str]]:
+    found: dict[str, set[str]] = {}
+    prefix = f"{revision}:"
+    for line in grep(revision, r"scripts[/.]|from scripts import", paths):
+        path, _, contents = line.removeprefix(prefix).partition(":")
+        found.setdefault(path, set()).update(references(contents, scripts))
+    for line in grep(revision, r"from scripts import[[:space:]]*\(", paths):
+        path = line.removeprefix(prefix).partition(":")[0]
+        tree = ast.parse(git("show", f"{revision}:{path}"), filename=path)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "scripts":
+                found[path].update({f"scripts/{alias.name}.py" for alias in node.names} & scripts)
+    return found
+
+
+def runtime_scripts(revision: str) -> set[str]:
+    scripts = set(
+        git("ls-tree", "-r", "--name-only", revision, "--", "scripts").decode().splitlines()
+    )
+    edges = runtime_references(revision, ("scripts",), scripts)
+    reached = set().union(*runtime_references(revision, RUNTIME_ROOTS, scripts).values())
+    pending = list(reached)
+    while pending:
+        added = edges.get(pending.pop(), set()) - reached
+        pending.extend(added)
+        reached.update(added)
+    return reached
+
+
+def documentation(path: str, revisions: tuple[str, str]) -> Scope | None:
+    if matches(path, PROSE):
+        return Scope("prose")
+    if not path.startswith("docs/") or not path.endswith(".json"):
+        return None
+    excludes = tuple(f":(exclude,glob)**/{pattern}" for pattern in PROSE)
+    paths = (*excludes, f":(exclude,top,literal){path}")
+    if any(grep(rev, Path(path).name, paths, fixed=True) for rev in revisions):
+        return Scope.full("referenced-docs-input")
+    return Scope("unreferenced-docs-input")
+
+
+def makefile(base: str) -> Scope:
+    tool = ROOT / ".github/scripts/classify_makefile.py"
+    try:
+        jobs = set(subprocess.check_output(["python3", tool, base], text=True).split())
+    except (OSError, subprocess.CalledProcessError):
+        return Scope.full("uncertain-makefile")
+    if not jobs or not jobs <= JOBS | {"go_checks", "numerical"}:
+        return Scope.full("makefile-shared")
+    selected = frozenset(jobs & JOBS)
+    if "storage" in selected:
+        selected |= STORAGE
+    return Scope("makefile-targets", selected, "go_checks" in jobs, "numerical" in jobs)
+
+
+def delivery_ignore(base: str, head: str) -> bool:
+    diff = git(
+        "diff", "--no-ext-diff", "--no-textconv", "--unified=0", base, head, "--", ".gitignore"
+    )
+    rules = [line for line in diff.splitlines() if line.startswith((b"+", b"-"))][2:]
+    return bool(rules) and all(
+        re.fullmatch(rb"[+-]CURRENT_TASK(?:_[A-Z0-9]+)*\.md", line) for line in rules
+    )
+
+
+def script_scope(path: str, runtime: set[str]) -> Scope:
+    if path in RELEASE_DECISIONS:
+        return Scope("release-preflight", frozenset({"python", "storage-recovery"}))
+    if path in runtime:
+        return Scope.full("runtime-script")
+    if path in DELIVERY:
+        return Scope("delivery-policy", frozenset({"policy"}))
+    if path in CI_POLICY:
+        return Scope("ci-policy", frozenset({"policy"}))
+    if path in LOCAL or any(fnmatchcase(path, f"scripts/{prefix}_*.py") for prefix in RESEARCH):
+        return Scope("research-or-local-tools", frozenset({"python"}))
+    return Scope.full("ci-or-operations")
+
+
+def go_scope(path: str) -> Scope:
+    if matches(
+        path,
+        (
+            "go/api/internal/storage/*",
+            "go/api/cmd/storage/*",
+            "go/api/internal/testdb/*",
+            "go/api/internal/app/admin_backup*",
+            "go/api/internal/app/admin_storage*",
+            "go/api/internal/app/admin_release*",
+            "go/api/internal/app/migration_*",
+            "go/api/go.mod",
+            "go/api/go.sum",
+        ),
+    ):
+        return Scope.full("storage-operations")
+    if matches(
+        path,
+        (
+            "go/api/internal/app/http_limits*.go",
+            "go/api/internal/app/fixture_serving_database_test.go",
+        ),
+    ):
+        return Scope("go-http-limits", frozenset({"go", "go-serving"}), go_checks=True)
+    if path == ".golangci.yml":
+        return Scope("go-tooling", frozenset({"go"}), go_checks=True)
+    if path.endswith("_test.go"):
+        return Scope("go-db-tests", STORAGE | {"go"}, go_checks=True)
+    return Scope(
+        "go-api-consumers",
+        STORAGE | {"go", "frontend", "live", "browser"},
+        go_checks=True,
+    )
+
+
+def python_scope(path: str) -> Scope:
+    root = "python/football/src/football/"
+    if matches(path, NUMERICAL):
+        return Scope("numerical-regression", frozenset({"python"}), numerical=True)
+    if path.startswith(root + "storage/"):
+        return Scope.full("storage-operations")
+    if path.startswith(tuple(root + name for name in ("forecasting/", "datasets/", "temporal/"))):
+        return Scope("forecast-and-state-consumers", PYTHON_RUNTIME, numerical=True)
+    if not path.startswith("python/football/src/") or path.startswith(
+        (root + "normalization/", root + "reports/")
+    ):
+        return Scope("python-unit", frozenset({"python"}))
+    return Scope("python-worker-consumers", PYTHON_RUNTIME)
+
+
+def web_scope(path: str) -> Scope:
+    if matches(path, WEB_LIVE):
+        return Scope("web-live-contracts", frozenset({"frontend", "live", "browser"}))
+    # A standalone browser spec still needs browsers, regardless of its suffix.
+    if not path.startswith("web/e2e/") and matches(path, WEB_STATIC):
+        return Scope("web-test-tooling", frozenset({"frontend"}))
+    return Scope("web-ui-and-accessibility", frozenset({"frontend", "browser"}))
+
+
+def owned_path(path: str, revisions: tuple[str, str], runtime: set[str]) -> Scope:
+    if path.startswith("scripts/"):
+        return script_scope(path, runtime)
+    if path == "schemas/contracts/pr-self-review.schema.json" and any(
+        grep(rev, Path(path).name, RUNTIME_ROOTS, fixed=True) for rev in revisions
+    ):
+        return Scope.full("shared-contract")
+    if path in DELIVERY or (path == ".gitignore" and delivery_ignore(*revisions)):
+        return Scope("delivery-policy", frozenset({"policy"}))
+    if path in CI_POLICY:
+        return Scope("ci-policy", frozenset({"policy"}))
+    for patterns, reason in FULL_PATHS:
+        if matches(path, patterns):
+            return Scope.full(reason)
+    if doc := documentation(path, revisions):
+        return doc
+    for patterns, classify in OWNERS:
+        if matches(path, patterns):
+            return classify(path)
+    return Scope.full("unclassified-path")
+
+
+FULL_PATHS = (
+    (
+        (
+            "docs/project-status.json",
+            "docs/evidence/owner-decision-*.json",
+            "docs/evidence/v4-issue-02-*.json",
+            "docs/evaluation/*.json",
+            "docs/contracts/*.json",
+            "schemas/*",
+            "*.schema.json",
+        ),
+        "shared-contract",
+    ),
+    (("infrastructure/migrations/*",), "migrations"),
+    (("infrastructure/release/operations/*.json",), "release-operation"),
+    ((".github/*", ".env.example", "compose.yaml", "infrastructure/*"), "ci-or-operations"),
+    (("python/football/src/football/contracts/*", "config/*", "data/*"), "shared-input"),
+    (("pyproject.toml", "uv.lock", ".python-version"), "python-runtime"),
+    (
+        ("tests/test_release_rehearsal.py", "tests/test_release_backup_store.py"),
+        "release-rehearsal",
+    ),
+    (("tests/integration/*",), "integration-harness"),
+)
+
+
+def rust_scope(_path: str) -> Scope:
+    return Scope("rust-workspace", frozenset({"rust"}))
+
+
+OWNERS = (
+    (("python/football/src/*", "python/football/tests/*", "tests/test_*.py"), python_scope),
+    (("go/api/*", ".golangci.yml"), go_scope),
+    (("rust/*", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml"), rust_scope),
+    (("web/*",), web_scope),
+)
+
+
+def release_declaration(path: str, head: str) -> Scope:
+    """Only a validated NONE declaration has no runtime consumers."""
+    try:
+        value = json.loads(git("show", f"{head}:{path}"))
+    except (ValueError, subprocess.CalledProcessError):
+        return Scope.full("release-operation")
+    if value == {"version": 1, "classification": "NONE", "operations": []}:
+        return Scope("release-declaration-none")
+    return Scope.full("release-operation")
+
+
+def integration_test_scope(path: str, revisions: tuple[str, str]) -> Scope:
+    manifest = "scripts/storage-integration-tests.txt"
+    owners = []
+    for revision in revisions:
+        rows = (
+            line.split() for line in git("show", f"{revision}:{manifest}").decode().splitlines()
+        )
+        owners.append([row[0] for row in rows if len(row) == 2 and row[1] == path])
+    for group, job in (("identity", "storage-identity"), ("feature", "storage"), ("live", "live")):
+        if owners == [[group], [group]]:
+            return Scope(f"integration-test-{group}", frozenset({"policy", job}))
+    return Scope.full("integration-harness")
+
+
+def path_scope(change: Change, revisions: tuple[str, str], runtime: set[str]) -> Scope:
+    path = change.path
+    if path == "Makefile" and change.status in {"A", "M"}:
+        return makefile(revisions[0])
+    if change.status == "M" and fnmatchcase(path, "tests/integration/test_*.py"):
+        return integration_test_scope(path, revisions)
+    if change.status == "A" and fnmatchcase(path, "infrastructure/release/operations/*.json"):
+        return release_declaration(path, revisions[1])
+    scope = owned_path(path, revisions, runtime)
+    if change.status in {"A", "M"} or scope.reason in {"prose", "unreferenced-docs-input"}:
+        return scope
+    return Scope.full("removed-or-type-changed-input")
+
+
+def diff(base: str, head: str) -> list[Change]:
+    raw = git(
+        "diff",
+        "--raw",
+        "-z",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        base,
+        head,
+        "--",
+    ).split(b"\0")
+    changes = []
+    if len(raw) % 2 != 1 or raw[-1]:
+        raise ValueError("Invalid Git diff output")
+    for index in range(0, len(raw) - 1, 2):
+        header, name = raw[index : index + 2]
+        old_mode, mode, _old_hash, _hash, status = header.decode().removeprefix(":").split()
+        if not {old_mode, mode} <= {"100644", "100755", "000000"}:
+            status = "T"
+        changes.append(Change(os.fsdecode(name), status))
+    return changes
+
+
+def single_main_merge(base: str, head: str) -> bool:
+    parents = [
+        line[7:].decode()
+        for line in git("cat-file", "commit", head).split(b"\n\n", 1)[0].splitlines()
+        if line.startswith(b"parent ")
+    ]
+    return len(parents) == 2 and parents[0] == base
+
+
+def select(base: str, mode: str, head: str) -> Selection:
+    if not SHA.fullmatch(head) or head != git("rev-parse", "HEAD").decode().strip():
+        raise ValueError("CI checkout does not match the workflow SHA")
+    if mode == "scheduled":
+        return Selection("", head, mode, extra=Scope("scheduled", FULL | {"rehearsal"}, True, True))
+    if (
+        not SHA.fullmatch(base)
+        or subprocess.run(
+            ["git", "cat-file", "-e", f"{base}^{{commit}}"],
+            stderr=subprocess.DEVNULL,
+            check=False,
+        ).returncode
+        != 0
+    ):
+        return Selection("", head, mode, extra=Scope.full("comparison-unavailable"))
+
+    subprocess.run(["git", "diff", "--check", base, head], stdout=sys.stderr, check=True)
+    result = Selection(base, head, mode)
+    revisions = base, head
+    try:
+        changes = diff(*revisions)
+        runtime = (
+            runtime_scripts(base) | runtime_scripts(head)
+            if any(change.path.startswith("scripts/") for change in changes)
+            else set()
+        )
+        result.changes = [(change, path_scope(change, revisions, runtime)) for change in changes]
+    except (OSError, ValueError, SyntaxError, subprocess.CalledProcessError):
+        result.extra = Scope.full("dependency-analysis-unavailable")
+
+    # Fresh tests on the actual merge SHA. A group of merges, protected release
+    # paths, or an uncertain event boundary still gets comprehensive CI.
+    if mode == "main" and (not single_main_merge(base, head) or result.jobs & {"storage-recovery"}):
+        result.extra = Scope.full("main-high-risk")
+    return result
+
+
+def summary(selection: Selection) -> str:
+    out = selection.outputs()
+    base = selection.base or "unavailable"
+    lines = [
+        f"### CI plan ({out['reason']})",
+        "",
+        f"Policy {VERSION}, {selection.mode}, commit `{selection.head}`, base `{base}`.",
+        "",
+        "| Changed path | Direct ownership / downstream consumers | Jobs |",
+        "| --- | --- | --- |",
+    ]
+    for change, scope in selection.changes:
+        path = json.dumps(change.path, ensure_ascii=True).replace("|", r"\|").replace("`", "&#96;")
+        jobs = ", ".join(sorted(scope.jobs)) or "baseline"
+        lines.append(f"| {change.status} `{path}` | {scope.reason} | {jobs} |")
+    estimate = "15–19 minutes" if selection.jobs >= FULL else "3–5 minutes for ordinary changes"
+    lines += [
+        "",
+        f"Selected jobs: {', '.join(sorted(selection.jobs)) or 'baseline only'}.",
+        f"Omitted jobs: {', '.join(sorted(JOBS - selection.jobs)) or 'none'}.",
+        "Omitted jobs have no affected owner. Core storage includes Go serving.",
+        f"Advisory budget: {estimate}. See CI timings for observed duration.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("base", nargs="?", default="")
+    parser.add_argument("mode", nargs="?", choices=("pr", "main", "scheduled"), default="pr")
+    parser.add_argument(
+        "--explain", action="store_true", help="emit the plan and path owners as JSON"
+    )
+    args = parser.parse_args()
+    head = os.environ.get("GITHUB_SHA") or git("rev-parse", "HEAD").decode().strip()
+    selection = select(args.base, args.mode, head)
+    if args.explain:
+        print(
+            json.dumps(
+                {
+                    **selection.outputs(),
+                    "plan": sorted(selection.jobs),
+                    "paths": [
+                        {
+                            "status": change.status,
+                            "path": change.path,
+                            "owner": scope.reason,
+                            "jobs": sorted(scope.jobs),
+                        }
+                        for change, scope in selection.changes
+                    ],
+                }
+            )
+        )
+        return
+    if filename := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(filename, "a", encoding="utf-8") as stream:
+            stream.write(summary(selection))
+    for key, value in selection.outputs().items():
+        print(f"{key}={value}")
+
+
+if __name__ == "__main__":
+    main()
