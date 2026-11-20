@@ -379,3 +379,5 @@ def test_use_live_main_when_pull_payload_has_old_base(
     candidate = controller.evaluate(pull(), OTHER)
     assert candidate.base == OTHER
     assert candidate.current == (branch_base == OTHER)
+
+# Hosted CI selection benchmark for the PR delivery test scope.
