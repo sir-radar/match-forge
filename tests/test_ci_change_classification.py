@@ -203,6 +203,9 @@ def test_full_selection_and_gate(repository: Path, mode: str, event: str, missin
         FULL | {"rehearsal"} if mode == "scheduled" else FULL
     )
     assert result["mode"] == EVENT_MODE[event]
+    assert all(result.values())
+    if mode == "scheduled":
+        assert result["base"] == "unavailable"
     assert verify(job_results(result), result)
 
 

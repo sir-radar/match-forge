@@ -179,7 +179,8 @@ class Selection:
         scopes = [self.extra, *(scope for _, scope in self.changes)]
         return {
             "policy_version": VERSION,
-            "base": self.base,
+            # GitHub Actions drops empty job outputs, even on successful jobs.
+            "base": self.base or "unavailable",
             "sha": self.head,
             "mode": self.mode,
             "integration": str(bool(self.jobs & INTEGRATION)).lower(),
