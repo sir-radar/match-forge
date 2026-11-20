@@ -336,6 +336,15 @@ def test_requirement_rejects_forged_gate_source_and_preserves_ci() -> None:
     with pytest.raises(Blocked, match="strict, source-bound"):
         required_rules(client, 15368)
 
+    with pytest.raises(Blocked, match="source-bound"):
+        required_rules(client, 123, 456)
+    check = {"context": "MatchForge Owner Authorization", "integration_id": 123}
+    body["rules"][-1]["parameters"]["required_status_checks"].append(check)
+    with pytest.raises(Blocked, match="source-bound"):
+        required_rules(client, 123, 456)
+    check["integration_id"] = 456
+    required_rules(client, 123, 456)
+
 
 def test_priority_selects_current_pull_and_stale_waits_for_ci(
     monkeypatch: pytest.MonkeyPatch,

@@ -42,6 +42,17 @@ func (application *App) startOwnerSession(response http.ResponseWriter, request 
 	application.writeJSON(response, http.StatusCreated, session)
 }
 
+// checkOwnerSession validates only an existing owner session. Delivery uses it
+// before accepting a ceremony request and independently verifies WebAuthn.
+func (application *App) checkOwnerSession(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "private, no-store")
+	if !validOwnerSession(application.config.AdminCLIToken, request.Header.Get(ownerSessionHeader), time.Now()) {
+		response.WriteHeader(http.StatusForbidden)
+		return
+	}
+	response.WriteHeader(http.StatusNoContent)
+}
+
 func issueOwnerSession(secret string, now time.Time) (ownerSession, error) {
 	nonce := make([]byte, 12)
 	if _, err := rand.Read(nonce); err != nil {

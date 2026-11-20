@@ -9,14 +9,16 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from scripts.pr_assessment import GATE, MAIN, Blocked, clock, require_complete, submitted_assessment
+from scripts.pr_assessment import GATE, MAIN, Blocked, clock, require_complete
 from scripts.pr_follow_ups import Registry
 from scripts.pr_github import GitHub, GitHubError
+from scripts.pr_passkey import Approvals
 from scripts.pr_policy import GitTree, OwnerDecisions, decision
+from scripts.pr_review import Review, read_review
 
 DETERMINISTIC = "Deterministic checks"
 ACTIONS_APP = 15368
-PAUSE = "matchforge:pause"
+INDEPENDENT_GATE = "MatchForge Owner Authorization"
 UPDATE_WAIT_SECONDS = 300
 
 
@@ -29,6 +31,7 @@ class Candidate:
     assessment_id: int
     ci: tuple[int, int]
     risk: str
+    authorization: str = ""
 
     @property
     def current(self) -> bool:
@@ -36,13 +39,12 @@ class Candidate:
 
 
 class Checks:
-    def __init__(self, read: GitHub, write: GitHub, app_id: int) -> None:
-        self.read, self.write, self.app_id = read, write, app_id
+    def __init__(self, read: GitHub, write: GitHub, app_id: int, name: str = GATE) -> None:
+        self.read, self.write, self.app_id, self.name = read, write, app_id, name
 
     def latest(self, head: str) -> dict[str, Any] | None:
-        result = self.read.get(
-            f"/commits/{head}/check-runs?{urlencode({'check_name': GATE, 'app_id': self.app_id})}"
-        )
+        query = urlencode({"check_name": self.name, "app_id": self.app_id})
+        result = self.read.get(f"/commits/{head}/check-runs?{query}")
         runs = [run for run in result["check_runs"] if run["app"]["id"] == self.app_id]
         return max(runs, key=lambda run: run["id"], default=None)
 
@@ -64,12 +66,12 @@ class Checks:
         ):
             return
         body = {
-            "name": GATE,
+            "name": self.name,
             "head_sha": head,
             "status": "completed",
             "conclusion": conclusion,
             "completed_at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "output": {"title": GATE, "summary": summary},
+            "output": {"title": self.name, "summary": summary},
         }
         if previous:
             del body["head_sha"]
@@ -113,7 +115,7 @@ def deterministic_ci(read: GitHub, pull: dict[str, Any]) -> tuple[int, int]:
     return run_id, attempt
 
 
-def required_rules(read: GitHub, app_id: int) -> None:
+def required_rules(read: GitHub, app_id: int, approval_app: int | None = None) -> None:
     rules = read.get(f"/rules/branches/{MAIN}")
     strict = {
         (entry["context"], entry.get("integration_id"))
@@ -123,6 +125,8 @@ def required_rules(read: GitHub, app_id: int) -> None:
         for entry in rule["parameters"]["required_status_checks"]
     }
     required = {(DETERMINISTIC, ACTIONS_APP), (GATE, app_id)}
+    if approval_app is not None:
+        required.add((INDEPENDENT_GATE, approval_app))
     kinds = {rule["type"] for rule in rules}
     expected = {"deletion", "non_fast_forward", "pull_request", "update"}
     if not required.issubset(strict) or not expected.issubset(kinds):
@@ -145,31 +149,27 @@ class Controller:
         tree: GitTree,
         owner: OwnerDecisions,
         active: Callable[[], bool],
+        approvals: Approvals | None = None,
+        independent_checks: Checks | None = None,
     ) -> None:
         self.read, self.writer = read, writer
         self.checks, self.registry, self.tree, self.owner = checks, registry, tree, owner
         self.active = active
+        self.approvals, self.independent_checks = approvals, independent_checks
+        if approvals is not None and independent_checks is None:
+            raise ValueError("Passkey approvals require a separate GitHub check publisher")
+        if independent_checks is not None and independent_checks.app_id == checks.app_id:
+            raise ValueError("Owner authorization and delivery checks need distinct GitHub Apps")
 
     def base(self) -> str:
         return str(self.read.get(f"/git/ref/heads/{MAIN}")["object"]["sha"])
 
     def evaluate(self, pull: dict[str, Any], base: str) -> Candidate:
         number, head = pull["number"], pull["head"]["sha"]
-        if pull["draft"] or pull["state"] != "open" or pull["base"]["ref"] != MAIN:
-            raise Blocked("PR_NOT_READY: mark the pull request ready against main")
-        if any(label["name"] == PAUSE for label in pull["labels"]):
-            raise Blocked("PR_PAUSED: remove the matchforge:pause label to resume")
-        if not pull["head"]["repo"] or pull["head"]["repo"]["id"] != pull["base"]["repo"]["id"]:
-            raise Blocked("FORK_NOT_SUPPORTED: use an authorized branch in this repository")
-        comments = self.registry.comments(number)
-        review, record = submitted_assessment(pull, comments)
-        self.read.git_fetch(self.tree.path, f"refs/pull/{number}/head")
-        branch_base = self.tree.reviewed(review, head, base)
-        risk = self.tree.risk(branch_base, head)
-        if review["risk"] != risk:
-            raise Blocked(f"RISK_MISMATCH: publish a {risk} assessment")
-        self.registry.sync_all(review["follow_ups"], number, head)
-        require_complete(review)
+        review = read_review(self.read, self.tree, pull, base, self.registry.comments(number))
+        branch_base, risk = review.branch_base, review.risk
+        self.registry.sync_all(review.assessment["follow_ups"], number, head)
+        require_complete(review.assessment)
         if blocked := self.registry.blockers_for_pr(number):
             raise Blocked(f"FOLLOW_UP_BLOCKING: verify completion in Issues {blocked}")
         if pull["mergeable"] is False:
@@ -181,18 +181,43 @@ class Controller:
         if pull["mergeable"] is not True:
             raise Blocked("GITHUB_PENDING: waiting for GitHub's mergeability calculation")
         ci = deterministic_ci(self.read, pull)
-        binding = f"{head}\n{base}"
-        # An upstream-only update can proceed before its new head exists. The
-        # owner must sign the exact fresh head and base before merge.
-        if (
-            risk == "HIGH"
-            and branch_base == base
-            and not self.owner.accepts(decision("approve", str(number), binding), comments)
+        authorization = (
+            self.authorization(review, base) if risk == "HIGH" and branch_base == base else ""
+        )
+        return Candidate(
+            number, head, base, branch_base, review.comment_id, ci, risk, authorization
+        )
+
+    def authorization(self, review: Review, base: str) -> str:
+        number, head = review.pull["number"], review.pull["head"]["sha"]
+        if self.approvals is not None:
+            scope = review.scope(base, review.details(self.tree))
+            resolved = self.approvals.decision(scope)
+            if resolved == "reject":
+                raise Blocked("OWNER_REJECTED: the owner rejected this exact review")
+            if resolved == "approve":
+                return f"WebAuthn {scope.fingerprint}"
+        if self.owner.accepts(
+            decision("approve", str(number), f"{head}\n{base}"), self.registry.comments(number)
         ):
-            raise Blocked(
-                "OWNER_APPROVAL_REQUIRED: publish a signed decision for this head and base"
-            )
-        return Candidate(number, head, base, branch_base, record["id"], ci, risk)
+            return "SSH"
+        raise Blocked("OWNER_APPROVAL_REQUIRED: authorize this exact review in Admin → Approvals")
+
+    def verify_rules(self) -> None:
+        app_id = self.independent_checks.app_id if self.independent_checks else None
+        required_rules(self.read, self.checks.app_id, app_id)
+
+    def publish_gate(self, head: str, summary: str, *, success: bool = False) -> None:
+        # Close the independent check before the legacy check on failure. On
+        # success, the independent check is what releases the final GitHub gate.
+        first, second = (
+            (self.checks, self.independent_checks)
+            if success
+            else (self.independent_checks, self.checks)
+        )
+        for publisher in (first, second):
+            if publisher is not None:
+                publisher.publish(head, summary, success=success)
 
     def cancel_native(self, pull: dict[str, Any]) -> None:
         if not pull.get("auto_merge"):
@@ -220,7 +245,7 @@ class Controller:
         )
         live = self.enabled()
         if live:
-            required_rules(self.read, self.checks.app_id)
+            self.verify_rules()
         ready, waiting = self.find_candidates(pulls, base, live)
         if not live:
             return "Validated without merging (paused or shadow mode)."
@@ -244,19 +269,17 @@ class Controller:
                 candidate = self.evaluate(pull, base)
                 ready.append(candidate)
                 if candidate.current:
-                    self.pass_gate(candidate)
+                    self.publish_discovery_check(candidate, live)
                 elif self.pending_update(candidate):
                     waiting = True
                 else:
-                    self.checks.publish(
-                        head, "BRANCH_BEHIND: waiting for a serialized branch update"
-                    )
+                    self.publish_gate(head, "BRANCH_BEHIND: waiting for a serialized branch update")
             except Blocked as error:
                 message = str(error)
-                self.checks.publish(head, message)
+                self.publish_gate(head, message)
                 waiting |= message.startswith(("CI_WAITING:", "GITHUB_PENDING:"))
             except GitHubError:
-                self.checks.publish(
+                self.publish_gate(
                     head, "API_RETRY: GitHub request failed; reconciling on the next cycle"
                 )
                 raise
@@ -264,13 +287,20 @@ class Controller:
                 break
         return ready, waiting
 
+    def publish_discovery_check(self, candidate: Candidate, live: bool) -> None:
+        if self.independent_checks is None:
+            self.pass_gate(candidate)
+        elif not live:
+            self.publish_gate(candidate.head, "DELIVERY_PAUSED: live approvals are paused")
+
     def pass_gate(self, candidate: Candidate) -> None:
         run, attempt = candidate.ci
-        self.checks.publish(
+        self.publish_gate(
             candidate.head,
             f"Assessment comment {candidate.assessment_id} applies to `{candidate.head}` "
             f"against `{candidate.base}`. Issue synchronization passed. "
-            f"Deterministic checks passed in Actions run {run}, attempt {attempt}.",
+            f"Deterministic checks passed in Actions run {run}, attempt {attempt}. "
+            f"{candidate.authorization}",
             success=True,
         )
 
@@ -288,7 +318,7 @@ class Controller:
     def refresh(self, candidate: Candidate) -> None:
         if not self.enabled() or self.base() != candidate.base:
             raise Blocked("STALE_DECISION: policy or main changed; reconciling before mutation")
-        required_rules(self.read, self.checks.app_id)
+        self.verify_rules()
         pull = self.read.get(f"/pulls/{candidate.number}")
         # Fresh API responses for mutable evidence. A new registry discards the
         # discovery cycle's cached comments and Issue state.
@@ -302,7 +332,7 @@ class Controller:
         self.refresh(candidate)
         if self.pending_update(candidate):
             return f"PR #{candidate.number} already has an update in flight."
-        self.checks.publish(candidate.head, self.update_summary(candidate))
+        self.publish_gate(candidate.head, self.update_summary(candidate))
         self.writer.write(
             "PUT", f"/pulls/{candidate.number}/update-branch", {"expected_head_sha": candidate.head}
         )

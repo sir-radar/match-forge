@@ -127,7 +127,145 @@ repository settings and rulesets:
 uv run --locked python -m scripts.pr_settings --state "$delivery_state"   --activate-after-shadow "$verified_head"
 ```
 
-High-risk work needs a detached SSH signature over the exact PR, head and
+#### Owner passkey approvals
+
+Admin → Approvals shows the current high-risk review and links to GitHub's
+diff and the submitted assessment. The review and authenticator prompt run
+on the protected local origin at \`https://localhost:8443/admin/approvals\`.
+Open the ordinary Admin at \`http://localhost:3000/admin/approvals\` so its
+HttpOnly owner-session cookie can also reach the protected page. Begin with
+**Load approvals** if the session is locked. Follow **Review changes** and,
+after checking the title, exact head and live main SHAs, files and review
+evidence, select **Approve with passkey**. **Reject with passkey** records
+a denial for that exact review. **Defer** leaves the review open. If a
+navigation omits the Strict cookie, use **Refresh owner session** on the
+protected origin.
+
+The short-lived owner session authorizes access to the page. Every decision
+uses a fresh authenticator assertion with user verification required.
+The signed challenge commits to protocol and policy version, repository,
+decision, PR number, exact head and live main, the assessment and displayed
+scope digests, issuance, expiry and a random nonce. An owner decision expires
+with any binding change. GitHub strict branch freshness and the other
+delivery gates still apply after approval.
+
+The controller stores the original WebAuthn v2 assertion, its challenge
+record, and the owner-certified public credential in its private SQLite
+database. A transaction consumes the nonce, records the decision and updates
+the counter together. The Follow-Up Gate rechecks the original signature on
+each evaluation and again before a conditional merge. GitHub only receives
+the verified scope fingerprint and outcome in the source-bound checks.
+Device-bound counters must advance when used. Synced credentials may use
+zero or non-monotonic counters and still require a fresh challenge. Changes
+in backup eligibility fail verification. A revoked credential cannot
+release the gate.
+
+##### Trust and one-time activation
+
+The installed delivery process, its executable and Python environment,
+App keys, pinned owner public key, TLS key, and approval database belong
+to a dedicated macOS service account. Keep them outside coding-agent
+checkouts, with private permissions and protected parent directories.
+Run the trusted installer from a protected clone and lockfile at merged
+remote main. A directory mode of \`0700\` cannot isolate two processes
+running as the same UID. Audit the actual agent UIDs before activation.
+The owner keeps their SSH signing capability on a separate trusted system
+or hardware explicitly requiring owner presence. Give coding agents
+non-administrative repository credentials. Keep ruleset administration
+with the owner.
+
+The current delivery GitHub App can publish the legacy gate and request a
+merge. Protect against theft of any of its tokens by requiring a second
+strict check named \`MatchForge Owner Authorization\`, pinned to a separate
+App. Install that App only on this repository with Checks write and
+Metadata read. Give it no bypass or Contents write. Keep its PEM in the
+protected service account. Preserve the existing \`Deterministic checks\`,
+\`MatchForge Follow-Up Gate\`, merge rules, and PR-only delivery permission.
+The browser and Go Admin session validator receive no App credentials.
+PR content and comments are evidence written by untrusted actors. Only a
+valid WebAuthn assertion or the independent SSH signature authorizes a
+high-risk change. Both gates still require the existing checks.
+
+1. As the owner, provision the isolated service account and separate App.
+   Move the existing delivery App out of the agent account. Rotate its PEM
+   and revoke the previous key after the isolated installation works. Share
+   only read access to the operating release checkpoint with the service.
+2. Under the service account, create \`authorization-app/app.json\` and
+   \`authorization-app/app.pem\` with the same private format as the delivery
+   App. Install a trusted TLS certificate with a DNS SAN of \`localhost\` as
+   \`localhost.crt\`, with its key as \`localhost.key\`. Supply the certificate
+   chain to the owner's browser and the Next.js server trust store. Never
+   disable certificate verification. Place \`passkey.json\` in the protected
+   delivery state with mode \`0600\` and these fields:
+
+   - \`mode\` set to \`shadow\`.
+   - \`origin\` set to \`https://localhost:8443\`.
+   - \`owner_handle\` set to 32 random bytes encoded as unpadded Base64URL.
+   - \`agent_uids\` set to the list of OS UIDs that run coding agents.
+   - \`api\` set to the private Go API address, for example \`http://127.0.0.1:8080\`.
+   - \`admin_origin\` set to Go's existing Admin origin, for example \`http://127.0.0.1:3000\`.
+3. Install the controller and locked dependencies from merged main under
+   the isolated service account. Confirm the App identity and both services'
+   private bindings. Leave the existing rulesets enabled. Open **Manage
+   owner passkeys**, enroll on the protected origin, then authorize the
+   displayed credential message with the separate SSH signing capability.
+   Each enrollment or removal needs that same independent authorization.
+   Enroll a second authenticator before removing a working one if available.
+4. Verify shadow mode with the protected origin and exact evidence. During
+   activation set the global \`pause\`, enable the additional strict check
+   from the independent App in the existing **Protect main** ruleset,
+   read back the source and both existing checks, set \`mode\` to \`active\`,
+   restart trusted delivery, and remove the pause. The App publishes the
+   additional check for routine PRs without an owner decision.
+5. Run one assessed high-risk canary with a physical passkey approval.
+   Confirm both source-bound checks pass on the authorized head, the
+   controller merges automatically, and the release agent reports
+   \`ROLLOUT_COMPLETE\` for the merge SHA with the same served SHA. Record
+   actual evidence before closing the rollout issue.
+
+Use macOS Safari 18.4 or later or a current Chrome with WebAuthn JSON conversion support
+and a configured Touch ID, passkey, or FIDO2 authenticator with user
+verification. The trusted hostname is \`localhost\`. The IP
+\`127.0.0.1\` is the listener address and is not the WebAuthn RP ID.
+Test each browser and authenticator on the operating Mac before asserting
+support. The ceremony server binds loopback only. Mobile approval is
+disabled.
+
+##### Troubleshooting and rollback
+
+- If the owner prompt is canceled or times out, open the current review
+  again. An expired or superseded challenge cannot release a gate.
+- If the exact head or main changed, wait for the normal branch repair and
+  fresh CI. Review and approve the new binding.
+- If the page is unavailable, check the protected service, owner session,
+  TLS trust and HTTPS hostname. For failed verification or prolonged
+  approval, inspect the controller log and the exact GitHub check. Audit
+  logs identify the PR, scope fingerprint, and outcome and exclude
+  credential secrets and assertion bodies.
+- On passkey outage or suspected compromise, set the global pause and
+  inspect in-flight merges. Use \`mode: ssh-only\` in \`passkey.json\` and
+  restart trusted delivery. Keep both App checks required. Resume after
+  verifying the service can validate the documented owner-controlled SSH
+  fallback. Preserve the latest protected approval database including its
+  revocations. After restoring an older snapshot, remain paused and rotate
+  the owner handle and re-enroll before enabling passkeys.
+- Cross-origin requests cannot write. The protected origin checks Host,
+  Origin, Fetch Metadata and the live owner session, serves no-store
+  responses and forbids scripts from other origins and cross-origin
+  framing. GitHub text renders as escaped text. An attacker with the
+  existing browser session, issue comments or the delivery App alone can
+  neither enroll a trusted key nor generate a valid passkey assertion.
+  A fully compromised trusted browser, OS service account or independent
+  App key requires incident recovery and key rotation.
+
+The verifier is pinned in the Python lockfile. Its transaction and
+relying-party checks follow the [WebAuthn specification](https://www.w3.org/TR/webauthn-3/),
+the [passkey security guidance](https://cheatsheetseries.owasp.org/cheatsheets/Passkey_Security_Cheat_Sheet.html)
+and [transaction authorization guidance](https://cheatsheetseries.owasp.org/cheatsheets/Transaction_Authorization_Cheat_Sheet.html).
+
+#### Emergency SSH approval
+
+The emergency path uses a detached SSH signature over the exact PR, head and
 base. Generate the message with the following command. Have the owner sign
 the resulting file with `ssh-keygen -Y sign -n matchforge-delivery -f "$owner_key"`.
 Publish a PR comment with `<!-- matchforge-owner-decision:v1 -->` on its first

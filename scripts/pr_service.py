@@ -6,10 +6,13 @@ import argparse
 import fcntl
 import logging
 import os
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
+from threading import Event
 
+from scripts.pr_approval_runtime import initialize
 from scripts.pr_controller import Checks, Controller, event_cursor
 from scripts.pr_follow_ups import Registry, read_release_state
 from scripts.pr_github import CHECKS, ISSUES, MERGE, READ, App
@@ -29,14 +32,19 @@ def run(directory: Path, release_state: Path, once: bool) -> None:
     app = App(directory)
     tree = GitTree(mirror(directory))
     owner = OwnerDecisions(directory / "owner-approval.pub")
+    wake = Event()
+    approvals = initialize(directory, release_state, app, tree, owner, wake)
     last_event, last_cycle = -1, float("-inf")
     backoff = 0
     last_result = ""
     while True:
+        prompted = wake.is_set()
+        if prompted:
+            wake.clear()
         try:
             read = app.client(READ)
             cursor = event_cursor(read)
-            if once or cursor != last_event or time.monotonic() - last_cycle >= 300:
+            if once or prompted or cursor != last_event or time.monotonic() - last_cycle >= 300:
                 registry = Registry(read, app.client(ISSUES), app.bot, owner)
                 controller = Controller(
                     read,
@@ -46,6 +54,8 @@ def run(directory: Path, release_state: Path, once: bool) -> None:
                     tree,
                     owner,
                     lambda: (directory / "active").is_file() and not (directory / "pause").exists(),
+                    approvals.store,
+                    approvals.checks(read),
                 )
                 result = controller.cycle()
                 if result != last_result:
@@ -55,14 +65,20 @@ def run(directory: Path, release_state: Path, once: bool) -> None:
                     registry.reconcile(read_release_state(release_state))
                 last_event, last_cycle = cursor, time.monotonic()
             backoff = 0
-        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        except (
+            RuntimeError,
+            ValueError,
+            OSError,
+            sqlite3.Error,
+            subprocess.SubprocessError,
+        ) as error:
             LOG.error("Delivery reconciliation paused for this cycle. %s", error)
             if once:
                 raise
             backoff = min(backoff * 2 or 30, 300)
         if once:
             return
-        time.sleep(backoff or 45)
+        wake.wait(backoff or 45)
 
 
 def main() -> None:

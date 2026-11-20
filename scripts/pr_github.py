@@ -106,6 +106,7 @@ class GitHub:
                 "fetch",
                 "--quiet",
                 "--no-tags",
+                "--no-write-fetch-head",
                 "--no-recurse-submodules",
                 f"https://github.com/{REPOSITORY}.git",
                 *refs,
@@ -133,7 +134,8 @@ def private_file(path: Path) -> None:
 
 
 class App:
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, *, checks_only: bool = False) -> None:
+        self.checks_only = checks_only
         self.key = directory / "app.pem"
         private_file(self.key)
         settings = directory / "app.json"
@@ -169,6 +171,13 @@ class App:
             if installed["repository_selection"] != "selected" or installed["app_id"] != self.id:
                 raise ValueError(
                     "Install the delivery App only on the selected MatchForge repository"
+                )
+            if self.checks_only and installed["permissions"] != {
+                "checks": "write",
+                "metadata": "read",
+            }:
+                raise ValueError(
+                    "Owner authorization App must have only Checks write and Metadata read"
                 )
             installation = int(installed["id"])
             inventory = signer.request(
