@@ -379,3 +379,5 @@ Read [AGENTS.md](AGENTS.md) first; [CLAUDE.md](CLAUDE.md) adds the document-cons
 ## License and use
 
 This is a private research repository. It carries no open-source license, and no right to use, copy, distribute or publish the code or any provider data is granted. Contact the repository owner for permission.
+
+<!-- Hosted documentation-only CI benchmark. -->
