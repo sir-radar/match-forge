@@ -22,6 +22,17 @@ FRONTEND = ("frontend",)
 # Go binaries feed the storage, serving and live integration stacks; the live
 # job also needs the frontend build.
 GO_BINARIES = ("go", "go_checks", "storage", "frontend", "live")
+NUMERICAL = ("python", "numerical")
+PASSTHROUGH = {
+    "check",
+    "format-check",
+    "lint",
+    "test",
+    "test-native",
+    "build",
+    "pretraining-check",
+    "integration",
+}
 
 # Every target not listed here runs full CI. That includes aggregates
 # (check, lint, test, build), the integration harness, migrations, the
@@ -32,7 +43,6 @@ TARGETS: dict[str, tuple[str, ...]] = {
         (
             "format-check-python",
             "lint-python",
-            "test-coverage",
             "build-python",
             "project-status-check",
             "docs-check",
@@ -46,10 +56,6 @@ TARGETS: dict[str, tuple[str, ...]] = {
             "full-coverage-v2-replacement-evaluate",
             "v2-final-readiness",
             "v2-final-evaluate",
-            "model-fit",
-            "model-forecast",
-            "model-evaluate",
-            "probability-benchmark",
             "prototype-bootstrap",
             "prototype-up",
             "prototype-down",
@@ -69,7 +75,12 @@ TARGETS: dict[str, tuple[str, ...]] = {
     ),
     **dict.fromkeys(("format-check-go", "lint-go", "test-go", "dev-go"), GO),
     "build-go": GO_BINARIES,
-    **dict.fromkeys(("web-install", "web-lint", "web-test", "web-build", "web-e2e"), FRONTEND),
+    **dict.fromkeys(
+        ("test-coverage", "model-fit", "model-forecast", "model-evaluate", "probability-benchmark"),
+        NUMERICAL,
+    ),
+    **dict.fromkeys(("web-install", "web-lint", "web-test", "web-build"), FRONTEND),
+    "web-e2e": ("frontend", "browser"),
 }
 
 RULE = re.compile(r"^([A-Za-z0-9_.%/-]+(?:[ \t]+[A-Za-z0-9_.%/-]+)*)[ \t]*::?(?!=)(.*)$")
@@ -127,13 +138,27 @@ def sections(text: str) -> tuple[dict[str, list[str]], set[str]]:
     return owners, phony
 
 
+def consumers(rules: dict[str, list[str]], targets: set[str]) -> set[str]:
+    """Follow static prerequisites to other known owners in either revision."""
+    expanded = set(targets)
+    while True:
+        before = len(expanded)
+        for name, lines in rules.items():
+            for line in lines:
+                match = RULE.match(line)
+                if match and expanded.intersection(match.group(2).split("#", 1)[0].split()):
+                    expanded.add(name)
+        if before == len(expanded):
+            return expanded - (PASSTHROUGH - targets)
+
+
 def classify(base_text: str, head_text: str) -> set[str]:
     base, base_phony = sections(base_text)
     head, head_phony = sections(head_text)
     changed = {name for name in base.keys() | head.keys() if base.get(name) != head.get(name)}
     changed |= base_phony ^ head_phony
     selected: set[str] = set()
-    for name in changed:
+    for name in consumers(base, changed) | consumers(head, changed):
         jobs = TARGETS.get(name)
         if jobs is None:
             return {"full"}

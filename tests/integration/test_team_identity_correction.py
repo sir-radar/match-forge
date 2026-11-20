@@ -34,10 +34,16 @@ from football.product.identity_correction import (
 )
 from football.product.operational_provider_sync import OperationalProviderSync
 from psycopg import Connection
-from psycopg.conninfo import make_conninfo
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.sql import SQL, Identifier
 from psycopg.types.json import Jsonb
 
+from tests.integration.database_isolation import (
+    DatabaseIsolationError,
+    IsolationPolicy,
+    owned_marker_for,
+    read_identity,
+)
 from tests.integration.historical_source_fixture import legacy_identity_locking
 from tests.integration.historical_source_fixture import test_snapshot as snapshot
 from tests.integration.test_product_identity_upgrade import _migrate
@@ -896,14 +902,45 @@ def test_wrong_identity_or_decision_is_rejected(tmp_path: Path, bad: str) -> Non
             correct_team_identity(c, tmp_path, request)
 
 
+def template_database_name(admin: Connection[Any], url: str) -> str:
+    name = conninfo_to_dict(url)["dbname"]
+    policy = IsolationPolicy.from_environment()
+    row = admin.execute(
+        "SELECT oid, shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = %s",
+        (name,),
+    ).fetchone()
+    if (
+        not row
+        or row[0] in policy.preexisting_oids
+        or f"{policy.cluster}:{row[0]}" in policy.protected
+        or row[1] != owned_marker_for(policy.token)
+        or read_identity(admin).system_identifier != policy.cluster
+    ):
+        raise DatabaseIsolationError("the template must belong to this disposable test run")
+    return name
+
+
 @contextmanager
-def isolated_database(version: str | None = None) -> Iterator[str]:
+def isolated_database(
+    version: str | None = None, *, template_url: str | None = None
+) -> Iterator[str]:
+    if version is not None and template_url is not None:
+        raise ValueError("a template already fixes the migration version")
     name = "football_correction_" + uuid4().hex
     url = make_conninfo(DATABASE_URL, dbname=name)
+    create = SQL("CREATE DATABASE {}").format(Identifier(name))
     with psycopg.connect(make_conninfo(DATABASE_URL, dbname="postgres"), autocommit=True) as admin:
-        admin.execute(SQL("CREATE DATABASE {}").format(Identifier(name)))
+        if template_url is not None:
+            source = template_database_name(admin, template_url)
+            create += SQL(" TEMPLATE {}").format(Identifier(source))
+        admin.execute(create)
         try:
-            _migrate(url, "up-to", version) if version else _migrate(url, "up")
+            if template_url is None:
+                _migrate(url, "up-to", version) if version else _migrate(url, "up")
+            else:
+                # The first guarded connection records the clone for abnormal cleanup.
+                with psycopg.connect(url):
+                    pass
             yield url
         finally:
             admin.execute(SQL("DROP DATABASE {} WITH (FORCE)").format(Identifier(name)))

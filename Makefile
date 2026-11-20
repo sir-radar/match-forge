@@ -96,10 +96,8 @@ migration-new:
 
 lint-shell:
 	@bash -n .github/scripts/classify-changes.sh
-	@sh -n scripts/storage-integration.sh
-	@sh -n scripts/bootstrap.sh scripts/doctor.sh scripts/integration.sh scripts/storage-integration.sh scripts/toolchain.sh scripts/code-intelligence.sh scripts/check-migrations-current.sh scripts/compose.sh scripts/compose-project.sh scripts/load-env.sh
-	@sh -n scripts/rehearse_pitr.sh
-	@sh -n scripts/prepare_release.sh && sh -n scripts/start_release.sh && sh -n scripts/release_service.sh scripts/run_release_agent.sh
+	@set -e; for script in scripts/bootstrap.sh scripts/doctor.sh scripts/integration.sh scripts/storage-integration.sh scripts/toolchain.sh scripts/code-intelligence.sh scripts/check-migrations-current.sh scripts/compose.sh scripts/compose-project.sh scripts/load-env.sh scripts/rehearse_pitr.sh scripts/prepare_release.sh scripts/start_release.sh scripts/release_service.sh scripts/run_release_agent.sh; do sh -n "$$script"; done
+
 
 test: test-coverage test-native
 
@@ -136,8 +134,8 @@ integration: build
 integration integration-check:
 	./scripts/compose.sh up -d --wait
 	@case "$${INTEGRATION_SHARD:-all}" in \
-	  all|storage) ./scripts/storage-integration.sh && ./scripts/integration.sh ;; \
-	  live) ./scripts/storage-integration.sh ;; \
+	  all|storage|core) ./scripts/storage-integration.sh && ./scripts/integration.sh ;; \
+	  identity|recovery|live) ./scripts/storage-integration.sh ;; \
 	  serving) ./scripts/integration.sh serving ;; \
 	  *) printf 'Invalid integration shard\n' >&2; exit 8 ;; \
 	esac

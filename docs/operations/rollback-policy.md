@@ -406,7 +406,7 @@ New versions must sort after every applied version.
   declaration to add.
 - When a new migration declares `BEHAVIOR_CHANGE` or the SQL classifier
   detects runtime behavior changes, CI also requires a committed
-  `tests/integration/test_migration_<version>.py` entry in the `storage` shard
+  `tests/integration/test_migration_<version>.py` entry in the `critical` group
   of `scripts/storage-integration-tests.txt`. This applies to changes that
   also rewrite data. The required storage job runs these tests against
   disposable PostgreSQL after Goose applies the candidate migrations.
@@ -571,7 +571,7 @@ Disposable release tests repair a runtime configuration fault after backup
 and verify that the same release keeps its backup and applies its Goose
 migration once. A separate fault test creates a partial rehearsal database,
 injects a parallel worker failure and verifies serial recovery on a fresh
-volume. The storage CI shard runs both scenarios. GitHub interruptions can
+volume. The release and recovery CI shard runs both scenarios. GitHub interruptions can
 delay the queue. The internal SSD point does not protect against device loss
 when the independent copy is unavailable.
 
