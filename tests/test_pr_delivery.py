@@ -359,3 +359,23 @@ def test_priority_selects_current_pull_and_stale_waits_for_ci(
     assert controller.cycle() == "No eligible merge or branch update."
     monkeypatch.setattr(controller, "find_candidates", lambda *_args: ([stale], False))
     assert controller.cycle() == "update 1"
+
+
+@pytest.mark.parametrize("branch_base", [BASE, OTHER])
+def test_use_live_main_when_pull_payload_has_old_base(
+    branch_base: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = FakeGitHub()
+    api.notes[7] = [note(assessment())]
+    client = cast(GitHub, api)
+    owner = OwnerDecisions(tmp_path / "missing.pub")
+    registry = Registry(client, client, BOT, owner)
+    tree = GitTree(tmp_path)
+    controller = Controller(client, client, None, registry, tree, owner, lambda: True)  # type: ignore[arg-type]
+    monkeypatch.setattr(api, "git_fetch", lambda *_args: None, raising=False)
+    monkeypatch.setattr(tree, "reviewed", lambda *_args: branch_base)
+    monkeypatch.setattr(tree, "risk", lambda *_args: "ROUTINE")
+    monkeypatch.setattr("scripts.pr_controller.deterministic_ci", lambda *_args: (11, 1))
+    candidate = controller.evaluate(pull(), OTHER)
+    assert candidate.base == OTHER
+    assert candidate.current == (branch_base == OTHER)

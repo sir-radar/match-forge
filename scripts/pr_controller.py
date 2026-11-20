@@ -176,7 +176,9 @@ class Controller:
             raise Blocked(
                 f"MERGE_CONFLICT: {self.tree.conflicts(base, head)} Resolve and re-review."
             )
-        if pull["mergeable"] is not True or pull["base"]["sha"] != base:
+        # GitHub's PR payload can retain the original base SHA after main moves.
+        # The live ref and reviewed Git ancestry already establish freshness.
+        if pull["mergeable"] is not True:
             raise Blocked("GITHUB_PENDING: waiting for GitHub's mergeability calculation")
         ci = deterministic_ci(self.read, pull)
         binding = f"{head}\n{base}"
