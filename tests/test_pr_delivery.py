@@ -162,6 +162,23 @@ def test_upstream_only_merge_carries_review_but_new_code_invalidates(tmp_path: P
         tree.reviewed(review | {"base_sha": head}, integrated, upstream)
 
 
+def test_risk_reads_real_release_declaration_and_protects_workflow(tmp_path: Path) -> None:
+    base = setup_git(tmp_path)
+    declared = tmp_path / "infrastructure/release/operations"
+    declared.mkdir(parents=True)
+    commit(
+        tmp_path,
+        "infrastructure/release/operations/delivery.json",
+        '{"version":1,"classification":"NONE","operations":[]}\n',
+    )
+    routine = commit(tmp_path, "feature.txt", "updated\n")
+    tree = GitTree(tmp_path)
+    assert tree.risk(base, routine) == "ROUTINE"
+    (tmp_path / ".github/workflows").mkdir(parents=True)
+    high = commit(tmp_path, ".github/workflows/ci.yml", "name: Test\n")
+    assert tree.risk(base, high) == "HIGH"
+
+
 def test_conflict_names_exact_paths(tmp_path: Path) -> None:
     setup_git(tmp_path)
     git(tmp_path, "switch", "-c", "ft/task")

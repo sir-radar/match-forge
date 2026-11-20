@@ -51,7 +51,7 @@ class GitTree:
         self.path = path
 
     def git(self, *args: str) -> str:
-        return release_risk.git(self.path, *args).decode()
+        return release_risk.git(self.path, *args).decode().strip()
 
     def merge_base(self, head: str, base: str) -> str:
         rows = self.git("merge-base", "--all", head, base).splitlines()
