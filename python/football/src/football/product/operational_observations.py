@@ -10,12 +10,15 @@ from typing import Any, cast
 from uuid import UUID
 
 from psycopg import Error, ProgrammingError
+from psycopg.errors import RaiseException
 
 from football.product.competition_geography import (
     refresh_competition_geography,
 )
 from football.product.operational_identity import OperationalIdentityMixin
 from football.product.operational_support import (
+    IDENTITY_CONFLICT,
+    IDENTITY_CONFLICT_BLOCKED,
     FixtureObservation,
     SyncCounts,
     _fotmob_season_rows,
@@ -42,6 +45,7 @@ class OperationalObservationMixin(OperationalIdentityMixin):
         counts: SyncCounts,
         *,
         create_missing: bool = True,
+        defer_identity_conflicts: bool = False,
     ) -> list[tuple[FixtureObservation, UUID | None]]:
         resolved: list[tuple[FixtureObservation, UUID | None]] = []
         self._load_geographic_scopes()
@@ -77,10 +81,20 @@ class OperationalObservationMixin(OperationalIdentityMixin):
                 counts.updated += updated
                 counts.history_inserted += history_inserted
             except (Error, ValueError) as error:
-                counts.failed += 1
                 reason = str(error).splitlines()[0]
-                counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1
                 self._record_failed_observation(row, snapshot_id, reason)
+                if (
+                    defer_identity_conflicts
+                    and isinstance(error, RaiseException)
+                    and reason == IDENTITY_CONFLICT
+                ):
+                    deferred = counts.deferred_reasons
+                    deferred[IDENTITY_CONFLICT_BLOCKED] = (
+                        deferred.get(IDENTITY_CONFLICT_BLOCKED, 0) + 1
+                    )
+                else:
+                    counts.failed += 1
+                    counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1
         return resolved
 
     def _release_row_transaction(self) -> None:

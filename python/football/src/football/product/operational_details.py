@@ -215,8 +215,7 @@ class OperationalDetailMixin(OperationalObservationMixin):
     def _record_missing_recovery(counts: SyncCounts, missing: set[str]) -> None:
         if missing:
             reason = "UNRESOLVED_FIXTURE_NOT_IN_PROVIDER_RESPONSE"
-            counts.failed += len(missing)
-            counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + len(missing)
+            counts.deferred_reasons[reason] = counts.deferred_reasons.get(reason, 0) + len(missing)
 
     def _recover_unresolved(
         self,
@@ -282,7 +281,9 @@ class OperationalDetailMixin(OperationalObservationMixin):
                     and (competition_id is None or row.provider_competition_id == competition_id)
                 )
                 counts.fetched += len(rows)
-                resolved.extend(self._ingest_observations(rows, snapshot, counts))
+                resolved.extend(
+                    self._ingest_observations(rows, snapshot, counts, defer_identity_conflicts=True)
+                )
                 missing = ids - {row.provider_match_id for row in rows}
                 self._record_missing_recovery(counts, missing)
             except (OSError, RuntimeError, ValueError) as error:
@@ -340,7 +341,9 @@ class OperationalDetailMixin(OperationalObservationMixin):
             self.progress(
                 f"Matching {len(rows)} {self.provider_code} fixtures for {day.isoformat()}"
             )
-            resolved = self._ingest_observations(rows, snapshot_id, counts)
+            resolved = self._ingest_observations(
+                rows, snapshot_id, counts, defer_identity_conflicts=True
+            )
             resolved_batch.update(
                 (row.provider_match_id, (row, fixture)) for row, fixture in resolved
             )
