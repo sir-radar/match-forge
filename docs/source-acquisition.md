@@ -123,10 +123,10 @@ native mappings and the existing result recovery path for any future verified
 results. The external prediction source registry tracks a different kind of
 publication and supplies no result authority.
 
-For coverage and discrepancy review, run the
-[competition-season census](../scripts/identity/official-source-baseline.sql)
-against the verified target in a read-only session. It returns one JSON object
-per line. Keep detailed output under `.local/tmp/`. The
+For coverage and discrepancy review, set `DATABASE_URL` to the verified target
+and run `uv run --locked python -m scripts.identity.official_source_baseline`.
+The census uses a read-only transaction and returns one JSON object per line.
+Keep detailed output under `.local/tmp/`. The
 [global integrity census](../scripts/identity/global-data-integrity-census.sql)
 reports provider budget and observation totals. The
 [result recovery and duplicate audits](cli.md#operational-sync) supply more

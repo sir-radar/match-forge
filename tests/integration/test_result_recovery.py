@@ -34,6 +34,7 @@ from football.product.result_recovery import (
 from football.product.sync import ProductSync
 from football.providers.pitchapi import PitchApiResponse, normalize_pitchapi_matches
 
+from scripts.identity.official_source_baseline import baseline_records
 from tests.integration.test_operational_provider_sync import (
     fotmob_final,
     seed_reviewed_operational_fixture,
@@ -1218,15 +1219,10 @@ def test_official_source_baseline_separates_current_regulation_score_disagreemen
     connection.commit()
     connection.autocommit = True
 
-    script = Path(__file__).resolve().parents[2] / "scripts/identity/official-source-baseline.sql"
-    with connection.cursor() as cursor:
-        cursor.execute(script.read_text().replace("\\set ON_ERROR_STOP on\n", ""), prepare=False)
-        records = []
-        while True:
-            if cursor.description:
-                records.extend(row[0] for row in cursor.fetchall())
-            if not cursor.nextset():
-                break
+    with connection.transaction(), pytest.raises(ValueError, match="requires an idle"):
+        list(baseline_records(connection))
+
+    records = list(baseline_records(connection))
 
     assert all(isinstance(row, dict) and isinstance(row.get("kind"), str) for row in records)
     assert records[0]["kind"] == "audit_snapshot"

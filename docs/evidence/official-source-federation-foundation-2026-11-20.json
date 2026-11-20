@@ -29,7 +29,9 @@
   "operating_baseline": {
     "scoped_query": {
       "path": "scripts/identity/official-source-baseline.sql",
-      "sha256": "e37dc8298afa694f2183b1adcc5539307e4c3c2b1dbc8cffe54df2cd8c0e365a"
+      "sha256": "e37dc8298afa694f2183b1adcc5539307e4c3c2b1dbc8cffe54df2cd8c0e365a",
+      "git_ref": "2de9679381bdea30ebeb70b62b699d2bccb19af4",
+      "entry_point": "scripts/identity/official_source_baseline.py"
     },
     "scoped_output": {
       "path": ".local/tmp/official-source-baseline.jsonl",
@@ -487,6 +489,18 @@
         }
       },
       "interpretation": "Shared exact matches nominate team pairs for evidence review. Counts carry no merge decision."
+    },
+    "entry_point_verification": {
+      "command": "python -m scripts.identity.official_source_baseline",
+      "audited_at": "2026-11-20T11:27:20.623638+00:00",
+      "records": 9173,
+      "read_only": true,
+      "isolation": "repeatable read",
+      "duration_seconds": 82.4,
+      "output": {
+        "path": ".local/tmp/official-source-baseline-cli-final.jsonl",
+        "sha256": "cf225bcfae1ab57c33c93054e1928c9bc288a2dc641ba546fbf88e8fd70a6dfa"
+      }
     }
   },
   "pilot_scope_evidence": [
