@@ -1737,14 +1737,17 @@ Consensus and source statistics still use current, prospectively eligible picks.
 ### Operational acquisition and historical recovery outcomes
 
 Operational provider sync reports `current_acquisition` and `historical_recovery`
-separately. The existing top-level counts still include both, and any failed
-scope keeps the aggregate `COMPLETED_WITH_ERRORS`. A successful HTTP response is
-not proof of identity admission. Held identities remain in lifecycle diagnostics.
-A supported historical fixture absent from its native daily response retains
-`RECOVERY_FIXTURES_MISSING` and waits one day before another request. Transport
-and detail failures retain the existing short cooldown. No retry admits a fixture
-by name or changes an identity decision. Independent daily sync and external
-collection stages both execute; either nonzero exit makes the wrapper fail.
+separately. The top-level counts include both, and any failed scope keeps the
+aggregate `COMPLETED_WITH_ERRORS`. Each scope also reports `deferred_reasons`.
+A supported historical fixture absent from its native daily response is deferred
+as `UNRESOLVED_FIXTURE_NOT_IN_PROVIDER_RESPONSE`. Its calendar refresh records
+`RECOVERY_FIXTURES_MISSING` and waits one day before another request. A result
+refused by the history identity guard is deferred as `IDENTITY_CONFLICT_BLOCKED`
+and its source evidence remains available for review. Either deferral can occur
+in a completed sync. Transport and detail failures retain the existing short
+cooldown. No retry admits a fixture by name or changes an identity decision.
+Independent daily sync and external collection stages both execute. Either
+nonzero exit makes the wrapper fail.
 
 Root sync heartbeats remain 15 seconds with a two-minute lease. Shared work keeps
 its exact owner/token/generation checks. After interruption, a new claim may
