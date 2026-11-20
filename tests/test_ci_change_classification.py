@@ -5,15 +5,21 @@ from pathlib import Path
 
 import pytest
 
-from scripts.check_ci_plan import FULL, JOBS, Job, verify
+from scripts.check_ci_plan import EVENT_MODE, Job, verify
+from scripts.ci_selection import FULL, JOBS
+from scripts.ci_selection import STORAGE as STORAGE_JOBS
 
 CLASSIFIER = Path(__file__).resolve().parents[1] / ".github/scripts/classify-changes.sh"
-STORAGE = {"go", "storage"}
-FRONTEND = {"go", "frontend", "live"}
+STORAGE = STORAGE_JOBS | {"go"}
+WEB_UI = {"frontend", "browser"}
+FRONTEND = WEB_UI | {"go", "live"}
 
 
 @pytest.fixture
-def repository(tmp_path: Path) -> Path:
+def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    # These Git fixtures have independent history from the Actions checkout.
+    monkeypatch.delenv("GITHUB_SHA", raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     subprocess.run(["git", "init", "-q", tmp_path], check=True)
     subprocess.run(
         ["git", "config", "user.email", "ci-test@example.invalid"], cwd=tmp_path, check=True
@@ -114,6 +120,29 @@ def test_ci_classifies_changed_json(
     assert set(json.loads(result["plan"])) == (FULL if full_ci else set())
 
 
+def test_ci_rejects_a_checkout_other_than_the_workflow_sha(
+    repository: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = commit(repository, {"README.md": "# Base\n"})
+    head = commit(repository, {"README.md": "# Update\n"})
+
+    monkeypatch.setenv("GITHUB_SHA", head)
+    assert classify(repository, base)["sha"] == head
+
+    monkeypatch.setenv("GITHUB_SHA", base)
+    result = subprocess.run(
+        ["bash", CLASSIFIER, base],
+        cwd=repository,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert not result.stdout
+    assert "CI checkout does not match the workflow SHA" in result.stderr
+
+
 def test_ci_checks_whitespace_for_documentation_json(repository: Path) -> None:
     base = commit(repository, {"README.md": "# Test\n"})
     commit(repository, {"docs/example.json": "{} \n"})
@@ -130,7 +159,7 @@ def test_ci_checks_whitespace_for_documentation_json(repository: Path) -> None:
 @pytest.mark.parametrize(
     ("paths", "expected", "go_checks", "numerical"),
     [
-        (("web/app/page.tsx",), {"frontend"}, False, False),
+        (("web/app/page.tsx",), WEB_UI, False, False),
         (("web/lib/api.ts",), FRONTEND, False, False),
         (("python/football/tests/test_elo.py",), {"python"}, False, False),
         (("python/football/src/football/forecasting/dixon_coles.py",), {"python"}, False, True),
@@ -168,7 +197,7 @@ def test_ci_checks_whitespace_for_documentation_json(repository: Path) -> None:
         (("docs/a b.md", "docs/unreferenced.json"), set(), False, False),
         (
             ("web/app/page.tsx", "python/football/tests/test_elo.py"),
-            {"frontend", "python"},
+            WEB_UI | {"python"},
             False,
             False,
         ),
@@ -199,7 +228,11 @@ def test_full_selection_and_gate(repository: Path, mode: str, event: str, missin
     assert set(json.loads(result["plan"])) == (
         FULL | {"rehearsal"} if mode == "scheduled" else FULL
     )
-    assert verify(job_results(result), event)
+    assert result["mode"] == EVENT_MODE[event]
+    assert all(result.values())
+    if mode == "scheduled":
+        assert result["base"] == "unavailable"
+    assert verify(job_results(result), result)
 
 
 def job_results(outputs: dict[str, str]) -> dict[str, Job]:
@@ -219,24 +252,49 @@ def test_required_job_result_cannot_be_bypassed(repository: Path, result: str | 
         del needs["live"]
     else:
         needs["live"]["result"] = result
-    assert not verify(needs, "pull_request")
+    assert not verify(needs, outputs)
 
 
-def test_invalid_skip_or_main_plan_fails(repository: Path) -> None:
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("plan", "[]"),
+        ("go_checks", "false"),
+        ("numerical", "false"),
+        ("sha", "1" * 40),
+        ("base", "2" * 40),
+        ("mode", "pr"),
+        ("policy_version", "1"),
+        ("integration", "false"),
+        ("reason", "documentation-only"),
+    ],
+)
+def test_inconsistent_event_plan_fails(repository: Path, key: str, value: str) -> None:
+    base = commit(repository, {"README.md": "# Test\n"})
+    commit(repository, {"foo": "unknown\n"})
+    outputs = classify(repository, base, "main")
+    assert verify(job_results(outputs), outputs)
+    assert not verify(job_results({**outputs, key: value}), outputs)
+
+
+def test_unexpected_job_or_missing_unselected_job_fails(repository: Path) -> None:
     base = commit(repository, {"README.md": "# Test\n"})
     outputs = classify(repository, base)
     needs = job_results(outputs)
-    assert verify(needs, "pull_request")
-    with pytest.raises(ValueError, match="missing required jobs"):
-        verify(needs, "push")
     needs["python"]["result"] = "success"
-    assert not verify(needs, "pull_request")
+    assert not verify(needs, outputs)
+    needs["python"]["result"] = "skipped"
+    del needs["rust"]
+    assert not verify(needs, outputs)
+    needs["rust"] = {"result": "skipped", "outputs": {}}
+    needs["undeclared"] = {"result": "skipped", "outputs": {}}
+    assert not verify(needs, outputs)
 
 
 ROOT = Path(__file__).resolve().parents[1]
 MAKEFILE = (ROOT / "Makefile").read_text(encoding="utf-8")
-RELEASE_AGENT = {"python", "go", "storage"}
-GO_BINARIES = {"go", "storage", "frontend", "live"}
+RELEASE_AGENT = {"python", "go", "storage-recovery"}
+GO_BINARIES = STORAGE | FRONTEND
 
 
 def edit_makefile(old: str, new: str) -> str:
@@ -285,7 +343,6 @@ PR_338 = ("scripts/release_agent.py", "tests/test_release_agent.py")
         *[
             pytest.param((path,), {"python"}, False, "component-selection", id=path)
             for path in (
-                "scripts/ci_performance.py",
                 "scripts/check_docs.py",
                 "scripts/dev.sh",
                 "scripts/doctor.sh",
@@ -295,7 +352,7 @@ PR_338 = ("scripts/release_agent.py", "tests/test_release_agent.py")
         ],
         pytest.param(
             ("scripts/release_agent.py", "web/app/page.tsx"),
-            RELEASE_AGENT | {"frontend"},
+            RELEASE_AGENT | WEB_UI,
             False,
             "component-selection",
             id="mixed-release-agent-and-frontend",
@@ -403,7 +460,7 @@ SERVICES_TARGETS = (
         ),
         pytest.param(
             edit_makefile("cd web && pnpm build", "cd web && pnpm build --no-lint"),
-            {"frontend"},
+            WEB_UI,
             False,
             id="frontend-recipe",
         ),
@@ -411,7 +468,7 @@ SERVICES_TARGETS = (
             edit_makefile("cd web && pnpm build", "cd web && pnpm build --no-lint").replace(
                 "cargo test --workspace", "cargo test --locked --workspace"
             ),
-            {"frontend", "rust"},
+            WEB_UI | {"rust"},
             False,
             id="mixed-targets",
         ),
@@ -451,9 +508,7 @@ SERVICES_TARGETS = (
             id="variable-used-by-python-lint",
         ),
         pytest.param(
-            edit_makefile(
-                "@sh -n scripts/rehearse_pitr.sh", "@sh -n scripts/rehearse_pitr.sh scripts/x.sh"
-            ),
+            edit_makefile("scripts/rehearse_pitr.sh", "scripts/rehearse_pitr.sh scripts/x.sh"),
             FULL,
             True,
             id="ci-shell-lint",
@@ -511,19 +566,17 @@ def test_added_makefile_runs_full_ci(repository: Path) -> None:
     assert result["reason"] == "makefile-shared"
 
 
-def test_unusable_makefile_classifier_runs_full_ci(repository: Path, tmp_path_factory) -> None:
-    copy = tmp_path_factory.mktemp("classifier")
-    (copy / "classify-changes.sh").write_text(CLASSIFIER.read_text(encoding="utf-8"))
-    (copy / "classify_makefile.py").write_text("raise SystemExit(3)\n")
+def test_unusable_makefile_classifier_runs_full_ci(repository: Path, monkeypatch) -> None:
+    from scripts import ci_selection
+
+    monkeypatch.chdir(repository)
+    monkeypatch.setattr(ci_selection, "ROOT", repository)
     base = commit(repository, {"Makefile": MAKEFILE})
-    commit(
+    head = commit(
         repository,
         {"Makefile": MAKEFILE.replace("cargo test --workspace", "cargo test -q --workspace")},
     )
-    output = subprocess.check_output(
-        ["bash", copy / "classify-changes.sh", base, "pr"], cwd=repository, text=True
-    )
-    result = dict(line.split("=", 1) for line in output.splitlines())
+    result = ci_selection.select(base, "pr", head).outputs()
     assert set(json.loads(result["plan"])) == FULL
     assert result["reason"] == "uncertain-makefile"
 
@@ -539,16 +592,17 @@ def test_main_push_still_runs_full_ci(repository: Path, paths: tuple[str, ...]) 
     commit(repository, changes)
     result = classify(repository, base, "main")
     assert set(json.loads(result["plan"])) == FULL
-    assert verify(job_results(result), "push")
+    assert verify(job_results(result), result)
 
 
 def test_release_agent_plan_requires_storage_result(repository: Path) -> None:
     base = commit(repository, {"README.md": "# Test\n"})
     commit(repository, dict.fromkeys(PR_338, "fixture\n"))
-    needs = job_results(classify(repository, base))
-    assert verify(needs, "pull_request")
-    needs["storage"]["result"] = "skipped"
-    assert not verify(needs, "pull_request")
+    outputs = classify(repository, base)
+    needs = job_results(outputs)
+    assert verify(needs, outputs)
+    needs["storage-recovery"]["result"] = "skipped"
+    assert not verify(needs, outputs)
 
 
 RUNTIME_ROOTS = ("go", "web", "tests/integration", "compose.yaml", "infrastructure")
@@ -584,13 +638,185 @@ def runtime_scripts() -> set[str]:
     return reached
 
 
-def test_runtime_scripts_keep_integration_checks(repository: Path) -> None:
+def test_runtime_scripts_keep_integration_checks() -> None:
+    from scripts.ci_selection import RELEASE_DECISIONS
+    from scripts.ci_selection import runtime_scripts as runtime_graph
+
     reached = runtime_scripts()
-    assert "scripts/manual_backup.py" in reached
-    assert "scripts/release_agent.py" in reached
-    base = commit(repository, {"README.md": "# Test\n"})
-    for path in sorted(reached):
-        subprocess.run(["git", "checkout", "-q", "--detach", base], cwd=repository, check=True)
-        commit(repository, {path: "fixture\n"})
-        plan = set(json.loads(classify(repository, base)["plan"]))
-        assert plan == FULL or {"storage", "go", "python"} <= plan, path
+    actual = runtime_graph(
+        subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    )
+    assert {"scripts/manual_backup.py", "scripts/release_agent.py"} <= reached
+    assert reached <= actual | RELEASE_DECISIONS
+
+
+PR_377 = (
+    ".github/workflows/pr-delivery-events.yml",
+    "AGENTS.md",
+    "docs/ci.md",
+    "docs/git-delivery.md",
+    "schemas/contracts/pr-self-review.schema.json",
+    "scripts/install_pr_delivery.py",
+    "scripts/pr_assessment.py",
+    "scripts/pr_controller.py",
+    "scripts/pr_delivery.py",
+    "scripts/pr_follow_ups.py",
+    "scripts/pr_github.py",
+    "scripts/pr_policy.py",
+    "scripts/pr_service.py",
+    "scripts/pr_settings.py",
+    "tests/test_pr_delivery.py",
+)
+
+
+def test_pr_377_selects_delivery_only(repository: Path) -> None:
+    base = commit(repository, {".gitignore": "CURRENT_TASK.md\n"})
+    commit(
+        repository,
+        {
+            **dict.fromkeys(PR_377, "fixture\n"),
+            ".gitignore": "CURRENT_TASK.md\nCURRENT_TASK_2.md\n",
+            "infrastructure/release/operations/autonomous-pr-delivery.json": json.dumps(
+                {"version": 1, "classification": "NONE", "operations": []}
+            ),
+        },
+    )
+    result = classify(repository, base)
+    assert result["reason"] == "delivery-policy"
+    assert json.loads(result["plan"]) == ["policy"]
+    assert verify(job_results(result), result)
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("README.md", set()),
+        ("AGENTS.md", {"policy"}),
+        (".github/workflows/ci-performance.yml", {"policy"}),
+        ("scripts/ci_performance.py", {"policy"}),
+        (".github/workflows/ci.yml", FULL),
+        (".github/actions/setup-python/action.yml", FULL),
+        ("schemas/contracts/score.json", FULL),
+        ("scripts/release_agent.py", FULL),
+        ("infrastructure/migrations/999999_change.sql", FULL),
+        ("rust/simulation/src/lib.rs", {"rust"}),
+        ("web/lib/example.test.ts", {"frontend"}),
+        ("web/e2e/resolution-decisions.spec.ts", FRONTEND),
+    ],
+)
+def test_exact_main_merge_selects_fresh_jobs(
+    repository: Path, path: str, expected: set[str]
+) -> None:
+    base = commit(repository, {"README.md": "# Base\n"})
+    subprocess.run(["git", "switch", "-qc", "topic"], cwd=repository, check=True)
+    topic = commit(repository, {path: "change\n"})
+    subprocess.run(["git", "switch", "--detach", base], cwd=repository, check=True)
+    subprocess.run(
+        ["git", "merge", "-q", "--no-ff", "--no-edit", topic], cwd=repository, check=True
+    )
+    outputs = classify(repository, base, "main")
+    assert outputs["sha"] != topic
+    assert outputs["base"] == base
+    assert set(json.loads(outputs["plan"])) == expected
+    assert verify(job_results(outputs), outputs)
+
+
+@pytest.mark.parametrize("introduced", [False, True])
+def test_runtime_script_caller_change_requires_full_ci(repository: Path, introduced: bool) -> None:
+    research = "scripts/run_match_analysis.py"
+    entrypoint = "go/api/internal/app/admin.go"
+    as_before = 'const script = "scripts/runtime.py"\n' if not introduced else "package app\n"
+    base = commit(
+        repository,
+        {
+            entrypoint: as_before,
+            "scripts/runtime.py": "from scripts import run_match_analysis\n",
+            research: "x = 1\n",
+        },
+    )
+    commit(
+        repository,
+        {
+            entrypoint: 'const script = "scripts/runtime.py"\n' if introduced else "package app\n",
+            research: "x = 2\n",
+        },
+    )
+    assert json.loads(classify(repository, base)["plan"]) == sorted(FULL)
+
+
+def test_non_prose_rename_and_symlink_fail_closed(repository: Path) -> None:
+    base = commit(repository, {"rust/simulation/src/old.rs": "fixture\n"})
+    renamed = commit(
+        repository,
+        {
+            "rust/simulation/src/old.rs": None,
+            "rust/simulation/src/new.rs": "fixture\n",
+        },
+    )
+    assert json.loads(classify(repository, base)["plan"]) == sorted(FULL)
+    target = repository / "rust/simulation/src/link.rs"
+    target.symlink_to("new.rs")
+    subprocess.run(["git", "add", str(target)], cwd=repository, check=True)
+    subprocess.run(["git", "commit", "-qm", "Link"], cwd=repository, check=True)
+    assert json.loads(classify(repository, renamed)["plan"]) == sorted(FULL)
+
+
+def test_workflow_requires_the_complete_same_run_plan() -> None:
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    gate = workflow.split("\n  check:\n", 1)[1]
+    needs = re.search(r"needs: \[([^\n]+)\]", gate)
+    assert needs is not None
+    assert set(needs[1].split(", ")) == JOBS | {"changes"}
+    assert "Scheduled verification' || 'Deterministic checks" in gate
+    assert "uses: ./.github/actions/ci-comparison" in gate
+    assert "run: python3 -m scripts.check_ci_plan" in gate
+    assert "CI_NEEDS: ${{ toJSON(needs) }}" in gate
+
+
+def test_privileged_delivery_workflow_is_only_a_signal() -> None:
+    workflow = (ROOT / ".github/workflows/pr-delivery-events.yml").read_text()
+    assert re.search(r"^permissions: \{\}$", workflow, re.MULTILINE)
+    job = workflow.split("\njobs:\n", 1)[1]
+    assert re.findall(r"^  (\S+):$", job, re.MULTILINE) == ["signal"]
+    steps = job.split("    steps:\n", 1)[1]
+    assert steps.strip() == '- run: "true"'
+    assert not re.search(r"\$\{\{|^\s*(?:env|uses|secrets|container|services):", job, re.MULTILINE)
+
+
+def test_external_workflow_and_action_refs_are_pinned() -> None:
+    for directory in (ROOT / ".github/workflows", ROOT / ".github/actions"):
+        for path in directory.rglob("*.yml"):
+            targets = re.findall(r"^\s*(?:-\s+)?uses:\s*([^\s#]+)", path.read_text(), re.MULTILINE)
+            for target in targets:
+                assert target.startswith("./") or re.fullmatch(r"[^@]+@[a-f0-9]{40}", target), (
+                    path,
+                    target,
+                )
+
+
+def test_makefile_operating_dependent_keeps_full_ci(repository: Path) -> None:
+    original = MAKEFILE + "\noperating-task: build-rust\n\t@./scripts/prepare_release.sh\n"
+    base = commit(repository, {"Makefile": original})
+    commit(
+        repository,
+        {
+            "Makefile": original.replace(
+                "cargo build --workspace", "cargo build --locked --workspace"
+            )
+        },
+    )
+    assert json.loads(classify(repository, base)["plan"]) == sorted(FULL)
+
+
+def test_integration_file_ownership_needs_both_revisions(repository: Path) -> None:
+    path = "tests/integration/test_team_merge.py"
+    manifest = "scripts/storage-integration-tests.txt"
+    base = commit(repository, {path: "x = 1\n", manifest: f"identity {path}\n"})
+    stable = commit(repository, {path: "x = 2\n"})
+    assert set(json.loads(classify(repository, base)["plan"])) == {
+        "policy",
+        "storage-identity",
+        "go",
+    }
+    commit(repository, {path: "x = 3\n", manifest: f"recovery {path}\n"})
+    assert json.loads(classify(repository, stable)["plan"]) == sorted(FULL)

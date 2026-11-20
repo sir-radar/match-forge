@@ -1,59 +1,62 @@
 # Continuous integration
 
 The [CI workflow](../.github/workflows/ci.yml) runs on pull requests, pushes to
-`main`, and weekly. Only newer revisions of the same pull request supersede a
-run. Every run checks documentation hygiene. Pull requests and pushes also
-check diff whitespace when GitHub supplies the comparison commit.
-Pull request routing and migration safety compare the checked-out merge preview
-with its first parent. Push checks use the previous `main` commit.
+`main`, and weekly. Only newer revisions of the same PR supersede a run. The
+classifier checks documentation, shell syntax where applicable, migration
+release safety, and the operation declaration. The comparison is between the
+two exact Git trees: the merge preview and its first parent for PRs, and the
+event's previous and current commits for pushes.
 
-| PR change | Required checks |
-| --- | --- |
-| Prose or unreferenced documentation JSON | Documentation and diff only |
-| Python unit tests, normalization, or report formatting | Python format, lint, types, project status, package, dependency audit, and branch coverage |
-| Pure Dixon–Coles code or either numerical test module | Python checks including the full numerical tests |
-| Other Python source | Python, the Go integration build, storage, and live browser checks. Forecasting, dataset, and temporal changes also run the full numerical tests. |
-| Go HTTP limits | Go format, lint, unit tests, build, database-backed serving tests, and API smoke checks |
-| Go linter configuration | Go checks |
-| Other Go tests | Go and storage checks |
-| Other Go API source or Go dependencies | Go, storage, and frontend checks including live browser scenarios |
-| Rust source or workspace/toolchain files | Rust format, Clippy, tests, and build |
-| Next.js pages, components, styles, and ordinary frontend tests | Frontend lint, types, dependency audit, unit tests, build, standalone Chromium and WebKit, and accessibility checks |
-| Frontend API adapters, live-browser fixtures, dependency files, and runtime configuration | Frontend checks, the Go integration build, and live Chromium scenarios |
-| Release-agent decision modules (`release_agent`, `release_preflight`, `release_risk`, `release_sql`) | Python checks, the Go integration build, and storage integration including the release preflight tests |
-| Research, evaluation and audit scripts, and local developer or reporting tools | Python checks |
-| Makefile recipes of language-scoped targets | That component's checks; `build-go` adds storage and live checks |
-| Migrations, shared contracts/data, storage/backup/recovery code, deployment entrypoints and release environment, CI/build infrastructure, other Makefile changes, Python dependency changes, integration harness, uncertain paths or missing comparison commit | Full cross-component verification |
+| Changed input | Direct and downstream consumers | Required jobs |
+| --- | --- | --- |
+| Prose, documentation JSON unreferenced in both revisions, new valid `NONE` release declaration | Documentation and release declaration validators | Baseline checks |
+| `AGENTS.md`, delivery controller, reconciler signal, review schema, review tests, narrowly scoped local task ignore rules | Local delivery service, review validation, Follow-Up Gate | CI and delivery policy |
+| CI performance report and workflow, selector regression tests | Actions reporting and CI policy | CI and delivery policy |
+| Required workflow, aggregate, unclassified or pinned action change | CI policy and potentially every consumer | Full CI including workflow lint and gate tests |
+| Python unit tests, normalization, reports, approved research and local scripts | Python package, unit tests and coverage | Python without the long numerical regressions |
+| Isolated numerical modules and tests | Dixon–Coles and market model regressions | Python including numerical regressions |
+| Forecast, dataset and temporal code | Worker, stored state, API and browser | Python including numerical, Go build, storage and live/browser checks |
+| Other Python runtime code | Workers and persisted state consumed by Go and the web | Python, Go build, storage and live/browser checks |
+| Go HTTP limits | Local HTTP server, readiness and serving contracts | Go and isolated PostgreSQL/Redis serving smoke and tests |
+| Go tooling and independent tests | Go linters and unit tests, with DB checks for tests outside the HTTP-limit scope | Go, plus storage where applicable |
+| Shared Go API | Go serving/storage, downstream web API and live browser | Go, storage and frontend/browser/live |
+| Rust workspace | Cargo, Clippy and deterministic simulation | Rust |
+| Frontend unit and lint tooling | TypeScript, lint, unit test and production build | Frontend |
+| Next.js pages, components, styles and standalone browser specs | Next build and public/admin UI | Frontend and standalone Chromium, WebKit and accessibility |
+| Frontend live contracts, live browser specs, dependency and runtime configuration | Next build, browser scenarios and real Go API | Frontend, standalone browser, Go build and live integration |
+| Existing identity, feature or live integration test file | Stable manifest owner in both revisions | Delivery policy and the owning profile with its prerequisites |
+| Release-agent decision modules | Preflight classification, isolated recovery, real backup/restore | Python, Go build and release/recovery |
+| Migrations, backup, destructive/storage operations, deploy entrypoints, shared contracts or lockfile uncertainty | Release agent, database, workers, integration and deployed runtime | Full CI |
+| Makefile | Changed targets and their static dependents in both revisions | Owner union for known leaf targets. Global, operational, aggregate changes or uncertain parses run full CI |
+| Unknown paths, unavailable comparisons, non-prose deletions, renames or type changes | Unproven dependencies | Full CI |
 
-The [classifier](../.github/scripts/classify-changes.sh) takes the union for
-multi-component diffs. It checks both sides of renames and deletions.
-Versioned schemas, project status, decisions discovered by glob, contract and
-evaluation inputs, and documentation JSON referenced from either revision
-trigger full CI. When a tool constructs an input filename, register the path
-pattern in the classifier. Unknown paths run full CI.
+The [classifier](../.github/scripts/classify-changes.sh) unions the scopes of
+mixed changes. It traces script consumers from Go, Python application source,
+the web, Compose, infrastructure and integration tests through references in
+both Git revisions. Entry points with constructed names, unregistered scripts,
+shared contracts, project status and decision/evaluation inputs are
+conservative. Extend the classifier and its fixtures before making a narrow
+route depend on a new dynamically constructed path.
 
-Scripts are classified by who calls them. A script reached from Go, the web
-app, deployment configuration or integration tests, directly or through other
-scripts, keeps at least the Python, Go and storage checks; the regression
-tests fail if a script in that set is classified more narrowly. Backup,
-recovery, deployment entrypoints (`prepare_release.sh`, `start_release.sh`,
-`release_service.sh`, `run_release_agent.sh`), the release environment and
-schema guard, toolchain and harness scripts, and any script not listed run
-full CI. [The Makefile classifier](../.github/scripts/classify_makefile.py)
-compares the changed targets of both revisions. Global variables, directives,
-aggregate and operational targets, new or unknown targets, and an added or
-removed Makefile run full CI, as does any failure of the helper itself.
-Release safety checks run in the classifier job on every pull request
-regardless of the selected plan.
+The classification summary records each changed path, its owner and the
+selected jobs, plus the policy version and compared SHAs. To reproduce a plan,
+check out the run's tested Git object and run:
 
-Every push to `main`, including a docs-only push, runs every release check.
-The release agent waits for `Deterministic checks` on the merged commit. It
-requires success; an absent, failed, or cancelled check cannot authorize a
-release. Merging remains the only deployment authorization. The weekly run
-also exercises PITR, retention, interrupted expiration, and archive failure
-in a networkless PostgreSQL/pgBackRest container without host mounts. Its
-aggregate check is named `Scheduled verification` so it cannot satisfy the
-release gate on the same SHA.
+```sh
+bash .github/scripts/classify-changes.sh BASE_SHA pr --explain
+```
+
+A push with exactly one two-parent merge whose first parent matches the event's
+`before` may use the same path selection. The jobs run again on the **actual
+merge SHA**, with a fresh `Deterministic checks` result. The branch's strict
+up-to-date rule and merge previews provide pre-merge evidence. PR success is
+never transferred to a different commit. Missing comparisons, a push that
+doesn't match the expected merge shape, CI gate changes, and release/recovery
+changes require full CI. If the comparison cannot be read, the migration gate
+also blocks the push from authorizing a release. The release agent reads only the latest
+completed push run for the exact merge SHA. The weekly full run also exercises
+PITR, retention and archive failure in networkless disposable PostgreSQL.
+Its result is named `Scheduled verification`.
 
 ## Autonomous PR delivery
 
@@ -295,7 +298,7 @@ from the current main commit when updating the controller itself.
 
 Both browser paths use the same digest-pinned Playwright image. Update both
 image references when changing the version locked in `web/pnpm-lock.yaml`.
-The standalone job runs Chromium and WebKit inside the image. The live
+The standalone browser job runs Chromium and WebKit inside the image. The live
 integration shard runs its database and Next.js test servers on the runner
 and connects to the image's Chromium through a loopback-only Playwright
 server. The live job reuses the locked package install and pnpm store cache.
@@ -314,37 +317,44 @@ Track the live job's `Start pinned Playwright browser server` step and total
 live job time across repeated runs. Registry availability and cold image pulls
 remain part of the startup cost.
 
-The aggregate lists planned and observed results and why the plan was selected.
-Every selected job must succeed. Missing results, unexpected jobs, and invalid
-full plans fail the check. The coverage floor stays at 67%. The fast Python
-suite includes the fixed censored-grid cases and deterministic model
-regressions. For full Python runs, the ordinary and numerical suites run
-concurrently on one runner and must both pass before their coverage is combined.
-The numerical suite retains three real fits and all 60 Hypothesis examples.
-Use `make test-coverage` to run both locally or set
-`PYTEST_ADDOPTS='-m "not numerical"'` to run the fast suite.
+The aggregate independently recalculates the selection from the event and
+checkout. It requires an exact match to the classifier outputs and the
+declared workflow dependencies. Every selected job must finish successfully.
+The gate rejects missing results, unexpected execution and unexpected skips.
+The Python branch coverage floor is 67%. In full runs, the ordinary and
+numerical suites run concurrently and both must succeed before coverage is
+combined. The numerical suite keeps all existing fits and property tests.
 
-[The integration test list](../scripts/storage-integration-tests.txt) assigns
-each Python file exactly once. One storage runner executes the storage files,
-including recovery, backup, and stress tests. It retains the Go database and
-Redis checks and starts the API against a fresh disposable database for its
-smoke test. The live job uses a separate stack and runs the eight files
-that launch Chromium against a real API. Both jobs replay migrations twice to
-verify idempotence and remove their own Compose volumes. The focused Go serving
-job uses the existing API smoke harness with its own database and runs the
-database-backed Go serving tests. When storage is selected, it already covers
-that serving group and the smoke check.
+[The integration test manifest](../scripts/storage-integration-tests.txt)
+assigns every Python integration file once.
 
-Standalone Chromium and WebKit run where the frontend was built and reuse its
-installed dependencies. The job uses the official Playwright Linux image
-with a pinned digest so it can run both engines with their system dependencies
-preinstalled. Update the image version and digest when the lockfile's
-Playwright version changes. The frontend archives its build when the live job needs
-it. Go similarly packages the binaries and Goose only for integration consumers.
-Artifacts are scoped to the workflow run. Dependency advisory artifacts for
-Python and the frontend are retained for seven days. Lock-keyed uv, Go, Rust,
-and pnpm caches remain in use. For local verification, run
-`make check integration web-e2e` with a disposable Compose stack.
+| Profile | Coverage |
+| --- | --- |
+| Core (`critical` and `feature`) | Migration behavior, canonical storage and database invariants, ingestion and service-state fixtures, storage/Redis Go tests, isolated API smoke and Go serving |
+| Identity and history (`identity`) | Identity, reconciliation, historical acquisition and qualifications |
+| Release and recovery (`recovery`) | PostgreSQL and Restic backups/restores, release preflight, retention and destructive storage operations |
+| Live (`live`) | Real-API Chromium and PostgreSQL-backed browser/contract tests |
+
+Each runner owns its Compose project and a token-verified disposable database.
+The Python integration runner replays migrations twice. Test groups using
+shared tables remain serial within each runner. Form-policy tests migrate one
+empty disposable template and use a separate clone per test. The isolation
+guard verifies ownership before cloning. The release/recovery job
+installs checksum-pinned Restic and runs the existing real release rehearsal
+in addition to the recovery manifest. They cover different entrypoints:
+release-agent continuation and artifact verification versus storage recovery
+and lifecycle invariants. `make integration` still covers all manifest groups.
+Use the dedicated disposable environment described in
+[Testing](testing.md).
+
+Frontend compile/type/lint/unit/build runs on the hosted runner. The
+standalone Chromium/WebKit and live Chromium jobs consume the same
+revision-bound Next build in parallel with one another. Standalone tests
+still run accessibility checks. Both browser paths use the same digest-pinned
+Playwright image. Go packages tests' binaries and Goose only when an
+integration job needs them. Go cache fallback keys include lockfile and
+toolchain inputs. Caches and same-run artifacts provide build inputs, never
+test results. Advisory artifacts are retained for seven days.
 
 The authoritative `make sprint2-evaluate` remains separate. CI does not change
 the retained Sprint 2 `FAIL` or authorize Phase 3.
@@ -443,6 +453,37 @@ branch coverage and 50 standalone browser tests with the same 26 skips.
 The new timings show that storage and serving integration are still the
 longest job. Its slowest tests exercise query cancellation, identity
 qualification at scale, and a full recovery into an isolated database.
+
+## Issue #378 baseline
+
+The 30 most recent completed CI runs in the November 20 audit included 18
+successes, seven failures and five cancellations. Nine successful main runs
+had a median wall time of 912s and median runner time of 1,749s. The two
+successful documentation PR runs finished in 30s and 34s. Successful storage
+jobs across the sample had a median of 782s and p95 of 1,142s. Python was
+272s/633s, frontend with standalone browsers was 297s/520s, Go was 73.5s/195s,
+and Rust was 26s/62s. The median longest runner queue for main was 3s.
+Storage, rather than runner allocation, was the critical path in the
+successful full runs.
+
+[PR #377](https://github.com/sir-radar/match-forge/actions/runs/44686829034)
+took 1,287s wall and 2,481 runner-seconds with the old full selection.
+[Another main sample](https://github.com/sir-radar/match-forge/actions/runs/44686019810)
+shows 1,082s in storage alone. These examples are individual observations.
+
+To compare observed hosted runs with the same path ownership and cache
+conditions, use the individual run table:
+
+```sh
+python3 scripts/ci_performance.py --repo sir-radar/match-forge \
+  --baseline-run BASELINE_RUN_ID --candidate-run CANDIDATE_RUN_ID
+```
+
+The release-agent ledger can optionally supply verified merge-to-healthy
+timestamps with `--release-state /path/to/state.json`. The report reads the
+file and does not contact the database. It uses the verified service time,
+including releases delivered together. GitHub runner timestamps alone cannot
+measure local deployment.
 
 ## Monitor and investigate
 
