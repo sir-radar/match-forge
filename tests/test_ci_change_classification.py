@@ -16,7 +16,10 @@ FRONTEND = WEB_UI | {"go", "live"}
 
 
 @pytest.fixture
-def repository(tmp_path: Path) -> Path:
+def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    # These Git fixtures have independent history from the Actions checkout.
+    monkeypatch.delenv("GITHUB_SHA", raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     subprocess.run(["git", "init", "-q", tmp_path], check=True)
     subprocess.run(
         ["git", "config", "user.email", "ci-test@example.invalid"], cwd=tmp_path, check=True
@@ -115,6 +118,29 @@ def test_ci_classifies_changed_json(
 
     result = classify(repository, base)
     assert set(json.loads(result["plan"])) == (FULL if full_ci else set())
+
+
+def test_ci_rejects_a_checkout_other_than_the_workflow_sha(
+    repository: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = commit(repository, {"README.md": "# Base\n"})
+    head = commit(repository, {"README.md": "# Update\n"})
+
+    monkeypatch.setenv("GITHUB_SHA", head)
+    assert classify(repository, base)["sha"] == head
+
+    monkeypatch.setenv("GITHUB_SHA", base)
+    result = subprocess.run(
+        ["bash", CLASSIFIER, base],
+        cwd=repository,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert not result.stdout
+    assert "CI checkout does not match the workflow SHA" in result.stderr
 
 
 def test_ci_checks_whitespace_for_documentation_json(repository: Path) -> None:
