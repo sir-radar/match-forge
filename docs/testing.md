@@ -193,6 +193,9 @@ ingest
 
 Do not make external live provider availability a requirement for deterministic tests unless explicitly defined.
 
+For changes to autonomous PR delivery, run `uv run --locked pytest -q tests/test_pr_delivery.py`.
+For a live rollout, confirm the required App check in shadow mode, then verify an automated merge and the release agent's exact deployment checkpoint. See [the delivery runbook](ci.md#autonomous-pr-delivery).
+
 ## Historical modelling leakage tests
 
 Any implementation affecting historical modelling must test relevant cases:
