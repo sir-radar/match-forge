@@ -55,6 +55,106 @@ in a networkless PostgreSQL/pgBackRest container without host mounts. Its
 aggregate check is named `Scheduled verification` so it cannot satisfy the
 release gate on the same SHA.
 
+## Autonomous PR delivery
+
+The [local delivery service](../scripts/pr_service.py) uses a private GitHub
+App installed only on MatchForge. The PEM is owner-only under
+`.local/pr-delivery/`, outside Git and GitHub Actions. The service mints
+short-lived, repository-scoped tokens separately for reading, publishing checks,
+writing Issues, and branch mutation. The [GitHub signal workflow](../.github/workflows/pr-delivery-events.yml)
+runs without checkout, secrets or token privileges. The service polls for
+signals and reconciles periodically if events are delayed.
+
+The main ruleset requires strict `Deterministic checks` from GitHub Actions and
+`MatchForge Follow-Up Gate` from the App. A separate update rule allows the App
+to update main only through a PR. The protection ruleset has no bypass actors.
+Merge commits preserve the existing release agent's provenance. The controller
+uses a conditional merge API call after re-reading the current head, base,
+required checks, active policy and mutable evidence. GitHub enforces branch
+protection again. The controller cancels native auto-merge requests because
+those requests cannot re-check mutable Issue and approval evidence at merge
+time. Ordinary CI and the release agent continue using their existing checks.
+
+A serialized cycle attempts at most one merge or stale-branch update. It gives
+priority to ready, current PRs and waits for in-flight integration CI. An
+upstream-only merge preserves an assessment only when its first-parent
+history and exact before/after blob IDs and file modes match. An overlap,
+direct implementation commit or changed patch needs a new assessment.
+Conflicts remain visible in the gate with affected paths and recovery steps.
+
+Every follow-up keeps a stable obligation fingerprint and PR/head sources.
+The App retains Issue and notification records across retries. Critical records
+include an implementation prompt and mention the owner once per escalation.
+`BEFORE_MERGE` and `BEFORE_DEPLOYMENT` block merge until verified completion.
+The release path supplies no general-purpose pre-deployment Issue gate.
+Non-blocking and after-deployment Issues remain open until evidence is
+published. The service reads operation milestones from the existing release
+agent state and checks the source PR and exact merge. Completed registered
+operations can close their bound Issue. Failed or blocked operations create or
+update an Issue. The service never executes an operation from an Issue.
+
+### Install and verify
+
+Register a private App for this repository with Actions read and Checks,
+Contents, Issues and Pull requests write. Save the key as `app.pem` and
+`{"id":123,"slug":"app-slug"}` as `app.json` under the local state directory.
+Both files require owner-only permissions. Install a public key for independent
+owner decisions as `owner-approval.pub` in that directory. The owner keeps its
+private signing capability separate from the agent's normal GitHub credential.
+An absent key blocks high-risk decisions.
+
+After the code is merged to main, run the following from a task worktree with
+the repository's locked Python environment. `delivery_state`, `release_state`
+and `trusted_python` are absolute paths to the delivery state directory,
+release-agent `state.json` and a persistent Python executable with the locked
+dependencies installed.
+
+```sh
+uv run --locked python -m scripts.pr_settings --state "$delivery_state"
+uv run --locked python -m scripts.install_pr_delivery --state "$delivery_state"   --release-state "$release_state" --python "$trusted_python"
+```
+
+The installation copies code from the exact remote main commit into local state
+and runs it independently through `launchd`. In shadow mode, exercise missing
+and invalid assessments and read back a successful check from the App on a
+real reviewed head. When the success is verified, activate and read back the
+repository settings and rulesets:
+
+```sh
+uv run --locked python -m scripts.pr_settings --state "$delivery_state"   --activate-after-shadow "$verified_head"
+```
+
+High-risk work needs a detached SSH signature over the exact PR, head and
+base. Generate the message with the following command. Have the owner sign
+the resulting file with `ssh-keygen -Y sign -n matchforge-delivery -f "$owner_key"`.
+Publish a PR comment with `<!-- matchforge-owner-decision:v1 -->` on its first
+line followed immediately by the armored signature.
+
+```sh
+printf 'matchforge-delivery/v1\nsir-radar/match-forge\napprove\n%s\n%s\n%s\n'   "$pr_number" "$head_sha" "$main_sha" > "$decision_file"
+```
+
+To attest Issue completion, use the same signature namespace and sign the four
+payload lines after the initial version and repository lines. The remaining
+lines are `complete`, Issue number, obligation fingerprint and HTTPS evidence
+URL, each terminated by a newline. Publish a comment as the owner with
+`<!-- matchforge-completion:v1 -->`, the URL, and the armored signature.
+Evidence can include a verified release or operation record.
+
+### Pause and recover
+
+Create `pause` in the delivery state directory for a global stop. Apply the
+`matchforge:pause` label to a PR for a per-PR stop. The service continues
+recording evidence and cancels any armed native request. For an emergency
+during a request already in flight, disable repository auto-merge and inspect
+GitHub's final state before resuming. The file `settings-before.json` holds the
+original repository settings and rulesets for comparison. To recover a partial
+activation, keep the pause file and rerun activation after reconciling the
+settings snapshot with current GitHub state. Never restore always-bypass entries
+or remove required checks as a recovery shortcut. Resume by removing the pause
+file after rules and credentials read back correctly. Reinstall trusted code
+from the current main commit when updating the controller itself.
+
 Both browser paths use the same digest-pinned Playwright image. Update both
 image references when changing the version locked in `web/pnpm-lock.yaml`.
 The standalone job runs Chromium and WebKit inside the image. The live
