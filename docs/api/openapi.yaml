@@ -297,6 +297,18 @@ paths:
         '403': { $ref: '#/components/responses/AdminDenied' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /v1/admin/owner-session:
+    get:
+      operationId: checkOwnerSession
+      summary: Revalidate an existing owner session before a separate passkey ceremony
+      security: [ { AdminBrowserOrigin: [] } ]
+      parameters:
+        - name: X-MatchForge-Owner-Session
+          in: header
+          required: true
+          schema: { type: string, maxLength: 256 }
+      responses:
+        '204': { description: Active owner session }
+        '403': { description: Owner session expired or failed verification }
     post:
       operationId: startOwnerSession
       summary: Exchange the owner credential for a 15-minute session token scoped to external-source owner actions
