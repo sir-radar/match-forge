@@ -28,7 +28,16 @@ from football.product.external_predictions import settle_external_predictions
 from football.product.fixture_reconciliation import reconcile_product_fixtures
 from football.product.history_requests import HistoryDeferred
 from football.product.operational_provider_sync import OperationalProviderSync
-from football.product.operational_support import FixtureObservation, SyncCounts
+from football.product.operational_support import (
+    IDENTITY_CONFLICT as IDENTITY_CONFLICT,
+)
+from football.product.operational_support import (
+    IDENTITY_CONFLICT_BLOCKED as IDENTITY_CONFLICT_BLOCKED,
+)
+from football.product.operational_support import (
+    FixtureObservation,
+    SyncCounts,
+)
 from football.product.sync_support import _api_football_score_basis, _mapping
 from football.providers.base import ProviderFetchError
 from football.providers.fotmob import FotmobResponse
@@ -920,10 +929,6 @@ def _explain_declined_replay(sync: OperationalProviderSync, source: tuple[Any, .
         return "PROVIDER_ENTITIES_UNTRUSTED: team or competition mapping not admitted"
     sync.connection.commit()
     return "IDENTITY_UNRESOLVED: retained evidence did not resolve to one verified fixture"
-
-
-IDENTITY_CONFLICT = "unresolved canonical fixture identity conflict at team/timestamp"
-IDENTITY_CONFLICT_BLOCKED = "IDENTITY_CONFLICT_BLOCKED"
 
 
 def retained_replay_identity_refused(detail: str | None) -> bool:

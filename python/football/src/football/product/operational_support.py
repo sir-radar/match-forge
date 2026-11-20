@@ -31,6 +31,9 @@ from football.providers.pitchapi import (
 
 FixtureObservation = FotmobLiveScore | PitchApiFixture
 
+IDENTITY_CONFLICT = "unresolved canonical fixture identity conflict at team/timestamp"
+IDENTITY_CONFLICT_BLOCKED = "IDENTITY_CONFLICT_BLOCKED"
+
 
 @dataclass(slots=True)
 class SyncCounts:
@@ -48,6 +51,7 @@ class SyncCounts:
     canonical_fixtures_created: int = 0
     history_inserted: int = 0
     stored_observations_reconciled: int = 0
+    deferred_reasons: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -60,7 +64,8 @@ class SyncCounts:
             "skipped": self.skipped,
             "unmatched": self.unmatched,
             "failed": self.failed,
-            "failure_reasons": self.failure_reasons,
+            "failure_reasons": self.failure_reasons.copy(),
+            "deferred_reasons": self.deferred_reasons.copy(),
             "resources": self.resources,
             "canonical_fixtures_created": self.canonical_fixtures_created,
             "history_inserted": self.history_inserted,
@@ -69,10 +74,14 @@ class SyncCounts:
 
     def add(self, other: SyncCounts) -> None:
         for name, value in other.to_dict().items():
-            if name != "failure_reasons":
+            if name not in {"failure_reasons", "deferred_reasons"}:
                 setattr(self, name, getattr(self, name) + value)
-        for reason, count in other.failure_reasons.items():
-            self.failure_reasons[reason] = self.failure_reasons.get(reason, 0) + count
+        for reasons, incoming in (
+            (self.failure_reasons, other.failure_reasons),
+            (self.deferred_reasons, other.deferred_reasons),
+        ):
+            for reason, count in incoming.items():
+                reasons[reason] = reasons.get(reason, 0) + count
 
 
 @dataclass(frozen=True, slots=True)
