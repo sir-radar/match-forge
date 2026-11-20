@@ -1,6 +1,15 @@
 {
   "contract": "ProjectStatusV2",
-  "updated_at": "2026-11-17T03:45:59Z",
+  "updated_at": "2026-11-20T05:59:52Z",
+  "official_source_federation": {
+    "programme": "MATCHFORGE_OFFICIAL_SOURCE_FEDERATION_V1",
+    "status": "IN_PROGRESS",
+    "active_group": 1,
+    "gate_g1": "IN_PROGRESS",
+    "evidence_ref": "docs/evidence/official-source-federation-foundation-2026-11-20.json",
+    "catalog_ref": "config/official-source-catalog.json",
+    "operating_sources": 0
+  },
   "unified_architecture_investigation": {
     "status": "PASS_WITH_WARNINGS",
     "scope": "CURRENT_TASK.md revision 3; architecture investigation/planning only",

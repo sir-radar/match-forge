@@ -104,6 +104,36 @@ newly corroborated data as a replacement for a missing, checksum-registered
 original. Prioritize data that measurably improves eligible football history and
 forecast readiness; never weaken qualification gates to improve status counts.
 
+## Official publisher discovery
+
+The [official source catalogue](../config/official-source-catalog.json) records
+publisher websites, competition scopes, discovery evidence and reasons a route
+is inactive. Run `uv run --locked python -m scripts.official_source_catalog` to validate and list
+the catalogue. Use `--publisher CODE` to inspect one publisher. Update the entry
+when the organizer, endpoint, published restrictions or evidence changes.
+A reachable page establishes only what the inspection captured. Review
+acquisition rights, request limits, season coverage, identifiers and score
+semantics before integrating a route.
+
+Discovery does not register a runtime provider or schedule requests. Integrated
+providers use the existing provider registration, competition mappings,
+resource capabilities and history scope checkpoints. Store fetched bytes and
+lineage through the immutable snapshot and resource paths below. Use trusted
+native mappings and the existing result recovery path for any future verified
+results. The external prediction source registry tracks a different kind of
+publication and supplies no result authority.
+
+For coverage and discrepancy review, run the
+[competition-season census](../scripts/identity/official-source-baseline.sql)
+against the verified target in a read-only session. It returns one JSON object
+per line. Keep detailed output under `.local/tmp/`. The
+[global integrity census](../scripts/identity/global-data-integrity-census.sql)
+reports provider budget and observation totals. The
+[result recovery and duplicate audits](cli.md#operational-sync) supply more
+detail for individual cases. Counts cover the recorded population at the
+transaction time. A source disagreement or candidate identity needs evidence
+review before correction.
+
 ## WhoScored historical requests
 
 `WhoScoredSource.season` accepts the native region, tournament, season and slug
