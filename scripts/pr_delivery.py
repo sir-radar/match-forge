@@ -1,0 +1,210 @@
+"""Prepare, persist, and publish an agent's pre-opening PR assessment."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlencode
+
+from scripts.pr_assessment import (
+    MAIN,
+    REPOSITORY,
+    Blocked,
+    clock,
+    comment_body,
+    read_assessment,
+    require_complete,
+)
+from scripts.pr_policy import GitTree
+
+LOCAL = Path(".local/pr-delivery")
+SYNC = LOCAL / "sync.json"
+PREPARED = LOCAL / "assessment.json"
+
+
+def run(*args: str, input_text: str | None = None) -> str:
+    result = subprocess.run(args, input=input_text, text=True, stdout=subprocess.PIPE, check=True)
+    return result.stdout.strip()
+
+
+def anchor() -> tuple[str, str]:
+    branch = run("git", "branch", "--show-current")
+    if branch in {"", MAIN} or not Path(".git").is_file():
+        raise Blocked("Use a dedicated task branch in its linked worktree.")
+    if run("git", "status", "--porcelain"):
+        raise Blocked("Commit the task and resolve conflicts before continuing.")
+    return branch, run("git", "rev-parse", "HEAD")
+
+
+def save(path: Path, record: dict[str, Any]) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    staging = path.with_suffix(".tmp")
+    with staging.open("w") as file:
+        file.write(json.dumps(record, indent=2) + "\n")
+    staging.replace(path)
+
+
+def load(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        raise Blocked(f"Missing {path}. Resume from the preceding delivery step.")
+    return dict(json.loads(path.read_text()))
+
+
+def sync() -> None:
+    branch, head = anchor()
+    if SYNC.exists():
+        state = load(SYNC)
+        if state["branch"] != branch:
+            raise Blocked("The saved synchronization belongs to a different task branch.")
+    else:
+        run("git", "fetch", "origin", MAIN)
+        state = {"branch": branch, "base_sha": run("git", "rev-parse", "FETCH_HEAD"), "start": head}
+        save(SYNC, state)
+    base = state["base_sha"]
+    if GitTree(Path.cwd()).merge_base(head, base) != base:
+        run("git", "merge", "--no-edit", base)
+    print(f"Base {base}; review final head {run('git', 'rev-parse', 'HEAD')}.")
+
+
+def validate_local(path: Path) -> dict[str, Any]:
+    branch, head = anchor()
+    review = read_assessment(path.read_text())
+    require_complete(review)
+    if (review["branch"], review["head_sha"]) != (branch, head):
+        raise Blocked("The assessment must match the exact local branch and head.")
+    base = review["base_sha"]
+    tree = GitTree(Path.cwd())
+    if tree.merge_base(head, base) != base or tree.risk(base, head) != review["risk"]:
+        raise Blocked("Confirm the reviewed base and computed risk before publishing.")
+    return review
+
+
+def prepare(path: Path) -> None:
+    review = validate_local(path)
+    expected = load(SYNC)
+    if (review["branch"], review["base_sha"]) != (expected["branch"], expected["base_sha"]):
+        raise Blocked("The final assessment must reference the successfully fetched main.")
+    save(PREPARED, review)
+    print(f"Prepared review for {review['head_sha']} in {PREPARED}.")
+
+
+def github(*args: str, input_text: str | None = None) -> Any:
+    response = run("gh", "api", *args, input_text=input_text)
+    return json.loads(response)
+
+
+def check_author(review: dict[str, Any]) -> dict[str, Any]:
+    actor = dict(github("user"))
+    if actor["login"].lower() != review["agent"]["github_login"].lower():
+        raise Blocked("Authenticate GitHub CLI as the assessed PR author.")
+    return actor
+
+
+def publish(
+    pull: dict[str, Any], review: dict[str, Any], actor: dict[str, Any], *, opening: bool
+) -> None:
+    if (pull["state"], pull["draft"], pull["base"]["ref"]) != ("open", False, MAIN):
+        raise Blocked("Publication requires an open, ready PR against main.")
+    if (pull["head"]["ref"], pull["head"]["sha"], pull["user"]["id"]) != (
+        review["branch"],
+        review["head_sha"],
+        actor["id"],
+    ):
+        raise Blocked("The PR author, branch or head changed. Resolve and re-review.")
+    if opening and clock(review["reviewed_at"]) > clock(pull["created_at"]):
+        raise Blocked("The saved assessment was completed after this PR was opened.")
+    path = f"repos/{REPOSITORY}/issues/{pull['number']}/comments"
+    body = comment_body(review)
+    notes = github("--paginate", "--slurp", f"{path}?per_page=100")
+    latest = max(
+        (
+            note
+            for page in notes
+            for note in page
+            if note["user"]["id"] == actor["id"]
+            and note["body"].startswith("<!-- matchforge-self-review:v1 -->")
+        ),
+        key=lambda note: note["id"],
+        default=None,
+    )
+    if latest is None or latest["body"] != body:
+        latest = github(
+            "--method", "POST", path, "--input", "-", input_text=json.dumps({"body": body})
+        )
+    print(latest["html_url"])
+
+
+def deliver(title: str, body_file: Path) -> None:
+    review = validate_local(PREPARED)
+    actor = check_author(review)
+    if not body_file.is_file() or not body_file.read_text().strip():
+        raise Blocked("Provide a complete PR description before pushing.")
+    branch = review["branch"]
+    query = urlencode(
+        {"head": f"{REPOSITORY.split('/')[0]}:{branch}", "base": MAIN, "state": "open"}
+    )
+    path = f"repos/{REPOSITORY}/pulls?{query}"
+    pulls = github(path)
+    if not pulls:
+        run("git", "push", "-u", "origin", f"HEAD:refs/heads/{branch}")
+        print(
+            run(
+                "gh",
+                "pr",
+                "create",
+                "--repo",
+                REPOSITORY,
+                "--base",
+                MAIN,
+                "--head",
+                branch,
+                "--title",
+                title,
+                "--body-file",
+                str(body_file),
+            )
+        )
+        pulls = github(path)
+    if len(pulls) != 1:
+        raise Blocked("Could not identify exactly one open PR. Reconcile the branch on GitHub.")
+    publish(pulls[0], review, actor, opening=True)
+
+
+def main() -> None:
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("sync")
+    prepared = commands.add_parser("prepare")
+    prepared.add_argument("assessment", type=Path)
+    delivery = commands.add_parser("deliver")
+    delivery.add_argument("--title", required=True)
+    delivery.add_argument("--body-file", type=Path, required=True)
+    revised = commands.add_parser("publish")
+    revised.add_argument("number", type=int)
+    revised.add_argument("assessment", type=Path)
+    args = parser.parse_args()
+    try:
+        match args.action:
+            case "sync":
+                sync()
+            case "prepare":
+                prepare(args.assessment)
+            case "deliver":
+                deliver(args.title, args.body_file)
+            case "publish":
+                review = validate_local(args.assessment)
+                actor = check_author(review)
+                pull = github(f"repos/{REPOSITORY}/pulls/{args.number}")
+                publish(pull, review, actor, opening=False)
+    except (Blocked, OSError, subprocess.CalledProcessError) as error:
+        sys.exit(f"Delivery paused. Preserve this worktree and saved evidence. {error}")
+
+
+if __name__ == "__main__":
+    main()

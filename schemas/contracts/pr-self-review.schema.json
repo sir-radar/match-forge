@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MatchForge PR self-review",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version", "repository", "task", "branch", "head_sha", "base_sha", "agent",
+    "reviewed_at", "requirements", "status", "code_review", "report_review",
+    "verification", "limitations", "operational_dependencies", "follow_ups",
+    "risk", "blocking_issues", "summary"
+  ],
+  "properties": {
+    "version": {"const": 1},
+    "repository": {"const": "sir-radar/match-forge"},
+    "task": {"$ref": "#/$defs/short"},
+    "branch": {"$ref": "#/$defs/short"},
+    "head_sha": {"$ref": "#/$defs/sha"},
+    "base_sha": {"$ref": "#/$defs/sha"},
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "github_login"],
+      "properties": {
+        "name": {"$ref": "#/$defs/short"},
+        "github_login": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\\[bot\\])?$"}
+      }
+    },
+    "reviewed_at": {"type": "string", "format": "date-time"},
+    "requirements": {"$ref": "#/$defs/findings", "minItems": 1},
+    "status": {
+      "enum": [
+        "COMPLETE_NO_FOLLOWUPS", "COMPLETE_WITH_FOLLOWUPS", "INCOMPLETE_BLOCKING",
+        "NEEDS_OWNER_DECISION", "INSUFFICIENT_EVIDENCE"
+      ]
+    },
+    "code_review": {"$ref": "#/$defs/text"},
+    "report_review": {"$ref": "#/$defs/text"},
+    "verification": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command", "result", "outcome"],
+        "properties": {
+          "command": {"$ref": "#/$defs/short"},
+          "result": {"$ref": "#/$defs/text"},
+          "outcome": {"enum": ["PASS", "FAIL", "NOT_RUN"]},
+          "reference": {"$ref": "#/$defs/link"}
+        }
+      }
+    },
+    "limitations": {"$ref": "#/$defs/findings"},
+    "operational_dependencies": {"$ref": "#/$defs/findings"},
+    "follow_ups": {"type": "array", "maxItems": 12, "items": {"$ref": "#/$defs/followUp"}},
+    "risk": {"enum": ["ROUTINE", "HIGH"]},
+    "blocking_issues": {"$ref": "#/$defs/findings"},
+    "summary": {"$ref": "#/$defs/text"}
+  },
+  "$defs": {
+    "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "short": {"type": "string", "maxLength": 240, "pattern": "\\S"},
+    "text": {"type": "string", "maxLength": 2000, "pattern": "\\S"},
+    "findings": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/text"}},
+    "link": {"type": "string", "format": "uri", "pattern": "^https://", "maxLength": 600},
+    "key": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 96},
+    "followUp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key", "title", "problem", "evidence", "components", "severity", "timing",
+        "prerequisites", "dependencies", "implementation", "acceptance", "verification",
+        "deployment", "recovery", "completion_evidence"
+      ],
+      "properties": {
+        "key": {"$ref": "#/$defs/key"},
+        "title": {"type": "string", "maxLength": 180, "pattern": "^[^\\r\\n]*\\S[^\\r\\n]*$"},
+        "problem": {"$ref": "#/$defs/text"},
+        "evidence": {"$ref": "#/$defs/findings", "minItems": 1},
+        "components": {"$ref": "#/$defs/findings", "minItems": 1},
+        "severity": {"enum": ["CRITICAL", "IMPORTANT", "POSSIBLE"]},
+        "timing": {"enum": ["BEFORE_MERGE", "BEFORE_DEPLOYMENT", "AFTER_DEPLOYMENT", "NON_BLOCKING"]},
+        "prerequisites": {"$ref": "#/$defs/findings"},
+        "dependencies": {"$ref": "#/$defs/findings"},
+        "implementation": {"$ref": "#/$defs/text"},
+        "acceptance": {"$ref": "#/$defs/text"},
+        "verification": {"$ref": "#/$defs/text"},
+        "deployment": {"$ref": "#/$defs/text"},
+        "recovery": {"$ref": "#/$defs/text"},
+        "completion_evidence": {"$ref": "#/$defs/text"},
+        "operation_id": {"$ref": "#/$defs/key"}
+      }
+    }
+  }
+}

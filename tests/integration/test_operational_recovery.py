@@ -8,12 +8,17 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from football.product.operational_support import SyncCounts
+from football.product.operational_support import DetailCounts, SyncCounts
+from football.providers.fotmob import FotmobResponse, normalize_daily_matches
 from football.providers.pitchapi import PitchApiResponse, normalize_pitchapi_matches
 from psycopg.conninfo import make_conninfo
 from psycopg.sql import SQL, Identifier
 
-from tests.integration.test_operational_provider_sync import seed_reviewed_operational_fixture
+from tests.integration.test_operational_provider_sync import (
+    fotmob_final,
+    seed_reviewed_operational_fixture,
+    seed_stale_provisional_link,
+)
 from tests.integration.test_product_identity_upgrade import _migrate
 
 
@@ -63,7 +68,8 @@ def test_old_fixture_recovers_only_from_retained_source_without_guessed_regulati
         sync._recover_unresolved(requested, fetch, normalize_pitchapi_matches, 1, first, None) == []
     )
     assert calls == [kickoff.date()]
-    assert first.failure_reasons == {"UNRESOLVED_FIXTURE_NOT_IN_PROVIDER_RESPONSE": 1}
+    assert first.failed == 0 and first.failure_reasons == {}
+    assert first.deferred_reasons == {"UNRESOLVED_FIXTURE_NOT_IN_PROVIDER_RESPONSE": 1}
     assert (
         connection.execute(
             "SELECT to_jsonb(f) FROM football.product_fixtures f WHERE fixture_id=%s", (target,)
@@ -115,11 +121,10 @@ def test_old_fixture_recovers_only_from_retained_source_without_guessed_regulati
     ).fetchone() == (True,)
 
 
-def test_current_acquisition_remains_visible_when_historical_recovery_is_missing(
-    recovery_connection: psycopg.Connection[object], tmp_path: Path
+@pytest.mark.parametrize("recovery_error", [False, True])
+def test_historical_recovery_outcome_does_not_change_current_acquisition(
+    recovery_connection: psycopg.Connection[object], tmp_path: Path, recovery_error: bool
 ) -> None:
-    from football.product.operational_support import DetailCounts
-
     connection = recovery_connection
     sync, _target, _provisional, _snapshot, _live, kickoff, _acquired = (
         seed_reviewed_operational_fixture(connection, tmp_path)
@@ -128,6 +133,8 @@ def test_current_acquisition_remains_visible_when_historical_recovery_is_missing
     requested = kickoff.date() + timedelta(days=3)
 
     def fetch(day: object) -> PitchApiResponse:
+        if day == kickoff.date() and recovery_error:
+            raise OSError("provider response body deadline exceeded")
         raw = b'{"matches":[]}'
         return PitchApiResponse(
             path=f"/v1/date/{day}",
@@ -147,15 +154,94 @@ def test_current_acquisition_remains_visible_when_historical_recovery_is_missing
         live_details_limit=0,
         competition_id=None,
     )
-    assert result["status"] == "COMPLETED_WITH_ERRORS"
-    assert result["current_acquisition"]["status"] == "COMPLETED"
-    assert result["current_acquisition"]["successful_requests"] == 1
-    assert result["historical_recovery"]["failed"] == 1
-    assert result["failed"] == 1 and result["successful_requests"] == 2
+    expected_status = "COMPLETED_WITH_ERRORS" if recovery_error else "COMPLETED"
+    assert result["status"] == result["historical_recovery"]["status"] == expected_status
+    current = result["current_acquisition"]
+    assert current["status"] == "COMPLETED"
+    assert current["successful_requests"] == 1
+    assert current["failed"] == 0 and current["failure_reasons"] == {}
+    assert current["deferred_reasons"] == {}
+    history = result["historical_recovery"]
+    assert history["failed"] == result["failed"] == int(recovery_error)
+    assert result["successful_requests"] == (1 if recovery_error else 2)
+    assert (
+        result["failure_reasons"]
+        == history["failure_reasons"]
+        == ({"provider response body deadline exceeded": 1} if recovery_error else {})
+    )
+    assert (
+        result["deferred_reasons"]
+        == history["deferred_reasons"]
+        == ({} if recovery_error else {"UNRESOLVED_FIXTURE_NOT_IN_PROVIDER_RESPONSE": 1})
+    )
+    if not recovery_error:
+        assert connection.execute(
+            "SELECT next_attempt_at > clock_timestamp()+interval '23 hours',last_error "
+            "FROM football.product_provider_refresh_state WHERE provider_code='pitchapi'"
+        ).fetchone() == (True, "RECOVERY_FIXTURES_MISSING")
+
+
+def test_fotmob_daily_sync_defers_unresolved_history_identity_conflict(
+    recovery_connection: psycopg.Connection[object], tmp_path: Path
+) -> None:
+    connection = recovery_connection
+    fotmob, _, survivor, _, _, _, kickoff, _ = seed_stale_provisional_link(connection, tmp_path)
+    observed = kickoff + timedelta(hours=2)
+    final, snapshot = fotmob_final(fotmob, kickoff, observed, (2, 2))
+    competing_fixture = uuid4()
+    connection.execute(
+        """INSERT INTO football.matches (id, competition_id, season_id)
+           SELECT %s, competition_id, season_id FROM football.matches WHERE id=%s""",
+        (competing_fixture, survivor),
+    )
+    connection.execute(
+        """INSERT INTO football.product_team_match_history (
+               fixture_id, competition_id, home_team_id, away_team_id,
+               kickoff_at, home_goals, away_goals, source_provider_code, source_snapshot_id
+           )
+           SELECT %s, competition_id, away_team_id, home_team_id, kickoff_at,
+                  0, 1, 'fotmob', %s
+           FROM football.product_fixtures WHERE fixture_id=%s""",
+        (competing_fixture, snapshot, survivor),
+    )
+    manifest = connection.execute(
+        "SELECT manifest_path, manifest_sha256 FROM football.source_snapshots WHERE id=%s",
+        (snapshot,),
+    ).fetchone()
+    raw = (tmp_path / manifest[0]).read_bytes()
+    response = FotmobResponse("/matches", observed, manifest[1], raw, json.loads(raw))
+
+    result = fotmob._sync_dates(
+        kickoff.date(),
+        kickoff.date(),
+        fetch=lambda _day: response,
+        normalize=normalize_daily_matches,
+        detail=lambda _row: DetailCounts(),
+        details_limit=0,
+        live_details_limit=0,
+        competition_id=None,
+    )
+
+    assert result["status"] == "COMPLETED"
+    assert result["failed"] == 0 and result["failure_reasons"] == {}
+    assert result["deferred_reasons"] == {"IDENTITY_CONFLICT_BLOCKED": 1}
+    assert result["current_acquisition"]["deferred_reasons"] == result["deferred_reasons"]
+    assert result["historical_recovery"]["deferred_reasons"] == {}
     assert connection.execute(
-        "SELECT next_attempt_at > clock_timestamp()+interval '23 hours',last_error "
-        "FROM football.product_provider_refresh_state WHERE provider_code='pitchapi'"
-    ).fetchone() == (True, "RECOVERY_FIXTURES_MISSING")
+        "SELECT status FROM football.product_fixtures WHERE fixture_id=%s", (survivor,)
+    ).fetchone() == ("SCHEDULED",)
+    assert connection.execute(
+        "SELECT count(*) FROM football.product_team_match_history WHERE fixture_id=%s", (survivor,)
+    ).fetchone() == (0,)
+    assert connection.execute(
+        """SELECT d.disposition, o.canonical_fixture_id
+           FROM football.product_provider_mapping_decisions d
+           JOIN football.product_provider_fixture_observations o
+             USING (source_snapshot_id, provider_code, provider_match_id)
+           WHERE d.source_snapshot_id=%s AND d.provider_match_id=%s
+             AND d.reason='historical admission failed'""",
+        (snapshot, final.provider_match_id),
+    ).fetchone() == ("REVIEW_REQUIRED", None)
 
 
 def test_killed_worker_reclaims_committed_checkpoint_and_fences_old_owner(
