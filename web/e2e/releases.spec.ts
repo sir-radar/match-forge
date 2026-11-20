@@ -111,3 +111,43 @@ test("shows the actual release target and the coalesced pull requests", async ({
   await expect(detail.getByRole("link", { name: "PR #360" })).toBeVisible();
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
+
+test("keeps a healthy deployment distinct from an unfinished historical backfill", async ({ page, request }) => {
+  const api = `http://127.0.0.1:${process.env.MOCK_ADMIN_PORT ?? "58097"}`;
+  const snapshot = await request.get(`${api}/v1/admin/releases?page=1`, {
+    headers: { Origin: `http://127.0.0.1:${process.env.PLAYWRIGHT_WEB_PORT ?? "3009"}` },
+  });
+  expect(snapshot.ok()).toBeTruthy();
+  const initial = await snapshot.json();
+  const operation = {
+    id: "contextual-v4", handler: "external-contextual-backfill@1", classification: "APPROVAL_REQUIRED",
+    purpose: "Historical V4 backfill", environment: "operating", database: "football",
+    source_pr: 369, merge_sha: initial.latest_merged.sha, depends_on: [], status: "WAITING_FOR_APPROVAL",
+    processed: 25, remaining: 133,
+  };
+  const record = {
+    ...initial.latest_merged, service_deployed_at: initial.updated_at, rollout_state: "SERVICE_DEPLOYED",
+    operations: [operation],
+  };
+  const data = {
+    ...initial, latest_merged: record, releases: [record, ...initial.releases.slice(1)],
+    active_operations: [operation],
+  };
+  await page.route(/\/v1\/admin\/releases\/events\?/, (route) => route.fulfill({
+    contentType: "text/event-stream",
+    headers: { "Access-Control-Allow-Origin": "*" },
+    body: `event: release\ndata: ${JSON.stringify(data)}\n\n`,
+  }));
+  await page.goto("/admin/releases");
+  const detail = page.getByRole("region", { name: /Latest release/ });
+  await expect(detail.getByText(/Healthy at/)).toBeVisible();
+  await expect(detail.getByText(/0 of 1 completed/)).toBeVisible();
+  const queue = page.getByRole("region", { name: "Outstanding post-deployment operations" });
+  const operationSummary = queue.getByText("Historical V4 backfill · Waiting for owner approval");
+  await operationSummary.focus();
+  await operationSummary.press("Enter");
+  await expect(queue.getByText("Required before mutation")).toBeVisible();
+  await expect(queue.getByText("133", { exact: true })).toBeVisible();
+  await expect(queue.getByRole("button", { name: /Retry operation/ })).toHaveCount(0);
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+});

@@ -280,3 +280,12 @@ describe("release Admin", () => {
     expect(screen.getByText("This point lacks the verified restore details required for comparison.")).toBeVisible();
   });
 });
+
+it("rejects unknown operation statuses in release updates", () => {
+  const operation = {
+    id: "v4", handler: "external-contextual-backfill@1", classification: "APPROVAL_REQUIRED",
+    purpose: "V4 backfill", environment: "operating", database: "football",
+    source_pr: 369, merge_sha: next, depends_on: [], status: "SUCCESS",
+  };
+  expect(() => parseReleaseView({ ...view(), active_operations: [operation] })).toThrow("Invalid release operations");
+});
