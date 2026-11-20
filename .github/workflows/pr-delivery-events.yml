@@ -1,0 +1,29 @@
+name: PR delivery reconciliation
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, labeled, unlabeled]
+  issue_comment:
+    types: [created, edited, deleted]
+  issues:
+    types: [edited, closed, reopened]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pr-delivery-reconciliation
+  cancel-in-progress: false
+
+jobs:
+  signal:
+    # The local controller consumes only run IDs and reads current GitHub state.
+    # This workflow has no app credential, checkout, or untrusted payload input.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: "true"

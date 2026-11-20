@@ -140,29 +140,62 @@ test(calibration): cover chronological fit boundary
 docs(governance): document baseline promotion contract
 ```
 
-## Default implementation delivery
+## Mandatory pre-PR self-review
 
-When the user requests implementation delivery and does not opt out of Git delivery, the expected flow is:
+Review the task requirements against the full diff and its normal entry points.
+Check correctness, compatibility, duplicate or unused code, edge cases,
+security, generated reports, and the tests that actually ran. Verify any
+migrations, backfills, worker activation, provider and configuration changes,
+deployment checks, and rollback dependencies. Identify missed requirements,
+blockers, owner decisions and supported follow-up work. Fix implementation
+blockers before opening a PR.
 
-```text
-implementation
-    ↓
-verification
-    ↓
-review final diff
-    ↓
-commit intended task changes
-    ↓
-push task branch
-    ↓
-create or update pull request
-    ↓
-verify PR title/body match final diff
-    ↓
-final handoff
+After focused verification and the initial review, commit the task. From its
+dedicated worktree run:
+
+```sh
+uv run --locked python -m scripts.pr_delivery sync
 ```
 
-Once a task branch is pushed for the first time, creating its PR is mandatory. Do not treat pushed changes without a reviewable PR as delivered. Later pushes must update the existing PR.
+This fetches `origin/main` once and merges its fetched SHA only when necessary.
+If integration conflicts, resolve both sides deliberately, commit the
+resolution, and rerun the affected tests. The saved synchronization record
+allows resumption from the same fetched base. Retry a failed fetch or an actual
+integration problem. Subsequent unrelated advances in `main` are the delivery
+controller's responsibility.
+
+Review the resulting commit, including the integrated diff and changed behavior.
+Write the assessment under the ignored `.local/pr-delivery/` directory using the
+[versioned schema](../schemas/contracts/pr-self-review.schema.json). Use the
+actual UTC review time, branch, head and fetched base. Name the agent and the
+authenticated GitHub PR author. Record executed commands and their outcomes.
+Use a stable kebab-case key per obligation. When an operational follow-up
+matches a registered release operation, use its operation ID as the key and
+`operation_id`. Separate severity from timing. Keep secrets out of all records.
+
+```sh
+uv run --locked python -m scripts.pr_delivery prepare .local/pr-delivery/review.json
+uv run --locked python -m scripts.pr_delivery deliver   --title "$pr_title" --body-file .local/pr-delivery/pr-body.md
+```
+
+The prepare step validates the final head, base, trusted risk classification and
+complete status. The deliver step pushes the branch, opens a ready PR and
+publishes an immutable-format PR comment for the prepared assessment. No
+additional model participates. Follow-up automation uses GitHub Issues.
+
+If interrupted before prepare, leave the worktree, commits, reviewed evidence
+and a short local handoff. If interrupted after prepare, confirm the same HEAD
+and run deliver again. It resumes an existing open PR for the same branch.
+A PR without a valid assessment remains blocked with
+`SELF_REVIEW_NOT_SUBMITTED`. Re-publish a new assessment comment after an actual
+manual conflict resolution or other material head change:
+
+```sh
+uv run --locked python -m scripts.pr_delivery publish "$pr_number" .local/pr-delivery/review.json
+```
+
+Review and verify the affected behavior again before publishing. Avoid
+continual tracking or repeated main synchronization after PR creation.
 
 ## Required completion state after a fresh push
 

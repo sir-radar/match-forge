@@ -546,6 +546,19 @@ A task that leaves temporary documentation behind is not delivered.
 
 ## 12. Git and Delivery
 
+Complete the self-review in the [Git delivery guide](docs/git-delivery.md#mandatory-pre-pr-self-review)
+before opening a ready PR. Check the actual code, generated reports, test
+evidence, operational requirements and actionable follow-ups. Fix blocking
+defects first. After committing, fetch and integrate the latest `origin/main`
+once in the task worktree, rerun affected checks, and persist the final
+assessment for the exact integrated head. Publish it after opening the PR.
+The delivery controller owns subsequent branch freshness and merging.
+
+Use targeted reads and focused checks. Reserve roughly 15–20% of available
+context for verification, final review and delivery where practical. Reuse
+unchanged findings after integration. Keep per-PR evidence outside tracked
+files. GitHub Issues hold actionable follow-ups.
+
 Use a dedicated task branch unless the user explicitly requests another delivery mode.
 
 If already in the task's worktree on the correct task branch, continue there.
