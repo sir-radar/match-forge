@@ -104,6 +104,42 @@ newly corroborated data as a replacement for a missing, checksum-registered
 original. Prioritize data that measurably improves eligible football history and
 forecast readiness; never weaken qualification gates to improve status counts.
 
+### Official result authority
+
+Verified official competition-organizer results and records issued by its
+authorized competition bodies take precedence over conflicting secondary
+observations for the same fixture and result basis once identity, authority and
+the effective revision are established. This applies to FotMob, API-Football
+and other secondary providers. Establish authority for the competition, season,
+resource and result basis. Verify accepted native identifiers and scoped
+crosswalks through the existing identity workflow. Use aliases to find
+candidates and independent evidence to confirm fixture linkage.
+
+Keep the played regulation score, an interrupted or abandoned match's on-field
+score, the formally awarded result and disciplinary actions as distinct facts.
+Check the referee or organizer record, any appeal and the effective revision
+before treating an official record as final. A newer verified official revision
+supersedes the earlier version for that fact. Stale official or secondary
+observations must not reverse it. Send ambiguous, conflicting, inaccessible or
+insufficient authoritative evidence to review.
+
+Once the G2 writer is qualified, a routine verified official correction must
+apply automatically through the existing governed recovery workflow. Secondary
+disagreement alone does not trigger manual review. Reconcile affected serving
+results, team form, standings, eligible external prediction settlements and
+historical forecast inputs. Use the existing qualification, settlement and
+projection paths. Preserve published forecast provenance and point-in-time
+eligibility. Retain original observations, immutable official evidence, identity
+and authority decisions, revision history and correction lineage. Govern
+reversals through the same recovery workflow. Repeated sync, backfill and
+replay must converge without duplicate fixtures or settlements, redundant
+recalculations or result oscillation.
+
+G1 establishes the policy and gathers read-only evidence. G2 implements and
+tests automatic correction through the existing provider, recovery and serving
+paths after independent G1 acceptance. Disposable restoration and replay
+verification precede any explicitly authorized operating canary.
+
 ## Official publisher discovery
 
 The [official source catalogue](../config/official-source-catalog.json) records

@@ -1,12 +1,12 @@
 {
   "contract": "ProjectStatusV2",
-  "updated_at": "2026-11-20T05:59:52Z",
+  "updated_at": "2026-11-20T22:52:19Z",
   "official_source_federation": {
     "programme": "MATCHFORGE_OFFICIAL_SOURCE_FEDERATION_V1",
     "status": "IN_PROGRESS",
     "active_group": 1,
     "gate_g1": "IN_PROGRESS",
-    "evidence_ref": "docs/evidence/official-source-federation-foundation-2026-11-20.json",
+    "evidence_ref": "docs/evidence/official-source-federation-g1-investigation-2026-11-20.json",
     "catalog_ref": "config/official-source-catalog.json",
     "operating_sources": 0
   },
