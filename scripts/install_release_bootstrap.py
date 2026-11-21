@@ -75,6 +75,14 @@ def reload(plist: bytes, state: Path) -> None:
     with between_cycles(state):
         PLIST.write_bytes(plist)
         subprocess.run(["launchctl", "bootout", f"{target}/{LABEL}"], check=False, timeout=60)
+        # bootout returns before the job has stopped; bootstrap fails (5) until it has.
+        for _ in range(60):
+            loaded = subprocess.run(
+                ["launchctl", "print", f"{target}/{LABEL}"], capture_output=True, timeout=10
+            )
+            if loaded.returncode:
+                break
+            time.sleep(1)
         subprocess.run(["launchctl", "bootstrap", target, str(PLIST)], check=True, timeout=60)
 
 
