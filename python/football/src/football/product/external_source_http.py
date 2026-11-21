@@ -47,6 +47,7 @@ class Page:
     body: str
     size: int
     requests: int
+    raw: bytes = b""
 
 
 def source_url(value: str) -> SplitResult:
@@ -158,7 +159,12 @@ def _read(
             continue
         if status == 200 or (robots and status == 404):
             return Page(
-                url.geturl(), content_type, body.decode("utf-8", errors="replace"), len(body), count
+                url.geturl(),
+                content_type,
+                body.decode("utf-8", errors="replace"),
+                len(body),
+                count,
+                body,
             )
         raise _status_error(status)
     raise SourceAccessError("REDIRECT_LIMIT", "Source exceeded the redirect limit")
