@@ -346,6 +346,48 @@ kickoff and round. The dated mapping and resolution keep the original fixture,
 observations and forecast references. Serving uses the existing representative
 view.
 
+### Fixtures split by an unlinked team
+
+When one provider knows a team under another name (OL Lyonnes and Lyon, SL
+Benfica and Benfica) and that team has no admitted mapping, the provider gets its
+own team and therefore its own fixture next to the verified one. The exact
+matchers compare both team IDs, so they never pair the two.
+`ProductFixtureSameEventV1` pairs them by the team they share. A team cannot play
+twice at once, so two fixtures of one canonical competition at the same exact
+kickoff with the same effective team on the same side describe one match, unless
+something contradicts it. A cluster resolves automatically only when:
+
+- every kickoff is exact, one side is shared, there are at most four members
+  and exactly one is VERIFIED; that one is the representative;
+- the shared team is trusted for every provider registered on the members;
+- the differing teams are not both mapped by one provider, have never met and
+  play nowhere else at that kickoff;
+- their women's, youth and reserve markers agree, competition markers included;
+- final scores agree, a non-final score never exceeds the final one, and the
+  representative is final whenever another member is.
+
+Names never admit a cluster; their markers can only block one. Clusters with
+more than one VERIFIED member need a ProductTeamMergeV1 decision and stay
+`REVIEW_REQUIRED`, as do quarantined, date-only, unsettled and previously
+reversed clusters. Evidence that the teams are distinct is a `CONFLICT`.
+Resolving writes `DUPLICATE_RESOLVED` rows for the other members only. Fixtures,
+provider mappings, observations, forecasts and history stay as they are.
+
+Every provider sync runs the pass over kickoffs from 21 days ago to 60 days
+ahead, after the explicit crosswalk pass and under the same locks. The
+`fixture-same-event` command classifies the whole inventory, or a `--start` and
+`--end` kickoff range, into JSON lines with a summary. It reads only, unless
+`--apply` is given; then it resolves `AUTO_ELIGIBLE` clusters in transactions
+of `--batch-size` clusters, classifying each batch again under the locks.
+Rerunning resumes: resolved members leave the candidates. `--reverse FILE`
+deactivates the rows of the listed member fixtures. A reversed cluster is held
+for review and never resolved again automatically.
+
+```sh
+uv run --locked python -m football.product.cli fixture-same-event \
+  --output .local/tmp/same-event-dry-run.jsonl
+```
+
 ### Inventory and reviewed rollout
 
 Run the fixture inventory with the application database configuration and the
