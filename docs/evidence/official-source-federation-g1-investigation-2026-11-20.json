@@ -1,0 +1,298 @@
+{
+  "programme": "MATCHFORGE_OFFICIAL_SOURCE_FEDERATION_V1",
+  "gate": "G1",
+  "gate_status": "IN_PROGRESS",
+  "independent_acceptance": "BLOCKED",
+  "recorded_at": "2026-11-20T22:52:19Z",
+  "audited_pr_head": "c05d762ee4bf959d42259bf13a2f8e3fc4e264e3",
+  "foundation_evidence": "docs/evidence/official-source-federation-foundation-2026-11-20.json",
+  "audit_manifest": {
+    "path": ".local/tmp/official-source-g1/manifest.json",
+    "sha256": "462bc1fa79bf56548275dca926dfb48a2c4e3f02cbfb536abe0e214402dcc973"
+  },
+  "operating_writes": 0,
+  "operating_admissions": 0,
+  "source_activations": 0,
+  "coverage": {
+    "competition_season_groups_in_baseline": 2812,
+    "flagged_groups_in_baseline": 149,
+    "fixture_ids": 2815,
+    "retained_observations": 2804,
+    "conflicting_team_pairs": 84
+  },
+  "named_cases": {
+    "2d810f18-06a5-59bb-90e8-e31d3b1fff0d": {
+      "fixture": "Deportes Quindío–Real Cartagena",
+      "scope": "Torneo BetPlay DIMAYOR II-2026, semifinal Group B, round 5",
+      "verified_local_kickoff": "2026-11-15T20:10:00-05:00",
+      "classification": "Win Sports reports 0–1 at the end of play after the second Cartagena goal was disallowed by VAR. The 0–2 displayed in other observations is inconsistent with that account. Official score revision remains unverified.",
+      "native_scope": "DIMAYOR's widget lists 169678 as its 2026 season selector. Gallery post 194221 is a publication ID. No trusted official match or competition ID was established.",
+      "crosswalk_disposition": "Fixture linkage corroborated by official schedule and referee appointment. Admission blocked on a verified organizer-native fixture and competition ID and approved result resource.",
+      "remaining_evidence": "Obtain the referee result or organizer-approved match sheet and revision trail. The two public listings are inconsistent and their widget is configured to use API-Football. Public competition lookup returned HTTP 403. Resolution 114 lists round 5 sanctions and does not adjudicate the score. Resolution 115 lists round 6 sanctions.",
+      "standing_team_rows": 1,
+      "selected_form_reports_with_result": 2,
+      "sources": [
+        {
+          "url": "https://dimayor.com.co/2026/11/12/programacion-fecha-5-de-los-cuadrangulares-semifinales-del-torneo-betplay-dimayor-ll-2026/",
+          "local_file": ".local/tmp/official-source-g1/organizer/dimayor-matchday-five.html",
+          "sha256": "f43bcab2c829c602dc115786797fd67dbb55bc2682a5baa9a73ffd28b0d0179c",
+          "meaning": "Organizer schedule publication."
+        },
+        {
+          "url": "https://dimayor.com.co/2026/11/14/designaciones-arbitrales-fecha-5-cuadrangulares-semifinales-torneo-betplay-dimayor-ll-2026/",
+          "local_file": ".local/tmp/official-source-g1/organizer/dimayor-appointments.html",
+          "sha256": "9f81b20242686f91cb8c7a8e16aa1b491d973661f28e7bc18f382fc1316e6071",
+          "meaning": "Original referee and VAR appointments."
+        },
+        {
+          "url": "https://dimayor.com.co/?club=independiente-medellin",
+          "local_file": ".local/tmp/official-source-g1/organizer/dimayor-listing.html",
+          "sha256": "0eed10934717b95cc5acca6c49a36e1df9e8585f70cc9d32e53c5c047359a3e8",
+          "meaning": "Organizer homepage capture with live widget provider declaration."
+        },
+        {
+          "url": "https://dimayor.com.co/torneo-betplay-dimayor/",
+          "local_file": ".local/tmp/official-source-g1/organizer/dimayor-torneo.html",
+          "sha256": "728bf6737c4a0874ad745e2a5500b6bf14a1bf41ec38aab14ab43f646f2f2ff3",
+          "meaning": "Organizer competition page and native season selector."
+        },
+        {
+          "url": "https://dimayor.com.co/wp-content/uploads/2026/11/Resolucion-No.-114-de-2026-COMITE-DISCIPLINARIO-DEL-CAMPEONATO.pdf",
+          "local_file": ".local/tmp/official-source-g1/organizer/dimayor-resolution-114.pdf",
+          "sha256": "38130489803f024b97d140ee9a1d7502a7d0bb73203aebf13698047fd9ba5a62",
+          "meaning": "Original round 5 disciplinary sanctions."
+        },
+        {
+          "url": "https://www.winsports.co/futbol-colombiano/noticias/quindio-y-real-cartagena-sufrieron-goles-anulados-tras-llamado-var-479116",
+          "local_file": ".local/tmp/official-source-g1/organizer/win-sports-var.html",
+          "sha256": "41352d60ee75f862cbeb4e18ff8863fad5c21aff3a97d4891e69cdf5010d493d",
+          "meaning": "Broadcaster VAR chronology and final 0–1."
+        },
+        {
+          "url": "https://www.winsports.co/futbol-colombiano/noticias/en-vivo-quindio-vs-real-cartagena-minuto-a-minuto-y-goles-fecha-5-479044",
+          "local_file": ".local/tmp/official-source-g1/organizer/win-sports-final.html",
+          "sha256": "fa4c4c8562bd82cd89d03aff27cfe1b631e7940cdd5a6dabf4c6505daeb98bf4",
+          "meaning": "Live broadcaster account reporting full-time 0–1 and disallowed 90+5 minute goal."
+        }
+      ],
+      "competition_id": "2396ecc0-d73d-568b-9f6c-a711e53c6e73",
+      "season_id": "21088720-45c0-5ef9-ad14-0d1d91368c25",
+      "kickoff_at": "2026-11-16T01:10:00+00:00",
+      "history_source_snapshot_id": null,
+      "observed_impact": {
+        "serving_score": [
+          0,
+          2
+        ],
+        "result_score_basis": "REGULATION_90",
+        "eligible_history": false,
+        "direct_forecasts": 0,
+        "direct_model_forecasts": 0,
+        "forecast_information_references": 0,
+        "external_associations": 0,
+        "legacy_settlements": 0,
+        "predictions_with_result_revisions": 0
+      },
+      "retained_final_observations": [
+        {
+          "provider": "fotmob",
+          "native_id": "1000024113",
+          "score": [
+            0,
+            2
+          ],
+          "observed_at": "2026-11-16T04:16:18.535132+00:00",
+          "source_updated_at": null,
+          "source_snapshot_id": "a7f5761a-7962-5af2-9782-636d92eb07bf"
+        },
+        {
+          "provider": "fotmob",
+          "native_id": "1000024113",
+          "score": [
+            0,
+            1
+          ],
+          "observed_at": "2026-11-16T04:28:15.424071+00:00",
+          "source_updated_at": null,
+          "source_snapshot_id": "010f8545-1ba9-515a-a75c-632afd74b793"
+        }
+      ],
+      "schedule_pdf": "https://dimayor.com.co/wp-content/uploads/2026/11/Programacion-CUAD-Torneo-II-2026-V30-1_compressed.pdf",
+      "secondary_observation_order": "FotMob retained 0–2 then 0–1 for one native fixture. The rows have no provider revision timestamp."
+    },
+    "2e925259-3d02-5ab1-ad25-8207c9f24d8d": {
+      "fixture": "Olimpia–Libertad",
+      "scope": "Copa Paraguay 2022, round of 16",
+      "verified_local_kickoff": "2022-09-07T20:00:00-04:00",
+      "classification": "APF reports 0–4 when the match stopped at 53 minutes. The reproduced tribunal order awards the result to Libertad under Article 73(6), which refers to the 0–3 rule in Article 29(2). These are different score bases.",
+      "native_scope": "APF schedule fixture number 68, bracket key O1, scoped to the 2022 edition.",
+      "crosswalk_disposition": "Evidence-backed fixture candidate. The preliminary ruling names the September 7 fixture. The final dispositive scan gives September 5 and omits a case identifier and fixture number. Admission withheld.",
+      "remaining_evidence": "Obtain the complete APF case and reconcile the date discrepancy, including confirmation of any stay, appeal disposition or later correction.",
+      "standing_team_rows": 2,
+      "selected_form_reports_with_result": 0,
+      "later_context_versions_with_reference": 35,
+      "later_fixtures_with_context_reference": 12,
+      "sources": [
+        {
+          "url": "https://web.archive.org/web/20220930233928/https://www.apf.org.py/n/olimpia-vs-libertad-suspendido",
+          "local_file": ".local/tmp/official-source-g1/organizer/apf/match-report-20220930-replay.html",
+          "sha256": "fd19e7a411b7c777906b8feb5009bed64c6bfe8e65e59a0162d6665fd4fb64df",
+          "meaning": "Archived original APF match report."
+        },
+        {
+          "url": "https://cloudfront-us-east-1.images.arcpublishing.com/abccolor/RF7IYE2WWBABNF5EVS23KNPKLI.jpg",
+          "local_file": ".local/tmp/official-source-g1/organizer/apf/round-of-16-program.jpg",
+          "sha256": "40952ae7e8f6c19e2a3a57436b6afcb53315db85638b8db1442718ee574cb8c3",
+          "meaning": "Original APF fixture schedule reproduced by ABC Color."
+        },
+        {
+          "url": "https://cloudfront-us-east-1.images.arcpublishing.com/abccolor/4UWXJYWHBFFETNDMBUQIXBALZM.jpeg",
+          "local_file": ".local/tmp/official-source-g1/organizer/apf/preliminary-decision.jpeg",
+          "sha256": "24b6eacb7fe2e97b12d9e539778cae0931376bc69b4f0acd169c49152c5a426e",
+          "meaning": "Original preliminary APF tribunal order reproduced by ABC Color."
+        },
+        {
+          "url": "https://k2-prod-grupo-vierci.s3.us-east-1.amazonaws.com/brightspot/p/ba2255aded7cbdbddcc81782f42d08b1/adjuntos/169/imagenes/011/033/0011033355/730x0/smart/la-resolucion-la-apf-los-incidentes-libertad-olimpia.jfif",
+          "local_file": ".local/tmp/official-source-g1/organizer/apf/award-decision.jfif",
+          "sha256": "9e5ccca1803811921aa80131ea029ae70f3ec12e3d75b4d22995ffb3d78090e9",
+          "meaning": "Original first-instance award disposition reproduced by D10."
+        },
+        {
+          "url": "https://statics-maker.llt-services.com/apf/documents/2025/07/08/a9e35e55-3c7a-43cd-bd0c-eeca8695bfa0-597.pdf",
+          "local_file": ".local/tmp/official-source-g1/organizer/apf/disciplinary-code-2022.pdf",
+          "sha256": "38b56dbc5a08f1039ea279b64bdf76b918d6f6930df926a93fbcb405dc49df90",
+          "meaning": "APF 2022 disciplinary code."
+        }
+      ],
+      "competition_id": "4a1115b1-91fc-5579-9da2-d7fcd620249b",
+      "season_id": "07e06916-303e-5a73-a3ef-812d7869b506",
+      "kickoff_at": "2022-09-08T00:00:00+00:00",
+      "history_source_snapshot_id": "8cd5189d-0867-5a43-9b91-ad88ed233c84",
+      "observed_impact": {
+        "serving_score": [
+          0,
+          3
+        ],
+        "result_score_basis": "REGULATION_90",
+        "eligible_history": true,
+        "direct_forecasts": 0,
+        "direct_model_forecasts": 0,
+        "forecast_information_references": 0,
+        "external_associations": 0,
+        "legacy_settlements": 0,
+        "predictions_with_result_revisions": 0
+      },
+      "retained_final_observations": [
+        {
+          "provider": "fotmob",
+          "native_id": "4009832",
+          "score": [
+            0,
+            4
+          ],
+          "observed_at": "2026-10-15T09:27:18.435176+00:00",
+          "source_updated_at": null,
+          "source_snapshot_id": "c559d1df-3994-5985-bb63-299b2c7a6ff3"
+        }
+      ]
+    },
+    "b02da0a3-e482-5275-b33e-2ec62f3116dd": {
+      "fixture": "Chooka Talesh–Shams Azar",
+      "scope": "Azadegan League 2022/23, round 31",
+      "verified_local_kickoff": "2023-05-04T17:30:00+03:30",
+      "classification": "FFIRI confirms the fixture did not finish and announces an appealable first-instance 0–3 award. The retained 0–2 is a reported on-field score with no original referee score record.",
+      "native_scope": "FFIRI IDs 15545, 15709, 15740, 15844 and 16045 are publication locators.",
+      "crosswalk_disposition": "Fixture linked by original schedule, referee appointment and temporary order. Official native fixture ID and final authority remain unverified.",
+      "remaining_evidence": "Obtain the referee result at suspension, organizer-native fixture ID and case appeal disposition or authoritative finality record. The published final standings give the promoted and relegated clubs without settling this specific score or appeal.",
+      "standing_team_rows": 0,
+      "selected_form_reports_with_result": 3,
+      "sources": [
+        {
+          "url": "https://the-ffiri.com/fa/news/15545/برنامه-مسابقات-هفته-سی-و-یکم-تا-سی-و-چهارم-لیگ-یک-اعلام-شد",
+          "local_file": ".local/tmp/official-source-g1/organizer/ffiri-15545.html",
+          "sha256": "d774b2a999ebc9ded3ef8ef4f73c4885825244a913559f4967f7ff4ffdd949b0",
+          "meaning": "Original league schedule."
+        },
+        {
+          "url": "https://the-ffiri.com/fa/news/15709/اعلام-اسامی-داوران-هفته-31-لیگ-دسته-اول",
+          "local_file": ".local/tmp/official-source-g1/organizer/ffiri-15709.html",
+          "sha256": "b3825bbb8f36600b3de095e655fe6b00410e1f2bbf6a045650aecdd753fd85c7",
+          "meaning": "Original referee appointment."
+        },
+        {
+          "url": "https://the-ffiri.com/fa/news/15740/اعلام-دو-دستور-موقت-از-سوی-کمیته-انضباطی",
+          "local_file": ".local/tmp/official-source-g1/organizer/ffiri-15740.html",
+          "sha256": "f5af0cc8aec98586b4fd543e70685504fa6af9b0f2d58a27811c2a56b33a548e",
+          "meaning": "Original preliminary order."
+        },
+        {
+          "url": "https://the-ffiri.com/fa/news/15844/آرای-انضباطی-فوتبال-اعلام-شد",
+          "local_file": ".local/tmp/official-source-g1/organizer/ffiri-15844.html",
+          "sha256": "73b84072114268729c0a1ed24f49fc4bf57875945d5f6647fd5b483c4bd17c94",
+          "meaning": "Original first-instance award announcement."
+        },
+        {
+          "url": "https://the-ffiri.com/fa/news/16045/رتبه-بندی-تیم-ها-در-جدول-نهایی-لیگ-یک-فصل-۱۴۰۲-۱۴۰۱",
+          "local_file": ".local/tmp/official-source-g1/organizer/ffiri-16045.html",
+          "sha256": "0d946aa8a118f4f8702b1e800666234d2da53e9d4e6b29872a12bc7d28bf453b",
+          "meaning": "Original league final standings announcement."
+        },
+        {
+          "url": "https://the-ffiri.com/files/fa/news/1402/3/4/91872_328.jpg",
+          "local_file": ".local/tmp/official-source-g1/organizer/ffiri-16045-table.jpg",
+          "sha256": "1785eb74342427672f8b87dbed25e9cdfd51b48deff4ff09d26722dde9418e8e",
+          "meaning": "Original standings. Shams Azar has 70 points, goals 67–24. Chooka has 22 points, goals 29–55."
+        }
+      ],
+      "competition_id": "88fe6e9e-949d-50c1-9e81-027a9bb5b37b",
+      "season_id": "8fce206f-a571-5d3e-b7b2-34a62ca9b06b",
+      "kickoff_at": "2023-05-04T14:00:00+00:00",
+      "history_source_snapshot_id": "d9021045-fde9-5db4-9c26-6e4a4db2b33f",
+      "observed_impact": {
+        "serving_score": [
+          0,
+          3
+        ],
+        "result_score_basis": "REGULATION_90",
+        "eligible_history": true,
+        "direct_forecasts": 0,
+        "direct_model_forecasts": 0,
+        "forecast_information_references": 0,
+        "external_associations": 0,
+        "legacy_settlements": 0,
+        "predictions_with_result_revisions": 0
+      },
+      "retained_final_observations": [
+        {
+          "provider": "fotmob",
+          "native_id": "4159533",
+          "score": [
+            0,
+            2
+          ],
+          "observed_at": "2026-10-14T12:35:40.592615+00:00",
+          "source_updated_at": null,
+          "source_snapshot_id": "47bb0b72-7792-5a1b-ade8-ea90d9b0843f"
+        }
+      ],
+      "published_standings_analysis": {
+        "comparison_source": "https://www.persianleague.com/component/joomsport/table/65-azadegan-league-azadegan-league-2022-23?Itemid=1",
+        "inference": "The secondary table has the same points with Shams Azar goals 66–24 and Chooka goals 29–54. The one-goal shift is consistent with including the 0–3 award in the official table. Aggregate totals do not prove case-specific finality."
+      }
+    }
+  },
+  "outstanding": [
+    "Original result revision or signed record and native admissions for the named cases.",
+    "Verify initial native competition-season crosswalks and resource access and retention for RFEF, Georgia and Ghana candidates.",
+    "Adjudicate remaining competition, season, gender, age, reserve, alias and same-kickoff candidates where authoritative evidence is available.",
+    "Stored standings rows are exposure counts and cannot attribute a revision. Stored forecast references do not bind specific score revisions or establish baseline artifact input lineage.",
+    "Existing discovery and admission require registered providers and retained identity evidence. The discovery CLI supports only FotMob and PitchAPI. Candidate matches do not authorize operating mappings."
+  ],
+  "impact_limits": [
+    "All three named cases had zero direct or model target forecasts, explicit prior-fixture forecast references, associated external predictions and linked settlements in the saved audit.",
+    "Quindío–Cartagena has no eligible history row. Changing 0–2 to 0–1 would keep the winner and move the goal difference by one per team in a table derived from that score.",
+    "The Paraguayan and Iranian 0–3 rows were eligible as played regulation. Under current eligibility rules a verified award belongs outside the regulation training cohort.",
+    "Stored standing-team rows and forecast references do not establish which score revision was used or whether a model artifact consumed it."
+  ],
+  "issue_evidence": "https://github.com/sir-radar/match-forge/issues/375#issuecomment-7052553541"
+}

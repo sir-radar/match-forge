@@ -22,6 +22,11 @@ test.beforeEach(async ({ page }) => {
     run("old-1", "FOTMOB_SYNC", "SUCCEEDED", recent),
     run("old-2", "PITCHAPI_SYNC", "FAILED", recent, "worker lease expired; safe to retry"),
     run("old-3", "RESULT_RECOVERY", "SUCCEEDED", recent, null, { overdue: 687, runnable: 75, recovered: 4, identity_pending: 133 }),
+    run("old-4", "EXTERNAL_PREDICTIONS", "SUCCEEDED", recent, null, {
+      status: "COMPLETED_WITH_ERRORS", collected: 0, failed_sources: 0, requested_date: "2026-11-20",
+      sources: [{ source: "freesoccertips_eu", requested_date: "2026-11-20", status: "PARTIAL", attempted: true, parsed: 3,
+        detected: 4, rejected: { "unsupported market or selection": 1 }, inserted: 0, existing: 3, captures: 3 }],
+    }),
   ];
   await page.route("http://127.0.0.1:8080/v1/admin/**", async (route) => {
     const url = route.request().url();
@@ -54,6 +59,29 @@ test("data sync is concise, accessible and free of routine provider fetch contro
   await screenshots(page, info, "data-sync");
 });
 
+test("a collection warning has keyboard-accessible evidence and a dated source link", async ({ page }, info) => {
+  await page.goto("/admin/data-sync");
+  const details = page.getByText("Completed with warnings · No new predictions", { exact: true });
+  await details.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("unsupported market or selection (1)", { exact: true })).toBeVisible();
+  await expect(page.getByText("4 detected · 3 accepted · 1 rejected · 0 new · 3 existing retained · 3 captures")).toBeVisible();
+  const source = page.getByRole("link", { name: /^Review source before retrying/ });
+  await expect(source).toHaveAttribute("href", "/admin/external-sources?manage=freesoccertips_eu&date=2026-11-20");
+  if (info.project.name === "desktop") {
+    await page.keyboard.press("Tab");
+    await expect(source).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("region", { name: "Technical summary", exact: true })).toBeFocused();
+  } else {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await source.focus();
+    await expect(source).toBeFocused();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  }
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+});
+
 test("settlement and recovery run with minimal keyboard interaction", async ({ page }) => {
   const posts: { url: string; body: string | null }[] = [];
   const previews: string[] = [];
@@ -82,10 +110,10 @@ test("the audit log pages through the backend and advanced operations stay colla
   page.on("request", (request) => { if (request.url().includes("/sync-runs/history")) reads.push(request.url()); });
   await page.goto("/admin/data-sync");
   const log = page.getByRole("region", { name: "Recent operations" });
-  await expect(log.getByText("1–3 of 60")).toBeVisible();
+  await expect(log.getByText("1–4 of 60")).toBeVisible();
   await log.getByRole("button", { name: "Older" }).click();
   await expect.poll(() => reads.some((url) => url.includes("cursor=page-2"))).toBe(true);
-  await expect(log.getByText("26–28 of 60")).toBeVisible();
+  await expect(log.getByText("26–29 of 60")).toBeVisible();
   await expect(log.getByRole("button", { name: /^Retry PitchAPI fixtures and scores/ })).toBeEnabled();
   const advanced = page.getByText("Advanced operations", { exact: true });
   await expect(page.getByRole("button", { name: "Run full sync" })).toBeHidden();

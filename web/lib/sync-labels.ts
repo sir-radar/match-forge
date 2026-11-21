@@ -1,5 +1,5 @@
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
-import type { SyncRun, SyncType } from "@/lib/contracts";
+import type { ExternalCollectionSummary, SyncRun, SyncType } from "@/lib/contracts";
 
 // Readable names shared by Data Sync and Live Sync. Raw identifiers stay in the
 // expandable technical details.
@@ -72,8 +72,29 @@ export function countLabel(value: number | null | undefined): string {
   return typeof value === "number" ? value.toLocaleString("en-GB") : "Unknown";
 }
 
+export function externalCollectionLabel(collection: ExternalCollectionSummary): string {
+  const added = collection.collected === 0 ? "No new predictions"
+    : collection.collected === null ? null : plural(collection.collected, "new prediction");
+  switch (collection.status) {
+    case "COMPLETED_WITH_ERRORS": {
+      const outcome = collection.failed_sources === 0 ? "Completed with warnings"
+        : collection.failed_sources === null ? "Completed with issues" : "Some source collections failed";
+      return added ? `${outcome} · ${added}` : outcome;
+    }
+    case "COMPLETED":
+    case "IMPORTED": return added ?? "Collection completed";
+    case "FAILED": return "Collection failed";
+    case "OUTSIDE_WINDOW": return "No source page for the requested dates";
+    case "DISABLED":
+    case "SKIPPED":
+    case "USAGE_MODE_DISABLED": return "Collection skipped";
+    default: return collection.status.replaceAll("_", " ").toLowerCase();
+  }
+}
+
 /** The run's own one-line outcome, from its summary or error. */
 export function runSummary(run: SyncRun): string {
+  if (run.sync_type === "EXTERNAL_PREDICTIONS" && run.external_collection) return externalCollectionLabel(run.external_collection);
   if (run.error_message) return run.error_message;
   const summary = run.summary;
   const pick = (key: string) => typeof summary[key] === "number" ? summary[key] as number : null;

@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore, useTransition, type ReactNode } from "react";
 import type { AdminResult } from "@/lib/admin-errors";
 import type { CaseDetail, CaseItem, ResolutionPage, ResolutionView } from "@/lib/resolution";
-import { KIND_OPTIONS, PROVIDER_FILTER, STATUS_OPTIONS, hasFilters, hrefFor, plainLabel, type ResolutionQuery } from "@/lib/resolution-url";
+import { CLOSED_STATUSES, KIND_OPTIONS, PROVIDER_FILTER, STATUS_OPTIONS, hasFilters, hrefFor, plainLabel, type ResolutionQuery } from "@/lib/resolution-url";
 import { CaseReview, type Recorded } from "@/components/resolution/case-review";
 import { associationExplanation } from "@/components/external-association";
 import { BatchReview } from "@/components/resolution/batch-review";
@@ -82,8 +82,8 @@ function Filters({ view, query, go, pending }: { view: ResolutionView; query: Re
   return <form role="search" aria-label="Filter cases" className="sync-controls flex-wrap" onSubmit={(event) => { event.preventDefault(); clearTimeout(timer.current); go({ q: search.trim(), page: 1, open: "" }); }}>
     <label>Search<input type="search" value={search} disabled={!hydrated} placeholder={view === "history" ? "Case, action or reason" : "Team, fixture, provider or reason"} onChange={(event) => typed(event.target.value)} /></label>
     <label>Status<select value={query.status} onChange={(event) => go({ status: event.target.value, page: 1, open: "" })}>
-      <option value="">All statuses</option>
-      {STATUS_OPTIONS[view].map((status) => <option key={status} value={status}>{plainLabel(status)}</option>)}
+      <option value="">{view === "history" ? "All statuses" : "Open cases"}</option>
+      {STATUS_OPTIONS[view].map((status) => <option key={status} value={status}>{plainLabel(status)}{view !== "history" && CLOSED_STATUSES.has(status) ? " (closed)" : ""}</option>)}
     </select></label>
     {PROVIDER_FILTER[view] && <label>Provider<input value={query.provider} placeholder="e.g. fotmob" onChange={(event) => go({ provider: event.target.value.trim(), page: 1, open: "" })} /></label>}
     {kinds && <label>Type<select value={query.kind} onChange={(event) => go({ kind: event.target.value, page: 1, open: "" })}>

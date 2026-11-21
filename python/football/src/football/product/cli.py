@@ -10,6 +10,7 @@ import sys
 import urllib.error
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -35,8 +36,9 @@ from football.product.external_prediction_recovery import (
 )
 from football.product.external_prediction_sources import SourceCollection
 from football.product.external_predictions import import_predictions, parse_import
+from football.product.external_source_collection import CollectionAttempt, collect_registry
 from football.product.external_source_collection import attempted as _collection_attempted
-from football.product.external_source_collection import collect_registry
+from football.product.fixture_same_event import add_same_event_arguments, run_same_event
 from football.product.football_data_org import FootballDataOrgClient, FootballDataOrgError
 from football.product.football_data_uk import run_backfill as run_football_data_uk_backfill
 from football.product.history_coverage import history_coverage
@@ -247,6 +249,7 @@ def build_parser() -> argparse.ArgumentParser:
         )
     external = commands.add_parser("external-predictions")
     external.add_argument("--date", type=date.fromisoformat, default=_lagos_today())
+    external.add_argument("--from-date", type=date.fromisoformat)
     external.add_argument("--source")
     external.add_argument(
         "--source-operation", choices=("inspect", "test", "preview", "repair", "qualify")
@@ -317,6 +320,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Competition-first identity evidence; --apply needs an owner decision",
     )
     add_discovery_arguments(discovery)
+    same_event = commands.add_parser(
+        "fixture-same-event",
+        help="Classify fixtures split by an unlinked team; --apply resolves AUTO_ELIGIBLE ones",
+    )
+    add_same_event_arguments(same_event)
     recovery_audit = commands.add_parser(
         "result-recovery-audit",
         help="Read-only recovery path for every fixture whose result is missing after kickoff",
@@ -398,6 +406,7 @@ def main(argv: list[str] | None = None) -> int:
         "recover-external-bindings",
         "identity-backlog",
         "identity-discovery",
+        "fixture-same-event",
         "result-recovery-audit",
         "team-duplicate-census",
         "team-merge-preview",
@@ -415,6 +424,7 @@ def main(argv: list[str] | None = None) -> int:
             "team-reconciliation-activate": run_activation,
             "identity-backlog": run_backlog,
             "identity-discovery": run_discovery,
+            "fixture-same-event": run_same_event,
             "result-recovery-audit": run_audit,
             "provider-mapping-review": _run_provider_mapping_review,
             "external-binding-review": _run_external_binding_review,
@@ -1190,13 +1200,13 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
     external_args = argparse.Namespace(
         database_url=args.database_url,
         date=args.date,
+        from_date=args.from_date,
         source=None,
-        import_file=None,
     )
     progress("Collecting external predictions")
-    external_status = _run_external_predictions(external_args)
-    if external_status != 0:
-        errors["external_predictions"] = f"exited with status {external_status}"
+    external, external_status = _external_collection_summary(external_args)
+    if external_status:
+        errors["external_predictions"] = str(external["issue"])
     return {
         "status": "COMPLETED_WITH_ERRORS" if errors else "COMPLETED",
         "errors": errors,
@@ -1205,6 +1215,7 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
         "fixtures_from_history": fixtures_from_history,
         "forecasts_created": forecasts,
         "external_predictions_exit_code": external_status,
+        "external_predictions": external,
         "operational_providers": operational,
     }
 
@@ -1411,65 +1422,87 @@ def _run_external_contextual_backfill(args: argparse.Namespace) -> int:
 
 
 def _run_external_predictions(args: argparse.Namespace) -> int:
-    if getattr(args, "source_operation", None):
+    if args.from_date is not None and (args.source_operation or args.import_file is not None):
+        print("error: --from-date is only supported for automated collection", file=sys.stderr)
+        return 2
+    if args.source_operation:
         return _run_external_source_review(args)
     if args.import_file is not None:
         return _run_external_import(args)
+    summary, exit_code = _external_collection_summary(args)
+    print(json.dumps(summary, sort_keys=True))
+    return exit_code
+
+
+def _external_collection_summary(args: argparse.Namespace) -> tuple[dict[str, object], int]:
     usage_mode = os.environ.get("EXTERNAL_PREDICTION_USAGE_MODE", "PRIVATE_LOCAL")
+    summary: dict[str, object] = {
+        "collected": 0,
+        "requested_date": args.date.isoformat(),
+        "requested_source": args.source,
+        "usage_mode": usage_mode,
+    }
+    if args.from_date is not None:
+        summary["from_date"] = args.from_date.isoformat()
+        if args.from_date > args.date:
+            return {**summary, "status": "FAILED", "issue": "from_date must not be after date"}, 1
     if usage_mode != "PRIVATE_LOCAL":
-        print(
-            json.dumps(
-                {
-                    "collected": 0,
-                    "enabled_sources": 0,
-                    "requested_date": args.date.isoformat(),
-                    "requested_source": args.source,
-                    "status": "USAGE_MODE_DISABLED",
-                    "usage_mode": usage_mode,
-                },
-                sort_keys=True,
-            )
-        )
-        return 0
+        return {**summary, "enabled_sources": 0, "status": "USAGE_MODE_DISABLED"}, 0
     try:
-        results, collected = collect_registry(
-            args.database_url, args.date, _lagos_today(), args.source
+        attempts = collect_registry(
+            args.database_url,
+            args.date,
+            _lagos_today(),
+            args.source,
+            from_date=args.from_date,
         )
-    except (psycopg.Error, ValueError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 1
-    enabled = sum(
-        _collection_attempted(result) or result.status == "NO_DATE_PAGE" for result in results
-    )
-    issue = _scoped_collection_issue(results) if args.source else None
-    status = "FAILED" if issue else _collection_status(results)
+    except ValueError as error:
+        return {**summary, "status": "FAILED", "issue": str(error)}, 1
+    except psycopg.Error:
+        return {**summary, "status": "FAILED", "issue": "The source registry could not be read"}, 1
+    return _summarize_collection(summary, attempts)
+
+
+def _summarize_collection(
+    summary: dict[str, object],
+    attempts: list[CollectionAttempt],
+) -> tuple[dict[str, object], int]:
+    results = [attempt.outcome for attempt in attempts]
     attempted = [result for result in results if _collection_attempted(result)]
-    print(
-        json.dumps(
-            {
-                "collected": collected,
-                "enabled_sources": enabled,
-                "attempted_sources": len(attempted),
-                "successful_sources": sum(
-                    result.status in {"ENABLED", "NO_PREDICTIONS"} for result in attempted
-                ),
-                "partial_sources": sum(result.status == "PARTIAL" for result in attempted),
-                "failed_sources": sum(
-                    result.status not in {"ENABLED", "NO_PREDICTIONS", "PARTIAL"}
-                    for result in attempted
-                ),
-                "skipped_sources": len(results) - len(attempted),
-                "requested_date": args.date.isoformat(),
-                "requested_source": args.source,
-                **({"issue": issue} if issue else {}),
-                "sources": [_collection_payload(result) for result in results],
-                "status": status,
-                "usage_mode": usage_mode,
-            },
-            sort_keys=True,
+    failures = [
+        attempt
+        for attempt in attempts
+        if _collection_attempted(attempt.outcome)
+        and (
+            attempt.outcome.operational_error
+            or attempt.outcome.status not in {"ENABLED", "NO_PREDICTIONS", "PARTIAL"}
         )
-    )
-    return 1 if status in {"FAILED", "COMPLETED_WITH_ERRORS"} else 0
+    ]
+    status = _collection_status(results)
+    if failures:
+        first = failures[0]
+        issue = first.outcome.error or first.outcome.status
+        summary["issue"] = f"{first.outcome.source_code} on {first.requested_date}: {issue}"
+    return {
+        **summary,
+        "collected": sum(
+            attempt.publication.inserted for attempt in attempts if attempt.publication
+        ),
+        "enabled_sources": sum(
+            _collection_attempted(result) or result.status == "NO_DATE_PAGE" for result in results
+        ),
+        "attempted_sources": len(attempted),
+        "successful_sources": sum(
+            result.status in {"ENABLED", "NO_PREDICTIONS"} for result in attempted
+        ),
+        "partial_sources": sum(
+            result.status == "PARTIAL" and not result.operational_error for result in attempted
+        ),
+        "failed_sources": len(failures),
+        "skipped_sources": len(results) - len(attempted),
+        "sources": [_collection_payload(attempt) for attempt in attempts],
+        "status": status,
+    }, int(bool(failures))
 
 
 def _run_external_source_review(args: argparse.Namespace) -> int:
@@ -1495,22 +1528,16 @@ def _run_external_source_review(args: argparse.Namespace) -> int:
     return 1 if result["status"] == "FAILED" else 0
 
 
-def _scoped_collection_issue(results: list[SourceCollection]) -> str | None:
-    return {
-        "SOURCE_BUSY": "This source is being used by another operation. Try again shortly.",
-        "SOURCE_COOLDOWN": "The source is cooling down. Try again after the cooldown.",
-        "SOURCE_DISABLED": "The source is not active.",
-    }.get(results[0].status)
-
-
 def _collection_status(results: list[SourceCollection]) -> str:
     attempted = [item for item in results if _collection_attempted(item)]
     if not attempted:
-        return (
-            "OUTSIDE_WINDOW"
-            if any(item.status == "NO_DATE_PAGE" for item in results)
-            else "DISABLED"
-        )
+        if any(item.status == "NO_DATE_PAGE" for item in results):
+            return "OUTSIDE_WINDOW"
+        if any(
+            item.status != "SOURCE_DISABLED" and item.source_code != "forebet" for item in results
+        ):
+            return "SKIPPED"
+        return "DISABLED"
     successful = sum(item.status in {"ENABLED", "NO_PREDICTIONS"} for item in attempted)
     partial = any(item.status == "PARTIAL" for item in attempted)
     if successful == len(attempted):
@@ -1518,14 +1545,29 @@ def _collection_status(results: list[SourceCollection]) -> str:
     return "COMPLETED_WITH_ERRORS" if successful or partial else "FAILED"
 
 
-def _collection_payload(result: SourceCollection) -> dict[str, object]:
+def _collection_payload(attempt: CollectionAttempt) -> dict[str, object]:
+    result = attempt.outcome
+    publication = asdict(attempt.publication) if attempt.publication else {}
     return {
         "attempted": _collection_attempted(result),
         "source": result.source_code,
         "source_page": result.source_page,
+        "requested_date": attempt.requested_date.isoformat(),
+        "source_local_date": attempt.requested_date.isoformat()
+        if result.status in {"ENABLED", "PARTIAL", "NO_PREDICTIONS"}
+        else None,
+        "configuration_version": attempt.configuration_version,
+        "observed_at": attempt.observed_at.isoformat() if attempt.observed_at else None,
         "status": result.status,
-        "parsed": len(result.rows),
+        "operational_error": result.operational_error,
+        "parsed": attempt.parsed,
+        "detected": result.detected,
+        "rejected": result.rejected,
+        "duplicates": result.duplicates,
+        "conflicts": result.conflicts,
         "error": result.error,
+        **publication,
+        "source_revisions": publication.get("inserted"),
     }
 
 

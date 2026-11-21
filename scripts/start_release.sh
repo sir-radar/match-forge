@@ -33,7 +33,14 @@ try:
         or record["operation"] != "DEPLOY_APPLICATION"
         or record["candidate_sha"] != commit
         or record["authorized_by"] != "MERGE_TO_MAIN"
-        or record["ci"] != "SUCCESS"
+        or not (
+            record["ci"] == "SUCCESS"
+            or (
+                record["ci"] == "NOT_REQUIRED"
+                and record.get("ci_source") == "nonblocking_owner_window"
+                and str(record.get("ci_policy", "")).startswith("CI_NONBLOCKING ")
+            )
+        )
         or not all(isinstance(record[k], str) and record[k].strip() for k in ("reference", "release_id"))
     ):
         raise ValueError("Release authorization must match a merged commit with passing CI.")

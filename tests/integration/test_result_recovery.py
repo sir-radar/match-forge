@@ -34,6 +34,7 @@ from football.product.result_recovery import (
 from football.product.sync import ProductSync
 from football.providers.pitchapi import PitchApiResponse, normalize_pitchapi_matches
 
+from scripts.identity.official_source_baseline import baseline_records
 from tests.integration.test_operational_provider_sync import (
     fotmob_final,
     seed_reviewed_operational_fixture,
@@ -1124,3 +1125,125 @@ def test_recovery_stops_at_the_horizon_and_wakes_for_new_evidence(
     )
     recovery_connection.commit()
     assert due() == [fixture]
+
+
+def test_official_source_baseline_separates_current_regulation_score_disagreements(
+    recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connection = recovery_connection
+    world = ApiFootballWorld(
+        connection, tmp_path, monkeypatch, {number: (OLD, "NS") for number in range(1, 5)}
+    )
+    fixtures = {number: world.fixture(number) for number in range(1, 5)}
+    connection.execute(
+        """UPDATE football.product_fixtures
+           SET status='FINISHED', result_score_basis='REGULATION_90', home_score=2, away_score=1
+           WHERE fixture_id=ANY(%s)""",
+        (list(fixtures.values()),),
+    )
+    connection.execute(
+        """UPDATE football.product_competitions
+           SET metadata_status='VERIFIED'
+           WHERE competition_id=(SELECT competition_id FROM football.matches WHERE id=%s)""",
+        (fixtures[1],),
+    )
+    connection.execute(
+        """UPDATE football.competition_provider_mappings cm
+           SET provider_competition_scope='premier league'
+           FROM football.providers p
+           WHERE p.id=cm.provider_id AND p.code='api_football'
+             AND cm.provider_competition_id='39'"""
+    )
+    connection.execute(
+        """INSERT INTO football.competition_provider_mappings (
+               competition_id, provider_id, provider_competition_id, provider_competition_scope,
+               valid_from, first_seen_at, last_seen_at, mapping_method, mapping_confidence,
+               source_snapshot_id
+           )
+           SELECT competition_id, provider_id, provider_competition_id, 'reserve division',
+                  valid_from, first_seen_at, last_seen_at, mapping_method, mapping_confidence,
+                  source_snapshot_id
+           FROM football.competition_provider_mappings
+           WHERE provider_competition_scope='premier league'"""
+    )
+    # Latest arrival may be a stale report or use an invalid publisher clock.
+    # Extra time and reversed teams also cannot confirm a 90-minute disagreement.
+    reports = [
+        (1, 1, 0, "REGULATION_90", 10, 11, 170),
+        (2, 3, 1, "EXTRA_TIME", 20, 21, 170),
+        (3, 2, 1, "REGULATION_90", 30, 31, 160),
+        (3, 1, 0, "REGULATION_90", 30, 31, 130),
+        (3, 1, 0, "REGULATION_90", 30, 31, 185),
+        (4, 1, 0, "REGULATION_90", 41, 40, 170),
+    ]
+    for index, (number, home, away, basis, home_team, away_team, updated_minute) in enumerate(
+        reports
+    ):
+        observed = OLD + timedelta(hours=3, minutes=index)
+        connection.execute(
+            """INSERT INTO football.product_provider_fixture_observations (
+                   semantic_sha256, provider_code, provider_match_id, provider_competition_id,
+                   provider_competition_name, provider_home_team_id, provider_away_team_id,
+                   canonical_fixture_id, source_snapshot_id, kickoff_at, canonical_status,
+                   home_score, away_score, result_score_basis, source_updated_at,
+                   observed_at, last_fetched_at, stale_after
+               )
+               SELECT %s,'api_football',m.provider_match_id,'39','Premier League',%s,%s,m.match_id,
+                      m.source_snapshot_id,%s,'FINISHED',%s,%s,%s,%s,%s,%s,%s
+               FROM football.match_provider_mappings m
+               WHERE m.match_id=%s AND m.provider_match_id=%s""",
+            (
+                hashlib.sha256(f"baseline-census-{index}".encode()).hexdigest(),
+                str(home_team),
+                str(away_team),
+                OLD,
+                home,
+                away,
+                basis,
+                OLD + timedelta(minutes=updated_minute),
+                observed,
+                observed,
+                observed + timedelta(days=1),
+                fixtures[number],
+                str(number),
+            ),
+        )
+    connection.commit()
+
+    connection.execute(
+        """INSERT INTO football.product_sync_runs (
+               sync_type, status, requested_at, started_at, finished_at
+           ) VALUES ('RESULT_RECOVERY','SUCCEEDED', now() - interval '5 minutes',
+                     now() - interval '4 minutes', now() - interval '2 minutes')"""
+    )
+    connection.commit()
+    connection.autocommit = True
+
+    with connection.transaction(), pytest.raises(ValueError, match="requires an idle"):
+        list(baseline_records(connection))
+
+    records = list(baseline_records(connection))
+
+    assert all(isinstance(row, dict) and isinstance(row.get("kind"), str) for row in records)
+    assert records[0]["kind"] == "audit_snapshot"
+    assert records[0]["read_only"]
+    assert records[0]["isolation"] == "repeatable read"
+    latency = next(row for row in records if row["kind"] == "sync_latency")
+    assert (latency["runs"], latency["runtime_p95_seconds"]) == (1, 120)
+    coverage = [row for row in records if row["kind"] == "provider_mapping_coverage"]
+    assert sum(row["latest_native_observations"] for row in coverage) == 4
+    score_conflicts = [
+        row for row in records if row.get("category") == "REGULATION_SCORE_DISAGREEMENT"
+    ]
+    assert len(score_conflicts) == 1
+    assert score_conflicts[0]["fixture_id"] == str(fixtures[1])
+    assert score_conflicts[0]["resolution_eligibility"] == "REVIEW"
+    assert score_conflicts[0]["provider_reports"][0]["observation_id"]
+    assert score_conflicts[0]["provider_reports"][0]["source_snapshot_id"]
+
+    identity_candidates = [
+        row for row in records if row.get("category") == "TRUSTED_NATIVE_FACTS_DIFFER"
+    ]
+    assert [(row["fixture_id"], row["differences"]) for row in identity_candidates] == [
+        (str(fixtures[4]), ["REVERSED_TEAMS"])
+    ]

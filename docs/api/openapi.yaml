@@ -1269,7 +1269,14 @@ paths:
         a plain-language problem and next step. File listings check registered
         file presence and size and omit exact registrations with recorded
         synthetic retirements. Case details verify checksums and full dataset
-        integrity and add the action-discovery guidance. External cases omit
+        integrity and add the action-discovery guidance. Identity, fixture and
+        external lists contain only open cases unless a status filter names a
+        closed status (VERIFIED, RESOLVED, AUTO_ACCEPTED, MANUAL_ACCEPTED,
+        CONTEXTUAL_MATCH); counts and pages are filtered the same way. A fixture
+        review whose native ID's latest observation is bound to a verified,
+        unquarantined fixture, directly or through a resolved duplicate, is
+        RESOLVED. History keeps
+        every decision. External cases omit
         predictions with a current verified association. Results use current
         provider routes and distinguish a postponed fixture, an unpublished
         result, a missing provider record, and an access restriction. Results

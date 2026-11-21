@@ -176,15 +176,12 @@ def test_contextual_match_settles_without_native_id_or_internal_forecast(databas
         c.execute("SELECT football.enqueue_external_prediction_refresh(%s)", (prediction,))
     assert settle(database) == 0
     assert len(decisions(database, prediction)) == 1
+    assert_go_context(database, "TestExternalContextualAssociationDatabase")
+
+
+def assert_go_context(database: str, test_name: str) -> None:
     served = subprocess.run(
-        [
-            "go",
-            "test",
-            "./internal/app",
-            "-run",
-            "^TestExternalContextualAssociationDatabase$",
-            "-count=1",
-        ],
+        ["go", "test", "./internal/app", "-run", f"^{test_name}$", "-count=1"],
         cwd="go/api",
         env={**os.environ, "TEST_DATABASE_URL": database},
         capture_output=True,
@@ -205,18 +202,21 @@ def test_capture_after_kickoff_is_retrospective_and_correction_appends(database)
     assert {r["evidence"]["evaluation"] for r in states} == {"RETROSPECTIVE"}
 
 
-def test_new_twin_fixture_reopens_and_revokes_dependent_settlement(database):
-    prediction = imported(database, pick(), KICKOFF - timedelta(hours=5))
+def test_new_twin_fixture_withholds_current_result_and_preserves_settlement(database):
+    prediction = imported(database, pick(), datetime.now(UTC))
     finish(database, 2, 1)
-    settle(database)
+    assert settle(database) == 1
+    original = results(database, prediction)
+    assert [row["settlement_state"] for row in original] == ["WON"]
     add_twin(database, identity="VERIFIED")
-    settle(database)
+    assert settle(database) == 0
     history = decisions(database, prediction)
     assert [d["classification"] for d in history] == ["CONTEXTUAL_MATCH", "NEEDS_REVIEW"]
     assert history[1]["reason"] == "MULTIPLE_CANDIDATES"
     assert history[1]["previous_context_match_id"] == history[0]["context_match_id"]
     assert set(history[1]["candidate_fixture_ids"]) == {FIXTURE, TWIN}
-    assert [r["settlement_state"] for r in results(database, prediction)] == ["WON", "PENDING"]
+    assert results(database, prediction) == original
+    assert_go_context(database, "TestExternalDisputedContextResultDatabase")
 
 
 def test_provisional_copy_at_the_same_kickoff_keeps_the_verified_record(database):
@@ -325,7 +325,8 @@ def test_owner_review_is_durable_and_retry_reapplies_policy(database):
     settle(database)
     latest = decisions(database, prediction)[-1]
     assert (latest["basis"], latest["fixture_id"]) == ("REVIEW", FIXTURE)
-    [*_, result] = results(database, prediction)
+    settled = results(database, prediction)
+    [*_, result] = settled
     assert result["settlement_state"] == "LOST"
     assert result["evidence"]["association_basis"] == "CONTEXTUAL_REVIEW"
     # The review was recorded before this fixture's kickoff, so it stays prospective.
@@ -336,8 +337,14 @@ def test_owner_review_is_durable_and_retry_reapplies_policy(database):
         assert review_contextual_association(
             c, prediction, None, reason="wrong fixture", reviewer=REVIEWER
         )
-    settle(database)
-    assert results(database, prediction)[-1]["settlement_state"] == "PENDING"
+    assert settle(database) == 0
+    rejected = decisions(database, prediction)[-1]
+    assert (rejected["basis"], rejected["classification"], rejected["reason"]) == (
+        "REVIEW",
+        "UNMATCHED",
+        "REVIEWED_REJECTION",
+    )
+    assert results(database, prediction) == settled
     with psycopg.connect(database, row_factory=dict_row) as c:
         c.execute("SELECT football.authorize_worker_publication()")
         assert refresh_contextual_association(c, prediction, retry=True)

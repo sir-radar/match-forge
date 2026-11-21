@@ -47,6 +47,7 @@ class ImportedPrediction:
     fixture_reference_url: str | None = None
     source_kickoff_text: str | None = None
     conflicting_fixture_references: tuple[str, ...] = ()
+    original_selection: str | None = None
 
 
 def r2bet_match_id(reference: str | None) -> str | None:
@@ -138,6 +139,35 @@ def import_predictions(
     commit: bool = True,
     date_validated: bool = False,
 ) -> int:
+    return retain_predictions(
+        connection,
+        rows,
+        source_code=source_code,
+        collected_at=collected_at,
+        commit=commit,
+        date_validated=date_validated,
+    ).inserted
+
+
+@dataclass(slots=True)
+class PredictionPublication:
+    inserted: int = 0
+    existing: int = 0
+    captures: int = 0
+    fixture_evidence: int = 0
+    persistence_failures: int = 0
+
+
+def retain_predictions(
+    connection: Connection[Any],
+    rows: Sequence[ImportedPrediction],
+    *,
+    source_code: str,
+    collected_at: datetime | None = None,
+    commit: bool = True,
+    date_validated: bool = False,
+    collection_attempt_id: UUID | None = None,
+) -> PredictionPublication:
     observed_at = collected_at or datetime.now(UTC)
     if observed_at.tzinfo is None or observed_at.utcoffset() is None:
         raise ValueError("collected_at must include a timezone")
@@ -149,7 +179,7 @@ def import_predictions(
         ((prediction_content_sha256(source_code, row), row) for row in rows),
         key=lambda item: item[0],
     )
-    count = 0
+    publication = PredictionPublication()
     for digest, row in revisions:
         connection.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended('external-pick:' || %s,0))",
@@ -161,6 +191,14 @@ def import_predictions(
             VALUES(%s,%s) ON CONFLICT(prediction_id,observed_at) DO NOTHING""",
             (prediction_id, observed_at),
         )
+        if collection_attempt_id is not None:
+            connection.execute(
+                """INSERT INTO football.external_prediction_capture_evidence
+                (capture_id,collection_attempt_id,original_selection)
+                SELECT capture_id,%s,%s FROM football.external_prediction_captures
+                WHERE prediction_id=%s AND observed_at=%s ON CONFLICT(capture_id) DO NOTHING""",
+                (collection_attempt_id, row.original_selection, prediction_id, observed_at),
+            )
         if date_validated:
             connection.execute(
                 """INSERT INTO football.external_prediction_date_reviews
@@ -172,10 +210,13 @@ def import_predictions(
         enriched = record_fixture_evidence(connection, prediction_id, source_code, row, observed_at)
         if inserted or capture.rowcount or enriched:
             refresh_prediction_binding(connection, prediction_id)
-        count += inserted
+        publication.inserted += inserted
+        publication.existing += 1 - inserted
+        publication.captures += max(inserted, capture.rowcount)
+        publication.fixture_evidence += int(enriched)
     if commit:
         connection.commit()
-    return count
+    return publication
 
 
 def _retain_prediction(

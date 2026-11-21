@@ -31,8 +31,9 @@ SECTION_TIMEOUT_SECONDS = 15
 OVERVIEW_EXECUTOR = ThreadPoolExecutor(max_workers=7, thread_name_prefix="resolution-overview")
 
 
-def status_counts(connection: Connection[Any], cte: str) -> dict[str, int]:
-    params = {**EMPTY, "recovery_providers": list(RECOVERY_PROVIDERS)}
+def status_counts(connection: Connection[Any], cte: str, closed: bool = False) -> dict[str, int]:
+    """Counts per status of the open cases; ``closed`` also counts closed records."""
+    params = {**EMPTY, "closed": closed, "recovery_providers": list(RECOVERY_PROVIDERS)}
     rows = connection.execute(
         cte + "SELECT status,count(*) FROM filtered GROUP BY status", params
     ).fetchall()
@@ -122,7 +123,8 @@ def section(
 def overview(connect: Callable[[], Connection[Any]], repo: Path, root: Path) -> dict[str, Any]:
     """Read each section concurrently on its own read-only connection."""
     reads: dict[str, Callable[[Connection[Any]], Any]] = {
-        "identity": lambda c: status_counts(c, MAPPING_CASES),
+        # Identity also counts VERIFIED mappings for the "Verified" category.
+        "identity": lambda c: status_counts(c, MAPPING_CASES, closed=True),
         "fixtures": lambda c: status_counts(c, FIXTURE_CASES),
         "external": lambda c: status_counts(c, EXTERNAL_CASES),
         "results": lambda c: status_counts(c, RESULT_CASES),
