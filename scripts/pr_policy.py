@@ -31,6 +31,7 @@ PROTECTED = (
     "scripts/install_pr_delivery",
     "scripts/release_",
     "scripts/check_ci_plan",
+    "scripts/ci_selection",
     "scripts/check_docs",
     "scripts/check_architecture_boundaries",
     "scripts/toolchain",
