@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
@@ -230,9 +230,16 @@ def test_controller_observes_external_head_and_attempts_its_own_merge_immediatel
 
     monkeypatch.setattr(controller, "refresh", lambda candidate: None)
     monkeypatch.setattr(controller, "pass_gate", lambda candidate: None)
-    result = controller.merge(
-        cast(Candidate, type("Candidate", (), {"number": 12, "head": base})())
+    candidate = Candidate(
+        number=12,
+        head=base,
+        base=latest,
+        branch_base=latest,
+        assessment_id=1,
+        ci=(1, 1),
+        risk="ROUTINE",
     )
+    result = controller.merge(candidate)
     assert result.startswith("Merged PR #12")
     assert (
         read_state(sync.status_path)["local_sha"] == git(remote, "rev-parse", "HEAD").stdout.strip()
