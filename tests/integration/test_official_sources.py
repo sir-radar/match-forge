@@ -176,7 +176,15 @@ def test_inspection_classifies_format_mapping_and_access(
     )
     status, _adapter, reason, inspection = _scope(connection)
     assert (status, reason) == ("ADAPTER_REQUIRED", "NO_SUPPORTED_ADAPTER")
-    assert "official_sources.ADAPTERS" in inspection["development_task"]["body"]
+    assert "register it in ADAPTERS" in inspection["development_task"]["body"]
+    assert (
+        connection.execute(
+            "SELECT reason FROM football.official_source_scopes WHERE scope_code='premier'"
+        )
+        .fetchone()[0]
+        .count("official_sources.ADAPTERS")
+        == 1
+    )
 
     denied = SourceAccessError("AUTH_REQUIRED", "Source returned HTTP 401")
     registry.inspect_scope(connection, "example_fa", "premier", tmp_path, _reader(error=denied))
