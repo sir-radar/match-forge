@@ -60,6 +60,11 @@ Its result is named `Scheduled verification`.
 
 ## Autonomous PR delivery
 
+> Retired for merging on 21 November 2026: the owner merges in GitHub and no
+> controller check, owner authorization or CI window is required. See
+> [Merging](git-delivery.md#merging). The sections below describe the retired
+> tooling and do not gate merges.
+
 The [local delivery service](../scripts/pr_service.py) uses a private GitHub
 App installed only on MatchForge. The PEM is owner-only under
 `.local/pr-delivery/`, outside Git and GitHub Actions. The service mints
@@ -476,6 +481,15 @@ There is one policy, `scripts/pr_owner_auth.py`, with two ways in:
   `http://127.0.0.1:3000/admin/approvals`, follow **Review changes** to the
   protected `https://localhost:8443` page, check the title, head and live
   main SHAs, files and assessment, then approve, reject or defer.
+  Admin and the protected page are different hosts, so the browser never
+  sends Admin's session cookie there. **Review changes** and **Manage
+  owner passkeys** ask Admin's server to trade the unlocked session for a
+  single-use code valid for 60 seconds; the protected page redeems it,
+  re-verifies the session with the API and keeps it in its own host-only
+  `__Host-` cookie (Secure, HttpOnly, SameSite=Strict) until the session
+  expires. Opening the protected address directly cannot sign you in.
+  Passkey enrollment does not use this session; it runs from your terminal
+  with `make owner-auth-enroll`.
 - **`make owner-approve PR=<number>`** (or `make owner-reject PR=<number>`)
   in your own terminal. It reads the live PR, shows the same scope, asks
   you to type the PR number, signs with your passphrase- or
@@ -500,23 +514,40 @@ command after any interruption. It stops and names the step that needs you:
    `/Library/MatchForge/owner-auth`, private state for the service, a
    `localhost` TLS certificate trusted in the System keychain and by the
    Next.js server (`NODE_EXTRA_CA_CERTS` in the runtime environment), and
-   the `com.matchforge.owner-auth` LaunchDaemon.
-2. Two GitHub clicks. Setup opens GitHub's App manifest page for a new
+   the `com.matchforge.owner-auth` LaunchDaemon. Installing new authority code
+   restarts the service. If GitHub is unreachable, setup keeps the code
+   installed earlier from remote main and continues with the local steps.
+2. One local Touch ID enrollment, the same step as `make owner-auth-enroll`.
+   It needs no GitHub, Admin session or API, so it works offline. The
+   terminal pairs with the service through a one-time secret and opens
+   `https://localhost:8443/admin/approvals/enroll`. Create the passkey with
+   Touch ID there, check that the terminal shows the page's check code, and
+   type `enroll` to sign the credential with your owner SSH key. Then confirm
+   once more with Touch ID on the page. That assertion reads the credential
+   back from the service database and proves it works; it approves nothing.
+   An interrupted run resumes the same session for fifteen minutes, also
+   across a service restart. Add a second authenticator with
+   `make owner-auth-enroll ANOTHER=1`.
+3. Two GitHub clicks. Setup opens GitHub's App manifest page for a new
    private **Owner Authorization** App with Checks write and read-only
    Contents, Issues, Metadata and Pull requests. Then install it on this
-   repository only. The private key goes straight into the service state.
-3. One Touch ID enrollment. In Admin choose **Manage owner passkeys**,
-   enroll, copy the displayed message, run `make owner-sign-enrollment`,
-   and paste the signature back. Enroll a second authenticator if you
-   have one. Removal needs the same signed authorization.
+   repository only. The private key goes straight into the service state,
+   and setup restarts the service so it starts publishing checks.
 4. Activation. When any routine PR shows a passing
    `MatchForge Owner Authorization` check from the new App, run
-   `make owner-auth-setup ACTIVATE=1`. It pauses delivery, adds that check,
+   `make owner-auth-setup ACTIVATE=1`. It refuses to run until
+   `make owner-auth-enroll` has finished its final Touch ID check. It
+   pauses delivery, adds that check,
    pinned to the App, to the strict **Protect main** ruleset, reads it back,
    switches the delivery controller to require it and resumes.
 
 Until activation the delivery controller verifies SSH decisions itself and
-passkey decisions are recorded in shadow. Setup reinstalls the delivery
+passkey decisions are recorded in shadow. `make owner-auth-passkeys` lists enrolled
+passkeys by check code and `make owner-auth-revoke ID=<check code>` removes
+one with your owner SSH signature. Both work with GitHub offline. Admin →
+**Manage passkeys** still offers removal with `make owner-sign-enrollment`,
+which now signs revocations only, and shows the passkey list even when pull
+request status cannot be loaded from GitHub. Setup reinstalls the delivery
 controller from exact main when it is out of date.
 
 ##### Trust boundary
@@ -556,6 +587,13 @@ on a two-minute challenge bound to the scope and a single-use nonce.
 - GitHub outage or rate limit: `make owner-approve` retries publication
   briefly and otherwise says nothing was approved. The authority keeps the
   required check failing until it can verify; nothing merges meanwhile.
+  The protected page waits at most six seconds for GitHub, retries once in
+  the background, then names the cause (timeout, refused App credentials,
+  rate limit) and shows the last queue read in the past ten minutes, or
+  none. Passkey enrollment, listing and removal stay available through
+  `make owner-auth-enroll`, `make owner-auth-passkeys` and
+  `make owner-auth-revoke`. PR decisions always
+  read GitHub live and fail closed with *No decision was recorded*.
 - Admin → Approvals names an unlock failure. *Owner session expired* or
   *did not accept this owner session*: select **Load approvals** and enter
   the owner credential; no reload is needed. *Not configured on the API*:
@@ -580,6 +618,14 @@ on a two-minute challenge bound to the scope and a single-use nonce.
   the cause. Do not add trust by hand. Setup before Issue #425 wrote keys
   with explicit EC parameters, which the keychain rejects as an
   invalid key; a rerun replaces that pair.
+- `make owner-auth-enroll` stops. *Not answering at https://localhost:8443*:
+  run `make owner-auth-doctor`; `make owner-auth-setup` restarts the service.
+  *Predates local enrollment*: run `make owner-auth-setup` once while GitHub
+  is reachable to install current main. *Session expired* or *not paired*:
+  rerun the command; it opens a new session. If the service restarts during
+  a session, the command reports it and continues. A canceled Touch ID
+  prompt changes nothing; select the button again. No partial step is
+  trusted: a credential counts only after your SSH signature verifies.
 - Passkey outage or suspected compromise: run `make owner-auth-rollback`.
   It pauses delivery, removes only the added owner check, returns the
   controller to verifying SSH decisions itself, and resumes. The Follow-Up

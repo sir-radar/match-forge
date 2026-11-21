@@ -73,5 +73,6 @@ export function parseApprovalStatus(value: unknown) {
   if (!Array.isArray(status.reviews) || typeof status.shadow !== "boolean") {
     throw new Error("Unexpected approval status format");
   }
-  return { reviews: status.reviews.map(parseReview), shadow: status.shadow };
+  const notice = typeof status.notice === "string" ? status.notice.slice(0, 300) : undefined;
+  return { reviews: status.reviews.map(parseReview), shadow: status.shadow, notice };
 }

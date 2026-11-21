@@ -552,7 +552,8 @@ evidence, operational requirements and actionable follow-ups. Fix blocking
 defects first. After committing, fetch and integrate the latest `origin/main`
 once in the task worktree, rerun affected checks, and persist the final
 assessment for the exact integrated head. Publish it after opening the PR.
-The delivery controller owns subsequent branch freshness and merging.
+The owner merges PRs in GitHub ([Merging](docs/git-delivery.md#merging));
+agents never merge.
 
 Use targeted reads and focused checks. Reserve roughly 15–20% of available
 context for verification, final review and delivery where practical. Reuse
