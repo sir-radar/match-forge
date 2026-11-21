@@ -11,6 +11,7 @@ from uuid import UUID
 from psycopg import Connection
 
 from football.product.domain import sha256_json
+from football.product.fixture_same_event import resolve_same_event_fixtures, sync_window
 from football.product.identity_crosswalks import OPERATIONAL_TEAM_CROSSWALKS
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
@@ -18,7 +19,11 @@ from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LO
 def reconcile_product_fixtures(
     connection: Connection[Any], *, fixture_ids: tuple[UUID, ...] | None = None
 ) -> int:
-    """Keep source rows; select one display fixture for verified duplicate pairs."""
+    """Keep source rows; select one display fixture for verified duplicate pairs.
+
+    Pairs come from explicit provider team crosswalks and, through
+    ``resolve_same_event_fixtures``, from a shared trusted team at the same kickoff.
+    """
     if fixture_ids is not None and (not fixture_ids or len(fixture_ids) > 32):
         raise ValueError("scoped reconciliation requires 1 to 32 fixture IDs")
     crosswalks = [
@@ -193,18 +198,26 @@ def reconcile_product_fixtures(
                         datetime.now(UTC),
                     ),
                 )
+        # Fixtures split by a team only one provider names are paired by the team they
+        # share. The unscoped pass looks at recent and upcoming kickoffs; the
+        # fixture-same-event backfill covers history.
+        if fixture_ids is not None:
+            same_event = resolve_same_event_fixtures(connection, fixture_ids=fixture_ids)
+        else:
+            start, end = sync_window(datetime.now(UTC))
+            same_event = resolve_same_event_fixtures(connection, start=start, end=end)
         if fixture_ids is not None:
             repaired = cursor.execute(
                 "SELECT football.reconcile_unknown_season_fixtures(%s::uuid[])",
                 (list(fixture_ids),),
             ).fetchone()
             assert repaired is not None
-            return len(pairs) + int(repaired[0])
+            return len(pairs) + same_event + int(repaired[0])
         cursor.execute("SELECT football.reconcile_unknown_season_fixtures()")
         repaired_unknown_season_result = cursor.fetchone()
         assert repaired_unknown_season_result is not None
         repaired_unknown_season_fixtures = int(repaired_unknown_season_result[0])
-    return len(pairs) + repaired_unknown_season_fixtures
+    return len(pairs) + same_event + repaired_unknown_season_fixtures
 
 
 def fixture_neighborhood(
