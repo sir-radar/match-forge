@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import subprocess
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -164,11 +165,13 @@ class Controller:
         approvals: Approvals | None = None,
         independent_checks: Checks | None = None,
         local_ci: LocalVerification | None = None,
+        observe_main: Callable[[str, bool], None] | None = None,
     ) -> None:
         self.read, self.writer = read, writer
         self.checks, self.registry, self.tree, self.owner = checks, registry, tree, owner
         self.active, self.local_ci = active, local_ci
         self.local_mode: bool | None = None
+        self.observe_main = observe_main
         self.approvals, self.independent_checks = approvals, independent_checks
         if approvals is not None and independent_checks is None:
             raise ValueError("Passkey approvals require a separate GitHub check publisher")
@@ -267,7 +270,14 @@ class Controller:
 
     def cycle(self) -> str:
         base = self.base()
-        self.read.git_fetch(self.tree.path, f"refs/heads/{MAIN}")
+        try:
+            self.read.git_fetch(self.tree.path, f"refs/heads/{MAIN}")
+        except (OSError, subprocess.SubprocessError):
+            if self.observe_main:
+                self.observe_main(base, False)
+            raise
+        if self.observe_main:
+            self.observe_main(base, True)
         pulls = list(
             self.read.pages("/pulls", state="open", base=MAIN, sort="created", direction="asc")
         )
@@ -379,6 +389,14 @@ class Controller:
             message = "LOCAL_CI_EXPIRED: wait for the restored hosted checks"
             self.publish_gate(candidate.head, message)
             raise Blocked(message)
+        if (
+            isinstance(candidate.ci, Verification)
+            and candidate.ci.policy
+            and (self.local_ci is None or not self.local_ci.nonblocking_active(candidate.ci.policy))
+        ):
+            message = "CI_NONBLOCKING_ENDED: the signed nonblocking policy expired or changed"
+            self.publish_gate(candidate.head, message)
+            raise Blocked(message)
         self.pass_gate(candidate)
         result = self.writer.write(
             "PUT",
@@ -387,7 +405,15 @@ class Controller:
         )
         if not result.get("merged"):
             raise Blocked("MERGE_REJECTED: GitHub did not merge; rechecking the rules and head")
-        return f"Merged PR #{candidate.number} at {result['sha']}."
+        sha = str(result["sha"])
+        if self.observe_main:
+            try:
+                self.read.git_fetch(self.tree.path, f"refs/heads/{MAIN}", timeout=15)
+            except (OSError, subprocess.SubprocessError):
+                self.observe_main(sha, False)
+            else:
+                self.observe_main(sha, True)
+        return f"Merged PR #{candidate.number} at {sha}."
 
 
 def event_cursor(read: GitHub, *, window: bool = False) -> int | str:

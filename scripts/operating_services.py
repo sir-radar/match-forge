@@ -21,6 +21,8 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+from scripts.pr_controller_ops import ControllerJobs, OpsError, inspect_job, run_launchctl
+
 AGENT = "com.matchforge.release-agent"
 SERVICES = ("com.matchforge.api", "com.matchforge.web")
 DEFAULT_CONFIG = Path.home() / ".config" / "matchforge" / "release-agent.json"
@@ -141,13 +143,37 @@ def wait_for(
             time.sleep(poll)
 
 
+def status(launch_agents: Path) -> int:
+    """Read launchd without touching the release config or lifecycle locks."""
+    controller = ControllerJobs(os.getuid(), launch_agents)
+    failed = False
+    print("Operating application and release jobs:")
+    for label in (*SERVICES, AGENT):
+        try:
+            job = inspect_job(run_launchctl, f"{controller.domain}/{label}")
+            print(f"  {label}: {'loaded' if job.loaded else 'unloaded'}, PID {job.pid or '-'}")
+        except (OpsError, OSError, subprocess.SubprocessError):
+            print(f"  {label}: launchd status unavailable.")
+            failed = True
+    try:
+        controller.status(controller.installation())
+    except (OpsError, OSError, subprocess.SubprocessError):
+        print(
+            "GitHub controller: status unavailable. Run make github-controller-status for details."
+        )
+        failed = True
+    return int(failed)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Stop or restore the operating launchd jobs.")
-    parser.add_argument("command", choices=("stop", "start"))
+    parser.add_argument("command", choices=("stop", "start", "status"))
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--launch-agents", type=Path, default=DEFAULT_LAUNCH_AGENTS)
     parser.add_argument("--timeout", type=float, default=900.0, help="seconds to wait")
     args = parser.parse_args(argv)
+    if args.command == "status":
+        return status(args.launch_agents)
     try:
         config = json.loads(args.config.read_text())
     except OSError as error:

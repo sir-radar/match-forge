@@ -37,6 +37,7 @@ from football.product.external_prediction_sources import SourceCollection
 from football.product.external_predictions import import_predictions, parse_import
 from football.product.external_source_collection import attempted as _collection_attempted
 from football.product.external_source_collection import collect_registry
+from football.product.fixture_same_event import add_same_event_arguments, run_same_event
 from football.product.football_data_org import FootballDataOrgClient, FootballDataOrgError
 from football.product.football_data_uk import run_backfill as run_football_data_uk_backfill
 from football.product.history_coverage import history_coverage
@@ -306,6 +307,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Competition-first identity evidence; --apply needs an owner decision",
     )
     add_discovery_arguments(discovery)
+    same_event = commands.add_parser(
+        "fixture-same-event",
+        help="Classify fixtures split by an unlinked team; --apply resolves AUTO_ELIGIBLE ones",
+    )
+    add_same_event_arguments(same_event)
     recovery_audit = commands.add_parser(
         "result-recovery-audit",
         help="Read-only recovery path for every fixture whose result is missing after kickoff",
@@ -385,6 +391,7 @@ def main(argv: list[str] | None = None) -> int:
         "recover-external-bindings",
         "identity-backlog",
         "identity-discovery",
+        "fixture-same-event",
         "result-recovery-audit",
         "team-duplicate-census",
         "team-merge-preview",
@@ -402,6 +409,7 @@ def main(argv: list[str] | None = None) -> int:
             "team-reconciliation-activate": run_activation,
             "identity-backlog": run_backlog,
             "identity-discovery": run_discovery,
+            "fixture-same-event": run_same_event,
             "result-recovery-audit": run_audit,
             "provider-mapping-review": _run_provider_mapping_review,
             "external-binding-review": _run_external_binding_review,

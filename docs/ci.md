@@ -144,6 +144,11 @@ fail-closed rules; repeating it finishes. Every transition is appended to
 `audit.jsonl`. The running services read the window on every cycle, so no
 launchd restart is needed to switch.
 
+The temporary window uses a fresh GitHub response timestamp to verify the
+host clock. The probe calls the public `GET /rate_limit` endpoint, which
+remains available when the primary REST quota is exhausted. The verifier
+still closes the gate if it cannot establish current trusted time.
+
 **Local verification.** `scripts/pr_local_ci.py` is trusted host code. For a
 reviewed head and live `main` it computes the merge tree with
 `git merge-tree`, creates a deterministic merge-preview commit and a linked
@@ -219,13 +224,119 @@ launchctl bootstrap "gui/$(id -u)" .local/ci-window/com.matchforge.ci-window-res
 
 `setup` records the workspace, the job `PATH`, the owner key and the operating
 ports the sandbox must not reach, and creates the evidence signing key. Install
-the controller with `scripts.install_pr_delivery --ci-window <state>` and add
+the controller using the [installer below](#install-and-verify) with
+`--ci-window <state>` and add
 `"ci_window": "<state>"` to `~/.config/matchforge/release-agent.json`.
 
 After restoration, a commit merged while hosted CI was off and not yet released
 can get hosted checks on a `ci-recovery/<sha>` branch:
 `gh workflow run ci.yml --ref "ci-recovery/$sha"`. Record the post-reset
 canary with `make ci-window COMMAND=canary SHA=<sha>`.
+
+#### CI_NONBLOCKING (Issue #410, ends by 2026-12-01T00:00:00Z)
+
+`CI_NONBLOCKING_UNTIL <UTC>` layers on an active `LOCAL_CI_ONLY_UNTIL` window.
+GitHub rules and Actions stay exactly as in that window. While it is valid the
+controller and release agent neither require nor start full-suite CI: the
+Follow-Up Gate summary says `CI policy: not required during authorized window`
+and names the signed policy, and the release authorization records
+`"ci": "NOT_REQUIRED"`, `ci_source: nonblocking_owner_window`, the policy, its
+expiry and the merge tree. No test result is claimed. Self-review, follow-ups,
+high-risk owner approval, App checks, backups, migration approvals, preflights,
+probes and rollback are unchanged.
+
+Activation needs a new owner SSH signature over a distinct action
+(`ci-nonblocking`), the expiry, the policy revision `issue-410/v1` and the
+reason. Issue #393 grants and window signatures cannot authorize it.
+
+```bash
+make ci-nonblocking-on REASON="Issue #410 owner direction"
+```
+
+The first call writes `ci-nonblocking-request.txt` in the state directory and
+prints the `ssh-keygen -Y sign` command for the owner. Repeat with
+`SIGNATURE=<state>/ci-nonblocking-request.txt.sig`. `make ci-nonblocking-off`
+ends it at once and revokes that signature. Controller and release agent
+recheck the record and trusted time before the green gate, merge and cutover;
+an invalid, revoked or expiring record falls back to signed local CI. The
+restore LaunchAgent deletes the record at its expiry before restoring hosted
+CI. `make github-ci-status` shows the mode, policy, required checks and the
+installed controller and release revisions.
+
+Installed code changes only through the pinned installers: the controller
+through `scripts.install_pr_delivery` (exact-commit bootstrap needs the
+owner's authorization) and the release agent through a normal release. While
+the serving release predates CI_NONBLOCKING, `scripts.install_release_bootstrap
+--state <release state> --ci-window <state> --commit <sha>` runs only the
+release cycle from that exact commit. It needs the owner's SSH signature over
+the commit and the serving release it replaces, and refuses when the
+dependencies differ. It hands back to the serving release's own supervisor as
+soon as a CI_NONBLOCKING release serves. `--restore` reinstates the original
+launchd job. The operation worker does not run during the bootstrap, so a
+registered release operation waits for it to end.
+
+### Operate the GitHub controller
+
+Run these from the repository root on the macOS GUI session that owns the
+trusted installation.
+
+```sh
+make github-controller-status
+make github-controller-logs GITHUB_CONTROLLER_LOG_LINES=80
+make github-controller-logs GITHUB_CONTROLLER_LOG_FOLLOW=1
+make github-controller-start
+make github-controller-restart
+make github-controller-stop
+make services-status
+```
+
+Start enables and loads the installed pin. Stop unloads it and disables
+launchd relaunch after login or reboot. This stops automatic PR merges and
+follow-up reconciliation. Restart checks for a fresh heartbeat from the new
+launchd PID and installed pin. All three preserve the delivery `pause` file
+and per-PR `matchforge:pause` labels. Start never installs the App or changes
+GitHub settings. The log command reads 50 recent lines by default and displays
+recognized controller messages. Set `GITHUB_CONTROLLER_LOG_LINES` to 1–1000 to
+choose the window. Follow mode runs until interrupted.
+
+Use `services-status` for a read-only view of API, web, release agent, and
+GitHub controller. `services-start` and `services-stop` manage only the
+application and release jobs. Controller status shows the installed pin,
+launchd state and PID, heartbeat, last successful reconciliation, last
+reconciliation error, and local delivery mode. A fresh heartbeat confirms
+process activity. Use the reconciliation result and PR checks to verify merge
+health. A pause can coexist with a healthy, loaded process.
+
+Stop, restart and pinned refresh take the controller's reconciliation lock
+before unloading. If a cycle is in flight, let it finish and retry. If a crash
+or an earlier forced stop leaves a merge outcome uncertain, use the existing
+global pause and inspect the PR merge result and GitHub main before resuming.
+Never manually repeat an uncertain merge or remove a held lock file.
+
+### Synchronize the primary checkout
+
+After a successful controller merge, the service attempts sync in that same
+cycle using the GitHub merge SHA and its read client. It also uses each full
+reconciliation's authenticated GitHub main observation and existing mirror
+fetch. This catches external merges and direct commits. The existing signal
+cursor is checked about every 45 seconds. An external merge may also have to
+wait for its existing CI signal. Full reconciliation normally runs at least
+every 300 seconds, plus up to one cursor interval and time spent in a cycle.
+No new workflow runs, new polling service or additional API requests are
+needed. A controller merge can add one bounded fetch to the existing mirror.
+Local object import uses the mirror without credentials or a network fetch.
+Startup re-observes main. Offline errors use the existing 30–300 second
+backoff. Sleep, network problems and checkout blocks extend those intervals.
+
+Sync uses the configured physical primary checkout. It updates the checked-out
+`main` through a verified fast-forward when the index and working tree are
+clean and local history is an ancestor of GitHub main. It checks Git metadata
+and worktree placement, skips while a release cycle holds its lock and never
+forces an overwrite. A blocked or failed sync does not block PR reconciliation.
+The release agent still controls releases, migrations, backups and service
+cutovers. GitHub main observed, primary checkout updated and operating release
+deployed are separate facts. Use the [Git delivery runbook](git-delivery.md#local-main-synchronization)
+for sync states and recovery.
 
 ### Install and verify
 
@@ -241,15 +352,20 @@ After the code is merged to main, run the following from a task worktree with
 the repository's locked Python environment. `delivery_state`, `release_state`
 and `trusted_python` are absolute paths to the delivery state directory,
 release-agent `state.json` and a persistent Python executable with the locked
-dependencies installed.
+dependencies installed. `primary_checkout` is the physical absolute path to
+the primary worktree. Use `pwd -P` from that checkout.
 
 ```sh
 uv run --locked python -m scripts.pr_settings --state "$delivery_state"
-uv run --locked python -m scripts.install_pr_delivery --state "$delivery_state"   --release-state "$release_state" --python "$trusted_python"
+uv run --locked python -m scripts.install_pr_delivery --state "$delivery_state" \
+  --release-state "$release_state" --python "$trusted_python" --primary "$primary_checkout"
 ```
 
 The installation copies code from the exact remote main commit into local state
-and runs it independently through `launchd`. In shadow mode, exercise missing
+and runs it independently through `launchd`. Application releases do not refresh
+this pin. Pass `--ci-window "$ci_window_state"` when installing or refreshing a
+controller that participates in the hosted CI switch. For upgrades, follow [Pinned controller refresh](git-delivery.md#pinned-controller-refresh).
+In shadow mode, exercise missing
 and invalid assessments and read back a successful check from the App on a
 real reviewed head. When the success is verified, activate and read back the
 repository settings and rulesets:

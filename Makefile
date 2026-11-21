@@ -14,7 +14,7 @@ CODE_COMMIT_SHA ?= $(shell git rev-parse HEAD)
 DEPENDENCY_LOCK_SHA256 ?= $(shell shasum -a 256 uv.lock | cut -d ' ' -f 1)
 API_BUILD_VERSION ?= dev
 API_BUILD_TIME ?= unknown
-BUILD_WORKTREE_STATE := $(shell test -z "$$(git status --porcelain)" && echo clean || echo dirty)
+BUILD_WORKTREE_STATE = $(shell test -z "$$(git status --porcelain)" && echo clean || echo dirty)
 # Linked worktrees share the primary checkout's caches, as in scripts/toolchain.sh.
 GIT_COMMON_DIR := $(shell git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
 SHARED_LOCAL := $(or $(wildcard $(patsubst %/.git,%,$(filter %/.git,$(GIT_COMMON_DIR)))/.local),$(CURDIR)/.local)
@@ -25,7 +25,8 @@ export UV_CACHE_DIR := $(or $(MATCHFORGE_CACHE_ROOT),$(SHARED_LOCAL))/uv-cache
 	prototype-gate-a prototype-clean codex-luna codex-terra codex-sol architecture-check \
 	format-check-python format-check-rust format-check-go lint-python lint-rust lint-go \
 	lint-migrations lint-shell test-go test-rust build-python build-rust build-go \
-	services-stop services-start
+	services-stop services-start services-status \
+	github-controller-start github-controller-stop github-controller-restart github-controller-status github-controller-logs
 
 bootstrap:
 	./scripts/bootstrap.sh
@@ -155,7 +156,7 @@ docs-check:
 # self-review, App checks and owner approvals stay on in every mode.
 CI_WINDOW_STATE ?= $(SHARED_LOCAL)/ci-window
 CI_MODE := $(TOOL_ENV); uv run --locked python -m scripts.pr_ci_settings --state "$(CI_WINDOW_STATE)"
-.PHONY: github-ci-status github-ci-off github-ci-on github-ci-verify ci-window local-ci
+.PHONY: github-ci-status github-ci-off github-ci-on github-ci-verify ci-window local-ci ci-nonblocking-on ci-nonblocking-off
 # Read-only: mode, drift, time remaining, local CI health and launchd services.
 github-ci-status:
 	@$(CI_MODE) status
@@ -163,6 +164,14 @@ github-ci-status:
 # make github-ci-off HOURS=24 REASON="..." SIGNATURE=file.sig  (at most 14 days)
 github-ci-off:
 	@$(CI_MODE) off $(if $(UNTIL_UTC),--until "$(UNTIL_UTC)") $(if $(HOURS),--hours "$(HOURS)") --reason "$(REASON)" $(if $(SIGNATURE),--signature "$(SIGNATURE)")
+# Issue #410: owner-signed CI_NONBLOCKING on top of the active window, ending by
+# 2026-12-01T00:00:00Z. Without SIGNATURE it writes the exact message to sign.
+# make ci-nonblocking-on REASON="..." [UNTIL_UTC=...] [SIGNATURE=file.sig]
+ci-nonblocking-on:
+	@$(CI_MODE) nonblocking-on $(if $(UNTIL_UTC),--until "$(UNTIL_UTC)") --reason "$(REASON)" $(if $(SIGNATURE),--signature "$(SIGNATURE)")
+# End CI_NONBLOCKING now and revoke its signature; signed local CI applies again.
+ci-nonblocking-off:
+	@$(CI_MODE) nonblocking-off
 # Restore the snapshotted hosted CI requirement and workflows now.
 github-ci-on:
 	@$(CI_MODE) on
@@ -309,6 +318,17 @@ services-stop:
 
 services-start:
 	@$(TOOL_ENV); uv run --locked python -m scripts.operating_services start
+
+services-status:
+	@$(TOOL_ENV); uv run --locked python -m scripts.operating_services status
+
+github-controller-start github-controller-stop github-controller-restart github-controller-status:
+	@$(TOOL_ENV); uv run --locked python -m scripts.pr_controller_ops $(@:github-controller-%=%)
+
+github-controller-logs:
+	@set --; if [ "$$GITHUB_CONTROLLER_LOG_FOLLOW" = 1 ]; then set -- --follow; fi; \
+		$(TOOL_ENV); uv run --locked python -m scripts.pr_controller_ops logs --lines "$${GITHUB_CONTROLLER_LOG_LINES:-50}" "$$@"
+
 
 dev: migrations-current
 	./scripts/dev.sh
