@@ -8,7 +8,12 @@ from typing import TypedDict
 
 from scripts.ci_selection import JOBS, select
 
-EVENT_MODE = {"pull_request": "pr", "push": "main", "schedule": "scheduled"}
+EVENT_MODE = {
+    "pull_request": "pr",
+    "push": "main",
+    "workflow_dispatch": "main",
+    "schedule": "scheduled",
+}
 
 
 class Job(TypedDict):
