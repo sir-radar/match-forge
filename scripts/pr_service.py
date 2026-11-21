@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import json
 import logging
 import os
 import sqlite3
@@ -12,11 +13,10 @@ import time
 from pathlib import Path
 from threading import Event
 
-from scripts.pr_approval_runtime import initialize
 from scripts.pr_ci_window import LocalVerification
-from scripts.pr_controller import Checks, Controller, event_cursor
+from scripts.pr_controller import Checks, Controller, OwnerAuthorizationMode, event_cursor
 from scripts.pr_follow_ups import Registry, read_release_state
-from scripts.pr_github import CHECKS, ISSUES, MERGE, READ, App
+from scripts.pr_github import CHECKS, ISSUES, MERGE, READ, App, private_file
 from scripts.pr_policy import GitTree, OwnerDecisions
 
 LOG = logging.getLogger("matchforge-delivery")
@@ -29,12 +29,24 @@ def mirror(directory: Path) -> Path:
     return path
 
 
+def owner_authorization(directory: Path) -> OwnerAuthorizationMode | None:
+    """Read the public pin of the isolated Owner Authorization App, if configured."""
+    path = directory / "owner-authorization.json"
+    if not path.exists():
+        return None
+    private_file(path)
+    raw = json.loads(path.read_text())
+    if raw.get("mode") not in {"shadow", "active"} or type(raw.get("app_id")) is not int:
+        raise ValueError("owner-authorization.json needs an integer app_id and shadow/active mode")
+    return OwnerAuthorizationMode(raw["app_id"], raw["mode"] == "active")
+
+
 def run(directory: Path, release_state: Path, once: bool, ci_window: Path | None = None) -> None:
     app = App(directory)
     tree = GitTree(mirror(directory))
     owner = OwnerDecisions(directory / "owner-approval.pub")
     wake = Event()
-    approvals = initialize(directory, release_state, app, tree, owner, wake)
+    authority = owner_authorization(directory)
     local_ci = LocalVerification(ci_window, on_complete=wake.set) if ci_window else None
     last_event: int | str = -1
     last_cycle = float("-inf")
@@ -58,8 +70,7 @@ def run(directory: Path, release_state: Path, once: bool, ci_window: Path | None
                     tree,
                     owner,
                     lambda: (directory / "active").is_file() and not (directory / "pause").exists(),
-                    approvals.store,
-                    approvals.checks(read),
+                    authority,
                     local_ci,
                 )
                 result = controller.cycle()

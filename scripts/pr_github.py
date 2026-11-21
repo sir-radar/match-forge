@@ -29,6 +29,13 @@ READ = {
 ISSUES = {"issues": "write"}
 CHECKS = {"checks": "write"}
 MERGE = {"contents": "write", "pull_requests": "write"}
+AUTHORITY_PERMISSIONS = {
+    "checks": "write",
+    "contents": "read",
+    "issues": "read",
+    "metadata": "read",
+    "pull_requests": "read",
+}
 
 
 class GitHubError(RuntimeError):
@@ -94,6 +101,9 @@ class GitHub:
         raise GitHubError("GET", 0, "pagination bound exceeded")
 
     def git_fetch(self, directory: Path, *refs: str) -> None:
+        # The token travels in the environment (readable only by this UID and
+        # root), never in argv, and no credential helper or gh login is needed.
+        basic = base64.b64encode(f"x-access-token:{self._token}".encode()).decode()
         subprocess.run(
             [
                 "git",
@@ -101,8 +111,6 @@ class GitHub:
                 str(directory),
                 "-c",
                 "credential.helper=",
-                "-c",
-                "credential.helper=!gh auth git-credential",
                 "fetch",
                 "--quiet",
                 "--no-tags",
@@ -113,8 +121,9 @@ class GitHub:
             ],
             env={
                 **os.environ,
-                "GH_TOKEN": self._token,
-                "GH_PROMPT_DISABLED": "1",
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "http.https://github.com/.extraHeader",
+                "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}",
                 "GIT_TERMINAL_PROMPT": "0",
                 "GIT_NO_REPLACE_OBJECTS": "1",
             },
@@ -134,8 +143,8 @@ def private_file(path: Path) -> None:
 
 
 class App:
-    def __init__(self, directory: Path, *, checks_only: bool = False) -> None:
-        self.checks_only = checks_only
+    def __init__(self, directory: Path, *, authority: bool = False) -> None:
+        self.authority = authority
         self.key = directory / "app.pem"
         private_file(self.key)
         settings = directory / "app.json"
@@ -172,12 +181,10 @@ class App:
                 raise ValueError(
                     "Install the delivery App only on the selected MatchForge repository"
                 )
-            if self.checks_only and installed["permissions"] != {
-                "checks": "write",
-                "metadata": "read",
-            }:
+            if self.authority and installed["permissions"] != AUTHORITY_PERMISSIONS:
                 raise ValueError(
-                    "Owner authorization App must have only Checks write and Metadata read"
+                    "Owner Authorization App must have only Checks write and read-only "
+                    "Contents, Issues, Metadata and Pull requests"
                 )
             installation = int(installed["id"])
             inventory = signer.request(
