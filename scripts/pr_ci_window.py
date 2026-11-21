@@ -7,10 +7,18 @@ owner's SSH signature over the expiry and reason, verified with the delivery
 controller's owner key. The window is valid only while the host clock and a
 fresh GitHub time sample are both inside it. Code enforces the expiry even when
 restoration has not run.
+
+CI_NONBLOCKING (Issue #410) layers on an active window: an owner-only
+`nonblocking` record carrying the owner's SSH signature over its own action,
+expiry, policy revision and reason. While both are valid, delivery does not
+require or start full-suite CI; it records the signed policy instead of a
+result. It can never extend past NONBLOCKING_DEADLINE or the window itself, an
+Issue #393 grant cannot authorize it, and `revoked` lists withdrawn signatures.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -39,6 +47,10 @@ ERROR_RETRY = timedelta(minutes=10)
 ISSUE_393 = "ISSUE_393"
 ISSUE_393_START = datetime(2026, 11, 21, tzinfo=UTC)
 ISSUE_393_UNTIL = datetime(2026, 12, 1, tzinfo=UTC)
+# Issue #410: CI_NONBLOCKING is temporary and ends no later than this instant.
+CI_NONBLOCKING = "CI_NONBLOCKING"
+NONBLOCKING_DEADLINE = datetime(2026, 12, 1, tzinfo=UTC)
+NONBLOCKING_REVISION = "issue-410/v1"
 
 
 def utcnow() -> datetime:
@@ -46,11 +58,11 @@ def utcnow() -> datetime:
 
 
 def github_time() -> datetime:
-    # A fresh TLS response provides an independent clock after local restarts
-    # or clock rollback. Do not send a credential to this public endpoint.
+    # A fresh TLS response provides an independent clock after restarts or
+    # clock rollback. The public rate-limit endpoint does not consume primary
+    # REST quota, so this probe needs no credential even when that quota is gone.
     request = Request(
-        f"https://api.github.com/?matchforge_time={time.time_ns()}",
-        method="HEAD",
+        f"https://api.github.com/rate_limit?matchforge_time={time.time_ns()}",
         headers={"Cache-Control": "no-cache"},
     )
     with urlopen(request, timeout=8) as response:
@@ -102,6 +114,88 @@ class Window:
             raise ValueError("The window needs the owner's signature over its expiry and reason")
 
 
+@dataclass(frozen=True)
+class Nonblocking:
+    until: datetime
+    reason: str
+    signature: str
+    revision: str = NONBLOCKING_REVISION
+
+    def message(self) -> str:
+        """A distinct action, so no LOCAL_CI_ONLY or PR approval signature can replay here."""
+        return decision(
+            "ci-nonblocking",
+            CI_NONBLOCKING,
+            f"{self.until.isoformat()}\n{self.revision}\n{self.reason}",
+        )
+
+    @property
+    def reference(self) -> str:
+        digest = hashlib.sha256(self.signature.encode()).hexdigest()[:16]
+        return (
+            f"{CI_NONBLOCKING} {self.revision} until {self.until.isoformat()} (owner SSH {digest})"
+        )
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "policy": CI_NONBLOCKING,
+            "repository": REPOSITORY,
+            "until": self.until.isoformat(),
+            "reason": self.reason,
+            "revision": self.revision,
+            "signature": self.signature,
+        }
+
+    def validate(self, owner_key: Path | None, window: Window) -> None:
+        if self.until.tzinfo is None or self.until > NONBLOCKING_DEADLINE:
+            raise ValueError("CI_NONBLOCKING must end by 2026-12-01T00:00:00Z")
+        if self.until > window.until:
+            raise ValueError("CI_NONBLOCKING cannot outlast the zero-spend window")
+        if self.revision != NONBLOCKING_REVISION:
+            raise ValueError("CI_NONBLOCKING names an unknown policy revision")
+        if not self.reason.strip() or "\n" in self.reason:
+            raise ValueError("CI_NONBLOCKING needs a one-line reason")
+        if owner_key is None or not OwnerDecisions(owner_key).verify(
+            self.message(), self.signature
+        ):
+            raise ValueError("CI_NONBLOCKING needs the owner's signature over this exact policy")
+
+
+def revoked(directory: Path) -> set[str]:
+    path = directory / "nonblocking-revoked"
+    return set(path.read_text().split()) if path.exists() else set()
+
+
+def signature_digest(signature: str) -> str:
+    return hashlib.sha256(signature.encode()).hexdigest()
+
+
+def read_nonblocking(directory: Path, window: Window | None) -> Nonblocking | None:
+    """The validated CI_NONBLOCKING record; None when absent; ValueError when unsafe."""
+    path = directory / "nonblocking"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("CI_NONBLOCKING must be an owner-only regular file")
+    if window is None:
+        raise ValueError("CI_NONBLOCKING exists without an active zero-spend window")
+    record = json.loads(path.read_text())
+    if (record.get("policy"), record.get("repository")) != (CI_NONBLOCKING, REPOSITORY):
+        raise ValueError("CI_NONBLOCKING record names another policy or repository")
+    nonblocking = Nonblocking(
+        datetime.fromisoformat(record["until"]),
+        str(record["reason"]),
+        str(record["signature"]),
+        str(record["revision"]),
+    )
+    if signature_digest(nonblocking.signature) in revoked(directory):
+        raise ValueError("CI_NONBLOCKING signature was revoked")
+    nonblocking.validate(owner_key(directory), window)
+    return nonblocking
+
+
 def owner_key(directory: Path) -> Path | None:
     config = directory / "config.json"
     if not config.exists():
@@ -141,9 +235,16 @@ class Verification:
     verifier: str
     checked_at: str
     plan: tuple[str, ...] = ()
+    policy: str = ""  # The CI_NONBLOCKING reference when no CI was required.
 
     @property
     def summary(self) -> str:
+        if self.policy:
+            return (
+                f"CI policy: not required during authorized window ({self.policy}). "
+                f"No full-suite CI ran for merge tree {self.tree} of {self.sha} into "
+                f"{self.base}; no test result is claimed."
+            )
         plan = ", ".join(self.plan) or "baseline"
         return (
             f"{ZERO_SPEND_CI_WINDOW}: local CI ({plan}) passed at {self.checked_at} for merge "
@@ -168,6 +269,7 @@ class LocalVerification:
         self.launch = launch or self.spawn
         self.sample: tuple[datetime, float] | None = None
         self.window: Window | None = None
+        self.nonblocking: Nonblocking | None = None
         self.running: dict[tuple[str, str], subprocess.Popen[bytes]] = {}
 
     def authorized_time(self) -> datetime | None:
@@ -185,10 +287,24 @@ class LocalVerification:
                 return None
             if window.start <= remote < window.until - SAFETY_MARGIN:
                 self.window = window
+                self.nonblocking = None
+                try:
+                    nonblocking = read_nonblocking(self.directory, window)
+                except (OSError, ValueError, TypeError, KeyError):
+                    nonblocking = None  # Fail closed to signed local CI.
+                end = nonblocking.until - SAFETY_MARGIN if nonblocking else now
+                if nonblocking and now < end and remote < end:
+                    self.nonblocking = nonblocking
                 return now
         except (OSError, ValueError, TypeError, KeyError):
             return None
         return None
+
+    def nonblocking_active(self, policy: str = "") -> bool:
+        """Recheck trusted time and the signed record; optionally the exact policy."""
+        if self.authorized_time() is None or self.nonblocking is None:
+            return False
+        return not policy or policy == self.nonblocking.reference
 
     def verify(self, tree: GitTree, base: str, head: str) -> Verification:
         """Return passing evidence for merging head into base, or raise Blocked."""
@@ -205,6 +321,17 @@ class LocalVerification:
             raise Blocked(f"LOCAL_CI_BLOCKED: {error}") from error
         except (OSError, subprocess.SubprocessError) as error:
             raise Blocked(f"LOCAL_CI_BLOCKED: {error}") from error
+        if self.nonblocking is not None:
+            # Owner-signed CI_NONBLOCKING: no runner, no evidence, no claimed result.
+            policy = self.nonblocking
+            return Verification(
+                base, head, merged, CI_NONBLOCKING, policy.until.isoformat(), (), policy.reference
+            )
+        return self.consume(tree, base, head, merged, evidence)
+
+    def consume(
+        self, tree: GitTree, base: str, head: str, merged: str, evidence: dict[str, Any] | None
+    ) -> Verification:
         if evidence is not None and self.covers(evidence.get("finished_at")):
             if evidence["status"] == "success":
                 return Verification(
