@@ -7,7 +7,9 @@ import os
 import plistlib
 import re
 import subprocess
+import sys
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 
 from scripts.pr_assessment import REPOSITORY
@@ -126,7 +128,7 @@ def configure(
         "RunAtLoad": True,
         "KeepAlive": True,
         "ThrottleInterval": 30,
-        "EnvironmentVariables": {"PATH": os.environ["PATH"]},
+        "EnvironmentVariables": {"PATH": controller_path(os.environ)},
         "StandardOutPath": str(log),
         "StandardErrorPath": str(log),
         "Umask": 0o077,
@@ -153,6 +155,27 @@ def configure(
     print(f"Installed {LABEL} from main {source.name} ({'disabled' if disabled else 'loaded'}).")
     if not disabled:
         jobs.verify_running(Installation(directory, source.name, primary))
+
+
+def controller_path(
+    environ: Mapping[str, str], prefix: str = sys.prefix, base_prefix: str = sys.base_prefix
+) -> str:
+    """Return the installer's PATH without the active virtualenv's directories.
+
+    `uv run` from a task worktree prepends `<worktree>/.venv/bin`, and the
+    LaunchAgent must not depend on a temporary worktree.
+    """
+    roots = [Path(value) for value in (environ.get("VIRTUAL_ENV"),) if value]
+    if prefix != base_prefix:
+        roots.append(Path(prefix))
+    resolved = [root.resolve() for root in roots]
+
+    def inside_venv(entry: str) -> bool:
+        path = Path(entry).resolve()
+        return any(path == root or root in path.parents for root in resolved)
+
+    entries = environ["PATH"].split(os.pathsep)
+    return os.pathsep.join(entry for entry in entries if not (entry and inside_venv(entry)))
 
 
 def restore_launch_agent(jobs: ControllerJobs, previous: bytes | None, *, restart: bool) -> None:
