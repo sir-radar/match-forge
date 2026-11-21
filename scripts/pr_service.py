@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import sqlite3
@@ -12,11 +13,10 @@ from pathlib import Path
 from threading import Event
 from typing import Any
 
-from scripts.pr_approval_runtime import ApprovalRuntime, initialize
 from scripts.pr_ci_window import LocalVerification
-from scripts.pr_controller import Checks, Controller, event_cursor
+from scripts.pr_controller import Checks, Controller, OwnerAuthorizationMode, event_cursor
 from scripts.pr_follow_ups import Registry, read_release_state
-from scripts.pr_github import CHECKS, ISSUES, MERGE, READ, App, GitHub, GitHubError
+from scripts.pr_github import CHECKS, ISSUES, MERGE, READ, App, GitHub, GitHubError, private_file
 from scripts.pr_main_sync import MainSync
 from scripts.pr_policy import GitTree, OwnerDecisions
 from scripts.pr_service_state import exclusive, read_state, write_state
@@ -31,6 +31,18 @@ def mirror(directory: Path) -> Path:
     return path
 
 
+def owner_authorization(directory: Path) -> OwnerAuthorizationMode | None:
+    """Read the public pin of the isolated Owner Authorization App, if configured."""
+    path = directory / "owner-authorization.json"
+    if not path.exists():
+        return None
+    private_file(path)
+    raw = json.loads(path.read_text())
+    if raw.get("mode") not in {"shadow", "active"} or type(raw.get("app_id")) is not int:
+        raise ValueError("owner-authorization.json needs an integer app_id and shadow/active mode")
+    return OwnerAuthorizationMode(raw["app_id"], raw["mode"] == "active")
+
+
 class Service:
     def __init__(
         self, directory: Path, release_state: Path, primary: Path, ci_window: Path | None = None
@@ -40,9 +52,7 @@ class Service:
         self.tree = GitTree(mirror(directory))
         self.owner = OwnerDecisions(directory / "owner-approval.pub")
         self.wake = Event()
-        self.approvals: ApprovalRuntime = initialize(
-            directory, release_state, self.app, self.tree, self.owner, self.wake
-        )
+        self.authority = owner_authorization(directory)
         self.local_ci = (
             LocalVerification(ci_window, on_complete=self.wake.set) if ci_window else None
         )
@@ -85,8 +95,7 @@ class Service:
             self.tree,
             self.owner,
             self.active,
-            self.approvals.store,
-            self.approvals.checks(read),
+            self.authority,
             local_ci=self.local_ci,
             observe_main=self.observe,
         )
