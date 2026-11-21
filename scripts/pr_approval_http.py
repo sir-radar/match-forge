@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import logging
 import re
+import secrets
 import sqlite3
 import ssl
 import subprocess
+import sys
 import time
 from collections import deque
 from collections.abc import Callable
@@ -22,8 +24,8 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 
-from scripts.pr_approval_html import render
-from scripts.pr_approval_view import ApprovalView
+from scripts.pr_approval_html import handoff_page, render
+from scripts.pr_approval_view import ApprovalView, ReviewsUnavailable, explain
 from scripts.pr_assessment import Blocked, unique_object
 from scripts.pr_github import GitHubError, NoRedirect, private_file
 from scripts.pr_passkey import MAX_RESPONSE, ApprovalError, Approvals, Kind, canonical
@@ -32,12 +34,54 @@ LOG = logging.getLogger("matchforge-delivery")
 PATH = "/admin/approvals"
 TOKEN = re.compile(r"[0-9]{1,12}\.[A-Za-z0-9_-]{1,64}\.[0-9a-f]{64}")
 NONCE = re.compile(r"[0-9a-f]{64}")
+# Admin runs on another host (127.0.0.1:3000), so its HttpOnly cookie never
+# reaches this origin. Admin's server exchanges the session for a one-time code
+# and this origin keeps its own host-only, Secure, SameSite=Strict cookie.
+COOKIE = "__Host-mf_owner_session"
+LEGACY_COOKIE = "mf_owner_session"
+HANDOFF_SECONDS = 60
+HANDOFF_LIMIT = 16
 SESSION_INVALID = {"error": "Unlock the Admin owner session.", "code": "owner_session_invalid"}
 # Never treated as a valid session: an outage only changes the explanation.
 VERIFIER_DOWN = {
     "error": "The Admin API could not verify the owner session. Check that it is running.",
     "code": "session_verifier_unavailable",
 }
+STORE_DOWN = {
+    "error": "The local passkey store could not be read. Run make owner-auth-doctor.",
+    "code": "passkey_store_unavailable",
+}
+SIGNATURE_CHECK_DOWN = {
+    "error": "The owner SSH signature could not be checked (ssh-keygen failed). Try again.",
+    "code": "owner_signature_check_unavailable",
+}
+DISCONNECTED = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ssl.SSLError)
+
+
+def github_down(detail: str, *, decision: bool = False) -> dict[str, str]:
+    action = (
+        "No decision was recorded; PR decisions need live GitHub. Retry when GitHub is reachable."
+        if decision
+        else "Passkey enrollment and removal do not need GitHub and remain available."
+    )
+    return {"error": f"{detail} {action}", "code": "github_unavailable"}
+
+
+def failure(error: BaseException, *, decision: bool = False) -> dict[str, str]:
+    """A sanitized, actionable explanation for a dependency failure."""
+    if isinstance(error, sqlite3.Error):
+        return STORE_DOWN
+    if isinstance(error, GitHubError) or (
+        decision and isinstance(error, (OSError, subprocess.SubprocessError))
+    ):
+        return github_down(explain(error), decision=decision)
+    if isinstance(error, subprocess.SubprocessError):
+        return SIGNATURE_CHECK_DOWN
+    return {
+        "error": f"The approval service hit a local error ({type(error).__name__}). "
+        "Run make owner-auth-doctor.",
+        "code": "approval_service_error",
+    }
 
 
 class SessionUnavailable(Exception):
@@ -86,6 +130,8 @@ class ApprovalHTTP(ThreadingHTTPServer):
     ) -> None:
         self.approvals, self.view, self.session, self.wake = approvals, view, session, wake
         self.shadow = shadow
+        self.handoff_lock = Lock()
+        self.handoffs: dict[str, tuple[float, str]] = {}
         self.rate_lock = Lock()
         self.recent_writes: deque[float] = deque()
         self.host = urlsplit(approvals.rp.origin).netloc
@@ -108,6 +154,33 @@ class ApprovalHTTP(ThreadingHTTPServer):
             self.recent_writes.append(now)
             return True
 
+    def issue_handoff(self, session: str) -> str:
+        code = secrets.token_hex(32)
+        now = time.monotonic()
+        with self.handoff_lock:
+            for key, (issued, _) in list(self.handoffs.items()):
+                if issued <= now - HANDOFF_SECONDS:
+                    del self.handoffs[key]
+            if len(self.handoffs) >= HANDOFF_LIMIT:
+                raise ApprovalError("Too many pending sign-ins. Try again in one minute.")
+            self.handoffs[code] = (now, session)
+        return code
+
+    def redeem_handoff(self, code: str) -> str | None:
+        """Single use: the code is removed whether or not it is still valid."""
+        with self.handoff_lock:
+            issued, session = self.handoffs.pop(code, (0.0, ""))
+        return session if issued > time.monotonic() - HANDOFF_SECONDS else None
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # A client that leaves (Admin timeout, closed tab) is not a server fault,
+        # and the default handler prints a traceback that hides the real cause.
+        error = sys.exc_info()[1]
+        if isinstance(error, (*DISCONNECTED, TimeoutError)):
+            LOG.info("Approval client disconnected before the reply")
+        else:
+            LOG.error("Approval request failed: %s", type(error).__name__)
+
     def get_request(self) -> tuple[Any, Any]:
         raw, address = super().get_request()
         raw.settimeout(8)
@@ -118,12 +191,13 @@ class ApprovalHTTP(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     server: ApprovalHTTP
+    pending_headers: list[tuple[str, str]] = []
 
     def log_message(self, _format: str, *args: Any) -> None:
         # Request targets and user-supplied headers do not belong in audit logs.
         return
 
-    def reply(self, status: int, value: Any, kind: str = "application/json") -> None:
+    def send(self, status: int, value: Any, kind: str = "application/json") -> None:
         payload = (canonical(value) if kind == "application/json" else value).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", f"{kind}; charset=utf-8")
@@ -141,8 +215,22 @@ class Handler(BaseHTTPRequestHandler):
             "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
             "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
         )
+        for header in self.extra_headers():
+            self.send_header(*header)
         self.end_headers()
         self.wfile.write(payload)
+
+    def extra_headers(self) -> list[tuple[str, str]]:
+        headers, self.pending_headers = self.pending_headers, []
+        return headers
+
+    def reply(self, status: int, value: Any, kind: str = "application/json") -> None:
+        try:
+            self.send(status, value, kind)
+        except DISCONNECTED:
+            # Only the client left; the original outcome was already decided.
+            self.close_connection = True
+            LOG.info("Approval client disconnected before the reply")
 
     def host_valid(self) -> bool:
         return self.headers.get_all("Host") == [self.server.host]
@@ -154,8 +242,16 @@ class Handler(BaseHTTPRequestHandler):
             cookie = SimpleCookie(self.headers.get("Cookie", ""))
         except CookieError:
             return False
-        token = cookie.get("mf_owner_session")
+        # Prefer this origin's own cookie. The legacy name only arrives when
+        # Admin itself is served from localhost.
+        token = cookie.get(COOKIE) or cookie.get(LEGACY_COOKIE)
         return self.server.session(token.value if token else "")
+
+    def has_session_cookie(self) -> bool:
+        try:
+            return COOKIE in SimpleCookie(self.headers.get("Cookie", ""))
+        except CookieError:
+            return False
 
     def do_GET(self) -> None:
         if not self.host_valid():
@@ -170,12 +266,9 @@ class Handler(BaseHTTPRequestHandler):
                 css = Path(__file__).with_name("pr_approval_ceremony.css").read_text()
                 self.reply(200, css, "text/css")
             elif path.path == PATH + "/status":
-                if not self.session_valid(proxy=True) and not self.session_valid():
-                    self.reply(403, SESSION_INVALID)
-                    return
-                self.reply(
-                    200, {"reviews": self.server.view.recent(), "shadow": self.server.shadow}
-                )
+                self.status()
+            elif path.path == PATH + "/session":
+                self.sign_in(path.query)
             elif path.path == PATH:
                 number = (
                     int(path.query[3:])
@@ -187,15 +280,59 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(404, {"error": "Unknown approval resource."})
         except SessionUnavailable:
             self.reply(503, VERIFIER_DOWN)
-        except (GitHubError, OSError, sqlite3.Error, subprocess.SubprocessError):
-            self.reply(503, {"error": "Approval status is temporarily unavailable."})
+        except (GitHubError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
+            LOG.warning("Approval read failed: %s", type(error).__name__)
+            self.reply(503, failure(error))
+
+    def status(self) -> None:
+        if not self.session_valid(proxy=True) and not self.session_valid():
+            self.reply(403, SESSION_INVALID)
+            return
+        try:
+            snapshot = self.server.view.snapshot()
+        except ReviewsUnavailable as error:
+            self.reply(503, github_down(str(error)))
+            return
+        status: dict[str, Any] = {"reviews": snapshot.reviews, "shadow": self.server.shadow}
+        if snapshot.notice:
+            status["notice"] = snapshot.notice
+        self.reply(200, status)
+
+    def sign_in(self, query: str) -> None:
+        """Redeem an Admin handoff code and keep the session as this origin's cookie."""
+        match = re.fullmatch(r"code=([0-9a-f]{64})(?:&pr=([1-9][0-9]{0,11}))?", query)
+        session = self.server.redeem_handoff(match.group(1)) if match else None
+        if session is None or not self.server.session(session):
+            self.reply(403, render(None, [], None, self.server.shadow, expired=True), "text/html")
+            return
+        expires = int(session.split(".", 1)[0])
+        stamp = time.strftime("%a, %d %b %Y %H:%M:%S GMT", time.gmtime(expires))
+        self.pending_headers = [
+            (
+                "Set-Cookie",
+                f"{COOKIE}={session}; Path=/; Secure; HttpOnly; SameSite=Strict; Expires={stamp}",
+            )
+        ]
+        target = PATH + (f"?pr={match.group(2)}" if match and match.group(2) else "")
+        # A same-origin follow-up navigation, so the Strict cookie is sent.
+        self.reply(200, handoff_page(target), "text/html")
 
     def page(self, number: int | None) -> None:
         if not self.session_valid():
-            self.reply(403, render(None, [], None, self.server.shadow), "text/html")
+            expired = self.has_session_cookie()
+            self.reply(
+                403, render(None, [], None, self.server.shadow, expired=expired), "text/html"
+            )
             return
+        # Credential management reads only the local passkey store, so it renders
+        # even when GitHub is down. Only the review queue depends on GitHub.
         active = [bytes_to_base64url(item) for item in self.server.approvals.active()]
-        body = render(self.server.view.recent(), active, number, self.server.shadow)
+        try:
+            snapshot = self.server.view.snapshot()
+            rows, notice = snapshot.reviews, snapshot.notice
+        except ReviewsUnavailable as error:
+            rows, notice = [], github_down(str(error))["error"]
+        body = render(rows, active, number, self.server.shadow, notice=notice)
         self.reply(200, body, "text/html")
 
     def input(self) -> dict[str, Any]:
@@ -215,6 +352,9 @@ class Handler(BaseHTTPRequestHandler):
         return value
 
     def do_POST(self) -> None:
+        if self.path == PATH + "/handoff":
+            self.handoff()
+            return
         try:
             allowed = self.write_allowed()
         except SessionUnavailable:
@@ -226,10 +366,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self.server.requested_write():
             self.reply(429, {"error": "Too many approval requests. Try again in one minute."})
             return
+        decision = self.path in {PATH + "/prepare", PATH + "/decide"}
         try:
             result = self.mutate(self.input(), int(time.time()))
-        except (GitHubError, OSError, sqlite3.Error, subprocess.SubprocessError):
-            self.reply(503, {"error": "Verification is temporarily unavailable."})
+        except (GitHubError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
+            # Fail closed: nothing was recorded. Name the dependency that failed.
+            LOG.warning("Owner ceremony dependency failed: %s", type(error).__name__)
+            self.reply(503, failure(error, decision=decision))
             return
         except (ApprovalError, Blocked) as error:
             LOG.info("Owner ceremony rejected")
@@ -239,6 +382,29 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(400, {"error": "Invalid approval request."})
             return
         self.reply(200, result)
+
+    def handoff(self) -> None:
+        """Admin's server (never a browser) trades a live owner session for a code.
+
+        The custom session header cannot be sent cross-origin without a CORS
+        preflight this server never answers, so a web page cannot mint codes.
+        """
+        if not self.host_valid() or self.headers.get("Origin") is not None:
+            self.reply(403, {"error": "Invalid approval origin."})
+            return
+        session = self.headers.get("X-MatchForge-Owner-Session", "")
+        try:
+            if not self.server.session(session):
+                self.reply(403, SESSION_INVALID)
+                return
+            code = self.server.issue_handoff(session)
+        except SessionUnavailable:
+            self.reply(503, VERIFIER_DOWN)
+            return
+        except ApprovalError as error:
+            self.reply(429, {"error": str(error), "code": "handoff_rate_limited"})
+            return
+        self.reply(200, {"code": code, "expires_in": HANDOFF_SECONDS})
 
     def write_allowed(self) -> bool:
         return (

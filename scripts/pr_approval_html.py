@@ -37,7 +37,7 @@ def credentials(active: list[str]) -> str:
         else ""
     )
     return f"""
-<details><summary>Manage passkeys ({len(active)} enrolled)</summary>
+<details{" open" if not active else ""}><summary>Manage passkeys ({len(active)} enrolled)</summary>
 <p>Use an owner-controlled SSH signature to enroll or remove a passkey.</p>
 <button type="button" id="register">Enroll passkey</button>{removal}
 <section id="owner-authorization" hidden>
@@ -112,19 +112,44 @@ def completed(row: dict[str, Any]) -> str:
     return f"<h2>PR #{number} · {title}</h2><p>{state}</p>{explanation}{merge}"
 
 
+def handoff_page(target: str) -> str:
+    """Finish an Admin handoff with a same-origin navigation (no script needed)."""
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="refresh" content="0;url={text(target)}">
+<title>Owner approvals · MatchForge</title>
+</head><body><main><p>Owner session accepted.
+<a href="{text(target)}">Continue to owner approvals</a>.</p></main></body></html>"""
+
+
 def render(
-    rows: list[dict[str, Any]] | None, active: list[str], number: int | None, shadow: bool
+    rows: list[dict[str, Any]] | None,
+    active: list[str],
+    number: int | None,
+    shadow: bool,
+    *,
+    notice: str | None = None,
+    expired: bool = False,
 ) -> str:
     if rows is None:
+        reason = (
+            "The owner session for this page expired or was not accepted."
+            if expired
+            else "This page has no owner session yet."
+        )
         return shell(
-            "<p>Unlock the owner session in MatchForge Admin at <code>http://localhost</code>. "
-            f'<a href="{PAGE}">Refresh owner session</a> after returning.</p>'
+            f"<p>{reason} Unlock the owner session in MatchForge Admin, open "
+            "<strong>Approvals</strong> and select <strong>Manage owner passkeys</strong>. "
+            "Admin passes the session here securely; opening this address directly "
+            "cannot sign you in.</p>"
         )
     banner = (
         "<p>Shadow verification is enabled. Signed passkey decisions do not release the gate.</p>"
         if shadow
         else ""
     )
+    if notice:
+        banner += f'<p role="alert" id="queue-notice">{text(notice)}</p>'
     row = next((item for item in rows if item["number"] == number), None)
     if row:
         listing = detail(row, bool(active))
@@ -135,7 +160,11 @@ def render(
             for item in rows
         )
         listing = (
-            f"<ul>{entries}</ul>" if entries else "<p>No assessed high-risk pull requests.</p>"
+            f"<ul>{entries}</ul>"
+            if entries
+            else "<p>The review queue is unavailable.</p>"
+            if notice and not rows
+            else "<p>No assessed high-risk pull requests.</p>"
         )
     return shell(
         f'{banner}<p id="feedback" role="status" aria-live="polite"></p>'
