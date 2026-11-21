@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import subprocess
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -173,11 +174,13 @@ class Controller:
         active: Callable[[], bool],
         authority: OwnerAuthorizationMode | None = None,
         local_ci: LocalVerification | None = None,
+        observe_main: Callable[[str, bool], None] | None = None,
     ) -> None:
         self.read, self.writer = read, writer
         self.checks, self.registry, self.tree, self.owner = checks, registry, tree, owner
         self.active, self.local_ci = active, local_ci
         self.local_mode: bool | None = None
+        self.observe_main = observe_main
         self.authority = authority
         if authority is not None and authority.app_id == checks.app_id:
             raise ValueError("Owner authorization and delivery checks need distinct GitHub Apps")
@@ -283,7 +286,14 @@ class Controller:
 
     def cycle(self) -> str:
         base = self.base()
-        self.read.git_fetch(self.tree.path, f"refs/heads/{MAIN}")
+        try:
+            self.read.git_fetch(self.tree.path, f"refs/heads/{MAIN}")
+        except (OSError, subprocess.SubprocessError):
+            if self.observe_main:
+                self.observe_main(base, False)
+            raise
+        if self.observe_main:
+            self.observe_main(base, True)
         pulls = list(
             self.read.pages("/pulls", state="open", base=MAIN, sort="created", direction="asc")
         )
@@ -409,7 +419,15 @@ class Controller:
         )
         if not result.get("merged"):
             raise Blocked("MERGE_REJECTED: GitHub did not merge; rechecking the rules and head")
-        return f"Merged PR #{candidate.number} at {result['sha']}."
+        sha = str(result["sha"])
+        if self.observe_main:
+            try:
+                self.read.git_fetch(self.tree.path, f"refs/heads/{MAIN}", timeout=15)
+            except (OSError, subprocess.SubprocessError):
+                self.observe_main(sha, False)
+            else:
+                self.observe_main(sha, True)
+        return f"Merged PR #{candidate.number} at {sha}."
 
 
 def event_cursor(read: GitHub, *, window: bool = False) -> int | str:
