@@ -93,7 +93,7 @@ class GitHub:
                 return
         raise GitHubError("GET", 0, "pagination bound exceeded")
 
-    def git_fetch(self, directory: Path, *refs: str) -> None:
+    def git_fetch(self, directory: Path, *refs: str, timeout: int = 120) -> None:
         subprocess.run(
             [
                 "git",
@@ -119,7 +119,7 @@ class GitHub:
                 "GIT_NO_REPLACE_OBJECTS": "1",
             },
             check=True,
-            timeout=120,
+            timeout=timeout,
         )
 
 
