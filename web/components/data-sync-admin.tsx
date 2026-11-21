@@ -33,7 +33,7 @@ const ADVANCED_ACTIONS: Action[] = [
   { type: "HISTORY_BACKFILL", historyProvider: "pitchapi", title: "PitchAPI history", description: "Resume importing completed matches by season.", button: "Acquire PitchAPI history", start: api.startHistoryBackfill },
 ];
 
-const AUDIT_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "MVP_SYNC", "RESULT_RECOVERY", "EXTERNAL_PREDICTION_SETTLEMENT", "PUBLIC_REPORTS", "FORECAST_REFRESH", "EXTERNAL_PREDICTIONS", "HISTORY_BACKFILL", "ALL_DATA", "OPENFOOTBALL", "FOOTBALL_DATA_UK", "RIVALRY_MAINTENANCE", "STORAGE_LIFECYCLE"];
+const AUDIT_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "MVP_SYNC", "RESULT_RECOVERY", "EXTERNAL_PREDICTION_SETTLEMENT", "PUBLIC_REPORTS", "FORECAST_REFRESH", "EXTERNAL_PREDICTIONS", "HISTORY_BACKFILL", "ALL_DATA", "OPENFOOTBALL", "FOOTBALL_DATA_UK", "RIVALRY_MAINTENANCE", "OFFICIAL_SOURCES", "STORAGE_LIFECYCLE"];
 const LIVE_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC"];
 
 type Props = { initialDate: string; initial?: SyncRunsResponse; initialHistory?: SyncRunHistory; initialAudit?: AuditFilters; initialSettlement?: SettlementPreview };
@@ -63,14 +63,18 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
     {active.map((run) => <div key={run.run_id} className="sync-status" role="status" aria-live="polite">
       <strong>{run.status === "QUEUED" ? "Queued" : "Running"}</strong><span>{runLabel(run)}</span>
       {typeof run.summary.current_phase === "string" && <span>{run.summary.current_phase}</span>}
-      <button type="button" onClick={() => void stop(run)} disabled={submitting[syncLane(run.sync_type, run.parameters.source)] !== undefined} aria-label={`Stop ${runLabel(run)}`}>
-        {submitting[syncLane(run.sync_type, run.parameters.source)] === `STOP:${run.run_id}` ? "Stopping…" : "Stop"}
+      <button type="button" onClick={() => void stop(run)} disabled={submitting[syncLane(run.sync_type, run.parameters.source, run.parameters)] !== undefined} aria-label={`Stop ${runLabel(run)}`}>
+        {submitting[syncLane(run.sync_type, run.parameters.source, run.parameters)] === `STOP:${run.run_id}` ? "Stopping…" : "Stop"}
       </button>
     </div>)}
     <div className="grid gap-[14px] lg:grid-cols-2">
       <ResultRecoveryPanel date={filters.date} latest={recovery} disabled={loading || laneBusy("RESULT_RECOVERY")} onStart={(selection) => void recover(selection)} />
       {!accessDenied && <SettlementPanel run={settlement} disabledReason={settlementBlocked} onSettle={settle} revision={settlement ? Date.parse(settlement.finished_at ?? settlement.requested_at) : 0} onPreview={setWaiting} initialPreview={initialSettlement} />}
     </div>
+    <nav className="coverage-panel flex flex-wrap items-center justify-between gap-3 p-3" aria-label="Official sources">
+      <span>Official publishers: add or discover sources, admit them and schedule acquisition.</span>
+      <Link className="font-semibold underline" prefetch={false} href="/admin/data-sync/official-sources">Official Sources</Link>
+    </nav>
     <nav className="coverage-panel flex flex-wrap items-center justify-between gap-3 p-3" aria-label="Detailed diagnostics">
       <span>Provider activity, request budgets and fetch history are on Live Sync.</span>
       <Link className="font-semibold underline" href="/admin/live-sync">View Live Sync</Link>
