@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+  workflow_dispatch:
   push:
     branches:
       - main
@@ -49,7 +50,7 @@ jobs:
         run: |
           case "$EVENT_NAME" in
             pull_request) mode='pr' ;;
-            push) mode='main' ;;
+            push|workflow_dispatch) mode='main' ;;
             schedule) mode='scheduled' ;;
             *) exit 1 ;;
           esac
@@ -120,7 +121,7 @@ jobs:
         run: |
           uv run --locked --no-sync pytest -q \
             tests/test_ci_change_classification.py tests/test_ci_performance.py \
-            tests/test_pr_delivery.py tests/test_release_risk.py \
+            tests/test_pr_delivery.py tests/test_pr_ci_window.py tests/test_release_risk.py \
             tests/test_release_operations.py tests/test_database_isolation.py
 
   python:
