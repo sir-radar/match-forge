@@ -381,6 +381,14 @@ class Controller:
             message = "LOCAL_CI_EXPIRED: wait for the restored hosted checks"
             self.publish_gate(candidate.head, message)
             raise Blocked(message)
+        if (
+            isinstance(candidate.ci, Verification)
+            and candidate.ci.policy
+            and (self.local_ci is None or not self.local_ci.nonblocking_active(candidate.ci.policy))
+        ):
+            message = "CI_NONBLOCKING_ENDED: the signed nonblocking policy expired or changed"
+            self.publish_gate(candidate.head, message)
+            raise Blocked(message)
         self.pass_gate(candidate)
         result = self.writer.write(
             "PUT",
