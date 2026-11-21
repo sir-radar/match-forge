@@ -1,0 +1,181 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "fixture_id": "2d810f18-06a5-59bb-90e8-e31d3b1fff0d",
+      "evidence": {
+        "summary": "Deportes Quindío–Real Cartagena, Torneo BetPlay II-2026 Group B round 5, 15 November 2026 20:10 Colombia time. Win Sports reports the referee disallowed Cartagena's apparent second goal after VAR (0–1); MatchForge serves 0–2. No signed referee result or organizer revision trail is retained.",
+        "conflict": "OFFICIAL_RECORD_CONFLICT",
+        "claims": [
+          {
+            "claim_id": "winsports-var-0-1",
+            "source": "Win Sports",
+            "authority": "SECONDARY",
+            "home": 0,
+            "away": 1,
+            "score_basis": "REGULATION_90",
+            "finality": "UNKNOWN",
+            "note": "Broadcaster report of the VAR decision; not an organizer record.",
+            "citations": [
+              {
+                "url": "https://www.winsports.co/futbol-colombiano/noticias/quindio-y-real-cartagena-sufrieron-goles-anulados-tras-llamado-var-479116",
+                "title": "Quindío y Real Cartagena sufrieron goles anulados tras llamado VAR"
+              }
+            ]
+          },
+          {
+            "claim_id": "dimayor-widget-0-2",
+            "source": "DIMAYOR score widget",
+            "authority": "SECONDARY",
+            "home": 0,
+            "away": 2,
+            "score_basis": "REGULATION_90",
+            "finality": "UNKNOWN",
+            "note": "The organizer page widget is configured with API-Football, so it is not an independent organizer record. Indexed copies show both 0–1 and 0–2; the competition widget request returned HTTP 403.",
+            "citations": [
+              {
+                "url": "https://dimayor.com.co/2026/11/12/programacion-fecha-5-de-los-cuadrangulares-semifinales-del-torneo-betplay-dimayor-ll-2026/",
+                "title": "DIMAYOR schedule, round 5 of the semifinal groups"
+              },
+              {
+                "url": "https://dimayor.com.co/2026/11/16/deportes-quindio-vs-real-cartagena-4/",
+                "title": "DIMAYOR match permalink (gallery)"
+              }
+            ]
+          }
+        ],
+        "missing_evidence": [
+          "Signed referee result, or a verified DIMAYOR result with effective revision lineage",
+          "Organizer resolution establishing any score revision (resolutions 114 and 115 do not)"
+        ],
+        "authority_scope": "DIMAYOR, Torneo BetPlay II-2026, Primera B semifinal groups",
+        "native_crosswalk": "FotMob 1000024113. DIMAYOR schedule and referee appointment establish fixture context only; no organizer-native fixture ID is verified.",
+        "dependent_consumers": {
+          "served_score": 1,
+          "selected_form_reports": 2,
+          "eligible_history_rows": 0
+        },
+        "references": [
+          "https://github.com/sir-radar/match-forge/issues/375",
+          "https://github.com/sir-radar/match-forge/issues/392"
+        ]
+      }
+    },
+    {
+      "fixture_id": "2e925259-3d02-5ab1-ad25-8207c9f24d8d",
+      "evidence": {
+        "summary": "Olimpia–Libertad, Copa Paraguay 2022, 7 September 20:00 local. APF's original report records 0–4 at the 53rd-minute suspension; the reproduced APF tribunal order awards the match to Libertad (Article 73(6), 0–3 under Article 29(2)). The final dispositive scan says 5 September and omits the native fixture number and docket. MatchForge serves 0–3 as a regulation result.",
+        "conflict": "SCORE_BASIS_CONFLICT",
+        "claims": [
+          {
+            "claim_id": "apf-on-field-0-4",
+            "source": "APF original match report (archived)",
+            "authority": "OFFICIAL",
+            "home": 0,
+            "away": 4,
+            "score_basis": "ON_FIELD_AT_STOPPAGE",
+            "finality": "UNKNOWN",
+            "note": "Score when play was suspended in the 53rd minute; a later tribunal award governs the result.",
+            "citations": [
+              {
+                "url": "https://web.archive.org/web/20220930233928/https://www.apf.org.py/n/olimpia-vs-libertad-suspendido",
+                "title": "APF: Olimpia vs Libertad suspendido (archived)"
+              }
+            ]
+          },
+          {
+            "claim_id": "apf-tribunal-award-0-3",
+            "source": "APF tribunal order (press facsimile)",
+            "authority": "OFFICIAL",
+            "home": 0,
+            "away": 3,
+            "score_basis": "AWARDED",
+            "finality": "UNKNOWN",
+            "note": "Facsimile reproduced by Última Hora. The dispositive date (5 September) conflicts with fixture 68 and the preliminary order (7 September); stays or superseding decisions are unverified.",
+            "citations": [
+              {
+                "url": "https://d10.ultimahora.com/fuerte-sancion-la-apf-al-club-olimpia-n3024265",
+                "title": "Fuerte sanción de la APF al Club Olimpia"
+              },
+              {
+                "url": "https://www.vssports.com.py/versus/2022/09/19/es-oficial-libertad-clasifica-a-los-cuartos-de-final-de-la-copa-paraguay-2022",
+                "title": "Es oficial: Libertad clasifica a los cuartos de final"
+              }
+            ]
+          }
+        ],
+        "missing_evidence": [
+          "Complete final APF ruling with docket and native fixture number, or a correction of the 5 September date",
+          "Confirmation that no stay or superseding decision applies"
+        ],
+        "authority_scope": "APF, Copa Paraguay 2022",
+        "native_crosswalk": "APF Copa Paraguay 2022 edition-scoped fixture 68 is an evidence-backed crosswalk candidate; FotMob 4009832.",
+        "dependent_consumers": {
+          "eligible_history_rows": 1,
+          "context_report_versions": 35,
+          "later_fixtures_with_context_reports": 12,
+          "stored_standings_team_rows": 2
+        },
+        "references": [
+          "https://github.com/sir-radar/match-forge/issues/375",
+          "https://github.com/sir-radar/match-forge/issues/392"
+        ]
+      }
+    },
+    {
+      "fixture_id": "b02da0a3-e482-5275-b33e-2ec62f3116dd",
+      "evidence": {
+        "summary": "Chooka Talesh–Shams Azar, Azadegan League round 31, 4 May 2023. FFIRI announcement 15844 establishes that play was unfinished and that the first-instance 0–3 award was appealable. The retained 0–2 is a reported on-field score. MatchForge serves and qualifies 0–3 as a regulation result.",
+        "conflict": "APPEAL_PENDING",
+        "claims": [
+          {
+            "claim_id": "ffiri-award-0-3",
+            "source": "FFIRI disciplinary committee announcement 15844",
+            "authority": "OFFICIAL",
+            "home": 0,
+            "away": 3,
+            "score_basis": "AWARDED",
+            "finality": "APPEALABLE",
+            "note": "First-instance award; the appeal disposition is not retained.",
+            "citations": [
+              {
+                "url": "https://the-ffiri.com/fa/news/15844/آرای-انضباطی-فوتبال-اعلام-شد",
+                "title": "FFIRI disciplinary rulings announcement 15844"
+              }
+            ]
+          },
+          {
+            "claim_id": "match-log-on-field-0-2",
+            "source": "footba11 match log",
+            "authority": "SECONDARY",
+            "home": 0,
+            "away": 2,
+            "score_basis": "ON_FIELD_AT_STOPPAGE",
+            "finality": "UNKNOWN",
+            "citations": [
+              {
+                "url": "https://footba11.co/match/1116539/",
+                "title": "Chooka Talesh vs Shams Azar match log"
+              }
+            ]
+          }
+        ],
+        "missing_evidence": [
+          "Referee record",
+          "Verified FFIRI native fixture ID",
+          "Appeal disposition or an authoritative finality record"
+        ],
+        "authority_scope": "FFIRI, Azadegan League 2022/23",
+        "native_crosswalk": "FFIRI appointment 15709 and temporary order 15740 identify the fixture; FotMob 4159533. No organizer-native fixture ID is verified.",
+        "dependent_consumers": {
+          "eligible_history_rows": 1,
+          "selected_form_reports": 3
+        },
+        "references": [
+          "https://github.com/sir-radar/match-forge/issues/375",
+          "https://github.com/sir-radar/match-forge/issues/392"
+        ]
+      }
+    }
+  ]
+}

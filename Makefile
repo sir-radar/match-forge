@@ -213,7 +213,8 @@ pr-review-refresh pr-review-status:
 # setup, activation and rollback need the owner's own interactive terminal.
 OWNER_CLI := $(TOOL_ENV); uv run --locked python -m scripts.pr_owner_cli --local "$(SHARED_LOCAL)"
 OWNER_SETUP := $(TOOL_ENV); uv run --locked python -m scripts.pr_owner_setup --local "$(SHARED_LOCAL)"
-.PHONY: owner-approve owner-reject owner-auth-status owner-auth-doctor owner-auth-setup owner-auth-rollback owner-sign-enrollment
+OWNER_ENROLL := $(TOOL_ENV); uv run --locked python -m scripts.pr_owner_enroll --local "$(SHARED_LOCAL)"
+.PHONY: owner-approve owner-reject owner-auth-status owner-auth-doctor owner-auth-setup owner-auth-enroll owner-auth-passkeys owner-auth-revoke owner-auth-rollback owner-sign-enrollment
 owner-approve:
 	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
 	@$(OWNER_CLI) approve "$(PR)"
@@ -227,6 +228,14 @@ owner-auth-doctor:
 # make owner-auth-setup [ACTIVATE=1]: resumable provisioning; ACTIVATE=1 requires the check.
 owner-auth-setup:
 	@$(OWNER_SETUP) $(if $(ACTIVATE),activate,setup)
+# make owner-auth-enroll [ANOTHER=1]: local Touch ID enrollment; resumable, no GitHub needed.
+owner-auth-enroll:
+	@$(OWNER_ENROLL) $(if $(ANOTHER),--another,)
+owner-auth-passkeys:
+	@$(OWNER_ENROLL) list
+# make owner-auth-revoke ID=<check code>: SSH-signed removal; works with GitHub offline.
+owner-auth-revoke:
+	@$(OWNER_ENROLL) revoke "$(ID)"
 owner-auth-rollback:
 	@$(OWNER_SETUP) rollback
 owner-sign-enrollment:

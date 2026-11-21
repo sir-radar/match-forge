@@ -77,6 +77,7 @@ AUTHORITY_FILES = (
     "scripts/pr_approval_html.py",
     "scripts/pr_approval_http.py",
     "scripts/pr_approval_view.py",
+    "scripts/pr_enroll_ceremony.js",
     "scripts/pr_assessment.py",
     "scripts/pr_authority.py",
     "scripts/pr_ci_window.py",
@@ -189,6 +190,13 @@ def required_checks() -> list[dict[str, Any]]:
 def launchd_running(domain: str, label: str) -> bool:
     probe = sh("launchctl", "print", f"{domain}/{label}", check=False)
     return probe.returncode == 0 and "state = running" in probe.stdout
+
+
+def restart_authority() -> None:
+    """Serve newly installed authority code; a stopped service is left to its step."""
+    if launchd_running("system", LABEL):
+        sudo("launchctl", "kickstart", "-k", f"system/{LABEL}")
+        print("    Restarted the authority service on the installed code.")
 
 
 def https_status() -> int | None:
@@ -543,7 +551,8 @@ class Setup:
 
     def mark(self, step: str, **values: Any) -> None:
         state = self.progress()
-        state[step] = {"at": int(time.time()), **values}
+        # Merge, so completing a step keeps details its command recorded (Issue #430).
+        state[step] = {**state.get(step, {}), "at": int(time.time()), **values}
         self.paths.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.record.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
 
@@ -555,12 +564,13 @@ class Setup:
             ("locked runtime", self.runtime_current, self.install_runtime),
             ("pinned owner key", self.key_pinned, self.pin_key),
             ("localhost TLS", self.tls_ready, self.install_tls),
-            ("Owner Authorization App", self.app_ready, self.create_app),
             ("authority config", lambda: authority_settings() is not None, self.write_config),
             ("authority service", lambda: launchd_running("system", LABEL), self.start_service),
+            # Local only (Issue #430): enrollment precedes every GitHub-dependent step.
+            ("passkey enrollment", self.enrolled, self.guide_enrollment),
+            ("Owner Authorization App", self.app_ready, self.create_app),
             ("delivery controller at main", self.delivery_current, self.reinstall_delivery),
             ("delivery shadow pin", lambda: delivery_pin(self.paths) is not None, self.pin_shadow),
-            ("passkey enrollment", self.enrolled, self.guide_enrollment),
         ]
 
     def run(self) -> int:
@@ -636,7 +646,16 @@ class Setup:
 
     def code_current(self) -> bool:
         current = CODE / "current"
-        return current.is_symlink() and os.readlink(current) == self.main_sha()
+        installed = os.readlink(current) if current.is_symlink() else None
+        try:
+            return installed == self.main_sha()
+        except OwnerError:
+            if installed is None:
+                raise
+            # GitHub is unreachable: keep the code installed earlier from remote
+            # main so the local steps, including enrollment, can still run.
+            print(f"    GitHub is unreachable; keeping authority code from main {installed}.")
+            return True
 
     def install_code(self) -> None:
         sha = self.main_sha()
@@ -682,6 +701,12 @@ class Setup:
             sudo("chmod", "-R", "go-w", str(CODE / sha))
             sudo("ln", "-sfh", sha, str(CODE / "current"))
         print(f"    Installed authority code from main {sha}.")
+        # A running authority keeps serving the modules it loaded at start.
+        # Restart it only when its runtime already matches the new lock; the
+        # runtime step restarts it otherwise. Passkeys and decisions live in
+        # the protected state database and survive the restart.
+        if self.runtime_current():
+            restart_authority()
 
     def lock_digest(self) -> str:
         return sh("shasum", "-a", "256", str(CODE / "current/uv.lock")).stdout.split()[0]
@@ -740,6 +765,7 @@ class Setup:
         sudo("tee", str(RUNTIME / "uv.lock.sha256"), input_text=self.lock_digest() + "\n")
         sudo("chown", "-R", "root:wheel", str(RUNTIME), str(ROOT / "python"))
         sudo("chmod", "-R", "go-w", str(RUNTIME), str(ROOT / "python"))
+        restart_authority()
 
     # owner key, TLS, App and configuration inside the service state
     def key_pinned(self) -> bool:
@@ -878,6 +904,8 @@ class Setup:
         deadline = time.monotonic() + 600
         while time.monotonic() < deadline and not self.app_ready():
             time.sleep(10)
+        if self.app_ready():
+            restart_authority()  # start publishing checks with the new App
 
     def write_config(self) -> None:
         settings = {
@@ -977,17 +1005,23 @@ class Setup:
         return count.strip().isdigit() and int(count) > 0
 
     def guide_enrollment(self) -> None:
-        print(
-            "    OWNER: enroll Touch ID/passkey (one time):\n"
-            "      1. Open http://127.0.0.1:3000/admin/approvals, then Manage owner passkeys.\n"
-            "      2. Enroll and confirm with Touch ID; copy the displayed message.\n"
-            "      3. Run `make owner-sign-enrollment` here, then paste the signature into Admin."
-        )
-        webbrowser.open("http://127.0.0.1:3000/admin/approvals")
+        """Run the local Touch ID enrollment in this terminal (no GitHub, no Admin)."""
+        from scripts.pr_owner_cli import sign
+        from scripts.pr_owner_enroll import Enrollment, Service
+        from scripts.pr_policy import OwnerDecisions
+
+        key, pinned = self.paths.owner_key(), self.paths.pinned_key()
+        if problems := key_custody(key, pinned):
+            raise OwnerError("; ".join(problems))
+        print("    OWNER: enroll Touch ID; the same step is `make owner-auth-enroll`.")
+        Enrollment(
+            self.paths, Service(), lambda message: sign(key, message), OwnerDecisions(pinned).verify
+        ).run()
 
     # activation and rollback ---------------------------------------------
     def activate(self) -> int:
         require_owner_terminal()
+        self.require_verified_enrollment()
         pin = delivery_pin(self.paths)
         if pin is None:
             raise OwnerError("Finish `make owner-auth-setup` first")
@@ -1050,6 +1084,14 @@ class Setup:
         self.mark("activation", app_id=app_id)
         print(f"Activated: {INDEPENDENT_GATE} from App {app_id} is strictly required on main.")
         return 0
+
+    def require_verified_enrollment(self) -> None:
+        """Never require the GitHub check before a Touch ID-verified enrollment (Issue #430)."""
+        if not self.progress().get("passkey enrollment", {}).get("verified"):
+            raise OwnerError(
+                "Finish `make owner-auth-enroll`, including the final Touch ID check, "
+                "before activation. Nothing was changed on GitHub."
+            )
 
     def main_ruleset(self) -> dict[str, Any]:
         rows = [row for row in gh(f"repos/{REPOSITORY}/rulesets") if row["name"] == MAIN_RULE]

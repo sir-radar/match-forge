@@ -74,10 +74,25 @@ function Facts({ detail }: { detail: CaseDetail }) {
     {!!candidates.length && <><dt className="mf-muted">Candidates</dt><dd><ul className="space-y-2">{(external ? candidates : candidates.slice(0, 10)).map((item, index) => <li key={index}>{external ? <ExternalCaseCandidate item={item} /> : candidateLabel(item)}</li>)}</ul></dd></>}
     {!!work.length && <><dt className="mf-muted">Recovery work</dt><dd>{work.slice(0, 5).map((item) => plainLabel(String(item.state))).join(", ")}</dd></>}
     {downstream.status !== undefined && <><dt className="mf-muted">Downstream</dt><dd>{plainLabel(String(downstream.status))}</dd></>}
+    {Array.isArray(detail.claims) && <><dt className="mf-muted">Claims</dt><dd><ResultClaims claims={detail.claims as Record<string, unknown>[]} /></dd></>}
     {typeof detail.current_route === "string" && <><dt className="mf-muted">Production route</dt><dd>{plainLabel(detail.current_route)}</dd></>}
     {typeof detail.rehearsal_status === "string" && <><dt className="mf-muted">Latest rehearsal</dt><dd>{plainLabel(detail.rehearsal_status)}</dd></>}
     {Array.isArray(detail.verification_history) && !!detail.verification_history.length && <><dt className="mf-muted">Rechecks</dt><dd><ul>{(detail.verification_history as Record<string, unknown>[]).slice(0, 5).map((item, index) => <li key={index}>{plainLabel(String(item.state))}{item.verified_at ? ` · ${new Date(String(item.verified_at)).toLocaleString("en-GB")}` : ""}</li>)}</ul></dd></>}
   </dl>;
+}
+
+// A disputed result lists the served value beside each source's claim and citations.
+function ResultClaims({ claims }: { claims: Record<string, unknown>[] }) {
+  return <ul className="space-y-2">{claims.map((claim) => {
+    const score = claim.home === null || claim.home === undefined ? "no score" : `${String(claim.home)}–${String(claim.away)}`;
+    const citations = Array.isArray(claim.citations) ? claim.citations as Record<string, unknown>[] : [];
+    return <li key={String(claim.claim_id)}>
+      <strong>{String(claim.source)}</strong> · {plainLabel(String(claim.authority))} · {score}
+      {claim.score_basis ? ` · ${plainLabel(String(claim.score_basis))}` : ""}{claim.finality ? ` · ${plainLabel(String(claim.finality))}` : ""}
+      {typeof claim.note === "string" && <p className="mf-muted text-sm">{claim.note}</p>}
+      {!!citations.length && <ul className="pl-5 text-sm">{citations.map((citation) => <li key={String(citation.url)}><a href={String(citation.url)} target="_blank" rel="noreferrer noopener">{String(citation.title ?? citation.url)}</a>{citation.sha256 ? " · checksum retained" : " · no retained checksum"}</li>)}</ul>}
+    </li>;
+  })}</ul>;
 }
 
 function externalBasis(detail: CaseDetail): string | null {

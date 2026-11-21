@@ -21,10 +21,10 @@ export const STATUS_OPTIONS: Record<ResolutionView, string[]> = {
   fixtures: ["CONTRADICTORY", "REVIEW_REQUIRED", "NEEDS_REVIEW", "BLOCKED", "RESOLVED", "AUTO_ACCEPTED", "MANUAL_ACCEPTED"],
   external: ["NEEDS_REVIEW", "UNMATCHED", "CONTEXTUAL_MATCH"],
   missing: ["BLOCKED"],
-  results: ["NOT_YET_CHECKED", "RECHECK_DUE", "IN_PROGRESS", "AWAITING_RESCHEDULE", "NO_RECORDS_RETURNED", "RESULT_NOT_PUBLISHED", "REQUEST_FAILED_RETRYING", "RATE_LIMITED", "IDENTITY_NOT_VERIFIED", "RESULT_CONFLICT", "EVIDENCE_UNQUALIFIED", "GENUINELY_UNAVAILABLE", "PROVIDER_WINDOW_EXPIRED", "CAPABILITY_UNSUPPORTED"],
+  results: ["NEEDS_ADMIN_REVIEW", "EVIDENCE_REQUESTED", "DEFERRED", "HELD", "RESOLVED_VERIFIED", "EVIDENCE_REJECTED", "NO_LONGER_CONFLICTING", "NOT_YET_CHECKED", "RECHECK_DUE", "IN_PROGRESS", "AWAITING_RESCHEDULE", "NO_RECORDS_RETURNED", "RESULT_NOT_PUBLISHED", "REQUEST_FAILED_RETRYING", "RATE_LIMITED", "IDENTITY_NOT_VERIFIED", "RESULT_CONFLICT", "EVIDENCE_UNQUALIFIED", "GENUINELY_UNAVAILABLE", "PROVIDER_WINDOW_EXPIRED", "CAPABILITY_UNSUPPORTED"],
   parity: ["PASS", "FAIL", "BLOCKED", "NOT_RUN"],
   cutover: ["BLOCKED", "NOT_RUN"],
-  history: ["APPROVE", "REJECT", "CORRECT", "QUARANTINE", "REQUEST_EVIDENCE", "BLOCK", "REVALIDATE", "RESOLVE_DUPLICATE", "DEFER", "VERIFY", "RECOVER", "EXCLUDE", "RECHECK_PARITY", "REHEARSE_STAGE", "ROLLBACK_STAGE", "CONTRADICTORY", "REVIEW_REQUIRED", "AUTO_ACCEPTED", "MANUAL_ACCEPTED", "ORIGIN_ANCHOR", "CROSSWALK", "REVOKED", "UNIQUE", "DUPLICATE_RESOLVED", "AMBIGUOUS_QUARANTINED", "IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED"],
+  history: ["APPROVE", "REJECT", "CORRECT", "QUARANTINE", "REQUEST_EVIDENCE", "BLOCK", "REVALIDATE", "RESOLVE_DUPLICATE", "DEFER", "VERIFY", "RECOVER", "EXCLUDE", "RECHECK_PARITY", "REHEARSE_STAGE", "ROLLBACK_STAGE", "CONTRADICTORY", "REVIEW_REQUIRED", "AUTO_ACCEPTED", "MANUAL_ACCEPTED", "ORIGIN_ANCHOR", "CROSSWALK", "REVOKED", "UNIQUE", "DUPLICATE_RESOLVED", "AMBIGUOUS_QUARANTINED", "IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED", "EVIDENCE_DETECTED", "EVIDENCE_REGISTERED"],
 };
 // Closed records leave the active tabs; a status filter can still show them. History
 // keeps every decision.
@@ -33,7 +33,7 @@ export const CLOSED_STATUSES: ReadonlySet<string> = new Set(["VERIFIED", "RESOLV
 export const KIND_OPTIONS: Partial<Record<ResolutionView, { value: string; label: string }[]>> = {
   identity: [{ value: "team", label: "Teams" }, { value: "competition", label: "Competitions" }],
   missing: [{ value: "resource", label: "Source files" }, { value: "dataset", label: "Datasets" }],
-  history: [{ value: "team", label: "Teams" }, { value: "competition", label: "Competitions" }, { value: "fixture", label: "Fixtures" }],
+  history: [{ value: "team", label: "Teams" }, { value: "competition", label: "Competitions" }, { value: "fixture", label: "Fixtures" }, { value: "result_review", label: "Disputed results" }],
 };
 export const PROVIDER_FILTER: Record<ResolutionView, boolean> = { identity: true, fixtures: true, external: true, missing: true, results: true, parity: false, cutover: false, history: true };
 

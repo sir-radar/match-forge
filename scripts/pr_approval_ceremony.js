@@ -108,7 +108,6 @@ function decisions(panel) {
 }
 
 function credentialManagement() {
-  const register = byId("register");
   const revoke = byId("revoke");
   const authorize = byId("authorize");
   const section = byId("owner-authorization");
@@ -121,23 +120,6 @@ function credentialManagement() {
     section.hidden = false;
     byId("owner-signature").focus();
   }
-
-  register?.addEventListener("click", async () => {
-    register.disabled = true;
-    try {
-      const options = await post("register");
-      const credential = await navigator.credentials.create({
-        publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options.publicKey),
-      });
-      if (!credential) throw new DOMException("Canceled", "NotAllowedError");
-      const { message } = await post("registration", { nonce: options.nonce, response: credential.toJSON() });
-      candidate(message, { action: "enroll", nonce: options.nonce });
-    } catch (error) {
-      report(error);
-    } finally {
-      register.disabled = false;
-    }
-  });
 
   revoke?.addEventListener("click", async () => {
     const id = byId("passkey-id").value;
@@ -168,7 +150,7 @@ if (feedback) {
     const decision = byId("decision");
     if (decision) decisions(decision);
   } else {
-    if (byId("register")) byId("register").disabled = true;
+    if (byId("revoke")) byId("revoke").disabled = true;
     feedback.textContent = "Use an up-to-date browser with a configured passkey or user-verifying security key.";
   }
 }
