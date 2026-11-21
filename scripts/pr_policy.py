@@ -12,7 +12,6 @@ from typing import Any
 from scripts import release_operations, release_risk
 from scripts.pr_assessment import REPOSITORY, Blocked
 
-APPROVAL = "<!-- matchforge-owner-decision:v1 -->"
 SIGNATURE = re.compile(
     r"-----BEGIN SSH SIGNATURE-----\n[A-Za-z0-9+/=\n]{1,2500}\n-----END SSH SIGNATURE-----"
 )
@@ -153,14 +152,6 @@ def decision(kind: str, target: str, binding: str) -> str:
 class OwnerDecisions:
     def __init__(self, public_key: Path) -> None:
         self.public_key = public_key
-
-    def accepts(self, message: str, comments: list[dict[str, Any]]) -> bool:
-        candidates = (
-            note["body"].removeprefix(APPROVAL + "\n").strip()
-            for note in reversed(comments)
-            if note["body"].startswith(APPROVAL + "\n")
-        )
-        return any(self.verify(message, signature) for signature in candidates)
 
     def verify(self, message: str, signature: str) -> bool:
         if not SIGNATURE.fullmatch(signature) or not self.public_key.is_file():
