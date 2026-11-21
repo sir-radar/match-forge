@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from scripts import install_release_bootstrap as bootstrap
 
@@ -41,3 +44,27 @@ def test_wrapper_runs_pinned_cycle_until_a_nonblocking_release_serves(tmp_path: 
     (releases / "current").unlink()
     (releases / "current").symlink_to(new)
     assert run().startswith("supervisor")
+
+
+def test_repin_reads_the_saved_original_job(tmp_path: Path, monkeypatch: Any) -> None:
+    import plistlib
+
+    releases = tmp_path / "releases"
+    serving = release(releases, "a" * 40, nonblocking=False)
+    (releases / "current").symlink_to(serving)
+    state = tmp_path / "state"
+    (state / "agent-bootstrap").mkdir(parents=True)
+    agent = ["/bin/sh", str(serving / "scripts/run_release_agent.sh"), "cfg.json", str(releases)]
+    (state / "agent-bootstrap/original.plist").write_bytes(
+        plistlib.dumps({"Label": bootstrap.LABEL, "ProgramArguments": agent})
+    )
+    wrapper_job = tmp_path / "agent.plist"
+    wrapper_job.write_bytes(
+        plistlib.dumps({"ProgramArguments": ["/bin/sh", str(state / "agent-bootstrap/run.sh")]})
+    )
+    monkeypatch.setattr(bootstrap, "PLIST", wrapper_job)
+    monkeypatch.setattr(bootstrap, "owner_key", lambda _: None)
+    with pytest.raises(SystemExit, match="OWNER_SIGNATURE_REQUIRED"):
+        bootstrap.install("b" * 40, tmp_path / "none.sig", tmp_path, state, tmp_path)
+    request = (state / "agent-bootstrap-request.txt").read_text()
+    assert request == bootstrap.message("b" * 40, "a" * 40)
