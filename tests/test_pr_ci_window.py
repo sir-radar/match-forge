@@ -145,10 +145,10 @@ def test_runner_plan_maps_selected_jobs_and_sandbox_denies_secrets(tmp_path: Pat
         "integration": "true",
         "go_checks": "false",
     }
-    python, native, integration = runner.jobs(plan)
+    python, native, serial = runner.jobs(plan)
     assert [name for name, _ in python] == ["baseline", "python"]
-    assert [name for name, _ in native] == ["go", "frontend", "browser"]
-    assert [name for name, _ in integration] == ["integration-recovery"]
+    assert [name for name, _ in native] == ["go"]
+    assert [name for name, _ in serial] == ["frontend", "browser", "integration-recovery"]
     assert "make lint-migrations" in dict(native)["go"]
     profile = runner.profile(tmp_path / "work")
     assert '(deny network-outbound (remote ip "localhost:55433"))' in profile

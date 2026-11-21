@@ -369,7 +369,7 @@ class Runner:
 
     @staticmethod
     def jobs(plan: dict[str, Any]) -> tuple[list[tuple[str, list[str]]], ...]:
-        """Mirror .github/workflows/ci.yml: (Python lane, native lane, integration shards)."""
+        """Mirror .github/workflows/ci.yml: two parallel lanes, then a serial tail."""
         selected = set(plan["plan"])
         flag = {key: plan[key] == "true" for key in ("numerical", "integration", "go_checks")}
         uv = "uv run --locked --no-sync"
@@ -418,10 +418,12 @@ class Runner:
             for job, shard in SHARDS.items()
             if job in selected
         ]
+        # Vitest and Playwright use every core and have wall-clock timeouts, so
+        # they run alone after the parallel Python and compiled-language lanes.
         return (
             lane(("baseline", "policy", "python")),
-            lane(("go", "rust", "frontend", "browser")),
-            integration,
+            lane(("go", "rust")),
+            lane(("frontend", "browser")) + integration,
         )
 
     def dependencies(self, work: Path, plan: dict[str, Any], log: Path) -> None:
@@ -483,7 +485,7 @@ class Runner:
             self.trusted_checks(work, commit)
             if not self.stop.is_set():
                 self.dependencies(work, plan, log)
-                python, native, integration = self.jobs(plan)
+                python, native, serial = self.jobs(plan)
                 lanes = [lane for lane in (python, native) if lane]
 
                 def lane_runner(lane: list[tuple[str, list[str]]]) -> None:
@@ -492,7 +494,7 @@ class Runner:
 
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     list(pool.map(lane_runner, lanes))
-                lane_runner(integration)
+                lane_runner(serial)
             failed = [r for r in self.results if r["status"] == "failure"]
             record["status"] = "failure" if failed else "success"
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
