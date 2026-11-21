@@ -16,6 +16,7 @@ from typing import Any
 from scripts.pr_ci_window import LocalVerification
 from scripts.pr_controller import Checks, Controller, OwnerAuthorizationMode, event_cursor
 from scripts.pr_follow_ups import Registry, read_release_state
+from scripts.pr_freshness import Freshness
 from scripts.pr_github import CHECKS, ISSUES, MERGE, READ, App, GitHub, GitHubError, private_file
 from scripts.pr_main_sync import MainSync
 from scripts.pr_policy import GitTree, OwnerDecisions
@@ -56,6 +57,7 @@ class Service:
         self.local_ci = (
             LocalVerification(ci_window, on_complete=self.wake.set) if ci_window else None
         )
+        self.freshness = Freshness(directory, primary, self.tree)
         self.sync = MainSync(primary, self.tree.path, directory, release_state)
         self.last_result = ""
         previous = read_state(directory / "controller-status.json")
@@ -98,6 +100,7 @@ class Service:
             self.authority,
             local_ci=self.local_ci,
             observe_main=self.observe,
+            freshness=self.freshness,
         )
         result = controller.cycle()
         if result != self.last_result:

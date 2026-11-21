@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import subprocess
 from dataclasses import dataclass
 from typing import Any
 
@@ -71,6 +72,11 @@ class Review:
         }
 
 
+def same_repository(pull: dict[str, Any]) -> bool:
+    repository = pull["head"]["repo"]
+    return repository is not None and repository["id"] == pull["base"]["repo"]["id"]
+
+
 def read_review(
     read: GitHub,
     tree: GitTree,
@@ -82,12 +88,21 @@ def read_review(
         raise Blocked("PR_NOT_READY: mark the pull request ready against main")
     if any(label["name"] == PAUSE for label in pull["labels"]):
         raise Blocked("PR_PAUSED: remove the matchforge:pause label to resume")
-    if not pull["head"]["repo"] or pull["head"]["repo"]["id"] != pull["base"]["repo"]["id"]:
+    if not same_repository(pull):
         raise Blocked("FORK_NOT_SUPPORTED: use an authorized branch in this repository")
     assessment, record = submitted_assessment(pull, comments)
-    read.git_fetch(tree.path, f"refs/pull/{pull['number']}/head")
+    fetch_head(read, tree, pull)
     branch_base = tree.reviewed(assessment, pull["head"]["sha"], base)
     risk = tree.risk(branch_base, pull["head"]["sha"])
     if assessment["risk"] != risk:
         raise Blocked(f"RISK_MISMATCH: publish a {risk} assessment")
     return Review(pull, assessment, record["id"], branch_base, risk)
+
+
+def fetch_head(read: GitHub, tree: GitTree, pull: dict[str, Any]) -> None:
+    try:
+        if tree.git("cat-file", "-t", pull["head"]["sha"]) == "commit":
+            return
+    except subprocess.CalledProcessError:
+        pass
+    read.git_fetch(tree.path, f"refs/pull/{pull['number']}/head")

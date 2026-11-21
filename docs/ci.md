@@ -78,12 +78,76 @@ protection again. The controller cancels native auto-merge requests because
 those requests cannot re-check mutable Issue and approval evidence at merge
 time. Ordinary CI and the release agent continue using their existing checks.
 
-A serialized cycle attempts at most one merge or stale-branch update. It gives
-priority to ready, current PRs and waits for in-flight integration CI. An
-upstream-only merge preserves an assessment only when its first-parent
-history and exact before/after blob IDs and file modes match. An overlap,
-direct implementation commit or changed patch needs a new assessment.
-Conflicts remain visible in the gate with affected paths and recovery steps.
+A serialized cycle requests at most one clean branch update or one merge.
+Branch freshness runs first for open, same-repository PRs against main,
+including drafts. The controller checks exact Git ancestry, GitHub
+mergeability, linked worktree activity and branch permissions. It uses
+GitHub's update-branch API with the expected head SHA. Missing assessments,
+follow-ups, pending CI and pending owner authorization are evaluated at the
+merge gate. A global delivery pause or `matchforge:pause` holds updates.
+Dirty, locked or unpublished work in the PR's linked checkout holds the update
+until it is safe. Use the pause label during an intentional author hold.
+
+`make github-controller-status` shows branch ancestry and review state for
+each open PR, including the last head/base, timestamp, author and next action.
+`UPDATING` means GitHub accepted or may have received a request. `UPDATED`
+means the controller verified that the new head contains main and descends
+from the requested head through upstream merges. GitHub errors retry with
+backoff, at most three attempts for a given head and base. If exhausted,
+inspect GitHub branch access and the service logs before repairing the branch.
+
+`CONFLICT_NEEDS_REPAIR` records a durable handoff to the PR author in controller
+status. Fetch current main, resolve the listed paths in the PR worktree,
+preserve the intended changes, run focused tests, push normally, and run
+the review-refresh command below. A new head is reconciled automatically.
+The controller does not force-push or dispatch coding agents.
+
+### Refresh a PR review
+
+From a trusted MatchForge main checkout, run:
+
+```sh
+make pr-review-status PR=405
+make pr-review-refresh PR=405
+```
+
+Status reads GitHub and fetches the Git objects without moving local refs.
+It shows the exact current and prior diff links, changed paths and file modes.
+The controller and CLI retain the original unedited assessment for upstream
+merges that preserve both first-parent provenance and the complete raw
+diff, including blob IDs and file modes. Equivalent updates do not repost
+assessments or rerun the advisory review tests. Current-mode merge checks
+still apply, and a changed exact high-risk scope needs a fresh owner decision.
+
+For a material change on a synchronized branch, refresh writes a private
+packet under the shared `.local/pr-review/` directory. It includes the prior
+assessment, PR requirements, risk and the exact Git inventory. The existing
+CI selector guides bounded advisory review-policy tests and directly changed
+Python test functions in a disposable, offline macOS sandbox. When a patch
+changes only shared test code, checks select the changed test file. Advisory
+runs exclude integration-marked tests. Logs are kept with the packet. Remaining CI and
+integration jobs are recorded as `NOT_RUN`. This command starts no hosted
+workflow, containers, deployments or database operations. Its output is
+advisory in hosted CI, signed local CI and `CI_NONBLOCKING`.
+
+Inspect the anchored diffs, requirements and logs. Tests must pass, and
+the PR author must be authenticated as the owner in an interactive terminal.
+Enter actual code and security review notes, test and limitation notes,
+the assessment summary and any new follow-ups. Confirm that blockers and
+unreviewed content are resolved, then confirm the printed full head and main
+SHAs. The schema-validated record is published as a new author comment
+through the existing publisher. Prior comments and follow-up obligations
+remain on record. If publication is interrupted, rerun the command so it
+can reconcile GitHub's latest comment before retrying. For a PR authored by
+another account, coordinate genuine owner review and use the existing
+author-published assessment procedure.
+
+A successful high-risk refresh reports `READY_FOR_OWNER_APPROVAL`.
+Approve the new scope with Admin Approvals or `make owner-approve PR=405`.
+A review or an equivalent upstream merge grants no approval by itself.
+Check controller status for remaining merge gates, and the release status
+for deployment. [Refresh the pinned controller](git-delivery.md#pinned-controller-refresh)
+after the implementation merges and the release agent verifies it.
 
 Every follow-up keeps a stable obligation fingerprint and PR/head sources.
 The App retains Issue and notification records across retries. Critical records
