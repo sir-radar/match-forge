@@ -237,6 +237,16 @@ disabled.
   again. An expired or superseded challenge cannot release a gate.
 - If the exact head or main changed, wait for the normal branch repair and
   fresh CI. Review and approve the new binding.
+- Admin → Approvals names the failure. *Owner session expired* or *did not
+  accept this owner session*: select **Load approvals** and enter the owner
+  credential; no reload is needed. *Not configured on the API*: set the
+  owner credential in the protected runtime environment and restart the
+  API. *Not running at https://localhost:8443*: the delivery service has no
+  `passkey.json` or failed to start its HTTPS listener. *Certificate is not
+  trusted*: give the Next.js server the chain, for example with
+  `NODE_EXTRA_CA_CERTS` in its runtime environment. *Could not reach the
+  local API*: the approval service cannot verify sessions until the API is
+  running. None of these outcomes grants access.
 - If the page is unavailable, check the protected service, owner session,
   TLS trust and HTTPS hostname. For failed verification or prolonged
   approval, inspect the controller log and the exact GitHub check. Audit
