@@ -12,14 +12,24 @@ export const metadata = { title: "Approvals · MatchForge" };
 const approvalPage = APPROVAL_ORIGIN + "/admin/approvals";
 const github = "https://github.com/" + APPROVAL_REPOSITORY;
 
-async function status(token: string | undefined) {
+const MESSAGES = {
+  locked: "Unlock the owner session to view approval records. Select Load approvals and enter the owner credential.",
+  expired: "The owner session expired. Select Load approvals to renew it.",
+  rejected: "The approval service did not accept this owner session. It may have expired or the owner credential changed. Select Load approvals to renew it.",
+  verifier: "The approval service could not reach the local API to verify the owner session. Check that the API is running.",
+  unconfigured: "The protected approval service is not running at https://localhost:8443. Check that passkey approvals are configured and the delivery service is running.",
+  untrusted: "The protected approval service's HTTPS certificate is not trusted by the Admin server. Add its certificate chain to the Next.js trust store.",
+  unavailable: "The approval service is temporarily unavailable.",
+} as const;
+const LOCKED = new Set(["locked", "expired", "rejected"]);
+
+async function status(token: string | undefined, expired: boolean) {
+  const result = await adminApprovalStatus(token, expired);
+  if (result.kind !== "ok") return { error: MESSAGES[result.kind], locked: LOCKED.has(result.kind) };
   try {
-    const response = await adminApprovalStatus(token);
-    if (!response || response.status === 403) return { error: "Unlock the owner session to view approval records.", locked: true };
-    if (!response.ok) return { error: "The approval service is temporarily unavailable." };
-    return { data: parseApprovalStatus(await response.json()) };
+    return { data: parseApprovalStatus(result.body), locked: false };
   } catch {
-    return { error: "The isolated approval service is unavailable. Check the local service and its trusted HTTPS certificate." };
+    return { error: MESSAGES.unavailable, locked: false };
   }
 }
 
@@ -27,8 +37,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ s
   const { state } = await searchParams;
   const token = (await cookies()).get(OWNER_SESSION_COOKIE)?.value;
   const expiry = ownerSessionExpiry(token);
-  const result = await status(expiry ? token : undefined);
-  const locked = !expiry || result.locked === true;
+  const result = await status(expiry ? token : undefined, !!token && !expiry);
+  const locked = !expiry || result.locked;
   return <OwnerSessionProvider key={locked ? "locked" : expiry} initialExpiry={locked ? null : expiry}>
     <div className="page sync-admin resolution-center">
       <header className="page-heading"><div><h1>Approvals</h1><OwnerSessionStatus /></div></header>

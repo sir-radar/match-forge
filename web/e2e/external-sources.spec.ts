@@ -132,7 +132,7 @@ test.describe("owner workflows", () => {
     await source.getByRole("button", { name: "Pause" }).click();
     await source.getByLabel("Owner credential").fill("wrong");
     await source.getByRole("button", { name: "Unlock & Pause" }).click();
-    await expect(source.getByRole("alert")).toHaveText("The owner credential was not accepted");
+    await expect(source.getByRole("alert")).toHaveText("The owner credential was not accepted. Check it and try again.");
     await expect(source.getByRole("button", { name: "Unlock & Pause" })).toBeVisible();
   });
 
