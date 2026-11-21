@@ -245,3 +245,147 @@ def test_controller_observes_external_head_and_attempts_its_own_merge_immediatel
         read_state(sync.status_path)["local_sha"] == git(remote, "rev-parse", "HEAD").stdout.strip()
     )
     assert github.fetches == 3
+
+
+def enable_worktree_config(sync: MainSync) -> dict[Path, bytes]:
+    """Reproduce Issue #420: the extension is shared, configs live in linked worktrees."""
+    primary = sync.primary
+    git(primary, "config", "--local", "extensions.worktreeConfig", "true")
+    configs = {}
+    for name in ("football-simutation1", "determined-hugle-9bbe2f"):
+        linked = primary.parent / name
+        git(primary, "worktree", "add", "--detach", str(linked))
+        git(linked, "config", "--worktree", "user.name", f"{name} operator")
+        configs[primary / f".git/worktrees/{name}/config.worktree"] = b""
+    for path in configs:
+        configs[path] = path.read_bytes()
+    assert not (primary / ".git/config.worktree").exists()
+    return configs
+
+
+def test_shared_worktree_config_extension_with_linked_configs_syncs(
+    repos: tuple[MainSync, Path, str],
+) -> None:
+    sync, remote, _ = repos
+    configs = enable_worktree_config(sync)
+    latest = commit(remote, "next")
+    fetch(sync, remote)
+    assert pr_main_sync.validate_primary(sync.primary) == sync.primary / ".git"
+    assert sync.observe(latest) == "FAST_FORWARDED"
+    (sync.primary / ".git/config.worktree").write_text("# no primary settings\n")
+    later = commit(remote, "later")
+    fetch(sync, remote)
+    assert sync.observe(later) == "FAST_FORWARDED"
+    for path, raw in configs.items():
+        assert path.read_bytes() == raw
+        linked = sync.primary.parent / path.parent.name
+        name = git(linked, "config", "user.name").stdout.strip()
+        assert name == f"{path.parent.name} operator"
+
+
+@pytest.mark.parametrize(
+    ("setup", "named"),
+    [
+        (["include.path", "/tmp/evil"], "include.path"),
+        (["includeIf.gitdir:/.path", "/tmp/evil"], "includeif.gitdir:/.path"),
+        (["filter.lfs.clean", "evil %f"], "filter.lfs.clean"),
+        (["url.https://evil.invalid/.insteadOf", "https://github.com/"], "insteadof"),
+    ],
+)
+def test_shared_includes_filters_and_rewrites_stay_blocked(
+    repos: tuple[MainSync, Path, str], setup: list[str], named: str
+) -> None:
+    sync, remote, base = repos
+    enable_worktree_config(sync)
+    git(sync.primary, "config", "--local", *setup)
+    latest = commit(remote, "next")
+    fetch(sync, remote)
+    assert sync.observe(latest) == "BLOCKED"
+    reason = read_state(sync.status_path)["reason"]
+    assert named in reason and str(sync.primary / ".git/config") in reason
+    assert git(sync.primary, "rev-parse", "HEAD").stdout.strip() == base
+
+
+@pytest.mark.parametrize(
+    ("content", "named"),
+    [
+        ("[core]\n\tworktree = /tmp/elsewhere\n", "core.worktree"),
+        ("[core]\n\thooksPath = /tmp/hooks\n", "core.hookspath"),
+        ('[filter "x"]\n\tclean = evil\n', "filter.x.clean"),
+        ("[include]\n\tpath = /tmp/evil\n", "include.path"),
+        ('[url "https://evil.invalid/"]\n\tinsteadOf = https://github.com/\n', "insteadof"),
+        ("[broken\n", "unreadable"),
+        (None, "empty regular file"),
+    ],
+)
+def test_active_primary_worktree_config_stays_blocked(
+    repos: tuple[MainSync, Path, str], content: str | None, named: str
+) -> None:
+    sync, remote, base = repos
+    configs = enable_worktree_config(sync)
+    latest = commit(remote, "next")
+    fetch(sync, remote)
+    primary_config = sync.primary / ".git/config.worktree"
+    if content is None:
+        primary_config.mkdir()
+    else:
+        primary_config.write_text(content)
+    assert sync.observe(latest) == "BLOCKED"
+    reason = read_state(sync.status_path)["reason"]
+    assert named in reason and str(primary_config) in reason
+    assert (sync.primary / ".git/refs/heads/main").read_text().strip() == base
+    assert all(path.read_bytes() == raw for path, raw in configs.items())
+
+
+def test_symlinked_primary_worktree_config_is_blocked(repos: tuple[MainSync, Path, str]) -> None:
+    sync, _, base = repos
+    enable_worktree_config(sync)
+    target = sync.primary.parent / "outside.config"
+    target.write_text("")
+    (sync.primary / ".git/config.worktree").symlink_to(target)
+    assert sync.observe(base) == "BLOCKED"
+    assert "symlinked Git metadata" in read_state(sync.status_path)["reason"]
+
+
+def run_installer(
+    sync: MainSync, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> str:
+    """Drive the real installer CLI up to its first post-validation prerequisite."""
+    from scripts import install_pr_delivery
+
+    argv = ["install_pr_delivery", "--state", str(sync.status_path.parent)]
+    argv += ["--release-state", str(sync.lock.parent / "state.json")]
+    argv += ["--python", "/usr/bin/python3", "--primary", str(sync.primary)]
+    argv += ["--ci-window", str(sync.primary.parent / "ci-window")]
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(SystemExit) as exit_info:
+        install_pr_delivery.main()
+    assert exit_info.value.code == 1
+    return capsys.readouterr().err
+
+
+def test_installer_accepts_shared_worktree_config_extension(
+    repos: tuple[MainSync, Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    sync, _, _ = repos
+    configs = enable_worktree_config(sync)
+    error = run_installer(sync, monkeypatch, capsys)
+    # Validation passed; the disposable state lacks the App key, so nothing installs.
+    assert error == "Install failed: Finish the repository-scoped App installation first\n"
+    assert all(path.read_bytes() == raw for path, raw in configs.items())
+
+
+def test_installer_rejects_active_primary_worktree_config(
+    repos: tuple[MainSync, Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    sync, _, _ = repos
+    enable_worktree_config(sync)
+    primary_config = sync.primary / ".git/config.worktree"
+    git(sync.primary, "config", "--worktree", "url.https://evil.invalid/.insteadOf", "x")
+    error = run_installer(sync, monkeypatch, capsys)
+    assert error.startswith("Install failed: Move primary per-worktree setting url.")
+    assert str(primary_config) in error
