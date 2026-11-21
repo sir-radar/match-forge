@@ -10,6 +10,10 @@ The row is replaced only when the history provider's own latest final equals the
 canonical fixture's score, so provenance stays with that provider and its corrected
 snapshot. The history trigger appends a new decision, so cutoffs before the
 correction still see the earlier value.
+
+A fixture with an open result review case (``football.result_review``), or one
+approved for a different value than the served score, is skipped: its disputed
+evidence waits for an independent owner decision and governed recovery.
 """
 
 from __future__ import annotations
@@ -49,6 +53,10 @@ def correct_stale_history(connection: Connection[Any], fixture_id: UUID) -> int:
                        IS DISTINCT FROM (fixture.home_score, fixture.away_score)
                    AND (latest.home_score, latest.away_score)
                        = (fixture.home_score, fixture.away_score)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM football.product_result_review_status review
+                        WHERE review.fixture_id = history.fixture_id
+                          AND review.holds_automatic_correction)
             )
             UPDATE football.product_team_match_history history
                SET home_goals = corrected.home_score, away_goals = corrected.away_score,

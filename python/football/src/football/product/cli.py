@@ -286,6 +286,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     quarantine.add_argument("--output", type=Path, help="Write the full preview as JSON")
     quarantine.add_argument("--apply", action="store_true")
+    result_review = commands.add_parser(
+        "result-review",
+        help="Preview, or with --apply record, Admin review cases for disputed results",
+    )
+    result_review.add_argument("--apply", action="store_true")
+    result_review.add_argument(
+        "--register", type=Path, help="Register the evidence documents in this seed file"
+    )
+    result_review.add_argument(
+        "--submitted-by", help="agent:<name> or owner:<id> recorded as the evidence submitter"
+    )
     backfill = commands.add_parser(
         "external-contextual-backfill",
         help="Apply contextual matching and settlement to a bounded batch of open predictions",
@@ -373,11 +384,13 @@ def main(argv: list[str] | None = None) -> int:
         "refresh-competition-geography",
         "rivalry-maintenance",
         "result-quarantine",
+        "result-review",
     }:
         return {
             "refresh-competition-geography": _run_competition_geography,
             "rivalry-maintenance": _run_rivalry_maintenance,
             "result-quarantine": _run_result_quarantine,
+            "result-review": _run_result_review,
         }[args.command](args)
     if args.command in {
         "provider-mapping-review",
@@ -1366,6 +1379,24 @@ def _run_result_quarantine(args: argparse.Namespace) -> int:
         text = json.dumps(result, indent=2, sort_keys=True) + "\n"
         args.output.write_text(text, encoding="utf-8")
     result.pop("fixtures")
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+def _run_result_review(args: argparse.Namespace) -> int:
+    from football.product.result_review import reconcile, register_file
+
+    if args.register and not args.submitted_by:
+        raise SystemExit("--register requires --submitted-by")
+    result: dict[str, Any] = {"mode": "APPLIED" if args.apply else "PREVIEW_ROLLED_BACK"}
+    with (
+        psycopg.connect(args.database_url) as connection,
+        # A preview runs the same writes and rolls them back.
+        connection.transaction(force_rollback=not args.apply),
+    ):
+        if args.register:
+            result["evidence"] = register_file(connection, args.register, args.submitted_by)
+        result["detection"] = reconcile(connection)
     print(json.dumps(result, sort_keys=True))
     return 0
 

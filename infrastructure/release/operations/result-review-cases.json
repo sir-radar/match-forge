@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "result-review-cases",
+      "handler": "verify-migration-ledger@1",
+      "classification": "MANUAL",
+      "purpose": "Owner-authorized: run python -m football.product.cli result-review --apply with the seed file to register disputed-result cases, then confirm the migration ledger.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261121025431"],
+      "depends_on": []
+    }
+  ]
+}
