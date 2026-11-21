@@ -346,6 +346,30 @@ If PR creation is blocked after a fresh push, report the push and PR creation fa
 
 Use `docs/pr-template.md`.
 
+## Merging
+
+The owner merges PRs with GitHub's native **Merge pull request** button
+([Issue #446](https://github.com/sir-radar/match-forge/issues/446), owner
+decision of 21 November 2026). The agent opens the PR and reports its local
+test results; it never merges. No owner signature, passkey, review packet,
+`make owner-approve`, `make pr-review-refresh`, `make ci-window` or running
+GitHub controller is needed to merge.
+
+The `Protect main` ruleset keeps only native protections: no deletion, no
+force push, changes through a PR (zero approvals, merge commits). GitHub's own
+conflict detection still disables the button for a conflicting PR. No status
+check is required, so a failing or missing optional check shows as
+`UNSTABLE` but does not block merging. The `MatchForge delivery controller`
+ruleset, which let only the GitHub App update `main`, is disabled, not deleted.
+The `com.matchforge.ci-window-restore` LaunchAgent, which would have restored
+`MatchForge Follow-Up Gate` and `Deterministic checks` on 1 December, is
+unloaded. Merging into `main` does not by itself guarantee local deployment;
+the release agent is unchanged.
+
+Rollback (owner, Settings → Rules → Rulesets): re-enable `MatchForge delivery
+controller` and add the `MatchForge Follow-Up Gate` status check back to
+`Protect main`. This re-creates the controller dependency.
+
 ## Final handoff
 
 Report at minimum:
