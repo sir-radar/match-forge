@@ -383,3 +383,8 @@ def test_merge_command_refuses_coding_agent_environment(
     with pytest.raises(OwnerError, match="coding-agent"):
         om.merge_command(delivery, NUMBER, 0)
     assert fake(delivery).submitted == []
+
+
+def test_owner_merge_never_starts_the_local_ci_runner(tmp_path: Path) -> None:
+    with pytest.raises(Blocked, match="CI_WAITING: no signed local CI evidence"):
+        om.EvidenceOnly(tmp_path).start(tmp_path, BASE, HEAD)

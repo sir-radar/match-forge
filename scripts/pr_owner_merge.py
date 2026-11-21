@@ -247,6 +247,16 @@ RECOVERY = (
 # -- engine ---------------------------------------------------------------------
 
 
+class EvidenceOnly(LocalVerification):
+    """Consume signed local CI evidence; never start a runner from the owner's shell."""
+
+    def start(self, source: Path, base: str, head: str) -> None:
+        raise Blocked(
+            f"CI_WAITING: no signed local CI evidence for {head} into {base}. The controller "
+            f"produces it, or run `make local-ci BASE={base} HEAD={head}`"
+        )
+
+
 class OwnerController(Controller):
     """The scheduled controller's policy, minus its autonomous-mode switches.
 
@@ -300,7 +310,7 @@ class Delivery:
         owner = OwnerDecisions(state / "owner-approval.pub")
         # A private mirror: never contend with the controller's Git locks.
         tree = GitTree(mirror(state / "owner-merge" / "mirror.git"))
-        local_ci = LocalVerification(ci_window) if ci_window and ci_window.is_dir() else None
+        local_ci = EvidenceOnly(ci_window) if ci_window and ci_window.is_dir() else None
         controller = OwnerController(
             read,
             app.client(MERGE),
