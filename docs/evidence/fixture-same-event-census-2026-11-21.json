@@ -1,0 +1,219 @@
+{
+  "date": "2026-11-21",
+  "issue": "https://github.com/sir-radar/match-forge/issues/372",
+  "scope": "Read-only observation of the operating football database before the ProductFixtureSameEventV1 release. No operating writes.",
+  "operating_release": {
+    "code_commit_sha": "e39f0604b6811adbf96fc7d2d4d4fcf833055d04",
+    "release_id": "r20261120T225557-e39f0604",
+    "migration_version": "20261118231118"
+  },
+  "official_source": {
+    "matches": {
+      "2050570": "Arsenal 0-2 OL Lyonnes",
+      "2050571": "Benfica 2-3 Roma",
+      "2050569": "Barcelona 6-0 Servette"
+    },
+    "competition": "UEFA Women's Champions League 2026/27, league phase, 19 November 2026 20:00 UTC"
+  },
+  "reported_pairs": [
+    {
+      "uefa_match_id": "2050570",
+      "verified": {
+        "fixture_id": "053524a8-0bff-5731-a9ec-5fe967e98372",
+        "provider": "api_football",
+        "provider_match_id": "1638286",
+        "teams": "Arsenal W v Lyon W",
+        "status": "FINISHED",
+        "score": [
+          0,
+          2
+        ],
+        "registered_at": "2026-11-18T23:04:57Z"
+      },
+      "provisional": {
+        "fixture_id": "dfaa8e57-a1c3-5c38-8f6a-4c9f0c58a056",
+        "provider": "fotmob",
+        "provider_match_id": "6148589",
+        "teams": "Arsenal W v OL Lyonnes (W)",
+        "status": "LIVE",
+        "score": [
+          0,
+          2
+        ],
+        "registered_at": "2026-11-17T23:08:05Z",
+        "last_observed_at": "2026-11-19T21:27:26Z"
+      },
+      "split_team": {
+        "fotmob_team_id": "394119",
+        "fotmob_team": "b98d8ff8-8252-5b8b-bd0b-46d018d4a38c",
+        "admission": "UNRESOLVED UNSUPPORTED_ORIGIN_ALGORITHM",
+        "api_football_team": "e85ee3f8-bcb1-55cd-914b-5ae7d1bf3715 (1674, ORIGIN_ANCHOR)"
+      },
+      "shared_team": "Arsenal W fed6ebfd-9b77-5021-8e66-4c356e23d8bb, FotMob 258657 CROSSWALK (operator review)"
+    },
+    {
+      "uefa_match_id": "2050571",
+      "verified": {
+        "fixture_id": "6c566c8b-fd09-5fe8-8043-dd096910acd5",
+        "provider": "api_football",
+        "provider_match_id": "1638338",
+        "teams": "SL Benfica W v Roma W",
+        "status": "FINISHED",
+        "score": [
+          2,
+          3
+        ]
+      },
+      "provisional": {
+        "fixture_id": "c5cedf3f-802b-55f7-81cb-0482fe31cd2b",
+        "provider": "fotmob",
+        "provider_match_id": "6148593",
+        "teams": "Benfica (W) v Roma W",
+        "status": "LIVE",
+        "score": [
+          2,
+          2
+        ]
+      },
+      "split_team": {
+        "fotmob_team_id": "1198668",
+        "first_seen": "2026-11-17",
+        "admission": "none",
+        "api_football_team": "13f22959-5f51-5746-924d-a91ad10f0a8e (15495, latest admission CONTRADICTORY ORIGIN_UUID_MISMATCH)"
+      },
+      "shared_team": "Roma W 6c6f3b6b-f60f-55d2-b072-595f480a228a; FotMob 584402 explicit_crosswalk, latest admission UNRESOLVED VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED since 2026-11-17"
+    },
+    {
+      "uefa_match_id": "2050569",
+      "verified": {
+        "fixture_id": "c3f10858-1f8d-5f0e-a3be-7be70d39687d",
+        "provider": "api_football",
+        "provider_match_id": "1638297",
+        "teams": "Barcelona W v Servette Chenois W",
+        "status": "FINISHED",
+        "score": [
+          6,
+          0
+        ]
+      },
+      "provisional": {
+        "fixture_id": "64567e1f-f957-588f-b58b-890122a26279",
+        "provider": "fotmob",
+        "provider_match_id": "6148585",
+        "teams": "Barcelona W v Servette (W)",
+        "status": "LIVE",
+        "score": [
+          4,
+          0
+        ]
+      },
+      "split_team": {
+        "fotmob_team_id": "1209903",
+        "first_seen": "2026-11-17",
+        "admission": "none",
+        "api_football_team": "4ebd9e26-e96d-5aaa-a1e6-0cc011a1c70d (15548, ORIGIN_ANCHOR)"
+      },
+      "shared_team": "Barcelona W 978cbb27-965c-5a6d-8042-456c9a90a26b, FotMob 401657 CROSSWALK (ProviderMappingEvidenceV2)"
+    }
+  ],
+  "root_causes": [
+    "FotMob listed all three matches on 17 November, a day before API-Football. One team of each pair had no admitted FotMob mapping, so FotMob created provider-scoped teams (OL Lyonnes, Benfica (W), Servette (W)) and PROVISIONAL fixtures; season inference ran because no verified fixture existed yet.",
+    "The exact matcher (unique_exact_competition_home_away_utc_kickoff_v1) compares both canonical team IDs. Once API-Football registered the verified fixtures on 18 November, every FotMob poll recorded REVIEW_REQUIRED 'no exact canonical candidate' with one nearby candidate (73 polls per match) and never linked them.",
+    "No pass paired fixtures by the team they share. ProductFixtureCrosswalkV1 needs explicit team crosswalks for both sides; fixture_duplicate_audit groups by identical team pairs.",
+    "Team identity: ProviderMappingEvidenceV1 already recommends FotMob 394119 -> Lyon W (7 anchored exact-kickoff fixtures, REPOINT_TO_VERIFIED_TEAM) but that plan is applied only by an owner run, and ProviderMappingEvidenceV2 requires names to agree, which a rebrand fails. FotMob 1198668 and 1209903 have two landings each (INSUFFICIENT_REPEATED_EVIDENCE).",
+    "FotMob stopped returning the matches after 21:27 UTC, so the provisional rows kept stale LIVE scores (4-0, 2-2) and appeared in Missing results as overdue.",
+    "Resolution Center listed VERIFIED identity mappings and AUTO_ACCEPTED / MANUAL_ACCEPTED / CONTEXTUAL_MATCH records in its default tabs and counts."
+  ],
+  "resolution_center_before": {
+    "identity_total": 22446,
+    "identity_verified_listed": 19378,
+    "fixtures_total": 153945,
+    "fixtures_counts": {
+      "BLOCKED": 11950,
+      "NEEDS_REVIEW": 42473,
+      "AUTO_ACCEPTED": 48116,
+      "CONTRADICTORY": 812,
+      "MANUAL_ACCEPTED": 576,
+      "REVIEW_REQUIRED": 50018
+    },
+    "external_total": 1768,
+    "external_contextual_match_listed": 1596
+  },
+  "same_event_census_dry_run": {
+    "classifications": {
+      "AUTO_ELIGIBLE": 187,
+      "CONFLICT": 1732,
+      "RESOLVED": 6,
+      "REVIEW_REQUIRED": 3681
+    },
+    "clusters": 5606,
+    "kind": "summary",
+    "member_rows_written": 0,
+    "mode": "DRY_RUN",
+    "policy_version": "ProductFixtureSameEventV1",
+    "providers": {
+      "api_football": 6,
+      "api_football/football_data_org": 2,
+      "api_football/football_data_org/fotmob": 2,
+      "api_football/football_data_uk": 2,
+      "api_football/fotmob": 220,
+      "api_football/fotmob/pitchapi": 48,
+      "api_football/pitchapi": 33,
+      "football_data_org/football_data_uk": 12,
+      "football_data_org/football_data_uk/fotmob": 3,
+      "football_data_org/football_data_uk/fotmob/openfootball": 31,
+      "football_data_org/football_data_uk/openfootball": 100,
+      "football_data_org/fotmob": 16,
+      "football_data_org/fotmob/openfootball": 3,
+      "football_data_org/openfootball": 21,
+      "football_data_uk/fotmob": 1,
+      "football_data_uk/openfootball": 4995,
+      "fotmob": 59,
+      "fotmob/pitchapi": 51,
+      "openfootball/pitchapi": 1
+    },
+    "range": [
+      null,
+      null
+    ],
+    "reasons": {
+      "DIFFERING_TEAMS_HAVE_MET": 57,
+      "DIFFERING_TEAM_PLAYS_ELSEWHERE_AT_KICKOFF": 7,
+      "EXISTING_QUARANTINE": 5197,
+      "MEMBER_HAS_ACTIVE_RESOLUTION": 25,
+      "NO_SINGLE_SHARED_SIDE": 80,
+      "NO_VERIFIED_MEMBER": 64,
+      "ONE_PROVIDER_LISTS_BOTH_TEAMS": 1693,
+      "REPRESENTATIVE_RESULT_NOT_FINAL": 16,
+      "SCORE_CONFLICT": 2,
+      "SHARED_TEAM_NOT_TRUSTED_FOR_EVERY_PROVIDER": 5129,
+      "TEAM_CATEGORY_MARKERS_DISAGREE": 30,
+      "TEAM_MERGE_REQUIRED": 5238,
+      "UNSETTLED_FIXTURE_STATUS": 71
+    }
+  },
+  "census_notes": [
+    "Clusters group fixtures of one competition at the same exact kickoff with one effective team the same on the same side.",
+    "Most REVIEW_REQUIRED clusters are football_data_uk / openfootball archive splits already IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED with both members VERIFIED; they need ProductTeamMergeV1 decisions.",
+    "Benfica (W) v Roma W is REVIEW_REQUIRED because the shared team Roma W is not currently trusted for FotMob."
+  ],
+  "reported_pair_classifications": {
+    "64567e1f-f957-588f-b58b-890122a26279": [
+      "AUTO_ELIGIBLE",
+      [],
+      "c3f10858-1f8d-5f0e-a3be-7be70d39687d"
+    ],
+    "c5cedf3f-802b-55f7-81cb-0482fe31cd2b": [
+      "REVIEW_REQUIRED",
+      [
+        "SHARED_TEAM_NOT_TRUSTED_FOR_EVERY_PROVIDER"
+      ],
+      null
+    ],
+    "dfaa8e57-a1c3-5c38-8f6a-4c9f0c58a056": [
+      "AUTO_ELIGIBLE",
+      [],
+      "053524a8-0bff-5731-a9ec-5fe967e98372"
+    ]
+  }
+}
