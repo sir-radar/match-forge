@@ -81,6 +81,21 @@ locks and refuses conflicting work. If Git refuses during a fast-forward,
 inspect `git status` before retrying. Keep release verification separate using
 the release agent's deployed state and operating service version endpoints.
 
+A merge by `make owner-merge` uses this same governed sync. GitHub main
+having the merge and the primary checkout matching it are separate facts:
+a `BLOCKED` sync never hides or undoes a successful merge.
+
+## Owner manual merge fallback
+
+When autonomous delivery is delayed, paused or broken, the owner merges an
+eligible PR from their own terminal with `make owner-merge PR=<number>`.
+Check it with `make owner-merge-status PR=<number>`. Both use the
+controller's gates and do not depend on its loop. Agents must not run
+`owner-merge`, which refuses coding-agent environments. They may run the
+read-only status command. Outcomes, GitHub outages, protected or blocked
+PRs, `CI_NONBLOCKING` and divergent local main are covered in
+[Owner manual merge](ci.md#owner-manual-merge).
+
 ## Pinned controller refresh
 
 After the release agent verifies the merged change, refresh the controller from
