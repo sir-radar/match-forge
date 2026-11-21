@@ -13,11 +13,22 @@ from pathlib import Path
 from threading import Event
 from typing import Any
 
+from scripts.pr_assessment import Blocked
 from scripts.pr_ci_window import LocalVerification
 from scripts.pr_controller import Checks, Controller, OwnerAuthorizationMode, event_cursor
 from scripts.pr_follow_ups import Registry, read_release_state
 from scripts.pr_freshness import Freshness
-from scripts.pr_github import CHECKS, ISSUES, MERGE, READ, App, GitHub, GitHubError, private_file
+from scripts.pr_github import (
+    CHECKS,
+    ISSUES,
+    MERGE,
+    READ,
+    App,
+    FetchError,
+    GitHub,
+    GitHubError,
+    private_file,
+)
 from scripts.pr_main_sync import MainSync
 from scripts.pr_policy import GitTree, OwnerDecisions
 from scripts.pr_service_state import exclusive, read_state, write_state
@@ -66,6 +77,13 @@ class Service:
             "pin": Path.cwd().name,
             "last_success_at": previous.get("last_success_at"),
             "last_error": previous.get("last_error"),
+            "last_failure_at": previous.get("last_failure_at"),
+            "consecutive_failures": previous.get("consecutive_failures", 0),
+            "phase": "starting",
+            "phase_started_at": time.time(),
+            "progress_at": time.time(),
+            "pr": None,
+            "next_attempt_at": None,
         }
 
     def heartbeat(self, **values: Any) -> None:
@@ -74,6 +92,13 @@ class Service:
             write_state(self.directory / "controller-status.json", self.health)
         except OSError:
             LOG.warning("Delivery reconciliation failed: StatusWriteError.")
+
+    def progress(self, phase: str, number: int | None = None) -> None:
+        """Record the current operation so status can tell busy from stalled."""
+        now = time.time()
+        if (phase, number) != (self.health.get("phase"), self.health.get("pr")):
+            self.health.update(phase=phase, pr=number, phase_started_at=now)
+        self.heartbeat(progress_at=now)
 
     def observe(self, sha: str, fetched: bool) -> None:
         try:
@@ -101,6 +126,7 @@ class Service:
             local_ci=self.local_ci,
             observe_main=self.observe,
             freshness=self.freshness,
+            progress=self.progress,
         )
         result = controller.cycle()
         if result != self.last_result:
@@ -108,7 +134,13 @@ class Service:
             self.last_result = result
         if self.release_state.is_file():
             registry.reconcile(read_release_state(self.release_state))
-        self.heartbeat(last_success_at=time.time(), last_error=None)
+        self.progress("idle")
+        self.heartbeat(
+            last_success_at=time.time(),
+            last_error=None,
+            consecutive_failures=0,
+            next_attempt_at=None,
+        )
         LOG.info("Controller reconciled (pid %d, pin %s).", self.health["pid"], self.health["pin"])
 
     def run(self, once: bool) -> None:
@@ -136,7 +168,7 @@ class Service:
     def tick(
         self, last_event: int | str, last_cycle: float, backoff: int, prompted: bool, once: bool
     ) -> tuple[int | str, float, int]:
-        self.heartbeat()
+        self.progress("checking GitHub events")
         try:
             read = self.app.client(READ)
             window = self.local_ci is not None and self.local_ci.authorized_time() is not None
@@ -152,16 +184,37 @@ class Service:
             sqlite3.Error,
             subprocess.SubprocessError,
         ) as error:
-            reason = (
-                f"GitHub HTTP {error.status}"
-                if isinstance(error, GitHubError)
-                else type(error).__name__
+            reason = failure_reason(error)
+            failures = int(self.health.get("consecutive_failures") or 0) + 1
+            backoff = min(backoff * 2 or 30, 300)
+            self.progress("idle")
+            self.heartbeat(
+                last_error=reason,
+                last_failure_at=time.time(),
+                consecutive_failures=failures,
+                next_attempt_at=time.time() + backoff,
             )
-            self.heartbeat(last_error=reason)
             LOG.error("Delivery reconciliation failed: %s.", reason)
             if once:
                 raise
-            return last_event, last_cycle, min(backoff * 2 or 30, 300)
+            return last_event, last_cycle, backoff
+
+
+def failure_reason(error: Exception) -> str:
+    """A sanitized cause: the operation and failure class, never a token or path."""
+    if isinstance(error, (GitHubError, FetchError)):
+        return error.summary()
+    if isinstance(error, Blocked):
+        code = str(error).partition(":")[0]
+        known = code.replace("_", "").isalpha() and code.isupper()
+        return f"Blocked {code}" if known else "Blocked"
+    if isinstance(error, subprocess.TimeoutExpired):
+        program = error.cmd[0] if isinstance(error.cmd, list) and error.cmd else "subprocess"
+        return f"{type(error).__name__} {Path(str(program)).name} after {error.timeout:.0f}s"
+    if isinstance(error, subprocess.CalledProcessError):
+        program = error.cmd[0] if isinstance(error.cmd, list) and error.cmd else "subprocess"
+        return f"{type(error).__name__} {Path(str(program)).name} exit {error.returncode}"
+    return type(error).__name__
 
 
 def main() -> None:

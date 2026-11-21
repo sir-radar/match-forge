@@ -378,6 +378,7 @@ def test_use_live_main_when_pull_payload_has_old_base(
     monkeypatch.setattr(api, "git_fetch", lambda *_args: None, raising=False)
     monkeypatch.setattr(tree, "reviewed", lambda *_args: branch_base)
     monkeypatch.setattr(tree, "risk", lambda *_args: "ROUTINE")
+    monkeypatch.setattr(tree, "release_problems", lambda *_args: [])
     monkeypatch.setattr("scripts.pr_controller.deterministic_ci", lambda *_args: (11, 1))
     candidate = controller.evaluate(pull(), OTHER)
     assert candidate.base == OTHER
