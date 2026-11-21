@@ -130,7 +130,16 @@ WITH cases AS (
            '', 'fixture',resolution_status,resolution_status,resolution_reason,created_at,
            'fixture_identity_resolutions (current records)'
     FROM football.fixture_identity_resolutions r WHERE created_at<=transaction_timestamp()
-    UNION ALL
+), filtered AS NOT MATERIALIZED (
+    SELECT * FROM cases WHERE (%(provider)s='' OR provider=%(provider)s)
+      AND (%(status)s='' OR status=%(status)s) AND (%(kind)s='' OR kind=%(kind)s)
+      AND (%(case_key)s='' OR case_key=%(case_key)s)
+      AND (%(q)s='' OR position(lower(%(q)s) IN lower(case_key||' '||action||' '||reason))>0)
+)
+"""
+
+# Evidence revisions of disputed-result cases, added once their migration exists.
+RESULT_REVIEW_HISTORY = """ UNION ALL
     SELECT 'result_review:'||c.fixture_id,r.revision_id::text,
            coalesce(r.evidence->'conflicts'->0->>'provider',''),'result_review',
            'EVIDENCE_'||r.origin,'EVIDENCE_'||r.origin,
@@ -140,12 +149,6 @@ WITH cases AS (
     FROM football.product_result_review_revisions r
     JOIN football.product_result_review_cases c USING (case_id)
     WHERE r.recorded_at<=transaction_timestamp()
-), filtered AS NOT MATERIALIZED (
-    SELECT * FROM cases WHERE (%(provider)s='' OR provider=%(provider)s)
-      AND (%(status)s='' OR status=%(status)s) AND (%(kind)s='' OR kind=%(kind)s)
-      AND (%(case_key)s='' OR case_key=%(case_key)s)
-      AND (%(q)s='' OR position(lower(%(q)s) IN lower(case_key||' '||action||' '||reason))>0)
-)
 """
 
 HISTORY_DETAIL = """CASE p.source
@@ -154,8 +157,6 @@ HISTORY_DETAIL = """CASE p.source
     WHEN 'product_provider_mapping_decisions' THEN (SELECT to_jsonb(d)
         FROM football.product_provider_mapping_decisions d WHERE d.decision_id=p.event_id::uuid)
     {review_detail}
-    WHEN 'product_result_review_revisions' THEN (SELECT to_jsonb(r)
-        FROM football.product_result_review_revisions r WHERE r.revision_id=p.event_id::uuid)
     ELSE (SELECT to_jsonb(r) FROM football.fixture_identity_resolutions r
         WHERE r.canonical_real_fixture_id=split_part(p.event_id,':',1)::uuid
           AND r.member_fixture_id=split_part(p.event_id,':',2)::uuid
@@ -175,6 +176,8 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
             FROM football.resolution_review_events e WHERE recorded_at<=transaction_timestamp()
         """
         cte = cte.replace("), filtered AS", review_sql + "), filtered AS", 1)
+    if view == "history" and result_review_ready(connection):
+        cte = cte.replace("), filtered AS", RESULT_REVIEW_HISTORY + "), filtered AS", 1)
     params = {key: query.get(key, "") for key in ("provider", "status", "kind", "q", "case_key")}
     page, size = query.get("page", 1), query.get("page_size", 20)
     params.update(limit=size, offset=(page - 1) * size)
@@ -263,6 +266,10 @@ def history_detail(connection: Connection[Any]) -> str:
         if review_ready(connection)
         else ""
     )
+    if result_review_ready(connection):
+        review += """
+    WHEN 'product_result_review_revisions' THEN (SELECT to_jsonb(r)
+        FROM football.product_result_review_revisions r WHERE r.revision_id=p.event_id::uuid)"""
     return HISTORY_DETAIL.replace("{review_detail}", review)
 
 
@@ -482,6 +489,13 @@ def append_event(
     ).fetchone()
     assert row is not None
     return cast(dict[str, Any], row[0])
+
+
+def result_review_ready(connection: Connection[Any]) -> bool:
+    row = connection.execute(
+        "SELECT to_regclass('football.product_result_review_revisions')"
+    ).fetchone()
+    return bool(row and row[0])
 
 
 def review_ready(connection: Connection[Any]) -> bool:
