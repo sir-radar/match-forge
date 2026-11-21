@@ -233,6 +233,48 @@ can get hosted checks on a `ci-recovery/<sha>` branch:
 `gh workflow run ci.yml --ref "ci-recovery/$sha"`. Record the post-reset
 canary with `make ci-window COMMAND=canary SHA=<sha>`.
 
+#### CI_NONBLOCKING (Issue #410, ends by 2026-12-01T00:00:00Z)
+
+`CI_NONBLOCKING_UNTIL <UTC>` layers on an active `LOCAL_CI_ONLY_UNTIL` window.
+GitHub rules and Actions stay exactly as in that window. While it is valid the
+controller and release agent neither require nor start full-suite CI: the
+Follow-Up Gate summary says `CI policy: not required during authorized window`
+and names the signed policy, and the release authorization records
+`"ci": "NOT_REQUIRED"`, `ci_source: nonblocking_owner_window`, the policy, its
+expiry and the merge tree. No test result is claimed. Self-review, follow-ups,
+high-risk owner approval, App checks, backups, migration approvals, preflights,
+probes and rollback are unchanged.
+
+Activation needs a new owner SSH signature over a distinct action
+(`ci-nonblocking`), the expiry, the policy revision `issue-410/v1` and the
+reason. Issue #393 grants and window signatures cannot authorize it.
+
+```bash
+make ci-nonblocking-on REASON="Issue #410 owner direction"
+```
+
+The first call writes `ci-nonblocking-request.txt` in the state directory and
+prints the `ssh-keygen -Y sign` command for the owner. Repeat with
+`SIGNATURE=<state>/ci-nonblocking-request.txt.sig`. `make ci-nonblocking-off`
+ends it at once and revokes that signature. Controller and release agent
+recheck the record and trusted time before the green gate, merge and cutover;
+an invalid, revoked or expiring record falls back to signed local CI. The
+restore LaunchAgent deletes the record at its expiry before restoring hosted
+CI. `make github-ci-status` shows the mode, policy, required checks and the
+installed controller and release revisions.
+
+Installed code changes only through the pinned installers: the controller
+through `scripts.install_pr_delivery` (exact-commit bootstrap needs the
+owner's authorization) and the release agent through a normal release. While
+the serving release predates CI_NONBLOCKING, `scripts.install_release_bootstrap
+--state <release state> --ci-window <state> --commit <sha>` runs only the
+release cycle from that exact commit. It needs the owner's SSH signature over
+the commit and the serving release it replaces, and refuses when the
+dependencies differ. It hands back to the serving release's own supervisor as
+soon as a CI_NONBLOCKING release serves. `--restore` reinstates the original
+launchd job. The operation worker does not run during the bootstrap, so a
+registered release operation waits for it to end.
+
 ### Operate the GitHub controller
 
 Run these from the repository root on the macOS GUI session that owns the
