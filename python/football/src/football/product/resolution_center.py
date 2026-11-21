@@ -84,6 +84,7 @@ def validate_case(request: dict[str, Any], *, applying: bool = False) -> None:
         "target_path",
         "recovery_path",
         "exclusion_scope",
+        "claim_id",
     }:
         raise invalid_request("unsupported candidate fields")
     if applying:

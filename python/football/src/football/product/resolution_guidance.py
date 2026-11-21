@@ -75,6 +75,40 @@ PROBLEMS = {
     "OVERDUE_UNFINISHED": "Kick-off was over four hours ago but the fixture is not finished.",
     "SCORE_BASIS_UNKNOWN": "The final score exists but whether it is after 90 minutes is unknown.",
     "HISTORY_UNQUALIFIED": "The final score exists but has not qualified as team history.",
+    "PROVIDER_FINAL_DISAGREEMENT": "Providers report different final scores for this fixture.",
+    "RESULT_STATUS_CONFLICT": "Sources disagree whether this match finished, was awarded or "
+    "was abandoned.",
+    "OFFICIAL_RECORD_CONFLICT": "Official records contradict the served result.",
+    "SCORE_BASIS_CONFLICT": "Sources give different score bases, such as the on-field score "
+    "and an awarded result.",
+    "APPEAL_PENDING": "An official decision on this result can still be appealed.",
+    "IDENTITY_UNVERIFIED": "The official record is not yet linked to this fixture by a verified "
+    "native ID.",
+    "SUPERSEDING_OFFICIAL_REVISION": "A newer official revision may supersede the served result.",
+    "PROVIDER_CONFLICTS_CLEARED": "Provider results now agree.",
+}
+
+# A disputed result never changes the served score from this page.
+RESULT_REVIEW_ACTIONS = {
+    "APPROVE": (
+        "Approve verified official result",
+        "Records the selected official claim as the verified result. The served score is not "
+        "changed here; a different value is corrected through governed recovery.",
+    ),
+    "REJECT": (
+        "Reject this evidence",
+        "Records that the current evidence does not support a correction. The served result "
+        "stays as it is, and new evidence reopens the case.",
+    ),
+    "REQUEST_EVIDENCE": (
+        "Request more evidence",
+        "Keeps the case open and the automatic correction paused until evidence is added.",
+    ),
+    "BLOCK": (
+        "Keep the hold",
+        "Keeps the case open and the automatic correction paused. Nothing else changes.",
+    ),
+    "DEFER": ("Defer review", "Records a deferral. The case stays open and paused."),
 }
 
 RESULT_OUTCOMES = {
@@ -120,6 +154,7 @@ def item_summary(view: str, item: dict[str, Any]) -> dict[str, str]:
             "product_identity_admissions": "Identity admission",
             "product_provider_mapping_decisions": "Provider fixture decision",
             "resolution_review_events": "Owner decision",
+            "product_result_review_revisions": "Result evidence",
         }.get(str(item.get("source")), "Fixture resolution")
         provider = f" · {item['provider']}" if item.get("provider") else ""
         return {
@@ -127,6 +162,14 @@ def item_summary(view: str, item: dict[str, Any]) -> dict[str, str]:
             "next_step": "Show decision details",
             "name": f"{source}{provider}",
         }
+    if kind == "result_review":
+        step = {
+            "NEEDS_ADMIN_REVIEW": "Review disputed result",
+            "EVIDENCE_REQUESTED": "Add the requested evidence",
+            "DEFERRED": "Review deferred result",
+            "HELD": "Review held result",
+        }.get(str(status), "Show decision")
+        return {"problem": humanize(reason), "next_step": step}
     if view == "results":
         problem = (
             "The fixture is recorded as postponed; a final result is not expected yet."
@@ -204,6 +247,7 @@ def case_guidance(kind: str, detail: dict[str, Any]) -> dict[str, Any]:
         "fixture": native_fixture_guidance,
         "fixture_record": fixture_record_guidance,
         "external_prediction": external_guidance,
+        "result_review": result_review_guidance,
         "resource": file_guidance,
         "dataset": file_guidance,
         "parity": parity_guidance,
@@ -378,6 +422,78 @@ def fixture_record_guidance(kind: str, detail: dict[str, Any]) -> dict[str, Any]
         "actions": [action("REVALIDATE", True), *review_actions()],
         "recommend": "REVALIDATE",
     }
+
+
+def result_review_guidance(kind: str, detail: dict[str, Any]) -> dict[str, Any]:
+    state, document = detail["state"], detail.get("latest_document") or {}
+    open_case = state["open"]
+    approvable = [
+        {
+            "value": {"claim_id": claim["claim_id"]},
+            "label": f"{claim['source']}: {claim['home']}–{claim['away']} "
+            f"({humanize(claim['score_basis'])[:-1].lower()})",
+            "basis": claim["citations"][0]["url"],
+        }
+        for claim in detail["claims"]
+        if claim["authority"] == "OFFICIAL"
+        and claim.get("finality") == "FINAL"
+        and claim.get("home") is not None
+        and claim.get("away") is not None
+        and any(citation.get("sha256") for citation in claim.get("citations", []))
+    ]
+    closed = "This case is closed; registering new evidence reopens it."
+
+    def review(name: str, eligible: bool, blocked: str, **extra: Any) -> dict[str, Any]:
+        label, effect = RESULT_REVIEW_ACTIONS[name]
+        return action(name, eligible, blocked, label=label, effect=effect, **extra)
+
+    dependents = detail["dependents"]
+    history = dependents.get("history") or {}
+    return {
+        "problem": humanize(document.get("conflict") or _detected_kind(detail)),
+        "owner": "Result recovery and history qualification (independent owner review)",
+        "missing_evidence": document.get("missing_evidence", []),
+        "auto_recoverable": False,
+        "expected_impact": (
+            f"Served {detail['fixture']['home_score']}–{detail['fixture']['away_score']}; "
+            f"history {'eligible' if history.get('eligible') else 'not eligible'}; "
+            f"{dependents['published_forecasts']} published forecasts and "
+            f"{dependents['external_predictions']} external predictions reference this fixture. "
+            "They are preserved."
+        ),
+        "downstream": "A decision is recorded only. Automatic correction stays paused while the "
+        "case is open; an approved different value needs governed recovery under the G2 "
+        "operating authorization.",
+        "blockers": (
+            ["Automatic correction is paused for this fixture until the case is decided."]
+            if state["holds_automatic_correction"]
+            else []
+        )
+        + (["New evidence arrived after the last decision."] if state["reopened"] else []),
+        "actions": [
+            review(
+                "APPROVE",
+                open_case and bool(approvable),
+                closed
+                if not open_case
+                else "No final official claim with both scores and a checksummed citation.",
+                options=approvable,
+            ),
+            *(
+                review(name, open_case, closed)
+                for name in ("REJECT", "REQUEST_EVIDENCE", "BLOCK", "DEFER")
+            ),
+        ],
+        "recommend": "REQUEST_EVIDENCE" if open_case and not approvable else None,
+    }
+
+
+def _detected_kind(detail: dict[str, Any]) -> str:
+    detected: dict[str, Any] = next(
+        (r["evidence"] for r in reversed(detail["revisions"]) if r["origin"] == "DETECTED"), {}
+    )
+    conflicts = detected.get("conflicts") or []
+    return str(conflicts[0]["kind"]) if conflicts else "PROVIDER_CONFLICTS_CLEARED"
 
 
 def external_guidance(kind: str, detail: dict[str, Any]) -> dict[str, Any]:
