@@ -58,11 +58,11 @@ def utcnow() -> datetime:
 
 
 def github_time() -> datetime:
-    # A fresh TLS response provides an independent clock after local restarts
-    # or clock rollback. Do not send a credential to this public endpoint.
+    # A fresh TLS response provides an independent clock after restarts or
+    # clock rollback. The public rate-limit endpoint does not consume primary
+    # REST quota, so this probe needs no credential even when that quota is gone.
     request = Request(
-        f"https://api.github.com/?matchforge_time={time.time_ns()}",
-        method="HEAD",
+        f"https://api.github.com/rate_limit?matchforge_time={time.time_ns()}",
         headers={"Cache-Control": "no-cache"},
     )
     with urlopen(request, timeout=8) as response:
