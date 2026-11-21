@@ -9,8 +9,8 @@ from subprocess import CompletedProcess
 
 import pytest
 
-from scripts import operating_services
-from scripts.install_pr_delivery import configure
+from scripts import operating_services, pr_controller_ops
+from scripts.install_pr_delivery import configure, controller_path
 from scripts.pr_controller_ops import LABEL, ControllerJobs, Installation, OpsError, logs
 from scripts.pr_service_state import exclusive, write_state
 
@@ -25,6 +25,14 @@ class Launchctl:
         self.commands: list[list[str]] = []
         self.on_bootstrap = lambda: None
         self.fail: str | None = None
+        self.bootout_delay = 0
+        self.unload_after: int | None = None  # print calls before bootout takes effect
+
+    def settle_bootout(self) -> None:
+        if self.unload_after == 0:
+            self.loaded, self.unload_after = False, None
+        elif self.unload_after is not None:
+            self.unload_after -= 1
 
     def __call__(self, args: list[str]) -> CompletedProcess[str]:
         self.commands.append(args)
@@ -32,6 +40,7 @@ class Launchctl:
         if command == self.fail:
             return CompletedProcess(args, 5, "", "sensitive config")
         if command == "print":
+            self.settle_bootout()
             if not self.loaded:
                 return CompletedProcess(args, 113, "", "Could not find service")
             state = "running" if self.pid > 0 else "waiting"
@@ -49,8 +58,8 @@ class Launchctl:
             self.pid += 1
             self.on_bootstrap()
         if command == "bootout":
-            assert self.loaded
-            self.loaded = False
+            assert self.loaded and self.unload_after is None
+            self.unload_after = self.bootout_delay
         assert target.startswith("gui/")
         return CompletedProcess(args, 0, "", "")
 
@@ -218,3 +227,78 @@ def test_legacy_refresh_requires_a_paused_and_explicitly_drained_job(
     (install.state / "pause").touch()
     jobs.unload(legacy, persist=False, legacy_drained=True)
     assert not launchctl.loaded
+
+
+def test_unload_waits_for_asynchronous_bootout(
+    installed: tuple[ControllerJobs, Launchctl, Installation], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs, launchctl, install = installed
+    monkeypatch.setattr(pr_controller_ops.time, "sleep", lambda _: None)
+    jobs.operate("start", install)
+    launchctl.bootout_delay = 3
+    jobs.operate("stop", install)
+    assert not launchctl.loaded and launchctl.disabled
+
+
+def test_unload_fails_closed_when_bootout_never_finishes(
+    installed: tuple[ControllerJobs, Launchctl, Installation], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs, launchctl, install = installed
+    clock = [0.0]
+
+    def sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    monkeypatch.setattr(pr_controller_ops.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(pr_controller_ops.time, "sleep", sleep)
+    jobs.operate("start", install)
+    launchctl.bootout_delay = 10**6
+    with pytest.raises(OpsError, match="still loaded"):
+        jobs.operate("stop", install)
+    assert launchctl.loaded
+    assert clock[0] >= pr_controller_ops.UNLOAD_TIMEOUT
+
+
+def test_controller_path_drops_the_installer_virtualenv(tmp_path: Path) -> None:
+    worktree_venv = tmp_path / "worktree/.venv"
+    other_venv = tmp_path / "other-venv"
+    path = os.pathsep.join(
+        [
+            str(worktree_venv / "bin"),
+            str(other_venv / "bin"),
+            "/opt/homebrew/bin",
+            str(tmp_path / "worktree/tools"),
+            "/usr/bin",
+        ]
+    )
+    environ = {"PATH": path, "VIRTUAL_ENV": str(worktree_venv)}
+    expected = ["/opt/homebrew/bin", str(tmp_path / "worktree/tools"), "/usr/bin"]
+    # VIRTUAL_ENV and the running interpreter's virtualenv are both removed.
+    assert controller_path(environ, str(other_venv), "/base").split(os.pathsep) == expected
+    # Outside a virtualenv only VIRTUAL_ENV-derived entries go.
+    unchanged = controller_path({"PATH": path}, "/base", "/base")
+    assert unchanged == path
+    assert controller_path(environ, "/base", "/base").split(os.pathsep) == [
+        str(other_venv / "bin"),
+        *expected,
+    ]
+
+
+def test_configure_persists_path_without_the_worktree_virtualenv(
+    installed: tuple[ControllerJobs, Launchctl, Installation], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs, _, install = installed
+    venv = install.state.parent / "worktree/.venv"
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(venv / "bin"), "/usr/bin", "/bin"]))
+    configure(
+        jobs,
+        install.state,
+        install.state.parent / "release/state.json",
+        Path("/trusted/python"),
+        install.primary or Path("/primary"),
+        install.state / "deployments" / PIN,
+        False,
+    )
+    persisted = plistlib.loads(jobs.plist.read_bytes())["EnvironmentVariables"]["PATH"]
+    assert persisted == os.pathsep.join(["/usr/bin", "/bin"])
