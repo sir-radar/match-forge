@@ -337,3 +337,33 @@ def test_discovery_respects_candidate_limit(
     )
     summary = discovery.discover(connection, tmp_path, lambda _names: payload)
     assert len(summary["nominated"]) == 1 and summary["limit_reached"]
+
+
+def test_discovery_keeps_partial_results_when_wikidata_refuses(
+    connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connection.execute(
+        "UPDATE football.official_source_scopes SET competition_id=%s WHERE scope_code='premier'",
+        (LEAGUE,),
+    )
+
+    def refused(_names: list[str]) -> bytes:
+        raise OSError("HTTP Error 429: rate limited")
+
+    summary = discovery.discover(connection, tmp_path, refused)
+    assert summary["status"] == "FAILED" and "429" in summary["issue"]
+    assert summary["batches_skipped"] == 1 and summary["nominated"] == []
+
+    calls: list[list[str]] = []
+
+    def second_refused(names: list[str]) -> bytes:
+        calls.append(names)
+        if len(calls) > 1:
+            raise OSError("HTTP Error 429: rate limited")
+        return _wikidata(CUP_ROW)
+
+    monkeypatch.setattr(discovery, "BATCH_SIZE", 1)
+    connection.execute("UPDATE football.official_source_scopes SET competition_id=NULL")
+    partial = discovery.discover(connection, tmp_path, second_refused)
+    assert partial["status"] == "COMPLETED_WITH_ERRORS"
+    assert partial["batches_skipped"] == 1

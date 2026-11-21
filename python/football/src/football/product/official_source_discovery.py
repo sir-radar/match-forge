@@ -17,7 +17,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
@@ -94,9 +96,18 @@ class DiscoverySummary:
     unmatched_gaps: int = 0
     limit: int = 0
     limit_reached: bool = False
+    # Name batches not queried because Wikidata refused or failed; the next run retries them.
+    batches_skipped: int = 0
+    lookup_error: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return self.__dict__ | {"nominated_count": len(self.nominated)}
+        result = self.__dict__ | {"nominated_count": len(self.nominated)}
+        if self.lookup_error is not None and not self.evidence:
+            result |= {"status": "FAILED", "issue": f"Wikidata lookup failed: {self.lookup_error}"}
+        elif self.lookup_error is not None:
+            result["status"] = "COMPLETED_WITH_ERRORS"
+            result["errors"] = {"wikidata": self.lookup_error}
+        return result
 
 
 def normalize(value: str) -> str:
@@ -108,14 +119,27 @@ def _literal(name: str) -> str:
     return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"@en'
 
 
+_RETRYABLE = {429, 503, 504}
+_MAX_RETRY_AFTER = 90.0
+
+
 def fetch_wikidata(names: list[str], timeout: float = 60.0) -> bytes:
+    """One query; a refusal waits once for Retry-After (at most 90 s), then raises."""
     query = WIKIDATA_QUERY % " ".join(_literal(name) for name in names)
     url = WIKIDATA_ENDPOINT + "?" + urllib.parse.urlencode({"query": query})
     request = urllib.request.Request(
         url, headers={"User-Agent": USER_AGENT, "Accept": "application/sparql-results+json"}
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        payload: bytes = response.read(MAX_RESPONSE_BYTES + 1)
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                payload: bytes = response.read(MAX_RESPONSE_BYTES + 1)
+            break
+        except urllib.error.HTTPError as error:
+            retry_after = error.headers.get("Retry-After", "") if error.headers else ""
+            if attempt or error.code not in _RETRYABLE or not retry_after.isdigit():
+                raise
+            time.sleep(min(float(retry_after), _MAX_RETRY_AFTER))
     if len(payload) > MAX_RESPONSE_BYTES:
         raise ValueError("Wikidata response exceeds the discovery limit")
     return payload
@@ -255,8 +279,15 @@ def _lookup(
     """Query names in batches, keeping each raw response as immutable evidence."""
     competitions: dict[str, WikidataCompetition] = {}
     evidence: dict[str, str] = {}
-    for start in range(0, len(names), BATCH_SIZE):
-        payload = fetch(names[start : start + BATCH_SIZE])
+    batches = range(0, len(names), BATCH_SIZE)
+    for index, start in enumerate(batches):
+        try:
+            payload = fetch(names[start : start + BATCH_SIZE])
+        except (OSError, ValueError) as error:
+            # Keep what earlier batches found; refusals are not retried in a loop.
+            summary.lookup_error = str(error)
+            summary.batches_skipped = len(batches) - index
+            break
         digest = hashlib.sha256(payload).hexdigest()
         relative = f"raw/official-sources/discovery/wikidata-{digest}.json"
         ImmutableFileStore(data_root).publish(relative, payload)
