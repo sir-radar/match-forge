@@ -187,6 +187,29 @@ local-ci:
 	@test -n "$(BASE)" -a -n "$(HEAD)" || { echo 'Set BASE and HEAD commit SHAs'; exit 2; }
 	@$(TOOL_ENV); uv run --locked python -m scripts.pr_local_ci --state "$(CI_WINDOW_STATE)" verify --source "$(GIT_COMMON_DIR)" $(if $(RERUN),--rerun) "$(BASE)" "$(HEAD)"
 
+# Owner authorization (Issue #413; docs/ci.md, "Owner approvals"). Approval,
+# setup, activation and rollback need the owner's own interactive terminal.
+OWNER_CLI := $(TOOL_ENV); uv run --locked python -m scripts.pr_owner_cli --local "$(SHARED_LOCAL)"
+OWNER_SETUP := $(TOOL_ENV); uv run --locked python -m scripts.pr_owner_setup --local "$(SHARED_LOCAL)"
+.PHONY: owner-approve owner-reject owner-auth-status owner-auth-doctor owner-auth-setup owner-auth-rollback owner-sign-enrollment
+owner-approve:
+	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
+	@$(OWNER_CLI) approve "$(PR)"
+owner-reject:
+	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
+	@$(OWNER_CLI) reject "$(PR)"
+owner-auth-status:
+	@$(OWNER_CLI) status
+owner-auth-doctor:
+	@$(OWNER_SETUP) doctor
+# make owner-auth-setup [ACTIVATE=1]: resumable provisioning; ACTIVATE=1 requires the check.
+owner-auth-setup:
+	@$(OWNER_SETUP) $(if $(ACTIVATE),activate,setup)
+owner-auth-rollback:
+	@$(OWNER_SETUP) rollback
+owner-sign-enrollment:
+	@$(OWNER_CLI) sign-enrollment
+
 project-status-check:
 	@$(TOOL_ENV); uv run python -m football.project_status docs/project-status.json
 
