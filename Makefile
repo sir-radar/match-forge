@@ -151,6 +151,34 @@ architecture-check:
 docs-check:
 	@python3 scripts/check_docs.py
 
+# GitHub-hosted CI switch (docs/ci.md, "Hosted CI switch"). Local verification,
+# self-review, App checks and owner approvals stay on in every mode.
+CI_WINDOW_STATE ?= $(SHARED_LOCAL)/ci-window
+CI_MODE := $(TOOL_ENV); uv run --locked python -m scripts.pr_ci_settings --state "$(CI_WINDOW_STATE)"
+.PHONY: github-ci-status github-ci-off github-ci-on github-ci-verify ci-window local-ci
+# Read-only: mode, drift, time remaining, local CI health and launchd services.
+github-ci-status:
+	@$(CI_MODE) status
+# make github-ci-off UNTIL_UTC=2026-12-01T00:00:00Z REASON="..." [SIGNATURE=file.sig]
+# make github-ci-off HOURS=24 REASON="..." SIGNATURE=file.sig  (at most 14 days)
+github-ci-off:
+	@$(CI_MODE) off $(if $(UNTIL_UTC),--until "$(UNTIL_UTC)") $(if $(HOURS),--hours "$(HOURS)") --reason "$(REASON)" $(if $(SIGNATURE),--signature "$(SIGNATURE)")
+# Restore the snapshotted hosted CI requirement and workflows now.
+github-ci-on:
+	@$(CI_MODE) on
+# Exit non-zero on drift or a fail-closed error; changes nothing.
+github-ci-verify:
+	@$(CI_MODE) verify
+# Installation and evidence commands: snapshot, setup, launchd, restore, canary.
+ci-window:
+	@test -n "$(COMMAND)" || { echo 'Set COMMAND (snapshot, setup, launchd, restore, canary)'; exit 2; }
+	@$(CI_MODE) $(if $(SHA),--sha "$(SHA)") $(ARGS) "$(COMMAND)"
+
+# Verify BASE..HEAD with the sandboxed local CI runner and print the signed result.
+local-ci:
+	@test -n "$(BASE)" -a -n "$(HEAD)" || { echo 'Set BASE and HEAD commit SHAs'; exit 2; }
+	@$(TOOL_ENV); uv run --locked python -m scripts.pr_local_ci --state "$(CI_WINDOW_STATE)" verify --source "$(GIT_COMMON_DIR)" $(if $(RERUN),--rerun) "$(BASE)" "$(HEAD)"
+
 project-status-check:
 	@$(TOOL_ENV); uv run python -m football.project_status docs/project-status.json
 
