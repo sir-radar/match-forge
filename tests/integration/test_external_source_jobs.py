@@ -43,9 +43,15 @@ class FakeReader:
 
 
 @pytest.fixture
-def source_database(monkeypatch):
+def source_database_url(monkeypatch):
     monkeypatch.setattr(external_source_jobs, "SourceReader", FakeReader)
-    with isolated_database() as url, psycopg.connect(url) as c:
+    with isolated_database() as url:
+        yield url
+
+
+@pytest.fixture
+def source_database(source_database_url):
+    with psycopg.connect(source_database_url) as c:
         c.execute(
             """INSERT INTO football.external_prediction_sources
                (source_code,name,base_url,public_predictions,prediction_date_available,login_required,
@@ -144,3 +150,95 @@ def test_repair_keeps_the_approved_revision_and_rejects_unchanged_layouts(source
     # Previewing the new candidate against the old layout explains the failure.
     stale = run_review(c, "fixture_source", "PREVIEW", DAY, "Africa/Lagos", DAY)
     assert stale["status"] == "FAILED" and stale["issue"] == "Configured row list was not found"
+
+
+def test_collection_range_resumes_with_all_persisted_counts(
+    source_database,
+    source_database_url,
+    monkeypatch,
+):
+    from football.product.external_source_collection import collect_registry
+
+    c = source_database
+    next_day = date(2026, 11, 16)
+    run_review(c, "fixture_source", "REPAIR", DAY, "Africa/Lagos", DAY)
+    c.execute(
+        """UPDATE football.external_source_settings
+        SET approved_version=1,lifecycle='ACTIVE',rights_review='declared'
+        WHERE source_code='fixture_source'"""
+    )
+    c.commit()
+
+    run_id = "00000000-0000-4000-8000-0000000000f2"
+    monkeypatch.setenv("MATCHFORGE_SYNC_RUN_ID", run_id)
+    first = collect_registry(source_database_url, next_day, DAY, "fixture_source", from_date=DAY)
+    assert [attempt.requested_date for attempt in first] == [DAY, next_day]
+    assert [attempt.publication.inserted for attempt in first] == [1, 1]
+    assert [attempt.publication.captures for attempt in first] == [1, 1]
+    assert [attempt.parsed for attempt in first] == [1, 1]
+
+    resumed = collect_registry(source_database_url, next_day, DAY, "fixture_source", from_date=DAY)
+    assert [attempt.publication for attempt in resumed] == [
+        attempt.publication for attempt in first
+    ]
+    assert [attempt.parsed for attempt in resumed] == [1, 1]
+    assert c.execute(
+        """SELECT attempt.prediction_date,capture.observed_at=attempt.collected_at,
+                  evidence.original_selection
+        FROM football.external_prediction_collection_attempts attempt
+        JOIN football.external_prediction_capture_evidence evidence
+          ON evidence.collection_attempt_id=attempt.attempt_id
+        JOIN football.external_prediction_captures capture USING(capture_id)
+        WHERE attempt.sync_run_id=%s ORDER BY attempt.prediction_date""",
+        (run_id,),
+    ).fetchall() == [(DAY, True, "1"), (next_day, True, "1")]
+    c.commit()
+
+    monkeypatch.setenv("MATCHFORGE_SYNC_RUN_ID", "00000000-0000-4000-8000-0000000000f3")
+    later = collect_registry(source_database_url, next_day, DAY, "fixture_source", from_date=DAY)
+    assert [attempt.publication.inserted for attempt in later] == [0, 0]
+    assert [attempt.publication.existing for attempt in later] == [1, 1]
+    assert [attempt.publication.captures for attempt in later] == [1, 1]
+
+
+def test_collection_persistence_failure_rolls_back_only_affected_date(
+    source_database,
+    source_database_url,
+    monkeypatch,
+):
+    from football.product import external_source_collection as collection
+
+    c = source_database
+    next_day = date(2026, 11, 16)
+    run_review(c, "fixture_source", "REPAIR", DAY, "Africa/Lagos", DAY)
+    c.execute(
+        """UPDATE football.external_source_settings
+        SET approved_version=1,lifecycle='ACTIVE',rights_review='declared'
+        WHERE source_code='fixture_source'"""
+    )
+    c.commit()
+    retained = collection.retain_predictions
+
+    def fail_one_date(connection, rows, **options):
+        result = retained(connection, rows, **options)
+        if rows[0].prediction_date == DAY:
+            raise psycopg.IntegrityError("injected publication failure after writes")
+        return result
+
+    monkeypatch.setattr(collection, "retain_predictions", fail_one_date)
+    first, second = collection.collect_registry(
+        source_database_url, next_day, DAY, "fixture_source", from_date=DAY
+    )
+    assert first.outcome.status == "PERSISTENCE_FAILED"
+    assert first.parsed == first.publication.persistence_failures == 1
+    assert second.outcome.status == "ENABLED"
+    assert second.publication.inserted == 1
+    assert c.execute(
+        """SELECT prediction_date FROM football.external_predictions
+        WHERE source_code='fixture_source' ORDER BY prediction_date"""
+    ).fetchall() == [(next_day,)]
+    assert c.execute(
+        """SELECT prediction_date,publication->>'persistence_failures'
+        FROM football.external_prediction_collection_attempts
+        WHERE source_code='fixture_source' ORDER BY prediction_date"""
+    ).fetchall() == [(DAY, "1"), (next_day, "0")]

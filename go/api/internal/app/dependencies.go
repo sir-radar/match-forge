@@ -46,7 +46,7 @@ func requireOperationalProviderSyncSchema(ctx context.Context, pool *pgxpool.Poo
 
 // syncSchemaProbes names the schema object each sync type needs before it can start.
 var syncSchemaProbes = map[SyncType]string{
-	SyncExternalPredictions: `SELECT to_regclass('football.external_source_settings') IS NOT NULL`,
+	SyncExternalPredictions: `SELECT to_regclass('football.external_prediction_capture_evidence') IS NOT NULL`,
 	SyncExternalSettlement:  "SELECT to_regprocedure('football.enqueue_external_settlement_evidence_change()') IS NOT NULL",
 	SyncManualBackup:        "SELECT EXISTS(SELECT 1 FROM public.goose_db_version WHERE version_id=202611100300 AND is_applied)",
 	SyncResultRecovery:      "SELECT to_regclass('football.product_result_recovery_candidates') IS NOT NULL",

@@ -1491,7 +1491,10 @@ the full filtered population. See [reviewed bindings](cli.md#external-prediction
 Imports, result revisions and mapping changes enqueue settlement and validation
 work transactionally. The public-report worker applies the validation fence
 before comparisons. Pending corrections hide stale comparison and settlement
-outputs. Checkpointed retries preserve immutable selection and settlement history.
+outputs. A repeat capture or an association refresh preserves a terminal result.
+The same verified fixture or native result can append a revision when its
+settlement-relevant outcome or qualification changes. Checkpointed retries
+preserve immutable selection and settlement history.
 
 Settlement uses verified fixture identity and qualified results. It runs for
 fixtures with no MatchForge forecast. An exact provider ID can also use a
@@ -1718,8 +1721,8 @@ with the candidate set and reasons (`NEEDS_REVIEW` and `UNMATCHED` included)
 and the [evidence contract](../schemas/contracts/external-prediction-contextual-match-v1.schema.json).
 Fixture, alias, competition and resolution changes reopen affected open picks
 through the existing settlement queue. An owner review in the Resolution
-Center holds until a REVALIDATE. A revoked or superseded association appends a
-`PENDING` settlement revision.
+Center holds until a REVALIDATE. A revoked or superseded association keeps
+open picks pending and preserves any terminal result in settlement history.
 
 A contextual match settles only on a VERIFIED fixture under the existing
 result rules. It counts prospectively when the capture precedes kickoff with a

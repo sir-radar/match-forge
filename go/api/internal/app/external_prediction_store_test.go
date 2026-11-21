@@ -228,6 +228,54 @@ func TestExternalPredictionCorrectedMetricsDatabase(t *testing.T) {
 	}
 }
 
+// Seeded by test_rebinding_to_a_different_fixture_cannot_change_a_final_settlement.
+func TestExternalPredictionRebindDatabase(t *testing.T) {
+	store, _ := performanceDatabaseStore(t)
+	ctx := context.Background()
+	filters := ExternalPredictionFilters{Source: "manual_import"}
+	page, err := store.ExternalPredictions(ctx, filters)
+	if err != nil || len(page.Predictions) != 1 {
+		t.Fatalf("rebound prediction page: %+v, %v", page, err)
+	}
+	row := page.Predictions[0]
+	if row.MatchStatus != "MATCHED" || row.SettlementState != "PENDING" || row.ActualHomeScore != nil {
+		t.Fatalf("replacement fixture received a prior result: %+v", row)
+	}
+	sources, err := store.ExternalPredictionSources(ctx, filters)
+	if err != nil || len(sources) != 1 {
+		t.Fatalf("rebound prediction sources: %+v, %v", sources, err)
+	}
+	source := sources[0]
+	if counts := [3]int{source.ProspectiveSelections, source.SettledSelections, source.CorrectSelections}; counts != [3]int{1, 0, 0} {
+		t.Fatalf("replacement fixture received prior result credit: %+v", source)
+	}
+	verifyExternalRebindPerformance(t, store, filters)
+}
+
+func verifyExternalRebindPerformance(t *testing.T, store *PostgresProductStore, filters ExternalPredictionFilters) {
+	t.Helper()
+	report, err := store.externalSourcePerformance(context.Background(), filters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		Cohorts []struct {
+			Tracked int `json:"tracked"`
+			Settled int `json:"settled"`
+			Won     int `json:"won"`
+			Pending int `json:"pending"`
+		} `json:"cohorts"`
+	}
+	if err := json.Unmarshal(report, &response); err != nil || len(response.Cohorts) == 0 {
+		t.Fatalf("invalid Admin performance report: %s, %v", report, err)
+	}
+	for _, row := range response.Cohorts {
+		if row.Tracked != 1 || row.Settled != 0 || row.Won != 0 || row.Pending != 1 {
+			t.Fatalf("Admin performance counted an unrelated result: %s", report)
+		}
+	}
+}
+
 func TestExternalPredictionArchiveBoundDatabase(t *testing.T) {
 	store, counter := performanceDatabaseStore(t)
 	ctx, cancel := context.WithTimeout(context.Background(), defaultHandlerTimeout)

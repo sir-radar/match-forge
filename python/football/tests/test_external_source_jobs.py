@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import date
 
+import pytest
 from football.product.external_source_inspection import candidate
 from football.product.external_source_jobs import (
     Sample,
@@ -85,3 +86,39 @@ def test_inspection_previews_the_fetched_page_around_the_prediction_day() -> Non
     assert preview["preview_days"] == {"2026-11-14": 2, "2026-11-15": 0, "2026-11-16": 0}
     rows = preview["rows"]
     assert isinstance(rows, list) and rows[0]["home_team"] == "Home FC"
+
+
+def test_multipage_quarantine_preserves_independent_picks(monkeypatch: pytest.MonkeyPatch) -> None:
+    from football.product.external_source_http import Page
+    from football.product.external_source_jobs import Source, read_samples
+
+    config = candidate("json", "picks", FIELDS, timezone="UTC")
+    config["max_pages"] = 2
+    config["next_page"] = "next"
+    source = Source("test", "https://example.com", "DECLARATIVE", 1, config, "Reviewed", None)
+    conflict = {"home": "A", "away": "B", "date": DAY.isoformat(), "prediction": "Home"}
+    independent = {"home": "C", "away": "D", "date": DAY.isoformat(), "prediction": "Home"}
+    payloads = {
+        "https://example.com": {
+            "picks": [conflict, {**conflict, "prediction": "Away"}],
+            "next": "/2",
+        },
+        "https://example.com/2": {"picks": [conflict, independent], "next": "/3"},
+    }
+
+    class Reader:
+        requests = 2
+        bytes_read = 123
+
+        def __call__(self, url: str) -> Page:
+            body = json.dumps(payloads[url])
+            return Page(url, "application/json", body, len(body), 1)
+
+    monkeypatch.setattr("football.product.external_source_jobs.SourceReader", lambda _: Reader())
+    sample = read_samples(source, config, DAY)
+    assert sample.detected == 4 and sample.conflicts == 1
+    assert [row.home_team for row in sample.rows] == ["C"]
+    assert sample.rejected == {"pagination exceeded the approved page limit": 1}
+    assert not sample.passed
+    assert "pagination" in str(sample_issue(sample, DAY))
+    assert "conflicting picks" in str(sample_issue(sample, DAY))

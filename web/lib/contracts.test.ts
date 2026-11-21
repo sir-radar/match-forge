@@ -116,6 +116,25 @@ describe("API contract boundary", () => {
     expect(run.history_queue).toEqual({ total: 227, pending: 184, running: 3, succeeded: 40, failed: 0 });
     expect(parseSyncRun({ ...payload, sync_type: "CONTEXT_REPORTS" }).sync_type).toBe("CONTEXT_REPORTS");
   });
+  it("keeps legacy external collection summaries and validates new source counts", () => {
+    const attempt = { source: "freesoccertips_eu", attempted: true, status: "PARTIAL", parsed: 3, error: "Extraction requires review" };
+    const summary = { status: "COMPLETED_WITH_ERRORS", collected: 0, requested_date: "2026-11-20", failed_sources: 0, sources: [attempt] };
+    const payload = {
+      run_id: "collection", sync_type: "EXTERNAL_PREDICTIONS", status: "FAILED",
+      requested_at: "2026-11-20T02:32:50Z", started_at: "2026-11-20T02:32:52Z", finished_at: "2026-11-20T02:33:10Z",
+      requested_date: "2026-11-20", parameters: { from_date: "2026-11-19" }, summary, error_message: "exit status 1", log_path: null,
+    };
+    const legacy = parseSyncRun(payload);
+    expect(legacy.summary).toEqual(summary);
+    expect(legacy.external_collection?.sources).toMatchObject([{ requested_date: "2026-11-20", counts: { parsed: 3 }, rejected: null }]);
+
+    const rejected = { "unsupported market or selection": 1 };
+    const nested = { ...summary, sources: [{ ...attempt, requested_date: "2026-11-19", detected: 4, rejected }] };
+    expect(parseSyncRun({ ...payload, sync_type: "ALL_DATA", summary: { external_predictions: nested } }).external_collection?.sources)
+      .toMatchObject([{ requested_date: "2026-11-19", counts: { parsed: 3, detected: 4 }, rejected }]);
+    expect(() => parseSyncRun({ ...payload, summary: { ...summary, sources: [{ ...attempt, existing: -1 }] } })).toThrow(/existing/);
+  });
+
   it("requires versioned analytics and fixed horizon metadata", () => {
     const item = { competition_id: "c", league: "League", country: "Test", continent: "Other", rating: "UNRATED", forecasts: 0,
       analytics_policy_version: "pre-match-revisions-v2", analytics_horizon: "LATEST",

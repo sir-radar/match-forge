@@ -190,3 +190,48 @@ def test_rows_for_other_days_are_out_of_scope_not_rejected() -> None:
     assert result.rejected == {"missing date": 1}
     other = extract(body, config, date(2026, 11, 17), "https://example.com/picks")
     assert not other.rows and other.rejected == {"missing date": 1}
+
+
+def test_freesoccertips_incident_labels_keep_original_source_text() -> None:
+    html = """
+    <table class="fst-tips-table"><tr><th><span class="fst-th-date">Date: 19.11.26</span></th></tr>
+      <tr><td><a class="fst-game-link" href="/match/dobrudzha-fratria/">
+        <span class="fst-team1">Dobrudzha</span> – <span class="fst-team2">Fratria</span></a></td>
+        <td class="fst-col-prediction">X2 DC (1:1)</td><td class="fst-col-odds">1.22</td></tr>
+    </table>
+    <table class="fst-tips-table"><tr><th><span class="fst-th-date">Date: 20.11.26</span></th></tr>
+      <tr><td><a class="fst-game-link" href="/match/arminia-magdeburg/">
+        <span class="fst-team1">Arminia Bielefeld</span> –
+        <span class="fst-team2">1. FC Magdeburg</span></a></td>
+        <td class="fst-col-prediction">BTTS Yes (2:1)</td><td class="fst-col-odds">1.53</td></tr>
+      <tr><td><span class="fst-team1">Other FC</span> – <span class="fst-team2">Rivals</span></td>
+        <td class="fst-col-prediction">BTTS No (1:0)</td></tr>
+    </table>
+    """
+    config, _ = inspect(html, "text/html", "Africa/Lagos")
+    assert config is not None and config["aliases"] == {}
+    url = "https://freesoccertips.eu/"
+    prior = extract(html, config, date(2026, 11, 19), url)
+    assert prior.passed and prior.detected == 1
+    assert [(row.selection, row.original_selection) for row in prior.rows] == [
+        ("DRAW_OR_AWAY", "X2 DC (1:1)")
+    ]
+    incident = extract(html, config, date(2026, 11, 20), url)
+    assert not incident.passed and incident.detected == 2
+    assert incident.rejected == {"unsupported market or selection": 1}
+    assert [(row.selection, row.original_selection) for row in incident.rows] == [
+        ("BTTS_YES", "BTTS Yes (2:1)")
+    ]
+    unavailable = extract(html, config, date(2026, 11, 18), url)
+    assert unavailable.outside_window and not unavailable.passed and not unavailable.rejected
+
+
+def test_distinct_native_fixture_references_survive_same_team_names() -> None:
+    config = candidate("json", "picks", {**FIELDS, "reference": "ref"}, timezone="UTC")
+    rows = [
+        '{"home":"A","away":"B","date":"2026-11-15","prediction":"Home","ref":"/a"}',
+        '{"home":"A","away":"B","date":"2026-11-15","prediction":"Away","ref":"/b"}',
+    ]
+    result = extract('{"picks":[' + ",".join(rows) + "]}", config, DAY, "https://example.com")
+    assert result.passed
+    assert [row.selection for row in result.rows] == ["HOME_WIN", "AWAY_WIN"]
