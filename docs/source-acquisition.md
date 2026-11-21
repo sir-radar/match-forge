@@ -121,7 +121,11 @@ Check the referee or organizer record, any appeal and the effective revision
 before treating an official record as final. A newer verified official revision
 supersedes the earlier version for that fact. Stale official or secondary
 observations must not reverse it. Send ambiguous, conflicting, inaccessible or
-insufficient authoritative evidence to review.
+insufficient authoritative evidence to review. Such a fixture is a
+`NEEDS_ADMIN_REVIEW` exception with its observations, evidence, missing proof
+and downstream exposure: it is not verified, its score basis and finality are
+not inferred, and it is excluded from automatic correction. It does not block
+technical gates for other fixtures.
 
 Once the G2 writer is qualified, a routine verified official correction must
 apply automatically through the existing governed recovery workflow. Secondary
@@ -137,8 +141,11 @@ recalculations or result oscillation.
 
 G1 establishes the policy and gathers read-only evidence. G2 implements and
 tests automatic correction through the existing provider, recovery and serving
-paths after independent G1 acceptance. Disposable restoration and replay
-verification precede any explicitly authorized operating canary.
+paths; that development may proceed in parallel where it writes nothing to the
+operating database. Activating G2 corrections in production requires
+independent G1 technical acceptance, disposable restoration and replay
+verification, and an explicitly authorized operating canary. Fixtures awaiting
+Admin review are never canaries.
 
 ## Official publisher discovery
 
