@@ -30,11 +30,16 @@ from scripts.pr_ci_window import (
     ISSUE_393,
     ISSUE_393_UNTIL,
     MAX_WINDOW,
+    NONBLOCKING_DEADLINE,
+    Nonblocking,
     Window,
     github_time,
     owner_key,
     private_directory,
+    read_nonblocking,
     read_window,
+    revoked,
+    signature_digest,
     utcnow,
 )
 from scripts.pr_controller import ACTIONS_APP, DETERMINISTIC
@@ -257,6 +262,61 @@ def requested_window(
     return window
 
 
+def requested_nonblocking(
+    directory: Path, until: str | None, reason: str, signature: Path | None
+) -> Nonblocking:
+    """Issue #410: only a new owner SSH signature over this exact policy activates it."""
+    window = read_window(directory)
+    if window is None:
+        raise ValueError("CI_NONBLOCKING layers on an active zero-spend window; none is active")
+    end = datetime.fromisoformat((until or NONBLOCKING_DEADLINE.isoformat()).replace("Z", "+00:00"))
+    if end.tzinfo is None:
+        raise ValueError("UNTIL_UTC must include its UTC offset")
+    request = Nonblocking(end.astimezone(UTC), reason.strip(), "")
+    if signature is not None:
+        request = Nonblocking(request.until, request.reason, signature.read_text().strip())
+    try:
+        if signature_digest(request.signature) in revoked(directory):
+            raise ValueError("revoked")
+        request.validate(owner_key(directory), window)
+    except ValueError as error:
+        message = directory / "ci-nonblocking-request.txt"
+        message.write_text(request.message())
+        raise ValueError(
+            f"OWNER_SIGNATURE_REQUIRED ({error}): have the owner run `ssh-keygen -Y sign -n "
+            f"matchforge-delivery -f <owner key> {message}`, then repeat with "
+            f"SIGNATURE={message}.sig"
+        ) from None
+    if not utcnow() < request.until or not github_time() < request.until:
+        raise ValueError("CI_NONBLOCKING expiry has already passed")
+    return request
+
+
+def nonblocking_on(directory: Path, request: Nonblocking) -> str:
+    current = read_nonblocking(directory, read_window(directory))
+    if current == request:
+        return f"No change: already CI_NONBLOCKING_UNTIL {request.until.isoformat()}"
+    with drained(directory):
+        path = directory / "nonblocking"
+        save(path, request.record())
+        path.chmod(0o600)
+        audit(directory, "NONBLOCKING_ON", {**request.record(), "signature": request.reference})
+    return f"CI_NONBLOCKING_UNTIL {request.until.isoformat()}"
+
+
+def nonblocking_off(directory: Path, reason: str = "owner") -> str:
+    """End CI_NONBLOCKING now and revoke its signature so it cannot be replayed."""
+    path = directory / "nonblocking"
+    if not path.exists():
+        return "No change: CI_NONBLOCKING is not active"
+    record = json.loads(path.read_text())
+    with (directory / "nonblocking-revoked").open("a") as revocations:
+        revocations.write(signature_digest(str(record.get("signature", ""))) + "\n")
+    path.unlink()
+    audit(directory, "NONBLOCKING_OFF", {"until": record.get("until"), "reason": reason})
+    return "CI_NONBLOCKING ended; signed local CI is required again during the window"
+
+
 @contextlib.contextmanager
 def drained(directory: Path) -> Iterator[None]:
     """Pause merges and wait for a release cycle boundary during a transition."""
@@ -353,8 +413,17 @@ def audit(directory: Path, action: str, detail: dict[str, Any]) -> None:
         log.write(json.dumps({"at": utcnow().isoformat(), "action": action, **detail}) + "\n")
 
 
+def expire_nonblocking(directory: Path, *, early: bool) -> None:
+    """The restore job ends CI_NONBLOCKING at its expiry, before any hosted restoration."""
+    if (directory / "nonblocking").exists():
+        record = json.loads((directory / "nonblocking").read_text())
+        if early or utcnow() >= datetime.fromisoformat(record["until"]):
+            nonblocking_off(directory, "restore" if early else "expired")
+
+
 def restore(directory: Path, *, early: bool = False) -> None:
     pending = directory / "restore-required.json"
+    expire_nonblocking(directory, early=early)
     if not pending.exists():
         return
     due = datetime.fromisoformat(json.loads(pending.read_text())["restore_after"])
@@ -515,6 +584,12 @@ def classify(directory: Path) -> tuple[str, list[str]]:
             return ("ERROR_FAIL_CLOSED" if failed else "EXPIRED_RESTORE_PENDING"), []
     drift = live_drift(directory, window)
     state = f"LOCAL_CI_ONLY_UNTIL {window.until.isoformat()}" if window else "HOSTED_CI_ON"
+    try:
+        nonblocking = read_nonblocking(directory, window)
+    except (ValueError, KeyError, TypeError) as error:
+        return "ERROR_FAIL_CLOSED", [f"unsafe CI_NONBLOCKING record: {error}"]
+    if nonblocking is not None and utcnow() < nonblocking.until:
+        state = f"CI_NONBLOCKING_UNTIL {nonblocking.until.isoformat()}"
     return ("DRIFT_DETECTED" if drift else state), drift
 
 
@@ -576,6 +651,15 @@ def status(directory: Path) -> dict[str, Any]:
         if window
         else None,
         "remaining": str(remaining).split(".")[0] if remaining else None,
+        "ci_nonblocking": nonblocking_status(directory, window),
+        "required_checks": sorted(
+            entry["context"]
+            for rule in github(EFFECTIVE)
+            if rule["type"] == "required_status_checks"
+            for entry in rule["parameters"]["required_status_checks"]
+        ),
+        "controller_revision": installed_revision("com.matchforge.pr-delivery"),
+        "release_revision": installed_revision("com.matchforge.release-agent"),
         "local_ci": local_ci_health(directory) or "ready",
         "services": services,
         "controller_paused": (
@@ -593,8 +677,40 @@ def status(directory: Path) -> dict[str, Any]:
     }
 
 
+def nonblocking_status(directory: Path, window: Window | None) -> dict[str, Any] | None:
+    try:
+        nonblocking = read_nonblocking(directory, window)
+    except (ValueError, KeyError, TypeError) as error:
+        return {"signature": f"invalid: {error}"}
+    if nonblocking is None:
+        return None
+    return {
+        "until": nonblocking.until.isoformat(),
+        "revision": nonblocking.revision,
+        "reason": nonblocking.reason,
+        "signature": "valid owner SSH",
+        "reference": nonblocking.reference,
+    }
+
+
+def installed_revision(label: str) -> str:
+    job = subprocess.run(
+        ["launchctl", "print", f"gui/{os.getuid()}/{label}"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    found = re.search(r"[0-9a-f]{40}", str(job.stdout))
+    if found:
+        return found.group(0)
+    current = Path.home() / ".local/share/matchforge/releases/current"
+    return current.resolve().name if current.exists() else "unknown"
+
+
 NEXT = {
     "HOSTED_CI_ON": "none",
+    "CI_NONBLOCKING_UNTIL": "none; ends automatically, or run make ci-nonblocking-off",
     "LOCAL_CI_ONLY_UNTIL": "none; restoration runs automatically at the expiry",
     "EXPIRED_RESTORE_PENDING": "wait for com.matchforge.ci-window-restore (every 5 min)",
     "TRANSITIONING": "wait for the running command to finish",
@@ -653,7 +769,19 @@ def launch_job(directory: Path, source: Path, python: Path) -> dict[str, Any]:
     }
 
 
-COMMANDS = ("status", "verify", "off", "on", "restore", "snapshot", "setup", "launchd", "canary")
+COMMANDS = (
+    "status",
+    "verify",
+    "off",
+    "on",
+    "nonblocking-on",
+    "nonblocking-off",
+    "restore",
+    "snapshot",
+    "setup",
+    "launchd",
+    "canary",
+)
 
 
 def main() -> None:
@@ -693,8 +821,17 @@ def main() -> None:
         dispatch(args, parser, directory)
 
 
+def dispatch_nonblocking(args: argparse.Namespace, directory: Path) -> str:
+    if args.command == "nonblocking-off":
+        return nonblocking_off(directory)
+    request = requested_nonblocking(directory, args.until, args.reason, args.signature)
+    return nonblocking_on(directory, request)
+
+
 def dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser, directory: Path) -> None:
-    if args.command == "off":
+    if args.command.startswith("nonblocking-"):
+        print(dispatch_nonblocking(args, directory))
+    elif args.command == "off":
         window = requested_window(directory, args.until, args.hours, args.reason, args.signature)
         print(turn_off(directory, window))
     elif args.command == "on":

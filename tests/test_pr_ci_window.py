@@ -14,12 +14,18 @@ import pytest
 from scripts import pr_ci_settings as settings
 from scripts import pr_local_ci
 from scripts.pr_assessment import Blocked
-from scripts.pr_ci_window import ISSUE_393, LocalVerification, Verification, Window
+from scripts.pr_ci_window import (
+    ISSUE_393,
+    LocalVerification,
+    Nonblocking,
+    Verification,
+    Window,
+)
 from scripts.pr_ci_window import ISSUE_393_START as START
 from scripts.pr_ci_window import ISSUE_393_UNTIL as END
 from scripts.pr_controller import Candidate, Controller, required_rules
 from scripts.pr_policy import GitTree
-from scripts.release_agent import Agent
+from scripts.release_agent import Agent, ci_policy, ci_source
 
 ACTIVE = START + timedelta(days=1)
 HOSTED = settings.HOSTED
@@ -430,6 +436,7 @@ def owner_signer(tmp_path: Path) -> tuple[Path, Any]:
     def sign(message: str) -> str:
         path = tmp_path / "message.txt"
         path.write_text(message)
+        (tmp_path / "message.txt.sig").unlink(missing_ok=True)  # ssh-keygen keeps an old one.
         subprocess.run(
             ["ssh-keygen", "-Y", "sign", "-n", "matchforge-delivery", "-f", str(key), str(path)],
             check=True,
@@ -527,3 +534,118 @@ def test_expired_window_reports_pending_restore_or_fail_closed(
     assert settings.classify(state)[0] == "ERROR_FAIL_CLOSED"
     (state / "active").write_text("{}")
     assert settings.classify(state)[0] == "ERROR_FAIL_CLOSED"
+
+
+def nonblocking(state: Path, public: Path, sign: Any, **changes: Any) -> Nonblocking:
+    (state / "config.json").write_text(json.dumps({"owner_key": str(public)}))
+    policy = Nonblocking(END, "Issue #410 owner direction", "")
+    policy = Nonblocking(policy.until, policy.reason, sign(policy.message()))
+    record = policy.record() | changes
+    (state / "nonblocking").write_text(json.dumps(record))
+    (state / "nonblocking").chmod(0o600)
+    return policy
+
+
+def test_nonblocking_needs_its_own_signature_and_never_passes_deadline(tmp_path: Path) -> None:
+    public, sign = owner_signer(tmp_path)
+    window_record = Window(START, END, "quota", ISSUE_393)
+    policy = Nonblocking(END, "Issue #410", "")
+    with pytest.raises(ValueError, match="owner's signature"):
+        policy.validate(public, window_record)
+    # A LOCAL_CI_ONLY window signature cannot be replayed as CI_NONBLOCKING.
+    replay = sign(Window(START, END, "Issue #410", "").message())
+    with pytest.raises(ValueError, match="owner's signature"):
+        Nonblocking(END, "Issue #410", replay).validate(public, window_record)
+    signed = Nonblocking(END, "Issue #410", sign(policy.message()))
+    signed.validate(public, window_record)
+    with pytest.raises(ValueError, match="owner's signature"):
+        Nonblocking(END, "other reason", signed.signature).validate(public, window_record)
+    late = Nonblocking(END + timedelta(hours=1), "Issue #410", "")
+    with pytest.raises(ValueError, match="2026-12-01"):
+        Nonblocking(late.until, late.reason, sign(late.message())).validate(public, window_record)
+    short = Window(START, END - timedelta(days=1), "quota", ISSUE_393)
+    with pytest.raises(ValueError, match="outlast"):
+        signed.validate(public, short)
+
+
+def test_nonblocking_skips_runner_and_states_policy_without_claiming_tests(
+    tmp_path: Path, repository: tuple[Path, str, str]
+) -> None:
+    repo, base, head = repository
+    public, sign = owner_signer(tmp_path)
+    launches = Launches()
+    local = window(tmp_path / "state", launch=launches)
+    policy = nonblocking(local.directory, public, sign)
+    result = local.verify(GitTree(repo / ".git"), base, head)
+    assert launches.calls == []
+    assert result.policy == policy.reference and result.verifier == "CI_NONBLOCKING"
+    assert result.summary.startswith("CI policy: not required during authorized window")
+    assert "no test result is claimed" in result.summary and "passed" not in result.summary
+    # Stable across cycles, so the controller's refresh comparison holds.
+    assert local.verify(GitTree(repo / ".git"), base, head) == result
+    assert local.nonblocking_active(policy.reference)
+    assert not local.nonblocking_active("CI_NONBLOCKING other")
+
+
+def test_nonblocking_fails_closed_to_local_ci(
+    tmp_path: Path, repository: tuple[Path, str, str]
+) -> None:
+    repo, base, head = repository
+    public, sign = owner_signer(tmp_path)
+    launches = Launches()
+    local = window(tmp_path / "state", launch=launches)
+    nonblocking(local.directory, public, sign, reason="tampered")
+    with pytest.raises(Blocked, match="CI_WAITING"):
+        local.verify(GitTree(repo / ".git"), base, head)
+    assert len(launches.calls) == 1 and not local.nonblocking_active()
+    # Near the deadline on either clock the exemption ends before the window.
+    late = END - timedelta(seconds=10)
+    expiring = window(tmp_path / "late", clock=lambda: late, remote_clock=lambda: late)
+    nonblocking(expiring.directory, public, sign)
+    assert not expiring.nonblocking_active()
+
+
+def test_nonblocking_off_revokes_signature_and_restore_expires_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    public, sign = owner_signer(tmp_path)
+    local = window(tmp_path / "state")
+    policy = nonblocking(local.directory, public, sign)
+    assert local.nonblocking_active()
+    record = (local.directory / "nonblocking").read_text()
+    settings.nonblocking_off(local.directory)
+    assert not local.nonblocking_active()
+    (local.directory / "nonblocking").write_text(record)  # Replay the same signature.
+    (local.directory / "nonblocking").chmod(0o600)
+    assert not local.nonblocking_active()
+    signature = tmp_path / "replay.sig"
+    signature.write_text(policy.signature)
+    monkeypatch.setattr(settings, "utcnow", lambda: ACTIVE)
+    with pytest.raises(ValueError, match="OWNER_SIGNATURE_REQUIRED"):
+        settings.requested_nonblocking(local.directory, None, policy.reason, signature)
+    monkeypatch.setattr(settings, "utcnow", lambda: END)
+    settings.expire_nonblocking(local.directory, early=False)
+    assert not (local.directory / "nonblocking").exists()
+
+
+def test_merge_and_cutover_recheck_nonblocking_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    controller = object.__new__(Controller)
+    controller.local_ci = type(
+        "Local",
+        (),
+        {"authorized_time": lambda self: ACTIVE, "nonblocking_active": lambda *a: False},
+    )()
+    verification = Verification("base", "head", "tree", "CI_NONBLOCKING", END.isoformat(), (), "p")
+    candidate = Candidate(1, "head", "base", "base", 1, verification, "ROUTINE")
+    monkeypatch.setattr(controller, "refresh", lambda *_: None)
+    monkeypatch.setattr(controller, "pass_gate", lambda *_: pytest.fail("green gate after end"))
+    monkeypatch.setattr(controller, "publish_gate", lambda *args: None)
+    with pytest.raises(Blocked, match="CI_NONBLOCKING_ENDED"):
+        controller.merge(candidate)
+    agent = object.__new__(Agent)
+    agent.local_ci = controller.local_ci
+    record = {"ci_workflow": {"local": {"policy": "p", "checked_at": "t", "tree": "x"}}}
+    assert not agent.nonblocking_valid(record)
+    assert ci_source(record) == "nonblocking_owner_window"
+    assert ci_policy(record) == {"ci_policy": "p", "ci_policy_until": "t", "tree": "x"}
+    assert agent.nonblocking_valid({"ci_workflow": {"local": {"tree": "x"}}})
