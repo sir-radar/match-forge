@@ -144,6 +144,11 @@ fail-closed rules; repeating it finishes. Every transition is appended to
 `audit.jsonl`. The running services read the window on every cycle, so no
 launchd restart is needed to switch.
 
+The temporary window uses a fresh GitHub response timestamp to verify the
+host clock. The probe calls the public `GET /rate_limit` endpoint, which
+remains available when the primary REST quota is exhausted. The verifier
+still closes the gate if it cannot establish current trusted time.
+
 **Local verification.** `scripts/pr_local_ci.py` is trusted host code. For a
 reviewed head and live `main` it computes the merge tree with
 `git merge-tree`, creates a deterministic merge-preview commit and a linked

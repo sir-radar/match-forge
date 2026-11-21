@@ -5,14 +5,18 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 from datetime import datetime, timedelta
+from email.utils import format_datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from urllib.request import Request
 
 import pytest
 
 from scripts import pr_ci_settings as settings
-from scripts import pr_local_ci
+from scripts import pr_ci_window, pr_local_ci
 from scripts.pr_assessment import Blocked
 from scripts.pr_ci_window import ISSUE_393, LocalVerification, Verification, Window
 from scripts.pr_ci_window import ISSUE_393_START as START
@@ -161,6 +165,27 @@ def test_runner_plan_maps_selected_jobs_and_sandbox_denies_secrets(tmp_path: Pat
     assert "(deny network-outbound)" not in browser
     assert '(deny network-outbound (remote ip "localhost:55433"))' in browser
     assert "com.apple.SecurityServer" in browser
+
+
+def test_github_time_uses_the_quota_free_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fetch(request: Request, *, timeout: int) -> Any:
+        assert request.get_method() == "GET"
+        assert request.full_url == "https://api.github.com/rate_limit?matchforge_time=57"
+        assert request.get_header("Cache-control") == "no-cache"
+        assert not request.has_header("Authorization")
+        return nullcontext(
+            SimpleNamespace(
+                geturl=lambda: request.full_url,
+                headers={
+                    "Date": format_datetime(ACTIVE, usegmt=True),
+                    "X-RateLimit-Remaining": "0",
+                },
+            )
+        )
+
+    monkeypatch.setattr(pr_ci_window.time, "time_ns", lambda: 57)
+    monkeypatch.setattr(pr_ci_window, "urlopen", fetch)
+    assert pr_ci_window.github_time() == ACTIVE
 
 
 def test_window_expiry_clock_rollback_outage_and_insecure_activation(tmp_path: Path) -> None:
