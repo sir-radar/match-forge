@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -96,8 +97,18 @@ def prepare(path: Path) -> None:
 
 
 def github(*args: str, input_text: str | None = None) -> Any:
-    response = run("gh", "api", *args, input_text=input_text, timeout=40)
-    return json.loads(response) if response else None
+    # Reads retry a dropped connection; mutations run once and report failure.
+    attempts = 1 if "--method" in args else 4
+    for attempt in range(attempts):
+        try:
+            response = run("gh", "api", *args, input_text=input_text, timeout=40)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if attempt + 1 == attempts:
+                raise
+            time.sleep(2 * (attempt + 1))
+            continue
+        return json.loads(response) if response else None
+    raise AssertionError("unreachable")
 
 
 def check_author(review: dict[str, Any]) -> dict[str, Any]:

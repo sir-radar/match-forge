@@ -39,7 +39,7 @@ from urllib.parse import urlencode
 from scripts import release_operations as operations
 from scripts.backup_destination import BackupError, Restic
 from scripts.pr_assessment import REPOSITORY, Blocked
-from scripts.pr_ci_window import END, LocalVerification, Verification
+from scripts.pr_ci_window import LocalVerification, Verification
 from scripts.pr_policy import GitTree
 from scripts.release_backup_store import (
     LOCAL_DOES_NOT_PROTECT_AGAINST,
@@ -413,7 +413,9 @@ class GitHubCLI:
         return result
 
     def recovery_run(self, sha: str, base: str) -> dict[str, Any] | None:
-        if self.repository != REPOSITORY or self.branch != "main" or utcnow() < END:
+        # A commit merged while hosted CI was off has no push run; an operator can
+        # dispatch the same workflow on ci-recovery/<sha> once Actions are back.
+        if self.repository != REPOSITORY or self.branch != "main":
             return None
         event = "workflow_dispatch"
         query = urlencode(

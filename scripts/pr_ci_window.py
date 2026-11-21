@@ -1,12 +1,17 @@
-"""The ZERO_SPEND_CI_WINDOW policy: when local CI evidence may replace hosted CI (Issue #393).
+"""ZERO_SPEND_CI_WINDOW: when signed local CI evidence may replace hosted CI.
 
-The window is valid only while the owner-only activation marker matches the
-approved dates and both the local clock and a fresh GitHub time sample are inside
-[START, END). Code enforces END even when restoration has not run.
+A window is an owner-only `active` record in the state directory: start, an
+absolute UTC expiry at most 14 days later, a reason and an approval. The
+approval is either the Issue #393 grant (expiry 2026-12-01T00:00Z) or the
+owner's SSH signature over the expiry and reason, verified with the delivery
+controller's owner key. The window is valid only while the host clock and a
+fresh GitHub time sample are both inside it. Code enforces the expiry even when
+restoration has not run.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -15,7 +20,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -24,14 +29,16 @@ from urllib.request import Request, urlopen
 
 from scripts import pr_local_ci
 from scripts.pr_assessment import REPOSITORY, Blocked
-from scripts.pr_policy import GitTree
+from scripts.pr_policy import GitTree, OwnerDecisions, decision
 
 ZERO_SPEND_CI_WINDOW = "ZERO_SPEND_CI_WINDOW"
-START = datetime(2026, 11, 21, tzinfo=UTC)
-END = datetime(2026, 12, 1, tzinfo=UTC)
+MAX_WINDOW = timedelta(days=14)
 SAFETY_MARGIN = timedelta(seconds=30)
 ERROR_RETRY = timedelta(minutes=10)
-MARKER = f"{REPOSITORY}\n{ZERO_SPEND_CI_WINDOW}\n{START.isoformat()}\n{END.isoformat()}\n"
+# Issue #393: the owner authorized hosted CI off until 1 December 2026 00:00 UTC.
+ISSUE_393 = "ISSUE_393"
+ISSUE_393_START = datetime(2026, 11, 21, tzinfo=UTC)
+ISSUE_393_UNTIL = datetime(2026, 12, 1, tzinfo=UTC)
 
 
 def utcnow() -> datetime:
@@ -58,18 +65,72 @@ def private_directory(path: Path) -> None:
         raise ValueError("CI window state must be an owner-only directory")
 
 
-def marker_active(directory: Path) -> bool:
+@dataclass(frozen=True)
+class Window:
+    start: datetime
+    until: datetime
+    reason: str
+    approval: str  # ISSUE_393 or an armored SSH signature over message()
+
+    def message(self) -> str:
+        """What the owner signs: the expiry and reason, not the activation time."""
+        return decision(
+            "github-ci-off", ZERO_SPEND_CI_WINDOW, f"{self.until.isoformat()}\n{self.reason}"
+        )
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "policy": ZERO_SPEND_CI_WINDOW,
+            "repository": REPOSITORY,
+            **asdict(self),
+            "start": self.start.isoformat(),
+            "until": self.until.isoformat(),
+        }
+
+    def validate(self, owner_key: Path | None) -> None:
+        if self.start.tzinfo is None or self.until.tzinfo is None:
+            raise ValueError("Window times must be UTC")
+        if not timedelta(0) < self.until - self.start <= MAX_WINDOW:
+            raise ValueError("A window must end after it starts and last at most 14 days")
+        if not self.reason.strip() or "\n" in self.reason:
+            raise ValueError("A window needs a one-line reason")
+        if self.approval == ISSUE_393:
+            if not (self.start >= ISSUE_393_START and self.until == ISSUE_393_UNTIL):
+                raise ValueError("The Issue #393 grant covers only the November window")
+            return
+        if owner_key is None or not OwnerDecisions(owner_key).verify(self.message(), self.approval):
+            raise ValueError("The window needs the owner's signature over its expiry and reason")
+
+
+def owner_key(directory: Path) -> Path | None:
+    config = directory / "config.json"
+    if not config.exists():
+        return None
+    value = json.loads(config.read_text()).get("owner_key")
+    return Path(value) if value else None
+
+
+def read_window(directory: Path) -> Window | None:
+    """The validated active window, None when there is none; ValueError when unsafe."""
     private_directory(directory)
     path = directory / "active"
     try:
         info = path.lstat()
     except FileNotFoundError:
-        return False
+        return None
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise ValueError("CI window activation must be an owner-only regular file")
-    if path.read_text() != MARKER:
-        raise ValueError("CI window activation does not match the approved dates and repository")
-    return True
+    record = json.loads(path.read_text())
+    if (record.get("policy"), record.get("repository")) != (ZERO_SPEND_CI_WINDOW, REPOSITORY):
+        raise ValueError("CI window activation names another policy or repository")
+    window = Window(
+        datetime.fromisoformat(record["start"]),
+        datetime.fromisoformat(record["until"]),
+        str(record["reason"]),
+        str(record["approval"]),
+    )
+    window.validate(owner_key(directory))
+    return window
 
 
 @dataclass(frozen=True)
@@ -106,14 +167,14 @@ class LocalVerification:
         self.on_complete = on_complete
         self.launch = launch or self.spawn
         self.sample: tuple[datetime, float] | None = None
+        self.window: Window | None = None
         self.running: dict[tuple[str, str], subprocess.Popen[bytes]] = {}
 
     def authorized_time(self) -> datetime | None:
         now = self.clock()
-        if not START <= now < END - SAFETY_MARGIN:
-            return None
         try:
-            if not marker_active(self.directory):
+            window = read_window(self.directory)
+            if window is None or not window.start <= now < window.until - SAFETY_MARGIN:
                 return None
             elapsed = time.monotonic() - self.sample[1] if self.sample else float("inf")
             if self.sample is None or elapsed < 0 or elapsed >= SAFETY_MARGIN.total_seconds():
@@ -122,9 +183,10 @@ class LocalVerification:
             remote = self.sample[0] + timedelta(seconds=elapsed)
             if abs(remote - now) > SAFETY_MARGIN:
                 return None
-            if START <= remote < END - SAFETY_MARGIN:
+            if window.start <= remote < window.until - SAFETY_MARGIN:
+                self.window = window
                 return now
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, KeyError):
             return None
         return None
 
@@ -143,7 +205,7 @@ class LocalVerification:
             raise Blocked(f"LOCAL_CI_BLOCKED: {error}") from error
         except (OSError, subprocess.SubprocessError) as error:
             raise Blocked(f"LOCAL_CI_BLOCKED: {error}") from error
-        if evidence is not None and in_window(evidence.get("finished_at")):
+        if evidence is not None and self.covers(evidence.get("finished_at")):
             if evidence["status"] == "success":
                 return Verification(
                     base,
@@ -163,6 +225,14 @@ class LocalVerification:
                 raise Blocked(f"LOCAL_CI_ERROR: {evidence.get('detail', 'runner error')}; retrying")
         self.start(tree.path, base, head)
         raise Blocked(f"CI_WAITING: local verification is running for merge tree {merged}")
+
+    def covers(self, value: Any) -> bool:
+        """Evidence counts only when it was produced inside the active window."""
+        try:
+            at = datetime.fromisoformat(str(value))
+        except ValueError:
+            return False
+        return self.window is not None and self.window.start <= at < self.window.until
 
     def start(self, source: Path, base: str, head: str) -> None:
         key = (base, head)
@@ -207,10 +277,3 @@ class LocalVerification:
 
 
 SHA = re.compile(r"[0-9a-f]{40}")
-
-
-def in_window(value: Any) -> bool:
-    try:
-        return START <= datetime.fromisoformat(str(value)) < END
-    except ValueError:
-        return False

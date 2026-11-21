@@ -14,7 +14,9 @@ import pytest
 from scripts import pr_ci_settings as settings
 from scripts import pr_local_ci
 from scripts.pr_assessment import Blocked
-from scripts.pr_ci_window import END, MARKER, START, LocalVerification, Verification
+from scripts.pr_ci_window import ISSUE_393, LocalVerification, Verification, Window
+from scripts.pr_ci_window import ISSUE_393_START as START
+from scripts.pr_ci_window import ISSUE_393_UNTIL as END
 from scripts.pr_controller import Candidate, Controller, required_rules
 from scripts.pr_policy import GitTree
 from scripts.release_agent import Agent
@@ -59,7 +61,8 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, s
 
 def window(directory: Path, **kwargs: Any) -> LocalVerification:
     directory.mkdir(mode=0o700)
-    (directory / "active").write_text(MARKER)
+    record = Window(START, END, "Actions quota exhausted", ISSUE_393).record()
+    (directory / "active").write_text(json.dumps(record))
     (directory / "active").chmod(0o600)
     sources = {"clock": lambda: ACTIVE, "remote_clock": lambda: ACTIVE} | kwargs
     return LocalVerification(directory, **sources)
@@ -294,7 +297,7 @@ def test_restores_rule_before_actions_and_retries_after_outage(
     }
     (state / "before.json").write_text(json.dumps(original))
     (state / "before.json").chmod(0o600)
-    (state / "restore-required.json").touch()
+    (state / "restore-required.json").write_text(json.dumps({"restore_after": END.isoformat()}))
     updates: list[str] = []
     enabled = False
     unavailable = True
@@ -418,3 +421,109 @@ def test_allowance_probe_turns_actions_off_until_hosted_runner_starts(
     settings.probe_allowance(state)
     assert json.loads((state / "probe.json").read_text())["result"] == "started"
     settings.probe_allowance(state)  # Idempotent once proven.
+
+
+def owner_signer(tmp_path: Path) -> tuple[Path, Any]:
+    key = tmp_path / "owner"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+
+    def sign(message: str) -> str:
+        path = tmp_path / "message.txt"
+        path.write_text(message)
+        subprocess.run(
+            ["ssh-keygen", "-Y", "sign", "-n", "matchforge-delivery", "-f", str(key), str(path)],
+            check=True,
+            capture_output=True,
+        )
+        return (tmp_path / "message.txt.sig").read_text().strip()
+
+    return key.with_suffix(".pub"), sign
+
+
+def test_future_windows_need_owner_signature_reason_and_14_day_bound(tmp_path: Path) -> None:
+    public, sign = owner_signer(tmp_path)
+    start = END + timedelta(days=30)
+    window = Window(start, start + timedelta(hours=24), "GitHub Actions quota unavailable", "")
+    with pytest.raises(ValueError, match="owner's signature"):
+        window.validate(public)
+    signed = Window(window.start, window.until, window.reason, sign(window.message()))
+    signed.validate(public)
+    with pytest.raises(ValueError, match="owner's signature"):
+        Window(start, signed.until, "another reason", signed.approval).validate(public)
+    with pytest.raises(ValueError, match="at most 14 days"):
+        Window(start, start + timedelta(days=15), "x", signed.approval).validate(public)
+    with pytest.raises(ValueError, match="only the November window"):
+        Window(start, start + timedelta(days=1), "x", ISSUE_393).validate(public)
+    Window(START + timedelta(hours=4), END, "quota", ISSUE_393).validate(None)
+
+
+def test_off_request_bounds_and_asks_for_signature(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    public, _ = owner_signer(tmp_path)
+    (state / "config.json").write_text(json.dumps({"owner_key": str(public)}))
+    monkeypatch.setattr(settings, "utcnow", lambda: ACTIVE)
+    window = settings.requested_window(state, "2026-12-01T00:00:00Z", None, "quota", None)
+    assert (window.until, window.approval) == (END, ISSUE_393)
+    later = END + timedelta(days=40)
+    monkeypatch.setattr(settings, "utcnow", lambda: later)
+    with pytest.raises(ValueError, match="OWNER_SIGNATURE_REQUIRED"):
+        settings.requested_window(state, None, 24, "GitHub Actions quota unavailable", None)
+    assert "github-ci-off" in (state / "github-ci-off-request.txt").read_text()
+    with pytest.raises(ValueError, match="at most 14 days"):
+        settings.requested_window(state, None, 24 * 15, "x", None)
+    with pytest.raises(ValueError, match="REASON"):
+        settings.requested_window(state, None, 1, " ", None)
+    with pytest.raises(ValueError, match="exactly one"):
+        settings.requested_window(state, "2026-12-01T00:00:00Z", 1, "x", None)
+
+
+@pytest.mark.parametrize(
+    ("active", "actions", "hosted", "expected"),
+    [
+        (False, True, True, "HOSTED_CI_ON"),
+        (True, False, False, "LOCAL_CI_ONLY_UNTIL"),
+        (True, True, False, "DRIFT_DETECTED"),
+        (False, False, False, "DRIFT_DETECTED"),
+    ],
+)
+def test_status_names_each_mode_and_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    active: bool,
+    actions: bool,
+    hosted: bool,
+    expected: str,
+) -> None:
+    state = tmp_path / "state"
+    if active:
+        window(state)
+    else:
+        state.mkdir(mode=0o700)
+    checks = [HOSTED, FOLLOW_UP] if hosted else [FOLLOW_UP]
+    effective = [
+        {"type": "required_status_checks", "parameters": {"required_status_checks": checks}}
+    ]
+    monkeypatch.setattr(settings, "utcnow", lambda: ACTIVE)
+    monkeypatch.setattr(
+        settings,
+        "github",
+        lambda path: {"enabled": actions} if path == settings.ACTIONS else effective,
+    )
+    assert settings.classify(state)[0].startswith(expected)
+
+
+def test_expired_window_reports_pending_restore_or_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state"
+    window(state)
+    (state / "restore-required.json").write_text(json.dumps({"restore_after": END.isoformat()}))
+    monkeypatch.setattr(settings, "utcnow", lambda: END)
+    assert settings.classify(state)[0] == "EXPIRED_RESTORE_PENDING"
+    (state / "restore-failure.json").write_text("{}")
+    assert settings.classify(state)[0] == "ERROR_FAIL_CLOSED"
+    (state / "active").write_text("{}")
+    assert settings.classify(state)[0] == "ERROR_FAIL_CLOSED"
