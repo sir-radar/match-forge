@@ -305,6 +305,25 @@ class CIResult:
     local: Verification | None = None
 
 
+def ci_source(record: dict[str, Any]) -> str:
+    local = (record.get("ci_workflow") or {}).get("local")
+    if not local:
+        return "GITHUB_ACTIONS"
+    return "nonblocking_owner_window" if local.get("policy") else "LOCAL"
+
+
+def ci_policy(record: dict[str, Any]) -> dict[str, Any]:
+    """Issue #410: name the signed policy, merge tree and expiry instead of a CI result."""
+    local = (record.get("ci_workflow") or {}).get("local") or {}
+    if not local.get("policy"):
+        return {}
+    return {
+        "ci_policy": local["policy"],
+        "ci_policy_until": local["checked_at"],
+        "tree": local["tree"],
+    }
+
+
 class GitHub(Protocol):
     def checks(self, sha: str) -> CIResult: ...
     def pull_request(self, sha: str) -> dict[str, Any] | None: ...
@@ -2461,6 +2480,13 @@ class Agent:
         record.update(pull_request=pull, merge_pr_verified=True)
         return CIResult("SUCCESS", evidence.summary, local=evidence)
 
+    def nonblocking_valid(self, record: dict[str, Any]) -> bool:
+        """True unless CI passed only under a CI_NONBLOCKING policy that is no longer valid."""
+        policy = ((record.get("ci_workflow") or {}).get("local") or {}).get("policy")
+        return not policy or (
+            self.local_ci is not None and self.local_ci.nonblocking_active(policy)
+        )
+
     def record_ci(self, record: dict[str, Any], result: CIResult) -> bool:
         observed = record.get("ci_workflow") or {}
         newest = (observed.get("run_id") or 0, observed.get("attempt") or 0)
@@ -2598,6 +2624,8 @@ class Agent:
             self.local_ci is None or self.local_ci.authorized_time() is None
         ):
             raise Block("The local CI window ended before cutover; wait for hosted CI.")
+        if not self.nonblocking_valid(record):
+            raise Block("CI_NONBLOCKING ended before cutover; wait for required CI evidence.")
         record["included_merges"] = [
             {
                 "sha": included["sha"],
@@ -2887,11 +2915,11 @@ class Agent:
                     "operation": "DEPLOY_APPLICATION",
                     "candidate_sha": sha,
                     "authorized_by": "MERGE_TO_MAIN",
-                    "ci": "SUCCESS",
+                    # CI_NONBLOCKING records the signed policy, not a CI result.
+                    "ci": "NOT_REQUIRED" if ci_policy(record) else "SUCCESS",
                     # ZERO_SPEND_CI_WINDOW records which verification passed.
-                    "ci_source": "LOCAL"
-                    if (record.get("ci_workflow") or {}).get("local")
-                    else "GITHUB_ACTIONS",
+                    "ci_source": ci_source(record),
+                    **ci_policy(record),
                     "reference": pull.get("url") or f"{self.config.repository}@{sha}",
                     "release_id": record["release_id"],
                 },
@@ -3147,7 +3175,11 @@ class Agent:
         if (
             (record.get("ci_workflow") or {}).get("local")
             and current.resolve() != self.release_dir(record["sha"])
-            and (self.local_ci is None or self.local_ci.authorized_time() is None)
+            and (
+                self.local_ci is None
+                or self.local_ci.authorized_time() is None
+                or not self.nonblocking_valid(record)
+            )
         ):
             # A stopped cutover can resume after expiry only with fresh hosted evidence.
             result = self.github.checks(record["sha"])
