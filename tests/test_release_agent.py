@@ -959,6 +959,56 @@ def test_github_uses_latest_push_run_and_jobs_from_its_exact_attempt(
     assert github.checks(sha).status == "PENDING"
 
 
+def test_github_budget_refusal_waits_for_current_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    sha = "a" * 40
+    workflow = {
+        "id": 12,
+        "run_number": 4,
+        "run_attempt": 1,
+        "head_sha": sha,
+        "head_branch": "main",
+        "event": "push",
+        "status": "completed",
+        "conclusion": "failure",
+    }
+    job = {
+        "id": 34,
+        "name": "Deterministic checks",
+        "head_sha": sha,
+        "run_id": 12,
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [],
+    }
+
+    def api(path: str) -> Any:
+        if "/workflows/ci.yml/runs?" in path:
+            return {"workflow_runs": [workflow]}
+        if "/jobs?" in path:
+            assert f"/attempts/{workflow['run_attempt']}/" in path
+            return {"jobs": [job]}
+        if "/annotations?" in path:
+            return [
+                {
+                    "annotation_level": "failure",
+                    "message": (
+                        "The job was not started because recent account payments have failed "
+                        "or your spending limit needs to be increased."
+                    ),
+                }
+            ]
+        return workflow
+
+    github = GitHubCLI("owner/repo", ("Deterministic checks",))
+    monkeypatch.setattr(github, "api", api)
+    pending = github.checks(sha)
+    assert pending.status == "PENDING"
+    assert pending.detail.startswith("CI_BUDGET_BLOCKED:")
+    workflow.update(run_attempt=2, conclusion="success")
+    job.update(conclusion="success", steps=[{"name": "Verify required jobs"}])
+    assert github.checks(sha).status == "SUCCESS"
+
+
 def test_followup_merge_deploys_without_waiting_for_launchd(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:

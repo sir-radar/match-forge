@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote, urlencode
 
+from scripts.actions_attempt import actions_budget_refusal
 from scripts.pr_assessment import GATE, MAIN, Blocked, clock, require_complete
 from scripts.pr_follow_ups import Registry
 from scripts.pr_github import GitHub, GitHubError
@@ -99,14 +100,15 @@ def deterministic_ci(read: GitHub, pull: dict[str, Any]) -> tuple[int, int]:
     if latest is None or latest["status"] != "completed":
         raise Blocked("CI_WAITING: waiting for Deterministic checks on this head")
     run_id, attempt = latest["id"], latest["run_attempt"]
-    if latest["conclusion"] != "success":
-        raise Blocked(f"CI_FAILED: inspect Actions run {run_id}, attempt {attempt}")
     jobs = read.get(f"/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")["jobs"]
-    gates = [
-        job
-        for job in jobs
-        if (job["name"], job["head_sha"], job["run_id"]) == (DETERMINISTIC, head, run_id)
-    ]
+    exact = [job for job in jobs if (job["head_sha"], job["run_id"]) == (head, run_id)]
+    if latest["conclusion"] != "success":
+        if actions_budget_refusal(
+            exact, lambda job_id: read.get(f"/check-runs/{job_id}/annotations?per_page=100")
+        ):
+            raise Blocked(f"CI_BUDGET_BLOCKED: Actions refused run {run_id}, attempt {attempt}")
+        raise Blocked(f"CI_FAILED: inspect Actions run {run_id}, attempt {attempt}")
+    gates = [job for job in exact if job["name"] == DETERMINISTIC]
     if len(gates) != 1 or gates[0]["conclusion"] != "success":
         raise Blocked(f"CI_FAILED: required aggregate missing or failed in Actions run {run_id}")
     current = read.get(f"/actions/runs/{run_id}")

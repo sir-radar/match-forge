@@ -625,7 +625,11 @@ def _store_state(
     detail: str | None,
 ) -> str:
     """Record one provider's outcome for a fixture and return the outcome stored."""
-    now = datetime.now(UTC)
+    # Compare recovery state and newly persisted evidence using the same clock,
+    # even when the worker and PostgreSQL are running on different hosts.
+    clock = connection.execute("SELECT statement_timestamp()").fetchone()
+    assert clock is not None
+    now: datetime = clock[0]
     outcome, detail = exhausted(outcome, purpose, fixture.kickoff_at, now, detail)
     attempts = fixture.attempts + 1 if fixture.previous_outcome == outcome else 1
     following = next_check(outcome, fixture.kickoff_at, now, attempts, until=until)

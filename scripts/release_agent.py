@@ -37,6 +37,7 @@ from typing import IO, Any, Protocol
 from urllib.parse import urlencode
 
 from scripts import release_operations as operations
+from scripts.actions_attempt import actions_budget_refusal
 from scripts.backup_destination import BackupError, Restic
 from scripts.release_backup_store import (
     LOCAL_DOES_NOT_PROTECT_AGAINST,
@@ -361,10 +362,8 @@ class GitHubCLI:
             return self.passed_attempts[identity]
         path = f"{base}/runs/{run_id}"
         jobs = self.api(f"{path}/attempts/{attempt}/jobs?per_page=100")
-        status, detail = check_outcome(
-            [j for j in jobs["jobs"] if j.get("head_sha") == sha and j.get("run_id") == run_id],
-            self.required,
-        )
+        exact = [j for j in jobs["jobs"] if j.get("head_sha") == sha and j.get("run_id") == run_id]
+        status, detail = check_outcome(exact, self.required)
         # A rerun can start between the run lookup and the jobs lookup.
         current = self.api(path)
         if not self.matches_run(current, sha) or (current["run_attempt"], current["status"]) != (
@@ -376,6 +375,15 @@ class GitHubCLI:
                 "CI changed while checking results. Checking again next cycle.",
                 run_id,
                 current["run_attempt"],
+            )
+        if status != "SUCCESS" and actions_budget_refusal(
+            exact,
+            lambda job_id: self.api(
+                f"repos/{self.repository}/check-runs/{job_id}/annotations?per_page=100"
+            ),
+        ):
+            return CIResult(
+                "PENDING", "CI_BUDGET_BLOCKED: GitHub Actions refused to start.", run_id, attempt
             )
         if status == "PENDING" and latest.get("conclusion") in {
             "failure",

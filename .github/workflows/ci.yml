@@ -477,6 +477,17 @@ jobs:
         working-directory: web
         run: pnpm test:e2e
 
+      - name: Retain standalone browser failure diagnostics
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: browser-failures-attempt-${{ github.run_attempt }}
+          path: |
+            web/test-results/**/trace.zip
+            web/test-results/**/*.png
+          retention-days: 3
+
   storage:
     name: Integration (storage)
     needs: [changes, go]

@@ -25,6 +25,7 @@ SOURCE_FILES = (
     "scripts/pr_controller.py",
     "scripts/pr_follow_ups.py",
     "scripts/pr_github.py",
+    "scripts/actions_attempt.py",
     "scripts/pr_passkey.py",
     "scripts/pr_policy.py",
     "scripts/pr_review.py",

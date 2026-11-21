@@ -140,7 +140,7 @@ for included merges.
 
 | Step | What runs | On failure |
 | --- | --- | --- |
-| CI | Latest push workflow attempt and required jobs (`required_checks`) for the exact merged SHA | Records `CI_FAILED` or `CI_PENDING` and checks again next cycle |
+| CI | Latest push workflow attempt and required jobs (`required_checks`) for the exact merged SHA | Records `CI_FAILED` or `CI_PENDING` and checks again next cycle. A confirmed GitHub billing refusal stays pending with `CI_BUDGET_BLOCKED` |
 | Prepare | Build-variable check, then `prepare_release.sh` from the mirror; writes `.build/authorization.json` | Missing configuration blocks (`BLOCKED_ENVIRONMENT`); a failed build is set aside and retried with backoff, then fails |
 | Assess | `release_risk` with the merged PR as the code review; migration ledger check; runtime-variable check | Undeclared or understated migrations fail; an unexplained ledger or missing configuration blocks |
 | Backup | Encrypted, checksum-verified release point when migrations exist | Blocks while no destination is reachable or a capacity limit holds |
@@ -216,6 +216,13 @@ stage and outcome. A failed migration, failed rollback, unsafe forward
 recovery or blocked safety check displays the reason Retry is unavailable.
 Fix missing prerequisites through their existing procedures. Normal releases
 and CI reruns continue without an Admin action.
+
+For `CI_BUDGET_BLOCKED`, confirm the GitHub job's startup annotation and the
+owner's account allowance before starting another attempt. Keep the pending
+release and its recorded attempt. Review the next exact-SHA success when
+capacity is available. For a CI configuration regression, land the correction
+or revert through the ordinary PR and release workflow. Existing backup,
+migration, authorization and deployment gates apply to that rollout.
 
 #### Preparation benchmark and artifact reuse
 

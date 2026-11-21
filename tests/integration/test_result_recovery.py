@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from football.product import result_recovery
 from football.product.api_football import (
     ApiFootballClient,
     ApiFootballError,
@@ -922,7 +923,8 @@ def test_retained_evidence_recovers_without_a_provider_request(
     sync, fixture, _provisional, snapshot, live, kickoff, acquired = (
         seed_reviewed_operational_fixture(connection, tmp_path)
     )
-    checked = datetime.now(UTC)
+    # Eligibility compares the observation to PostgreSQL's statement clock.
+    checked = connection.execute("SELECT clock_timestamp()").fetchone()[0]
     connection.execute(
         """INSERT INTO football.product_result_recovery_state
            (fixture_id,provider_code,purpose,outcome,first_checked_at,last_checked_at,next_check_at)
@@ -944,7 +946,7 @@ def test_retained_evidence_recovers_without_a_provider_request(
         minute=None,
         period=None,
         source_updated_at=kickoff + timedelta(hours=2),
-        observed_at=checked + timedelta(microseconds=1),
+        observed_at=connection.execute("SELECT clock_timestamp()").fetchone()[0],
         result_score_basis="REGULATION_90",
     )
     # Evidence captured before the identity was trusted, never reconciled.
@@ -1069,6 +1071,14 @@ def test_recovery_stops_at_the_horizon_and_wakes_for_new_evidence(
     ).fetchone()
     recovery_connection.commit()
 
+    class AheadApplicationClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return super().now(tz) + timedelta(minutes=1)
+
+    # The recovery process and database can run on different machines. The
+    # database must order a subsequent identity write after the recorded check.
+    monkeypatch.setattr(result_recovery, "datetime", AheadApplicationClock)
     report = world.run(window_days=1)
     # Outside the provider window: no request, and the date refusal is final.
     assert world.calls == [] and report["unavailable"] == 1 and report["failed"] == 0
