@@ -56,6 +56,58 @@ git switch -c <type>/<short-name>   # before the first commit
 - The primary checkout's uncommitted files are not in the new worktree. Copy only the git-ignored local files the task needs (for example `.env`), and never commit them.
 - Leave a worktree in place until its PR is merged. Storage lifecycle removes clean, merged worktrees with `git worktree remove`, keeping the branch; do not remove one with `--force`. Once the release agent deploys the PR, the worktree goes with its ignored files and its Compose containers ([deployed pull requests](operations/storage-lifecycle.md#deployed-pull-requests)), so commit and push anything worth keeping before the merge.
 
+## Local main synchronization
+
+Use `make github-controller-status` to see the last observed GitHub SHA,
+local SHA, attempt time, last successful sync and pending reason. The
+[controller commands and timing](ci.md#operate-the-github-controller) explain
+how to inspect runtime health and logs.
+
+- `UP_TO_DATE` means a clean primary `main` already matched the observed SHA.
+- `FAST_FORWARDED` means Git advanced the primary checkout and the service
+  verified its final SHA.
+- `BLOCKED` means the service found a release lock, dirty checkout,
+  conflicting ignored file, unexpected worktree or Git safety condition.
+  Keep the local work and resolve the reason before retrying.
+- `RETRY` means a fetch or local Git operation failed. Check the error and
+  access, then wait for the next reconciliation.
+
+Use linked worktrees for all task changes. Before intentional primary Git
+maintenance, create `main-sync.pause` in the delivery state directory and wait
+for status to show the sync pause. Remove that file when primary maintenance
+ends. The next existing reconciliation retries a blocked or failed SHA and uses
+the newest observed GitHub head. The controller also respects Git's native
+locks and refuses conflicting work. If Git refuses during a fast-forward,
+inspect `git status` before retrying. Keep release verification separate using
+the release agent's deployed state and operating service version endpoints.
+
+## Pinned controller refresh
+
+After the release agent verifies the merged change, refresh the controller from
+a protected clone at merged main with the existing service account,
+credentials and locked Python. The installer reads the GitHub main SHA,
+stages its exact files, holds the lifecycle lock during launchd changes and
+keeps an explicitly disabled job disabled. Use the installer command in
+[Install and verify](ci.md#install-and-verify). Do not rerun settings setup
+for a code refresh.
+
+For the first refresh from a controller without `reconcile.lock`, set or
+retain the global `pause` and confirm any in-flight GitHub merge, branch
+update or gate mutation has settled. Observe a completed paused reconciliation
+or verify the outstanding changes on GitHub. Once the old process is drained,
+pass `--legacy-drained` with the installer command as the service operator.
+If an earlier merge could have completed, check its PR and GitHub main while
+paused before proceeding. Remove a temporary pause only after verifying
+the new pin. Preserve a pause that was already in place.
+
+Run `make github-controller-status` from the primary checkout. Check that its
+installed SHA matches the installer, launchd reports one PID with a fresh
+heartbeat for that SHA, and reconciliation succeeds. Check local-main sync
+separately. Confirm the release agent still reports the expected deployed SHA
+and its API and web version probes agree. If launchd fails to load the pin,
+keep delivery paused and check status and logs before retrying the refresh.
+Application service controls do not restart this controller.
+
 ## One concern per branch
 
 Implementation work should use a dedicated task branch unless the user explicitly requests otherwise.
