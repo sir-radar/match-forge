@@ -496,10 +496,14 @@ def doctor(paths: Paths) -> list[Finding]:
     )
     if PUBLIC_CERT.is_file():
         trusted = tls_trusted(PUBLIC_CERT)
+        try:
+            fingerprint = tls_fingerprint(PUBLIC_CERT.read_text())
+        except ValueError:
+            fingerprint = "unreadable"
         add(
             OK if trusted else FAIL,
             "tls",
-            f"{PUBLIC_CERT} (SHA-256 {tls_fingerprint(PUBLIC_CERT.read_text())}) "
+            f"{PUBLIC_CERT} (SHA-256 {fingerprint}) "
             + ("trusted for TLS to localhost" if trusted else "not trusted for TLS to localhost"),
         )
     else:
@@ -774,6 +778,7 @@ class Setup:
         """
         identity = service_tls()
         problems = tls_problems(identity) if identity else ["no certificate and key yet"]
+        renewed = identity is None or bool(problems)
         if identity is None or problems:
             print(f"    Creating a new localhost TLS identity ({'; '.join(problems)}).")
             as_service("/bin/sh", "-c", tls_generate_script())
@@ -817,6 +822,8 @@ class Setup:
                 f"The localhost certificate (SHA-256 {fingerprint}) is in the System keychain "
                 f"but macOS does not trust it for TLS to localhost.\n{tls_check_commands()}"
             )
+        if renewed and launchd_running("system", LABEL):
+            sudo("launchctl", "kickstart", "-k", f"system/{LABEL}")  # serve the new identity
         self.trust_for_web()
 
     def trust_for_web(self) -> None:

@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from scripts import pr_owner_setup as setup
+from scripts.pr_authority import LABEL
 from scripts.pr_owner_cli import OwnerError, Paths
 
 PUBLIC_KEY = (
@@ -190,6 +191,7 @@ class FakeHost:
         self.stale: list[tuple[str, str]] = []
         self.rejected = ""
         self.trust_fails = False
+        self.running = False
         self.sudo_calls: list[tuple[str, ...]] = []
         self.service_calls: list[tuple[str, ...]] = []
 
@@ -203,6 +205,7 @@ class FakeHost:
         monkeypatch.setattr(setup, "stale_tls_certificates", lambda _pem: list(self.stale))
         monkeypatch.setattr(setup, "remove_tls_certificate", self.remove)
         monkeypatch.setattr(setup, "sudo", self.sudo)
+        monkeypatch.setattr(setup, "launchd_running", lambda _domain, _label: self.running)
         monkeypatch.setattr(setup, "as_service", self.as_service)
         monkeypatch.setattr(setup.Setup, "trust_for_web", lambda _self: None)
 
@@ -347,3 +350,44 @@ def test_ready_requires_matching_public_certificate(
     host.public.write_text(pem(b"other"))
     host.trusted.add(pem(b"other"))
     assert not runner.tls_ready()
+
+
+def test_running_service_restarts_only_after_renewal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, runner: setup.Setup
+) -> None:
+    restart = ("launchctl", "kickstart", "-k", f"system/{LABEL}")
+    host = FakeHost(tmp_path / "localhost.crt", identity(fresh=False))
+    host.running = True
+    host.install(monkeypatch)
+    runner.install_tls()
+    assert host.sudo_calls[-1] == restart
+
+    host.sudo_calls.clear()
+    host.public.unlink()  # reuse path: valid identity, republish and trust only
+    host.trusted.clear()
+    runner.install_tls()
+    assert restart not in host.sudo_calls
+
+
+def test_doctor_reports_tls_trust_with_fingerprint(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    public = tmp_path / "localhost.crt"
+    public.write_text(pem(b"good"))
+    monkeypatch.setattr(setup, "PUBLIC_CERT", public)
+    monkeypatch.setattr(setup, "tls_trusted", lambda _path: True)
+    monkeypatch.setattr(setup, "agent_uids", lambda: [501])
+    monkeypatch.setattr(setup, "launchd_running", lambda _domain, _label: True)
+    monkeypatch.setattr(setup, "key_custody", lambda *_: [])
+    monkeypatch.setattr(setup, "gh", lambda *_a, **_k: (_ for _ in ()).throw(OwnerError("x")))
+    monkeypatch.setattr(setup, "service_uid", lambda: 450)
+    monkeypatch.setattr(setup, "https_status", lambda: 401)
+    monkeypatch.setattr(setup, "delivery_pin", lambda _paths: None)
+    found = {row.name: row for row in setup.doctor(Paths(local=tmp_path))}
+    assert found["tls"].level == setup.OK
+    assert setup.tls_fingerprint(pem(b"good")) in found["tls"].detail
+
+    public.write_text("not a certificate")
+    monkeypatch.setattr(setup, "tls_trusted", lambda _path: False)
+    found = {row.name: row for row in setup.doctor(Paths(local=tmp_path))}
+    assert found["tls"].level == setup.FAIL and "unreadable" in found["tls"].detail
