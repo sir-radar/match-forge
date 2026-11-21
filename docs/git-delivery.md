@@ -63,14 +63,16 @@ local SHA, attempt time, last successful sync and pending reason. The
 [controller commands and timing](ci.md#operate-the-github-controller) explain
 how to inspect runtime health and logs.
 
-- `UP_TO_DATE` means a clean primary `main` already matched the observed SHA.
+- `UP_TO_DATE` means a clean, idle primary `main` already matched the observed
+  SHA. This check is read-only and needs no release lock, so a running release
+  cycle never turns an already-current checkout into a blocked one.
 - `FAST_FORWARDED` means Git advanced the primary checkout and the service
   verified its final SHA.
-- `BLOCKED` means the service found a release lock, dirty checkout,
-  conflicting ignored file, unexpected worktree or Git safety condition.
-  Keep the local work and resolve the reason before retrying.
-- `RETRY` means a fetch or local Git operation failed. Check the error and
-  access, then wait for the next reconciliation.
+- `BLOCKED` means the service found a dirty checkout, conflicting ignored
+  file, unexpected worktree, sync pause or Git safety condition. Keep the local
+  work and resolve the reason before retrying.
+- `RETRY` means a fetch or local Git operation failed, or the release agent
+  holds `agent.lock` while main must move. The next reconciliation retries.
 
 Use linked worktrees for all task changes. Before intentional primary Git
 maintenance, create `main-sync.pause` in the delivery state directory and wait
