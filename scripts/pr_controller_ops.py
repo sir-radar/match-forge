@@ -19,6 +19,7 @@ from scripts.pr_service_state import exclusive, read_state
 LABEL = "com.matchforge.pr-delivery"
 LAUNCH_AGENTS = Path.home() / "Library" / "LaunchAgents"
 HEARTBEAT_LIMIT = 420
+UNLOAD_TIMEOUT = 15
 Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 LOG_LINE = re.compile(
     r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} (?:INFO|WARNING|ERROR) "
@@ -199,9 +200,16 @@ class ControllerJobs:
                 self.must("disable", self.target)
             if job.loaded:
                 self.must("bootout", self.target)
-            if self.job().loaded:
-                raise OpsError("Delivery job is still loaded. Inspect status before retrying.")
+            self.wait_for_unload()
             self.wait_for_exit(installation)
+
+    def wait_for_unload(self) -> None:
+        # launchd finishes bootout asynchronously, so the job can stay visible briefly.
+        deadline = time.monotonic() + UNLOAD_TIMEOUT
+        while self.job().loaded:
+            if time.monotonic() >= deadline:
+                raise OpsError("Delivery job is still loaded. Inspect status before retrying.")
+            time.sleep(0.25)
 
     @staticmethod
     def wait_for_exit(installation: Installation) -> None:

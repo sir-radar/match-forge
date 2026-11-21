@@ -1,11 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
-import type { SyncRunHistory, SyncRunHistoryItem, SyncType } from "@/lib/contracts";
+import type { ExternalCollectionSummary, ExternalSourceCollection, SyncRunHistory, SyncRunHistoryItem, SyncType } from "@/lib/contracts";
+import { issueCategory } from "@/lib/external-source-actions";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
 import { TableScroll } from "@/components/table-scroll";
-import { durationLabel, formatTime, plural, runLabel, runSummary, STATUS_LABELS, syncTypeLabel } from "@/lib/sync-labels";
+import { durationLabel, externalCollectionLabel, formatTime, plural, runLabel, runSummary, STATUS_LABELS, syncTypeLabel } from "@/lib/sync-labels";
 
 // The shared, backend-paged sync-run audit log. Filters and page size are sent to
 // the API; nothing is sliced in the browser. Committed admin:sync changes reload
@@ -144,13 +146,81 @@ function AuditRow({ run, now, busy, canRetry, onRetry }: { run: SyncRunHistoryIt
     <td><span className={`run-status ${run.status.toLowerCase()}`}>{STATUS_LABELS[run.status]}</span></td>
     <td>{durationLabel(run, now)}</td>
     <td><details><summary>{runSummary(run)}</summary>
+      {run.external_collection && <ExternalCollectionDetails collection={run.external_collection} fullSync={run.sync_type === "ALL_DATA"} />}
       <dl className="grid gap-1 p-2 text-xs">
         <div><dt className="inline font-semibold">Run ID: </dt><dd className="inline break-all">{run.run_id}</dd></div>
         <div><dt className="inline font-semibold">Requested: </dt><dd className="inline">{formatTime(run.requested_at)}</dd></div>
-        {Object.keys(run.parameters).length > 0 && <div><dt className="font-semibold">Parameters</dt><dd><pre>{JSON.stringify(run.parameters, null, 2)}</pre></dd></div>}
-        <div><dt className="font-semibold">Technical summary</dt><dd><pre>{JSON.stringify(run.summary, null, 2)}</pre></dd></div>
+        {Object.keys(run.parameters).length > 0 && <div><dt className="font-semibold">Parameters</dt><dd><pre tabIndex={0} role="region" aria-label="Run parameters">{JSON.stringify(run.parameters, null, 2)}</pre></dd></div>}
+        {run.error_message && run.external_collection && <div><dt className="font-semibold">Run error</dt><dd>{run.error_message}</dd></div>}
+        <div><dt className="font-semibold">Technical summary</dt><dd><pre tabIndex={0} role="region" aria-label="Technical summary">{JSON.stringify(run.summary, null, 2)}</pre></dd></div>
       </dl>
     </details></td>
     <td>{canRetry ? <button type="button" onClick={onRetry} disabled={busy} aria-label={`Retry ${runLabel(run)} from ${formatTime(run.requested_at)}`}>{busy ? "Retrying…" : "Retry"}</button> : null}</td>
   </tr>;
+}
+
+const COLLECTION_OUTCOMES: Record<string, string> = {
+  ENABLED: "Collected",
+  NO_PREDICTIONS: "No predictions available",
+  NO_DATE_PAGE: "No page for this date",
+  NOT_YET_PUBLISHED: "Predictions not published yet",
+  SOURCE_DISABLED: "Source disabled",
+  SOURCE_BUSY: "Source is already running",
+  SOURCE_COOLDOWN: "Source is cooling down",
+  PARTIAL: "Completed with issues",
+  PERSISTENCE_FAILED: "Persistence failed",
+  DATE_MISMATCH: "Page date did not match",
+};
+
+function ExternalCollectionDetails({ collection, fullSync }: { collection: ExternalCollectionSummary; fullSync: boolean }) {
+  return <div className="min-w-44 max-w-md space-y-2 p-2 text-xs">
+    {fullSync && <p><strong>External predictions</strong> · {externalCollectionLabel(collection)}</p>}
+    {collection.issue && <p>{collection.issue}</p>}
+    {collection.sources.length > 0 && <ul className="space-y-2">
+      {collection.sources.map((source) => <ExternalSourceResult key={`${source.source}:${source.requested_date}`} source={source} />)}
+    </ul>}
+  </div>;
+}
+
+function ExternalSourceResult({ source }: { source: ExternalSourceCollection }) {
+  const rejected = Object.entries(source.rejected ?? {});
+  const counts = source.counts;
+  const metrics = [
+    [counts.detected, "detected"],
+    [source.attempted ? counts.parsed : undefined, "accepted"],
+    [source.rejected ? rejected.reduce((total, [, count]) => total + count, 0) : undefined, "rejected"],
+    [counts.inserted, "new"],
+    [counts.existing, "existing retained"],
+    [counts.source_revisions, "source revisions"],
+    [counts.captures, "captures"],
+    [counts.fixture_evidence, "fixture evidence updates"],
+    [counts.duplicates || undefined, "duplicates"],
+    [counts.conflicts || undefined, "quarantined conflicts"],
+    [counts.persistence_failures || undefined, "persistence failures"],
+  ].flatMap(([count, label]) => typeof count === "number" ? [`${count.toLocaleString("en-GB")} ${label}`] : []);
+  const action = sourceFollowUp(source.status);
+  const sourceAndDate = [source.source, source.requested_date].filter(Boolean).join(" · ");
+  const href = `/admin/external-sources?${new URLSearchParams({ manage: source.source, ...(source.requested_date ? { date: source.requested_date } : {}) })}`;
+  return <li className="space-y-1 break-words">
+    <p><strong>{sourceAndDate}</strong> · <span>{COLLECTION_OUTCOMES[source.status] ?? source.status.replaceAll("_", " ").toLowerCase()}</span></p>
+    {source.source_local_date && source.source_local_date !== source.requested_date && <p>Source date {source.source_local_date}</p>}
+    {source.observed_at && <p>Observed <time dateTime={source.observed_at}>{formatTime(source.observed_at)}</time></p>}
+    {source.configuration_version !== null && <p>Configuration version {source.configuration_version}</p>}
+    {metrics.length > 0 && <p>{metrics.join(" · ")}</p>}
+    {source.error && <p>{source.error}</p>}
+    {rejected.length > 0 && <ul className="list-disc pl-4">{rejected.map(([reason, count]) => <li key={reason}>{reason} ({count})</li>)}</ul>}
+    {action && <Link href={href} prefetch={false} className="underline">{action}<span className="sr-only"> · {sourceAndDate}</span></Link>}
+  </li>;
+}
+
+function sourceFollowUp(status: string): string | null {
+  if (status === "NOT_YET_PUBLISHED") return "Check source after publication";
+  if (status === "DATE_MISMATCH") return "Review source before retrying";
+  switch (issueCategory(status)) {
+    case "mapping": return "Review source before retrying";
+    case "transient": return "Review source and retry";
+    case "rate_limited": return "Review source and retry after cooldown";
+    case "access": return "Review source access";
+    default: return null;
+  }
 }

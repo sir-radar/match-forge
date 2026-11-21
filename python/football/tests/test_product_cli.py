@@ -271,21 +271,22 @@ def test_sync_all_continues_after_api_football_quota_failure(
         calls.append("football_data_uk")
         return {"matches_inserted": 7}
 
-    def external_predictions(_args: argparse.Namespace) -> int:
+    def external_predictions(_args: argparse.Namespace) -> tuple[dict[str, str], int]:
         calls.append("external_predictions")
-        return 0
+        assert _args.from_date == date(2026, 10, 8)
+        return {"status": "COMPLETED_WITH_ERRORS"}, 0
 
     monkeypatch.setenv("API_FOOTBALL_API_KEY", "test-key")
     monkeypatch.setattr(cli, "ProductSync", lambda *_args, **_kwargs: Sync())
     monkeypatch.setattr(cli, "run_openfootball_backfill", openfootball)
     monkeypatch.setattr(cli, "run_football_data_uk_backfill", football_data_uk)
-    monkeypatch.setattr(cli, "_run_external_predictions", external_predictions)
+    monkeypatch.setattr(cli, "_external_collection_summary", external_predictions)
     connection = Connection()
     args = argparse.Namespace(
         database_url="postgresql://test",
         data_root=Path("data"),
         date=date(2026, 10, 9),
-        from_date=None,
+        from_date=date(2026, 10, 8),
         history_concurrency=1,
     )
 
@@ -313,6 +314,7 @@ def test_sync_all_continues_after_api_football_quota_failure(
         "fixtures_from_history": 2,
         "forecasts_created": 3,
         "external_predictions_exit_code": 0,
+        "external_predictions": {"status": "COMPLETED_WITH_ERRORS"},
         "operational_providers": {},
     }
 
@@ -364,7 +366,9 @@ def test_sync_all_enables_operational_providers_independently(
     monkeypatch.setattr(cli, "ProductSync", lambda *_args, **_kwargs: Sync())
     monkeypatch.setattr(cli, "run_openfootball_backfill", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(cli, "run_football_data_uk_backfill", lambda *_args, **_kwargs: {})
-    monkeypatch.setattr(cli, "_run_external_predictions", lambda _args: 0)
+    monkeypatch.setattr(
+        cli, "_external_collection_summary", lambda _args: ({"status": "COMPLETED"}, 0)
+    )
     monkeypatch.setattr(cli, "OperationalProviderSync", OperationalSync)
     monkeypatch.setattr(cli, "FotmobClient", lambda **_kwargs: object())
     monkeypatch.setattr(cli, "PitchApiClient", lambda *_args, **_kwargs: object())
@@ -415,3 +419,89 @@ def test_intentionally_disabled_forebet_is_not_a_failed_attempt() -> None:
         )
         == "DISABLED"
     )
+
+
+@pytest.mark.parametrize("failed_publication", [False, True])
+def test_external_collection_reports_incident_rows_without_calling_zero_new_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    failed_publication: bool,
+) -> None:
+    from football.product.external_prediction_sources import SourceCollection
+    from football.product.external_predictions import PredictionPublication
+    from football.product.external_source_collection import CollectionAttempt
+
+    start = date(2026, 11, 19)
+    end = date(2026, 11, 20)
+    statuses = (
+        ("freesoccertips_eu", "PARTIAL", 3),
+        ("matchoutlook", "ENABLED", 6),
+        ("r2bet", "PERSISTENCE_FAILED" if failed_publication else "ENABLED", 8),
+        ("slybet", "NO_PREDICTIONS", 0),
+        ("tips1960", "NO_PREDICTIONS", 0),
+        ("forebet", "SOURCE_DISABLED", 0),
+    )
+
+    def collect(
+        database_url: str,
+        target: date,
+        today: date,
+        requested: str | None,
+        *,
+        from_date: date | None,
+    ) -> list[CollectionAttempt]:
+        assert (database_url, from_date, target, requested) == (
+            "postgresql://test",
+            start,
+            end,
+            None,
+        )
+        results = [
+            CollectionAttempt(
+                SourceCollection("tips1960", "", "NO_DATE_PAGE", error="Outside the source window"),
+                start,
+            )
+        ]
+        for code, status, parsed in statuses:
+            publication = (
+                PredictionPublication(persistence_failures=parsed)
+                if status == "PERSISTENCE_FAILED"
+                else PredictionPublication(existing=parsed, captures=parsed)
+            )
+            results.append(
+                CollectionAttempt(
+                    SourceCollection(code, "", status),
+                    end,
+                    publication=publication,
+                    parsed=parsed,
+                )
+            )
+        return results
+
+    monkeypatch.setenv("EXTERNAL_PREDICTION_USAGE_MODE", "PRIVATE_LOCAL")
+    monkeypatch.setattr(cli, "collect_registry", collect)
+    args = cli.build_parser().parse_args(
+        [
+            "--database-url",
+            "postgresql://test",
+            "external-predictions",
+            "--from-date",
+            start.isoformat(),
+            "--date",
+            end.isoformat(),
+        ]
+    )
+    summary, exit_code = cli._external_collection_summary(args)
+    assert exit_code == int(failed_publication)
+    assert summary["status"] == "COMPLETED_WITH_ERRORS"
+    assert summary["collected"] == 0
+    assert summary["successful_sources"] == (3 if failed_publication else 4)
+    assert summary["partial_sources"] == 1
+    assert summary["skipped_sources"] == 2
+    sources = cast(list[dict[str, Any]], summary["sources"])
+    assert sum(item["parsed"] for item in sources) == 17
+    assert sum(item.get("existing", 0) for item in sources) == (9 if failed_publication else 17)
+    assert sum(item.get("persistence_failures", 0) for item in sources) == (
+        8 if failed_publication else 0
+    )
+    assert sources[0]["requested_date"] == start.isoformat()
+    assert sources[1]["requested_date"] == end.isoformat()

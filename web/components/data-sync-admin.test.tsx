@@ -191,6 +191,65 @@ describe("DataSyncAdmin", () => {
     }
   });
 
+  it("sends the inclusive date range when collecting external predictions", async () => {
+    const { calls } = serve({ post: () => json(run("collection", "EXTERNAL_PREDICTIONS", "QUEUED"), 202) });
+    render(<DataSyncAdmin initialDate="2026-11-20" />);
+    fireEvent.click(screen.getByText("Advanced operations", { exact: true }));
+    fireEvent.change(screen.getByLabelText("From date"), { target: { value: "2026-11-19" } });
+    const button = screen.getByRole("button", { name: "Collect predictions" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+
+    await waitFor(() => expect(calls.find((call) => call.url.endsWith("/v1/admin/sync/external-predictions"))?.init?.body)
+      .toBe(JSON.stringify({ date: "2026-11-20", from_date: "2026-11-19" })));
+  });
+
+  it("shows extraction warnings, retained predictions and availability per source and date", async () => {
+    serve({ history: [run("partial", "EXTERNAL_PREDICTIONS", "SUCCEEDED", { summary: {
+      status: "COMPLETED_WITH_ERRORS", collected: 0, requested_date: "2026-11-20", successful_sources: 4, partial_sources: 1, failed_sources: 0,
+      sources: [
+        { source: "freesoccertips_eu", requested_date: "2026-11-20", status: "PARTIAL", attempted: true, parsed: 3, detected: 4,
+          rejected: { "unsupported market or selection": 1 }, inserted: 0, existing: 3, captures: 3 },
+        { source: "slybet", requested_date: "2026-11-19", status: "NO_DATE_PAGE", attempted: false, parsed: 0 },
+      ],
+    } })] });
+    render(<DataSyncAdmin initialDate="2026-11-20" />);
+
+    const details = await screen.findByText("Completed with warnings · No new predictions");
+    fireEvent.click(details);
+    const summary = within(details.closest("details")!);
+    expect(summary.getByText("freesoccertips_eu · 2026-11-20", { exact: true, selector: "strong" })).toBeInTheDocument();
+    expect(summary.getByText("4 detected · 3 accepted · 1 rejected · 0 new · 3 existing retained · 3 captures")).toBeInTheDocument();
+    expect(summary.getByText("unsupported market or selection (1)")).toBeInTheDocument();
+    expect(summary.getByRole("link", { name: /^Review source before retrying/ })).toHaveAttribute("href", "/admin/external-sources?manage=freesoccertips_eu&date=2026-11-20");
+    expect(summary.getByText("slybet · 2026-11-19", { exact: true, selector: "strong" })).toBeInTheDocument();
+    expect(summary.getByText("No page for this date")).toBeInTheDocument();
+    expect(summary.getByText("Technical summary")).toBeInTheDocument();
+  });
+
+  it("distinguishes a normal zero-new run from persistence failures", async () => {
+    serve({ history: [
+      run("unchanged", "EXTERNAL_PREDICTIONS", "SUCCEEDED", { summary: {
+        status: "COMPLETED", collected: 0, requested_date: "2026-11-20",
+        sources: [{ source: "tips1960", status: "NO_PREDICTIONS", attempted: true, parsed: 0 }],
+      } }),
+      run("failed", "EXTERNAL_PREDICTIONS", "FAILED", { summary: { status: "FAILED", collected: 0, requested_date: "2026-11-20",
+        sources: [{ source: "matchoutlook", status: "PERSISTENCE_FAILED", attempted: true, parsed: 6, persistence_failures: 6, error: "Source publication failed" }],
+      }, error_message: "exit status 1" }),
+    ] });
+    render(<DataSyncAdmin initialDate="2026-11-20" />);
+
+    fireEvent.click(await screen.findByText("No new predictions", { selector: "summary", exact: true }));
+    expect(screen.getByText("No predictions available", { exact: true })).toBeInTheDocument();
+    const details = screen.getByText("Collection failed", { selector: "summary", exact: true });
+    fireEvent.click(details);
+    const summary = within(details.closest("details")!);
+    expect(summary.getByText("matchoutlook · 2026-11-20", { exact: true, selector: "strong" })).toBeInTheDocument();
+    expect(summary.getByText("6 accepted · 6 persistence failures")).toBeInTheDocument();
+    expect(summary.getByText("Source publication failed")).toBeInTheDocument();
+    expect(summary.getByRole("link", { name: /^Review source and retry/ })).toBeInTheDocument();
+  });
+
   it("rejects malformed coverage instead of showing misleading zeroes", async () => {
     serve({ status: json({ runs: [], coverage: { ...coverage, eligible_history: null } }) });
     render(<DataSyncAdmin initialDate="2026-09-30" />);

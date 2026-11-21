@@ -6,14 +6,14 @@ import json
 import os
 from collections import Counter
 from dataclasses import asdict, dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import urljoin
 
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
-from football.product.external_prediction_sources import collect_sources
+from football.product.external_prediction_sources import PredictionGroups, collect_sources
 from football.product.external_predictions import ImportedPrediction
 from football.product.external_source_config import Config, Extraction, extract, validate_config
 from football.product.external_source_http import SourceAccessError, SourceReader
@@ -42,6 +42,8 @@ class Sample:
     pages: int
     requests: int | None
     response_bytes: int | None
+    outside_window: bool = False
+    operational_error: bool = False
 
     @property
     def passed(self) -> bool:
@@ -76,18 +78,29 @@ def read_source(
 
 def sample_source(source: Source, day: date, today: date) -> Sample:
     if source.engine == "CUSTOM":
-        (result,) = collect_sources(day, requested_source=source.code, today=today)
-        rejected = {"deployed adapter " + result.status.lower(): 1} if result.error else {}
+        (result,) = collect_sources(
+            day, requested_source=source.code, today=today, observed_at=datetime.now(UTC)
+        )
+        rejected = result.rejected
+        if (
+            result.error
+            and not rejected
+            and not result.conflicts
+            and result.status != "NO_DATE_PAGE"
+        ):
+            rejected = {result.error: 1}
         return Sample(
             result.rows,
-            len(result.rows),
+            result.detected if result.detected is not None else len(result.rows),
             rejected,
-            0,
-            0,
+            result.duplicates or 0,
+            result.conflicts or 0,
             result.status == "NO_PREDICTIONS",
             1,
             None,
             None,
+            result.status == "NO_DATE_PAGE",
+            result.operational_error,
         )
     if source.engine != "DECLARATIVE" or not source.rights_review:
         raise ValueError("A declarative configuration and recorded access review are required")
@@ -97,46 +110,61 @@ def sample_source(source: Source, day: date, today: date) -> Sample:
 def read_samples(source: Source, config: Config, day: date) -> Sample:
     reader = SourceReader(source.url)
     url = urljoin(source.url, config["page_path"].replace("{date}", day.isoformat()))
-    pages = []
+    pages: list[Extraction] = []
     visited = set()
     for _ in range(config["max_pages"]):
         if url in visited:
-            raise ValueError("Pagination repeated a page")
+            return _join_samples(pages, reader, "pagination repeated a page")
         visited.add(url)
-        page = reader(url)
-        pages.append(extract(page.body, config, day, page.url))
+        try:
+            page = reader(url)
+            pages.append(extract(page.body, config, day, page.url))
+        except (OSError, ValueError) as error:
+            if not pages:
+                raise
+            return _join_samples(
+                pages,
+                reader,
+                f"pagination stopped: {error}",
+                operational_error=isinstance(error, OSError),
+            )
         if not pages[-1].next_page:
             return _join_samples(pages, reader)
         url = urljoin(page.url, pages[-1].next_page or "")
-    raise ValueError("Pagination exceeded the approved page limit")
+    return _join_samples(pages, reader, "pagination exceeded the approved page limit")
 
 
-def _join_samples(pages: list[Extraction], reader: SourceReader) -> Sample:
+def _join_samples(
+    pages: list[Extraction],
+    reader: SourceReader,
+    page_issue: str | None = None,
+    *,
+    operational_error: bool = False,
+) -> Sample:
     rejected: Counter[str] = Counter()
-    rows: dict[tuple[str, str, str, str], ImportedPrediction] = {}
-    conflicts: set[tuple[str, str, str, str]] = set()
-    duplicates = 0
+    groups = PredictionGroups()
+    if page_issue:
+        rejected[page_issue] += 1
     for page in pages:
         rejected.update(page.rejected)
-        if not page.detected and not page.empty:
+        groups.conflicted.update(page.conflict_keys)
+        if not page.detected and not page.empty and not page.outside_window:
             rejected["unexpected empty page"] += 1
         for row in page.rows:
-            key = (row.competition, row.home_team, row.away_team, row.market)
-            previous = rows.setdefault(key, row)
-            if previous.selection != row.selection:
-                conflicts.add(key)
-            elif previous is not row:
-                duplicates += 1
+            groups.add(row)
     return Sample(
-        tuple(row for key, row in rows.items() if key not in conflicts),
+        groups.accepted(),
         sum(page.detected for page in pages),
         dict(rejected),
-        duplicates + sum(page.duplicates for page in pages),
-        len(conflicts) + sum(page.conflicts for page in pages),
-        all(page.empty for page in pages),
+        groups.duplicates + sum(page.duplicates for page in pages),
+        len(groups.conflicted),
+        any(page.empty for page in pages)
+        and all(page.empty or page.outside_window for page in pages),
         len(pages),
         reader.requests,
         reader.bytes_read,
+        not page_issue and all(page.outside_window for page in pages),
+        operational_error,
     )
 
 
@@ -220,13 +248,18 @@ def _test(source: Source, day: date, today: date) -> tuple[str, dict[str, object
 
 def sample_issue(sample: Sample, day: date) -> str | None:
     """Explain a sample in plain language, or return None when it is clean."""
-    if sample.conflicts:
-        return f"The page lists conflicting picks for the same match on {day.isoformat()}."
+    if sample.outside_window:
+        return f"The approved source pages do not include {day.isoformat()}."
+    problems = []
     if sample.rejected:
         reasons = ", ".join(
             f"{reason} ({count})" for reason, count in sorted(sample.rejected.items())
         )
-        return f"Some rows on {day.isoformat()} did not match the saved mapping: {reasons}."
+        problems.append(f"rejected rows or pages: {reasons}")
+    if sample.conflicts:
+        problems.append(f"conflicting picks for {sample.conflicts} fixture markets")
+    if problems:
+        return f"Extraction on {day.isoformat()} found " + "; ".join(problems) + "."
     if not sample.rows and not sample.empty:
         return f"No verified predictions were found for {day.isoformat()}."
     return None
