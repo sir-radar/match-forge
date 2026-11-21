@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://matchforge.local/schemas/contracts/official-source-catalog.schema.json",
+  "title": "Official source discovery catalog",
+  "description": "Research dispositions for official publishers and competition scopes. This catalog does not configure acquisition or bind canonical identities.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["sources"],
+  "properties": {
+    "reviewed_on": {"type": "string", "format": "date"},
+    "sources": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/publisher"}}
+  },
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S"},
+    "nullable_text": {"anyOf": [{"$ref": "#/$defs/text"}, {"type": "null"}]},
+    "code": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "not": {"pattern": "\\s"}},
+    "url": {"type": "string", "pattern": "^https://", "format": "https-url"},
+    "urls": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/url"}},
+    "publisher": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["publisher_code", "publisher_name", "region", "country_code", "website", "scopes"],
+      "properties": {
+        "publisher_code": {"$ref": "#/$defs/code"},
+        "publisher_name": {"$ref": "#/$defs/text"},
+        "region": {"enum": ["GLOBAL", "EUROPE", "AFRICA", "AMERICAS", "ASIA", "OCEANIA"]},
+        "country_code": {"type": ["string", "null"], "pattern": "^[A-Z]{2}$", "minLength": 2, "maxLength": 2},
+        "website": {"$ref": "#/$defs/url"},
+        "ownership_evidence_urls": {"$ref": "#/$defs/urls"},
+        "candidate_urls": {"$ref": "#/$defs/urls"},
+        "terms_url": {"anyOf": [{"$ref": "#/$defs/url"}, {"type": "null"}]},
+        "terms_notes": {"$ref": "#/$defs/nullable_text"},
+        "scopes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/scope"}}
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope_code", "name", "url", "status", "reason_code", "reason", "evidence_urls"],
+      "properties": {
+        "scope_code": {"$ref": "#/$defs/code"},
+        "name": {"$ref": "#/$defs/text"},
+        "url": {"$ref": "#/$defs/url"},
+        "status": {
+          "enum": ["DISCOVERED", "INSPECTION_REQUIRED", "ACCESS_RESTRICTED", "EXTRACTABLE", "MAPPING_REQUIRED", "BLOCKED", "RETIRED"]
+        },
+        "reason_code": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "not": {"pattern": "\\s"}},
+        "reason": {"$ref": "#/$defs/text"},
+        "evidence_urls": {"$ref": "#/$defs/urls"},
+        "candidate_urls": {"$ref": "#/$defs/urls"},
+        "competition_type": {"$ref": "#/$defs/nullable_text"},
+        "gender": {"$ref": "#/$defs/nullable_text"},
+        "age_category": {"$ref": "#/$defs/nullable_text"},
+        "acquisition_method": {"$ref": "#/$defs/nullable_text"},
+        "resources": {
+          "type": ["array", "null"], "uniqueItems": true, "items": {"$ref": "#/$defs/text"}
+        },
+        "season_evidence": {"$ref": "#/$defs/nullable_text"}
+      },
+      "if": {"properties": {"status": {"not": {"enum": ["DISCOVERED", "INSPECTION_REQUIRED"]}}}},
+      "then": {"properties": {"evidence_urls": {"minItems": 1}}}
+    }
+  }
+}

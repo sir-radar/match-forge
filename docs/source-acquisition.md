@@ -104,6 +104,79 @@ newly corroborated data as a replacement for a missing, checksum-registered
 original. Prioritize data that measurably improves eligible football history and
 forecast readiness; never weaken qualification gates to improve status counts.
 
+### Official result authority
+
+Verified official competition-organizer results and records issued by its
+authorized competition bodies take precedence over conflicting secondary
+observations for the same fixture and result basis once identity, authority and
+the effective revision are established. This applies to FotMob, API-Football
+and other secondary providers. Establish authority for the competition, season,
+resource and result basis. Verify accepted native identifiers and scoped
+crosswalks through the existing identity workflow. Use aliases to find
+candidates and independent evidence to confirm fixture linkage.
+
+Keep the played regulation score, an interrupted or abandoned match's on-field
+score, the formally awarded result and disciplinary actions as distinct facts.
+Check the referee or organizer record, any appeal and the effective revision
+before treating an official record as final. A newer verified official revision
+supersedes the earlier version for that fact. Stale official or secondary
+observations must not reverse it. Send ambiguous, conflicting, inaccessible or
+insufficient authoritative evidence to review. Such a fixture is a
+`NEEDS_ADMIN_REVIEW` exception with its observations, evidence, missing proof
+and downstream exposure: it is not verified, its score basis and finality are
+not inferred, and it is excluded from automatic correction. It does not block
+technical gates for other fixtures.
+
+Once the G2 writer is qualified, a routine verified official correction must
+apply automatically through the existing governed recovery workflow. Secondary
+disagreement alone does not trigger manual review. Reconcile affected serving
+results, team form, standings, eligible external prediction settlements and
+historical forecast inputs. Use the existing qualification, settlement and
+projection paths. Preserve published forecast provenance and point-in-time
+eligibility. Retain original observations, immutable official evidence, identity
+and authority decisions, revision history and correction lineage. Govern
+reversals through the same recovery workflow. Repeated sync, backfill and
+replay must converge without duplicate fixtures or settlements, redundant
+recalculations or result oscillation.
+
+G1 establishes the policy and gathers read-only evidence. G2 implements and
+tests automatic correction through the existing provider, recovery and serving
+paths; that development may proceed in parallel where it writes nothing to the
+operating database. Activating G2 corrections in production requires
+independent G1 technical acceptance, disposable restoration and replay
+verification, and an explicitly authorized operating canary. Fixtures awaiting
+Admin review are never canaries.
+
+## Official publisher discovery
+
+The [official source catalogue](../config/official-source-catalog.json) records
+publisher websites, competition scopes, discovery evidence and reasons a route
+is inactive. Run `uv run --locked python -m scripts.official_source_catalog` to validate and list
+the catalogue. Use `--publisher CODE` to inspect one publisher. Update the entry
+when the organizer, endpoint, published restrictions or evidence changes.
+A reachable page establishes only what the inspection captured. Review
+acquisition rights, request limits, season coverage, identifiers and score
+semantics before integrating a route.
+
+Discovery does not register a runtime provider or schedule requests. Integrated
+providers use the existing provider registration, competition mappings,
+resource capabilities and history scope checkpoints. Store fetched bytes and
+lineage through the immutable snapshot and resource paths below. Use trusted
+native mappings and the existing result recovery path for any future verified
+results. The external prediction source registry tracks a different kind of
+publication and supplies no result authority.
+
+For coverage and discrepancy review, set `DATABASE_URL` to the verified target
+and run `uv run --locked python -m scripts.identity.official_source_baseline`.
+The census uses a read-only transaction and returns one JSON object per line.
+Keep detailed output under `.local/tmp/`. The
+[global integrity census](../scripts/identity/global-data-integrity-census.sql)
+reports provider budget and observation totals. The
+[result recovery and duplicate audits](cli.md#operational-sync) supply more
+detail for individual cases. Counts cover the recorded population at the
+transaction time. A source disagreement or candidate identity needs evidence
+review before correction.
+
 ## WhoScored historical requests
 
 `WhoScoredSource.season` accepts the native region, tournament, season and slug
