@@ -152,6 +152,11 @@ def agent_uids() -> list[int]:
     return sorted(uid for uid in uids | {os.getuid()} if uid >= 500 and uid != service)
 
 
+def restart_delivery() -> None:
+    """Restart through the controller lifecycle command, which honours its locks."""
+    sh(sys.executable, "-m", "scripts.pr_controller_ops", "restart")
+
+
 def delivery_state(paths: Paths) -> Path:
     return paths.local / "pr-delivery"
 
@@ -695,26 +700,16 @@ class Setup:
         return dict(plistlib.loads(path.read_bytes()))
 
     def delivery_current(self) -> bool:
-        return Path(self.delivery_plist()["WorkingDirectory"]).name == self.main_sha()
+        """The pinned controller must include the unified owner policy."""
+        pinned = Path(self.delivery_plist()["WorkingDirectory"])
+        return (pinned / "scripts/pr_owner_auth.py").is_file()
 
     def reinstall_delivery(self) -> None:
-        """Reinstall the delivery controller from exact main (the documented update path)."""
-        args = self.delivery_plist()["ProgramArguments"]
-        options = dict(zip(args[3::2], args[4::2], strict=False))
-        command = [
-            sys.executable,
-            "-m",
-            "scripts.install_pr_delivery",
-            "--state",
-            options["--state"],
-            "--release-state",
-            options["--release-state"],
-            "--python",
-            args[0],
-        ]
-        if "--ci-window" in options:
-            command += ["--ci-window", options["--ci-window"]]
-        sh(*command, cwd=Path(__file__).resolve().parents[1])
+        # The controller pin has its own drained, locked refresh procedure.
+        print(
+            "    OWNER: refresh the delivery controller pin to merged main as described in "
+            "docs/git-delivery.md, 'Pinned controller refresh', then rerun setup."
+        )
 
     def pin_shadow(self) -> None:
         settings = authority_settings() or {}
@@ -724,7 +719,7 @@ class Setup:
         path = delivery_state(self.paths) / "owner-authorization.json"
         path.write_text(json.dumps({"app_id": app["id"], "mode": "shadow"}) + "\n")
         path.chmod(0o600)
-        sh("launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{DELIVERY_LABEL}", check=False)
+        restart_delivery()
 
     def enrolled(self) -> bool:
         try:
@@ -799,7 +794,7 @@ class Setup:
                 )
             path = delivery_state(self.paths) / "owner-authorization.json"
             path.write_text(json.dumps({"app_id": app_id, "mode": "active"}) + "\n")
-            sh("launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{DELIVERY_LABEL}")
+            restart_delivery()
         except Exception:
             print(
                 "Activation stopped with delivery paused. Run `make owner-auth-doctor`, then rerun "
@@ -861,7 +856,7 @@ class Setup:
         pin = delivery_state(self.paths) / "owner-authorization.json"
         if pin.exists():
             pin.rename(pin.with_suffix(".json.rolled-back"))
-        sh("launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{DELIVERY_LABEL}")
+        restart_delivery()
         pause.unlink()
         print(
             "Rolled back to SSH-only owner decisions verified by the delivery controller. "
