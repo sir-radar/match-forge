@@ -1,9 +1,12 @@
-"""Missing final results as recoverable cases, read from the result-recovery owner.
+"""Missing and disputed final results, read from their domain owners.
 
-Rows come from ``football.product_result_recovery_candidates`` and the durable
-per-provider ``product_result_recovery_state``. Recovery itself runs through the
-existing RESULT_RECOVERY worker; this module never requests provider data and
-never treats a completed request as a recovered result.
+Missing-result rows come from ``football.product_result_recovery_candidates`` and
+the durable per-provider ``product_result_recovery_state``. Recovery itself runs
+through the existing RESULT_RECOVERY worker; this module never requests provider
+data and never treats a completed request as a recovered result.
+
+Disputed results are the open ``result_review`` cases (``football.result_review``).
+Closed cases leave the list unless their status is selected; History keeps them.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ from typing import Any
 from psycopg import Connection
 
 from football.product.result_recovery import _EXACT_MAPPING, RECOVERY_PROVIDERS
+from football.product.result_review import REVIEW_ROWS
 
 # One classification per fixture, most decisive first. Keys are stable codes.
 CLASSIFICATION = """CASE
@@ -49,7 +53,7 @@ running AS MATERIALIZED (
            c.kickoff_at,c.status AS fixture_status,c.identity_status,c.recovery_reason,
            routed.providers,routed.ok AS routed,s.outcomes,s.last_checked_at,s.next_check_at,
            s.detail,running.run_id AS running_run_id,
-           {CLASSIFICATION} AS status
+           {CLASSIFICATION} AS status,true AS open
     FROM c JOIN football.product_fixtures f ON f.fixture_id=c.fixture_id
     JOIN football.product_teams home ON home.team_id=f.home_team_id
     JOIN football.product_teams away ON away.team_id=f.away_team_id
@@ -77,9 +81,9 @@ running AS MATERIALIZED (
           AND s.provider_code=ANY(routed.providers)
     ) s ON true
     LEFT JOIN running ON running.fixture_key=c.fixture_id::text
-), filtered AS (
+    UNION ALL{REVIEW_ROWS}), filtered AS (
     SELECT * FROM cases WHERE (%(provider)s='' OR %(provider)s=ANY(providers))
-      AND (%(status)s='' OR status=%(status)s)
+      AND (%(status)s='' OR status=%(status)s) AND (open OR %(status)s<>'')
       AND (%(q)s='' OR position(lower(%(q)s) IN lower(name||' '||competition))>0)
 )
 """
@@ -94,7 +98,8 @@ def results_page(connection: Connection[Any], query: dict[str, Any]) -> dict[str
         + """, counted AS (SELECT status,count(*) AS n FROM filtered GROUP BY status)
         SELECT (SELECT coalesce(jsonb_object_agg(status,n),'{}') FROM counted),
                (SELECT coalesce(jsonb_agg(to_jsonb(p)),'[]') FROM (
-                   SELECT * FROM filtered ORDER BY kickoff_at DESC,fixture_id
+                   SELECT * FROM filtered
+                   ORDER BY (kind='result_review' AND open) DESC,kickoff_at DESC,case_key
                    LIMIT %(limit)s OFFSET %(offset)s) p)""",
         params,
     ).fetchone()
@@ -112,5 +117,6 @@ def results_page(connection: Connection[Any], query: dict[str, Any]) -> dict[str
         "total": sum(counts.values()),
         "counts": counts,
         "groups": [],
-        "scope": "CURRENT_RESULT_RECOVERY_CANDIDATES; recovered results leave this list",
+        "scope": "CURRENT_RESULT_RECOVERY_CANDIDATES_AND_OPEN_RESULT_REVIEWS; recovered results "
+        "and closed reviews leave this list",
     }
