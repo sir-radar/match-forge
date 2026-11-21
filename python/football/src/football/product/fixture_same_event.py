@@ -552,8 +552,8 @@ def census(
     """Classify every cluster in range; with ``apply``, resolve auto-eligible ones in batches.
 
     Each batch is its own transaction under the identity locks and is classified again
-    there, so an interrupted run resumes by running again: resolved clusters report
-    RESOLVED and are not written twice.
+    there, so an interrupted run resumes by running again: resolved members leave the
+    candidate pairs and are not written twice.
     """
     with connection.transaction():
         groups = clusters(same_event_edges(connection, start=start, end=end))

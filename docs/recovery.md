@@ -379,7 +379,7 @@ ahead, after the explicit crosswalk pass and under the same locks. The
 `--end` kickoff range, into JSON lines with a summary. It reads only, unless
 `--apply` is given; then it resolves `AUTO_ELIGIBLE` clusters in transactions
 of `--batch-size` clusters, classifying each batch again under the locks.
-Rerunning resumes: resolved clusters report `RESOLVED`. `--reverse FILE`
+Rerunning resumes: resolved members leave the candidates. `--reverse FILE`
 deactivates the rows of the listed member fixtures. A reversed cluster is held
 for review and never resolved again automatically.
 
