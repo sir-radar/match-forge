@@ -147,6 +147,9 @@ scope for duplicate review and holds cases with missing or conflicting scope.
 Both `identity-discovery` and `identity-backlog` read verified candidates in
 indexed exact-kickoff batches within one audit snapshot. They score evidence
 across all retained dates together; no individual batch can produce a plan.
+`fixture-same-event` classifies fixtures split by an unlinked team and, with
+`--apply`, resolves the auto-eligible ones; see
+[fixtures split by an unlinked team](recovery.md#fixtures-split-by-an-unlinked-team).
 Repair existing provisional geography from retained bytes with
 `refresh-competition-geography --provider fotmob` or `--provider pitchapi`.
 These repairs do not fetch sources or refresh forecasts.

@@ -17,6 +17,7 @@ import psycopg
 from psycopg import Connection, sql
 from psycopg.rows import dict_row
 
+from football.product.fixture_same_event import same_event_edges
 from football.product.identity_admission import RetainedIdentityVerifier
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.reviewed_schedule import trusted_api_football_fixture_schedules
@@ -314,6 +315,8 @@ def audit_fixture_duplicates(
     counts: Counter[str] = Counter()
     edges = set(_occurrence_pairs(connection, page_size, timedelta(days=days), counts))
     edges.update(_native_pairs(connection, page_size))
+    # Same kickoff and one shared team: catches pairs split by an unlinked team ID.
+    edges.update(same_event_edges(connection))
     verifier = RetainedIdentityVerifier(root)
     references = _references(connection, sorted({fixture for edge in edges for fixture in edge}))
     for page in batched(_clusters(edges), page_size, strict=False):
@@ -336,8 +339,7 @@ def audit_fixture_duplicates(
                 "source_registrations": sources,
                 "gaps": [
                     "Rows outside product fixtures",
-                    "Unlinked identities without shared effective "
-                    "team IDs or a shared native match ID",
+                    "Unlinked identities sharing neither team, nor a native match ID",
                     "Long moves without round or native links",
                 ],
             },
