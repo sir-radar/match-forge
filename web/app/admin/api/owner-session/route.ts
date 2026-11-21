@@ -33,8 +33,15 @@ export async function POST(request: NextRequest) {
   const body: unknown = await response.json().catch(() => null);
   const token = body && typeof body === "object" && "token" in body && typeof body.token === "string" ? body.token : "";
   const expires = ownerSessionExpiry(token);
+  if (response.status === 403) {
+    return reply(403, { error: "The owner credential was not accepted. Check it and try again.", code: "owner_approval_required" });
+  }
+  const code = body && typeof body === "object" && "code" in body ? body.code : undefined;
+  if (code === "owner_credential_unconfigured") {
+    return reply(503, { error: "The owner credential is not configured on the API. Set it in the protected runtime environment and restart the API.", code });
+  }
   if (!response.ok || !expires) {
-    return reply(response.status === 403 ? 403 : 502, { error: response.status === 403 ? "The owner credential was not accepted" : "Owner actions could not be unlocked", code: "owner_approval_required" });
+    return reply(502, { error: "Owner actions could not be unlocked. The local API returned an unexpected response.", code: "unavailable" });
   }
   const result = reply(201, { expires_at: expires });
   result.cookies.set(OWNER_SESSION_COOKIE, token, {
