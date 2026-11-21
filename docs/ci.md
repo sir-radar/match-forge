@@ -304,6 +304,12 @@ canary with `make ci-window COMMAND=canary SHA=<sha>`.
 
 #### CI_NONBLOCKING (Issue #410, ends by 2026-12-01T00:00:00Z)
 
+Since [Issue #448](https://github.com/sir-radar/match-forge/issues/448) the
+release agent no longer reads this policy, local CI or hosted CI: the owner's
+manual merge authorizes release (see the
+[release agent steps](operations/rollback-policy.md#automated-releases)). The
+text below describes the PR controller, which is stopped.
+
 `CI_NONBLOCKING_UNTIL <UTC>` layers on an active `LOCAL_CI_ONLY_UNTIL` window.
 GitHub rules and Actions stay exactly as in that window. While it is valid the
 controller and release agent neither require nor start full-suite CI: the

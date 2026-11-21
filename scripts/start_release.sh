@@ -10,7 +10,8 @@ commit=${release##*/}
 authorization="$release/.build/authorization.json"
 
 # A merge into main authorizes its release. The release agent writes this record
-# only after the exact commit is on main's first-parent history with passing CI.
+# only after the exact commit is on main's first-parent history as GitHub's merge of
+# its PR (issue #448); CI is advisory.
 release_id=$(python3 - "$commit" "$runtime_env" "$authorization" <<'PY'
 import json
 import os
@@ -40,10 +41,16 @@ try:
                 and record.get("ci_source") == "nonblocking_owner_window"
                 and str(record.get("ci_policy", "")).startswith("CI_NONBLOCKING ")
             )
+            or (
+                # Issue #448: the owner's manual merge authorizes release.
+                record["ci"] == "NOT_REQUIRED"
+                and record.get("ci_source") == "owner_manual_merge"
+                and str(record.get("ci_policy", "")).startswith("OWNER_MANUAL_MERGE ")
+            )
         )
         or not all(isinstance(record[k], str) and record[k].strip() for k in ("reference", "release_id"))
     ):
-        raise ValueError("Release authorization must match a merged commit with passing CI.")
+        raise ValueError("Release authorization must match a merged commit and its policy.")
     print(record["release_id"])
 except (KeyError, OSError, TypeError, ValueError) as error:
     sys.exit(f"Cannot start release: {error}")

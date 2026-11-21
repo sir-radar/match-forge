@@ -38,8 +38,8 @@ from urllib.parse import urlencode
 
 from scripts import release_operations as operations
 from scripts.backup_destination import BackupError, Restic
-from scripts.pr_assessment import REPOSITORY, Blocked
-from scripts.pr_ci_window import LocalVerification, Verification
+from scripts.pr_assessment import REPOSITORY
+from scripts.pr_ci_window import Verification
 from scripts.pr_policy import GitTree
 from scripts.release_backup_store import (
     LOCAL_DOES_NOT_PROTECT_AGAINST,
@@ -305,10 +305,17 @@ class CIResult:
     local: Verification | None = None
 
 
+# Issue #448: the owner's manual GitHub merge authorizes release; CI is advisory.
+OWNER_MERGE = "OWNER_MANUAL_MERGE"
+OWNER_MERGE_POLICY = f"{OWNER_MERGE} issue-448/v1"
+
+
 def ci_source(record: dict[str, Any]) -> str:
     local = (record.get("ci_workflow") or {}).get("local")
     if not local:
         return "GITHUB_ACTIONS"
+    if str(local.get("policy", "")).startswith(f"{OWNER_MERGE} "):
+        return "owner_manual_merge"
     return "nonblocking_owner_window" if local.get("policy") else "LOCAL"
 
 
@@ -317,6 +324,12 @@ def ci_policy(record: dict[str, Any]) -> dict[str, Any]:
     local = (record.get("ci_workflow") or {}).get("local") or {}
     if not local.get("policy"):
         return {}
+    if str(local["policy"]).startswith(f"{OWNER_MERGE} "):
+        return {
+            "ci_policy": local["policy"],
+            "merged_at": local["checked_at"],
+            "tree": local["tree"],
+        }
     return {
         "ci_policy": local["policy"],
         "ci_policy_until": local["checked_at"],
@@ -1884,7 +1897,6 @@ class Agent:
     sleep: Callable[[float], None] = time.sleep
     state: dict[str, Any] = field(default_factory=dict)
     read_environment: Callable[[], dict[str, str]] | None = None
-    local_ci: LocalVerification | None = None
 
     @property
     def state_path(self) -> Path:
@@ -2432,15 +2444,9 @@ class Agent:
         )
 
     def check_ci(self, record: dict[str, Any]) -> bool:
-        """Reconcile the same record using current, commit-pinned GitHub evidence."""
+        """Authorize release from the verified merged PR; no CI result is required (#448)."""
         try:
-            if self.local_ci is not None and self.local_ci.authorized_time() is not None:
-                result = self.locally_verified_release(record)
-            else:
-                result = self.github.checks(record["sha"])
-            if result.status == "SUCCESS" and not record.get("merge_pr_verified"):
-                record["pull_request"] = self.github.pull_request(record["sha"])
-                record["merge_pr_verified"] = record["pull_request"] is not None
+            result = self.merge_authorized_release(record)
         except (Retry, KeyError, TypeError, AttributeError) as reason:
             message = "GitHub CI or merge evidence is unavailable. The agent will check again."
             self.state["agent"].update(remote="UNAVAILABLE", message=message)
@@ -2455,13 +2461,12 @@ class Agent:
             return False
         return True
 
-    def locally_verified_release(self, record: dict[str, Any]) -> CIResult:
-        """ZERO_SPEND_CI_WINDOW: signed local CI of the exact merge commit's tree.
+    def merge_authorized_release(self, record: dict[str, Any]) -> CIResult:
+        """Issue #448: the owner's manual merge of a GitHub PR into main is the authorization.
 
-        Evidence is keyed by first parent and tree, so the PR's merge-preview
-        run is reused only when the merge produced an identical tree.
+        The merge commit must be GitHub's merge of that PR's head into the first
+        parent. CI checks are optional developer work, so none is read or claimed.
         """
-        assert self.local_ci is not None
         sha = record["sha"]
         pull = self.github.pull_request(sha)
         if not pull:
@@ -2471,20 +2476,19 @@ class Agent:
             commit, base, head = tree.git("rev-list", "--parents", "-n", "1", sha).split()
             if (commit, head) != (sha, pull["head_sha"]):
                 raise ValueError("merge commit disagrees with the GitHub PR parents")
-            evidence = self.local_ci.verify(tree, base, sha)
-        except Blocked as reason:
-            status = "FAILURE" if str(reason).startswith("CI_FAILED") else "PENDING"
-            return CIResult(status, str(reason))
+            merged = tree.git("rev-parse", f"{sha}^{{tree}}").strip()
         except (OSError, ValueError, subprocess.SubprocessError) as reason:
-            return CIResult("PENDING", f"Local release verification refused: {reason}")
+            return CIResult("PENDING", f"Merge identity could not be verified: {reason}")
         record.update(pull_request=pull, merge_pr_verified=True)
-        return CIResult("SUCCESS", evidence.summary, local=evidence)
-
-    def nonblocking_valid(self, record: dict[str, Any]) -> bool:
-        """True unless CI passed only under a CI_NONBLOCKING policy that is no longer valid."""
-        policy = ((record.get("ci_workflow") or {}).get("local") or {}).get("policy")
-        return not policy or (
-            self.local_ci is not None and self.local_ci.nonblocking_active(policy)
+        evidence = Verification(
+            base, sha, merged, OWNER_MERGE, pull["merged_at"], (), OWNER_MERGE_POLICY
+        )
+        return CIResult(
+            "SUCCESS",
+            f"Release authorized by the owner's merge of PR #{pull['number']} at "
+            f"{pull['merged_at']} ({OWNER_MERGE_POLICY}). CI is advisory and not required; "
+            "no test result is claimed.",
+            local=evidence,
         )
 
     def record_ci(self, record: dict[str, Any], result: CIResult) -> bool:
@@ -2495,10 +2499,14 @@ class Agent:
         if result.local is None and identity < newest:
             result = CIResult("PENDING", "Waiting for current CI evidence.", *newest)
         gate = {"SUCCESS": "PASS", "FAILURE": "FAIL", "PENDING": "PENDING"}[result.status]
-        changed = (record["gates"]["ci"], newest, bool(observed.get("local"))) != (
+        changed = (
+            record["gates"]["ci"],
+            newest,
+            (observed.get("local") or {}).get("policy") if observed.get("local") else None,
+        ) != (
             gate,
             (result.run_id or 0, result.attempt or 0),
-            result.local is not None,
+            result.local.policy if result.local else None,
         )
         now = iso(self.clock())
         record["gates"]["ci"] = gate
@@ -2620,12 +2628,6 @@ class Agent:
         return prefix
 
     def begin_deployment(self, record: dict[str, Any], prefix: list[dict[str, Any]]) -> None:
-        if (record.get("ci_workflow") or {}).get("local") and (
-            self.local_ci is None or self.local_ci.authorized_time() is None
-        ):
-            raise Block("The local CI window ended before cutover; wait for hosted CI.")
-        if not self.nonblocking_valid(record):
-            raise Block("CI_NONBLOCKING ended before cutover; wait for required CI evidence.")
         record["included_merges"] = [
             {
                 "sha": included["sha"],
@@ -2915,9 +2917,8 @@ class Agent:
                     "operation": "DEPLOY_APPLICATION",
                     "candidate_sha": sha,
                     "authorized_by": "MERGE_TO_MAIN",
-                    # CI_NONBLOCKING records the signed policy, not a CI result.
+                    # A policy (owner merge, #448) is recorded instead of a CI result.
                     "ci": "NOT_REQUIRED" if ci_policy(record) else "SUCCESS",
-                    # ZERO_SPEND_CI_WINDOW records which verification passed.
                     "ci_source": ci_source(record),
                     **ci_policy(record),
                     "reference": pull.get("url") or f"{self.config.repository}@{sha}",
@@ -3172,20 +3173,13 @@ class Agent:
         ):
             self.check_runtime(record)
             self.begin_deployment(record, self.refresh_target(record))
+        # A cutover stopped before #448 resumes under the owner-merge authorization.
         if (
-            (record.get("ci_workflow") or {}).get("local")
+            ci_source(record) != "owner_manual_merge"
             and current.resolve() != self.release_dir(record["sha"])
-            and (
-                self.local_ci is None
-                or self.local_ci.authorized_time() is None
-                or not self.nonblocking_valid(record)
-            )
+            and not self.check_ci(record)
         ):
-            # A stopped cutover can resume after expiry only with fresh hosted evidence.
-            result = self.github.checks(record["sha"])
-            if result.status != "SUCCESS" or result.run_id is None:
-                raise Block("Wait for hosted CI before switching the operating services.")
-            self.record_ci(record, result)
+            raise Block("The merged PR for this commit could not be verified.")
         if self.probe_all(record["sha"], record["release_id"]) is not None:
             return
         point_symlink(current, self.release_dir(record["sha"]))
@@ -3397,9 +3391,6 @@ def build_agent(config: Config) -> Agent:
     environment = load_environment(config.runtime_env)
     mirror = config.state_dir / "mirror.git"
     database = PostgresDatabase(environment, config.workspace / ".tools")
-    window = (
-        config.ci_window if (config.repository, config.branch) == (REPOSITORY, "main") else None
-    )
     return Agent(
         config=config,
         github=GitHubCLI(config.repository, config.required_checks, config.branch),
@@ -3408,7 +3399,6 @@ def build_agent(config: Config) -> Agent:
         database=database,
         services=CommandServices(config.services),
         backups=ResticBackups(config, environment, database),
-        local_ci=LocalVerification(window) if window else None,
     )
 
 

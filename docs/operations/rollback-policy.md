@@ -115,17 +115,20 @@ lock serializes cycles, and the state, append-only ledger and logs live in
 
 Each cycle fetches `main` into a private mirror and records first-parent
 commits from the running release. The agent selects the newest deployable
-commit in the contiguous sequence with verified merged PRs and passing
-required CI for every exact SHA. It checks the latest push run of `ci.yml`
-and the required jobs in its latest attempt. Completed passing job results can
-be reused within a cycle after GitHub confirms the same run and attempt are
-still current. A rerun must pass before its commit can be included. A successful
-newer run cannot cover a failed or pending earlier run. An earlier application
-build or deployment failure can be included in a newer healthy release once
-both commits have passing CI. The earlier failure remains in history.
+commit in the contiguous sequence whose merged PR it has verified for every
+exact SHA. Since [Issue #448](https://github.com/sir-radar/match-forge/issues/448)
+the owner's manual GitHub merge is the release authorization: GitHub must
+report a PR merged into `main` whose merge commit is that SHA, and the commit's
+second parent must be the PR head. CI is optional developer work. The agent
+neither reads nor requires an Actions run, signed local CI, a CI window or
+`CI_NONBLOCKING`; the release authorization records `"ci": "NOT_REQUIRED"`,
+`ci_source: owner_manual_merge` and the policy `OWNER_MANUAL_MERGE issue-448/v1`,
+and no test result is claimed. An earlier application build or deployment
+failure can be included in a newer healthy release. The earlier failure
+remains in history.
 
 The agent refreshes the target before an expensive backup and before the first
-migration or service switch. It verifies Git and CI while the current API
+migration or service switch. It verifies Git and the merged PR while the current API
 still serves traffic, before pausing migration writers. It can select a newer
 verified target while the serving release stays in place. Once it records the intent to migrate or switch
 services, it completes that release or recovers it before starting another.
@@ -135,12 +138,12 @@ still provides recovery and idle detection. A restart during migration checks
 the ledger and follows the existing recovery procedure if any expected version
 is pending. It resumes deployment if the ledger proves every expected version
 landed. The agent reads state versions 1 and 2 and writes version 3. An older
-supervisor fallback refuses version 3 because it cannot enforce the CI rule
-for included merges.
+supervisor fallback refuses version 3. A cutover stopped under an older CI
+policy resumes after re-verifying the merged PR.
 
 | Step | What runs | On failure |
 | --- | --- | --- |
-| CI | Latest push workflow attempt and required jobs (`required_checks`) for the exact merged SHA | Records `CI_FAILED` or `CI_PENDING` and checks again next cycle |
+| Merge | GitHub's merged PR for the exact SHA and the merge commit's parents (gate name `ci` kept for state compatibility) | Records `CI_PENDING` and checks again next cycle; a GitHub outage blocks and retries |
 | Prepare | Build-variable check, then `prepare_release.sh` from the mirror; writes `.build/authorization.json` | Missing configuration blocks (`BLOCKED_ENVIRONMENT`); a failed build is set aside and retried with backoff, then fails |
 | Assess | `release_risk` with the merged PR as the code review; migration ledger check; runtime-variable check | Undeclared or understated migrations fail; an unexplained ledger or missing configuration blocks |
 | Backup | Encrypted, checksum-verified release point when migrations exist | Blocks while no destination is reachable or a capacity limit holds |
