@@ -123,8 +123,9 @@ For a material change on a synchronized branch, refresh writes a private
 packet under the shared `.local/pr-review/` directory. It includes the prior
 assessment, PR requirements, risk and the exact Git inventory. The existing
 CI selector guides bounded advisory review-policy tests and directly changed
-Python unit tests in a disposable,
-offline macOS sandbox. Logs are kept with the packet. Remaining CI and
+Python test functions in a disposable, offline macOS sandbox. When a patch
+changes only shared test code, checks select the changed test file. Advisory
+runs exclude integration-marked tests. Logs are kept with the packet. Remaining CI and
 integration jobs are recorded as `NOT_RUN`. This command starts no hosted
 workflow, containers, deployments or database operations. Its output is
 advisory in hosted CI, signed local CI and `CI_NONBLOCKING`.

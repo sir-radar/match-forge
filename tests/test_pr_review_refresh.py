@@ -254,20 +254,24 @@ def test_refresh_blocks_failed_checks_wrong_author_schema_and_head_race(
 
 
 def test_advisory_policy_selects_review_checks_and_changed_tests(tmp_path: Path) -> None:
+    setup_git(tmp_path)
     tests = tmp_path / "tests"
     tests.mkdir()
-    for name in (
-        "test_pr_delivery.py",
-        "test_pr_ci_window.py",
-        "test_release_risk.py",
-        "test_result.py",
-    ):
+    for name in ("test_pr_delivery.py", "test_pr_ci_window.py", "test_release_risk.py"):
         (tests / name).touch()
-    plan = dict(pr_review_checks.commands(["policy"], ["tests/test_result.py"], tmp_path))
+    base = commit(tmp_path, "tests/test_result.py", "def test_old(): pass\n")
+    head = commit(
+        tmp_path,
+        "tests/test_result.py",
+        "def test_old(): pass\n\n\ndef test_new(): pass\n",
+    )
+    plan = dict(
+        pr_review_checks.commands(["policy"], ["tests/test_result.py"], tmp_path, base, head)
+    )
     assert plan["pytest"][-3:] == [
         "tests/test_pr_ci_window.py",
         "tests/test_pr_delivery.py",
-        "tests/test_result.py",
+        "tests/test_result.py::test_new",
     ]
 
 

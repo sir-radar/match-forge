@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
@@ -18,6 +19,7 @@ from scripts.pr_policy import GitTree
 ROOT = Path(__file__).resolve().parents[1]
 PYTEST = re.compile(r"(?:tests|python/football/tests)/[A-Za-z0-9_/]+\.py")
 ADVISORY_TEST_LIMIT = 12
+HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 REVIEW_POLICY_TESTS = ("tests/test_pr_delivery.py", "tests/test_pr_ci_window.py")
 
 
@@ -29,21 +31,55 @@ def release_checks(tree: GitTree, base: str, head: str) -> None:
     release_operations.check_pr(tree.git, base, head)
 
 
-def commands(plan: list[str], changed: list[str], work: Path) -> list[tuple[str, list[str]]]:
+def test_nodes(work: Path, base: str, head: str, path: str) -> list[str]:
+    """Prefer the test functions touched by the patch over the whole file."""
+    patch = git(
+        work, "diff", "--no-ext-diff", "--no-textconv", "--unified=0", base, head, "--", path
+    ).stdout
+    ranges = [
+        (int(start), int(start) + max(1, int(count or 1)) - 1)
+        for start, count in HUNK.findall(patch)
+    ]
+    source = ast.parse((work / path).read_bytes())
+    tests = []
+    for node in source.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if not node.name.startswith("test_") or node.end_lineno is None:
+            continue
+        start = min([node.lineno, *(item.lineno for item in node.decorator_list)])
+        if any(start <= end and first <= node.end_lineno for first, end in ranges):
+            tests.append(f"{path}::{node.name}")
+    return tests or [path]
+
+
+def commands(
+    plan: list[str], changed: list[str], work: Path, base: str, head: str
+) -> list[tuple[str, list[str]]]:
     checks = [("docs", [sys.executable, "scripts/check_docs.py"])]
-    tests = set(REVIEW_POLICY_TESTS) if "policy" in plan else set()
-    tests.update(
+    policy = (
+        {path for path in REVIEW_POLICY_TESTS if (work / path).is_file()}
+        if "policy" in plan
+        else set()
+    )
+    direct = {
         path
         for path in changed
-        if PYTEST.fullmatch(path) and not path.startswith("tests/integration/")
-    )
-    present = sorted(path for path in tests if (work / path).is_file())
-    if len(present) > ADVISORY_TEST_LIMIT:
+        if PYTEST.fullmatch(path)
+        and not path.startswith("tests/integration/")
+        and (work / path).is_file()
+    } - policy
+    if len(policy | direct) > ADVISORY_TEST_LIMIT:
         raise ValueError(
             "REVIEW_TEST_SCOPE_AMBIGUOUS: review and verify the selected tests manually"
         )
-    if present:
-        checks.append(("pytest", [sys.executable, "-m", "pytest", "-q", *present]))
+    tests = sorted(policy)
+    for path in sorted(direct):
+        tests.extend(test_nodes(work, base, head, path))
+    if tests:
+        checks.append(
+            ("pytest", [sys.executable, "-m", "pytest", "-q", "-m", "not integration", *tests])
+        )
     return checks
 
 
@@ -107,7 +143,7 @@ def offline_checks(
         )
         plan = list(json.loads(selected)["plan"])
         results = []
-        for name, command in commands(plan, changed, work):
+        for name, command in commands(plan, changed, work, base, head):
             log = logs / f"{name}.log"
             display = shlex.join(["python", *command[1:]])
             with log.open("w") as output:
