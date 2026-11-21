@@ -285,6 +285,7 @@ class ControllerJobs:
         ):
             print(f"  last error: {reason}. Inspect controller logs.")
         print_sync(installation.state)
+        print_branches(installation.state)
 
 
 def delivery_mode(state: Path) -> str:
@@ -329,6 +330,28 @@ def print_sync(state: Path) -> None:
     reason = status.get("reason")
     if isinstance(reason, str) and re.fullmatch(r"[A-Za-z .,-]{1,150}", reason):
         print(f"  sync reason: {reason}")
+
+
+def print_branches(state: Path) -> None:
+    records = read_state(state / "branch-freshness.json")
+    if not records:
+        return
+    print("  PR branch freshness")
+    for number, data in records.items():
+        if not number.isdecimal() or not isinstance(data, dict):
+            continue
+        print(
+            f"    PR #{number} {data.get('state', '-')} {data.get('review', '')} "
+            f"head {display_sha(data.get('head'))} base {display_sha(data.get('base'))} "
+            f"at {timestamp(data.get('at'))}"
+        )
+        print(f"      Author: {data.get('owner', '-')}. {data.get('reason', '')}")
+        if data.get("attempted_head"):
+            print(
+                f"      Last update request: head {display_sha(data.get('attempted_head'))} "
+                f"base {display_sha(data.get('attempted_base'))} at "
+                f"{timestamp(data.get('attempted_at'))}"
+            )
 
 
 def display_sha(value: Any) -> str:

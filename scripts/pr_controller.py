@@ -4,19 +4,19 @@ from __future__ import annotations
 
 import dataclasses
 import subprocess
-import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from scripts.pr_assessment import GATE, MAIN, Blocked, clock, require_complete
+from scripts.pr_assessment import GATE, MAIN, REPOSITORY, Blocked, require_complete
 from scripts.pr_ci_window import LocalVerification, Verification
 from scripts.pr_follow_ups import Registry
+from scripts.pr_freshness import Freshness, eligible
 from scripts.pr_github import GitHub, GitHubError
 from scripts.pr_owner_auth import OwnerAuthority
 from scripts.pr_policy import GitTree, OwnerDecisions
-from scripts.pr_review import Review, read_review
+from scripts.pr_review import Review, fetch_head, read_review
 
 DETERMINISTIC = "Deterministic checks"
 ACTIONS_APP = 15368
@@ -29,9 +29,6 @@ class OwnerAuthorizationMode:
 
     app_id: int
     active: bool
-
-
-UPDATE_WAIT_SECONDS = 300
 
 
 @dataclasses.dataclass(frozen=True)
@@ -175,12 +172,13 @@ class Controller:
         authority: OwnerAuthorizationMode | None = None,
         local_ci: LocalVerification | None = None,
         observe_main: Callable[[str, bool], None] | None = None,
+        freshness: Freshness | None = None,
     ) -> None:
         self.read, self.writer = read, writer
         self.checks, self.registry, self.tree, self.owner = checks, registry, tree, owner
         self.active, self.local_ci = active, local_ci
         self.local_mode: bool | None = None
-        self.observe_main = observe_main
+        self.observe_main, self.freshness = observe_main, freshness
         self.authority = authority
         if authority is not None and authority.app_id == checks.app_id:
             raise ValueError("Owner authorization and delivery checks need distinct GitHub Apps")
@@ -298,48 +296,89 @@ class Controller:
             self.read.pages("/pulls", state="open", base=MAIN, sort="created", direction="asc")
         )
         live = self.enabled()
+        current, updated = self.reconcile_branches(pulls, base, self.active())
+        if updated:
+            return updated
         if live:
-            self.verify_rules()
-        ready, waiting = self.find_candidates(pulls, base, live)
+            self.local_mode = self.verify_rules()
+        for pull in current:
+            candidate = self.discover(pull, base, live)
+            if candidate and live:
+                return self.merge(candidate)
         if not live:
             return "Validated without merging (paused or shadow mode)."
-        for candidate in ready:
-            if candidate.current:
-                return self.merge(candidate)
-        if ready and not waiting:
-            return self.update(ready[0])
         return "No eligible merge or branch update."
 
-    def find_candidates(
-        self, pulls: list[dict[str, Any]], base: str, live: bool
-    ) -> tuple[list[Candidate], bool]:
-        ready = []
-        waiting = False
-        for listed in pulls:
+    def reconcile_branches(
+        self, listed_pulls: list[dict[str, Any]], base: str, live: bool
+    ) -> tuple[list[dict[str, Any]], str]:
+        current = []
+        queued = []
+        if self.freshness:
+            self.freshness.prune({str(pull["number"]) for pull in listed_pulls})
+        for listed in listed_pulls:
             pull = self.read.get(f"/pulls/{listed['number']}")
-            head = pull["head"]["sha"]
-            try:
-                self.cancel_native(pull)
-                candidate = self.evaluate(pull, base)
-                ready.append(candidate)
-                if candidate.current:
-                    self.publish_discovery_check(candidate, live)
-                elif self.pending_update(candidate):
-                    waiting = True
-                else:
-                    self.publish_gate(head, "BRANCH_BEHIND: waiting for a serialized branch update")
-            except Blocked as error:
-                message = str(error)
-                self.publish_gate(head, message)
-                waiting |= message.startswith(("CI_WAITING:", "GITHUB_PENDING:"))
-            except GitHubError:
-                self.publish_gate(
-                    head, "API_RETRY: GitHub request failed; reconciling on the next cycle"
-                )
-                raise
-            if live and ready and ready[-1].current:
-                break
-        return ready, waiting
+            if not self.freshness:
+                current.append(pull)
+                continue
+            state = self.branch_state(pull, base, live)
+            if state == "UPDATE_QUEUED":
+                queued.append(pull)
+            elif state in {"CURRENT", "UPDATED"}:
+                current.append(pull)
+        if queued and self.freshness and self.active():
+            rules = self.read.get(f"/rules/branches/{MAIN}")
+            if not {"pull_request", "update", "non_fast_forward"}.issubset(
+                rule["type"] for rule in rules
+            ):
+                raise Blocked("RULESET_NOT_ACTIVE: restore main branch protections before updating")
+            return current, self.freshness.update(queued[0], base, self.read, self.writer)
+        return current, ""
+
+    def branch_state(self, pull: dict[str, Any], base: str, live: bool) -> str:
+        assert self.freshness is not None
+        head = pull["head"]["sha"]
+        self.cancel_native(pull)
+        if not eligible(pull):
+            reason = "PR is closed, paused, or outside the repository's main delivery route."
+            self.freshness.record(pull, base, "HELD", reason)
+            self.publish_gate(head, f"PR_HELD: {reason}")
+            return "HELD"
+        fetch_head(self.read, self.tree, pull)
+        state = self.freshness.observe(pull, base, self.read, live)
+        if state not in {"CURRENT", "UPDATED"}:
+            self.publish_gate(head, f"{state}: branch freshness pending; see controller status.")
+        return state
+
+    def discover(self, pull: dict[str, Any], base: str, live: bool) -> Candidate | None:
+        head = pull["head"]["sha"]
+        try:
+            candidate = self.evaluate(pull, base)
+            if not candidate.current:
+                self.publish_gate(head, "BRANCH_BEHIND: current main is required")
+                return None
+            self.publish_discovery_check(candidate, live)
+        except Blocked as error:
+            self.publish_gate(head, str(error))
+            self.record_review(pull, str(error))
+            return None
+        except GitHubError:
+            self.publish_gate(
+                head, "API_RETRY: GitHub request failed; reconciling on the next cycle"
+            )
+            raise
+        self.record_review(pull, "REVIEW_VALID")
+        return candidate
+
+    def record_review(self, pull: dict[str, Any], message: str) -> None:
+        if self.freshness:
+            prefix = message.partition(":")[0]
+            state = prefix
+            if prefix.startswith(("SELF_REVIEW_", "REVIEW_REFRESH_", "RISK_MISMATCH")):
+                state = "AWAITING_NEW_ASSESSMENT"
+            elif prefix == "OWNER_APPROVAL_REQUIRED":
+                state = "AWAITING_OWNER_APPROVAL"
+            self.freshness.review_state(pull["number"], state)
 
     def publish_discovery_check(self, candidate: Candidate, live: bool) -> None:
         if not live and isinstance(candidate.ci, Verification):
@@ -356,21 +395,12 @@ class Controller:
         self.publish_gate(
             candidate.head,
             f"Assessment comment {candidate.assessment_id} applies to `{candidate.head}` "
-            f"against `{candidate.base}`. Issue synchronization passed. "
+            f"against `{candidate.base}`. "
+            f"[Exact PR diff](https://github.com/{REPOSITORY}/compare/"
+            f"{candidate.base}...{candidate.head}). Issue synchronization passed. "
             f"{verification} {candidate.authorization}",
             success=True,
         )
-
-    def pending_update(self, candidate: Candidate) -> bool:
-        latest = self.checks.latest(candidate.head)
-        return bool(
-            latest
-            and latest["output"]["summary"] == self.update_summary(candidate)
-            and time.time() - clock(latest["completed_at"]).timestamp() < UPDATE_WAIT_SECONDS
-        )
-
-    def update_summary(self, candidate: Candidate) -> str:
-        return f"UPDATE_REQUESTED: waiting for GitHub to integrate `{candidate.base}`"
 
     def refresh(self, candidate: Candidate) -> None:
         if not self.enabled() or self.base() != candidate.base:
@@ -384,16 +414,6 @@ class Controller:
         )
         if self.evaluate(pull, candidate.base) != candidate:
             raise Blocked("STALE_DECISION: the pull request or required evidence changed")
-
-    def update(self, candidate: Candidate) -> str:
-        self.refresh(candidate)
-        if self.pending_update(candidate):
-            return f"PR #{candidate.number} already has an update in flight."
-        self.publish_gate(candidate.head, self.update_summary(candidate))
-        self.writer.write(
-            "PUT", f"/pulls/{candidate.number}/update-branch", {"expected_head_sha": candidate.head}
-        )
-        return f"Requested the branch update for PR #{candidate.number}."
 
     def merge(self, candidate: Candidate) -> str:
         self.refresh(candidate)
