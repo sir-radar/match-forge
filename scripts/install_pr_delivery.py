@@ -7,22 +7,26 @@ import os
 import plistlib
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 from scripts.pr_assessment import REPOSITORY
+from scripts.pr_controller_ops import (
+    LABEL,
+    ControllerJobs,
+    Installation,
+    OpsError,
+    own_file,
+    trusted_job,
+)
 from scripts.pr_delivery import github, run
+from scripts.pr_main_sync import validate_primary
+from scripts.pr_service_state import exclusive
 
-LABEL = "com.matchforge.pr-delivery"
 SOURCE_FILES = (
     "scripts/__init__.py",
     ".github/scripts/classify_makefile.py",
     "scripts/ci_selection.py",
-    "scripts/pr_approval_ceremony.css",
-    "scripts/pr_approval_ceremony.js",
-    "scripts/pr_approval_html.py",
-    "scripts/pr_approval_http.py",
-    "scripts/pr_approval_runtime.py",
-    "scripts/pr_approval_view.py",
     "scripts/pr_assessment.py",
     "scripts/pr_ci_window.py",
     "scripts/pr_local_ci.py",
@@ -30,8 +34,11 @@ SOURCE_FILES = (
     "scripts/pr_follow_ups.py",
     "scripts/pr_github.py",
     "scripts/actions_attempt.py",
+    "scripts/pr_owner_auth.py",
     "scripts/pr_passkey.py",
     "scripts/pr_policy.py",
+    "scripts/pr_main_sync.py",
+    "scripts/pr_service_state.py",
     "scripts/pr_review.py",
     "scripts/pr_service.py",
     "scripts/release_operations.py",
@@ -41,38 +48,80 @@ SOURCE_FILES = (
 )
 
 
+def stage_source(directory: Path, sha: str) -> Path:
+    deployments = directory / "deployments"
+    deployments.mkdir(mode=0o700, exist_ok=True)
+    source = deployments / sha
+    with tempfile.TemporaryDirectory(dir=deployments) as temporary:
+        staging = Path(temporary) / sha
+        for relative in SOURCE_FILES:
+            file = staging / relative
+            file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            raw = subprocess.check_output(["git", "show", f"{sha}:{relative}"], timeout=30)
+            file.write_bytes(raw)
+            if source.exists():
+                installed = source / relative
+                if not own_file(installed, os.getuid()) or installed.read_bytes() != raw:
+                    raise OpsError(
+                        "Pinned source differs from GitHub main. Inspect installed files."
+                    )
+        if not source.exists():
+            staging.rename(source)
+    return source
+
+
 def install(
     directory: Path,
     release_state: Path,
     python: Path,
+    primary: Path,
+    legacy_drained: bool,
     ci_window: Path | None = None,
     bootstrap: str | None = None,
 ) -> None:
+    validate_primary(primary)
     if not (directory / "app.pem").is_file():
         raise ValueError("Finish the repository-scoped App installation first")
     sha = bootstrap or github(f"repos/{REPOSITORY}/git/ref/heads/main")["object"]["sha"]
     if not re.fullmatch("[0-9a-f]{40}", sha):
         raise ValueError("Install from an exact commit")
     run("git", "fetch", "origin", "main" if bootstrap is None else sha)
-    source = directory / "deployments" / sha
-    for relative in SOURCE_FILES:
-        file = source / relative
-        file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        raw = subprocess.check_output(["git", "show", f"{sha}:{relative}"], timeout=30)
-        file.write_bytes(raw)
+    jobs = ControllerJobs(os.getuid())
+    with exclusive(directory / "lifecycle.lock") as acquired:
+        if not acquired:
+            raise OpsError("Another controller lifecycle command is running.")
+        source = stage_source(directory, sha)
+        configure(
+            jobs, directory, release_state, python, primary, source, legacy_drained, ci_window
+        )
+
+
+def configure(
+    jobs: ControllerJobs,
+    directory: Path,
+    release_state: Path,
+    python: Path,
+    primary: Path,
+    source: Path,
+    legacy_drained: bool,
+    ci_window: Path | None = None,
+) -> None:
     log = directory / "service.log"
+    arguments = [
+        str(python),
+        "-m",
+        "scripts.pr_service",
+        "--state",
+        str(directory),
+        "--release-state",
+        str(release_state),
+        "--primary",
+        str(primary),
+        *(["--ci-window", str(ci_window)] if ci_window else []),
+    ]
     app = {
         "Label": LABEL,
-        "ProgramArguments": [
-            str(python),
-            "-m",
-            "scripts.pr_service",
-            "--state",
-            str(directory),
-            "--release-state",
-            str(release_state),
-            *(["--ci-window", str(ci_window)] if ci_window else []),
-        ],
+        "ProgramArguments": arguments,
         "WorkingDirectory": str(source),
         "RunAtLoad": True,
         "KeepAlive": True,
@@ -82,15 +131,49 @@ def install(
         "StandardErrorPath": str(log),
         "Umask": 0o077,
     }
-    launch = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
-    launch.parent.mkdir(parents=True, exist_ok=True)
-    launch.write_bytes(plistlib.dumps(app))
-    target = f"gui/{os.getuid()}"
-    present = subprocess.run(["launchctl", "print", f"{target}/{LABEL}"], capture_output=True)
-    if present.returncode == 0:
-        run("launchctl", "bootout", f"{target}/{LABEL}")
-    run("launchctl", "bootstrap", target, str(launch))
-    print(f"Installed {LABEL} from main {sha}.")
+    if not trusted_job(app, arguments, directory, source, primary, jobs.uid):
+        raise OpsError("Refusing to install an untrusted delivery LaunchAgent configuration.")
+    current = jobs.installation()
+    if current is not None and current.state != directory:
+        raise OpsError("Use the existing controller state directory for a pinned refresh.")
+    loaded = jobs.job().loaded
+    if loaded and current is None:
+        raise OpsError("A delivery job is loaded without its trusted plist. Inspect launchd first.")
+    disabled = jobs.disabled()
+    previous = jobs.plist.read_bytes() if current is not None else None
+    if current is not None:
+        jobs.unload(current, persist=False, legacy_drained=legacy_drained)
+    try:
+        replace_plist(jobs.plist, plistlib.dumps(app))
+        if not disabled:
+            jobs.start()
+    except (OpsError, OSError, subprocess.SubprocessError):
+        restore_launch_agent(jobs, previous, restart=loaded and not disabled)
+        raise
+    print(f"Installed {LABEL} from main {source.name} ({'disabled' if disabled else 'loaded'}).")
+    if not disabled:
+        jobs.verify_running(Installation(directory, source.name, primary))
+
+
+def restore_launch_agent(jobs: ControllerJobs, previous: bytes | None, *, restart: bool) -> None:
+    if jobs.job().loaded:
+        raise OpsError(
+            "Refresh failed with a job loaded. Inspect its pin and status before retrying."
+        )
+    if previous is None:
+        jobs.plist.unlink(missing_ok=True)
+        return
+    replace_plist(jobs.plist, previous)
+    if restart:
+        jobs.start()
+
+
+def replace_plist(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
+        candidate = Path(temporary) / path.name
+        candidate.write_bytes(data)
+        candidate.replace(path)
 
 
 def main() -> None:
@@ -99,19 +182,32 @@ def main() -> None:
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--release-state", type=Path, required=True)
     parser.add_argument("--python", type=Path, required=True)
+    parser.add_argument(
+        "--primary", type=Path, required=True, help="physical primary main worktree"
+    )
+    parser.add_argument(
+        "--legacy-drained",
+        action="store_true",
+        help="confirm a paused legacy controller has settled all GitHub mutations",
+    )
     parser.add_argument("--ci-window", type=Path)
     parser.add_argument(
         "--bootstrap-commit",
         help="Issue #393 bootstrap only: the locally verified PR head that adds local CI",
     )
     args = parser.parse_args()
-    install(
-        args.state.absolute(),
-        args.release_state.absolute(),
-        args.python.absolute(),
-        args.ci_window.absolute() if args.ci_window else None,
-        args.bootstrap_commit,
-    )
+    try:
+        install(
+            args.state.absolute(),
+            args.release_state.absolute(),
+            args.python.absolute(),
+            args.primary.absolute(),
+            args.legacy_drained,
+            args.ci_window.absolute() if args.ci_window else None,
+            args.bootstrap_commit,
+        )
+    except (OpsError, RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"Install failed: {error}\n")
 
 
 if __name__ == "__main__":
