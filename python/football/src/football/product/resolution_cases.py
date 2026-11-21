@@ -104,7 +104,8 @@ WITH RECURSIVE latest AS (
                                     AND d.provider_match_id>latest.provider_match_id))
         ORDER BY d.provider_code,d.provider_match_id,d.observed_at DESC,d.decision_id DESC LIMIT 1
     ) next
-), cases AS (
+), native AS MATERIALIZED (
+    -- Materialized so each native's status is computed once, not again per reference.
     SELECT 'fixture:'||provider_code||':'||provider_match_id AS case_key,'fixture' AS kind,
            provider_code AS provider,provider_match_id AS name,
            CASE WHEN disposition IN ('REVIEW_REQUIRED','CONTRADICTORY') AND EXISTS (
@@ -114,7 +115,8 @@ WITH RECURSIVE latest AS (
                         WHERE o.provider_code=latest.provider_code
                           AND o.provider_match_id=latest.provider_match_id
                           AND o.observed_at<=transaction_timestamp()
-                        ORDER BY o.observed_at DESC,o.observation_id DESC LIMIT 1) bound
+                        -- The index order; a tie-break column would sort every row.
+                        ORDER BY o.observed_at DESC LIMIT 1) bound
                     LEFT JOIN football.fixture_identity_resolutions dr
                       ON dr.member_fixture_id=bound.canonical_fixture_id AND dr.active
                      AND dr.resolution_status='DUPLICATE_RESOLVED'
@@ -130,6 +132,8 @@ WITH RECURSIVE latest AS (
            disposition AS recorded_status,reason,candidate_fixture_id AS fixture_id,
            source_snapshot_id,decision_id,observed_at
     FROM latest
+), cases AS (
+    SELECT * FROM native
     UNION ALL
     SELECT 'fixture_record:'||f.fixture_id,'fixture','',
            home.name||' vs '||away.name,
