@@ -1,6 +1,8 @@
 import json
 import ssl
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from http.client import HTTPSConnection
 from pathlib import Path
 from threading import Thread
@@ -9,6 +11,7 @@ from typing import Any
 import pytest
 
 from scripts.pr_approval_http import PATH, ApprovalHTTP, SessionCheck, SessionUnavailable
+from scripts.pr_approval_view import Snapshot
 from scripts.pr_passkey import Approvals
 from tests.test_pr_passkey import (
     NOW,
@@ -36,7 +39,10 @@ class TestView:
     __test__ = False
 
     def recent(self) -> list:
-        return []
+        return self.snapshot().reviews
+
+    def snapshot(self) -> Snapshot:
+        return Snapshot([])
 
     def current(self, _number: int) -> tuple:
         return {}, SCOPE
@@ -45,8 +51,7 @@ class TestView:
         return
 
 
-@pytest.fixture
-def transport(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def certificate(tmp_path: Path) -> tuple[Path, Path]:
     certificate = tmp_path / "localhost.crt"
     key = tmp_path / "localhost.key"
     config = tmp_path / "openssl.cnf"
@@ -75,6 +80,25 @@ def transport(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         capture_output=True,
     )
     key.chmod(0o600)
+    return certificate, key
+
+
+@contextmanager
+def serve(
+    tls: tuple[Path, Path], approvals: Approvals, view: Any, session: Any = owner_session
+) -> Iterator[tuple[int, ssl.SSLContext, Approvals]]:
+    with LocalHTTP(approvals, view, session, lambda: None, *tls, False) as service:
+        thread = Thread(target=service.serve_forever)
+        thread.start()
+        try:
+            yield service.server_port, ssl.create_default_context(cafile=tls[0]), approvals
+        finally:
+            service.shutdown()
+            thread.join()
+
+
+@pytest.fixture
+def transport(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     approvals = Approvals(
         tmp_path / "approvals.sqlite3",
         RP,
@@ -82,22 +106,8 @@ def transport(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
     register(approvals)
     monkeypatch.setattr("scripts.pr_approval_http.time.time", lambda: NOW)
-    with LocalHTTP(
-        approvals,
-        TestView(),
-        owner_session,
-        lambda: None,
-        certificate,
-        key,
-        False,
-    ) as service:
-        thread = Thread(target=service.serve_forever)
-        thread.start()
-        try:
-            yield service.server_port, ssl.create_default_context(cafile=certificate), approvals
-        finally:
-            service.shutdown()
-            thread.join()
+    with serve(certificate(tmp_path), approvals, TestView()) as running:
+        yield running
 
 
 def req(
@@ -162,19 +172,9 @@ def test_secure_transport_rechecks_the_review_and_stores_a_real_assertion(transp
 
 
 def test_a_session_cannot_enroll_or_approve_without_owner_evidence(transport: tuple) -> None:
-    status, registration, _ = req(transport, "register", {})
-    assert status == 200
-    assert (
-        req(
-            transport,
-            "enroll",
-            {
-                "nonce": registration["nonce"],
-                "signature": "owner session",
-            },
-        )[0]
-        == 409
-    )
+    # Admin-session enrollment was removed (Issue #430); only local pairing enrolls.
+    for action in ("register", "registration", "enroll"):
+        assert req(transport, action, {})[0] == 409
     assert (
         req(
             transport,
