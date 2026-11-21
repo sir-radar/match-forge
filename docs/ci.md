@@ -362,7 +362,9 @@ uv run --locked python -m scripts.install_pr_delivery --state "$delivery_state" 
 ```
 
 The installation copies code from the exact remote main commit into local state
-and runs it independently through `launchd`. Application releases do not refresh
+and runs it independently through `launchd`. The job keeps the installer's `PATH`
+without the active virtualenv's entries, so a task worktree's `.venv/bin` is
+never persisted. Application releases do not refresh
 this pin. Pass `--ci-window "$ci_window_state"` when installing or refreshing a
 controller that participates in the hosted CI switch. For upgrades, follow [Pinned controller refresh](git-delivery.md#pinned-controller-refresh).
 In shadow mode, exercise missing
