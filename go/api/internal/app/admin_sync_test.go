@@ -347,6 +347,51 @@ func TestCommandFailureRecordsCauseNotPostgresContext(t *testing.T) {
 	}
 }
 
+func TestExternalCollectionRangeReachesWorker(t *testing.T) {
+	args, err := providerSyncCommandArgs(SyncRequest{
+		Type: SyncExternalPredictions, Date: "2026-11-20", FromDate: "2026-11-19", ExternalSource: "freesoccertips_eu",
+	})
+	want := []string{".tools/bin/uv", "run", "python", "-m", "football.product.cli", "external-predictions",
+		"--date", "2026-11-20", "--from-date", "2026-11-19", "--source", "freesoccertips_eu"}
+	if err != nil || strings.Join(args, " ") != strings.Join(want, " ") {
+		t.Fatalf("command = %v, error = %v, want %v", args, err, want)
+	}
+}
+
+func TestExternalCollectionPinsDefaultEndDateInLagos(t *testing.T) {
+	now := time.Date(2026, time.November, 19, 23, 30, 0, 0, time.UTC)
+	request := SyncRequest{Type: SyncExternalPredictions, FromDate: "2026-11-19"}.withExternalCollectionEndDate(now)
+	if request.Date != "2026-11-20" || externalCollectionTimeout(request) != 6*time.Minute {
+		t.Fatalf("range = %s through %s, budget = %s", request.FromDate, request.Date, externalCollectionTimeout(request))
+	}
+}
+
+func TestExternalCollectionKeepsStructuredOutcome(t *testing.T) {
+	request := SyncRequest{Type: SyncExternalPredictions}
+	for _, tc := range []struct {
+		payload    string
+		wantStatus string
+		wantIssue  string
+	}{
+		{`{"status":"COMPLETED_WITH_ERRORS","failed_sources":0,"sources":[{"attempted":true,"error":"Unsupported selection (1)"}]}`,
+			"SUCCEEDED", ""},
+		{`{"status":"COMPLETED_WITH_ERRORS","failed_sources":1,"issue":"r2bet on 2026-11-20: Source publication failed"}`,
+			"FAILED", "r2bet on 2026-11-20: Source publication failed"},
+		{`{"status":"FAILED","sources":[{"attempted":true,"error":"The date could not be verified"}]}`,
+			"FAILED", "The date could not be verified"},
+	} {
+		summary, err := syncCommandSummary(tc.payload, errors.New("exit status 1"), nil)
+		if err != nil || summary["errors"] != nil {
+			t.Fatalf("summary = %v, err = %v", summary, err)
+		}
+		status, message := syncCompletion(summary, request)
+		if status != tc.wantStatus || (message == nil) != (tc.wantIssue == "") ||
+			(message != nil && *message != tc.wantIssue) {
+			t.Fatalf("completion = %v, %v for %s", status, message, tc.payload)
+		}
+	}
+}
+
 func TestSyncCompletionMarksPartialWorkflowFailed(t *testing.T) {
 	status, message := syncCompletion(map[string]interface{}{
 		"status":          "COMPLETED_WITH_ERRORS",

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "verify-external-collection-publication-migration",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify the collection accounting and capture evidence migration before an operator replays 19 and 20 November 2026.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261121032855"],
+      "depends_on": []
+    }
+  ]
+}

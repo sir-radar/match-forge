@@ -18,7 +18,7 @@ from scripts.pr_assessment import (
     require_complete,
     submitted_assessment,
 )
-from scripts.pr_controller import Candidate, Controller, deterministic_ci, required_rules
+from scripts.pr_controller import Controller, deterministic_ci, required_rules
 from scripts.pr_follow_ups import Registry
 from scripts.pr_github import GitHub
 from scripts.pr_policy import GitTree, OwnerDecisions, decision
@@ -373,28 +373,22 @@ def test_requirement_rejects_forged_gate_source_and_preserves_ci() -> None:
     required_rules(client, 123, 456)
 
 
-def test_priority_selects_current_pull_and_stale_waits_for_ci(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    stale = Candidate(1, HEAD, BASE, OTHER, 3, (10, 1), "ROUTINE")
-    current = Candidate(2, HEAD, BASE, BASE, 4, (11, 1), "ROUTINE")
+def test_branch_update_precedes_merge_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     api = FakeGitHub()
     client = cast(GitHub, api)
     controller = Controller(client, client, None, None, None, None, lambda: True)  # type: ignore[arg-type]
     monkeypatch.setattr(controller, "base", lambda: BASE)
     monkeypatch.setattr(controller, "enabled", lambda: True)
-    monkeypatch.setattr(controller, "checks", type("Checks", (), {"app_id": 7})())
     monkeypatch.setattr(controller, "tree", type("Tree", (), {"path": Path(".")})())
     monkeypatch.setattr(api, "git_fetch", lambda *_args: None, raising=False)
-    monkeypatch.setattr("scripts.pr_controller.required_rules", lambda *_args, **_kw: None)
-    monkeypatch.setattr(controller, "merge", lambda candidate: f"merge {candidate.number}")
-    monkeypatch.setattr(controller, "update", lambda candidate: f"update {candidate.number}")
-    monkeypatch.setattr(controller, "find_candidates", lambda *_args: ([stale, current], False))
-    assert controller.cycle() == "merge 2"
-    monkeypatch.setattr(controller, "find_candidates", lambda *_args: ([stale], True))
-    assert controller.cycle() == "No eligible merge or branch update."
-    monkeypatch.setattr(controller, "find_candidates", lambda *_args: ([stale], False))
-    assert controller.cycle() == "update 1"
+
+    def gated(*_args: Any) -> None:
+        pytest.fail("branch synchronization must not evaluate merge authorization")
+
+    monkeypatch.setattr(controller, "verify_rules", gated)
+    monkeypatch.setattr(controller, "discover", gated)
+    monkeypatch.setattr(controller, "reconcile_branches", lambda *_args: ([], "updated"))
+    assert controller.cycle() == "updated"
 
 
 @pytest.mark.parametrize("branch_base", [BASE, OTHER])

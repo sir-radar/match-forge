@@ -1491,7 +1491,10 @@ the full filtered population. See [reviewed bindings](cli.md#external-prediction
 Imports, result revisions and mapping changes enqueue settlement and validation
 work transactionally. The public-report worker applies the validation fence
 before comparisons. Pending corrections hide stale comparison and settlement
-outputs. Checkpointed retries preserve immutable selection and settlement history.
+outputs. A repeat capture or an association refresh preserves a terminal result.
+The same verified fixture or native result can append a revision when its
+settlement-relevant outcome or qualification changes. Checkpointed retries
+preserve immutable selection and settlement history.
 
 Settlement uses verified fixture identity and qualified results. It runs for
 fixtures with no MatchForge forecast. An exact provider ID can also use a
@@ -1718,8 +1721,10 @@ with the candidate set and reasons (`NEEDS_REVIEW` and `UNMATCHED` included)
 and the [evidence contract](../schemas/contracts/external-prediction-contextual-match-v1.schema.json).
 Fixture, alias, competition and resolution changes reopen affected open picks
 through the existing settlement queue. An owner review in the Resolution
-Center holds until a REVALIDATE. A revoked or superseded association appends a
-`PENDING` settlement revision.
+Center holds until a REVALIDATE. A revoked or superseded association keeps
+open picks pending and preserves any terminal result in settlement history.
+Current reads and performance require result evidence for the effective fixture
+or a result independently qualified by a verified native match.
 
 A contextual match settles only on a VERIFIED fixture under the existing
 result rules. It counts prospectively when the capture precedes kickoff with a
@@ -1840,6 +1845,30 @@ versions and published forecasts are preserved. Case exclusions name their exact
 accepted scope and never waive complete-data migration parity. Source-backed
 new-version reconstruction requires independent build approval and the existing
 dataset publisher, complete source lineage and unchanged historical cutoffs.
+
+Disputed results are durable Resolution Center cases (`result_review:<fixture_id>`,
+issue #392), listed in Missing Data → Missing results. The database opens one case
+per fixture when a provider's latest final contradicts the served score
+(`product_result_disputes`) or its durable final status differs (for example
+`FINISHED` against `AWARDED`), and appends a `DETECTED` revision only when those
+facts change. Agents and owners add official evidence as `REGISTERED` revisions:
+claims with authority, score basis (played, on-field at stoppage, awarded),
+finality, citations and missing proof. Revisions are append-only and
+content-addressed, so repeated scans, syncs and registrations add nothing.
+
+An owner who did not submit the evidence approves a final, checksummed official
+claim, rejects the evidence, keeps the hold, requests evidence or defers. Each
+decision is a `resolution_review_events` row bound to the evidence hash it
+reviewed; new evidence reopens the case, and evidence that returns to a decided
+state does not. Cases never change served scores, history eligibility, settlements
+or projections. While a case is open, or approved for a value other than the served
+score, `correct_stale_history` skips the fixture. Applying an approved different
+value is governed recovery under the G2 operating authorization (#376). Verified
+fixtures without a case keep their automatic paths, and an open case blocks no
+other fixture, merge or deployment. `python -m football.product.cli result-review` previews
+detection and seed registration (`config/result-review-seeds.json`) and rolls
+them back; `--apply` writes them and needs owner authorization on the operating
+database.
 
 Resolution Center parity rechecks use shared `READ_MODEL_PROJECTION` work and an
 immutable verification history. Current source/identity/dataset diagnostics run in

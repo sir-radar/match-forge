@@ -18,6 +18,8 @@ from jsonschema import Draft202012Validator
 from football.product.domain import map_external_market
 from football.product.external_prediction_sources import (
     Element,
+    PredictionGroups,
+    PredictionKey,
     _elements,
     _own_text,
     _text,
@@ -158,6 +160,8 @@ class Extraction:
     conflicts: int
     empty: bool
     next_page: str | None = None
+    conflict_keys: frozenset[PredictionKey] = frozenset()
+    outside_window: bool = False
 
     @property
     def passed(self) -> bool:
@@ -185,16 +189,36 @@ def _html_field(node: Element, selector: str) -> str:
     return items[0].attrs.get(attr, "") if attr else _text(items[0])
 
 
-def _html_rows(html: str, config: Config, target: date) -> tuple[list[dict[str, str]], bool, str]:
+def _date_text(config: Config, target: date) -> str:
+    return config["date_prefix"] + target.strftime(FORMAT[config["date_format"]])
+
+
+def _valid_date_text(value: str, config: Config) -> bool:
+    if not value.startswith(config["date_prefix"]):
+        return False
+    try:
+        parsed = datetime.strptime(
+            value.removeprefix(config["date_prefix"]), FORMAT[config["date_format"]]
+        ).date()
+    except ValueError:
+        return False
+    return value == _date_text(config, parsed)
+
+
+def _html_rows(
+    html: str, config: Config, target: date
+) -> tuple[list[dict[str, str]], bool, str, bool]:
     root = _tree(html)
     sections = _select(root, config["section"]) if config["section"] else [root]
     fields = config["fields"]
-    expected = config["date_prefix"] + target.strftime(FORMAT[config["date_format"]])
+    expected = _date_text(config, target)
     output: list[dict[str, str]] = []
+    other_sections = 0
     empty = False
     for section in sections:
         heading = _html_field(section, fields["date"])
-        if config["section"] and heading != expected:
+        if config["section"] and heading != expected and _valid_date_text(heading, config):
+            other_sections += 1
             continue
         rows = [
             node
@@ -205,7 +229,8 @@ def _html_rows(html: str, config: Config, target: date) -> tuple[list[dict[str, 
         output.extend(_html_records(rows, config, heading))
         empty |= bool(config["empty"] and _select(section, config["empty"]))
     next_page = _html_field(root, config["next_page"]) if config["next_page"] else ""
-    return output, empty, next_page
+    outside_window = bool(other_sections and other_sections == len(sections))
+    return output, empty, next_page, outside_window
 
 
 def _html_records(rows: list[Element], config: Config, heading: str) -> list[dict[str, str]]:
@@ -221,7 +246,13 @@ def _html_records(rows: list[Element], config: Config, heading: str) -> list[dic
             group = label
             continue
         if group.casefold() == "both teams to score":
-            values = {**values, "selection": "BTTS", "fixture": label, "group_pick": "true"}
+            values = {
+                **values,
+                "selection": "BTTS",
+                "fixture": label,
+                "group_pick": "true",
+                "original_selection": group,
+            }
         records.append(values)
     return records
 
@@ -320,15 +351,21 @@ def _prediction(
     target: date,
     page: str,
 ) -> ImportedPrediction:
-    expected = config["date_prefix"] + target.strftime(FORMAT[config["date_format"]])
+    expected = _date_text(config, target)
     if not values["date"]:
         raise ValueError("missing date")
     if values["date"] != expected:
-        raise ValueError("date mismatch")
+        raise ValueError("invalid date")
     home, away, selection = _fixture(values, config)
     if not home or not away or len(home) > 140 or len(away) > 140:
         raise ValueError("invalid fixture teams")
-    mapped = map_external_market(config["aliases"].get(selection, selection))
+    source_selection = config["aliases"].get(selection, selection)
+    # Deployed score-suffix mappings predate these explicit market labels.
+    if config["selection_format"] == "score_suffix":
+        source_selection = {"btts yes": "BTTS", "x2 dc": "X2"}.get(
+            source_selection.casefold(), source_selection
+        )
+    mapped = map_external_market(source_selection)
     if mapped is None:
         raise ValueError("unsupported market or selection")
     return ImportedPrediction(
@@ -340,6 +377,10 @@ def _prediction(
         away_team=away,
         market=mapped[0],
         selection=mapped[1],
+        original_selection=values.get(
+            "original_selection",
+            selection if config["selection_format"] == "match_cell" else values["selection"],
+        ),
         source_timezone=config["timezone"],
         fixture_reference_url=_same_origin_reference(page, values.get("reference", "")),
         kickoff_at=_kickoff(values.get("kickoff", ""), config["timezone"]),
@@ -366,16 +407,17 @@ def _kickoff(value: str, timezone: str) -> datetime | None:
 def extract(body: str, config: Config, target: date, page: str) -> Extraction:
     if len(body) > MAX_SAMPLE_BYTES:
         raise ValueError("Sample exceeds the response limit")
+    outside_window = False
     try:
         if config["engine"] == "html":
-            values, empty, next_page = _html_rows(body, config, target)
+            values, empty, next_page, outside_window = _html_rows(body, config, target)
         else:
             values, empty, next_page = _structured_rows(body, config)
     except (ElementTree.ParseError, RecursionError, csv.Error) as error:
         raise ValueError("Malformed source document") from error
     if len(values) > MAX_ROWS:
         raise ValueError("Sample exceeds the row limit")
-    return _normalize(values, config, target, page, empty, next_page)
+    return _normalize(values, config, target, page, empty, next_page, outside_window)
 
 
 def _normalize(
@@ -385,38 +427,29 @@ def _normalize(
     page: str,
     empty: bool,
     next_page: str,
+    outside_window: bool,
 ) -> Extraction:
-    rows: dict[tuple[str, str, str, str], ImportedPrediction] = {}
+    groups = PredictionGroups()
     rejected: dict[str, int] = {}
-    conflicted: set[tuple[str, str, str, str]] = set()
-    duplicates = 0
+    outside_rows = 0
+    expected = _date_text(config, target)
     for value in values:
+        if value["date"] != expected and _valid_date_text(value["date"], config):
+            outside_rows += 1
+            continue
         try:
-            prediction = _prediction(value, config, target, page)
+            groups.add(_prediction(value, config, target, page))
         except ValueError as error:
             message = str(error)
-            if message == "date mismatch":
-                # A page listing several days: the row belongs to another day's collection.
-                continue
             rejected[message] = rejected.get(message, 0) + 1
-            continue
-        key = (
-            prediction.competition,
-            prediction.home_team,
-            prediction.away_team,
-            prediction.market,
-        )
-        previous = rows.setdefault(key, prediction)
-        if previous.selection != prediction.selection:
-            conflicted.add(key)
-        elif previous is not prediction:
-            duplicates += 1
     return Extraction(
-        tuple(row for key, row in rows.items() if key not in conflicted),
-        len(values),
+        groups.accepted(),
+        len(values) - outside_rows,
         rejected,
-        duplicates,
-        len(conflicted),
+        groups.duplicates,
+        len(groups.conflicted),
         empty and not values,
         next_page or None,
+        frozenset(groups.conflicted),
+        outside_window or bool(values and outside_rows == len(values)),
     )

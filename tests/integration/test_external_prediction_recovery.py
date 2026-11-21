@@ -96,6 +96,69 @@ def test_result_corrections_return_to_an_earlier_state_without_rewriting_history
         assert settle(c) == 0
 
 
+def test_rebinding_to_a_different_fixture_cannot_change_a_final_settlement(report_database):
+    import os
+    import subprocess
+
+    replacement = uuid4()
+    with psycopg.connect(report_database) as c:
+        assert (
+            import_predictions(c, (selection(),), collected_at=datetime(2025, 1, 1, tzinfo=UTC))
+            == 1
+        )
+        assert settle(c) == 2
+        prediction, revision = c.execute(
+            """SELECT prediction_id,result_revision_id
+            FROM football.external_prediction_latest_results
+            JOIN football.external_predictions USING(prediction_id)
+            WHERE source_code='manual_import' AND settlement_state='WON'"""
+        ).fetchone()
+        c.execute(
+            """INSERT INTO football.matches(id,competition_id,season_id)
+            SELECT %s,competition_id,season_id FROM football.matches WHERE id=%s""",
+            (replacement, FIXTURE),
+        )
+        c.execute(
+            """INSERT INTO football.product_fixtures
+            (fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,status,home_score,
+             away_score,forecast_availability,updated_at,identity_status,result_score_basis)
+            SELECT %s,competition_id,home_team_id,away_team_id,kickoff_at+interval '2 hours',
+                'FINISHED',0,3,forecast_availability,updated_at,'VERIFIED','REGULATION_90'
+            FROM football.product_fixtures WHERE fixture_id=%s""",
+            (replacement, FIXTURE),
+        )
+        c.execute(
+            """UPDATE football.match_provider_mappings SET match_id=%s
+            WHERE match_id=%s AND provider_match_id='fixture-native'""",
+            (replacement, FIXTURE),
+        )
+        c.commit()
+        assert settle(c) == 0
+        assert c.execute(
+            """SELECT ep.effective_fixture_id,r.result_revision_id,r.settlement_state
+            FROM football.external_prediction_effective ep
+            JOIN football.external_prediction_latest_results r USING(prediction_id)
+            WHERE ep.prediction_id=%s""",
+            (prediction,),
+        ).fetchone() == (replacement, revision, "WON")
+    result = subprocess.run(
+        [
+            "go",
+            "test",
+            "./internal/app",
+            "-run",
+            "^TestExternalPredictionRebindDatabase$",
+            "-count=1",
+        ],
+        cwd="go/api",
+        env=os.environ | {"TEST_DATABASE_URL": report_database},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_late_import_uses_normal_report_worker_without_provider_sync(report_database):
     row = selection()
     with psycopg.connect(report_database) as c:
@@ -331,8 +394,7 @@ def test_native_mapping_failure_never_falls_back_to_team_names(report_database):
 def test_collection_records_failure_and_disabled_health_separately(report_database):
     from football.product.cli import _collection_status
     from football.product.external_prediction_sources import SourceCollection
-    from football.product.external_source_collection import _record_attempt
-    from football.product.external_source_jobs import read_source
+    from football.product.external_source_collection import CollectionAttempt, _record_attempt
 
     results = [
         SourceCollection(
@@ -347,8 +409,8 @@ def test_collection_records_failure_and_disabled_health_separately(report_databa
     ]
     with psycopg.connect(report_database) as c:
         for result in results:
-            source = read_source(c, result.source_code, approved=True)
-            _record_attempt(c, result, source, None, KICKOFF.date(), None, 0)
+            attempt = CollectionAttempt(result, KICKOFF.date(), observed_at=datetime.now(UTC))
+            _record_attempt(c, attempt, None, None, uuid4(), 0)
         assert _collection_status(results) == "FAILED"
         assert c.execute(
             "SELECT source_code,attempted,status FROM "
@@ -967,12 +1029,16 @@ def test_provider_only_late_import_and_manual_and_automatic_settlement_without_f
             (FIXTURE, PROVIDER, SNAPSHOT),
         )
         c.commit()
-        assert settle(c) == 2
+        assert settle(c) == 0
         assert c.execute(
             """SELECT count(*) FROM football.external_prediction_effective
                WHERE effective_fixture_id=%s""",
             (FIXTURE,),
         ).fetchone() == (2,)
+        assert c.execute(
+            """SELECT settlement_state,revision_sequence
+               FROM football.external_prediction_latest_results ORDER BY settlement_state"""
+        ).fetchall() == [("LOST", 1), ("WON", 2)]
         assert c.execute("SELECT count(*) FROM football.product_forecasts").fetchone() == (0,)
 
 
@@ -1091,12 +1157,47 @@ def test_recapture_enriches_r2bet_revision_and_holds_conflicting_reference(repor
             "SELECT to_jsonb(ep) FROM football.external_predictions ep WHERE prediction_id=%s",
             (prediction,),
         ).fetchall() == [(retained,)]
+        revision = c.execute(
+            """SELECT result_revision_id FROM football.external_prediction_latest_results
+            WHERE prediction_id=%s""",
+            (prediction,),
+        ).fetchone()
+        c.commit()
+        for minutes in (1, 2):
+            assert (
+                import_predictions(
+                    c,
+                    (enriched,),
+                    source_code="r2bet",
+                    collected_at=observed + timedelta(minutes=minutes),
+                )
+                == 0
+            )
+            assert settle(c) == 0
+        assert c.execute(
+            "SELECT count(*) FROM football.external_prediction_captures WHERE prediction_id=%s",
+            (prediction,),
+        ).fetchone() == (3,)
         c.commit()
         conflict = replace(
             enriched,
             fixture_reference_url="https://r2bet.com/index.php/match-details/456-free/home-vs-away",
         )
-        assert import_predictions(c, (conflict,), source_code="r2bet", collected_at=observed) == 0
+        assert (
+            import_predictions(
+                c, (conflict,), source_code="r2bet", collected_at=observed + timedelta(minutes=3)
+            )
+            == 0
+        )
+        assert settle(c) == 0
+        assert (
+            c.execute(
+                """SELECT result_revision_id FROM football.external_prediction_latest_results
+            WHERE prediction_id=%s AND settlement_state='WON'""",
+                (prediction,),
+            ).fetchone()
+            == revision
+        )
         audit = reconcile_external_predictions(c, datetime.now(UTC), audit_only=True)
         assert (
             next(item for item in audit["predictions"] if item["prediction_id"] == str(prediction))[
@@ -1390,24 +1491,56 @@ def test_managed_collection_respects_lifecycle_and_retries(
     reads = []
 
     def sample(source, day, today):
-        reads.append(source.code)
-        return Sample((row,), 1, {}, 0, 0, False, 1, 1, 500)
+        reads.append(source.version)
+        source_row = replace(row, original_selection={1: "Home win", 2: "1"}[source.version])
+        return Sample((source_row,), 1, {}, 0, 0, False, 1, 1, 500)
 
     monkeypatch.setattr("football.product.external_source_collection.sample_source", sample)
     monkeypatch.setenv("MATCHFORGE_SYNC_RUN_ID", "98d13040-ca19-4a1c-a465-3e0bbe293441")
     day = KICKOFF.date()
-    results, count = collect_registry(report_database, day, day, code)
-    assert count == 1 and results[0].status == "ENABLED"
-    assert collect_registry(report_database, day, day, code)[1] == 0
+    (first,) = collect_registry(report_database, day, day, code)
+    assert first.outcome.status == "ENABLED"
+    assert first.publication.inserted == first.publication.captures == 1
+    assert first.publication.existing == 0
+    (replay,) = collect_registry(report_database, day, day, code)
+    assert replay.observed_at == first.observed_at
+    assert replay.parsed == first.parsed
+    assert replay.publication == first.publication
     with psycopg.connect(report_database) as c:
+        c.execute(
+            """INSERT INTO football.external_source_versions
+            (source_code,version,configuration,origin) VALUES (%s,2,'{}','OWNER')""",
+            (code,),
+        )
+        c.execute(
+            "UPDATE football.external_source_settings SET approved_version=2 WHERE source_code=%s",
+            (code,),
+        )
+    monkeypatch.setenv("MATCHFORGE_SYNC_RUN_ID", "82ccefb1-2073-4c6b-b786-a2790b5aff8b")
+    (recapture,) = collect_registry(report_database, day, day, code)
+    assert recapture.publication.inserted == 0
+    assert recapture.publication.existing == recapture.publication.captures == 1
+    with psycopg.connect(report_database) as c:
+        assert c.execute(
+            """SELECT attempt.configuration_version,evidence.original_selection
+            FROM football.external_prediction_capture_evidence evidence
+            JOIN football.external_prediction_collection_attempts attempt
+              ON attempt.attempt_id=evidence.collection_attempt_id
+            WHERE attempt.source_code=%s ORDER BY attempt.configuration_version""",
+            (code,),
+        ).fetchall() == [(1, "Home win"), (2, "1")]
+        assert c.execute(
+            "SELECT count(*) FROM football.external_predictions WHERE source_code=%s",
+            (code,),
+        ).fetchone() == (1,)
         c.execute(
             "UPDATE football.external_source_settings SET lifecycle='PAUSED' WHERE source_code=%s",
             (code,),
         )
-    monkeypatch.setenv("MATCHFORGE_SYNC_RUN_ID", "82ccefb1-2073-4c6b-b786-a2790b5aff8b")
-    results, count = collect_registry(report_database, day, day, code)
-    assert count == 0 and results[0].status == "SOURCE_DISABLED"
-    assert reads == [code]
+    monkeypatch.setenv("MATCHFORGE_SYNC_RUN_ID", "d8efc5a6-3c95-4bd4-be9b-d4aacdddaa65")
+    (paused,) = collect_registry(report_database, day, day, code)
+    assert paused.outcome.status == "SOURCE_DISABLED" and paused.publication is None
+    assert reads == [1, 2]
 
 
 def test_bulk_collection_skips_a_claimed_or_locked_source(report_database, monkeypatch):
@@ -1438,21 +1571,28 @@ def test_bulk_collection_skips_a_claimed_or_locked_source(report_database, monke
 
     monkeypatch.setattr("football.product.external_source_collection.sample_source", sample)
     day = KICKOFF.date()
-    results, count = collect_registry(report_database, day, day, None)
-    statuses = {result.source_code: result.status for result in results}
-    assert statuses[code] == "SOURCE_BUSY" and statuses[other] == "ENABLED"
-    assert count == 1 and not entered.is_set()
+    results = {
+        result.outcome.source_code: result
+        for result in collect_registry(report_database, day, day, None)
+    }
+    assert results[code].outcome.status == "SOURCE_BUSY"
+    assert results[code].publication is None
+    assert results[other].outcome.status == "ENABLED"
+    assert results[other].publication.inserted == 1 and not entered.is_set()
 
     with ThreadPoolExecutor(max_workers=1) as workers:
         running = workers.submit(collect_registry, report_database, day, day, code)
         try:
             assert entered.wait(10), "collection never reached its source"
-            duplicate, count = collect_registry(report_database, day, day, code)
-            assert duplicate[0].status == "SOURCE_BUSY" and count == 0
-            assert collect_registry(report_database, day, day, other)[0][0].status == "ENABLED"
+            (duplicate,) = collect_registry(report_database, day, day, code)
+            assert duplicate.outcome.status == "SOURCE_BUSY" and duplicate.publication is None
+            (independent,) = collect_registry(report_database, day, day, other)
+            assert independent.outcome.status == "ENABLED"
+            assert independent.publication.inserted == 0 and independent.publication.existing == 1
         finally:
             release.set()
-        assert running.result(timeout=10)[1] == 1
+        (completed,) = running.result(timeout=10)
+        assert completed.publication.inserted == 1
     with psycopg.connect(report_database) as c:
         assert c.execute(
             "SELECT count(*) FROM football.external_predictions WHERE source_code=%s", (code,)

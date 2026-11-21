@@ -34,6 +34,7 @@ SOURCE_FILES = (
     "scripts/pr_local_ci.py",
     "scripts/pr_controller.py",
     "scripts/pr_follow_ups.py",
+    "scripts/pr_freshness.py",
     "scripts/pr_github.py",
     "scripts/actions_attempt.py",
     "scripts/pr_owner_auth.py",

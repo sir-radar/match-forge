@@ -188,6 +188,13 @@ local-ci:
 	@test -n "$(BASE)" -a -n "$(HEAD)" || { echo 'Set BASE and HEAD commit SHAs'; exit 2; }
 	@$(TOOL_ENV); uv run --locked python -m scripts.pr_local_ci --state "$(CI_WINDOW_STATE)" verify --source "$(GIT_COMMON_DIR)" $(if $(RERUN),--rerun) "$(BASE)" "$(HEAD)"
 
+# Advisory review checks use the existing CI selector and a disposable offline checkout.
+PR_REVIEW := $(TOOL_ENV); uv run --locked python -m scripts.pr_review_refresh --state "$(SHARED_LOCAL)/pr-review"
+.PHONY: pr-review-refresh pr-review-status
+pr-review-refresh pr-review-status:
+	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
+	@$(PR_REVIEW) $(if $(filter pr-review-status,$@),--status) "$(PR)"
+
 # Owner authorization (Issue #413; docs/ci.md, "Owner approvals"). Approval,
 # setup, activation and rollback need the owner's own interactive terminal.
 OWNER_CLI := $(TOOL_ENV); uv run --locked python -m scripts.pr_owner_cli --local "$(SHARED_LOCAL)"
@@ -333,7 +340,7 @@ all-data-sync: migrations-current
 	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); uv run python -m football.product.cli sync-all $(if $(DATE),--date $(DATE),) $(if $(FROM_DATE),--from-date $(FROM_DATE),) $(if $(HISTORY_CONCURRENCY),--history-concurrency $(HISTORY_CONCURRENCY),)
 
 external-predictions:
-	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); uv run python -m football.product.cli external-predictions $(if $(DATE),--date $(DATE),) $(if $(SOURCE),--source $(SOURCE),)
+	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); uv run python -m football.product.cli external-predictions $(if $(DATE),--date $(DATE),) $(if $(FROM_DATE),--from-date $(FROM_DATE),) $(if $(SOURCE),--source $(SOURCE),)
 
 # Turn the launchd operating services (release agent, API, web) off for good, or back on.
 services-stop:

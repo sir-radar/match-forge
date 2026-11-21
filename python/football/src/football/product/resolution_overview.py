@@ -180,11 +180,12 @@ def categories(s: dict[str, Any]) -> list[dict[str, Any]]:
         (
             "needs_attention",
             "Needs attention",
-            known("identity", "fixtures", "external"),
+            known("identity", "fixtures", "external", "results"),
             total(identity, "NEEDS_REVIEW", "CONTRADICTORY", "UNRESOLVED")
             + total(fixtures, "CONTRADICTORY", "REVIEW_REQUIRED", "NEEDS_REVIEW")
-            + total(external, "NEEDS_REVIEW", "UNMATCHED"),
-            "Open identity, fixture and prediction cases.",
+            + total(external, "NEEDS_REVIEW", "UNMATCHED")
+            + total(results, "NEEDS_ADMIN_REVIEW"),
+            "Open identity, fixture, prediction and disputed-result cases.",
         ),
         (
             "ready_for_review",
@@ -281,6 +282,15 @@ def priorities(s: dict[str, Any]) -> list[dict[str, Any]]:
             "Conflicting mappings",
             "Review conflicting mapping",
             "A provider entity points at more than one canonical identity.",
+        ),
+        (
+            1,
+            "results",
+            {"status": "NEEDS_ADMIN_REVIEW"},
+            total(results, "NEEDS_ADMIN_REVIEW"),
+            "Disputed official results",
+            "Review disputed result",
+            "Sources contradict a served result; automatic correction waits for a decision.",
         ),
         (
             1,

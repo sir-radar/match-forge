@@ -151,6 +151,14 @@ Data Sync and Live Sync read these Admin endpoints (fields in
   `configuration.pitchapi_live_enabled` and PitchAPI's `live_snapshots`
   report PitchAPI live snapshot polling; an older API without the switch reads
   as off.
+- `POST /v1/admin/sync/external-predictions` accepts `date` alone or an inclusive
+  `from_date` to `date` range. If only `from_date` is supplied, the API records the
+  current Lagos date as the end date for this run and its retries. The run summary
+  includes source/date outcomes, detected and accepted rows, rejection reasons,
+  existing and inserted predictions, and captures. The existing run status
+  stays `SUCCEEDED` for completed extraction warnings and `FAILED` when any
+  source/date has an operational failure. `ALL_DATA` nests collection under
+  `summary.external_predictions`.
 - `GET /v1/admin/external-settlement/preview` and
   `POST /v1/admin/sync/settle-external-predictions` take the same optional
   `from_date`, `date` and `source` scope. Manual and automatic settlement share

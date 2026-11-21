@@ -379,9 +379,23 @@ through the existing correction owner. See [identity rules](architecture.md#iden
 ## External prediction bindings
 
 `make external-predictions DATE=YYYY-MM-DD` runs enabled sources independently.
-Use `SOURCE=<source>` to select one. The optional
-`MVP_EXTERNAL_PREDICTIONS_IMPORT_FILE` uses the append-only manual import path.
-A requested date outside the published window can produce `NO_DATE_PAGE`.
+Add `FROM_DATE=YYYY-MM-DD` to collect an inclusive range, or `SOURCE=<source>`
+to target one source. The optional `MVP_EXTERNAL_PREDICTIONS_IMPORT_FILE` uses
+the append-only manual import path and accepts no collection range.
+
+Each source/date attempt reports its configuration, accepted rows, known
+rejections and publication counts. `NO_DATE_PAGE` identifies a date outside a
+source's published window. `NOT_YET_PUBLISHED` records a source notice that picks
+are pending. A partial extraction retains independent accepted picks and
+reports the source's reasons. An operational failure returns a nonzero exit
+code and leaves successful source/date transactions committed. Zero new
+revisions is a normal outcome when all accepted predictions already exist.
+
+Automated captures link to the source/date attempt and retain the original
+selection text when the adapter extracts it. Repeat observations can add
+captures to the same revision. The capture timestamp records observation, and
+the source date identifies the published prediction page or section.
+
 The repository timer specifies 06:00 Africa/Lagos. Verify installation and
 alert delivery on the operating host separately.
 
