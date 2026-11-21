@@ -15,6 +15,7 @@ from webauthn.helpers import base64url_to_bytes
 
 from scripts import pr_owner_enroll
 from scripts.pr_approval_http import SessionUnavailable
+from scripts.pr_approval_view import ReviewsUnavailable
 from scripts.pr_github import GitHubError
 from scripts.pr_owner_cli import OwnerError, Paths
 from scripts.pr_owner_enroll import Enrollment, Service, ServiceDown
@@ -205,6 +206,9 @@ class GitHubDown:
 
     def recent(self) -> list:
         raise GitHubError(0, "GitHub unreachable")
+
+    def snapshot(self) -> Any:
+        raise ReviewsUnavailable("GitHub could not be reached (connection timed out or failed).")
 
     def current(self, _number: int) -> tuple:
         raise GitHubError(0, "GitHub unreachable")
@@ -642,7 +646,7 @@ def test_admin_passkey_page_renders_while_github_is_down(tmp_path: Path, store: 
         server.server_close()
         thread.join()
     assert reply.status == 200
-    assert "GitHub cannot be reached" in html and "make owner-auth-enroll" in html
+    assert "GitHub could not be reached" in html and "make owner-auth-enroll" in html
     assert "No assessed high-risk" not in html
 
 

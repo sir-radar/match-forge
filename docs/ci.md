@@ -386,6 +386,15 @@ There is one policy, `scripts/pr_owner_auth.py`, with two ways in:
   `http://127.0.0.1:3000/admin/approvals`, follow **Review changes** to the
   protected `https://localhost:8443` page, check the title, head and live
   main SHAs, files and assessment, then approve, reject or defer.
+  Admin and the protected page are different hosts, so the browser never
+  sends Admin's session cookie there. **Review changes** and **Manage
+  owner passkeys** ask Admin's server to trade the unlocked session for a
+  single-use code valid for 60 seconds; the protected page redeems it,
+  re-verifies the session with the API and keeps it in its own host-only
+  `__Host-` cookie (Secure, HttpOnly, SameSite=Strict) until the session
+  expires. Opening the protected address directly cannot sign you in.
+  Passkey enrollment does not use this session; it runs from your terminal
+  with `make owner-auth-enroll`.
 - **`make owner-approve PR=<number>`** (or `make owner-reject PR=<number>`)
   in your own terminal. It reads the live PR, shows the same scope, asks
   you to type the PR number, signs with your passphrase- or
@@ -432,7 +441,8 @@ command after any interruption. It stops and names the step that needs you:
 4. Activation. When any routine PR shows a passing
    `MatchForge Owner Authorization` check from the new App, run
    `make owner-auth-setup ACTIVATE=1`. It refuses to run until
-   `make owner-auth-enroll` has finished its final Touch ID check. It pauses delivery, adds that check,
+   `make owner-auth-enroll` has finished its final Touch ID check. It
+   pauses delivery, adds that check,
    pinned to the App, to the strict **Protect main** ruleset, reads it back,
    switches the delivery controller to require it and resumes.
 
@@ -482,6 +492,13 @@ on a two-minute challenge bound to the scope and a single-use nonce.
 - GitHub outage or rate limit: `make owner-approve` retries publication
   briefly and otherwise says nothing was approved. The authority keeps the
   required check failing until it can verify; nothing merges meanwhile.
+  The protected page waits at most six seconds for GitHub, retries once in
+  the background, then names the cause (timeout, refused App credentials,
+  rate limit) and shows the last queue read in the past ten minutes, or
+  none. Passkey enrollment, listing and removal stay available through
+  `make owner-auth-enroll`, `make owner-auth-passkeys` and
+  `make owner-auth-revoke`. PR decisions always
+  read GitHub live and fail closed with *No decision was recorded*.
 - Admin → Approvals names an unlock failure. *Owner session expired* or
   *did not accept this owner session*: select **Load approvals** and enter
   the owner credential; no reload is needed. *Not configured on the API*:

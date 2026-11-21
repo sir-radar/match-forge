@@ -48,10 +48,14 @@ function unwrap<T>(result: AdminResult<T>): T {
 }
 
 export const APPROVAL_STATUS_URL = "https://localhost:8443/admin/approvals/status";
+export const APPROVAL_HANDOFF_URL = "https://localhost:8443/admin/approvals/handoff";
+export const APPROVAL_SESSION_URL = "https://localhost:8443/admin/approvals/session";
+
+type ApprovalFailure = "locked" | "expired" | "rejected" | "verifier" | "unconfigured" | "untrusted" | "unavailable" | "github";
 
 export type ApprovalStatusResult =
   | { kind: "ok"; body: unknown }
-  | { kind: "locked" | "expired" | "rejected" | "verifier" | "unconfigured" | "untrusted" | "unavailable" };
+  | { kind: ApprovalFailure; detail?: string };
 
 const TLS_TRUST = /CERT|SELF_SIGNED|UNABLE_TO_(GET|VERIFY)|ERR_TLS/;
 
@@ -69,14 +73,58 @@ export async function adminApprovalStatus(ownerSession: string | undefined, expi
       headers: { Accept: "application/json", [OWNER_SESSION_HEADER]: ownerSession },
     });
   } catch (error) {
-    const code = String((error as { cause?: { code?: unknown } })?.cause?.code ?? "");
-    if (code === "ECONNREFUSED") return { kind: "unconfigured" };
-    return { kind: TLS_TRUST.test(code) ? "untrusted" : "unavailable" };
+    return { kind: transportFailure(error) };
+  }
+  const body: unknown = await response.json().catch(() => null);
+  if (response.ok) return { kind: "ok", body };
+  return serviceFailure(response.status, body);
+}
+
+function transportFailure(error: unknown): ApprovalFailure {
+  const code = String((error as { cause?: { code?: unknown } })?.cause?.code ?? "");
+  if (code === "ECONNREFUSED") return "unconfigured";
+  return TLS_TRUST.test(code) ? "untrusted" : "unavailable";
+}
+
+// The protected origin returns sanitized, owner-facing reasons. Only the
+// GitHub reason is passed through, and only as plain bounded text.
+function serviceFailure(status: number, body: unknown): { kind: ApprovalFailure; detail?: string } {
+  const value = body && typeof body === "object" ? body as Record<string, unknown> : {};
+  if (status === 403) return { kind: "rejected" };
+  if (value.code === "session_verifier_unavailable") return { kind: "verifier" };
+  if (value.code === "github_unavailable") {
+    const detail = typeof value.error === "string" ? value.error.slice(0, 300) : undefined;
+    return detail ? { kind: "github", detail } : { kind: "github" };
+  }
+  return { kind: "unavailable" };
+}
+
+export type ApprovalHandoffResult = { kind: "ok"; location: string } | { kind: ApprovalFailure };
+
+// Admin (http://127.0.0.1:3000) and the protected origin (https://localhost:8443)
+// are different hosts, so the browser never sends Admin's HttpOnly cookie there.
+// Admin's server trades the session for a single-use, 60-second code that the
+// browser redeems on the protected origin, which then sets its own cookie.
+export async function adminApprovalHandoff(ownerSession: string | undefined, pr?: number): Promise<ApprovalHandoffResult> {
+  if (!ownerSession) return { kind: "locked" };
+  let response: Response;
+  try {
+    response = await fetch(APPROVAL_HANDOFF_URL, {
+      method: "POST",
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+      headers: { Accept: "application/json", [OWNER_SESSION_HEADER]: ownerSession },
+    });
+  } catch (error) {
+    return { kind: transportFailure(error) };
   }
   const body: unknown = await response.json().catch(() => null);
   const code = body && typeof body === "object" && "code" in body ? body.code : undefined;
-  if (response.ok) return { kind: "ok", body };
-  if (response.status === 403) return { kind: "rejected" };
-  if (code === "session_verifier_unavailable") return { kind: "verifier" };
-  return { kind: "unavailable" };
+  if (response.ok && typeof code === "string" && /^[0-9a-f]{64}$/.test(code)) {
+    const query = new URLSearchParams({ code });
+    if (pr !== undefined) query.set("pr", String(pr));
+    return { kind: "ok", location: `${APPROVAL_SESSION_URL}?${query}` };
+  }
+  return { kind: serviceFailure(response.status, body).kind };
 }

@@ -31,7 +31,7 @@ from typing import Any
 from webauthn.helpers import base64url_to_bytes
 
 from scripts.pr_approval_http import ApprovalHTTP, SessionCheck
-from scripts.pr_approval_view import ApprovalView
+from scripts.pr_approval_view import AppNotInstalled, ApprovalView
 from scripts.pr_assessment import MAIN, Blocked
 from scripts.pr_controller import INDEPENDENT_GATE, Checks
 from scripts.pr_github import CHECKS, App, GitHub, GitHubError, private_file
@@ -135,7 +135,7 @@ class Authority:
 
     def github(self) -> App:
         if self.app is None:
-            raise RuntimeError(
+            raise AppNotInstalled(
                 "Owner Authorization App is not installed yet; local enrollment is available"
             )
         return self.app
