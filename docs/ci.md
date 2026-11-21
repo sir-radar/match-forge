@@ -60,6 +60,11 @@ Its result is named `Scheduled verification`.
 
 ## Autonomous PR delivery
 
+> Retired for merging on 21 November 2026: the owner merges in GitHub and no
+> controller check, owner authorization or CI window is required. See
+> [Merging](git-delivery.md#merging). The sections below describe the retired
+> tooling and do not gate merges.
+
 The [local delivery service](../scripts/pr_service.py) uses a private GitHub
 App installed only on MatchForge. The PEM is owner-only under
 `.local/pr-delivery/`, outside Git and GitHub Actions. The service mints
