@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "ADDITIVE_MIGRATION", "previous_build_compatible": true, "reason": "Nullable attempt accounting and a capture evidence table require no backfill. Previous builds can still insert attempts and captures."}
+-- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Nullable attempt accounting, whose publication CHECK accepts only JSON objects, and a capture evidence table require no backfill. Previous builds never write the new columns and can still insert attempts and captures."}
 -- +goose Up
 ALTER TABLE football.external_prediction_collection_attempts
     ADD COLUMN publication jsonb CHECK (jsonb_typeof(publication) = 'object'),
