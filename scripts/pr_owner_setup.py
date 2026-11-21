@@ -19,10 +19,13 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
+import hashlib
 import html
 import http.server
 import json
 import os
+import re
 import secrets
 import shutil
 import ssl
@@ -52,6 +55,14 @@ STATE = ROOT / "state"
 CODE = ROOT / "code"
 RUNTIME = ROOT / "runtime"
 PUBLIC_CERT = ROOT / "localhost.crt"
+TLS_CERT = STATE / "localhost.crt"
+TLS_KEY = STATE / "localhost.key"
+TLS_SUBJECT = "/CN=localhost/O=MatchForge Owner Authorization"
+TLS_SUBJECT_TEXT = "CN=localhost, O=MatchForge Owner Authorization"
+TLS_DAYS = 397
+TLS_RENEW_SECONDS = 30 * 86400
+SYSTEM_KEYCHAIN = "/Library/Keychains/System.keychain"
+OPENSSL = "/usr/bin/openssl"
 PLIST = Path("/Library/LaunchDaemons") / f"{LABEL}.plist"
 ORIGIN = "https://localhost:8443"
 DELIVERY_LABEL = "com.matchforge.pr-delivery"
@@ -210,6 +221,214 @@ def delivery_pin(paths: Paths) -> dict[str, Any] | None:
     return dict(json.loads(path.read_text())) if path.is_file() else None
 
 
+# -- localhost TLS --------------------------------------------------------
+#
+# A self-signed, CA:FALSE leaf for `localhost` only. It cannot sign anything,
+# so trusting it adds no issuing authority; the System keychain trust is
+# limited to the SSL policy and the `localhost` name. The private key stays
+# in the service state; only public material is read from it. The key is a
+# named-curve P-256 key: macOS rejects keys with explicit EC parameters,
+# which `/usr/bin/openssl req -newkey ec -pkeyopt ...` (LibreSSL) writes
+# (Issue #425).
+
+
+@dataclass(frozen=True)
+class TlsIdentity:
+    pem: str
+    text: str
+    cert_public: str
+    key_public: str
+    fresh: bool
+
+
+def openssl_x509(certificate: str, *args: str) -> subprocess.CompletedProcess[str]:
+    return sh(OPENSSL, "x509", "-noout", *args, check=False, input=certificate)
+
+
+def service_tls() -> TlsIdentity | None:
+    """The service's certificate with the public half of its private key."""
+    try:
+        certificate = as_service("/bin/cat", str(TLS_CERT))
+        key_public = as_service(OPENSSL, "pkey", "-pubout", "-in", str(TLS_KEY))
+    except OwnerError:
+        return None
+    return TlsIdentity(
+        pem=certificate,
+        text=openssl_x509(certificate, "-text", "-certopt", "no_sigdump,no_serial").stdout,
+        cert_public=openssl_x509(certificate, "-pubkey").stdout,
+        key_public=key_public,
+        fresh=openssl_x509(certificate, "-checkend", str(TLS_RENEW_SECONDS)).returncode == 0,
+    )
+
+
+def tls_generate_script() -> str:
+    """Write a new pair beside the old one, then move it in, key first."""
+    key, cert = f"{TLS_KEY}.new", f"{TLS_CERT}.new"
+    return (
+        f"set -e; umask 077; rm -f {key} {cert}; "
+        f"{OPENSSL} ecparam -name prime256v1 -param_enc named_curve -genkey -noout -out {key}; "
+        f"{OPENSSL} req -new -x509 -key {key} -sha256 -days {TLS_DAYS} "
+        f"-subj '{TLS_SUBJECT}' -addext subjectAltName=DNS:localhost "
+        "-addext basicConstraints=critical,CA:FALSE "
+        "-addext keyUsage=critical,digitalSignature "
+        f"-addext extendedKeyUsage=serverAuth -out {cert}; "
+        f"mv -f {key} {TLS_KEY}; mv -f {cert} {TLS_CERT}"
+    )
+
+
+def _extension(text: str, name: str) -> str | None:
+    lines = [line.strip() for line in text.splitlines()]
+    for index, line in enumerate(lines[:-1]):
+        if line.split(": critical")[0].rstrip(":") == name:
+            return lines[index + 1]
+    return None
+
+
+def _field(text: str, name: str) -> str | None:
+    for line in text.splitlines():
+        if line.strip().startswith(f"{name}:"):
+            return re.sub(r"\s*=\s*", "=", line.split(":", 1)[1].strip())
+    return None
+
+
+def tls_problems(identity: TlsIdentity) -> list[str]:
+    """Why this identity cannot serve https://localhost; empty when it can."""
+    text = identity.text
+    problems = []
+    subject = _field(text, "Subject")
+    if subject != TLS_SUBJECT_TEXT or _field(text, "Issuer") != subject:
+        problems.append(f"subject is {subject!r}, expected self-signed {TLS_SUBJECT_TEXT!r}")
+    if "ASN1 OID: prime256v1" not in text or "Field Type:" in text:
+        problems.append("key is not a named-curve P-256 key (macOS rejects explicit parameters)")
+    public = identity.cert_public.strip()
+    if not public.startswith("-----BEGIN PUBLIC KEY-----") or public != identity.key_public.strip():
+        problems.append("private key does not match the certificate")
+    for name, expected in (
+        ("X509v3 Subject Alternative Name", "DNS:localhost"),
+        ("X509v3 Basic Constraints", "CA:FALSE"),
+        ("X509v3 Key Usage", "Digital Signature"),
+        ("X509v3 Extended Key Usage", "TLS Web Server Authentication"),
+    ):
+        found = _extension(text, name)
+        if found != expected:
+            problems.append(f"{name} is {found or 'missing'}, expected {expected}")
+    if "Signature Algorithm: ecdsa-with-SHA256" not in text:
+        problems.append("signature algorithm is not ecdsa-with-SHA256")
+    if not identity.fresh:
+        problems.append("certificate expires within 30 days")
+    return problems
+
+
+def tls_fingerprint(certificate: str, algorithm: str = "sha256") -> str:
+    digest = hashlib.new(algorithm, ssl.PEM_cert_to_DER_cert(certificate)).hexdigest()
+    return (
+        digest.upper()
+        if algorithm == "sha1"
+        else ":".join(digest[i : i + 2].upper() for i in range(0, len(digest), 2))
+    )
+
+
+def tls_rejected_by_macos(certificate: str) -> str:
+    """Pre-flight with the certificate as an explicit, temporary anchor.
+
+    This only proves macOS can parse and evaluate the certificate for SSL to
+    localhost. It changes no trust; `tls_trusted` decides the real result.
+    """
+    with tempfile.TemporaryDirectory(prefix="matchforge-tls-") as work:
+        path = Path(work) / "localhost.crt"
+        path.write_text(certificate)
+        probe = sh(
+            "security",
+            "verify-cert",
+            "-c",
+            str(path),
+            "-r",
+            str(path),
+            "-p",
+            "ssl",
+            "-s",
+            "localhost",
+            check=False,
+        )
+    if probe.returncode == 0:
+        return ""
+    lines = [
+        line.strip()
+        for line in (probe.stderr + "\n" + probe.stdout).splitlines()
+        if line.strip().strip("-")
+    ]
+    return lines[0] if lines else f"security verify-cert exited {probe.returncode}"
+
+
+def tls_trusted(path: Path) -> bool:
+    """Trusted for SSL to localhost through the keychains, with no explicit anchor."""
+    probe = sh(
+        "security", "verify-cert", "-c", str(path), "-p", "ssl", "-s", "localhost", check=False
+    )
+    return probe.returncode == 0
+
+
+def tls_trust_command() -> tuple[str, ...]:
+    return (
+        "security",
+        "add-trusted-cert",
+        "-d",
+        "-r",
+        "trustRoot",
+        "-p",
+        "ssl",
+        "-s",
+        "localhost",
+        "-k",
+        SYSTEM_KEYCHAIN,
+        str(PUBLIC_CERT),
+    )
+
+
+def tls_check_commands() -> str:
+    return (
+        "Check without changing anything:\n"
+        f"  {OPENSSL} x509 -in {PUBLIC_CERT} -noout -text -fingerprint -sha256\n"
+        f"  security verify-cert -c {PUBLIC_CERT} -p ssl -s localhost\n"
+        f"  security find-certificate -a -Z -c localhost {SYSTEM_KEYCHAIN}\n"
+        "  security dump-trust-settings -d"
+    )
+
+
+def stale_tls_certificates(current: str) -> list[tuple[str, str]]:
+    """Earlier MatchForge localhost certificates in the System keychain, with SHA-1."""
+    listing = sh(
+        "security",
+        "find-certificate",
+        "-a",
+        "-p",
+        "-c",
+        "localhost",
+        SYSTEM_KEYCHAIN,
+        check=False,
+    ).stdout
+    keep = tls_fingerprint(current)
+    stale = []
+    for pem in re.findall(
+        r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----\n?", listing, re.S
+    ):
+        if tls_fingerprint(pem) == keep:
+            continue
+        subject = _field(openssl_x509(pem, "-text", "-certopt", "no_sigdump").stdout, "Subject")
+        if subject == TLS_SUBJECT_TEXT:
+            stale.append((pem, tls_fingerprint(pem, "sha1")))
+    return stale
+
+
+def remove_tls_certificate(certificate: str, sha1: str) -> None:
+    with tempfile.TemporaryDirectory(prefix="matchforge-tls-") as work:
+        path = Path(work) / "stale.crt"
+        path.write_text(certificate)
+        with contextlib.suppress(OwnerError):  # never trusted, or trust already removed
+            sudo("security", "remove-trusted-cert", "-d", str(path))
+    sudo("security", "delete-certificate", "-Z", sha1, SYSTEM_KEYCHAIN)
+
+
 # -- doctor ---------------------------------------------------------------
 
 
@@ -275,6 +494,16 @@ def doctor(paths: Paths) -> list[Finding]:
         if code
         else f"{ORIGIN} unreachable or certificate not trusted",
     )
+    if PUBLIC_CERT.is_file():
+        trusted = tls_trusted(PUBLIC_CERT)
+        add(
+            OK if trusted else FAIL,
+            "tls",
+            f"{PUBLIC_CERT} (SHA-256 {tls_fingerprint(PUBLIC_CERT.read_text())}) "
+            + ("trusted for TLS to localhost" if trusted else "not trusted for TLS to localhost"),
+        )
+    else:
+        add(INFO, "tls", f"{PUBLIC_CERT} not installed yet")
     pin = delivery_pin(paths)
     add(
         OK if pin else INFO,
@@ -526,60 +755,68 @@ class Setup:
         )
 
     def tls_ready(self) -> bool:
-        try:
-            as_service(
-                "/usr/bin/openssl",
-                "x509",
-                "-checkend",
-                str(30 * 86400),
-                "-noout",
-                "-in",
-                str(STATE / "localhost.crt"),
-            )
-        except OwnerError:
-            return False
+        identity = service_tls()
         return (
-            PUBLIC_CERT.is_file()
-            and sh(
-                "security",
-                "verify-cert",
-                "-c",
-                str(PUBLIC_CERT),
-                "-p",
-                "ssl",
-                "-s",
-                "localhost",
-                check=False,
-            ).returncode
-            == 0
+            identity is not None
+            and not tls_problems(identity)
+            and PUBLIC_CERT.is_file()
+            and PUBLIC_CERT.read_text() == identity.pem
+            and tls_trusted(PUBLIC_CERT)
+            and not stale_tls_certificates(identity.pem)
         )
 
     def install_tls(self) -> None:
-        as_service(
-            "/bin/sh",
-            "-c",
-            "umask 077; /usr/bin/openssl req -x509 -newkey ec "
-            "-pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 397 -subj /CN=localhost "
-            "-addext subjectAltName=DNS:localhost -addext extendedKeyUsage=serverAuth "
-            "-addext basicConstraints=critical,CA:FALSE "
-            f"-keyout {STATE / 'localhost.key'} -out {STATE / 'localhost.crt'} 2>/dev/null",
-        )
-        certificate = as_service("/bin/cat", str(STATE / "localhost.crt"))
-        sudo("tee", str(PUBLIC_CERT), input_text=certificate)
-        sudo("chmod", "644", str(PUBLIC_CERT))
-        print("    Trusting the localhost certificate for TLS in the System keychain.")
-        sudo(
-            "security",
-            "add-trusted-cert",
-            "-d",
-            "-r",
-            "trustAsRoot",
-            "-p",
-            "ssl",
-            "-k",
-            "/Library/Keychains/System.keychain",
-            str(PUBLIC_CERT),
-        )
+        """Resumable: reuse a valid identity, trust it once, then drop superseded ones.
+
+        Generation and macOS acceptance are checked before anything touches the
+        System keychain, so a bad certificate never reaches it. A working
+        identity is never regenerated, so a retry cannot strand earlier trust.
+        """
+        identity = service_tls()
+        problems = tls_problems(identity) if identity else ["no certificate and key yet"]
+        if identity is None or problems:
+            print(f"    Creating a new localhost TLS identity ({'; '.join(problems)}).")
+            as_service("/bin/sh", "-c", tls_generate_script())
+            identity = service_tls()
+            problems = tls_problems(identity) if identity else ["no certificate and key written"]
+            if identity is None or problems:
+                raise OwnerError(
+                    "localhost TLS certificate generation failed: "
+                    f"{'; '.join(problems)}. Nothing was added to the System keychain."
+                )
+        else:
+            print("    Reusing the existing localhost TLS identity.")
+        fingerprint = tls_fingerprint(identity.pem)
+        rejected = tls_rejected_by_macos(identity.pem)
+        if rejected:
+            raise OwnerError(
+                f"macOS does not accept the localhost certificate (SHA-256 {fingerprint}): "
+                f"{rejected}. Nothing was added to the System keychain."
+            )
+        if not PUBLIC_CERT.is_file() or PUBLIC_CERT.read_text() != identity.pem:
+            sudo("/bin/sh", "-c", f"umask 022; cat > {PUBLIC_CERT}", input_text=identity.pem)
+            sudo("chown", "root:wheel", str(PUBLIC_CERT))
+            sudo("chmod", "644", str(PUBLIC_CERT))
+        if not tls_trusted(PUBLIC_CERT):
+            print(
+                "    Trusting the localhost certificate in the System keychain for TLS to "
+                f"localhost only.\n    SHA-256 fingerprint: {fingerprint}"
+            )
+            try:
+                sudo(*tls_trust_command())
+            except OwnerError as error:
+                raise OwnerError(
+                    f"The System keychain refused the localhost certificate "
+                    f"(SHA-256 {fingerprint}): {error}\n{tls_check_commands()}"
+                ) from error
+        for stale_pem, sha1 in stale_tls_certificates(identity.pem):
+            print(f"    Removing superseded MatchForge localhost certificate (SHA-1 {sha1}).")
+            remove_tls_certificate(stale_pem, sha1)
+        if not tls_trusted(PUBLIC_CERT):
+            raise OwnerError(
+                f"The localhost certificate (SHA-256 {fingerprint}) is in the System keychain "
+                f"but macOS does not trust it for TLS to localhost.\n{tls_check_commands()}"
+            )
         self.trust_for_web()
 
     def trust_for_web(self) -> None:
