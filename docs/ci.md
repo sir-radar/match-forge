@@ -136,6 +136,8 @@ never run twice concurrently. Crashed checkouts are removed after five hours
 and logs after seven days. A failing job is `CI_FAILED`; an infrastructure
 error is `LOCAL_CI_ERROR` and retries after ten minutes.
 
+Browser jobs (`browser`, `integration-live`) may reach the internet, as hosted
+runners can, because the pages load Google Fonts; every other denial applies.
 Known differences from hosted CI: dependency advisory inventories are not
 recorded, macOS replaces the Ubuntu runner image, and actionlint runs without
 shellcheck when it is not installed (the job log says so).

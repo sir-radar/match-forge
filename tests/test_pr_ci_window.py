@@ -153,6 +153,11 @@ def test_runner_plan_maps_selected_jobs_and_sandbox_denies_secrets(tmp_path: Pat
     profile = runner.profile(tmp_path / "work")
     assert '(deny network-outbound (remote ip "localhost:55433"))' in profile
     assert str(state.resolve()) in profile and "Keychains" in profile
+    assert "(deny network-outbound)" in profile
+    browser = runner.profile(tmp_path / "work", internet=True)
+    assert "(deny network-outbound)" not in browser
+    assert '(deny network-outbound (remote ip "localhost:55433"))' in browser
+    assert "com.apple.SecurityServer" in browser
 
 
 def test_window_expiry_clock_rollback_outage_and_insecure_activation(tmp_path: Path) -> None:

@@ -39,6 +39,9 @@ RUNNER_SOURCES = (
     ".github/scripts/classify_makefile.py",
 )
 JOB_TIMEOUT = 45 * 60
+# Browser pages load Google Fonts, as on hosted runners. These jobs may reach the
+# internet; every file, keychain and operating-port denial still applies.
+INTERNET_JOBS = frozenset({"browser", "integration-live"})
 # merge-tree --write-tree needs Git 2.38+. Homebrew's Git on the operating host
 # is older and first on the release agent's PATH; the system Git is current.
 GIT = "/usr/bin/git"
@@ -241,7 +244,7 @@ class Runner:
             "UV_COMPILE_BYTECODE": "false",
         }
 
-    def profile(self, work: Path) -> str:
+    def profile(self, work: Path, *, internet: bool = False) -> str:
         home = Path.home()
         ws = self.workspace
         unreadable = [
@@ -271,8 +274,8 @@ class Runner:
             "(version 1)(allow default)"
             # Sandboxed processes cannot exec setuid tools; ps only reads process state.
             '(allow process-exec (literal "/bin/ps") (with no-sandbox))'
-            "(deny network-outbound)"
-            '(allow network-outbound (remote ip "localhost:*") (remote unix-socket))'
+            + ("" if internet else "(deny network-outbound)")
+            + '(allow network-outbound (remote ip "localhost:*") (remote unix-socket))'
             f"(deny network-outbound {ports})"
             '(deny mach-lookup (global-name "com.apple.SecurityServer")'
             ' (global-name "com.apple.securityd.xpc"))'
@@ -282,11 +285,19 @@ class Runner:
             f"(allow file-write* {paths(writable)})"
         )
 
-    def shell(self, work: Path, command: str, *, sandbox: bool = True, log: Any = None) -> None:
+    def shell(
+        self,
+        work: Path,
+        command: str,
+        *,
+        sandbox: bool = True,
+        internet: bool = False,
+        log: Any = None,
+    ) -> None:
         script = f"set -eu; FOOTBALL_PROJECT_ROOT='{work}'; . ./scripts/toolchain.sh; {command}"
         argv = ["/bin/sh", "-c", script]
         if sandbox:
-            argv = ["sandbox-exec", "-p", self.profile(work), *argv]
+            argv = ["sandbox-exec", "-p", self.profile(work, internet=internet), *argv]
         process = subprocess.run(
             argv,
             cwd=work,
@@ -309,7 +320,7 @@ class Runner:
                 for command in commands:
                     handle.write(f"$ {command}\n")
                     handle.flush()
-                    self.shell(work, command, log=handle)
+                    self.shell(work, command, internet=name in INTERNET_JOBS, log=handle)
         except (JobFailed, subprocess.TimeoutExpired) as error:
             self.stop.set()
             self.record(name, "failure", time.monotonic() - started, str(error))
