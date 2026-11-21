@@ -155,7 +155,7 @@ docs-check:
 # self-review, App checks and owner approvals stay on in every mode.
 CI_WINDOW_STATE ?= $(SHARED_LOCAL)/ci-window
 CI_MODE := $(TOOL_ENV); uv run --locked python -m scripts.pr_ci_settings --state "$(CI_WINDOW_STATE)"
-.PHONY: github-ci-status github-ci-off github-ci-on github-ci-verify ci-window local-ci
+.PHONY: github-ci-status github-ci-off github-ci-on github-ci-verify ci-window local-ci ci-nonblocking-on ci-nonblocking-off
 # Read-only: mode, drift, time remaining, local CI health and launchd services.
 github-ci-status:
 	@$(CI_MODE) status
@@ -163,6 +163,14 @@ github-ci-status:
 # make github-ci-off HOURS=24 REASON="..." SIGNATURE=file.sig  (at most 14 days)
 github-ci-off:
 	@$(CI_MODE) off $(if $(UNTIL_UTC),--until "$(UNTIL_UTC)") $(if $(HOURS),--hours "$(HOURS)") --reason "$(REASON)" $(if $(SIGNATURE),--signature "$(SIGNATURE)")
+# Issue #410: owner-signed CI_NONBLOCKING on top of the active window, ending by
+# 2026-12-01T00:00:00Z. Without SIGNATURE it writes the exact message to sign.
+# make ci-nonblocking-on REASON="..." [UNTIL_UTC=...] [SIGNATURE=file.sig]
+ci-nonblocking-on:
+	@$(CI_MODE) nonblocking-on $(if $(UNTIL_UTC),--until "$(UNTIL_UTC)") --reason "$(REASON)" $(if $(SIGNATURE),--signature "$(SIGNATURE)")
+# End CI_NONBLOCKING now and revoke its signature; signed local CI applies again.
+ci-nonblocking-off:
+	@$(CI_MODE) nonblocking-off
 # Restore the snapshotted hosted CI requirement and workflows now.
 github-ci-on:
 	@$(CI_MODE) on
