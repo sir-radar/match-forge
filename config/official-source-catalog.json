@@ -1,0 +1,3025 @@
+{
+  "reviewed_on": "2026-11-20",
+  "sources": [
+    {
+      "publisher_code": "fifa",
+      "publisher_name": "FIFA",
+      "region": "GLOBAL",
+      "country_code": null,
+      "website": "https://inside.fifa.com/",
+      "ownership_evidence_urls": [
+        "https://inside.fifa.com/data-centre/matches"
+      ],
+      "terms_url": "https://inside.fifa.com/terms-of-service",
+      "terms_notes": "Archive-specific automated access and retention terms remain unverified.",
+      "scopes": [
+        {
+          "scope_code": "international_match_archive",
+          "name": "International match archive",
+          "url": "https://inside.fifa.com/data-centre/matches",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "ARCHIVE_DATA_RESOURCE_UNVERIFIED",
+          "reason": "The official archive landing page is public. Match resource, scope filters and historical coverage remain unresolved.",
+          "evidence_urls": [
+            "https://inside.fifa.com/data-centre/matches"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "uefa",
+      "publisher_name": "UEFA",
+      "region": "EUROPE",
+      "country_code": null,
+      "website": "https://www.uefa.com/",
+      "ownership_evidence_urls": [
+        "https://www.uefa.com/uefachampionsleague/fixtures-results/"
+      ],
+      "terms_url": "https://www.uefa.com/termsconditions/",
+      "terms_notes": "Section 6.2 limits use to private viewing and expressly prohibits systematic collection, automated scraping and model training.",
+      "scopes": [
+        {
+          "scope_code": "champions_league",
+          "name": "UEFA Champions League",
+          "url": "https://www.uefa.com/uefachampionsleague/fixtures-results/",
+          "status": "BLOCKED",
+          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
+          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "evidence_urls": [
+            "https://www.uefa.com/uefachampionsleague/fixtures-results/",
+            "https://www.uefa.com/termsconditions/",
+            "https://www.uefa.com/uefachampionsleague/history/seasons/2024/matches/",
+            "https://www.uefa.com/uefachampionsleague/news/0285-18e1b226cae3-4bbfb31dc1f7-1000--champions-league-all-the-fixtures-and-results/"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "europa_league",
+          "name": "UEFA Europa League",
+          "url": "https://www.uefa.com/uefaeuropaleague/fixtures-results/",
+          "status": "BLOCKED",
+          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
+          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "evidence_urls": [
+            "https://www.uefa.com/uefaeuropaleague/fixtures-results/",
+            "https://www.uefa.com/termsconditions/"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "conference_league",
+          "name": "UEFA Conference League",
+          "url": "https://www.uefa.com/uefaconferenceleague/fixtures-results/",
+          "status": "BLOCKED",
+          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
+          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "evidence_urls": [
+            "https://www.uefa.com/uefaconferenceleague/fixtures-results/",
+            "https://www.uefa.com/termsconditions/"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "womens_champions_league",
+          "name": "UEFA Women's Champions League",
+          "url": "https://www.uefa.com/womenschampionsleague/",
+          "status": "BLOCKED",
+          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
+          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "evidence_urls": [
+            "https://www.uefa.com/womenschampionsleague/",
+            "https://www.uefa.com/termsconditions/"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "WOMEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "nations_league",
+          "name": "UEFA Nations League",
+          "url": "https://www.uefa.com/uefanationsleague/",
+          "status": "BLOCKED",
+          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
+          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "evidence_urls": [
+            "https://www.uefa.com/uefanationsleague/",
+            "https://www.uefa.com/termsconditions/"
+          ],
+          "competition_type": "NATIONAL_TEAM",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "european_qualifiers",
+          "name": "UEFA European Qualifiers",
+          "url": "https://www.uefa.com/european-qualifiers/fixtures-results/",
+          "status": "BLOCKED",
+          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
+          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "evidence_urls": [
+            "https://www.uefa.com/european-qualifiers/fixtures-results/",
+            "https://www.uefa.com/termsconditions/"
+          ],
+          "competition_type": "NATIONAL_TEAM",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "womens_european_qualifiers",
+          "name": "UEFA Women's European Qualifiers",
+          "url": "https://www.uefa.com/womenseuropeanqualifiers/fixtures-results/",
+          "status": "BLOCKED",
+          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
+          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "evidence_urls": [
+            "https://www.uefa.com/womenseuropeanqualifiers/fixtures-results/",
+            "https://www.uefa.com/termsconditions/"
+          ],
+          "competition_type": "NATIONAL_TEAM",
+          "gender": "WOMEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "under_21_championship",
+          "name": "UEFA European Under-21 Championship",
+          "url": "https://www.uefa.com/under21/fixtures-results/",
+          "status": "BLOCKED",
+          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
+          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "evidence_urls": [
+            "https://www.uefa.com/under21/fixtures-results/",
+            "https://www.uefa.com/termsconditions/"
+          ],
+          "competition_type": "NATIONAL_TEAM",
+          "gender": "MEN",
+          "age_category": "U21"
+        },
+        {
+          "scope_code": "youth_league",
+          "name": "UEFA Youth League",
+          "url": "https://www.uefa.com/uefayouthleague/",
+          "status": "BLOCKED",
+          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
+          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "evidence_urls": [
+            "https://www.uefa.com/uefayouthleague/",
+            "https://www.uefa.com/termsconditions/"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "MEN",
+          "age_category": "YOUTH"
+        },
+        {
+          "scope_code": "womens_under_19",
+          "name": "UEFA European Women's Under-19 Championship",
+          "url": "https://www.uefa.com/womensunder19/",
+          "status": "BLOCKED",
+          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
+          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "evidence_urls": [
+            "https://www.uefa.com/womensunder19/",
+            "https://www.uefa.com/termsconditions/"
+          ],
+          "competition_type": "NATIONAL_TEAM",
+          "gender": "WOMEN",
+          "age_category": "U19"
+        },
+        {
+          "scope_code": "champions_league_match_reports",
+          "name": "UEFA Champions League match reports",
+          "url": "https://www.uefa.com/newsfiles/UCL/2024/2039970_TS.pdf",
+          "status": "ACCESS_RESTRICTED",
+          "reason_code": "HTTP_FORBIDDEN",
+          "reason": "The report is indexed as an official UEFA PDF, but a bounded anonymous local request returned HTTP 403.",
+          "evidence_urls": [
+            "https://www.uefa.com/newsfiles/UCL/2024/2039970_TS.pdf"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "MEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "PDF",
+          "resources": [
+            "MATCH_REPORT"
+          ],
+          "season_evidence": "2023/24 final, native fixture ID 2039970."
+        },
+        {
+          "scope_code": "womens_europa_cup",
+          "name": "UEFA Women's Europa Cup",
+          "url": "https://www.uefa.com/womenseuropacup/",
+          "status": "BLOCKED",
+          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
+          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "evidence_urls": [
+            "https://www.uefa.com/womenseuropacup/",
+            "https://www.uefa.com/termsconditions/"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "WOMEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "concacaf",
+      "publisher_name": "Concacaf",
+      "region": "AMERICAS",
+      "country_code": null,
+      "website": "https://www.concacaf.com/",
+      "ownership_evidence_urls": [
+        "https://www.concacaf.com/competitions/nations-league/matches"
+      ],
+      "scopes": [
+        {
+          "scope_code": "nations_league",
+          "name": "Concacaf Nations League",
+          "url": "https://www.concacaf.com/competitions/nations-league/matches",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "ARCHIVE_LIMITS_UNVERIFIED",
+          "reason": "Concacaf's competition page includes a public calendar. Historical editions, native identifiers and access-use terms still need verification.",
+          "evidence_urls": [
+            "https://www.concacaf.com/competitions/nations-league/matches"
+          ],
+          "competition_type": "NATIONAL_TEAM",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "champions_cup",
+          "name": "Concacaf Champions Cup",
+          "url": "https://www.concacaf.com/competitions/champions-cup/matches",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "BROWSER_DATA_RESOURCE_UNVERIFIED",
+          "reason": "Concacaf's competition page exposes a calendar heading. Its data resource and a replayable fixture list were not established.",
+          "evidence_urls": [
+            "https://www.concacaf.com/competitions/champions-cup/matches"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "gold_cup",
+          "name": "Concacaf Gold Cup",
+          "url": "https://www.concacaf.com/competitions/gold-cup/matches",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "BROWSER_DATA_RESOURCE_UNVERIFIED",
+          "reason": "Concacaf's competition page exposes a calendar heading. Its data resource and a replayable fixture list were not established.",
+          "evidence_urls": [
+            "https://www.concacaf.com/competitions/gold-cup/matches"
+          ],
+          "competition_type": "NATIONAL_TEAM",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "central_american_cup",
+          "name": "Concacaf Central American Cup",
+          "url": "https://www.concacaf.com/competitions/central-american-cup/matches",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "ARCHIVE_LIMITS_UNVERIFIED",
+          "reason": "Concacaf's competition page includes a public calendar. Historical editions, native identifiers and access-use terms still need verification.",
+          "evidence_urls": [
+            "https://www.concacaf.com/competitions/central-american-cup/matches"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "w_champions_cup",
+          "name": "Concacaf W Champions Cup",
+          "url": "https://www.concacaf.com/competitions/w-champions-cup/matches",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "BROWSER_DATA_RESOURCE_UNVERIFIED",
+          "reason": "Concacaf's competition page exposes a calendar heading. Its data resource and a replayable fixture list were not established.",
+          "evidence_urls": [
+            "https://www.concacaf.com/competitions/w-champions-cup/matches"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "WOMEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "caf",
+      "publisher_name": "Confederation of African Football",
+      "region": "AFRICA",
+      "country_code": null,
+      "website": "https://www.cafonline.com/",
+      "ownership_evidence_urls": [
+        "https://www.cafonline.com/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "CAF competition catalogue",
+          "url": "https://www.cafonline.com/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.cafonline.com/"
+          ]
+        },
+        {
+          "scope_code": "womens_champions_league",
+          "name": "CAF Women's Champions League",
+          "url": "https://www.cafonline.com/en/caf-womens-champions-league/news/caf-women-s-champions-league-egypt-2026-match-schedule-unveiled/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "ANNOUNCEMENTS_ONLY_SAMPLE",
+          "reason": "CAF publishes a dated schedule announcement and official match reports. A complete and extractable season results series was not established.",
+          "evidence_urls": [
+            "https://www.cafonline.com/en/caf-womens-champions-league/news/caf-women-s-champions-league-egypt-2026-match-schedule-unveiled/",
+            "https://www.cafonline.com/caf-womens-champions-league/news/asec-mimosas-reach-caf-women-s-champions-league-final-with-hard-fought-victory-over-fc-masar/"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "WOMEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "HTML",
+          "resources": [
+            "FIXTURE_SCHEDULE",
+            "MATCH_REPORT"
+          ],
+          "season_evidence": "2026 schedule and a separate 2025 individual match report."
+        },
+        {
+          "scope_code": "benin_association",
+          "name": "Benin Championnat National organizer lead",
+          "url": "https://www.cafonline.com/inside-caf/member-associations/benin/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "DOMESTIC_ROUTE_UNVERIFIED",
+          "reason": "CAF verifies the member federation. An official league results route has not been identified. CAF's directory does not confer domestic result authority.",
+          "evidence_urls": [
+            "https://www.cafonline.com/inside-caf/member-associations/benin/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "afc",
+      "publisher_name": "Asian Football Confederation",
+      "region": "ASIA",
+      "country_code": null,
+      "website": "https://www.the-afc.com/",
+      "ownership_evidence_urls": [
+        "https://www.the-afc.com/en/club/afc_champions_league_elite/home.html"
+      ],
+      "scopes": [
+        {
+          "scope_code": "live_scores",
+          "name": "AFC competition livescores",
+          "url": "https://www.the-afc.com/en/livescores/afc_competitions.html",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "LIVE_ROUTE_UNVERIFIED",
+          "reason": "The supplied live-score route did not expose usable data during discovery. AFC's competition site provides a separate official lead.",
+          "evidence_urls": [
+            "https://www.the-afc.com/en/club/afc_champions_league_elite/home.html"
+          ]
+        },
+        {
+          "scope_code": "champions_league_elite",
+          "name": "AFC Champions League Elite",
+          "url": "https://www.the-afc.com/en/club/afc_champions_league_elite/fixtures__standings.html",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "SCHEDULE_ONLY_SAMPLE",
+          "reason": "AFC publishes a dated league-stage schedule PDF. Result resources, prior editions, and access-use restrictions still need verification.",
+          "evidence_urls": [
+            "https://www.the-afc.com/en/club/afc_champions_league_elite/fixtures__standings.html",
+            "https://assets.the-afc.com/2026-27_ACL_Elite/Downloads/Match_Schedule/261111-ACL-Elite-LS---Match-Schedule-%28updated%29.pdf"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "MEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "PDF",
+          "resources": [
+            "FIXTURE_SCHEDULE"
+          ],
+          "season_evidence": "2026/27 league stage."
+        }
+      ]
+    },
+    {
+      "publisher_code": "conmebol",
+      "publisher_name": "CONMEBOL",
+      "region": "AMERICAS",
+      "country_code": null,
+      "website": "https://www.conmebol.com/",
+      "ownership_evidence_urls": [
+        "https://ssodigital.conmebol.com/en"
+      ],
+      "scopes": [
+        {
+          "scope_code": "gol",
+          "name": "CONMEBOL Gol",
+          "url": "https://gol.conmebol.com/",
+          "status": "ACCESS_RESTRICTED",
+          "reason_code": "SIGN_IN_REQUIRED",
+          "reason": "The supplied route redirects to an official CONMEBOL ID login. No account or entitlement was verified.",
+          "evidence_urls": [
+            "https://gol.conmebol.com/",
+            "https://ssodigital.conmebol.com/en"
+          ]
+        },
+        {
+          "scope_code": "libertadores_femenina",
+          "name": "CONMEBOL Libertadores Femenina",
+          "url": "https://cdn.conmebol.com/wp-content/uploads/2025/09/Calendario-de-partidos-CONMEBOL-Libertadores-Fem.pdf",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "SCHEDULE_ONLY_SAMPLE",
+          "reason": "An official schedule PDF was indexed. Results, local extraction and retention remain unverified.",
+          "evidence_urls": [
+            "https://cdn.conmebol.com/wp-content/uploads/2025/09/Calendario-de-partidos-CONMEBOL-Libertadores-Fem.pdf"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "WOMEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "PDF",
+          "resources": [
+            "FIXTURE_SCHEDULE"
+          ],
+          "season_evidence": "2025 edition schedule."
+        }
+      ]
+    },
+    {
+      "publisher_code": "ofc",
+      "publisher_name": "Oceania Football Confederation",
+      "region": "OCEANIA",
+      "country_code": null,
+      "website": "https://www.oceaniafootball.com/",
+      "ownership_evidence_urls": [
+        "https://www.oceaniafootball.com/competitions/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "OFC competition catalogue",
+          "url": "https://www.oceaniafootball.com/competitions/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.oceaniafootball.com/competitions/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "premier_league",
+      "publisher_name": "Premier League",
+      "region": "EUROPE",
+      "country_code": "GB",
+      "website": "https://www.premierleague.com/",
+      "ownership_evidence_urls": [
+        "https://www.premierleague.com/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "premier_league",
+          "name": "Premier League",
+          "url": "https://www.premierleague.com/en/matches/premier-league/2025-26/june",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.premierleague.com/en/matches/premier-league/2025-26/june"
+          ],
+          "candidate_urls": [
+            "https://www.premierleague.com/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "efl",
+      "publisher_name": "English Football League",
+      "region": "EUROPE",
+      "country_code": "GB",
+      "website": "https://www.efl.com/",
+      "ownership_evidence_urls": [
+        "https://www.efl.com/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "championship",
+          "name": "EFL Championship",
+          "url": "https://www.efl.com/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.efl.com/competitions/key-dates/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "league_one",
+          "name": "EFL League One",
+          "url": "https://www.efl.com/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.efl.com/competitions/key-dates/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "league_two",
+          "name": "EFL League Two",
+          "url": "https://www.efl.com/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.efl.com/competitions/key-dates/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "league_cup",
+          "name": "EFL Cup",
+          "url": "https://www.efl.com/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.efl.com/competitions/key-dates/"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "efl_trophy",
+          "name": "EFL Trophy",
+          "url": "https://www.efl.com/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.efl.com/competitions/key-dates/"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "MEN"
+        }
+      ]
+    },
+    {
+      "publisher_code": "the_fa",
+      "publisher_name": "The Football Association",
+      "region": "EUROPE",
+      "country_code": "GB",
+      "website": "https://www.thefa.com/",
+      "ownership_evidence_urls": [
+        "https://www.thefa.com/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "fa_cup",
+          "name": "FA Cup",
+          "url": "https://www.thefa.com/competitions/thefacup",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.thefa.com/competitions/thefacup"
+          ],
+          "candidate_urls": [
+            "https://www.thefa.com/"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "womens_fa_cup",
+          "name": "Women's FA Cup",
+          "url": "https://www.thefa.com/competitions/the-womens-fa-cup",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.thefa.com/competitions/the-womens-fa-cup"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "WOMEN",
+          "age_category": "SENIOR",
+          "candidate_urls": [
+            "https://www.thefa.com/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "wsl_football",
+      "publisher_name": "Women's Super League Football",
+      "region": "EUROPE",
+      "country_code": "GB",
+      "website": "https://www.wslfootball.com/",
+      "candidate_urls": [
+        "https://wslfootball.com/"
+      ],
+      "ownership_evidence_urls": [
+        "https://www.wslfootball.com/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "womens_super_league",
+          "name": "Women's Super League",
+          "url": "https://www.wslfootball.com/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.wslfootball.com/"
+          ],
+          "candidate_urls": [
+            "https://wslfootball.com/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "WOMEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "womens_super_league_2",
+          "name": "Women's Super League 2",
+          "url": "https://www.wslfootball.com/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.wslfootball.com/"
+          ],
+          "candidate_urls": [
+            "https://wslfootball.com/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "WOMEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "laliga",
+      "publisher_name": "LALIGA",
+      "region": "EUROPE",
+      "country_code": "ES",
+      "website": "https://www.laliga.com/",
+      "ownership_evidence_urls": [
+        "https://www.laliga.com/es-UA"
+      ],
+      "scopes": [
+        {
+          "scope_code": "primera",
+          "name": "Primera División",
+          "url": "https://www.laliga.com/es-UA",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.laliga.com/es-UA"
+          ],
+          "candidate_urls": [
+            "https://www.laliga.com/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "segunda",
+          "name": "Segunda División",
+          "url": "https://www.laliga.com/es-UA",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.laliga.com/es-UA"
+          ],
+          "candidate_urls": [
+            "https://www.laliga.com/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "liga_f",
+          "name": "Liga F",
+          "url": "https://www.laliga.com/",
+          "status": "BLOCKED",
+          "reason_code": "SEPARATE_COMPETITION_ORGANIZER",
+          "reason": "The seed groups Liga F under LALIGA. The separate Liga Profesional de Fútbol Femenino publishes the competition calendar and is listed as its own publisher.",
+          "evidence_urls": [
+            "https://ligaf.es/media/projects_files/lpff/transparencia/normativa/spanish/convenio_liga_f-rfef.pdf"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "WOMEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "dfl",
+      "publisher_name": "Deutsche Fußball Liga",
+      "region": "EUROPE",
+      "country_code": "DE",
+      "website": "https://www.bundesliga.com/en/bundesliga",
+      "candidate_urls": [
+        "https://www.bundesliga.com/"
+      ],
+      "ownership_evidence_urls": [
+        "https://www.bundesliga.com/en/bundesliga"
+      ],
+      "scopes": [
+        {
+          "scope_code": "bundesliga",
+          "name": "Bundesliga",
+          "url": "https://www.bundesliga.com/en/bundesliga",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.bundesliga.com/en/bundesliga"
+          ],
+          "candidate_urls": [
+            "https://www.bundesliga.com/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "second_bundesliga",
+          "name": "2. Bundesliga",
+          "url": "https://www.bundesliga.com/en/bundesliga",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.bundesliga.com/en/bundesliga"
+          ],
+          "candidate_urls": [
+            "https://www.bundesliga.com/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "dfb",
+      "publisher_name": "Deutscher Fußball-Bund",
+      "region": "EUROPE",
+      "country_code": "DE",
+      "website": "https://datencenter.dfb.de/",
+      "ownership_evidence_urls": [
+        "https://www.dfb.de/impressum"
+      ],
+      "terms_url": "https://www.dfb.de/nutzungsbedingungen",
+      "terms_notes": "Sections 5 and 7 restrict unauthorized automated extraction and protect content and database reuse. No separate Datencenter permission was verified.",
+      "scopes": [
+        {
+          "scope_code": "datencenter",
+          "name": "DFB Datencenter catalogue",
+          "url": "https://datencenter.dfb.de/",
+          "status": "BLOCKED",
+          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
+          "reason": "DFB's public Datencenter identifies this scope. DFB terms restrict automated extraction. No separate scope permission was verified.",
+          "evidence_urls": [
+            "https://datencenter.dfb.de/",
+            "https://www.dfb.de/nutzungsbedingungen"
+          ]
+        },
+        {
+          "scope_code": "dfb_pokal",
+          "name": "DFB-Pokal",
+          "url": "https://datencenter.dfb.de/competitions/dfb-pokal/seasons/2023-2024?datacenter_name=datencenter",
+          "status": "BLOCKED",
+          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
+          "reason": "An anonymous bounded request returned HTML fixture cards with native match links. DFB terms restrict automated extraction. No separate route permission was verified.",
+          "evidence_urls": [
+            "https://datencenter.dfb.de/competitions/dfb-pokal/seasons/2023-2024?datacenter_name=datencenter",
+            "https://datencenter.dfb.de/en/competitions/dfb-pokal/seasons/18819/matchday/final",
+            "https://www.dfb.de/nutzungsbedingungen"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "MEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "HTML",
+          "resources": [
+            "FIXTURE_SCHEDULE",
+            "MATCH_RESULTS",
+            "MATCH_REPORT"
+          ],
+          "season_evidence": "2023/24 edition and final, native fixture ID 2367182."
+        },
+        {
+          "scope_code": "frauen_bundesliga",
+          "name": "Frauen-Bundesliga",
+          "url": "https://datencenter.dfb.de/",
+          "status": "BLOCKED",
+          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
+          "reason": "DFB's public Datencenter identifies this scope. DFB terms restrict automated extraction. No separate scope permission was verified.",
+          "evidence_urls": [
+            "https://datencenter.dfb.de/",
+            "https://www.dfb.de/nutzungsbedingungen"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "WOMEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "third_liga",
+          "name": "3. Liga",
+          "url": "https://datencenter.dfb.de/",
+          "status": "BLOCKED",
+          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
+          "reason": "DFB's public Datencenter identifies this scope. DFB terms restrict automated extraction. No separate scope permission was verified.",
+          "evidence_urls": [
+            "https://datencenter.dfb.de/",
+            "https://www.dfb.de/nutzungsbedingungen"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "lega_serie_a",
+      "publisher_name": "Lega Serie A",
+      "region": "EUROPE",
+      "country_code": "IT",
+      "website": "https://www.legaseriea.it/",
+      "ownership_evidence_urls": [
+        "https://www.legaseriea.it/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "serie_a",
+          "name": "Serie A",
+          "url": "https://www.legaseriea.it/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.legaseriea.it/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "lega_b",
+      "publisher_name": "Lega B",
+      "region": "EUROPE",
+      "country_code": "IT",
+      "website": "https://www.legab.it/seriebkt",
+      "candidate_urls": [
+        "https://www.legab.it/"
+      ],
+      "ownership_evidence_urls": [
+        "https://www.legab.it/seriebkt"
+      ],
+      "scopes": [
+        {
+          "scope_code": "serie_b",
+          "name": "Serie B",
+          "url": "https://www.legab.it/seriebkt",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.legab.it/seriebkt"
+          ],
+          "candidate_urls": [
+            "https://www.legab.it/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "figc",
+      "publisher_name": "Federazione Italiana Giuoco Calcio",
+      "region": "EUROPE",
+      "country_code": "IT",
+      "website": "https://www.figc.it/it",
+      "candidate_urls": [
+        "https://www.figc.it/"
+      ],
+      "ownership_evidence_urls": [
+        "https://www.figc.it/it"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "FIGC competition catalogue",
+          "url": "https://www.figc.it/it",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.figc.it/it"
+          ],
+          "candidate_urls": [
+            "https://www.figc.it/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "lfp_france",
+      "publisher_name": "Ligue de Football Professionnel",
+      "region": "EUROPE",
+      "country_code": "FR",
+      "website": "https://ligue1.com/en",
+      "candidate_urls": [
+        "https://ligue1.com/"
+      ],
+      "ownership_evidence_urls": [
+        "https://ligue1.com/en"
+      ],
+      "scopes": [
+        {
+          "scope_code": "ligue_1",
+          "name": "Ligue 1",
+          "url": "https://ligue1.com/en",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://ligue1.com/en"
+          ],
+          "candidate_urls": [
+            "https://ligue1.com/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "spfl",
+      "publisher_name": "Scottish Professional Football League",
+      "region": "EUROPE",
+      "country_code": "GB",
+      "website": "https://spfl.co.uk/",
+      "ownership_evidence_urls": [
+        "https://spfl.co.uk/league/premiership"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "SPFL competition catalogue",
+          "url": "https://spfl.co.uk/league/premiership",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://spfl.co.uk/league/premiership"
+          ],
+          "candidate_urls": [
+            "https://spfl.co.uk/"
+          ]
+        },
+        {
+          "scope_code": "premiership",
+          "name": "Scottish Premiership",
+          "url": "https://spfl.co.uk/league/premiership",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://spfl.co.uk/league/premiership"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "liga_portugal",
+      "publisher_name": "Liga Portugal",
+      "region": "EUROPE",
+      "country_code": "PT",
+      "website": "https://www.ligaportugal.pt/",
+      "ownership_evidence_urls": [
+        "https://www.ligaportugal.pt/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "Liga Portugal competition catalogue",
+          "url": "https://www.ligaportugal.pt/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.ligaportugal.pt/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "eredivisie",
+      "publisher_name": "Eredivisie CV",
+      "region": "EUROPE",
+      "country_code": "NL",
+      "website": "https://eredivisie.nl/vriendenloterijeredivisie/",
+      "candidate_urls": [
+        "https://eredivisie.nl/"
+      ],
+      "ownership_evidence_urls": [
+        "https://eredivisie.nl/vriendenloterijeredivisie/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "eredivisie",
+          "name": "Eredivisie",
+          "url": "https://eredivisie.nl/vriendenloterijeredivisie/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://eredivisie.nl/vriendenloterijeredivisie/"
+          ],
+          "candidate_urls": [
+            "https://eredivisie.nl/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "pro_league_belgium",
+      "publisher_name": "Pro League",
+      "region": "EUROPE",
+      "country_code": "BE",
+      "website": "https://www.proleague.be/",
+      "ownership_evidence_urls": [
+        "https://www.proleague.be/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "Belgian Pro League competition catalogue",
+          "url": "https://www.proleague.be/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.proleague.be/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "sfl",
+      "publisher_name": "Swiss Football League",
+      "region": "EUROPE",
+      "country_code": "CH",
+      "website": "https://sfl.ch/",
+      "ownership_evidence_urls": [
+        "https://sfl.ch/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "Swiss Football League competition catalogue",
+          "url": "https://sfl.ch/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://sfl.ch/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "austrian_bundesliga",
+      "publisher_name": "Österreichische Fußball-Bundesliga",
+      "region": "EUROPE",
+      "country_code": "AT",
+      "website": "https://www.bundesliga.at/de",
+      "candidate_urls": [
+        "https://www.bundesliga.at/"
+      ],
+      "ownership_evidence_urls": [
+        "https://www.bundesliga.at/de"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "Austrian Bundesliga competition catalogue",
+          "url": "https://www.bundesliga.at/de",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.bundesliga.at/de"
+          ],
+          "candidate_urls": [
+            "https://www.bundesliga.at/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "danish_superliga",
+      "publisher_name": "Danish Superliga",
+      "region": "EUROPE",
+      "country_code": "DK",
+      "website": "https://superliga.dk/",
+      "ownership_evidence_urls": [
+        "https://superliga.dk/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "superliga",
+          "name": "Danish Superliga",
+          "url": "https://superliga.dk/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://superliga.dk/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "eliteserien",
+      "publisher_name": "Eliteserien",
+      "region": "EUROPE",
+      "country_code": "NO",
+      "website": "https://www.eliteserien.no/",
+      "ownership_evidence_urls": [
+        "https://www.eliteserien.no/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "eliteserien",
+          "name": "Eliteserien",
+          "url": "https://www.eliteserien.no/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.eliteserien.no/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "allsvenskan",
+      "publisher_name": "Allsvenskan",
+      "region": "EUROPE",
+      "country_code": "SE",
+      "website": "https://allsvenskan.se/",
+      "ownership_evidence_urls": [
+        "https://allsvenskan.se/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "allsvenskan",
+          "name": "Allsvenskan",
+          "url": "https://allsvenskan.se/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://allsvenskan.se/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "veikkausliiga",
+      "publisher_name": "Veikkausliiga",
+      "region": "EUROPE",
+      "country_code": "FI",
+      "website": "https://www.veikkausliiga.com/",
+      "ownership_evidence_urls": [
+        "https://www.veikkausliiga.com/tilastot/2026/veikkausliiga/ottelut/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "veikkausliiga",
+          "name": "Veikkausliiga",
+          "url": "https://www.veikkausliiga.com/tilastot/2026/veikkausliiga/ottelut/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.veikkausliiga.com/tilastot/2026/veikkausliiga/ottelut/"
+          ],
+          "candidate_urls": [
+            "https://www.veikkausliiga.com/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "league_of_ireland",
+      "publisher_name": "League of Ireland",
+      "region": "EUROPE",
+      "country_code": "IE",
+      "website": "https://www.leagueofireland.ie/",
+      "ownership_evidence_urls": [
+        "https://www.leagueofireland.ie/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "League of Ireland competition catalogue",
+          "url": "https://www.leagueofireland.ie/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.leagueofireland.ie/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "tff",
+      "publisher_name": "Turkish Football Federation",
+      "region": "EUROPE",
+      "country_code": "TR",
+      "website": "https://www.tff.org/",
+      "ownership_evidence_urls": [
+        "https://www.tff.org/default.aspx?pageID=1576"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "TFF competition catalogue",
+          "url": "https://www.tff.org/default.aspx?pageID=1576",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.tff.org/default.aspx?pageID=1576"
+          ],
+          "candidate_urls": [
+            "https://www.tff.org/"
+          ]
+        },
+        {
+          "scope_code": "super_lig",
+          "name": "Süper Lig",
+          "url": "https://www.tff.org/default.aspx?pageID=1576",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.tff.org/default.aspx?pageID=1576"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "lpf_romania",
+      "publisher_name": "Liga Profesionistă de Fotbal",
+      "region": "EUROPE",
+      "country_code": "RO",
+      "website": "https://lpf.ro/",
+      "ownership_evidence_urls": [
+        "https://lpf.ro/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "liga_1",
+          "name": "Romanian SuperLiga",
+          "url": "https://lpf.ro/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://lpf.ro/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "upl",
+      "publisher_name": "Ukrainian Premier League",
+      "region": "EUROPE",
+      "country_code": "UA",
+      "website": "https://upl.ua/ua",
+      "candidate_urls": [
+        "https://upl.ua/"
+      ],
+      "ownership_evidence_urls": [
+        "https://upl.ua/ua"
+      ],
+      "scopes": [
+        {
+          "scope_code": "premier_league",
+          "name": "Ukrainian Premier League",
+          "url": "https://upl.ua/ua",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://upl.ua/ua"
+          ],
+          "candidate_urls": [
+            "https://upl.ua/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "serbian_superliga",
+      "publisher_name": "Serbian SuperLiga",
+      "region": "EUROPE",
+      "country_code": "RS",
+      "website": "https://www.superliga.rs/",
+      "ownership_evidence_urls": [
+        "https://www.superliga.rs/sezona/raspored-i-rezultati/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "superliga",
+          "name": "Serbian SuperLiga",
+          "url": "https://www.superliga.rs/sezona/raspored-i-rezultati/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.superliga.rs/sezona/raspored-i-rezultati/"
+          ],
+          "candidate_urls": [
+            "https://www.superliga.rs/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "hnl",
+      "publisher_name": "Hrvatska nogometna liga",
+      "region": "EUROPE",
+      "country_code": "HR",
+      "website": "https://hnl.hr/",
+      "ownership_evidence_urls": [
+        "https://hnl.hr/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "first_league",
+          "name": "Croatian Football League",
+          "url": "https://hnl.hr/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://hnl.hr/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "ekstraklasa",
+      "publisher_name": "Ekstraklasa S.A.",
+      "region": "EUROPE",
+      "country_code": "PL",
+      "website": "https://ekstraklasa.org/",
+      "candidate_urls": [
+        "https://www.ekstraklasa.org/"
+      ],
+      "ownership_evidence_urls": [
+        "https://ekstraklasa.org/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "ekstraklasa",
+          "name": "Ekstraklasa",
+          "url": "https://ekstraklasa.org/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://ekstraklasa.org/"
+          ],
+          "candidate_urls": [
+            "https://www.ekstraklasa.org/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "npfl",
+      "publisher_name": "Nigeria Premier Football League",
+      "region": "AFRICA",
+      "country_code": "NG",
+      "website": "https://npfl.com.ng/",
+      "scopes": [
+        {
+          "scope_code": "npfl",
+          "name": "Nigeria Premier Football League",
+          "url": "https://npfl.com.ng/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESULT_ARCHIVE_UNVERIFIED",
+          "reason": "The league's About page and the Nigerian federation identify the competition organiser. A current first-party fixture and result feed remains unverified.",
+          "evidence_urls": [
+            "https://npfl.com.ng/about/",
+            "https://thenff.com/nff-extends-tenure-of-npfl-nnl-and-nlo-boards/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ],
+      "ownership_evidence_urls": [
+        "https://npfl.com.ng/about/",
+        "https://thenff.com/nff-extends-tenure-of-npfl-nnl-and-nlo-boards/"
+      ]
+    },
+    {
+      "publisher_code": "ghana_fa",
+      "publisher_name": "Ghana Football Association",
+      "region": "AFRICA",
+      "country_code": "GH",
+      "website": "https://www.ghanafa.org/",
+      "ownership_evidence_urls": [
+        "https://www.ghanafa.org/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "Ghana FA competition catalogue",
+          "url": "https://www.ghanafa.org/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.ghanafa.org/"
+          ]
+        },
+        {
+          "scope_code": "premier_league",
+          "name": "Ghana Premier League",
+          "url": "https://www.ghanafa.org/premier-league-fixtures",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.ghanafa.org/premier-league-fixtures"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "womens_premier_league",
+          "name": "Ghana Women's Premier League",
+          "url": "https://www.ghanafa.org/category/womens-league",
+          "status": "DISCOVERED",
+          "reason_code": "OWNERSHIP_OR_RESOURCE_UNVERIFIED",
+          "reason": "The supplied route did not establish both publisher ownership and a usable current resource. Verify an official competition reference before acquisition.",
+          "evidence_urls": [],
+          "competition_type": "LEAGUE",
+          "gender": "WOMEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "womens_division_one",
+          "name": "Ghana Women's Division One League",
+          "url": "https://www.ghanafa.org/index.php/womens-league/womens-division-one-league-fixtures",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.ghanafa.org/index.php/womens-league/womens-division-one-league-fixtures"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "WOMEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "division_one",
+          "name": "Ghana Division One League",
+          "url": "https://www.ghanafa.org/division-one-fixtures",
+          "status": "ACCESS_RESTRICTED",
+          "reason_code": "HTTP_FORBIDDEN",
+          "reason": "The federation's indexed pages identify zonal fixture information. A bounded anonymous local request for the fixture route returned HTTP 403. Exact fixture mappings and a result feed remain unverified.",
+          "evidence_urls": [
+            "https://www.ghanafa.org/division-one-fixtures",
+            "https://ghanafa.org/fixtures-released-for-2026-27-division-one-league-zone-one?amp=1"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "HTML",
+          "resources": [
+            "FIXTURE_SCHEDULE"
+          ],
+          "season_evidence": "2026/27 zonal fixtures announcement."
+        }
+      ]
+    },
+    {
+      "publisher_code": "psl",
+      "publisher_name": "Premier Soccer League",
+      "region": "AFRICA",
+      "country_code": "ZA",
+      "website": "https://psl.co.za/",
+      "ownership_evidence_urls": [
+        "https://psl.co.za/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "South African Premier Soccer League competition catalogue",
+          "url": "https://psl.co.za/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://psl.co.za/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "egyptian_pro_league",
+      "publisher_name": "Egyptian Pro League",
+      "region": "AFRICA",
+      "country_code": "EG",
+      "website": "https://egyptianproleague.com/",
+      "ownership_evidence_urls": [
+        "https://egyptianproleague.com/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "premier_league",
+          "name": "Egyptian Premier League",
+          "url": "https://egyptianproleague.com/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://egyptianproleague.com/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "frmf",
+      "publisher_name": "Fédération Royale Marocaine de Football",
+      "region": "AFRICA",
+      "country_code": "MA",
+      "website": "https://frmf.ma/",
+      "ownership_evidence_urls": [
+        "https://frmf.ma/fr"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "Moroccan federation competition catalogue",
+          "url": "https://frmf.ma/fr",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://frmf.ma/fr"
+          ],
+          "candidate_urls": [
+            "https://frmf.ma/"
+          ]
+        },
+        {
+          "scope_code": "botola_d2",
+          "name": "Botola Pro D2",
+          "url": "https://archive.frmf.ma/fr/competitions/botola-d2/classement/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "STANDINGS_ONLY_SAMPLE",
+          "reason": "The federation archive names the competition. A historical standings page does not establish a match-level result archive.",
+          "evidence_urls": [
+            "https://archive.frmf.ma/fr/competitions/botola-d2/classement/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "HTML",
+          "resources": [
+            "STANDINGS"
+          ]
+        },
+        {
+          "scope_code": "botola_u17",
+          "name": "Botola Pro Elite U17",
+          "url": "https://frmf.ma/fr/botola-pro/elite/u17/programme-resultats",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The federation publishes a dedicated U17 schedule and results page. Edition selectors, native IDs and historical coverage still need verification.",
+          "evidence_urls": [
+            "https://frmf.ma/fr/botola-pro/elite/u17/programme-resultats"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "U17",
+          "acquisition_method": "HTML",
+          "resources": [
+            "FIXTURE_SCHEDULE",
+            "MATCH_RESULTS"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "ftf",
+      "publisher_name": "Fédération Tunisienne de Football",
+      "region": "AFRICA",
+      "country_code": "TN",
+      "website": "https://www.ftf.org.tn/fr/",
+      "candidate_urls": [
+        "https://www.ftf.org.tn/"
+      ],
+      "ownership_evidence_urls": [
+        "https://www.ftf.org.tn/fr/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "Tunisian federation competition catalogue",
+          "url": "https://www.ftf.org.tn/fr/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.ftf.org.tn/fr/"
+          ],
+          "candidate_urls": [
+            "https://www.ftf.org.tn/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "fufa",
+      "publisher_name": "Federation of Uganda Football Associations",
+      "region": "AFRICA",
+      "country_code": "UG",
+      "website": "https://fufa.co.ug/",
+      "candidate_urls": [
+        "https://www.fufa.co.ug/"
+      ],
+      "ownership_evidence_urls": [
+        "https://fufa.co.ug/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "Ugandan federation competition catalogue",
+          "url": "https://fufa.co.ug/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://fufa.co.ug/"
+          ],
+          "candidate_urls": [
+            "https://www.fufa.co.ug/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "lfp_algeria",
+      "publisher_name": "Ligue de Football Professionnel",
+      "region": "AFRICA",
+      "country_code": "DZ",
+      "website": "https://lfp.dz/",
+      "ownership_evidence_urls": [
+        "https://lfp.dz/files/document/Saison_25_26_V02-1.pdf"
+      ],
+      "scopes": [
+        {
+          "scope_code": "ligue_1",
+          "name": "Algerian Ligue 1",
+          "url": "https://lfp.dz/files/document/Saison_25_26_V02-1.pdf",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "SCHEDULE_ONLY_SAMPLE",
+          "reason": "An indexed LFP schedule PDF provides a first-party lead. A result archive and local extraction remain unverified.",
+          "evidence_urls": [
+            "https://lfp.dz/files/document/Saison_25_26_V02-1.pdf"
+          ],
+          "candidate_urls": [
+            "https://lfp.dz/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "PDF",
+          "resources": [
+            "FIXTURE_SCHEDULE"
+          ],
+          "season_evidence": "2025/26 edition schedule."
+        }
+      ]
+    },
+    {
+      "publisher_code": "mls",
+      "publisher_name": "Major League Soccer",
+      "region": "AMERICAS",
+      "country_code": "US",
+      "website": "https://www.mlssoccer.com/",
+      "ownership_evidence_urls": [
+        "https://www.mlssoccer.com/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "mls",
+          "name": "Major League Soccer",
+          "url": "https://www.mlssoccer.com/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.mlssoccer.com/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "usl",
+      "publisher_name": "United Soccer League",
+      "region": "AMERICAS",
+      "country_code": "US",
+      "website": "https://www.uslchampionship.com/",
+      "ownership_evidence_urls": [
+        "https://www.uslchampionship.com/game-reports"
+      ],
+      "scopes": [
+        {
+          "scope_code": "usl_championship",
+          "name": "USL Championship",
+          "url": "https://www.uslchampionship.com/game-reports",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.uslchampionship.com/game-reports"
+          ],
+          "candidate_urls": [
+            "https://www.uslchampionship.com/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "cpl",
+      "publisher_name": "Canadian Premier League",
+      "region": "AMERICAS",
+      "country_code": "CA",
+      "website": "https://www.cplsoccer.com/",
+      "candidate_urls": [
+        "https://canpl.ca/"
+      ],
+      "ownership_evidence_urls": [
+        "https://www.cplsoccer.com/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "premier_league",
+          "name": "Canadian Premier League",
+          "url": "https://www.cplsoccer.com/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.cplsoccer.com/"
+          ],
+          "candidate_urls": [
+            "https://canpl.ca/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "cbf",
+      "publisher_name": "Confederação Brasileira de Futebol",
+      "region": "AMERICAS",
+      "country_code": "BR",
+      "website": "https://www.cbf.com.br/",
+      "ownership_evidence_urls": [
+        "https://www.cbf.com.br/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "CBF competition catalogue",
+          "url": "https://www.cbf.com.br/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.cbf.com.br/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "lpf_argentina",
+      "publisher_name": "Liga Profesional de Fútbol",
+      "region": "AMERICAS",
+      "country_code": "AR",
+      "website": "https://www.ligaprofesional.ar/",
+      "ownership_evidence_urls": [
+        "https://www.ligaprofesional.ar/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "primera_division",
+          "name": "Argentine Primera División",
+          "url": "https://www.ligaprofesional.ar/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.ligaprofesional.ar/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "dimayor",
+      "publisher_name": "División Mayor del Fútbol Colombiano",
+      "region": "AMERICAS",
+      "country_code": "CO",
+      "website": "https://dimayor.com.co/",
+      "ownership_evidence_urls": [
+        "https://dimayor.com.co/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "DIMAYOR competition catalogue",
+          "url": "https://dimayor.com.co/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://dimayor.com.co/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "auf",
+      "publisher_name": "Asociación Uruguaya de Fútbol",
+      "region": "AMERICAS",
+      "country_code": "UY",
+      "website": "https://www.auf.org.uy/",
+      "ownership_evidence_urls": [
+        "https://www.auf.org.uy/liga-auf-uruguaya/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "AUF competition catalogue",
+          "url": "https://www.auf.org.uy/liga-auf-uruguaya/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.auf.org.uy/liga-auf-uruguaya/"
+          ],
+          "candidate_urls": [
+            "https://www.auf.org.uy/"
+          ]
+        },
+        {
+          "scope_code": "copa_uruguay",
+          "name": "Copa AUF Uruguay",
+          "url": "https://www.auf.org.uy/copaaufuruguay/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.auf.org.uy/copaaufuruguay/"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "apf",
+      "publisher_name": "Asociación Paraguaya de Fútbol",
+      "region": "AMERICAS",
+      "country_code": "PY",
+      "website": "https://www.apf.org.py/",
+      "ownership_evidence_urls": [
+        "https://www.apf.org.py/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "APF competition catalogue",
+          "url": "https://www.apf.org.py/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.apf.org.py/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "anfp",
+      "publisher_name": "Asociación Nacional de Fútbol Profesional",
+      "region": "AMERICAS",
+      "country_code": "CL",
+      "website": "https://www.anfp.cl/",
+      "ownership_evidence_urls": [
+        "https://www.anfp.cl/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "ANFP competition catalogue",
+          "url": "https://www.anfp.cl/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.anfp.cl/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "fpf_peru",
+      "publisher_name": "Federación Peruana de Fútbol",
+      "region": "AMERICAS",
+      "country_code": "PE",
+      "website": "https://fpf.org.pe/",
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "Peruvian federation competition catalogue",
+          "url": "https://fpf.org.pe/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "CATALOGUE_ONLY",
+          "reason": "The Peruvian federation publishes a competition and talent plan. Season-level fixture and result resources, including organizer distinctions, still require verification.",
+          "evidence_urls": [
+            "https://fpf.org.pe/plan-de-competiciones-y-talento/"
+          ]
+        }
+      ],
+      "ownership_evidence_urls": [
+        "https://fpf.org.pe/plan-de-competiciones-y-talento/"
+      ]
+    },
+    {
+      "publisher_code": "j_league",
+      "publisher_name": "Japan Professional Football League",
+      "region": "ASIA",
+      "country_code": "JP",
+      "website": "https://www.jleague.jp/",
+      "ownership_evidence_urls": [
+        "https://data.j-league.or.jp/SFMS01/"
+      ],
+      "terms_notes": "The Data Site carries a copyright notice. Applicable automated-access and raw-retention terms remain unverified.",
+      "scopes": [
+        {
+          "scope_code": "j1",
+          "name": "J1 League",
+          "url": "https://data.j-league.or.jp/SFMS01/search?competition_frame_ids=1&competition_years=2024",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "ACCESS_USE_UNVERIFIED",
+          "reason": "An anonymous bounded request returned a server-rendered table with 380 fixture detail references. The search form caps results at 1,500. Access-use terms, score basis, other editions, and canonical mappings need verification.",
+          "evidence_urls": [
+            "https://data.j-league.or.jp/SFMS01/",
+            "https://data.j-league.or.jp/SFMS01/search?competition_frame_ids=1&competition_years=2024"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "HTML_TABLE",
+          "resources": [
+            "FIXTURE_SCHEDULE",
+            "MATCH_RESULTS",
+            "MATCH_REPORT"
+          ],
+          "season_evidence": "J1 competition frame 1 and season key 2024."
+        },
+        {
+          "scope_code": "j2",
+          "name": "J2 League",
+          "url": "https://data.j-league.or.jp/SFMS01/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://data.j-league.or.jp/SFMS01/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "j3",
+          "name": "J3 League",
+          "url": "https://data.j-league.or.jp/SFMS01/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "DUPLICATE_IDENTITY_REVIEW_REQUIRED",
+          "reason": "An official report and match detail show the November 4 Osaka–Kumamoto match. The operating census has a possible duplicate on November 3. Confirm distinct fixture identity, exact kickoff and access-use terms before correction.",
+          "evidence_urls": [
+            "https://www.jleague.jp/match/j3/2026/110411/",
+            "https://www.jleague.jp/en/news/article/35281/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "HTML",
+          "resources": [
+            "MATCH_RESULTS",
+            "MATCH_REPORT"
+          ],
+          "season_evidence": "2026/27 J3 matchweek 15."
+        },
+        {
+          "scope_code": "league_cup",
+          "name": "J.League Cup",
+          "url": "https://data.j-league.or.jp/SFMS01/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://data.j-league.or.jp/SFMS01/search?competition_years=2024"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "official_corrections",
+          "name": "J.League official record corrections",
+          "url": "https://data.j-league.or.jp/SFMS01/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "CORRECTION_ARCHIVE_UNVERIFIED",
+          "reason": "The Data Site links to official record corrections. Coverage, fixture linkage and extraction remain unverified.",
+          "evidence_urls": [
+            "https://data.j-league.or.jp/SFMS01/"
+          ],
+          "acquisition_method": "HTML",
+          "resources": [
+            "CORRECTION_NOTICES"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "k_league",
+      "publisher_name": "Korea Professional Football League",
+      "region": "ASIA",
+      "country_code": "KR",
+      "website": "https://www.kleague.com/index.do",
+      "candidate_urls": [
+        "https://www.kleague.com/"
+      ],
+      "ownership_evidence_urls": [
+        "https://www.kleague.com/index.do"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "K League competition catalogue",
+          "url": "https://www.kleague.com/index.do",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.kleague.com/index.do"
+          ],
+          "candidate_urls": [
+            "https://www.kleague.com/"
+          ]
+        },
+        {
+          "scope_code": "data_portal",
+          "name": "K League data portal",
+          "url": "https://portal.kleague.com/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "PORTAL_SCOPE_UNVERIFIED",
+          "reason": "The portal separates account functions from a linked public data site. Inspect data-site scope and access independently.",
+          "evidence_urls": [
+            "https://portal.kleague.com/",
+            "https://data.kleague.com/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "cfa",
+      "publisher_name": "Chinese Football Association",
+      "region": "ASIA",
+      "country_code": "CN",
+      "website": "https://www.thecfa.cn/",
+      "ownership_evidence_urls": [
+        "https://www.thecfa.cn/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "Chinese FA competition catalogue",
+          "url": "https://www.thecfa.cn/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.thecfa.cn/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "saudi_pro_league",
+      "publisher_name": "Saudi Pro League",
+      "region": "ASIA",
+      "country_code": "SA",
+      "website": "https://www.spl.com.sa/",
+      "ownership_evidence_urls": [
+        "https://www.spl.com.sa/en/fixtures-results"
+      ],
+      "scopes": [
+        {
+          "scope_code": "pro_league",
+          "name": "Saudi Pro League",
+          "url": "https://www.spl.com.sa/en/fixtures-results",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.spl.com.sa/en/fixtures-results"
+          ],
+          "candidate_urls": [
+            "https://www.spl.com.sa/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "uae_pro_league",
+      "publisher_name": "UAE Pro League",
+      "region": "ASIA",
+      "country_code": "AE",
+      "website": "https://www.uaeproleague.ae/en",
+      "candidate_urls": [
+        "https://www.uaeproleague.ae/"
+      ],
+      "ownership_evidence_urls": [
+        "https://www.uaeproleague.ae/en"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "UAE Pro League competition catalogue",
+          "url": "https://www.uaeproleague.ae/en",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.uaeproleague.ae/en"
+          ],
+          "candidate_urls": [
+            "https://www.uaeproleague.ae/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "qsl",
+      "publisher_name": "Qatar Stars League",
+      "region": "ASIA",
+      "country_code": "QA",
+      "website": "https://www.qsl.qa/",
+      "ownership_evidence_urls": [
+        "https://www.qsl.qa/index.php/en/doha-bank-stars-league"
+      ],
+      "scopes": [
+        {
+          "scope_code": "stars_league",
+          "name": "Qatar Stars League",
+          "url": "https://www.qsl.qa/index.php/en/doha-bank-stars-league",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.qsl.qa/index.php/en/doha-bank-stars-league"
+          ],
+          "candidate_urls": [
+            "https://www.qsl.qa/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "qsl_cup",
+          "name": "QSL Cup",
+          "url": "https://www.qsl.qa/en/qsl_cup/fixtures_results",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.qsl.qa/en/qsl_cup/fixtures_results"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "indian_super_league",
+      "publisher_name": "Indian Super League",
+      "region": "ASIA",
+      "country_code": "IN",
+      "website": "https://www.indiansuperleague.com/",
+      "ownership_evidence_urls": [
+        "https://www.indiansuperleague.com/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "super_league",
+          "name": "Indian Super League",
+          "url": "https://www.indiansuperleague.com/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.indiansuperleague.com/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "aiff",
+      "publisher_name": "All India Football Federation",
+      "region": "ASIA",
+      "country_code": "IN",
+      "website": "https://www.the-aiff.com/",
+      "ownership_evidence_urls": [
+        "https://www.the-aiff.com/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "AIFF competition catalogue",
+          "url": "https://www.the-aiff.com/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.the-aiff.com/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "thai_league",
+      "publisher_name": "Thai League",
+      "region": "ASIA",
+      "country_code": "TH",
+      "website": "https://thaileague.co.th/",
+      "ownership_evidence_urls": [
+        "https://thaileague.co.th/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "Thai League competition catalogue",
+          "url": "https://thaileague.co.th/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://thaileague.co.th/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "liga_indonesia_baru",
+      "publisher_name": "PT Liga Indonesia Baru",
+      "region": "ASIA",
+      "country_code": "ID",
+      "website": "https://www.ileague.id/",
+      "candidate_urls": [
+        "https://ligaindonesiabaru.com/"
+      ],
+      "ownership_evidence_urls": [
+        "https://www.ileague.id/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "PT Liga Indonesia Baru competition catalogue",
+          "url": "https://www.ileague.id/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.ileague.id/"
+          ],
+          "candidate_urls": [
+            "https://ligaindonesiabaru.com/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "singapore_premier_league",
+      "publisher_name": "Singapore Premier League",
+      "region": "ASIA",
+      "country_code": "SG",
+      "website": "https://spl.sg/",
+      "ownership_evidence_urls": [
+        "https://spl.sg/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "premier_league",
+          "name": "Singapore Premier League",
+          "url": "https://spl.sg/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://spl.sg/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "vpf",
+      "publisher_name": "Vietnam Professional Football",
+      "region": "ASIA",
+      "country_code": "VN",
+      "website": "https://vpf.vn/",
+      "ownership_evidence_urls": [
+        "https://vpf.vn/tin-tuc/tin-vleague/thong-cao-bao-chi-le-boc-tham-xep-lich-thi-dau-cac-giai-bong-da-chuyen-nghiep-quoc-gia-2026-27/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "VPF competition catalogue",
+          "url": "https://vpf.vn/tin-tuc/tin-vleague/thong-cao-bao-chi-le-boc-tham-xep-lich-thi-dau-cac-giai-bong-da-chuyen-nghiep-quoc-gia-2026-27/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://vpf.vn/tin-tuc/tin-vleague/thong-cao-bao-chi-le-boc-tham-xep-lich-thi-dau-cac-giai-bong-da-chuyen-nghiep-quoc-gia-2026-27/"
+          ],
+          "candidate_urls": [
+            "https://vpf.vn/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "a_leagues",
+      "publisher_name": "Australian Professional Leagues",
+      "region": "OCEANIA",
+      "country_code": "AU",
+      "website": "https://aleagues.com.au/",
+      "ownership_evidence_urls": [
+        "https://aleagues.com.au/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "a_league_men",
+          "name": "A-League Men",
+          "url": "https://aleagues.com.au/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://aleagues.com.au/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "a_league_women",
+          "name": "A-League Women",
+          "url": "https://aleagues.com.au/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://aleagues.com.au/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "WOMEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "nzf",
+      "publisher_name": "New Zealand Football",
+      "region": "OCEANIA",
+      "country_code": "NZ",
+      "website": "https://www.nzfootball.co.nz/",
+      "ownership_evidence_urls": [
+        "https://www.nzfootball.co.nz/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_catalogue",
+          "name": "New Zealand Football competition catalogue",
+          "url": "https://www.nzfootball.co.nz/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.nzfootball.co.nz/"
+          ]
+        },
+        {
+          "scope_code": "national_league",
+          "name": "New Zealand National League",
+          "url": "https://www.nzfootball.co.nz/competitions/football/national-league-results",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.nzfootball.co.nz/competitions/football/national-league-results"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        },
+        {
+          "scope_code": "womens_national_league",
+          "name": "New Zealand Women's National League",
+          "url": "https://www.nzfootball.co.nz/competitions/football/national-league-results",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "NZ Football publishes result links and separate women's match reporting. The edition data and COMET lineage need verification.",
+          "evidence_urls": [
+            "https://www.nzfootball.co.nz/competitions/football/national-league-results",
+            "https://www.nzfootball.co.nz/newsarticle/160142?newsfeedPageNum=5"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "WOMEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "liga_f",
+      "publisher_name": "Liga Profesional de Fútbol Femenino",
+      "region": "EUROPE",
+      "country_code": "ES",
+      "website": "https://ligaf.es/",
+      "ownership_evidence_urls": [
+        "https://ligaf.es/media/projects_files/lpff/transparencia/normativa/spanish/convenio_liga_f-rfef.pdf"
+      ],
+      "scopes": [
+        {
+          "scope_code": "liga_f",
+          "name": "Liga F",
+          "url": "https://ligaf.es/media/projects_files/lpff/2217/calendario_lpff_2025-2026.pdf",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "SCHEDULE_ONLY_SAMPLE",
+          "reason": "The organizer publishes a downloadable season calendar. Results and automated retention terms remain unverified.",
+          "evidence_urls": [
+            "https://ligaf.es/media/projects_files/lpff/2217/calendario_lpff_2025-2026.pdf",
+            "https://ligaf.es/media/projects_files/lpff/transparencia/normativa/spanish/convenio_liga_f-rfef.pdf"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "WOMEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "PDF",
+          "resources": [
+            "FIXTURE_SCHEDULE"
+          ],
+          "season_evidence": "2025/26 edition schedule."
+        }
+      ]
+    },
+    {
+      "publisher_code": "swiss_fa",
+      "publisher_name": "Swiss Football Association",
+      "region": "EUROPE",
+      "country_code": "CH",
+      "website": "https://www.football.ch/",
+      "ownership_evidence_urls": [
+        "https://matchcenter.football.ch/default.aspx?lng=1"
+      ],
+      "scopes": [
+        {
+          "scope_code": "match_centre",
+          "name": "Swiss FA Match Center",
+          "url": "https://matchcenter.football.ch/default.aspx?lng=1",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://matchcenter.football.ch/default.aspx?lng=1"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "dbu",
+      "publisher_name": "Danish Football Association",
+      "region": "EUROPE",
+      "country_code": "DK",
+      "website": "https://www.dbu.dk/",
+      "ownership_evidence_urls": [
+        "https://dbu.dk/media/cowpyfxl/dbu-s-love-2025.pdf"
+      ],
+      "scopes": [
+        {
+          "scope_code": "competition_results",
+          "name": "DBU competition results",
+          "url": "https://dbu.dk/resultater/pulje/509043/opslagstavle",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://dbu.dk/resultater/pulje/509043/opslagstavle"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "jfa",
+      "publisher_name": "Japan Football Association",
+      "region": "ASIA",
+      "country_code": "JP",
+      "website": "https://www.jfa.jp/",
+      "ownership_evidence_urls": [
+        "https://www.jfa.jp/eng/match/"
+      ],
+      "terms_url": "https://www.jfa.jp/information/legal.html",
+      "terms_notes": "JFA prohibits unauthorized use and reproduction. Separate permission for raw match-report retention was not established.",
+      "scopes": [
+        {
+          "scope_code": "emperors_cup",
+          "name": "Emperor's Cup",
+          "url": "https://www.jfa.jp/match/emperorscup_2026/schedule_result/",
+          "status": "BLOCKED",
+          "reason_code": "RETENTION_TERMS_UNVERIFIED",
+          "reason": "The official competition site publishes fixtures and results. JFA prohibits unauthorized reproduction. Automated raw-retention terms were not established.",
+          "evidence_urls": [
+            "https://www.jfa.jp/match/emperorscup_2026/schedule_result/",
+            "https://www.jfa.jp/information/legal.html"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "MEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "HTML",
+          "resources": [
+            "FIXTURE_SCHEDULE",
+            "MATCH_RESULTS"
+          ],
+          "season_evidence": "2026 edition schedule and results."
+        },
+        {
+          "scope_code": "empresss_cup",
+          "name": "Empress's Cup",
+          "url": "https://www.jfa.jp/match/empressscup_2026/schedule_result/pdf/m02.pdf",
+          "status": "BLOCKED",
+          "reason_code": "RETENTION_TERMS_UNVERIFIED",
+          "reason": "A text PDF reports kickoff, result, half scores and penalty fields. JFA prohibits unauthorized reproduction. Raw-document retention permission was not verified.",
+          "evidence_urls": [
+            "https://www.jfa.jp/match/empressscup_2026/schedule_result/pdf/m02.pdf",
+            "https://www.jfa.jp/information/legal.html"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "WOMEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "PDF",
+          "resources": [
+            "MATCH_REPORT"
+          ],
+          "season_evidence": "2026 edition, first-round match 02."
+        },
+        {
+          "scope_code": "competition_catalogue",
+          "name": "JFA competition catalogue",
+          "url": "https://www.jfa.jp/eng/match/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.jfa.jp/eng/match/"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "we_league",
+      "publisher_name": "Japan Women's Empowerment Professional Football League",
+      "region": "ASIA",
+      "country_code": "JP",
+      "website": "https://weleague.jp/",
+      "ownership_evidence_urls": [
+        "https://weleague.jp/"
+      ],
+      "terms_url": "https://weleague.jp/property/",
+      "terms_notes": "League property policy covers image and brand rights. Applicable automated-access and raw score-sheet retention terms remain unverified.",
+      "scopes": [
+        {
+          "scope_code": "we_league",
+          "name": "WE League",
+          "url": "https://weleague.jp/matches/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "ACCESS_USE_UNVERIFIED",
+          "reason": "The official league site publishes a match schedule and results. Data-use terms, season limits and canonical mappings remain unverified.",
+          "evidence_urls": [
+            "https://weleague.jp/",
+            "https://weleague.jp/matches/?c=parceiro"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "WOMEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "HTML",
+          "resources": [
+            "FIXTURE_SCHEDULE",
+            "MATCH_RESULTS"
+          ]
+        },
+        {
+          "scope_code": "match_reports",
+          "name": "WE League official scoresheets",
+          "url": "https://weleague.jp/files/2026/match_pdf/2026101809.pdf",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "ACCESS_USE_UNVERIFIED",
+          "reason": "An anonymous bounded read returned a valid 33,775-byte PDF. Parser consistency, edition coverage and applicable retention terms remain unverified.",
+          "evidence_urls": [
+            "https://weleague.jp/files/2026/match_pdf/2026101809.pdf",
+            "https://weleague.jp/files/2026/match_pdf/2026092307.pdf"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "WOMEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "PDF",
+          "resources": [
+            "MATCH_REPORT"
+          ],
+          "season_evidence": "Two indexed 2026 match reports."
+        }
+      ]
+    },
+    {
+      "publisher_code": "canada_soccer",
+      "publisher_name": "Canadian Soccer Association",
+      "region": "AMERICAS",
+      "country_code": "CA",
+      "website": "https://www.canadasoccer.com/",
+      "ownership_evidence_urls": [
+        "https://www.canadasoccer.com/championship/canChamp/2026/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "canadian_championship",
+          "name": "Canadian Championship",
+          "url": "https://www.canadasoccer.com/championship/canChamp/2026/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://www.canadasoccer.com/championship/canChamp/2026/"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "MEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "georgian_ff",
+      "publisher_name": "Georgian Football Federation",
+      "region": "EUROPE",
+      "country_code": "GE",
+      "website": "https://www.gff.ge/",
+      "ownership_evidence_urls": [
+        "https://liga.gff.ge/en/"
+      ],
+      "scopes": [
+        {
+          "scope_code": "liga_3",
+          "name": "Georgia Liga 3",
+          "url": "https://liga.gff.ge/en/results",
+          "status": "ACCESS_RESTRICTED",
+          "reason_code": "HTTP_FORBIDDEN",
+          "reason": "The federation's indexed round results and match record identify an operating missing-result lead. A bounded anonymous local request for match 4677 returned HTTP 403. Record the lead for review and keep this automated route disabled.",
+          "evidence_urls": [
+            "https://liga.gff.ge/en/results",
+            "https://liga.gff.ge/en/node/4677"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "HTML",
+          "resources": [
+            "MATCH_RESULTS",
+            "MATCH_REPORT"
+          ],
+          "season_evidence": "2026 Tour 23, match 4677 on October 9."
+        }
+      ]
+    },
+    {
+      "publisher_code": "knvb",
+      "publisher_name": "Royal Dutch Football Association",
+      "region": "EUROPE",
+      "country_code": "NL",
+      "website": "https://www.knvb.nl/",
+      "ownership_evidence_urls": [
+        "https://www.knvb.nl/downloads/bestand/28900/praktische_informatie_landelijke-jeugdcompetities_2025-26"
+      ],
+      "scopes": [
+        {
+          "scope_code": "under_21_divisie_1",
+          "name": "U21 Divisie 1",
+          "url": "https://www.knvb.nl/downloads/bestand/28900/praktische_informatie_landelijke-jeugdcompetities_2025-26",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "COMPETITION_GUIDANCE_ONLY",
+          "reason": "KNVB publishes youth competition guidance. The exact U21 Divisie 1 fixture and results archive remains unverified.",
+          "evidence_urls": [
+            "https://www.knvb.nl/downloads/bestand/28900/praktische_informatie_landelijke-jeugdcompetities_2025-26",
+            "https://www.knvb.nl/downloads/bestand/29569/bepalingen-promotie-en-degradatie-o21-en-o19-2025-26"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "U21"
+        }
+      ]
+    },
+    {
+      "publisher_code": "rfef",
+      "publisher_name": "Royal Spanish Football Federation",
+      "region": "EUROPE",
+      "country_code": "ES",
+      "website": "https://rfef.es/",
+      "ownership_evidence_urls": [
+        "https://rfef.es/es/noticias/nace-marcadores-rfef"
+      ],
+      "scopes": [
+        {
+          "scope_code": "copa_federacion",
+          "name": "Copa Federación",
+          "url": "https://rfef.es/es/noticias/competiciones-masculinas/copa-federacion",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "DUPLICATE_IDENTITY_REVIEW_REQUIRED",
+          "reason": "Official kickoff and result reporting identify Sestao River versus Terrassa. The operating census found two overdue candidates. Resolve identity and verify access-use before publication.",
+          "evidence_urls": [
+            "https://rfef.es/es/noticias/competiciones-masculinas/copa-federacion",
+            "https://rfef.es/es/noticias/hora-de-sonar-en-grande",
+            "https://rfef.es/es/noticias/la-magia-de-la-copa-hara-parada-en-huelva-navalcarnero-sestao-y-salamanca"
+          ],
+          "competition_type": "CLUB_CUP",
+          "gender": "MEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "HTML",
+          "resources": [
+            "FIXTURE_SCHEDULE",
+            "MATCH_REPORT"
+          ],
+          "season_evidence": "2026/27 Copa Federación."
+        },
+        {
+          "scope_code": "actas",
+          "name": "RFEF official match reports",
+          "url": "https://rfef.es/es/federacion/actas",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The publisher site or competition reference is available. Bounded extraction, historical coverage and access-use limits remain unverified.",
+          "evidence_urls": [
+            "https://rfef.es/es/federacion/actas"
+          ]
+        }
+      ]
+    },
+    {
+      "publisher_code": "bulgarian_fu",
+      "publisher_name": "Bulgarian Football Union",
+      "region": "EUROPE",
+      "country_code": "BG",
+      "website": "https://bfunion.bg/",
+      "ownership_evidence_urls": [
+        "https://bfunion.bg/news/51929/0"
+      ],
+      "scopes": [
+        {
+          "scope_code": "southwest_third_league",
+          "name": "Bulgarian Southwest Third League",
+          "url": "https://bfunion.bg/news/51929/0",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "SCHEDULE_ONLY_SAMPLE",
+          "reason": "BFU publishes the season draw. A complete results archive and native fixture links remain unverified.",
+          "evidence_urls": [
+            "https://bfunion.bg/news/51929/0"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "HTML",
+          "resources": [
+            "FIXTURE_SCHEDULE"
+          ],
+          "season_evidence": "2026/27 edition draw."
+        }
+      ]
+    },
+    {
+      "publisher_code": "bhutan_ff",
+      "publisher_name": "Bhutan Football Federation",
+      "region": "ASIA",
+      "country_code": "BT",
+      "website": "https://bhutanfootball.org/",
+      "ownership_evidence_urls": [
+        "https://bhutanfootball.org/",
+        "https://assets.the-afc.com/downloads/member-associations/Statutes__Electoral_Codes/Bhutan/_BFF_Statutes-2022_2.pdf"
+      ],
+      "scopes": [
+        {
+          "scope_code": "premier_league",
+          "name": "Bhutan Premier League",
+          "url": "https://bhutanfootball.org/bob-bhutan-premier-league/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "REPORTS_AND_STANDINGS_ONLY_SAMPLE",
+          "reason": "The organizer publishes match reports and current standings and links a fixture list. A complete match-level results archive, native fixture identifiers and access-use terms remain unverified.",
+          "evidence_urls": [
+            "https://bhutanfootball.org/bob-bhutan-premier-league/",
+            "https://bhutanfootball.org/the-journey-of-the-bob-bhutan-premier-league/",
+            "https://bhutanfootball.org/thimphu-city-fc-move-top-after-convincing-win-over-tensung-fc/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "SENIOR",
+          "acquisition_method": "HTML",
+          "resources": [
+            "MATCH_REPORT",
+            "STANDINGS"
+          ],
+          "season_evidence": "2026 edition reports and standings."
+        },
+        {
+          "scope_code": "womens_national_league",
+          "name": "Bhutan Women's National League",
+          "url": "https://bhutanfootball.org/category/bpl/",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "ANNOUNCEMENTS_ONLY_SAMPLE",
+          "reason": "The federation identifies the 2026 Women's National League and publishes category news. Confirm a women-specific, complete fixture and results route before acquisition.",
+          "evidence_urls": [
+            "https://bhutanfootball.org/",
+            "https://bhutanfootball.org/category/bpl/"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "WOMEN",
+          "age_category": "SENIOR"
+        }
+      ]
+    },
+    {
+      "publisher_code": "fpf_para",
+      "publisher_name": "Federação Paraense de Futebol",
+      "region": "AMERICAS",
+      "country_code": "BR",
+      "website": "https://www.fpfpara.com.br/",
+      "ownership_evidence_urls": [
+        "https://www.fpfpara.com.br/documentos/117"
+      ],
+      "scopes": [
+        {
+          "scope_code": "paraense_under_20",
+          "name": "Campeonato Paraense Sub-20",
+          "url": "https://www.fpfpara.com.br/files/ea3c15132b4a2828d23350449f402536.pdf",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "SCHEDULE_ONLY_SAMPLE",
+          "reason": "The state federation publishes edition-specific schedules and competition documents. Confirm completed scores, local extraction and canonical team identities before use.",
+          "evidence_urls": [
+            "https://www.fpfpara.com.br/documentos/117",
+            "https://www.fpfpara.com.br/files/ea3c15132b4a2828d23350449f402536.pdf",
+            "https://www.fpfpara.com.br/images/blog/TABELA%20PARAENSE%20%20SUB%20-20%20-%202025%2007-09.pdf"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "MEN",
+          "age_category": "U20",
+          "acquisition_method": "PDF",
+          "resources": [
+            "FIXTURE_SCHEDULE"
+          ],
+          "season_evidence": "Separate 2025 and 2026 schedules."
+        },
+        {
+          "scope_code": "paraense_womens_under_20",
+          "name": "Campeonato Paraense Feminino Sub-20",
+          "url": "https://www.fpfpara.com.br/documentos/117",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "CATALOGUE_ONLY",
+          "reason": "The state federation's document catalogue lists the women's edition separately. Match-level results and edition coverage remain unverified.",
+          "evidence_urls": [
+            "https://www.fpfpara.com.br/documentos/117"
+          ],
+          "competition_type": "LEAGUE",
+          "gender": "WOMEN",
+          "age_category": "U20"
+        }
+      ]
+    }
+  ]
+}
