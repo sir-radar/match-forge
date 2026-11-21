@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -55,6 +56,38 @@ def git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
     )
 
 
+def config_names(path: Path) -> list[str]:
+    """List setting names in one config file, outside any repository and its includes."""
+    with tempfile.TemporaryDirectory() as neutral:
+        result = subprocess.run(
+            [
+                "git",
+                "config",
+                "--file",
+                str(path),
+                "--no-includes",
+                "--null",
+                "--name-only",
+                "--list",
+            ],
+            cwd=neutral,
+            env={
+                **{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+                **GIT_ENV,
+                "GIT_CEILING_DIRECTORIES": str(Path(neutral).parent),
+            },
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=15,
+        )
+    if result.returncode:
+        raise UnsafeCheckout(f"Repair the unreadable Git configuration {path}.")
+    return [name for name in result.stdout.split("\0") if name]
+
+
 def validate_primary(root: Path) -> Path:
     common = root / ".git"
     if not root.is_absolute() or root.resolve() != root or not common.is_dir():
@@ -74,13 +107,25 @@ def validate_primary(root: Path) -> Path:
         path = common / relative
         if path.resolve() != path:
             raise UnsafeCheckout("Resolve symlinked Git metadata in the primary checkout.")
-    config = git(root, "config", "--local", "--no-includes", "--name-only", "--list").stdout
-    if (common / "config.worktree").exists() or re.search(
-        r"^(?:include(?:if)?\.|filter\.|url\.|extensions\.worktreeconfig$)", config, re.MULTILINE
-    ):
+    shared = common / "config"
+    unsafe = [
+        name for name in config_names(shared) if re.match(r"(?:include(?:if)?|filter|url)\.", name)
+    ]
+    if unsafe:
         raise UnsafeCheckout(
-            "Review local Git includes, filters, URL rewrites or per-worktree configuration."
+            f"Remove the Git include, filter or URL rewrite {', '.join(unsafe)} from {shared}."
         )
+    # extensions.worktreeConfig in the shared config only lets each worktree read
+    # its own config.worktree. Linked worktrees keep theirs; Git run against the
+    # primary reads only the primary file below, which must stay empty.
+    primary_config = common / "config.worktree"
+    if os.path.lexists(primary_config):
+        if not primary_config.is_file():
+            raise UnsafeCheckout(f"Replace {primary_config} with an empty regular file.")
+        if names := config_names(primary_config):
+            raise UnsafeCheckout(
+                f"Move primary per-worktree setting {', '.join(names)} out of {primary_config}."
+            )
     origin = git(root, "config", "--local", "--no-includes", "--get-all", "remote.origin.url")
     if origin.stdout.strip() not in {
         "https://github.com/sir-radar/match-forge.git",
