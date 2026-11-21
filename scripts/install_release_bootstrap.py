@@ -89,8 +89,12 @@ def reload(plist: bytes, state: Path) -> None:
 def install(commit: str, signature: Path, ci_window: Path, state: Path, repository: Path) -> str:
     if not SHA.fullmatch(commit):
         raise SystemExit("Give the exact 40-character commit")
-    job = plistlib.loads(PLIST.read_bytes())
+    # A re-pin reads the agent's own saved job, not the wrapper's /bin/sh run.sh.
+    original = state / "agent-bootstrap" / "original.plist"
+    job = plistlib.loads((original if original.exists() else PLIST).read_bytes())
     arguments = job["ProgramArguments"]
+    if not str(arguments[-3]).endswith("run_release_agent.sh"):
+        raise SystemExit("The release agent job is not the expected run_release_agent.sh job")
     config, releases = Path(arguments[-2]), Path(arguments[-1])
     serving_dir = (releases / "current").resolve()
     serving = serving_dir.name
@@ -118,7 +122,6 @@ def install(commit: str, signature: Path, ci_window: Path, state: Path, reposito
     )
     subprocess.run(["tar", "-x", "-C", str(source)], input=archive.stdout, check=True)
     (source / ".venv").symlink_to(serving_dir / ".venv")
-    original = state / "agent-bootstrap" / "original.plist"
     if not original.exists():
         original.write_bytes(PLIST.read_bytes())
     script = state / "agent-bootstrap" / "run.sh"
