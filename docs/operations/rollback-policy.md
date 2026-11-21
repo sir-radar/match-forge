@@ -691,6 +691,14 @@ dependency graph on the PR and exact merged commit. Reviewers must check
 whether new behavior also requires historical work. CI cannot infer that
 requirement from a general SQL or application change.
 
+CI is optional since #446, so the release agent is the first to notice a
+missing declaration: it blocks that merge and every release containing it.
+If the block comes after the API was paused for a migration, the agent restarts
+the previous API before blocking (#448). A merged PR cannot gain a declaration
+afterwards, so a reviewed entry in `UNDECLARED_MERGES`
+(`scripts/release_operations.py`) is the only exemption. PR #451
+(`8dc1d354`) is the single entry.
+
 Declare `AUTOMATIC` for a handler that expressly permits automatic execution.
 Declare `APPROVAL_REQUIRED` for separately authorized writes and `MANUAL` when an
 operator must execute the registered procedure. Merging the PR authorizes

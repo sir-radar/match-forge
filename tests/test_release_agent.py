@@ -1193,6 +1193,41 @@ def test_failed_migration_after_pausing_restarts_the_previous_api(harness: Harne
     assert harness.services.serving["api"] == harness.origin.baseline
 
 
+def test_undeclared_merge_blocks_after_pausing_and_restarts_the_previous_api(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #448: a block before migrating never leaves the API stopped."""
+    from scripts import release_operations
+
+    harness.database.services = harness.services
+    harness.database.api_writes = True
+    sha = harness.merge(
+        {
+            "scripts/release_operations.py": "# enables operations\n",
+            "infrastructure/migrations/202611200100_example.sql": ADDITIVE,
+        }
+    )
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED" and "operation declaration" in record["blocked_reason"]
+    assert "WRITERS_PAUSED" in [e["event"] for e in record["events"]]
+    assert harness.database.versions == [] and record["api_stopped"] is False
+    assert harness.services.serving["api"] == harness.origin.baseline
+
+    # A reviewed exemption releases the same record without a declaration.
+    monkeypatch.setitem(release_operations.UNDECLARED_MERGES, sha, 451)
+    harness.cycle()
+    assert harness.record(sha)["state"] == "SUCCEEDED"
+    assert harness.database.versions == [202611200100]
+    assert harness.services.serving["api"] == sha
+
+
+def test_reviewed_undeclared_merge_is_the_only_exemption() -> None:
+    from scripts.release_operations import UNDECLARED_MERGES
+
+    assert UNDECLARED_MERGES == {"8dc1d3542d03b3ae903c8747d4d379cc3b95cc8a": 451}
+
+
 # -- environment validation ---------------------------------------------------------
 
 CONTRACT = json.dumps(

@@ -2021,6 +2021,8 @@ class Agent:
         sha = merge["sha"]
         if not self.git.show(sha, "scripts/release_operations.py"):
             return []
+        if sha in operations.UNDECLARED_MERGES:
+            return []  # Reviewed: no post-deployment operation (#448).
         try:
             base = self.git.run("rev-parse", f"{sha}^1")
             path = operations.changed_manifest(self.git.run, base, sha)
@@ -3103,7 +3105,12 @@ class Agent:
             )
         if self.database.busy():
             self.drain_writers(record)
-        self.begin_deployment(record, prefix)
+        try:
+            self.begin_deployment(record, prefix)
+        except Block:
+            # Nothing has migrated yet, so the paused release can serve again (#448).
+            self.restore_previous_api(record)
+            raise
         self.database.migrate(self.release_dir(record["sha"]))
         if not set(pending).issubset(self.database.applied()):
             raise Fail("Goose finished but the ledger does not contain every release migration.")
