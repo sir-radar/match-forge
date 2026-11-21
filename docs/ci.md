@@ -346,7 +346,7 @@ the serving release predates CI_NONBLOCKING, `scripts.install_release_bootstrap
 release cycle from that exact commit. It needs the owner's SSH signature over
 the commit and the serving release it replaces, and refuses when the
 dependencies differ. It hands back to the serving release's own supervisor as
-soon as a CI_NONBLOCKING release serves. `--restore` reinstates the original
+soon as a release containing `OWNER_MANUAL_MERGE` (#448) serves. `--restore` reinstates the original
 launchd job. The operation worker does not run during the bootstrap, so a
 registered release operation waits for it to end.
 
