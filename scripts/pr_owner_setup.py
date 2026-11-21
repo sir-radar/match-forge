@@ -191,6 +191,13 @@ def launchd_running(domain: str, label: str) -> bool:
     return probe.returncode == 0 and "state = running" in probe.stdout
 
 
+def restart_authority() -> None:
+    """Serve newly installed authority code; a stopped service is left to its step."""
+    if launchd_running("system", LABEL):
+        sudo("launchctl", "kickstart", "-k", f"system/{LABEL}")
+        print("    Restarted the authority service on the installed code.")
+
+
 def https_status() -> int | None:
     """Status of the protected origin with full certificate verification."""
     try:
@@ -682,6 +689,12 @@ class Setup:
             sudo("chmod", "-R", "go-w", str(CODE / sha))
             sudo("ln", "-sfh", sha, str(CODE / "current"))
         print(f"    Installed authority code from main {sha}.")
+        # A running authority keeps serving the modules it loaded at start.
+        # Restart it only when its runtime already matches the new lock; the
+        # runtime step restarts it otherwise. Passkeys and decisions live in
+        # the protected state database and survive the restart.
+        if self.runtime_current():
+            restart_authority()
 
     def lock_digest(self) -> str:
         return sh("shasum", "-a", "256", str(CODE / "current/uv.lock")).stdout.split()[0]
@@ -740,6 +753,7 @@ class Setup:
         sudo("tee", str(RUNTIME / "uv.lock.sha256"), input_text=self.lock_digest() + "\n")
         sudo("chown", "-R", "root:wheel", str(RUNTIME), str(ROOT / "python"))
         sudo("chmod", "-R", "go-w", str(RUNTIME), str(ROOT / "python"))
+        restart_authority()
 
     # owner key, TLS, App and configuration inside the service state
     def key_pinned(self) -> bool:
