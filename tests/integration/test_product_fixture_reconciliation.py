@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterator
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import psycopg
 import pytest
@@ -17,9 +19,22 @@ from football.history.fixture_identity import (
 from football.product.api_football import ApiFootballClient, ApiResponse
 from football.product.domain import fixture_identity, stable_id
 from football.product.fixture_reconciliation import reconcile_product_fixtures
+from football.product.fixture_same_event import RESOLUTION_VERSION, reverse
 from football.product.football_data_org import FootballDataResponse
 from football.product.identity_admission import admit_provider_mappings
+from football.product.operational_provider_sync import OperationalProviderSync
+from football.product.operational_support import SyncCounts
+from football.product.resolution_cases import case_page
 from football.product.sync import ProductSync
+from psycopg import Connection
+
+from tests.integration.test_operational_provider_sync import (
+    _admit_fotmob_teams,
+    admit_fotmob_competition,
+    api_football_verified_fixture,
+    fotmob_daily,
+)
+from tests.integration.test_team_identity_correction import isolated_database
 
 
 @pytest.mark.parametrize(
@@ -614,3 +629,183 @@ def test_same_provider_native_ids_separate_meetings_but_hold_a_round_reissue(
             """SELECT disposition FROM football.product_provider_mapping_decisions
                WHERE provider_code='api_football' AND provider_match_id='1880090113'""",
         ).fetchall() == [("REVIEW_REQUIRED",)]
+
+
+# Fixtures split by an unlinked team (ProductFixtureSameEventV1). Replays the
+# 19 November 2026 Arsenal W v Lyon W / OL Lyonnes (W) incident: FotMob knew Arsenal W
+# through an admitted crosswalk but not OL Lyonnes, so it created its own team and
+# fixture next to the verified API-Football fixture.
+
+SPLIT_KICKOFF = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) + timedelta(days=2)
+# The shared FotMob payload helper lists Italian leagues, so the competition is Italian.
+UWCL = (139, "Serie A Women", "Italy")
+ARSENAL, LYON = (1850, "Arsenal W"), (1674, "Lyon W")
+BARCELONA, ROMA = (1918, "Barcelona W"), (1892, "Roma W")
+FOTMOB_ARSENAL, FOTMOB_OL_LYONNES = (258657, "Arsenal (W)"), (394119, "OL Lyonnes (W)")
+
+
+@pytest.fixture
+def connection() -> Iterator[Connection[Any]]:
+    # Case lists read rows committed before their transaction, so setup commits into
+    # a database of its own.
+    with isolated_database() as url, psycopg.connect(url) as database_connection:
+        yield database_connection
+
+
+def _serving(connection: Connection[Any], competition: UUID) -> list[UUID]:
+    return [
+        row[0]
+        for row in connection.execute(
+            """SELECT fixture_id FROM football.product_serving_fixtures
+               WHERE competition_id=%s AND kickoff_at=%s ORDER BY fixture_id""",
+            (competition, SPLIT_KICKOFF),
+        )
+    ]
+
+
+def _split_fixture(
+    connection: Connection[Any], tmp_path: Path
+) -> tuple[OperationalProviderSync, list[Any], UUID, UUID, UUID, UUID]:
+    """FotMob lists the match a day before API-Football does, as on 17 and 18 November."""
+    competition, _, _, _ = api_football_verified_fixture(
+        connection, tmp_path, UWCL, (BARCELONA, ROMA), 1638001, SPLIT_KICKOFF - timedelta(days=7)
+    )
+    arsenal = connection.execute(
+        """SELECT m.team_id FROM football.team_provider_mappings m
+           JOIN football.providers p ON p.id=m.provider_id
+           WHERE p.code='api_football' AND m.provider_team_id=%s""",
+        (str(ARSENAL[0]),),
+    ).fetchone()
+    fotmob = OperationalProviderSync(connection, tmp_path, provider_code="fotmob")
+    rows, snapshot = fotmob_daily(
+        fotmob,
+        [("Serie A Women", [(6148589, FOTMOB_ARSENAL, FOTMOB_OL_LYONNES)])],
+        SPLIT_KICKOFF - timedelta(days=2),
+        SPLIT_KICKOFF,
+    )
+    admit_fotmob_competition(connection, snapshot, "147", competition)
+    if arsenal is None:
+        _, arsenal_id, _, _ = api_football_verified_fixture(
+            connection, tmp_path, UWCL, (ARSENAL, ROMA), 1638002, SPLIT_KICKOFF - timedelta(days=14)
+        )
+    else:
+        arsenal_id = arsenal[0]
+    _admit_fotmob_teams(connection, snapshot, (FOTMOB_ARSENAL[0], arsenal_id))
+    fotmob._ingest_observations(rows, snapshot, SyncCounts())
+    provisional = connection.execute(
+        """SELECT m.match_id FROM football.match_provider_mappings m
+           JOIN football.providers p ON p.id=m.provider_id
+           WHERE p.code='fotmob' AND m.provider_match_id='6148589' AND m.valid_to IS NULL"""
+    ).fetchone()
+    assert provisional is not None
+    _, _, _, verified = api_football_verified_fixture(
+        connection, tmp_path, UWCL, (ARSENAL, LYON), 1638286, SPLIT_KICKOFF
+    )
+    assert provisional[0] != verified
+    # FotMob keeps polling the match; each poll now finds no exact candidate.
+    rows, snapshot = fotmob_daily(
+        fotmob,
+        [("Serie A Women", [(6148589, FOTMOB_ARSENAL, FOTMOB_OL_LYONNES)])],
+        SPLIT_KICKOFF - timedelta(days=1),
+        SPLIT_KICKOFF,
+    )
+    fotmob._ingest_observations(rows, snapshot, SyncCounts())
+    connection.commit()
+    return fotmob, rows, snapshot, competition, verified, provisional[0]
+
+
+def test_split_team_fixture_resolves_once_and_stays_resolved(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    fotmob, rows, snapshot, competition, verified, provisional = _split_fixture(
+        connection, tmp_path
+    )
+    # Before: both fixtures are served and the FotMob native is an open review case.
+    assert _serving(connection, competition) == sorted([verified, provisional])
+    native = "fixture:fotmob:6148589"
+    open_cases = {item["case_key"] for item in case_page(connection, "fixtures", {})["items"]}
+    assert native in open_cases and f"fixture_record:{provisional}" in open_cases
+
+    # The sync's own reconciliation pass covers recent and upcoming kickoffs.
+    with connection.transaction():
+        assert reconcile_product_fixtures(connection) >= 1
+
+    assert _serving(connection, competition) == [verified]
+    assert connection.execute(
+        """SELECT representative_fixture_id,resolution_status,resolution_version,
+                  evidence_json->>'shared_side'
+           FROM football.fixture_identity_resolutions WHERE member_fixture_id=%s AND active""",
+        (provisional,),
+    ).fetchone() == (verified, "DUPLICATE_RESOLVED", RESOLUTION_VERSION, "HOME")
+    # Source rows stay: the provisional fixture, its native mapping and observations.
+    assert connection.execute(
+        "SELECT identity_status FROM football.product_fixtures WHERE fixture_id=%s",
+        (provisional,),
+    ).fetchone() == ("PROVISIONAL",)
+
+    # Fixture Review lists neither the native nor the record; History keeps the decisions.
+    page = case_page(connection, "fixtures", {})
+    keys = {item["case_key"] for item in page["items"]}
+    assert native not in keys and f"fixture_record:{provisional}" not in keys
+    assert sum(page["counts"].values()) == page["total"]
+    closed = case_page(connection, "fixtures", {"status": "RESOLVED"})
+    assert native in {item["case_key"] for item in closed["items"]}
+    history = case_page(connection, "history", {"case_key": native})
+    assert history["total"] >= 1
+
+    # Replaying the provider and the reconciliation creates nothing new.
+    writes = connection.execute(
+        "SELECT count(*) FROM football.fixture_identity_resolutions WHERE member_fixture_id=%s",
+        (provisional,),
+    ).fetchone()
+    fotmob._ingest_observations(rows, snapshot, SyncCounts())
+    with connection.transaction():
+        reconcile_product_fixtures(connection)
+    assert _serving(connection, competition) == [verified]
+    assert (
+        connection.execute(
+            "SELECT count(*) FROM football.fixture_identity_resolutions WHERE member_fixture_id=%s",
+            (provisional,),
+        ).fetchone()
+        == writes
+    )
+
+
+def test_reversed_decision_is_not_reapplied(connection: Connection[Any], tmp_path: Path) -> None:
+    _, _, _, competition, verified, provisional = _split_fixture(connection, tmp_path)
+    with connection.transaction():
+        reconcile_product_fixtures(connection, fixture_ids=(verified,))
+    assert _serving(connection, competition) == [verified]
+
+    assert reverse(connection, [provisional]) == 1
+    with connection.transaction():
+        reconcile_product_fixtures(connection, fixture_ids=(verified,))
+    assert _serving(connection, competition) == sorted([verified, provisional])
+
+
+def test_differing_teams_that_have_met_are_never_merged(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    _, _, _, competition, verified, provisional = _split_fixture(connection, tmp_path)
+    lyon, ol_lyonnes, season = connection.execute(
+        """SELECT v.away_team_id,p.away_team_id,m.season_id FROM football.product_fixtures v
+           JOIN football.product_fixtures p ON p.fixture_id=%s
+           JOIN football.matches m ON m.id=v.fixture_id WHERE v.fixture_id=%s""",
+        (provisional, verified),
+    ).fetchone()
+    earlier = UUID(int=372)
+    connection.execute(
+        "INSERT INTO football.matches(id,competition_id,season_id) VALUES (%s,%s,%s)",
+        (earlier, competition, season),
+    )
+    connection.execute(
+        """INSERT INTO football.product_fixtures
+               (fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,status,
+                forecast_availability,updated_at,identity_status)
+           VALUES (%s,%s,%s,%s,%s,'SCHEDULED','NOT_ENOUGH_HISTORY',clock_timestamp(),
+                   'VERIFIED')""",
+        (earlier, competition, lyon, ol_lyonnes, SPLIT_KICKOFF - timedelta(days=30)),
+    )
+    with connection.transaction():
+        reconcile_product_fixtures(connection, fixture_ids=(verified,))
+    assert _serving(connection, competition) == sorted([verified, provisional])
