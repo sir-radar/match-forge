@@ -32,6 +32,16 @@ LOG = logging.getLogger("matchforge-delivery")
 PATH = "/admin/approvals"
 TOKEN = re.compile(r"[0-9]{1,12}\.[A-Za-z0-9_-]{1,64}\.[0-9a-f]{64}")
 NONCE = re.compile(r"[0-9a-f]{64}")
+SESSION_INVALID = {"error": "Unlock the Admin owner session.", "code": "owner_session_invalid"}
+# Never treated as a valid session: an outage only changes the explanation.
+VERIFIER_DOWN = {
+    "error": "The Admin API could not verify the owner session. Check that it is running.",
+    "code": "session_verifier_unavailable",
+}
+
+
+class SessionUnavailable(Exception):
+    """The Admin API could not say whether an owner session is valid."""
 
 
 class SessionCheck:
@@ -55,8 +65,12 @@ class SessionCheck:
         try:
             with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=3) as result:
                 return bool(result.status == 204)
-        except (HTTPError, URLError, TimeoutError):
+        except HTTPError as error:
+            if error.code >= 500:
+                raise SessionUnavailable from None
             return False
+        except (URLError, TimeoutError, OSError):
+            raise SessionUnavailable from None
 
 
 class ApprovalHTTP(ThreadingHTTPServer):
@@ -157,7 +171,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, css, "text/css")
             elif path.path == PATH + "/status":
                 if not self.session_valid(proxy=True) and not self.session_valid():
-                    self.reply(403, {"error": "Unlock the Admin owner session."})
+                    self.reply(403, SESSION_INVALID)
                     return
                 self.reply(
                     200, {"reviews": self.server.view.recent(), "shadow": self.server.shadow}
@@ -171,6 +185,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.page(number)
             else:
                 self.reply(404, {"error": "Unknown approval resource."})
+        except SessionUnavailable:
+            self.reply(503, VERIFIER_DOWN)
         except (GitHubError, OSError, sqlite3.Error, subprocess.SubprocessError):
             self.reply(503, {"error": "Approval status is temporarily unavailable."})
 
@@ -199,7 +215,12 @@ class Handler(BaseHTTPRequestHandler):
         return value
 
     def do_POST(self) -> None:
-        if not self.write_allowed():
+        try:
+            allowed = self.write_allowed()
+        except SessionUnavailable:
+            self.reply(503, VERIFIER_DOWN)
+            return
+        if not allowed:
             self.reply(403, {"error": "An unlocked, same-origin Admin session is required."})
             return
         if not self.server.requested_write():
