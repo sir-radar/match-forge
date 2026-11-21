@@ -2,10 +2,13 @@
 
 import { useEffect, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { ActionButton } from "@/components/external-sources/owner-actions";
+import { ActionButton, useOwnerSession } from "@/components/external-sources/owner-actions";
 
+// Shows Load approvals whenever the owner session is locked, including when it
+// expires while the page is open, so it can be renewed without a reload.
 export function ApprovalRefresh({ locked }: { locked: boolean }) {
   const router = useRouter();
+  const { expiresAt } = useOwnerSession();
   const [refreshing, startTransition] = useTransition();
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -13,7 +16,7 @@ export function ApprovalRefresh({ locked }: { locked: boolean }) {
     }, 30_000);
     return () => window.clearInterval(timer);
   }, [router]);
-  if (locked) return <ActionButton owner label="Load approvals" perform={async () => {
+  if (locked || !expiresAt) return <ActionButton owner label="Load approvals" perform={async () => {
     router.refresh();
     return {};
   }} />;
