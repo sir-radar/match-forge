@@ -37,6 +37,7 @@ WITH cases AS (
     SELECT * FROM cases WHERE (%(provider)s='' OR provider=%(provider)s)
       AND (%(status)s='' OR status=%(status)s) AND (%(kind)s='' OR kind=%(kind)s)
       AND (%(q)s='' OR position(lower(%(q)s) IN lower(name||' '||reason||' '||case_key))>0)
+      AND (%(status)s<>'' OR %(closed)s OR status IN ('NEEDS_REVIEW','UNMATCHED'))
 )
 """
 
