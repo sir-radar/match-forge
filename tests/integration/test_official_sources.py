@@ -263,6 +263,7 @@ def test_acquisition_is_gated_and_records_identical_bytes_once(
 
 
 def _wikidata(*rows: dict[str, str]) -> bytes:
+    rows = tuple(row | {"name": row["compLabel"]} for row in rows)
     return json.dumps(
         {"results": {"bindings": [{k: {"value": v} for k, v in row.items()} for row in rows]}}
     ).encode()
@@ -298,7 +299,7 @@ def test_discovery_nominates_grounded_gaps_once(
         "UPDATE football.official_source_scopes SET competition_id=%s WHERE scope_code='premier'",
         (LEAGUE,),
     )
-    summary = discovery.discover(connection, tmp_path, lambda: payload)
+    summary = discovery.discover(connection, tmp_path, lambda _names: payload)
     assert summary["nominated"] == ["Q900001:Example Cup"]
     row = connection.execute(
         """SELECT p.origin, s.status, s.discovery->>'competition_id', s.evidence_urls
@@ -308,13 +309,13 @@ def test_discovery_nominates_grounded_gaps_once(
     assert row is not None
     assert row[:3] == ("DISCOVERY", "DISCOVERED", str(CUP))
     assert "https://www.wikidata.org/wiki/Q900001" in row[3]
-    assert (tmp_path / summary["evidence"]).read_bytes() == payload
+    assert [(tmp_path / path).read_bytes() for path in summary["evidence"]] == [payload]
 
     connection.execute(
         "UPDATE football.official_source_scopes SET status='REJECTED' "
         "WHERE discovery->>'wikidata_competition'='Q900001'"
     )
-    again = discovery.discover(connection, tmp_path, lambda: payload)
+    again = discovery.discover(connection, tmp_path, lambda _names: payload)
     assert again["nominated"] == []
     assert connection.execute(
         "SELECT count(*) FROM football.official_source_scopes WHERE origin='DISCOVERY'"
@@ -334,5 +335,5 @@ def test_discovery_respects_candidate_limit(
             "orgSite": "https://premier.example.com/",
         },
     )
-    summary = discovery.discover(connection, tmp_path, lambda: payload)
+    summary = discovery.discover(connection, tmp_path, lambda _names: payload)
     assert len(summary["nominated"]) == 1 and summary["limit_reached"]

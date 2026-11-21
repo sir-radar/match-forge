@@ -2,9 +2,11 @@
 
 Evidence comes from Wikidata (CC0): a football competition (sport P641 = Q2736,
 not a season P3450) with an organizer (P664) that has an official website (P856).
-A candidate is nominated only when its English label or alias equals a covered
-MatchForge competition name in the same country. Candidates start DISCOVERED:
-nothing here trusts a publisher, binds an identity or writes football data.
+Queries look up the gap competitions' names (English label or alias) in small
+batches; a global scan of football competitions times out. A candidate is
+nominated only when exactly one such competition matches in the same country.
+Candidates start DISCOVERED: nothing here trusts a publisher, binds an identity
+or writes football data.
 
 The job is bounded by the configured candidate limit, repeatable, and resumes
 where it stopped because existing and previously rejected candidates are skipped.
@@ -34,18 +36,21 @@ WIKIDATA_ENDPOINT = "https://query.wikidata.org/sparql"
 ENTITY = "https://www.wikidata.org/wiki/"
 USER_AGENT = "MatchForge/1.0 (official source discovery)"
 ACTOR = "system:official-source-discovery"
-MAX_RESPONSE_BYTES = 30_000_000
+MAX_RESPONSE_BYTES = 5_000_000
+BATCH_SIZE = 25
+MAX_GAPS = 500
 WIKIDATA_QUERY = """
-SELECT ?comp ?compLabel ?alt ?countryLabel ?countryCode ?org ?orgLabel ?orgSite ?compSite WHERE {
+SELECT ?name ?comp ?compLabel ?countryLabel ?countryCode ?org ?orgLabel ?orgSite ?compSite WHERE {
+  VALUES ?name { %s }
+  { ?comp rdfs:label ?name } UNION { ?comp skos:altLabel ?name }
   ?comp wdt:P641 wd:Q2736 ; wdt:P664 ?org .
   FILTER NOT EXISTS { ?comp wdt:P3450 ?parent }
   ?org wdt:P856 ?orgSite .
   OPTIONAL { ?comp wdt:P856 ?compSite }
   OPTIONAL { ?comp wdt:P17 ?country . OPTIONAL { ?country wdt:P297 ?countryCode } }
-  OPTIONAL { ?comp skos:altLabel ?alt FILTER(LANG(?alt) = "en") }
   SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
 }
-LIMIT 50000
+LIMIT 5000
 """
 # MatchForge names home nations; Wikidata usually records the sovereign state.
 _COUNTRY_ALIASES = {
@@ -81,7 +86,7 @@ class WikidataCompetition:
 @dataclass
 class DiscoverySummary:
     operation: str = "discover"
-    evidence: str | None = None
+    evidence: list[str] = field(default_factory=list)
     wikidata_competitions: int = 0
     gaps_checked: int = 0
     nominated: list[str] = field(default_factory=list)
@@ -99,8 +104,13 @@ def normalize(value: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", text))
 
 
-def fetch_wikidata(timeout: float = 120.0) -> bytes:
-    url = WIKIDATA_ENDPOINT + "?" + urllib.parse.urlencode({"query": WIKIDATA_QUERY})
+def _literal(name: str) -> str:
+    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"@en'
+
+
+def fetch_wikidata(names: list[str], timeout: float = 60.0) -> bytes:
+    query = WIKIDATA_QUERY % " ".join(_literal(name) for name in names)
+    url = WIKIDATA_ENDPOINT + "?" + urllib.parse.urlencode({"query": query})
     request = urllib.request.Request(
         url, headers={"User-Agent": USER_AGENT, "Accept": "application/sparql-results+json"}
     )
@@ -141,8 +151,8 @@ def parse_wikidata(payload: bytes) -> dict[str, WikidataCompetition]:
                 competition_site=competition_site if _https(competition_site) else None,
             )
             competitions[qid] = found
-        if alias := value("alt"):
-            found.names.add(normalize(alias))
+        if name := value("name"):
+            found.names.add(normalize(name))
     return competitions
 
 
@@ -184,7 +194,8 @@ def _gaps(connection: Connection[Any]) -> list[tuple[str, str, str, str, int]]:
                       OR s.discovery->>'competition_id' = c.competition_id::text)
                GROUP BY c.competition_id
                ORDER BY count(f.fixture_id) DESC, c.competition_id
-               LIMIT 2000"""
+               LIMIT %s""",
+            (MAX_GAPS,),
         ).fetchall()
     )
 
@@ -235,29 +246,51 @@ def _publisher(
     return code, True
 
 
+def _lookup(
+    names: list[str],
+    data_root: Path,
+    fetch: Callable[[list[str]], bytes],
+    summary: DiscoverySummary,
+) -> tuple[dict[str, WikidataCompetition], dict[str, str]]:
+    """Query names in batches, keeping each raw response as immutable evidence."""
+    competitions: dict[str, WikidataCompetition] = {}
+    evidence: dict[str, str] = {}
+    for start in range(0, len(names), BATCH_SIZE):
+        payload = fetch(names[start : start + BATCH_SIZE])
+        digest = hashlib.sha256(payload).hexdigest()
+        relative = f"raw/official-sources/discovery/wikidata-{digest}.json"
+        ImmutableFileStore(data_root).publish(relative, payload)
+        summary.evidence.append(relative)
+        for item, found in parse_wikidata(payload).items():
+            evidence.setdefault(item, relative)
+            if item in competitions:
+                competitions[item].names |= found.names
+            else:
+                competitions[item] = found
+    summary.wikidata_competitions = len(competitions)
+    return competitions, evidence
+
+
 def discover(
     connection: Connection[Any],
     data_root: Path,
-    fetch: Callable[[], bytes] = fetch_wikidata,
+    fetch: Callable[[list[str]], bytes] = fetch_wikidata,
 ) -> dict[str, Any]:
     settings = connection.execute(
         "SELECT discovery_max_candidates FROM football.official_source_settings"
     ).fetchone()
     limit = int(settings[0]) if settings else 25
     summary = DiscoverySummary(limit=limit)
-    payload = fetch()
-    digest = hashlib.sha256(payload).hexdigest()
-    relative = f"raw/official-sources/discovery/wikidata-{digest}.json"
-    ImmutableFileStore(data_root).publish(relative, payload)
-    summary.evidence = relative
-    competitions = parse_wikidata(payload)
-    summary.wikidata_competitions = len(competitions)
+    gaps = _gaps(connection)
+    competitions, evidence = _lookup(
+        sorted({name for _id, name, *_rest in gaps}), data_root, fetch, summary
+    )
     by_name: dict[str, list[WikidataCompetition]] = {}
     for candidate in competitions.values():
         for name in candidate.names:
             by_name.setdefault(name, []).append(candidate)
     with connection.transaction():
-        for competition_id, name, country, continent, _fixtures in _gaps(connection):
+        for competition_id, name, country, continent, _fixtures in gaps:
             summary.gaps_checked += 1
             matches = [
                 item for item in by_name.get(normalize(name), []) if _country_matches(country, item)
@@ -273,7 +306,15 @@ def discover(
             if len(summary.nominated) >= limit:
                 summary.limit_reached = True
                 break
-            if _nominate(connection, candidate, competition_id, name, country, continent, relative):
+            if _nominate(
+                connection,
+                candidate,
+                competition_id,
+                name,
+                country,
+                continent,
+                evidence[candidate.item],
+            ):
                 summary.nominated.append(f"{candidate.item}:{name}")
             else:
                 summary.skipped_existing += 1
