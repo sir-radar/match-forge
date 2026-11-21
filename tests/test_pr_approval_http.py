@@ -162,19 +162,9 @@ def test_secure_transport_rechecks_the_review_and_stores_a_real_assertion(transp
 
 
 def test_a_session_cannot_enroll_or_approve_without_owner_evidence(transport: tuple) -> None:
-    status, registration, _ = req(transport, "register", {})
-    assert status == 200
-    assert (
-        req(
-            transport,
-            "enroll",
-            {
-                "nonce": registration["nonce"],
-                "signature": "owner session",
-            },
-        )[0]
-        == 409
-    )
+    # Admin-session enrollment was removed (Issue #430); only local pairing enrolls.
+    for action in ("register", "registration", "enroll"):
+        assert req(transport, action, {})[0] == 409
     assert (
         req(
             transport,

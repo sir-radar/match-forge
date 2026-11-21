@@ -22,7 +22,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 
-from scripts.pr_approval_html import render
+from scripts.pr_approval_html import enrollment_page, render
 from scripts.pr_approval_view import ApprovalView
 from scripts.pr_assessment import Blocked, unique_object
 from scripts.pr_github import GitHubError, NoRedirect, private_file
@@ -30,6 +30,12 @@ from scripts.pr_passkey import MAX_RESPONSE, ApprovalError, Approvals, Kind, can
 
 LOG = logging.getLogger("matchforge-delivery")
 PATH = "/admin/approvals"
+ENROLL = PATH + "/enroll"
+ASSETS = {
+    PATH + "/ceremony.js": ("pr_approval_ceremony.js", "text/javascript"),
+    PATH + "/ceremony.css": ("pr_approval_ceremony.css", "text/css"),
+    ENROLL + ".js": ("pr_enroll_ceremony.js", "text/javascript"),
+}
 TOKEN = re.compile(r"[0-9]{1,12}\.[A-Za-z0-9_-]{1,64}\.[0-9a-f]{64}")
 NONCE = re.compile(r"[0-9a-f]{64}")
 SESSION_INVALID = {"error": "Unlock the Admin owner session.", "code": "owner_session_invalid"}
@@ -163,12 +169,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path)
         try:
-            if path.path == PATH + "/ceremony.js":
-                script = Path(__file__).with_name("pr_approval_ceremony.js").read_text()
-                self.reply(200, script, "text/javascript")
-            elif path.path == PATH + "/ceremony.css":
-                css = Path(__file__).with_name("pr_approval_ceremony.css").read_text()
-                self.reply(200, css, "text/css")
+            if path.path in ASSETS:
+                name, kind = ASSETS[path.path]
+                self.reply(200, Path(__file__).with_name(name).read_text(), kind)
+            elif path.path == ENROLL:
+                # Local-only: no Admin session, API or GitHub is consulted.
+                self.reply(200, enrollment_page(), "text/html")
             elif path.path == PATH + "/status":
                 if not self.session_valid(proxy=True) and not self.session_valid():
                     self.reply(403, SESSION_INVALID)
@@ -187,7 +193,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(404, {"error": "Unknown approval resource."})
         except SessionUnavailable:
             self.reply(503, VERIFIER_DOWN)
-        except (GitHubError, OSError, sqlite3.Error, subprocess.SubprocessError):
+        except (GitHubError, OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError):
             self.reply(503, {"error": "Approval status is temporarily unavailable."})
 
     def page(self, number: int | None) -> None:
@@ -195,7 +201,12 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(403, render(None, [], None, self.server.shadow), "text/html")
             return
         active = [bytes_to_base64url(item) for item in self.server.approvals.active()]
-        body = render(self.server.view.recent(), active, number, self.server.shadow)
+        try:
+            rows: list[dict[str, Any]] | None = self.server.view.recent()
+        except (GitHubError, OSError, RuntimeError, subprocess.SubprocessError):
+            # GitHub is not a prerequisite for passkey management (Issue #430).
+            rows = None
+        body = render(rows or [], active, number, self.server.shadow, offline=rows is None)
         self.reply(200, body, "text/html")
 
     def input(self) -> dict[str, Any]:
@@ -215,6 +226,9 @@ class Handler(BaseHTTPRequestHandler):
         return value
 
     def do_POST(self) -> None:
+        if self.path.startswith(ENROLL + "/"):
+            self.enrollment()
+            return
         try:
             allowed = self.write_allowed()
         except SessionUnavailable:
@@ -240,13 +254,89 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.reply(200, result)
 
-    def write_allowed(self) -> bool:
+    def same_origin(self) -> bool:
         return (
             self.host_valid()
             and self.headers.get_all("Origin") == [self.server.approvals.rp.origin]
             and self.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin"
-            and self.session_valid()
         )
+
+    def write_allowed(self) -> bool:
+        return self.same_origin() and self.session_valid()
+
+    def enrollment(self) -> None:
+        """Local enrollment (Issue #430), authorized by the terminal's pairing secret.
+
+        It never consults the Admin session, the API or GitHub, so it works
+        while any of them is down. A credential still becomes usable only
+        after the owner-present SSH signature verifies against the pinned key.
+        """
+        if not self.same_origin():
+            self.reply(403, {"error": "Enrollment requires the exact local approval origin."})
+            return
+        if not self.server.requested_write():
+            self.reply(429, {"error": "Too many requests. Try again in one minute."})
+            return
+        try:
+            result = self.enrollment_action(self.path.removeprefix(ENROLL + "/"), self.input())
+        except (OSError, sqlite3.Error, subprocess.SubprocessError):
+            self.reply(503, {"error": "The enrollment store is temporarily unavailable."})
+            return
+        except ApprovalError as error:
+            LOG.info("Owner enrollment step rejected")
+            self.reply(409, {"error": str(error)})
+            return
+        except (ValueError, TypeError, KeyError, RecursionError):
+            self.reply(400, {"error": "Invalid enrollment request."})
+            return
+        self.reply(200, result)
+
+    def enrollment_action(self, action: str, body: dict[str, Any]) -> dict[str, Any]:
+        store, now = self.server.approvals, int(time.time())
+        if action == "open":
+            return store.open_enrollment(
+                text(body, "pairing"),
+                now,
+                another=body.get("another") is True,
+                manage=body.get("manage") is True,
+            )
+        session, secret = text(body, "session"), text(body, "secret")
+        if action == "state":
+            return store.enrollment_state(session, secret, now)
+        if action == "options":
+            return store.enrollment_options(session, secret, now)
+        if action == "register":
+            return store.enrollment_register(session, secret, body["response"], now)
+        if action == "verify-options":
+            return store.verification_options(session, secret, now)
+        if action in {"passkeys", "revocation-message", "revoke"}:
+            return self.local_management(action, body, session, secret, now)
+        if action == "verify":
+            store.verification_finish(session, secret, body["response"], now)
+            return {"verified": True}
+        if action != "finish":
+            raise ApprovalError("Unknown enrollment action.")
+        store.enrollment_finish(session, secret, signature(body), now)
+        LOG.info("Owner passkey enrolled through the local terminal ceremony")
+        self.server.view.invalidate()
+        self.server.wake()
+        return {"completed": True}
+
+    def local_management(
+        self, action: str, body: dict[str, Any], session: str, secret: str, now: int
+    ) -> dict[str, Any]:
+        """Offline listing and SSH-signed revocation for the paired terminal."""
+        store = self.server.approvals
+        listed = store.passkeys(session, secret, now)  # also checks the pairing
+        if action == "passkeys":
+            return {"passkeys": listed}
+        if action == "revocation-message":
+            return {"message": store.revocation_message(credential_id(body))}
+        store.revoke(credential_id(body), signature(body), now)
+        LOG.info("Owner passkey revoked through the local terminal")
+        self.server.view.invalidate()
+        self.server.wake()
+        return {"completed": True}
 
     def mutate(self, body: dict[str, Any], now: int) -> dict[str, Any]:
         action = self.path.removeprefix(PATH + "/") if self.path.startswith(PATH + "/") else ""
@@ -256,13 +346,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def manage(self, action: str, body: dict[str, Any], now: int) -> dict[str, Any]:
         approvals = self.server.approvals
-        if action == "register":
-            return approvals.start_registration(now)
-        if action == "registration":
-            return {"message": approvals.validate_registration(nonce(body), body["response"], now)}
-        if action == "enroll":
-            approvals.finish_registration(nonce(body), signature(body), now)
-        elif action == "revocation-message":
+        if action == "revocation-message":
             return {"message": approvals.revocation_message(credential_id(body))}
         elif action == "revoke":
             approvals.revoke(credential_id(body), signature(body), now)
@@ -305,6 +389,13 @@ def nonce(body: dict[str, Any]) -> str:
     value = body.get("nonce")
     if not isinstance(value, str) or not NONCE.fullmatch(value):
         raise ApprovalError("Invalid approval challenge.")
+    return value
+
+
+def text(body: dict[str, Any], name: str) -> str:
+    value = body.get(name)
+    if not isinstance(value, str) or not NONCE.fullmatch(value):
+        raise ApprovalError(f"Invalid enrollment {name}.")
     return value
 
 

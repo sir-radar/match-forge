@@ -12,16 +12,43 @@ def text(value: Any) -> str:
     return escape(str(value), quote=True)
 
 
-def shell(body: str) -> str:
+def shell(body: str, *, script: str = "ceremony.js", title: str = "Owner approvals") -> str:
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Owner approvals · MatchForge</title>
+<title>{title} · MatchForge</title>
 <link rel="stylesheet" href="{PAGE}/ceremony.css">
-<script defer src="{PAGE}/ceremony.js"></script>
+<script defer src="{PAGE}/{script}"></script>
 </head><body><main>
 <p><a href="{PAGE}">MatchForge Admin</a></p>
-<h1>Owner approvals</h1>{body}
+<h1>{title}</h1>{body}
 </main></body></html>"""
+
+
+def enrollment_page() -> str:
+    """Local Touch ID enrollment opened by `make owner-auth-enroll` (Issue #430)."""
+    return shell(
+        """
+<p id="feedback" role="status" aria-live="polite">Loading the enrollment session…</p>
+<section id="create" hidden>
+<p>This page was opened by <code>make owner-auth-enroll</code> in your terminal.
+Create the owner passkey with Touch ID. Nothing is trusted until you sign it in the terminal.</p>
+<button type="button" id="create-passkey">Create passkey with Touch ID</button>
+</section>
+<section id="compare" hidden>
+<p>This page created the passkey with check code
+<strong><code id="check-code"></code></strong>.
+Return to the terminal. Sign with your owner SSH key only if it shows the same code.</p>
+</section>
+<section id="verify" hidden>
+<p>The passkey is enrolled. Confirm it works with Touch ID; no pull request is approved.</p>
+<button type="button" id="verify-passkey">Verify with Touch ID</button>
+</section>
+<section id="done" hidden>
+<p>Enrollment verified. You can close this page; the terminal reports the result.</p>
+</section>""",
+        script="enroll.js",
+        title="Owner passkey enrollment",
+    )
 
 
 def credentials(active: list[str]) -> str:
@@ -38,8 +65,8 @@ def credentials(active: list[str]) -> str:
     )
     return f"""
 <details><summary>Manage passkeys ({len(active)} enrolled)</summary>
-<p>Use an owner-controlled SSH signature to enroll or remove a passkey.</p>
-<button type="button" id="register">Enroll passkey</button>{removal}
+<p>Enroll a passkey from your own terminal with <code>make owner-auth-enroll</code>.
+Removing one needs an owner-controlled SSH signature.</p>{removal}
 <section id="owner-authorization" hidden>
 <p>Save these exact lines from this trusted page to a file and sign it with
 <code>ssh-keygen -Y sign -n matchforge-delivery -f "$owner_key" "$decision_file"</code>.
@@ -113,7 +140,12 @@ def completed(row: dict[str, Any]) -> str:
 
 
 def render(
-    rows: list[dict[str, Any]] | None, active: list[str], number: int | None, shadow: bool
+    rows: list[dict[str, Any]] | None,
+    active: list[str],
+    number: int | None,
+    shadow: bool,
+    *,
+    offline: bool = False,
 ) -> str:
     if rows is None:
         return shell(
@@ -125,6 +157,11 @@ def render(
         if shadow
         else ""
     )
+    if offline:
+        banner += (
+            "<p>Pull request status is unavailable because GitHub cannot be reached. "
+            "Passkey management below and <code>make owner-auth-enroll</code> still work.</p>"
+        )
     row = next((item for item in rows if item["number"] == number), None)
     if row:
         listing = detail(row, bool(active))
@@ -135,7 +172,11 @@ def render(
             for item in rows
         )
         listing = (
-            f"<ul>{entries}</ul>" if entries else "<p>No assessed high-risk pull requests.</p>"
+            f"<ul>{entries}</ul>"
+            if entries
+            else ""
+            if offline
+            else "<p>No assessed high-risk pull requests.</p>"
         )
     return shell(
         f'{banner}<p id="feedback" role="status" aria-live="polite"></p>'

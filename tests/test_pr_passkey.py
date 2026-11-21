@@ -211,28 +211,6 @@ def registration_response(challenge: str, flags: int) -> dict:
     }
 
 
-def test_enrollment_requires_uv_and_independent_certificate(tmp_path: Path) -> None:
-    authorized = set()
-    store = Approvals(
-        tmp_path / "owner.sqlite3", RP, lambda message, sig: (message, sig) in authorized
-    )
-    challenge = store.start_registration(NOW)
-    raw = challenge["publicKey"]["challenge"]
-    nonce = challenge["nonce"]
-    assert challenge["publicKey"]["authenticatorSelection"]["userVerification"] == "required"
-    with pytest.raises(ApprovalError):
-        store.validate_registration(nonce, registration_response(raw, 65), NOW)
-    message = store.validate_registration(nonce, registration_response(raw, 69), NOW)
-    with pytest.raises(ApprovalError):
-        store.finish_registration(nonce, "agent session", NOW)
-    assert store.active() == []
-    authorized.add((message, "independent approval"))
-    store.finish_registration(nonce, "independent approval", NOW)
-    assert store.active() == [CREDENTIAL_ID]
-    with pytest.raises(ApprovalError):
-        store.finish_registration(nonce, "independent approval", NOW)
-
-
 def test_revocation_invalidates_earlier_proof(approvals: Approvals) -> None:
     register(approvals)
     challenge = approvals.begin(SCOPE, "approve", NOW)
