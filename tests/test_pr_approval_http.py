@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from scripts.pr_approval_http import PATH, ApprovalHTTP
+from scripts.pr_approval_http import PATH, ApprovalHTTP, SessionCheck, SessionUnavailable
 from scripts.pr_passkey import Approvals
 from tests.test_pr_passkey import (
     NOW,
@@ -18,6 +18,12 @@ from tests.test_pr_passkey import (
     fixture_assertion,
     register,
 )
+
+
+def owner_session(token: str) -> bool:
+    if token == "verifier-down":
+        raise SessionUnavailable
+    return token == "owner-session"
 
 
 class LocalHTTP(ApprovalHTTP):
@@ -79,7 +85,7 @@ def transport(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     with LocalHTTP(
         approvals,
         TestView(),
-        lambda token: token == "owner-session",
+        owner_session,
         lambda: None,
         certificate,
         key,
@@ -196,3 +202,44 @@ def test_protected_stylesheet_is_served_from_its_runtime_path(transport: tuple) 
         assert b":focus-visible" in reply.read()
     finally:
         conn.close()
+
+
+def test_status_distinguishes_rejected_sessions_from_verifier_outages(transport: tuple) -> None:
+    status, body, _ = req(transport, "status", None, cookie="expired")
+    assert (status, body["code"]) == (403, "owner_session_invalid")
+    status, body, _ = req(transport, "status", None, cookie="verifier-down")
+    assert (status, body["code"]) == (503, "session_verifier_unavailable")
+    status, body, _ = req(transport, "decide", {}, cookie="verifier-down")
+    assert (status, body["code"]) == (503, "session_verifier_unavailable")
+    status, body, _ = req(transport, "status", None)
+    assert status == 200 and body["reviews"] == []
+
+
+@pytest.mark.parametrize(("code", "outcome"), [(204, True), (403, False), (503, None)])
+def test_session_check_never_accepts_an_unverified_session(code: int, outcome: bool | None) -> None:
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class API(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(code)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_args: Any) -> None:
+            return
+
+    with HTTPServer(("127.0.0.1", 0), API) as api:
+        thread = Thread(target=api.handle_request)
+        thread.start()
+        check = SessionCheck(f"http://127.0.0.1:{api.server_port}", "http://127.0.0.1:3000")
+        token = "1." + "a" * 8 + "." + "0" * 64
+        try:
+            if outcome is None:
+                with pytest.raises(SessionUnavailable):
+                    check(token)
+            else:
+                assert check(token) is outcome
+        finally:
+            thread.join()
+    with pytest.raises(SessionUnavailable):
+        SessionCheck(f"http://127.0.0.1:{api.server_port}", "http://127.0.0.1:3000")(token)

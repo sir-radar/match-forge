@@ -47,12 +47,36 @@ function unwrap<T>(result: AdminResult<T>): T {
   return result.data;
 }
 
-export async function adminApprovalStatus(ownerSession: string | undefined) {
-  if (!ownerSession) return null;
-  return fetch("https://localhost:8443/admin/approvals/status", {
-    cache: "no-store",
-    redirect: "error",
-    signal: AbortSignal.timeout(10_000),
-    headers: { Accept: "application/json", [OWNER_SESSION_HEADER]: ownerSession },
-  });
+export const APPROVAL_STATUS_URL = "https://localhost:8443/admin/approvals/status";
+
+export type ApprovalStatusResult =
+  | { kind: "ok"; body: unknown }
+  | { kind: "locked" | "expired" | "rejected" | "verifier" | "unconfigured" | "untrusted" | "unavailable" };
+
+const TLS_TRUST = /CERT|SELF_SIGNED|UNABLE_TO_(GET|VERIFY)|ERR_TLS/;
+
+// Reads the protected approval status with the owner session and names the
+// reason when it cannot. The session is only forwarded to the loopback
+// approval origin, never followed through a redirect.
+export async function adminApprovalStatus(ownerSession: string | undefined, expired = false): Promise<ApprovalStatusResult> {
+  if (!ownerSession) return { kind: expired ? "expired" : "locked" };
+  let response: Response;
+  try {
+    response = await fetch(APPROVAL_STATUS_URL, {
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+      headers: { Accept: "application/json", [OWNER_SESSION_HEADER]: ownerSession },
+    });
+  } catch (error) {
+    const code = String((error as { cause?: { code?: unknown } })?.cause?.code ?? "");
+    if (code === "ECONNREFUSED") return { kind: "unconfigured" };
+    return { kind: TLS_TRUST.test(code) ? "untrusted" : "unavailable" };
+  }
+  const body: unknown = await response.json().catch(() => null);
+  const code = body && typeof body === "object" && "code" in body ? body.code : undefined;
+  if (response.ok) return { kind: "ok", body };
+  if (response.status === 403) return { kind: "rejected" };
+  if (code === "session_verifier_unavailable") return { kind: "verifier" };
+  return { kind: "unavailable" };
 }
