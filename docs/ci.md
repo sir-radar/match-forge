@@ -397,9 +397,12 @@ connection failures, 429 and 5xx. Mutations are sent once. After an
 unconfirmed merge the controller reads the PR back from GitHub and reports
 `MERGE_UNCONFIRMED` rather than sending it again. Mirror fetches run within one
 180-second budget, retry only transient transport failures and abort a stalled
-transfer after 30 seconds below 1 KB/s. Every PR is also checked with the
-release agent's migration rules before merge, in every CI mode, so a change the
-release agent would refuse is held as `MIGRATION_RELEASE_UNSAFE`.
+transfer after 30 seconds below 1 KB/s. Before any controller merge, the PR is
+also checked against the release agent's migration rules in every CI mode. A
+change the release agent would refuse is held as `MIGRATION_RELEASE_UNSAFE`.
+That gate does not apply to the owner's native GitHub merges
+([Merging](git-delivery.md#merging)). For those, the release agent's assessment
+is still the fail-closed check, and `release:` status reports its cause.
 
 Stop, restart and pinned refresh take the controller's reconciliation lock
 before unloading. If a cycle is in flight, let it finish and retry. If a crash
