@@ -29,6 +29,11 @@ type ownerSession struct {
 
 func (application *App) startOwnerSession(response http.ResponseWriter, request *http.Request) {
 	response.Header().Set("Cache-Control", "private, no-store")
+	if application.config.AdminCLIToken == "" {
+		application.resolutionError(response, http.StatusServiceUnavailable, "owner_credential_unconfigured",
+			"The owner credential is not configured on the API", false, "")
+		return
+	}
 	if !validAdminToken(application.config.AdminCLIToken, request.Header.Get("Authorization")) {
 		application.resolutionError(response, http.StatusForbidden, "owner_approval_required",
 			"The owner credential was not accepted", false, "")
@@ -46,6 +51,12 @@ func (application *App) startOwnerSession(response http.ResponseWriter, request 
 // before accepting a ceremony request and independently verifies WebAuthn.
 func (application *App) checkOwnerSession(response http.ResponseWriter, request *http.Request) {
 	response.Header().Set("Cache-Control", "private, no-store")
+	// An unconfigured credential is an outage, not a rejected session, so
+	// callers can say so instead of asking the owner to unlock again.
+	if application.config.AdminCLIToken == "" {
+		response.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	if !validOwnerSession(application.config.AdminCLIToken, request.Header.Get(ownerSessionHeader), time.Now()) {
 		response.WriteHeader(http.StatusForbidden)
 		return
