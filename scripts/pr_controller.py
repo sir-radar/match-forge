@@ -416,6 +416,23 @@ class Controller:
             raise Blocked("STALE_DECISION: the pull request or required evidence changed")
 
     def merge(self, candidate: Candidate) -> str:
+        self.ready(candidate)
+        sha = self.submit(candidate)
+        if self.observe_main:
+            try:
+                self.read.git_fetch(self.tree.path, f"refs/heads/{MAIN}", timeout=15)
+            except (OSError, subprocess.SubprocessError):
+                self.observe_main(sha, False)
+            else:
+                self.observe_main(sha, True)
+        return f"Merged PR #{candidate.number} at {sha}."
+
+    def ready(self, candidate: Candidate) -> None:
+        """Revalidate every gate and publish the passing gate immediately before merging.
+
+        Shared by the scheduled controller and the owner's manual merge
+        (`scripts.pr_owner_merge`), so both enforce one policy.
+        """
         self.refresh(candidate)
         if isinstance(candidate.ci, Verification) and (
             self.local_ci is None or self.local_ci.authorized_time() is None
@@ -432,6 +449,9 @@ class Controller:
             self.publish_gate(candidate.head, message)
             raise Blocked(message)
         self.pass_gate(candidate)
+
+    def submit(self, candidate: Candidate) -> str:
+        """The single conditional merge write, bound to the exact reviewed head."""
         result = self.writer.write(
             "PUT",
             f"/pulls/{candidate.number}/merge",
@@ -439,15 +459,7 @@ class Controller:
         )
         if not result.get("merged"):
             raise Blocked("MERGE_REJECTED: GitHub did not merge; rechecking the rules and head")
-        sha = str(result["sha"])
-        if self.observe_main:
-            try:
-                self.read.git_fetch(self.tree.path, f"refs/heads/{MAIN}", timeout=15)
-            except (OSError, subprocess.SubprocessError):
-                self.observe_main(sha, False)
-            else:
-                self.observe_main(sha, True)
-        return f"Merged PR #{candidate.number} at {sha}."
+        return str(result["sha"])
 
 
 def event_cursor(read: GitHub, *, window: bool = False) -> int | str:
