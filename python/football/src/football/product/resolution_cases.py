@@ -16,6 +16,7 @@ from football.product.resolution_errors import case_not_found, invalid_request
 from football.product.resolution_external import EXTERNAL_CASES, external_detail
 from football.product.resolution_guidance import case_guidance
 from football.product.resolution_identity import mapping_detail
+from football.product.result_review import detail as result_review_detail
 
 MAPPING_CASES = """
 WITH mappings AS (
@@ -129,6 +130,16 @@ WITH cases AS (
            '', 'fixture',resolution_status,resolution_status,resolution_reason,created_at,
            'fixture_identity_resolutions (current records)'
     FROM football.fixture_identity_resolutions r WHERE created_at<=transaction_timestamp()
+    UNION ALL
+    SELECT 'result_review:'||c.fixture_id,r.revision_id::text,
+           coalesce(r.evidence->'conflicts'->0->>'provider',''),'result_review',
+           'EVIDENCE_'||r.origin,'EVIDENCE_'||r.origin,
+           coalesce(r.evidence->>'conflict',r.evidence->'conflicts'->0->>'kind',
+                    'PROVIDER_CONFLICTS_CLEARED'),
+           r.recorded_at,'product_result_review_revisions'
+    FROM football.product_result_review_revisions r
+    JOIN football.product_result_review_cases c USING (case_id)
+    WHERE r.recorded_at<=transaction_timestamp()
 ), filtered AS NOT MATERIALIZED (
     SELECT * FROM cases WHERE (%(provider)s='' OR provider=%(provider)s)
       AND (%(status)s='' OR status=%(status)s) AND (%(kind)s='' OR kind=%(kind)s)
@@ -143,6 +154,8 @@ HISTORY_DETAIL = """CASE p.source
     WHEN 'product_provider_mapping_decisions' THEN (SELECT to_jsonb(d)
         FROM football.product_provider_mapping_decisions d WHERE d.decision_id=p.event_id::uuid)
     {review_detail}
+    WHEN 'product_result_review_revisions' THEN (SELECT to_jsonb(r)
+        FROM football.product_result_review_revisions r WHERE r.revision_id=p.event_id::uuid)
     ELSE (SELECT to_jsonb(r) FROM football.fixture_identity_resolutions r
         WHERE r.canonical_real_fixture_id=split_part(p.event_id,':',1)::uuid
           AND r.member_fixture_id=split_part(p.event_id,':',2)::uuid
@@ -350,11 +363,17 @@ def case_detail(
     verifier: RetainedIdentityVerifier | None = None,
 ) -> dict[str, Any]:
     kind = key.split(":", 1)[0]
-    if kind in {"team", "competition", "fixture_record", "resource", "dataset"}:
+    if kind in {"team", "competition", "fixture_record", "resource", "dataset", "result_review"}:
         try:
             UUID(key.split(":", 1)[1])
         except (IndexError, ValueError) as error:
             raise invalid_request("case key does not name a recorded identifier") from error
+    readers = {
+        "fixture": fixture_detail,
+        "fixture_record": fixture_record_detail,
+        "external_prediction": external_detail,
+        "result_review": result_review_detail,
+    }
     if kind in {"team", "competition"}:
         result = mapping_detail(
             connection,
@@ -363,12 +382,8 @@ def case_detail(
             UUID(key.split(":", 1)[1]),
             verifier,
         )
-    elif kind == "fixture":
-        result = fixture_detail(connection, key)
-    elif kind == "fixture_record":
-        result = fixture_record_detail(connection, key)
-    elif kind == "external_prediction":
-        result = external_detail(connection, key)
+    elif kind in readers:
+        result = readers[kind](connection, key)
     elif kind in {"resource", "dataset"}:
         result = data_detail(connection, root, key)
     elif kind in {"stage", "parity"}:

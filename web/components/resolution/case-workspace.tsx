@@ -18,7 +18,7 @@ const subscribeToHydration = () => () => {};
 const BATCH_VIEWS: ResolutionView[] = ["identity", "fixtures"];
 const VIEW_NOTES: Partial<Record<ResolutionView, string>> = {
   external: "External prediction associations are external-only. Reviewing one never changes canonical fixtures, teams or provider mappings, and does not need an internal forecast.",
-  results: "Missing results are recovered by the result-recovery worker through authorized providers, reusing retained evidence first. A finished request is not a recovered result: each row shows the verified outcome.",
+  results: "Missing results are recovered by the result-recovery worker through authorized providers, reusing retained evidence first. A finished request is not a recovered result: each row shows the verified outcome. Disputed results wait here for an independent owner decision; deciding one never changes the served score.",
   missing: "Registered source files are checked for presence and size here; opening a case verifies the checksum. Recovery requires bytes that match the original registration. Recorded synthetic retirements stay out of this queue.",
   parity: "Rechecks verify retained comparison evidence. They never establish full production-scope parity and never change cutover readiness.",
   cutover: "Production switching is blocked for every stage. Only isolated rehearsals on a disposable database are available, and a rehearsal is never acceptance.",
@@ -99,7 +99,7 @@ function Results({ view, query, data, review, go, pending, stale, selected, setS
   const selectable = BATCH_VIEWS.includes(view);
   if (!data.total) {
     if (hasFilters(query)) return <EmptyMessage title="No results match the selected filters."><button type="button" className="mf-button" onClick={() => go({ q: "", status: "", provider: "", kind: "", key: "", page: 1, open: "" })}>Clear filters</button></EmptyMessage>;
-    return <EmptyMessage title={view === "history" ? "No resolution activity has been recorded for this scope." : view === "results" ? "There are no missing results to recover." : "There are currently no issues requiring attention."} />;
+    return <EmptyMessage title={view === "history" ? "No resolution activity has been recorded for this scope." : view === "results" ? "There are no missing or disputed results." : "There are currently no issues requiring attention."} />;
   }
   if (!data.items.length) return <EmptyMessage title="This page is past the end of the results."><button type="button" className="mf-button" onClick={() => go({ page: 1 })}>Go to the first page</button></EmptyMessage>;
   return <>
@@ -123,7 +123,7 @@ function Results({ view, query, data, review, go, pending, stale, selected, setS
             <button type="button" className="mf-button justify-self-start" aria-expanded={open} aria-controls={region} onClick={() => go({ open: open ? "" : key })}>{open ? "Close" : item.next_step}</button>
           </div>
           {open && <div id={region} className="border-t border-[var(--high)] px-3">
-            {view === "results" ? <ResultRecovery item={item} />
+            {view === "results" && item.kind !== "result_review" ? <ResultRecovery item={item} />
               : view === "history" ? <HistoryEntry item={item} />
               : pending && !review ? <p role="status" className="py-3">Loading case…</p> : review}
           </div>}

@@ -8,6 +8,7 @@ from uuid import UUID
 
 from psycopg import Connection
 
+from football.product import result_review
 from football.product.domain import sha256_json
 from football.product.identity_admission import RetainedIdentityVerifier, admit_reviewed_mapping
 from football.product.identity_correction import (
@@ -65,13 +66,14 @@ def preview(
         "parity",
         "stage",
         "external_prediction",
+        "result_review",
     }:
         raise ValueError("unsupported resolution case")
     qualification: dict[str, Any] = {"status": "QUALIFIED", "reason": "REVIEW_WORKFLOW_ONLY"}
-    external = request["case_key"].startswith("external_prediction:")
+    own_qualifier = request["case_key"].startswith(("external_prediction:", "result_review:"))
     if (
         action == "REJECT"
-        and not external
+        and not own_qualifier
         and not any(
             item["mapping_id"] == request.get("candidate", {}).get("target_mapping_id")
             for item in detail.get("candidates", [])
@@ -79,7 +81,7 @@ def preview(
     ):
         qualification = {"status": "BLOCKED", "reason": "Select an exact retained candidate"}
     if (
-        external
+        own_qualifier
         or action not in REVIEW_ACTIONS
         or request["case_key"].startswith(("stage:", "parity:"))
     ):
@@ -155,6 +157,8 @@ def qualify_operation(
     connection: Connection[Any], root: Path, request: dict[str, Any], detail: dict[str, Any]
 ) -> dict[str, Any]:
     kind = request["case_key"].split(":", 1)[0]
+    if kind == "result_review":
+        return result_review.qualify(request, detail)
     if kind == "stage":
         return qualify_stage(request, detail)
     if kind == "parity" and request["action"] == "RECHECK_PARITY":
@@ -245,6 +249,8 @@ def apply_domain(
         }
     if kind == "external_prediction":
         return apply_external(connection, request, actor)
+    if kind == "result_review":
+        return result_review.decide(prepared, actor)
     if action in REVIEW_ACTIONS or action == "REVALIDATE":
         return {
             "status": "RECORDED",
@@ -322,10 +328,11 @@ def apply_one(
         result = apply_domain(connection, root, request, current, verifier, actor)
         # Serialize domain datetime values before storing the workflow result.
         result = json_safe(result)
-        # External associations refresh through their own settlement queue.
-        recovering = not request["case_key"].startswith("external_prediction:") and request[
-            "action"
-        ] in {
+        # External associations refresh through their own settlement queue. A result
+        # review records a decision only; corrections run through governed recovery.
+        recovering = not request["case_key"].startswith(
+            ("external_prediction:", "result_review:")
+        ) and request["action"] in {
             "APPROVE",
             "CORRECT",
             "QUARANTINE",

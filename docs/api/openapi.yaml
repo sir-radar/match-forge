@@ -1272,7 +1272,12 @@ paths:
         integrity and add the action-discovery guidance. External cases omit
         predictions with a current verified association. Results use current
         provider routes and distinguish a postponed fixture, an unpublished
-        result, a missing provider record, and an access restriction. Overview
+        result, a missing provider record, and an access restriction. Results
+        also list open disputed-result cases (case_key result_review:<fixture
+        UUID>); closed ones appear only when their status is requested. Their
+        decisions are recorded only and never change the served score; APPROVE
+        takes candidate.claim_id and requires a reviewer other than the
+        evidence submitter. Overview
         counts describe the generated_at snapshot; a complete snapshot may be
         reused for up to one minute. A failed section is listed in errors and
         its counts are null, never zero. Case lists, details and approval
