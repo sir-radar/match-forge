@@ -55,7 +55,8 @@ SHARDS = {
 }
 POLICY_TESTS = (
     "tests/test_ci_change_classification.py tests/test_ci_performance.py "
-    "tests/test_pr_delivery.py tests/test_pr_ci_window.py tests/test_release_risk.py "
+    "tests/test_pr_delivery.py tests/test_pr_review_refresh.py tests/test_pr_ci_window.py "
+    "tests/test_release_risk.py "
     "tests/test_release_operations.py tests/test_database_isolation.py"
 )
 RECOVERY_TESTS = (

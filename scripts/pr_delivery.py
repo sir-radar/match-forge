@@ -8,18 +8,21 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
 from scripts.pr_assessment import (
     MAIN,
+    MARKER,
     REPOSITORY,
     Blocked,
     clock,
     comment_body,
     read_assessment,
     require_complete,
+    submitted_assessment,
 )
 from scripts.pr_policy import GitTree
 
@@ -118,8 +121,19 @@ def check_author(review: dict[str, Any]) -> dict[str, Any]:
     return actor
 
 
+def assessment_comments(number: int) -> list[dict[str, Any]]:
+    path = f"repos/{REPOSITORY}/issues/{number}/comments?per_page=100"
+    return [note for page in github("--paginate", "--slurp", path) for note in page]
+
+
 def publish(
-    pull: dict[str, Any], review: dict[str, Any], actor: dict[str, Any], *, opening: bool
+    pull: dict[str, Any],
+    review: dict[str, Any],
+    actor: dict[str, Any],
+    *,
+    opening: bool,
+    prior_review: tuple[int, dict[str, Any]] | None = None,
+    check_live: Callable[[], None] | None = None,
 ) -> None:
     if (pull["state"], pull["draft"], pull["base"]["ref"]) != ("open", False, MAIN):
         raise Blocked("Publication requires an open, ready PR against main.")
@@ -128,24 +142,28 @@ def publish(
         review["head_sha"],
         actor["id"],
     ):
-        raise Blocked("The PR author, branch or head changed. Resolve and re-review.")
+        raise Blocked("STALE_DECISION: the PR author, branch or head changed. Re-review.")
     if opening and clock(review["reviewed_at"]) > clock(pull["created_at"]):
         raise Blocked("The saved assessment was completed after this PR was opened.")
     path = f"repos/{REPOSITORY}/issues/{pull['number']}/comments"
     body = comment_body(review)
-    notes = github("--paginate", "--slurp", f"{path}?per_page=100")
+    notes = assessment_comments(pull["number"])
     latest = max(
         (
             note
-            for page in notes
-            for note in page
-            if note["user"]["id"] == actor["id"]
-            and note["body"].startswith("<!-- matchforge-self-review:v1 -->")
+            for note in notes
+            if note["user"]["id"] == actor["id"] and note["body"].startswith(MARKER)
         ),
         key=lambda note: note["id"],
         default=None,
     )
     if latest is None or latest["body"] != body:
+        if prior_review is not None:
+            assessment, source = submitted_assessment(pull, notes)
+            if (source["id"], assessment) != prior_review:
+                raise Blocked("STALE_DECISION: the prior assessment changed. Rerun the review.")
+        if check_live:
+            check_live()
         latest = github(
             "--method", "POST", path, "--input", "-", input_text=json.dumps({"body": body})
         )
