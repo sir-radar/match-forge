@@ -520,7 +520,9 @@ def locked(path: Path, *, wait: bool) -> Any:
     return handle
 
 
-def verify(state: Path, source: Path, base: str, head: str) -> dict[str, Any] | None:
+def verify(
+    state: Path, source: Path, base: str, head: str, *, rerun: bool = False
+) -> dict[str, Any] | None:
     (state / "locks").mkdir(mode=0o700, exist_ok=True)
     key = hashlib.sha256(f"{base}{head}".encode()).hexdigest()[:16]
     claim = locked(state / "locks" / f"{key}.lock", wait=False)
@@ -532,7 +534,10 @@ def verify(state: Path, source: Path, base: str, head: str) -> dict[str, Any] | 
         runner.prepare_mirror()
         tree = merge_tree(runner.mirror, base, head)
         existing = read_evidence(state, base, tree)
-        if existing and existing["status"] in {"success", "failure"}:
+        # A recorded failure stands until an operator reruns it, like hosted CI.
+        if existing and (
+            existing["status"] == "success" or (existing["status"] == "failure" and not rerun)
+        ):
             return existing
         record = runner.run()
         write_evidence(state, record)
@@ -570,6 +575,7 @@ def main(argv: list[str] | None = None, stdout: Callable[[str], None] = print) -
     run.add_argument("--source", type=Path, required=True, help="Git directory with both commits")
     run.add_argument("base")
     run.add_argument("head")
+    run.add_argument("--rerun", action="store_true", help="run again after a recorded failure")
     commands.add_parser("clean")
     args = parser.parse_args(argv)
     os.umask(0o077)
@@ -578,7 +584,7 @@ def main(argv: list[str] | None = None, stdout: Callable[[str], None] = print) -
     if args.command == "clean":
         stdout(json.dumps(clean(state)))
         return 0
-    record = verify(state, args.source.absolute(), args.base, args.head)
+    record = verify(state, args.source.absolute(), args.base, args.head, rerun=args.rerun)
     if record is None:
         stdout("Another runner is verifying this request.")
         return 0

@@ -177,7 +177,8 @@ against the snapshot and only then writes the marker.
 
 **Diagnostics.** `make ci-window COMMAND=status` prints the window, marker,
 restore state and recent evidence. `make local-ci BASE=<sha> HEAD=<sha>` runs
-one verification by hand. Runner output is in `.local/ci-window/runner.log`
+one verification by hand; add `RERUN=1` to rerun after a recorded failure
+(for example a timing flake), which the controller never does on its own. Runner output is in `.local/ci-window/runner.log`
 and per-job logs in `.local/ci-window/runs/`.
 
 **Expiry and restoration.** Code stops accepting local evidence at the
