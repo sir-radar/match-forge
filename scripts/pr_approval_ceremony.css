@@ -1,0 +1,13 @@
+:root { color-scheme: light dark; font: 1rem/1.55 system-ui, sans-serif; }
+body { margin: 0; }
+main { max-width: 52rem; padding: 1.5rem; margin: auto; }
+article, details { border: 1px solid GrayText; padding: 1em; margin-block: 1rem; border-radius: 0.5rem; }
+h1, h2, h3 { line-height: 1.2; }
+dt { font-weight: 650; }
+dd { margin: 0 0 0.5rem; overflow-wrap: anywhere; }
+code { overflow-wrap: anywhere; }
+button, select { font: inherit; min-height: 2.75rem; padding-inline: 0.6rem; margin: 0.25rem; }
+label { display: block; }
+textarea { box-sizing: border-box; width: 100%; }
+summary { cursor: pointer; }
+:focus-visible { outline: 2px solid LinkText; outline-offset: 3px; }

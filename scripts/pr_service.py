@@ -6,10 +6,14 @@ import argparse
 import fcntl
 import logging
 import os
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
+from threading import Event
 
+from scripts.pr_approval_runtime import initialize
+from scripts.pr_ci_window import LocalVerification
 from scripts.pr_controller import Checks, Controller, event_cursor
 from scripts.pr_follow_ups import Registry, read_release_state
 from scripts.pr_github import CHECKS, ISSUES, MERGE, READ, App
@@ -25,18 +29,26 @@ def mirror(directory: Path) -> Path:
     return path
 
 
-def run(directory: Path, release_state: Path, once: bool) -> None:
+def run(directory: Path, release_state: Path, once: bool, ci_window: Path | None = None) -> None:
     app = App(directory)
     tree = GitTree(mirror(directory))
     owner = OwnerDecisions(directory / "owner-approval.pub")
-    last_event, last_cycle = -1, float("-inf")
+    wake = Event()
+    approvals = initialize(directory, release_state, app, tree, owner, wake)
+    local_ci = LocalVerification(ci_window, on_complete=wake.set) if ci_window else None
+    last_event: int | str = -1
+    last_cycle = float("-inf")
     backoff = 0
     last_result = ""
     while True:
+        prompted = wake.is_set()
+        if prompted:
+            wake.clear()
         try:
             read = app.client(READ)
-            cursor = event_cursor(read)
-            if once or cursor != last_event or time.monotonic() - last_cycle >= 300:
+            window = local_ci is not None and local_ci.authorized_time() is not None
+            cursor = event_cursor(read, window=window)
+            if once or prompted or cursor != last_event or time.monotonic() - last_cycle >= 300:
                 registry = Registry(read, app.client(ISSUES), app.bot, owner)
                 controller = Controller(
                     read,
@@ -46,6 +58,9 @@ def run(directory: Path, release_state: Path, once: bool) -> None:
                     tree,
                     owner,
                     lambda: (directory / "active").is_file() and not (directory / "pause").exists(),
+                    approvals.store,
+                    approvals.checks(read),
+                    local_ci,
                 )
                 result = controller.cycle()
                 if result != last_result:
@@ -55,14 +70,20 @@ def run(directory: Path, release_state: Path, once: bool) -> None:
                     registry.reconcile(read_release_state(release_state))
                 last_event, last_cycle = cursor, time.monotonic()
             backoff = 0
-        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        except (
+            RuntimeError,
+            ValueError,
+            OSError,
+            sqlite3.Error,
+            subprocess.SubprocessError,
+        ) as error:
             LOG.error("Delivery reconciliation paused for this cycle. %s", error)
             if once:
                 raise
             backoff = min(backoff * 2 or 30, 300)
         if once:
             return
-        time.sleep(backoff or 45)
+        wake.wait(backoff or 45)
 
 
 def main() -> None:
@@ -70,6 +91,7 @@ def main() -> None:
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--release-state", type=Path, required=True)
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--ci-window", type=Path)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     os.umask(0o077)
@@ -80,7 +102,7 @@ def main() -> None:
             raise SystemExit(
                 "Another MatchForge delivery controller holds the service lock."
             ) from None
-        run(args.state, args.release_state, args.once)
+        run(args.state, args.release_state, args.once, args.ci_window)
 
 
 if __name__ == "__main__":

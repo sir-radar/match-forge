@@ -46,3 +46,13 @@ function unwrap<T>(result: AdminResult<T>): T {
   if (!result.ok) throw new AdminRequestError(result.error);
   return result.data;
 }
+
+export async function adminApprovalStatus(ownerSession: string | undefined) {
+  if (!ownerSession) return null;
+  return fetch("https://localhost:8443/admin/approvals/status", {
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
+    headers: { Accept: "application/json", [OWNER_SESSION_HEADER]: ownerSession },
+  });
+}

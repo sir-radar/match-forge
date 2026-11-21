@@ -43,7 +43,6 @@ jobs:
           key: project-go-${{ runner.os }}-${{ runner.arch }}-1.27.3-${{ hashFiles('go/api/go.mod', 'go/api/go.sum') }}-${{ github.sha }}
           restore-keys: |
             project-go-${{ runner.os }}-${{ runner.arch }}-1.27.3-${{ hashFiles('go/api/go.mod', 'go/api/go.sum') }}-
-            project-go-${{ runner.os }}-${{ runner.arch }}-1.27.3-
 
       - name: "Cache (Go project): ${{ steps.go-cache.outputs.cache-hit == 'true' && 'hit' || steps.go-cache.outputs.cache-hit == 'false' && 'fallback' || 'miss' }}"
         run: ':'
@@ -66,8 +65,10 @@ jobs:
           name: ci-integration
           path: .local
 
-      - name: Unpack integration build
-        run: tar -xzf .local/ci-integration.tar.gz
+      - name: Unpack and verify integration build revision
+        run: |
+          tar -xzf .local/ci-integration.tar.gz
+          test "$(cat .local/ci-integration.sha)" = "$GITHUB_SHA"
 
       - name: Set up locked frontend environment
         if: inputs.shard == 'live'
@@ -87,7 +88,9 @@ jobs:
 
       - name: Unpack frontend build
         if: inputs.shard == 'live'
-        run: tar -xzf .local/ci-frontend.tar.gz
+        run: |
+          tar -xzf .local/ci-frontend.tar.gz
+          test "$(cat .local/ci-frontend.sha)" = "$GITHUB_SHA"
 
       - name: Start pinned Playwright browser server
         if: inputs.shard == 'live'
@@ -126,11 +129,11 @@ jobs:
           exit 1
 
       - name: Install checksum-pinned Restic
-        if: inputs.shard == 'storage'
+        if: inputs.shard == 'recovery'
         run: python3 scripts/install_restic.py
 
       - name: Verify release recovery with disposable PostgreSQL and Restic
-        if: inputs.shard == 'storage'
+        if: inputs.shard == 'recovery'
         env:
           MATCHFORGE_RELEASE_REAL_TESTS: '1'
         run: |

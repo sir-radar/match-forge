@@ -1,6 +1,7 @@
 """The SQL form source, the independent audit path and served reports agree."""
 
 import json
+import os
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
@@ -12,6 +13,7 @@ import pytest
 from football.product.form import competition_scope
 from football.product.integrity_audit import official_inputs, run
 
+from tests.integration.database_isolation import DatabaseIsolationError
 from tests.integration.test_live_context import (
     AWAY,
     COMPETITION,
@@ -70,9 +72,18 @@ def _fixture(
     return fixture
 
 
-@pytest.fixture
-def database() -> Iterator[str]:
+@pytest.fixture(scope="module")
+def form_template() -> Iterator[str]:
     with isolated_database() as url:
+        # Record ownership with the isolation guard before creating clones.
+        with psycopg.connect(url):
+            pass
+        yield url
+
+
+@pytest.fixture
+def database(form_template: str) -> Iterator[str]:
+    with isolated_database(template_url=form_template) as url:
         with psycopg.connect(url) as connection:
             _seed_fixture(connection)
             connection.execute("INSERT INTO football.competitions (id) VALUES (%s)", (CUP,))
@@ -108,6 +119,14 @@ def _v2(connection: psycopg.Connection[Any]) -> dict[str, Any]:
     row = value.fetchone()
     assert row is not None
     return dict(row[0])
+
+
+def test_template_rejects_the_harness_database() -> None:
+    with (
+        pytest.raises(DatabaseIsolationError, match="template must belong"),
+        isolated_database(template_url=os.environ["TEST_DATABASE_URL"]),
+    ):
+        pytest.fail("the shared harness database must not be copied")
 
 
 def test_sql_source_and_audit_select_the_same_official_inputs(database: str) -> None:

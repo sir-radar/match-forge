@@ -90,7 +90,7 @@ def test_every_integration_test_runs_under_the_harness() -> None:
     listed = {}
     for line in manifest.read_text().splitlines():
         shard, path = line.split()
-        assert shard in {"storage", "live"}, line
+        assert shard in {"critical", "feature", "identity", "recovery", "live"}, line
         assert path not in listed, path
         listed[path] = shard
 
@@ -99,4 +99,9 @@ def test_every_integration_test_runs_under_the_harness() -> None:
         for path in (ROOT / "tests" / "integration").glob("test_*.py")
     }
     assert listed.keys() == present
-    assert set(listed.values()) == {"storage", "live"}
+    assert set(listed.values()) == {"critical", "feature", "identity", "recovery", "live"}
+    assert all(
+        shard == "critical"
+        for path, shard in listed.items()
+        if Path(path).name.startswith("test_migration_")
+    )

@@ -152,3 +152,21 @@ func TestExternalSyncFailureMessage(t *testing.T) {
 		t.Fatalf("non-external sync exposed a source issue: %q", got)
 	}
 }
+
+func TestCheckOwnerSessionRevalidatesCookieForwarding(t *testing.T) {
+	application := &App{config: Config{AdminCLIToken: "isolated-test-credential"}}
+	issued, err := issueOwnerSession(application.config.AdminCLIToken, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]int{issued.Token: http.StatusNoContent, "invalid": http.StatusForbidden, "": http.StatusForbidden}
+	for token, want := range cases {
+		request := httptest.NewRequest(http.MethodGet, "/v1/admin/owner-session", nil)
+		request.Header.Set(ownerSessionHeader, token)
+		response := httptest.NewRecorder()
+		application.checkOwnerSession(response, request)
+		if response.Code != want || response.Header().Get("Cache-Control") != "private, no-store" {
+			t.Errorf("session check returned %d, want %d with no-store", response.Code, want)
+		}
+	}
+}

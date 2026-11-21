@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+  workflow_dispatch:
   push:
     branches:
       - main
@@ -22,9 +23,14 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       plan: ${{ steps.classify.outputs.plan }}
+      sha: ${{ steps.classify.outputs.sha }}
+      base: ${{ steps.classify.outputs.base }}
+      mode: ${{ steps.classify.outputs.mode }}
+      policy_version: ${{ steps.classify.outputs.policy_version }}
       go_checks: ${{ steps.classify.outputs.go_checks }}
       numerical: ${{ steps.classify.outputs.numerical }}
       reason: ${{ steps.classify.outputs.reason }}
+      integration: ${{ steps.classify.outputs.integration }}
 
     steps:
       - name: Check out repository
@@ -34,40 +40,7 @@ jobs:
           persist-credentials: false
 
       - name: Fetch comparison commit
-        if: github.event_name != 'schedule'
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.before }}
-          EVENT_NAME: ${{ github.event_name }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-
-          if [[ "$EVENT_NAME" == pull_request ]]; then
-            # Read the merge preview's first parent from the raw commit because
-            # the checkout is shallow and the event's base SHA can be older.
-            parents=$(git cat-file commit HEAD | sed -n '2s/^parent //p;3s/^parent //p')
-            BASE_SHA=${parents%%$'\n'*}
-            if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ || "$parents" != *$'\n'* ||
-                  "${parents#*$'\n'}" != "$PR_HEAD_SHA" ]]; then
-              printf '::error::Could not identify the base of this pull request merge preview.\n'
-              exit 1
-            fi
-          fi
-          printf 'BASE_SHA=%s\n' "$BASE_SHA" >> "$GITHUB_ENV"
-
-          zero_sha="0000000000000000000000000000000000000000"
-
-          if [[ -z "${BASE_SHA:-}" || "$BASE_SHA" == "$zero_sha" ]]; then
-            exit 0
-          fi
-
-          if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-            git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
-              fetch --no-tags --depth=1 origin "$BASE_SHA" ||
-              printf '::warning::Comparison commit unavailable; running full CI.\n'
-          fi
+        uses: ./.github/actions/ci-comparison
 
       - name: Check diff and classify files
         id: classify
@@ -76,9 +49,9 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           case "$EVENT_NAME" in
-            pull_request) mode=pr ;;
-            push) mode=main ;;
-            schedule) mode=scheduled ;;
+            pull_request) mode='pr' ;;
+            push|workflow_dispatch) mode='main' ;;
+            schedule) mode='scheduled' ;;
             *) exit 1 ;;
           esac
           bash .github/scripts/classify-changes.sh "${BASE_SHA:-}" "$mode" >> "$GITHUB_OUTPUT"
@@ -99,26 +72,57 @@ jobs:
       # scripts/release_sql.py), run before merge. Git objects only: no
       # database, network or secrets. A failure here fails Deterministic checks.
       - name: Check migration release safety
+        if: github.event_name != 'schedule'
         shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          zero_sha="0000000000000000000000000000000000000000"
-          if [[ -z "${BASE_SHA:-}" || "$BASE_SHA" == "$zero_sha" ]] ||
+          if [[ ! "${BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] ||
             ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-            if [[ "$EVENT_NAME" == pull_request ]]; then
-              printf '::error::The target-branch commit is unavailable; migrations cannot be checked.\n'
-              exit 1
-            fi
-            printf '::warning::No comparison commit; migration release safety not checked.\n'
-            exit 0
+            printf '::error::The comparison commit is unavailable; migrations cannot be checked.\n'
+            exit 1
           fi
           python3 -m scripts.release_risk --check-base "$BASE_SHA" --check-head HEAD
 
       - name: Check post-deployment operation declaration
         if: github.event_name != 'schedule' && env.BASE_SHA != ''
         run: python3 -m scripts.release_operations "$BASE_SHA" HEAD
+
+  policy:
+    name: CI and delivery policy
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'policy')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Validate GitHub workflows and shell commands
+        shell: bash
+        run: |
+          set -euo pipefail
+          actionlint_dir=$(mktemp -d)
+          trap 'rm -rf "$actionlint_dir"' EXIT
+          curl --fail --silent --show-error --location --retry 2 \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            -o "$actionlint_dir/actionlint.tar.gz"
+          printf '%s  %s\n' 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 \
+            "$actionlint_dir/actionlint.tar.gz" | sha256sum --check
+          tar -xzf "$actionlint_dir/actionlint.tar.gz" -C "$actionlint_dir" actionlint
+          command -v shellcheck
+          "$actionlint_dir/actionlint" -pyflakes=
+
+      - name: Set up locked Python environment
+        uses: ./.github/actions/setup-python
+
+      - name: Test CI selection, workflow and delivery protections
+        run: |
+          uv run --locked --no-sync pytest -q \
+            tests/test_ci_change_classification.py tests/test_ci_performance.py \
+            tests/test_pr_delivery.py tests/test_pr_ci_window.py tests/test_release_risk.py \
+            tests/test_release_operations.py tests/test_database_isolation.py
 
   python:
     name: Python checks
@@ -245,13 +249,12 @@ jobs:
           key: project-go-${{ runner.os }}-${{ runner.arch }}-1.27.3-${{ hashFiles('go/api/go.mod', 'go/api/go.sum') }}-${{ github.sha }}
           restore-keys: |
             project-go-${{ runner.os }}-${{ runner.arch }}-1.27.3-${{ hashFiles('go/api/go.mod', 'go/api/go.sum') }}-
-            project-go-${{ runner.os }}-${{ runner.arch }}-1.27.3-
 
       - name: "Cache (Go project): ${{ steps.go-cache.outputs.cache-hit == 'true' && 'hit' || steps.go-cache.outputs.cache-hit == 'false' && 'fallback' || 'miss' }}"
         run: ':'
 
       - name: Restore pinned Goose
-        if: (contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'go-serving') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live'))
+        if: needs.changes.outputs.integration == 'true'
         id: goose-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -259,7 +262,7 @@ jobs:
           key: go-tools-${{ runner.os }}-${{ runner.arch }}-go-1.27.3-goose-3.27.1
 
       - name: Install pinned Goose
-        if: (contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'go-serving') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live')) && steps.goose-cache.outputs.cache-hit != 'true'
+        if: needs.changes.outputs.integration == 'true' && steps.goose-cache.outputs.cache-hit != 'true'
         env:
           GOBIN: ${{ github.workspace }}/.tools/bin
         run: go install github.com/pressly/goose/v3/cmd/goose@v3.27.1
@@ -282,15 +285,19 @@ jobs:
         run: make build-go
 
       - name: Validate migration files
-        if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage')
+        if: needs.changes.outputs.integration == 'true'
         run: make lint-migrations
 
       - name: Package integration build
-        if: (contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'go-serving') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live'))
-        run: tar -czf .local/ci-integration.tar.gz .local/bin/football-api .local/bin/matchforge-storage .tools/bin/goose
+        if: needs.changes.outputs.integration == 'true'
+        run: |
+          printf '%s\n' "$GITHUB_SHA" > .local/ci-integration.sha
+          tar -czf .local/ci-integration.tar.gz \
+            .local/bin/football-api .local/bin/matchforge-storage .tools/bin/goose \
+            .local/ci-integration.sha
 
       - name: Upload integration build
-        if: (contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'go-serving') || contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live'))
+        if: needs.changes.outputs.integration == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ci-integration
@@ -363,10 +370,6 @@ jobs:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'frontend')
     runs-on: ubuntu-24.04
-    container:
-      # Match @playwright/test in web/package.json and pnpm-lock.yaml.
-      image: mcr.microsoft.com/playwright:v1.56.1-noble@sha256:f1e7e01021efd65dd1a2c56064be399f3e4de00fd021ac561325f2bfbb2b837a
-      options: --ipc=host
     timeout-minutes: 45
 
     steps:
@@ -423,13 +426,14 @@ jobs:
           pnpm build
 
       - name: Package frontend build
-        if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live')
+        if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'browser')
         run: |
           mkdir -p .local
-          tar --exclude=web/.next/cache -czf .local/ci-frontend.tar.gz web/.next
+          printf '%s\n' "$GITHUB_SHA" > .local/ci-frontend.sha
+          tar --exclude=web/.next/cache -czf .local/ci-frontend.tar.gz web/.next .local/ci-frontend.sha
 
       - name: Upload frontend build
-        if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'live')
+        if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'browser')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ci-frontend
@@ -439,6 +443,36 @@ jobs:
           compression-level: 0
           overwrite: true
           retention-days: 7
+
+  browser:
+    name: Standalone browser and accessibility checks
+    needs: [changes, frontend]
+    if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'browser')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      # Match @playwright/test in web/package.json and pnpm-lock.yaml.
+      image: mcr.microsoft.com/playwright:v1.56.1-noble@sha256:f1e7e01021efd65dd1a2c56064be399f3e4de00fd021ac561325f2bfbb2b837a
+      options: --ipc=host
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up locked frontend environment
+        uses: ./.github/actions/setup-frontend
+
+      - name: Download frontend build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-frontend
+          path: .local
+
+      - name: Unpack and verify frontend build revision
+        run: |
+          tar -xzf .local/ci-frontend.tar.gz
+          test "$(cat .local/ci-frontend.sha)" = "$GITHUB_SHA"
 
       - name: Run standalone browser and accessibility checks
         working-directory: web
@@ -450,7 +484,23 @@ jobs:
     if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage')
     uses: ./.github/workflows/ci-integration.yml
     with:
-      shard: storage
+      shard: core
+
+  storage-identity:
+    name: Integration (identity and history)
+    needs: [changes, go]
+    if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-identity')
+    uses: ./.github/workflows/ci-integration.yml
+    with:
+      shard: identity
+
+  storage-recovery:
+    name: Integration (release and recovery)
+    needs: [changes, go]
+    if: contains(fromJSON(needs.changes.outputs.plan || '[]'), 'storage-recovery')
+    uses: ./.github/workflows/ci-integration.yml
+    with:
+      shard: recovery
 
   go-serving:
     name: Integration (Go serving)
@@ -498,8 +548,8 @@ jobs:
   check:
     # Scheduled results must never satisfy the release agent's check on main.
     name: ${{ github.event_name == 'schedule' && 'Scheduled verification' || 'Deterministic checks' }}
-    needs: [changes, python, go, rust, frontend, live, storage, go-serving, rehearsal]
-    if: ${{ !cancelled() }}
+    needs: [changes, policy, python, go, rust, frontend, browser, live, storage, storage-identity, storage-recovery, go-serving, rehearsal]
+    if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -508,8 +558,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Fetch comparison commit
+        uses: ./.github/actions/ci-comparison
+
       - name: Verify required jobs (${{ needs.changes.outputs.reason }})
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
           CI_EVENT: ${{ github.event_name }}
-        run: python3 scripts/check_ci_plan.py
+        run: python3 -m scripts.check_ci_plan

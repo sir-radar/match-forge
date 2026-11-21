@@ -1,0 +1,53 @@
+name: Fetch CI comparison commit
+description: Identify the event comparison for the exact checkout and fetch its Git object
+runs:
+  using: composite
+  steps:
+    - name: Fetch comparison commit
+      if: github.event_name != 'schedule'
+      shell: bash
+      env:
+        BASE_SHA: ${{ github.event.before }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+
+        if [[ "$EVENT_NAME" == pull_request ]]; then
+          # Read the merge preview's first parent from the raw commit because
+          # the checkout is shallow and the event's base SHA can be older.
+          parents=$(git cat-file commit HEAD | sed -n '2s/^parent //p;3s/^parent //p')
+          BASE_SHA=${parents%%$'\n'*}
+          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ || "$parents" != *$'\n'* ||
+                "${parents#*$'\n'}" != "$PR_HEAD_SHA" ]]; then
+            printf '::error::Could not identify the base of this pull request merge preview.\n'
+            exit 1
+          fi
+        elif [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+          # A commit missed while Actions were disabled can receive the same
+          # strict checks on a commit-named recovery branch after the reset.
+          if [[ "$GITHUB_REF" != "refs/heads/ci-recovery/$GITHUB_SHA" ]]; then
+            printf '::error::Dispatch only on a recovery branch pinned to the tested SHA.\n'
+            exit 1
+          fi
+          parents=$(git cat-file commit HEAD | sed -n '2s/^parent //p;3s/^parent //p')
+          BASE_SHA=${parents%%$'\n'*}
+          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ || "$parents" != *$'\n'* ]]; then
+            printf '::error::A recovery run must test a two-parent merge.\n'
+            exit 1
+          fi
+        fi
+        printf 'BASE_SHA=%s\n' "$BASE_SHA" >> "$GITHUB_ENV"
+
+        zero_sha="0000000000000000000000000000000000000000"
+
+        if [[ -z "${BASE_SHA:-}" || "$BASE_SHA" == "$zero_sha" ]]; then
+          exit 0
+        fi
+
+        if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            fetch --no-tags --depth=1 origin "$BASE_SHA" ||
+            printf '::warning::Comparison commit unavailable; running full CI.\n'
+        fi

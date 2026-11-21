@@ -1,59 +1,62 @@
 # Continuous integration
 
 The [CI workflow](../.github/workflows/ci.yml) runs on pull requests, pushes to
-`main`, and weekly. Only newer revisions of the same pull request supersede a
-run. Every run checks documentation hygiene. Pull requests and pushes also
-check diff whitespace when GitHub supplies the comparison commit.
-Pull request routing and migration safety compare the checked-out merge preview
-with its first parent. Push checks use the previous `main` commit.
+`main`, and weekly. Only newer revisions of the same PR supersede a run. The
+classifier checks documentation, shell syntax where applicable, migration
+release safety, and the operation declaration. The comparison is between the
+two exact Git trees: the merge preview and its first parent for PRs, and the
+event's previous and current commits for pushes.
 
-| PR change | Required checks |
-| --- | --- |
-| Prose or unreferenced documentation JSON | Documentation and diff only |
-| Python unit tests, normalization, or report formatting | Python format, lint, types, project status, package, dependency audit, and branch coverage |
-| Pure Dixon–Coles code or either numerical test module | Python checks including the full numerical tests |
-| Other Python source | Python, the Go integration build, storage, and live browser checks. Forecasting, dataset, and temporal changes also run the full numerical tests. |
-| Go HTTP limits | Go format, lint, unit tests, build, database-backed serving tests, and API smoke checks |
-| Go linter configuration | Go checks |
-| Other Go tests | Go and storage checks |
-| Other Go API source or Go dependencies | Go, storage, and frontend checks including live browser scenarios |
-| Rust source or workspace/toolchain files | Rust format, Clippy, tests, and build |
-| Next.js pages, components, styles, and ordinary frontend tests | Frontend lint, types, dependency audit, unit tests, build, standalone Chromium and WebKit, and accessibility checks |
-| Frontend API adapters, live-browser fixtures, dependency files, and runtime configuration | Frontend checks, the Go integration build, and live Chromium scenarios |
-| Release-agent decision modules (`release_agent`, `release_preflight`, `release_risk`, `release_sql`) | Python checks, the Go integration build, and storage integration including the release preflight tests |
-| Research, evaluation and audit scripts, and local developer or reporting tools | Python checks |
-| Makefile recipes of language-scoped targets | That component's checks; `build-go` adds storage and live checks |
-| Migrations, shared contracts/data, storage/backup/recovery code, deployment entrypoints and release environment, CI/build infrastructure, other Makefile changes, Python dependency changes, integration harness, uncertain paths or missing comparison commit | Full cross-component verification |
+| Changed input | Direct and downstream consumers | Required jobs |
+| --- | --- | --- |
+| Prose, documentation JSON unreferenced in both revisions, new valid `NONE` release declaration | Documentation and release declaration validators | Baseline checks |
+| `AGENTS.md`, delivery controller, reconciler signal, review schema, review tests, narrowly scoped local task ignore rules | Local delivery service, review validation, Follow-Up Gate | CI and delivery policy |
+| CI performance report and workflow, selector regression tests | Actions reporting and CI policy | CI and delivery policy |
+| Required workflow, aggregate, unclassified or pinned action change | CI policy and potentially every consumer | Full CI including workflow lint and gate tests |
+| Python unit tests, normalization, reports, approved research and local scripts | Python package, unit tests and coverage | Python without the long numerical regressions |
+| Isolated numerical modules and tests | Dixon–Coles and market model regressions | Python including numerical regressions |
+| Forecast, dataset and temporal code | Worker, stored state, API and browser | Python including numerical, Go build, storage and live/browser checks |
+| Other Python runtime code | Workers and persisted state consumed by Go and the web | Python, Go build, storage and live/browser checks |
+| Go HTTP limits | Local HTTP server, readiness and serving contracts | Go and isolated PostgreSQL/Redis serving smoke and tests |
+| Go tooling and independent tests | Go linters and unit tests, with DB checks for tests outside the HTTP-limit scope | Go, plus storage where applicable |
+| Shared Go API | Go serving/storage, downstream web API and live browser | Go, storage and frontend/browser/live |
+| Rust workspace | Cargo, Clippy and deterministic simulation | Rust |
+| Frontend unit and lint tooling | TypeScript, lint, unit test and production build | Frontend |
+| Next.js pages, components, styles and standalone browser specs | Next build and public/admin UI | Frontend and standalone Chromium, WebKit and accessibility |
+| Frontend live contracts, live browser specs, dependency and runtime configuration | Next build, browser scenarios and real Go API | Frontend, standalone browser, Go build and live integration |
+| Existing identity, feature or live integration test file | Stable manifest owner in both revisions | Delivery policy and the owning profile with its prerequisites |
+| Release-agent decision modules | Preflight classification, isolated recovery, real backup/restore | Python, Go build and release/recovery |
+| Migrations, backup, destructive/storage operations, deploy entrypoints, shared contracts or lockfile uncertainty | Release agent, database, workers, integration and deployed runtime | Full CI |
+| Makefile | Changed targets and their static dependents in both revisions | Owner union for known leaf targets. Global, operational, aggregate changes or uncertain parses run full CI |
+| Unknown paths, unavailable comparisons, non-prose deletions, renames or type changes | Unproven dependencies | Full CI |
 
-The [classifier](../.github/scripts/classify-changes.sh) takes the union for
-multi-component diffs. It checks both sides of renames and deletions.
-Versioned schemas, project status, decisions discovered by glob, contract and
-evaluation inputs, and documentation JSON referenced from either revision
-trigger full CI. When a tool constructs an input filename, register the path
-pattern in the classifier. Unknown paths run full CI.
+The [classifier](../.github/scripts/classify-changes.sh) unions the scopes of
+mixed changes. It traces script consumers from Go, Python application source,
+the web, Compose, infrastructure and integration tests through references in
+both Git revisions. Entry points with constructed names, unregistered scripts,
+shared contracts, project status and decision/evaluation inputs are
+conservative. Extend the classifier and its fixtures before making a narrow
+route depend on a new dynamically constructed path.
 
-Scripts are classified by who calls them. A script reached from Go, the web
-app, deployment configuration or integration tests, directly or through other
-scripts, keeps at least the Python, Go and storage checks; the regression
-tests fail if a script in that set is classified more narrowly. Backup,
-recovery, deployment entrypoints (`prepare_release.sh`, `start_release.sh`,
-`release_service.sh`, `run_release_agent.sh`), the release environment and
-schema guard, toolchain and harness scripts, and any script not listed run
-full CI. [The Makefile classifier](../.github/scripts/classify_makefile.py)
-compares the changed targets of both revisions. Global variables, directives,
-aggregate and operational targets, new or unknown targets, and an added or
-removed Makefile run full CI, as does any failure of the helper itself.
-Release safety checks run in the classifier job on every pull request
-regardless of the selected plan.
+The classification summary records each changed path, its owner and the
+selected jobs, plus the policy version and compared SHAs. To reproduce a plan,
+check out the run's tested Git object and run:
 
-Every push to `main`, including a docs-only push, runs every release check.
-The release agent waits for `Deterministic checks` on the merged commit. It
-requires success; an absent, failed, or cancelled check cannot authorize a
-release. Merging remains the only deployment authorization. The weekly run
-also exercises PITR, retention, interrupted expiration, and archive failure
-in a networkless PostgreSQL/pgBackRest container without host mounts. Its
-aggregate check is named `Scheduled verification` so it cannot satisfy the
-release gate on the same SHA.
+```sh
+bash .github/scripts/classify-changes.sh BASE_SHA pr --explain
+```
+
+A push with exactly one two-parent merge whose first parent matches the event's
+`before` may use the same path selection. The jobs run again on the **actual
+merge SHA**, with a fresh `Deterministic checks` result. The branch's strict
+up-to-date rule and merge previews provide pre-merge evidence. PR success is
+never transferred to a different commit. Missing comparisons, a push that
+doesn't match the expected merge shape, CI gate changes, and release/recovery
+changes require full CI. If the comparison cannot be read, the migration gate
+also blocks the push from authorizing a release. The release agent reads only the latest
+completed push run for the exact merge SHA. The weekly full run also exercises
+PITR, retention and archive failure in networkless disposable PostgreSQL.
+Its result is named `Scheduled verification`.
 
 ## Autonomous PR delivery
 
@@ -93,6 +96,137 @@ agent state and checks the source PR and exact merge. Completed registered
 operations can close their bound Issue. Failed or blocked operations create or
 update an Issue. The service never executes an operation from an Issue.
 
+### Hosted CI switch
+
+`make github-ci-off` turns off only GitHub-hosted CI: the `Deterministic checks`
+requirement and billable job eligibility. Local verification, self-review, the
+source-bound App checks, owner authorization for high-risk changes, database
+safeguards and release verification stay on. Merges and releases then require
+passing CI run locally on the exact code (`ZERO_SPEND_CI_WINDOW`). It was built
+for [Issue #393](https://github.com/sir-radar/match-forge/issues/393), when the
+Actions allowance ran out, and is reusable for later quota or GitHub outages.
+
+```sh
+make github-ci-status            # mode, drift, time left, local CI and launchd health
+make github-ci-verify            # same, non-zero exit on drift or a fail-closed error
+make github-ci-off UNTIL_UTC=2026-12-01T00:00:00Z REASON="Actions quota exhausted"
+make github-ci-off HOURS=24 REASON="GitHub Actions quota unavailable" SIGNATURE=request.txt.sig
+make github-ci-on                # restore hosted CI now
+```
+
+**Authorization.** A window needs a one-line reason and an absolute expiry at
+most 14 days away. The Issue #393 grant covers windows ending at
+2026-12-01T00:00Z. Any other window needs the owner's SSH signature: the first
+`github-ci-off` writes `github-ci-off-request.txt` in the state directory and
+stops with `OWNER_SIGNATURE_REQUIRED`. The owner signs it with
+`ssh-keygen -Y sign -n matchforge-delivery -f "$owner_key"` and the operator
+repeats the command with `SIGNATURE=`. The signature covers expiry and reason
+and is checked against the delivery controller's owner key on every use, so a
+forged or extended activation record is rejected. Restoring hosted CI needs no
+signature.
+
+**Policy.** The owner-only record `.local/ci-window/active` holds the window.
+It is valid only while it verifies and both the host clock and a fresh GitHub
+time sample are inside it; admission stops 30 seconds before the expiry. Any
+failure means strict mode. The controller also requires GitHub's live rules to
+have dropped only `Deterministic checks`.
+
+**Transitions.** `off` checks the restore LaunchAgent and local CI health
+(sandbox, tools, Docker, evidence key), snapshots the hosted configuration,
+pauses merges and waits for a release cycle boundary, disables Actions for the
+repository (every trigger, including reruns and schedules), removes only
+`Deterministic checks` from `Protect main`, verifies every other rule against
+the snapshot and only then writes the window. `on` drains the same way and
+restores the exact snapshot. Both are idempotent: repeating `off` with the
+same expiry and reason, or `on` in hosted mode, changes nothing. Concurrent
+commands are refused (`TRANSITIONING`). An interrupted `off` leaves strict,
+fail-closed rules; repeating it finishes. Every transition is appended to
+`audit.jsonl`. The running services read the window on every cycle, so no
+launchd restart is needed to switch.
+
+**Local verification.** `scripts/pr_local_ci.py` is trusted host code. For a
+reviewed head and live `main` it computes the merge tree with
+`git merge-tree`, creates a deterministic merge-preview commit and a linked
+worktree (its own Compose project and ports), and selects jobs with the host's
+copy of the [classifier](../.github/scripts/classify-changes.sh). Migration
+release safety, the operation declaration and diff hygiene are checked with
+host code, never the candidate's copy. Locked dependencies install with
+network access. The selected jobs then run the same commands as the workflow
+inside `sandbox-exec`: no internet, no keychain or GitHub token, no reads of
+`~/.config/matchforge`, the delivery App key or the evidence key, no writes
+outside the checkout and verifier caches, and no connections to the operating
+PostgreSQL, Redis, API or web ports. Integration shards create and drop their
+own disposable PostgreSQL. Python and native lanes run in parallel; integration
+shards follow. The first failure stops the run.
+
+The runner writes HMAC-signed evidence keyed by `main` SHA and merge tree: the
+plan, each job's result and duration, the runner digest and the log path. A
+merge, or GitHub's branch update, that produces the same tree against the same
+`main` reuses it. Nothing else does. One runner runs at a time and a request is
+never run twice concurrently. Crashed checkouts are removed after five hours
+and logs after seven days. A failing job is `CI_FAILED`; an infrastructure
+error is `LOCAL_CI_ERROR` and retries after ten minutes.
+
+Browser jobs (`browser`, `integration-live`) may reach the internet, as hosted
+runners can, because the pages load Google Fonts; every other denial applies.
+Known differences from hosted CI: dependency advisory inventories are not
+recorded, macOS replaces the Ubuntu runner image, and actionlint runs without
+shellcheck when it is not installed (the job log says so).
+
+**Controller.** In the window the controller requests local evidence for the
+merge preview of each candidate into live `main` instead of reading Actions
+runs. `CI_WAITING` starts the runner; its completion wakes the controller.
+Self-review freshness, follow-up Issues, owner authorization for high-risk
+changes, stale-decision checks and the source-bound `MatchForge Follow-Up Gate`
+are unchanged. The gate summary names the local evidence. Without the signal
+workflow, the controller's event cursor is the newest Issue or PR update.
+
+**Release agent.** In the window the `CI` checkpoint verifies the merged PR and
+the merge commit's parents, then requires local evidence for the merge
+commit's tree against its first parent. The release authorization records
+`ci_source: LOCAL`. Backup, migration classification, restore rehearsal,
+deployment and probe gates are unchanged. A cutover that has not switched
+services when the window ends needs hosted evidence.
+
+**Expiry and restoration.** Code stops accepting local evidence at the expiry
+even if nothing else runs. The `com.matchforge.ci-window-restore` LaunchAgent
+runs every five minutes. After the expiry it removes the window, restores the
+exact `Protect main` rule and reads it back, re-enables Actions, then
+dispatches one one-minute `pr-delivery-events.yml` run. If GitHub still refuses
+the job for billing, Actions go off again, the owner is notified (macOS
+notification and a comment on Issue #393), and it probes again an hour later.
+The spending limit stays at $0, so a refused probe costs nothing. Merges and
+releases wait in strict mode throughout.
+
+| State | Merges | Releases |
+| --- | --- | --- |
+| `HOSTED_CI_ON` | Hosted `Deterministic checks` | Hosted push run |
+| `LOCAL_CI_ONLY_UNTIL <UTC>` | Signed local evidence | Signed local evidence |
+| `EXPIRED_RESTORE_PENDING` | Blocked: `RULESET_NOT_ACTIVE` | Waiting for hosted CI |
+| `ERROR_FAIL_CLOSED` | Blocked | Waiting for hosted CI |
+| `DRIFT_DETECTED` | Blocked unless the live rules match the mode | As the mode |
+| `TRANSITIONING` | Paused | Drained |
+| GitHub outage (any mode) | `API_RETRY` | `remote: UNAVAILABLE`, retried |
+| Local test failure | `CI_FAILED` | `CI_FAILED` |
+
+**Installation** (once per host, from reviewed code):
+
+```sh
+make ci-window COMMAND=setup ARGS="--workspace $PWD --owner-key .local/pr-delivery/owner-approval.pub --port 55433 --port 56379 --port 8080 --port 3000"
+make ci-window COMMAND=launchd ARGS="--source $HOME/.local/share/matchforge/releases/current --python $HOME/.local/share/matchforge/releases/current/.venv/bin/python"
+launchctl bootstrap "gui/$(id -u)" .local/ci-window/com.matchforge.ci-window-restore.plist
+```
+
+`setup` records the workspace, the job `PATH`, the owner key and the operating
+ports the sandbox must not reach, and creates the evidence signing key. Install
+the controller with `scripts.install_pr_delivery --ci-window <state>` and add
+`"ci_window": "<state>"` to `~/.config/matchforge/release-agent.json`.
+
+After restoration, a commit merged while hosted CI was off and not yet released
+can get hosted checks on a `ci-recovery/<sha>` branch:
+`gh workflow run ci.yml --ref "ci-recovery/$sha"`. Record the post-reset
+canary with `make ci-window COMMAND=canary SHA=<sha>`.
+
 ### Install and verify
 
 Register a private App for this repository with Actions read and Checks,
@@ -124,7 +258,145 @@ repository settings and rulesets:
 uv run --locked python -m scripts.pr_settings --state "$delivery_state"   --activate-after-shadow "$verified_head"
 ```
 
-High-risk work needs a detached SSH signature over the exact PR, head and
+#### Owner passkey approvals
+
+Admin → Approvals shows the current high-risk review and links to GitHub's
+diff and the submitted assessment. The review and authenticator prompt run
+on the protected local origin at \`https://localhost:8443/admin/approvals\`.
+Open the ordinary Admin at \`http://localhost:3000/admin/approvals\` so its
+HttpOnly owner-session cookie can also reach the protected page. Begin with
+**Load approvals** if the session is locked. Follow **Review changes** and,
+after checking the title, exact head and live main SHAs, files and review
+evidence, select **Approve with passkey**. **Reject with passkey** records
+a denial for that exact review. **Defer** leaves the review open. If a
+navigation omits the Strict cookie, use **Refresh owner session** on the
+protected origin.
+
+The short-lived owner session authorizes access to the page. Every decision
+uses a fresh authenticator assertion with user verification required.
+The signed challenge commits to protocol and policy version, repository,
+decision, PR number, exact head and live main, the assessment and displayed
+scope digests, issuance, expiry and a random nonce. An owner decision expires
+with any binding change. GitHub strict branch freshness and the other
+delivery gates still apply after approval.
+
+The controller stores the original WebAuthn v2 assertion, its challenge
+record, and the owner-certified public credential in its private SQLite
+database. A transaction consumes the nonce, records the decision and updates
+the counter together. The Follow-Up Gate rechecks the original signature on
+each evaluation and again before a conditional merge. GitHub only receives
+the verified scope fingerprint and outcome in the source-bound checks.
+Device-bound counters must advance when used. Synced credentials may use
+zero or non-monotonic counters and still require a fresh challenge. Changes
+in backup eligibility fail verification. A revoked credential cannot
+release the gate.
+
+##### Trust and one-time activation
+
+The installed delivery process, its executable and Python environment,
+App keys, pinned owner public key, TLS key, and approval database belong
+to a dedicated macOS service account. Keep them outside coding-agent
+checkouts, with private permissions and protected parent directories.
+Run the trusted installer from a protected clone and lockfile at merged
+remote main. A directory mode of \`0700\` cannot isolate two processes
+running as the same UID. Audit the actual agent UIDs before activation.
+The owner keeps their SSH signing capability on a separate trusted system
+or hardware explicitly requiring owner presence. Give coding agents
+non-administrative repository credentials. Keep ruleset administration
+with the owner.
+
+The current delivery GitHub App can publish the legacy gate and request a
+merge. Protect against theft of any of its tokens by requiring a second
+strict check named \`MatchForge Owner Authorization\`, pinned to a separate
+App. Install that App only on this repository with Checks write and
+Metadata read. Give it no bypass or Contents write. Keep its PEM in the
+protected service account. Preserve the existing \`Deterministic checks\`,
+\`MatchForge Follow-Up Gate\`, merge rules, and PR-only delivery permission.
+The browser and Go Admin session validator receive no App credentials.
+PR content and comments are evidence written by untrusted actors. Only a
+valid WebAuthn assertion or the independent SSH signature authorizes a
+high-risk change. Both gates still require the existing checks.
+
+1. As the owner, provision the isolated service account and separate App.
+   Move the existing delivery App out of the agent account. Rotate its PEM
+   and revoke the previous key after the isolated installation works. Share
+   only read access to the operating release checkpoint with the service.
+2. Under the service account, create \`authorization-app/app.json\` and
+   \`authorization-app/app.pem\` with the same private format as the delivery
+   App. Install a trusted TLS certificate with a DNS SAN of \`localhost\` as
+   \`localhost.crt\`, with its key as \`localhost.key\`. Supply the certificate
+   chain to the owner's browser and the Next.js server trust store. Never
+   disable certificate verification. Place \`passkey.json\` in the protected
+   delivery state with mode \`0600\` and these fields:
+
+   - \`mode\` set to \`shadow\`.
+   - \`origin\` set to \`https://localhost:8443\`.
+   - \`owner_handle\` set to 32 random bytes encoded as unpadded Base64URL.
+   - \`agent_uids\` set to the list of OS UIDs that run coding agents.
+   - \`api\` set to the private Go API address, for example \`http://127.0.0.1:8080\`.
+   - \`admin_origin\` set to Go's existing Admin origin, for example \`http://127.0.0.1:3000\`.
+3. Install the controller and locked dependencies from merged main under
+   the isolated service account. Confirm the App identity and both services'
+   private bindings. Leave the existing rulesets enabled. Open **Manage
+   owner passkeys**, enroll on the protected origin, then authorize the
+   displayed credential message with the separate SSH signing capability.
+   Each enrollment or removal needs that same independent authorization.
+   Enroll a second authenticator before removing a working one if available.
+4. Verify shadow mode with the protected origin and exact evidence. During
+   activation set the global \`pause\`, enable the additional strict check
+   from the independent App in the existing **Protect main** ruleset,
+   read back the source and both existing checks, set \`mode\` to \`active\`,
+   restart trusted delivery, and remove the pause. The App publishes the
+   additional check for routine PRs without an owner decision.
+5. Run one assessed high-risk canary with a physical passkey approval.
+   Confirm both source-bound checks pass on the authorized head, the
+   controller merges automatically, and the release agent reports
+   \`ROLLOUT_COMPLETE\` for the merge SHA with the same served SHA. Record
+   actual evidence before closing the rollout issue.
+
+Use macOS Safari 18.4 or later or a current Chrome with WebAuthn JSON conversion support
+and a configured Touch ID, passkey, or FIDO2 authenticator with user
+verification. The trusted hostname is \`localhost\`. The IP
+\`127.0.0.1\` is the listener address and is not the WebAuthn RP ID.
+Test each browser and authenticator on the operating Mac before asserting
+support. The ceremony server binds loopback only. Mobile approval is
+disabled.
+
+##### Troubleshooting and rollback
+
+- If the owner prompt is canceled or times out, open the current review
+  again. An expired or superseded challenge cannot release a gate.
+- If the exact head or main changed, wait for the normal branch repair and
+  fresh CI. Review and approve the new binding.
+- If the page is unavailable, check the protected service, owner session,
+  TLS trust and HTTPS hostname. For failed verification or prolonged
+  approval, inspect the controller log and the exact GitHub check. Audit
+  logs identify the PR, scope fingerprint, and outcome and exclude
+  credential secrets and assertion bodies.
+- On passkey outage or suspected compromise, set the global pause and
+  inspect in-flight merges. Use \`mode: ssh-only\` in \`passkey.json\` and
+  restart trusted delivery. Keep both App checks required. Resume after
+  verifying the service can validate the documented owner-controlled SSH
+  fallback. Preserve the latest protected approval database including its
+  revocations. After restoring an older snapshot, remain paused and rotate
+  the owner handle and re-enroll before enabling passkeys.
+- Cross-origin requests cannot write. The protected origin checks Host,
+  Origin, Fetch Metadata and the live owner session, serves no-store
+  responses and forbids scripts from other origins and cross-origin
+  framing. GitHub text renders as escaped text. An attacker with the
+  existing browser session, issue comments or the delivery App alone can
+  neither enroll a trusted key nor generate a valid passkey assertion.
+  A fully compromised trusted browser, OS service account or independent
+  App key requires incident recovery and key rotation.
+
+The verifier is pinned in the Python lockfile. Its transaction and
+relying-party checks follow the [WebAuthn specification](https://www.w3.org/TR/webauthn-3/),
+the [passkey security guidance](https://cheatsheetseries.owasp.org/cheatsheets/Passkey_Security_Cheat_Sheet.html)
+and [transaction authorization guidance](https://cheatsheetseries.owasp.org/cheatsheets/Transaction_Authorization_Cheat_Sheet.html).
+
+#### Emergency SSH approval
+
+The emergency path uses a detached SSH signature over the exact PR, head and
 base. Generate the message with the following command. Have the owner sign
 the resulting file with `ssh-keygen -Y sign -n matchforge-delivery -f "$owner_key"`.
 Publish a PR comment with `<!-- matchforge-owner-decision:v1 -->` on its first
@@ -157,7 +429,7 @@ from the current main commit when updating the controller itself.
 
 Both browser paths use the same digest-pinned Playwright image. Update both
 image references when changing the version locked in `web/pnpm-lock.yaml`.
-The standalone job runs Chromium and WebKit inside the image. The live
+The standalone browser job runs Chromium and WebKit inside the image. The live
 integration shard runs its database and Next.js test servers on the runner
 and connects to the image's Chromium through a loopback-only Playwright
 server. The live job reuses the locked package install and pnpm store cache.
@@ -176,37 +448,44 @@ Track the live job's `Start pinned Playwright browser server` step and total
 live job time across repeated runs. Registry availability and cold image pulls
 remain part of the startup cost.
 
-The aggregate lists planned and observed results and why the plan was selected.
-Every selected job must succeed. Missing results, unexpected jobs, and invalid
-full plans fail the check. The coverage floor stays at 67%. The fast Python
-suite includes the fixed censored-grid cases and deterministic model
-regressions. For full Python runs, the ordinary and numerical suites run
-concurrently on one runner and must both pass before their coverage is combined.
-The numerical suite retains three real fits and all 60 Hypothesis examples.
-Use `make test-coverage` to run both locally or set
-`PYTEST_ADDOPTS='-m "not numerical"'` to run the fast suite.
+The aggregate independently recalculates the selection from the event and
+checkout. It requires an exact match to the classifier outputs and the
+declared workflow dependencies. Every selected job must finish successfully.
+The gate rejects missing results, unexpected execution and unexpected skips.
+The Python branch coverage floor is 67%. In full runs, the ordinary and
+numerical suites run concurrently and both must succeed before coverage is
+combined. The numerical suite keeps all existing fits and property tests.
 
-[The integration test list](../scripts/storage-integration-tests.txt) assigns
-each Python file exactly once. One storage runner executes the storage files,
-including recovery, backup, and stress tests. It retains the Go database and
-Redis checks and starts the API against a fresh disposable database for its
-smoke test. The live job uses a separate stack and runs the eight files
-that launch Chromium against a real API. Both jobs replay migrations twice to
-verify idempotence and remove their own Compose volumes. The focused Go serving
-job uses the existing API smoke harness with its own database and runs the
-database-backed Go serving tests. When storage is selected, it already covers
-that serving group and the smoke check.
+[The integration test manifest](../scripts/storage-integration-tests.txt)
+assigns every Python integration file once.
 
-Standalone Chromium and WebKit run where the frontend was built and reuse its
-installed dependencies. The job uses the official Playwright Linux image
-with a pinned digest so it can run both engines with their system dependencies
-preinstalled. Update the image version and digest when the lockfile's
-Playwright version changes. The frontend archives its build when the live job needs
-it. Go similarly packages the binaries and Goose only for integration consumers.
-Artifacts are scoped to the workflow run. Dependency advisory artifacts for
-Python and the frontend are retained for seven days. Lock-keyed uv, Go, Rust,
-and pnpm caches remain in use. For local verification, run
-`make check integration web-e2e` with a disposable Compose stack.
+| Profile | Coverage |
+| --- | --- |
+| Core (`critical` and `feature`) | Migration behavior, canonical storage and database invariants, ingestion and service-state fixtures, storage/Redis Go tests, isolated API smoke and Go serving |
+| Identity and history (`identity`) | Identity, reconciliation, historical acquisition and qualifications |
+| Release and recovery (`recovery`) | PostgreSQL and Restic backups/restores, release preflight, retention and destructive storage operations |
+| Live (`live`) | Real-API Chromium and PostgreSQL-backed browser/contract tests |
+
+Each runner owns its Compose project and a token-verified disposable database.
+The Python integration runner replays migrations twice. Test groups using
+shared tables remain serial within each runner. Form-policy tests migrate one
+empty disposable template and use a separate clone per test. The isolation
+guard verifies ownership before cloning. The release/recovery job
+installs checksum-pinned Restic and runs the existing real release rehearsal
+in addition to the recovery manifest. They cover different entrypoints:
+release-agent continuation and artifact verification versus storage recovery
+and lifecycle invariants. `make integration` still covers all manifest groups.
+Use the dedicated disposable environment described in
+[Testing](testing.md).
+
+Frontend compile/type/lint/unit/build runs on the hosted runner. The
+standalone Chromium/WebKit and live Chromium jobs consume the same
+revision-bound Next build in parallel with one another. Standalone tests
+still run accessibility checks. Both browser paths use the same digest-pinned
+Playwright image. Go packages tests' binaries and Goose only when an
+integration job needs them. Go cache fallback keys include lockfile and
+toolchain inputs. Caches and same-run artifacts provide build inputs, never
+test results. Advisory artifacts are retained for seven days.
 
 The authoritative `make sprint2-evaluate` remains separate. CI does not change
 the retained Sprint 2 `FAIL` or authorize Phase 3.
@@ -305,6 +584,37 @@ branch coverage and 50 standalone browser tests with the same 26 skips.
 The new timings show that storage and serving integration are still the
 longest job. Its slowest tests exercise query cancellation, identity
 qualification at scale, and a full recovery into an isolated database.
+
+## Issue #378 baseline
+
+The 30 most recent completed CI runs in the November 20 audit included 18
+successes, seven failures and five cancellations. Nine successful main runs
+had a median wall time of 912s and median runner time of 1,749s. The two
+successful documentation PR runs finished in 30s and 34s. Successful storage
+jobs across the sample had a median of 782s and p95 of 1,142s. Python was
+272s/633s, frontend with standalone browsers was 297s/520s, Go was 73.5s/195s,
+and Rust was 26s/62s. The median longest runner queue for main was 3s.
+Storage, rather than runner allocation, was the critical path in the
+successful full runs.
+
+[PR #377](https://github.com/sir-radar/match-forge/actions/runs/44686829034)
+took 1,287s wall and 2,481 runner-seconds with the old full selection.
+[Another main sample](https://github.com/sir-radar/match-forge/actions/runs/44686019810)
+shows 1,082s in storage alone. These examples are individual observations.
+
+To compare observed hosted runs with the same path ownership and cache
+conditions, use the individual run table:
+
+```sh
+python3 scripts/ci_performance.py --repo sir-radar/match-forge \
+  --baseline-run BASELINE_RUN_ID --candidate-run CANDIDATE_RUN_ID
+```
+
+The release-agent ledger can optionally supply verified merge-to-healthy
+timestamps with `--release-state /path/to/state.json`. The report reads the
+file and does not contact the database. It uses the verified service time,
+including releases delivered together. GitHub runner timestamps alone cannot
+measure local deployment.
 
 ## Monitor and investigate
 

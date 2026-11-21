@@ -379,7 +379,9 @@ def test_ci_requires_committed_behavior_test_in_storage_shard(
     assert test_file in check_migrations(tmp_path, base, commit(tmp_path))["problems"][0]["message"]
     write(tmp_path, manifest, f"live {test_file}\n")
     assert check_migrations(tmp_path, base, commit(tmp_path))["problems"]
-    write(tmp_path, manifest, f"storage {test_file}\n")
+    write(tmp_path, manifest, f"critical {test_file}\nlive {test_file}\n")
+    assert check_migrations(tmp_path, base, commit(tmp_path))["problems"]
+    write(tmp_path, manifest, f"critical {test_file}\n")
     assert check_migrations(tmp_path, base, commit(tmp_path))["problems"] == []
     (tmp_path / test_file).unlink()
     (tmp_path / test_file).symlink_to("other_test.py")

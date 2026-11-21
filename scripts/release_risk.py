@@ -382,9 +382,11 @@ def behavior_test_problem(
     if entry.startswith((b"100644 blob ", b"100755 blob ")):
         with contextlib.suppress(subprocess.CalledProcessError):
             entries = git(root, "show", f"{head}:{manifest}").decode().splitlines()
-            if [line.split() for line in entries].count(["storage", test]) == 1:
+            rows = (line.split() for line in entries)
+            registrations = [row for row in rows if row[1:2] == [test]]
+            if registrations in ([["critical", test]], [["storage", test]]):
                 return None
-    return f"Add {test} and register it once as 'storage {test}' in {manifest}."
+    return f"Add {test} and register it once as 'critical {test}' in {manifest}."
 
 
 def migration_problem(path: str, reason: str, analysis: Analysis | None) -> dict[str, Any]:

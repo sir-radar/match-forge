@@ -51,7 +51,7 @@ TEST_DATABASE_URL="$API_TEST_DATABASE_URL" DATABASE_URL="$API_TEST_DATABASE_URL"
 if [ "${1:-}" != serving ]; then
 	(
 		cd "$FOOTBALL_PROJECT_ROOT/go/api"
-		TEST_DATABASE_URL="$API_TEST_DATABASE_URL" go test ./internal/app -run '^(TestServingDatabaseFixtureHTTPFiltersUnknownSeasons|TestServingDatabaseFixtureScoreBasis|TestServingDatabaseFixtureLifecycleAndScoreAvailability|TestUnknownSeasonFixtureRepairRequiresUniqueExactProviderIdentity|TestServingDatabaseFixtureRivalryAndFilters|TestServingDatabaseRivalryAdminActionsAreAudited|TestServingDatabaseRivalryQueuesAndBulkActions|TestSyncLaneClaimsDatabase[A-Za-z]*|TestExternalSource[A-Za-z]+Database|TestProductEventsDatabase[A-Za-z]+|TestProductEventStreamDatabase[A-Za-z]+)$'
+		TEST_DATABASE_URL="$API_TEST_DATABASE_URL" go test ./internal/app -run '^(TestUnknownSeasonFixtureRepairRequiresUniqueExactProviderIdentity|TestSyncLaneClaimsDatabase[A-Za-z]*|TestExternalSource[A-Za-z]+Database|TestProductEventsDatabase[A-Za-z]+|TestProductEventStreamDatabase[A-Za-z]+)$'
 	)
 fi
 
@@ -89,11 +89,9 @@ API_PID=
 
 # One serving test intentionally removes a function from this disposable
 # database. Run it after the API has verified readiness and stopped.
-if [ "${1:-}" = serving ]; then
-	(
-		cd "$FOOTBALL_PROJECT_ROOT/go/api"
-		TEST_DATABASE_URL="$API_TEST_DATABASE_URL" go test ./internal/app -run '^TestServingDatabase' -count=1
-	)
-fi
+(
+	cd "$FOOTBALL_PROJECT_ROOT/go/api"
+	TEST_DATABASE_URL="$API_TEST_DATABASE_URL" go test ./internal/app -run '^TestServingDatabase' -count=1
+)
 
 printf 'PostgreSQL 18.6, Redis 8.10, and Go operational API integration checks passed\n'

@@ -9,19 +9,21 @@ cd "$FOOTBALL_PROJECT_ROOT"
 
 shard=${INTEGRATION_SHARD:-all}
 case "$shard" in
-	all|storage|live) ;;
+	all|storage|core|identity|recovery|live) ;;
 	*) printf 'Unknown integration shard: %s\n' "$shard" >&2; exit 8 ;;
 esac
 
 set --
 while read -r group test_file; do
 	case "$group" in
-		storage|live) ;;
+		critical|feature|identity|recovery|live) ;;
 		*) printf 'Unknown integration test group: %s\n' "$group" >&2; exit 8 ;;
 	esac
-	if [ "$shard" = all ] || [ "$shard" = "$group" ]; then
-		set -- "$@" "$test_file"
-	fi
+	case "$shard:$group" in
+		all:*|storage:critical|storage:feature|storage:identity|storage:recovery|\
+		core:critical|core:feature|identity:identity|recovery:recovery|live:live)
+			set -- "$@" "$test_file" ;;
+	esac
 done < scripts/storage-integration-tests.txt
 [ "$#" -gt 0 ] || { printf 'Integration shard is empty: %s\n' "$shard" >&2; exit 8; }
 
@@ -77,7 +79,7 @@ DATABASE_URL="$TEST_DATABASE_URL" FOOTBALL_DATA_ROOT="$TEST_DATA_ROOT" \
 uv run pytest -q "$@"
 
 uv run python -m tests.integration.database_isolation verify
-if [ "$shard" = all ] || [ "$shard" = storage ]; then
+if [ "$shard" = all ] || [ "$shard" = storage ] || [ "$shard" = core ]; then
 	(cd go/api && TEST_REDIS_ADDR="${REDIS_ADDR:-}" go test ./internal/storage ./internal/app -run "TestDatabase|TestStorageDatabase|TestStorageAdmin|TestReadCacheRedis")
 fi
 

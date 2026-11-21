@@ -16,6 +16,7 @@ dependencies = [
   "pyarrow==25.0.1",
   "scipy>=1.16,<2",
   "tzdata==2026.3",
+  "webauthn==3.0.1",
 ]
 
 [project.scripts]
