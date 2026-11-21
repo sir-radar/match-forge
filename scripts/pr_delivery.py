@@ -27,8 +27,10 @@ SYNC = LOCAL / "sync.json"
 PREPARED = LOCAL / "assessment.json"
 
 
-def run(*args: str, input_text: str | None = None) -> str:
-    result = subprocess.run(args, input=input_text, text=True, stdout=subprocess.PIPE, check=True)
+def run(*args: str, input_text: str | None = None, timeout: int | None = None) -> str:
+    result = subprocess.run(
+        args, input=input_text, text=True, stdout=subprocess.PIPE, check=True, timeout=timeout
+    )
     return result.stdout.strip()
 
 
@@ -94,8 +96,8 @@ def prepare(path: Path) -> None:
 
 
 def github(*args: str, input_text: str | None = None) -> Any:
-    response = run("gh", "api", *args, input_text=input_text)
-    return json.loads(response)
+    response = run("gh", "api", *args, input_text=input_text, timeout=40)
+    return json.loads(response) if response else None
 
 
 def check_author(review: dict[str, Any]) -> dict[str, Any]:
