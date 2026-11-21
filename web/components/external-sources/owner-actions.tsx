@@ -45,7 +45,7 @@ export function OwnerSessionProvider({ initialExpiry, children }: { initialExpir
   return <OwnerContext.Provider value={value}>{children}</OwnerContext.Provider>;
 }
 
-function useOwnerSession(): OwnerSession {
+export function useOwnerSession(): OwnerSession {
   const value = useContext(OwnerContext);
   if (!value) throw new Error("OwnerSessionProvider is missing");
   return value;

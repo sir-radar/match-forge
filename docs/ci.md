@@ -464,6 +464,15 @@ on a two-minute challenge bound to the scope and a single-use nonce.
 - GitHub outage or rate limit: `make owner-approve` retries publication
   briefly and otherwise says nothing was approved. The authority keeps the
   required check failing until it can verify; nothing merges meanwhile.
+- Admin → Approvals names an unlock failure. *Owner session expired* or
+  *did not accept this owner session*: select **Load approvals** and enter
+  the owner credential; no reload is needed. *Not configured on the API*:
+  set the owner credential in the protected runtime environment and restart
+  the API. *Not running at https://localhost:8443*: run
+  `make owner-auth-doctor`. *Certificate is not trusted*: give the Next.js
+  server the chain with `NODE_EXTRA_CA_CERTS`. *Could not reach the local
+  API*: sessions cannot be verified until the API runs. None of these
+  outcomes grants access.
 - Authority down: high-risk and routine merges wait on the required check.
   Run `make owner-auth-doctor`, then `make owner-auth-setup` to repair. A
   KeepAlive LaunchDaemon restarts it; restarts keep decisions and

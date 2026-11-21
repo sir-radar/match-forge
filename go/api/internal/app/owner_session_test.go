@@ -170,3 +170,21 @@ func TestCheckOwnerSessionRevalidatesCookieForwarding(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnerSessionReportsMissingCredentialAsUnavailable(t *testing.T) {
+	application := &App{config: Config{}}
+	start := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/admin/owner-session", strings.NewReader(`{}`))
+	request.Header.Set("Authorization", "Bearer anything")
+	application.startOwnerSession(start, request)
+	if start.Code != http.StatusServiceUnavailable || !strings.Contains(start.Body.String(), "owner_credential_unconfigured") {
+		t.Fatalf("start returned %d %s, want 503 owner_credential_unconfigured", start.Code, start.Body.String())
+	}
+	check := httptest.NewRecorder()
+	request = httptest.NewRequest(http.MethodGet, "/v1/admin/owner-session", nil)
+	request.Header.Set(ownerSessionHeader, "1.a."+strings.Repeat("0", 64))
+	application.checkOwnerSession(check, request)
+	if check.Code != http.StatusServiceUnavailable {
+		t.Fatalf("check returned %d, want 503", check.Code)
+	}
+}
