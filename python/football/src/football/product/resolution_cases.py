@@ -17,7 +17,26 @@ from football.product.resolution_external import EXTERNAL_CASES, external_detail
 from football.product.resolution_guidance import case_guidance
 from football.product.resolution_identity import mapping_detail
 
-MAPPING_CASES = """
+# Statuses that need an action now. Active tabs list only these unless a status filter
+# names another one; closed records stay in History and behind that explicit filter.
+OPEN_STATUSES = {
+    "identity": ("CONTRADICTORY", "NEEDS_REVIEW", "UNRESOLVED", "BLOCKED"),
+    "fixtures": ("CONTRADICTORY", "REVIEW_REQUIRED", "NEEDS_REVIEW", "BLOCKED"),
+    "external": ("NEEDS_REVIEW", "UNMATCHED"),
+}
+
+
+def requires_attention(view: str) -> str:
+    """SQL predicate over ``status``: open cases unless a status filter is given.
+
+    ``closed`` keeps every status; only the overview sets it, to count verified records.
+    """
+    statuses = ",".join(f"'{status}'" for status in OPEN_STATUSES[view])
+    return f"(%(status)s<>'' OR %(closed)s OR status IN ({statuses}))"
+
+
+MAPPING_CASES = (
+    """
 WITH mappings AS (
     SELECT 'team' AS kind,m.id,m.team_id AS canonical_id,p.code AS provider,
            m.provider_team_id AS provider_entity_id,t.name,t.country,m.source_snapshot_id,
@@ -52,12 +71,20 @@ WITH mappings AS (
       AND (%(q)s='' OR position(lower(%(q)s) IN lower(
           coalesce(name,'')||' '||provider_entity_id||' '||canonical_id::text||' '||
           coalesce(country,'')||' '||reason))>0)
+      AND """
+    + requires_attention("identity")
+    + """
 )
 """
+)
 
 # Advance by native key using the match index and return its latest decision in
 # that same probe. The status filter must still run after finding the latest row.
-FIXTURE_CASES = """
+# A review or contradiction is RESOLVED once the native's latest observation is bound
+# to a VERIFIED fixture, directly or through the representative of a resolved
+# duplicate, that is not quarantined: the case has no remaining action.
+FIXTURE_CASES = (
+    """
 WITH RECURSIVE latest AS (
     (SELECT provider_code,provider_match_id,disposition,reason,candidate_fixture_id,
             source_snapshot_id,decision_id,observed_at
@@ -80,7 +107,26 @@ WITH RECURSIVE latest AS (
 ), cases AS (
     SELECT 'fixture:'||provider_code||':'||provider_match_id AS case_key,'fixture' AS kind,
            provider_code AS provider,provider_match_id AS name,
-           disposition AS status,
+           CASE WHEN disposition IN ('REVIEW_REQUIRED','CONTRADICTORY') AND EXISTS (
+                    SELECT 1 FROM (
+                        SELECT o.canonical_fixture_id
+                        FROM football.product_provider_fixture_observations o
+                        WHERE o.provider_code=latest.provider_code
+                          AND o.provider_match_id=latest.provider_match_id
+                          AND o.observed_at<=transaction_timestamp()
+                        ORDER BY o.observed_at DESC,o.observation_id DESC LIMIT 1) bound
+                    LEFT JOIN football.fixture_identity_resolutions dr
+                      ON dr.member_fixture_id=bound.canonical_fixture_id AND dr.active
+                     AND dr.resolution_status='DUPLICATE_RESOLVED'
+                    JOIN football.product_fixtures f
+                      ON f.fixture_id=coalesce(dr.representative_fixture_id,
+                                               bound.canonical_fixture_id)
+                    LEFT JOIN football.fixture_identity_resolutions q
+                      ON q.member_fixture_id=f.fixture_id AND q.active
+                     AND q.resolution_status IN ('AMBIGUOUS_QUARANTINED',
+                                                 'IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED')
+                    WHERE f.identity_status='VERIFIED' AND q.member_fixture_id IS NULL)
+                THEN 'RESOLVED' ELSE disposition END AS status,
            disposition AS recorded_status,reason,candidate_fixture_id AS fixture_id,
            source_snapshot_id,decision_id,observed_at
     FROM latest
@@ -106,8 +152,12 @@ WITH RECURSIVE latest AS (
     SELECT * FROM cases WHERE (%(provider)s='' OR provider=%(provider)s)
         AND (%(status)s='' OR status=%(status)s) AND (%(kind)s='' OR kind=%(kind)s)
         AND (%(q)s='' OR position(lower(%(q)s) IN lower(name||' '||reason||' '||case_key))>0)
+        AND """
+    + requires_attention("fixtures")
+    + """
 )
 """
+)
 
 # History rows carry light columns only; the full source record is attached to
 # the returned page rows. Building JSON for every row (3.7M) timed out.
@@ -162,7 +212,10 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
             FROM football.resolution_review_events e WHERE recorded_at<=transaction_timestamp()
         """
         cte = cte.replace("), filtered AS", review_sql + "), filtered AS", 1)
-    params = {key: query.get(key, "") for key in ("provider", "status", "kind", "q", "case_key")}
+    params: dict[str, Any] = {
+        key: query.get(key, "") for key in ("provider", "status", "kind", "q", "case_key")
+    }
+    params["closed"] = False
     page, size = query.get("page", 1), query.get("page_size", 20)
     params.update(limit=size, offset=(page - 1) * size)
     order = {
@@ -213,6 +266,8 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
         "scope": (
             "DOMAIN_DECISION_HISTORY; fixture resolutions show current records"
             if view == "history"
+            else "OPEN_CASES; choose a closed status to see resolved records"
+            if not query.get("status")
             else "RECORDED_DOMAIN_DECISIONS; inspect to recheck retained evidence"
         ),
     }
