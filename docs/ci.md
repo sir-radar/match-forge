@@ -224,7 +224,8 @@ launchctl bootstrap "gui/$(id -u)" .local/ci-window/com.matchforge.ci-window-res
 
 `setup` records the workspace, the job `PATH`, the owner key and the operating
 ports the sandbox must not reach, and creates the evidence signing key. Install
-the controller with `scripts.install_pr_delivery --ci-window <state>` and add
+the controller using the [installer below](#install-and-verify) with
+`--ci-window <state>` and add
 `"ci_window": "<state>"` to `~/.config/matchforge/release-agent.json`.
 
 After restoration, a commit merged while hosted CI was off and not yet released
@@ -274,6 +275,69 @@ soon as a CI_NONBLOCKING release serves. `--restore` reinstates the original
 launchd job. The operation worker does not run during the bootstrap, so a
 registered release operation waits for it to end.
 
+### Operate the GitHub controller
+
+Run these from the repository root on the macOS GUI session that owns the
+trusted installation.
+
+```sh
+make github-controller-status
+make github-controller-logs GITHUB_CONTROLLER_LOG_LINES=80
+make github-controller-logs GITHUB_CONTROLLER_LOG_FOLLOW=1
+make github-controller-start
+make github-controller-restart
+make github-controller-stop
+make services-status
+```
+
+Start enables and loads the installed pin. Stop unloads it and disables
+launchd relaunch after login or reboot. This stops automatic PR merges and
+follow-up reconciliation. Restart checks for a fresh heartbeat from the new
+launchd PID and installed pin. All three preserve the delivery `pause` file
+and per-PR `matchforge:pause` labels. Start never installs the App or changes
+GitHub settings. The log command reads 50 recent lines by default and displays
+recognized controller messages. Set `GITHUB_CONTROLLER_LOG_LINES` to 1–1000 to
+choose the window. Follow mode runs until interrupted.
+
+Use `services-status` for a read-only view of API, web, release agent, and
+GitHub controller. `services-start` and `services-stop` manage only the
+application and release jobs. Controller status shows the installed pin,
+launchd state and PID, heartbeat, last successful reconciliation, last
+reconciliation error, and local delivery mode. A fresh heartbeat confirms
+process activity. Use the reconciliation result and PR checks to verify merge
+health. A pause can coexist with a healthy, loaded process.
+
+Stop, restart and pinned refresh take the controller's reconciliation lock
+before unloading. If a cycle is in flight, let it finish and retry. If a crash
+or an earlier forced stop leaves a merge outcome uncertain, use the existing
+global pause and inspect the PR merge result and GitHub main before resuming.
+Never manually repeat an uncertain merge or remove a held lock file.
+
+### Synchronize the primary checkout
+
+After a successful controller merge, the service attempts sync in that same
+cycle using the GitHub merge SHA and its read client. It also uses each full
+reconciliation's authenticated GitHub main observation and existing mirror
+fetch. This catches external merges and direct commits. The existing signal
+cursor is checked about every 45 seconds. An external merge may also have to
+wait for its existing CI signal. Full reconciliation normally runs at least
+every 300 seconds, plus up to one cursor interval and time spent in a cycle.
+No new workflow runs, new polling service or additional API requests are
+needed. A controller merge can add one bounded fetch to the existing mirror.
+Local object import uses the mirror without credentials or a network fetch.
+Startup re-observes main. Offline errors use the existing 30–300 second
+backoff. Sleep, network problems and checkout blocks extend those intervals.
+
+Sync uses the configured physical primary checkout. It updates the checked-out
+`main` through a verified fast-forward when the index and working tree are
+clean and local history is an ancestor of GitHub main. It checks Git metadata
+and worktree placement, skips while a release cycle holds its lock and never
+forces an overwrite. A blocked or failed sync does not block PR reconciliation.
+The release agent still controls releases, migrations, backups and service
+cutovers. GitHub main observed, primary checkout updated and operating release
+deployed are separate facts. Use the [Git delivery runbook](git-delivery.md#local-main-synchronization)
+for sync states and recovery.
+
 ### Install and verify
 
 Register a private App for this repository with Actions read and Checks,
@@ -288,15 +352,20 @@ After the code is merged to main, run the following from a task worktree with
 the repository's locked Python environment. `delivery_state`, `release_state`
 and `trusted_python` are absolute paths to the delivery state directory,
 release-agent `state.json` and a persistent Python executable with the locked
-dependencies installed.
+dependencies installed. `primary_checkout` is the physical absolute path to
+the primary worktree. Use `pwd -P` from that checkout.
 
 ```sh
 uv run --locked python -m scripts.pr_settings --state "$delivery_state"
-uv run --locked python -m scripts.install_pr_delivery --state "$delivery_state"   --release-state "$release_state" --python "$trusted_python"
+uv run --locked python -m scripts.install_pr_delivery --state "$delivery_state" \
+  --release-state "$release_state" --python "$trusted_python" --primary "$primary_checkout"
 ```
 
 The installation copies code from the exact remote main commit into local state
-and runs it independently through `launchd`. In shadow mode, exercise missing
+and runs it independently through `launchd`. Application releases do not refresh
+this pin. Pass `--ci-window "$ci_window_state"` when installing or refreshing a
+controller that participates in the hosted CI switch. For upgrades, follow [Pinned controller refresh](git-delivery.md#pinned-controller-refresh).
+In shadow mode, exercise missing
 and invalid assessments and read back a successful check from the App on a
 real reviewed head. When the success is verified, activate and read back the
 repository settings and rulesets:
@@ -305,168 +374,129 @@ repository settings and rulesets:
 uv run --locked python -m scripts.pr_settings --state "$delivery_state"   --activate-after-shadow "$verified_head"
 ```
 
-#### Owner passkey approvals
+#### Owner approvals
 
-Admin → Approvals shows the current high-risk review and links to GitHub's
-diff and the submitted assessment. The review and authenticator prompt run
-on the protected local origin at \`https://localhost:8443/admin/approvals\`.
-Open the ordinary Admin at \`http://localhost:3000/admin/approvals\` so its
-HttpOnly owner-session cookie can also reach the protected page. Begin with
-**Load approvals** if the session is locked. Follow **Review changes** and,
-after checking the title, exact head and live main SHAs, files and review
-evidence, select **Approve with passkey**. **Reject with passkey** records
-a denial for that exact review. **Defer** leaves the review open. If a
-navigation omits the Strict cookie, use **Refresh owner session** on the
-protected origin.
+High-risk PRs, as classified by `scripts/pr_policy.py`, need one owner
+decision bound to the exact review. Routine PRs never wait for the owner.
+There is one policy, `scripts/pr_owner_auth.py`, with two ways in:
 
-The short-lived owner session authorizes access to the page. Every decision
-uses a fresh authenticator assertion with user verification required.
-The signed challenge commits to protocol and policy version, repository,
-decision, PR number, exact head and live main, the assessment and displayed
-scope digests, issuance, expiry and a random nonce. An owner decision expires
-with any binding change. GitHub strict branch freshness and the other
-delivery gates still apply after approval.
+- **Admin → Approvals → Approve with Touch ID/passkey.** Open
+  `http://127.0.0.1:3000/admin/approvals`, follow **Review changes** to the
+  protected `https://localhost:8443` page, check the title, head and live
+  main SHAs, files and assessment, then approve, reject or defer.
+- **`make owner-approve PR=<number>`** (or `make owner-reject PR=<number>`)
+  in your own terminal. It reads the live PR, shows the same scope, asks
+  you to type the PR number, signs with your passphrase- or
+  hardware-protected SSH key, publishes the signature, and waits up to
+  three minutes for the gate to change.
 
-The controller stores the original WebAuthn v2 assertion, its challenge
-record, and the owner-certified public credential in its private SQLite
-database. A transaction consumes the nonce, records the decision and updates
-the counter together. The Follow-Up Gate rechecks the original signature on
-each evaluation and again before a conditional merge. GitHub only receives
-the verified scope fingerprint and outcome in the source-bound checks.
-Device-bound counters must advance when used. Synced credentials may use
-zero or non-monotonic counters and still require a fresh challenge. Changes
-in backup eligibility fail verification. A revoked credential cannot
-release the gate.
+Both bind the same scope: policy version, PR number, exact head, live main,
+the assessment digest and the digest of what was displayed. A new head,
+main or assessment needs a new decision. A valid rejection from either
+path wins. After approval the controller merges and the release agent
+deploys without further action. `make owner-auth-status` shows every open
+PR's gate; `make owner-auth-doctor` checks the installation read-only.
 
-##### Trust and one-time activation
+##### Setup
 
-The installed delivery process, its executable and Python environment,
-App keys, pinned owner public key, TLS key, and approval database belong
-to a dedicated macOS service account. Keep them outside coding-agent
-checkouts, with private permissions and protected parent directories.
-Run the trusted installer from a protected clone and lockfile at merged
-remote main. A directory mode of \`0700\` cannot isolate two processes
-running as the same UID. Audit the actual agent UIDs before activation.
-The owner keeps their SSH signing capability on a separate trusted system
-or hardware explicitly requiring owner presence. Give coding agents
-non-administrative repository credentials. Keep ruleset administration
-with the owner.
+Run `make owner-auth-setup` in your own terminal from a current main
+checkout. Each step checks whether it is already done, so rerun the same
+command after any interruption. It stops and names the step that needs you:
 
-The current delivery GitHub App can publish the legacy gate and request a
-merge. Protect against theft of any of its tokens by requiring a second
-strict check named \`MatchForge Owner Authorization\`, pinned to a separate
-App. Install that App only on this repository with Checks write and
-Metadata read. Give it no bypass or Contents write. Keep its PEM in the
-protected service account. Preserve the existing \`Deterministic checks\`,
-\`MatchForge Follow-Up Gate\`, merge rules, and PR-only delivery permission.
-The browser and Go Admin session validator receive no App credentials.
-PR content and comments are evidence written by untrusted actors. Only a
-valid WebAuthn assertion or the independent SSH signature authorizes a
-high-risk change. Both gates still require the existing checks.
+1. macOS administrator approval for `sudo`. Setup creates the hidden
+   `_matchforge` service account, root-owned code and runtime under
+   `/Library/MatchForge/owner-auth`, private state for the service, a
+   `localhost` TLS certificate trusted in the System keychain and by the
+   Next.js server (`NODE_EXTRA_CA_CERTS` in the runtime environment), and
+   the `com.matchforge.owner-auth` LaunchDaemon.
+2. Two GitHub clicks. Setup opens GitHub's App manifest page for a new
+   private **Owner Authorization** App with Checks write and read-only
+   Contents, Issues, Metadata and Pull requests. Then install it on this
+   repository only. The private key goes straight into the service state.
+3. One Touch ID enrollment. In Admin choose **Manage owner passkeys**,
+   enroll, copy the displayed message, run `make owner-sign-enrollment`,
+   and paste the signature back. Enroll a second authenticator if you
+   have one. Removal needs the same signed authorization.
+4. Activation. When any routine PR shows a passing
+   `MatchForge Owner Authorization` check from the new App, run
+   `make owner-auth-setup ACTIVATE=1`. It pauses delivery, adds that check,
+   pinned to the App, to the strict **Protect main** ruleset, reads it back,
+   switches the delivery controller to require it and resumes.
 
-1. As the owner, provision the isolated service account and separate App.
-   Move the existing delivery App out of the agent account. Rotate its PEM
-   and revoke the previous key after the isolated installation works. Share
-   only read access to the operating release checkpoint with the service.
-2. Under the service account, create \`authorization-app/app.json\` and
-   \`authorization-app/app.pem\` with the same private format as the delivery
-   App. Install a trusted TLS certificate with a DNS SAN of \`localhost\` as
-   \`localhost.crt\`, with its key as \`localhost.key\`. Supply the certificate
-   chain to the owner's browser and the Next.js server trust store. Never
-   disable certificate verification. Place \`passkey.json\` in the protected
-   delivery state with mode \`0600\` and these fields:
+Until activation the delivery controller verifies SSH decisions itself and
+passkey decisions are recorded in shadow. Setup reinstalls the delivery
+controller from exact main when it is out of date.
 
-   - \`mode\` set to \`shadow\`.
-   - \`origin\` set to \`https://localhost:8443\`.
-   - \`owner_handle\` set to 32 random bytes encoded as unpadded Base64URL.
-   - \`agent_uids\` set to the list of OS UIDs that run coding agents.
-   - \`api\` set to the private Go API address, for example \`http://127.0.0.1:8080\`.
-   - \`admin_origin\` set to Go's existing Admin origin, for example \`http://127.0.0.1:3000\`.
-3. Install the controller and locked dependencies from merged main under
-   the isolated service account. Confirm the App identity and both services'
-   private bindings. Leave the existing rulesets enabled. Open **Manage
-   owner passkeys**, enroll on the protected origin, then authorize the
-   displayed credential message with the separate SSH signing capability.
-   Each enrollment or removal needs that same independent authorization.
-   Enroll a second authenticator before removing a working one if available.
-4. Verify shadow mode with the protected origin and exact evidence. During
-   activation set the global \`pause\`, enable the additional strict check
-   from the independent App in the existing **Protect main** ruleset,
-   read back the source and both existing checks, set \`mode\` to \`active\`,
-   restart trusted delivery, and remove the pause. The App publishes the
-   additional check for routine PRs without an owner decision.
-5. Run one assessed high-risk canary with a physical passkey approval.
-   Confirm both source-bound checks pass on the authorized head, the
-   controller merges automatically, and the release agent reports
-   \`ROLLOUT_COMPLETE\` for the merge SHA with the same served SHA. Record
-   actual evidence before closing the rollout issue.
+##### Trust boundary
 
-Use macOS Safari 18.4 or later or a current Chrome with WebAuthn JSON conversion support
-and a configured Touch ID, passkey, or FIDO2 authenticator with user
-verification. The trusted hostname is \`localhost\`. The IP
-\`127.0.0.1\` is the listener address and is not the WebAuthn RP ID.
-Test each browser and authenticator on the operating Mac before asserting
-support. The ceremony server binds loopback only. Mobile approval is
-disabled.
+Coding agents and the delivery controller share the owner's UID, because
+the controller runs sandboxed local CI on PR code. Anything in that UID,
+including the delivery App key, is treated as agent-reachable. Owner
+authority therefore lives only in `_matchforge`, which never runs PR code:
+the Owner Authorization App key, the passkey database, the pinned owner SSH
+public key and the TLS key. The service refuses to start under a UID listed
+as an agent UID or with group- or world-writable state. It publishes
+`MatchForge Owner Authorization` for every open PR: success for routine
+changes, and for high-risk changes only after verifying the original
+WebAuthn assertion or SSH signature against the exact current scope.
+GitHub requires that check from that App, so a stolen delivery App
+credential, a PR comment, an owner-session cookie or an agent edit cannot
+release a high-risk merge. `MatchForge Follow-Up Gate`, the CI checks for
+the current CI mode, merge rules and release safeguards still apply.
 
-##### Troubleshooting and rollback
+The SSH fallback requires owner presence: the key must have a passphrase or
+be a hardware `sk-` key, must not be loaded in `ssh-agent`, and must match
+the pinned public key. `make owner-approve` refuses to run without an
+interactive terminal or inside a coding-agent environment. A same-UID agent
+could still fake a terminal, so the passphrase or touch is the real
+control. A coding-agent credential with repository admin can edit rulesets;
+`make owner-auth-doctor` reports it until agents use a non-admin token.
 
-- If the owner prompt is canceled or times out, open the current review
-  again. An expired or superseded challenge cannot release a gate.
-- If the exact head or main changed, wait for the normal branch repair and
-  fresh CI. Review and approve the new binding.
-- Admin → Approvals names the failure. *Owner session expired* or *did not
-  accept this owner session*: select **Load approvals** and enter the owner
-  credential; no reload is needed. *Not configured on the API*: set the
-  owner credential in the protected runtime environment and restart the
-  API. *Not running at https://localhost:8443*: the delivery service has no
-  `passkey.json` or failed to start its HTTPS listener. *Certificate is not
-  trusted*: give the Next.js server the chain, for example with
-  `NODE_EXTRA_CA_CERTS` in its runtime environment. *Could not reach the
-  local API*: the approval service cannot verify sessions until the API is
-  running. None of these outcomes grants access.
-- If the page is unavailable, check the protected service, owner session,
-  TLS trust and HTTPS hostname. For failed verification or prolonged
-  approval, inspect the controller log and the exact GitHub check. Audit
-  logs identify the PR, scope fingerprint, and outcome and exclude
-  credential secrets and assertion bodies.
-- On passkey outage or suspected compromise, set the global pause and
-  inspect in-flight merges. Use \`mode: ssh-only\` in \`passkey.json\` and
-  restart trusted delivery. Keep both App checks required. Resume after
-  verifying the service can validate the documented owner-controlled SSH
-  fallback. Preserve the latest protected approval database including its
-  revocations. After restoring an older snapshot, remain paused and rotate
-  the owner handle and re-enroll before enabling passkeys.
-- Cross-origin requests cannot write. The protected origin checks Host,
-  Origin, Fetch Metadata and the live owner session, serves no-store
-  responses and forbids scripts from other origins and cross-origin
-  framing. GitHub text renders as escaped text. An attacker with the
-  existing browser session, issue comments or the delivery App alone can
-  neither enroll a trusted key nor generate a valid passkey assertion.
-  A fully compromised trusted browser, OS service account or independent
-  App key requires incident recovery and key rotation.
+Use Safari 18.4 or later or a current Chrome on the operating Mac. The
+WebAuthn RP ID is `localhost`; the listener is loopback only and mobile
+approval is disabled. Every decision needs a fresh user-verified assertion
+on a two-minute challenge bound to the scope and a single-use nonce.
+
+##### Recovery
+
+- Canceled or expired prompt, or a changed head or main: open the review
+  again, or rerun `make owner-approve`. Stale decisions never apply.
+- GitHub outage or rate limit: `make owner-approve` retries publication
+  briefly and otherwise says nothing was approved. The authority keeps the
+  required check failing until it can verify; nothing merges meanwhile.
+- Admin → Approvals names an unlock failure. *Owner session expired* or
+  *did not accept this owner session*: select **Load approvals** and enter
+  the owner credential; no reload is needed. *Not configured on the API*:
+  set the owner credential in the protected runtime environment and restart
+  the API. *Not running at https://localhost:8443*: run
+  `make owner-auth-doctor`. *Certificate is not trusted*: give the Next.js
+  server the chain with `NODE_EXTRA_CA_CERTS`. *Could not reach the local
+  API*: sessions cannot be verified until the API runs. None of these
+  outcomes grants access.
+- Authority down: high-risk and routine merges wait on the required check.
+  Run `make owner-auth-doctor`, then `make owner-auth-setup` to repair. A
+  KeepAlive LaunchDaemon restarts it; restarts keep decisions and
+  revocations in the protected database.
+- Passkey outage or suspected compromise: run `make owner-auth-rollback`.
+  It pauses delivery, removes only the added owner check, returns the
+  controller to verifying SSH decisions itself, and resumes. The Follow-Up
+  Gate and CI checks stay required; the database is preserved. Rerun
+  `make owner-auth-setup ACTIVATE=1` after repair. After restoring an older
+  database snapshot, rotate `owner_handle` and re-enroll before activation.
+- For the global pause and in-flight merges, see [Pause and recover](#pause-and-recover).
 
 The verifier is pinned in the Python lockfile. Its transaction and
 relying-party checks follow the [WebAuthn specification](https://www.w3.org/TR/webauthn-3/),
 the [passkey security guidance](https://cheatsheetseries.owasp.org/cheatsheets/Passkey_Security_Cheat_Sheet.html)
 and [transaction authorization guidance](https://cheatsheetseries.owasp.org/cheatsheets/Transaction_Authorization_Cheat_Sheet.html).
 
-#### Emergency SSH approval
+#### Issue completion attestation
 
-The emergency path uses a detached SSH signature over the exact PR, head and
-base. Generate the message with the following command. Have the owner sign
-the resulting file with `ssh-keygen -Y sign -n matchforge-delivery -f "$owner_key"`.
-Publish a PR comment with `<!-- matchforge-owner-decision:v1 -->` on its first
-line followed immediately by the armored signature.
-
-```sh
-printf 'matchforge-delivery/v1\nsir-radar/match-forge\napprove\n%s\n%s\n%s\n'   "$pr_number" "$head_sha" "$main_sha" > "$decision_file"
-```
-
-To attest Issue completion, use the same signature namespace and sign the four
-payload lines after the initial version and repository lines. The remaining
-lines are `complete`, Issue number, obligation fingerprint and HTTPS evidence
-URL, each terminated by a newline. Publish a comment as the owner with
+Owner-signed completion and CI window decisions keep the version 1 SSH
+format. Use the namespace `matchforge-delivery` with the pinned owner key.
+To attest Issue completion, sign `matchforge-delivery/v1`, the repository,
+then `complete`, the Issue number, the obligation fingerprint and the HTTPS
+evidence URL, each terminated by a newline. Publish a comment as the owner with
 `<!-- matchforge-completion:v1 -->`, the URL, and the armored signature.
 Evidence can include a verified release or operation record.
 

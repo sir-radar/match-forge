@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import subprocess
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -13,13 +14,23 @@ from scripts.pr_assessment import GATE, MAIN, Blocked, clock, require_complete
 from scripts.pr_ci_window import LocalVerification, Verification
 from scripts.pr_follow_ups import Registry
 from scripts.pr_github import GitHub, GitHubError
-from scripts.pr_passkey import Approvals
-from scripts.pr_policy import GitTree, OwnerDecisions, decision
+from scripts.pr_owner_auth import OwnerAuthority
+from scripts.pr_policy import GitTree, OwnerDecisions
 from scripts.pr_review import Review, read_review
 
 DETERMINISTIC = "Deterministic checks"
 ACTIONS_APP = 15368
 INDEPENDENT_GATE = "MatchForge Owner Authorization"
+
+
+@dataclasses.dataclass(frozen=True)
+class OwnerAuthorizationMode:
+    """Public, non-secret pin of the isolated authority, from the delivery state."""
+
+    app_id: int
+    active: bool
+
+
 UPDATE_WAIT_SECONDS = 300
 
 
@@ -161,18 +172,17 @@ class Controller:
         tree: GitTree,
         owner: OwnerDecisions,
         active: Callable[[], bool],
-        approvals: Approvals | None = None,
-        independent_checks: Checks | None = None,
+        authority: OwnerAuthorizationMode | None = None,
         local_ci: LocalVerification | None = None,
+        observe_main: Callable[[str, bool], None] | None = None,
     ) -> None:
         self.read, self.writer = read, writer
         self.checks, self.registry, self.tree, self.owner = checks, registry, tree, owner
         self.active, self.local_ci = active, local_ci
         self.local_mode: bool | None = None
-        self.approvals, self.independent_checks = approvals, independent_checks
-        if approvals is not None and independent_checks is None:
-            raise ValueError("Passkey approvals require a separate GitHub check publisher")
-        if independent_checks is not None and independent_checks.app_id == checks.app_id:
+        self.observe_main = observe_main
+        self.authority = authority
+        if authority is not None and authority.app_id == checks.app_id:
             raise ValueError("Owner authorization and delivery checks need distinct GitHub Apps")
 
     def base(self) -> str:
@@ -216,36 +226,45 @@ class Controller:
         return deterministic_ci(self.read, pull)
 
     def authorization(self, review: Review, base: str) -> str:
-        number, head = review.pull["number"], review.pull["head"]["sha"]
-        if self.approvals is not None:
-            scope = review.scope(base, review.details(self.tree))
-            resolved = self.approvals.decision(scope)
-            if resolved == "reject":
+        # One policy for both adapters, bound to the same exact review scope.
+        # The delivery UID verifies SSH decisions itself. Passkey decisions
+        # live only in the isolated authority, whose source-pinned check is
+        # also strictly required by GitHub once activated.
+        scope = review.scope(base, review.details(self.tree))
+        resolved = OwnerAuthority(self.owner).resolve(scope, self.registry.comments(scope.number))
+        if resolved is not None and resolved.kind == "reject":
+            raise Blocked(
+                f"OWNER_REJECTED: the owner rejected this exact review ({resolved.source})"
+            )
+        if self.authority is not None and self.authority.active:
+            latest = Checks(self.read, self.read, self.authority.app_id, INDEPENDENT_GATE).latest(
+                scope.head
+            )
+            summary = latest["output"]["summary"] if latest else ""
+            if summary.startswith("OWNER_REJECTED:") and scope.fingerprint in summary:
                 raise Blocked("OWNER_REJECTED: the owner rejected this exact review")
-            if resolved == "approve":
-                return f"WebAuthn {scope.fingerprint}"
-        if self.owner.accepts(
-            decision("approve", str(number), f"{head}\n{base}"), self.registry.comments(number)
-        ):
-            return "SSH"
-        raise Blocked("OWNER_APPROVAL_REQUIRED: authorize this exact review in Admin → Approvals")
+            if (
+                latest
+                and latest["conclusion"] == "success"
+                and summary.startswith("OWNER_APPROVED:")
+                and summary.endswith(scope.fingerprint)
+            ):
+                return f"Owner Authorization {summary.removeprefix('OWNER_APPROVED: ')}"
+        if resolved is not None:
+            return f"{resolved.source} approval of {scope.fingerprint}"
+        raise Blocked(
+            "OWNER_APPROVAL_REQUIRED: approve this exact review in Admin → Approvals "
+            f"or with `make owner-approve PR={scope.number}`"
+        )
 
     def verify_rules(self) -> bool:
-        app_id = self.independent_checks.app_id if self.independent_checks else None
+        active = self.authority is not None and self.authority.active
+        app_id = self.authority.app_id if active and self.authority else None
         allow_local = self.local_ci is not None and self.local_ci.authorized_time() is not None
         return required_rules(self.read, self.checks.app_id, app_id, allow_local=allow_local)
 
     def publish_gate(self, head: str, summary: str, *, success: bool = False) -> None:
-        # Close the independent check before the legacy check on failure. On
-        # success, the independent check is what releases the final GitHub gate.
-        first, second = (
-            (self.checks, self.independent_checks)
-            if success
-            else (self.independent_checks, self.checks)
-        )
-        for publisher in (first, second):
-            if publisher is not None:
-                publisher.publish(head, summary, success=success)
+        self.checks.publish(head, summary, success=success)
 
     def cancel_native(self, pull: dict[str, Any]) -> None:
         if not pull.get("auto_merge"):
@@ -267,7 +286,14 @@ class Controller:
 
     def cycle(self) -> str:
         base = self.base()
-        self.read.git_fetch(self.tree.path, f"refs/heads/{MAIN}")
+        try:
+            self.read.git_fetch(self.tree.path, f"refs/heads/{MAIN}")
+        except (OSError, subprocess.SubprocessError):
+            if self.observe_main:
+                self.observe_main(base, False)
+            raise
+        if self.observe_main:
+            self.observe_main(base, True)
         pulls = list(
             self.read.pages("/pulls", state="open", base=MAIN, sort="created", direction="asc")
         )
@@ -316,11 +342,9 @@ class Controller:
         return ready, waiting
 
     def publish_discovery_check(self, candidate: Candidate, live: bool) -> None:
-        if not live and (
-            self.independent_checks is not None or isinstance(candidate.ci, Verification)
-        ):
+        if not live and isinstance(candidate.ci, Verification):
             self.publish_gate(candidate.head, "DELIVERY_PAUSED: live approvals are paused")
-        elif self.independent_checks is None:
+        else:
             self.pass_gate(candidate)
 
     def pass_gate(self, candidate: Candidate) -> None:
@@ -395,7 +419,15 @@ class Controller:
         )
         if not result.get("merged"):
             raise Blocked("MERGE_REJECTED: GitHub did not merge; rechecking the rules and head")
-        return f"Merged PR #{candidate.number} at {result['sha']}."
+        sha = str(result["sha"])
+        if self.observe_main:
+            try:
+                self.read.git_fetch(self.tree.path, f"refs/heads/{MAIN}", timeout=15)
+            except (OSError, subprocess.SubprocessError):
+                self.observe_main(sha, False)
+            else:
+                self.observe_main(sha, True)
+        return f"Merged PR #{candidate.number} at {sha}."
 
 
 def event_cursor(read: GitHub, *, window: bool = False) -> int | str:
