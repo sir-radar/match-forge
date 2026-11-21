@@ -60,8 +60,11 @@ DELIVERY = frozenset(
         "pr_controller",
         "pr_delivery",
         "pr_follow_ups",
+        "pr_freshness",
         "pr_github",
         "pr_policy",
+        "pr_review_checks",
+        "pr_review_refresh",
         "pr_service",
         "pr_settings",
     )
@@ -69,6 +72,7 @@ DELIVERY = frozenset(
     ".github/workflows/pr-delivery-events.yml",
     "schemas/contracts/pr-self-review.schema.json",
     "tests/test_pr_delivery.py",
+    "tests/test_pr_review_refresh.py",
     "AGENTS.md",
     "CLAUDE.md",
 }

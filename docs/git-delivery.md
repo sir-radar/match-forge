@@ -252,6 +252,8 @@ manual conflict resolution or other material head change:
 uv run --locked python -m scripts.pr_delivery publish "$pr_number" .local/pr-delivery/review.json
 ```
 
+The owner can prepare and publish a genuine review of a revised owner-authored
+PR with [the review-refresh command](ci.md#refresh-a-pr-review).
 Review and verify the affected behavior again before publishing. Avoid
 continual tracking or repeated main synchronization after PR creation.
 
