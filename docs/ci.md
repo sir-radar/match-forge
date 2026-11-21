@@ -477,6 +477,17 @@ on a two-minute challenge bound to the scope and a single-use nonce.
   Run `make owner-auth-doctor`, then `make owner-auth-setup` to repair. A
   KeepAlive LaunchDaemon restarts it; restarts keep decisions and
   revocations in the protected database.
+- `localhost TLS` step fails. Setup checks the service's certificate and
+  key (named-curve P-256 key, matching pair, `DNS:localhost` only,
+  CA:FALSE, server-auth, not expiring within 30 days) and macOS acceptance
+  before it writes to the System keychain, reuses a valid pair on rerun, and
+  removes only superseded MatchForge localhost certificates after the new
+  one is trusted. Trust is `trustRoot` limited to the SSL policy and the
+  name `localhost`. The error names the certificate's SHA-256 fingerprint
+  and read-only check commands; rerun `make owner-auth-setup` after fixing
+  the cause. Do not add trust by hand. Setup before Issue #425 wrote keys
+  with explicit EC parameters, which the keychain rejects as an
+  invalid key; a rerun replaces that pair.
 - Passkey outage or suspected compromise: run `make owner-auth-rollback`.
   It pauses delivery, removes only the added owner check, returns the
   controller to verifying SSH decisions itself, and resumes. The Follow-Up
