@@ -375,8 +375,12 @@ recognized controller messages. Set `GITHUB_CONTROLLER_LOG_LINES` to 1–1000 to
 choose the window. Follow mode runs until interrupted.
 
 Use `services-status` for a read-only view of API, web, release agent, and
-GitHub controller. `services-start` and `services-stop` manage only the
-application and release jobs. Controller status shows the installed pin,
+GitHub controller. Its release section lists the deployed SHA and release ID,
+the latest merge the agent has seen on GitHub `main`, the local checkout's
+SHA (releases never use it) and each newer merge with its state and blocked
+or failure reason. A stopped controller is expected since #446.
+`services-start` and `services-stop` manage only the application and release
+jobs. Controller status shows the installed pin,
 launchd state and PID, heartbeat, last successful reconciliation, last
 reconciliation error, and local delivery mode. A fresh heartbeat confirms
 process activity. Use the reconciliation result and PR checks to verify merge
