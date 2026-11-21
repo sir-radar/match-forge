@@ -38,7 +38,11 @@ def commands(plan: list[str], changed: list[str], work: Path) -> list[tuple[str,
         if PYTEST.fullmatch(path) and not path.startswith("tests/integration/")
     )
     present = sorted(path for path in tests if (work / path).is_file())
-    if present and len(present) <= ADVISORY_TEST_LIMIT:
+    if len(present) > ADVISORY_TEST_LIMIT:
+        raise ValueError(
+            "REVIEW_TEST_SCOPE_AMBIGUOUS: review and verify the selected tests manually"
+        )
+    if present:
         checks.append(("pytest", [sys.executable, "-m", "pytest", "-q", *present]))
     return checks
 
@@ -60,6 +64,7 @@ def sandbox_command(work: Path, scratch: Path, command: list[str]) -> list[str]:
     profile = (
         "(version 1)(allow default)(deny network*)"
         "(deny mach-lookup)"
+        '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))'
         f"(deny file-read-data (subpath {path(home)}))"
         f"(allow file-read-data {allow})"
         "(deny file-write*)"
@@ -77,8 +82,10 @@ def offline_checks(
         work = scratch / "candidate"
         mirror = scratch / "mirror.git"
         git(scratch, "init", "--bare", "--template=", str(mirror))
-        common = tree.git("rev-parse", "--path-format=absolute", "--git-common-dir")
-        (mirror / "objects/info/alternates").write_text(f"{Path(common) / 'objects'}\n")
+        # Copy only objects reachable from the reviewed revisions. Some policy
+        # tests inspect history, and the sandbox cannot read the primary Git store.
+        objects = git(tree.path, "rev-list", "--objects", "--no-object-names", base, head).stdout
+        git(tree.path, "pack-objects", str(mirror / "objects/pack/pack"), input_text=objects)
         git(mirror, "worktree", "add", "--detach", str(work), head)
         (scratch / "tmp").mkdir()
         environment = {

@@ -268,7 +268,14 @@ def test_advisory_runner_executes_tests_in_disposable_offline_checkout(tmp_path:
         repo,
         "tests/test_sample.py",
         "import socket\n"
+        "import subprocess\n"
         "import pytest\n"
+        "def test_snapshots_are_visible():\n"
+        "    content = subprocess.check_output(['git', 'show', 'HEAD:common.txt'])\n"
+        "    assert content == b'base\\n'\n"
+        "def test_ephemeral_signature_key(tmp_path):\n"
+        "    subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', "
+        "'-f', str(tmp_path / 'key')], check=True)\n"
         "def test_network_blocked():\n"
         "    with pytest.raises(PermissionError):\n"
         "        socket.create_connection(('127.0.0.1', 1), timeout=1)\n",
@@ -281,4 +288,4 @@ def test_advisory_runner_executes_tests_in_disposable_offline_checkout(tmp_path:
     assert [result["outcome"] for result in results] == ["PASS", "PASS"], [
         path.read_text() for path in logs.iterdir()
     ]
-    assert "1 passed" in (logs / "pytest.log").read_text()
+    assert "3 passed" in (logs / "pytest.log").read_text()
