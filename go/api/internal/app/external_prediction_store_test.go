@@ -249,10 +249,10 @@ func TestExternalPredictionRebindDatabase(t *testing.T) {
 	if counts := [3]int{source.ProspectiveSelections, source.SettledSelections, source.CorrectSelections}; counts != [3]int{1, 0, 0} {
 		t.Fatalf("replacement fixture received prior result credit: %+v", source)
 	}
-	verifyExternalRebindPerformance(t, store, filters)
+	verifyNoExternalResultAttribution(t, store, filters)
 }
 
-func verifyExternalRebindPerformance(t *testing.T, store *PostgresProductStore, filters ExternalPredictionFilters) {
+func verifyNoExternalResultAttribution(t *testing.T, store *PostgresProductStore, filters ExternalPredictionFilters) {
 	t.Helper()
 	report, err := store.externalSourcePerformance(context.Background(), filters)
 	if err != nil {
@@ -381,6 +381,21 @@ func TestExternalContextualAssociationDatabase(t *testing.T) {
 	if err != nil || len(sources) != 1 || sources[0].SettledSelections != 1 || sources[0].ProspectiveSelections != 1 {
 		t.Fatalf("contextual prospective settlement not counted: %+v error=%v", sources, err)
 	}
+}
+
+// Seeded by test_new_twin_fixture_withholds_current_result_and_preserves_settlement.
+func TestExternalDisputedContextResultDatabase(t *testing.T) {
+	store, _ := performanceDatabaseStore(t)
+	filters := ExternalPredictionFilters{Source: "manual_import"}
+	page, err := store.ExternalPredictions(context.Background(), filters)
+	if err != nil || len(page.Predictions) != 1 {
+		t.Fatalf("disputed prediction page: %+v, %v", page, err)
+	}
+	item := page.Predictions[0]
+	if item.Association.Classification != "NEEDS_REVIEW" || item.SettlementState != "PENDING" || item.ActualHomeScore != nil {
+		t.Fatalf("disputed fixture exposed an old result: %+v", item)
+	}
+	verifyNoExternalResultAttribution(t, store, filters)
 }
 
 // Reading the archive in chunks returns exactly the rows of one whole read, in

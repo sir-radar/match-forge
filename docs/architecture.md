@@ -1723,6 +1723,8 @@ Fixture, alias, competition and resolution changes reopen affected open picks
 through the existing settlement queue. An owner review in the Resolution
 Center holds until a REVALIDATE. A revoked or superseded association keeps
 open picks pending and preserves any terminal result in settlement history.
+Current reads and performance require result evidence for the effective fixture
+or a result independently qualified by a verified native match.
 
 A contextual match settles only on a VERIFIED fixture under the existing
 result rules. It counts prospectively when the capture precedes kickoff with a
