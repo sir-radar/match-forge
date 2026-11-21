@@ -96,6 +96,137 @@ agent state and checks the source PR and exact merge. Completed registered
 operations can close their bound Issue. Failed or blocked operations create or
 update an Issue. The service never executes an operation from an Issue.
 
+### Hosted CI switch
+
+`make github-ci-off` turns off only GitHub-hosted CI: the `Deterministic checks`
+requirement and billable job eligibility. Local verification, self-review, the
+source-bound App checks, owner authorization for high-risk changes, database
+safeguards and release verification stay on. Merges and releases then require
+passing CI run locally on the exact code (`ZERO_SPEND_CI_WINDOW`). It was built
+for [Issue #393](https://github.com/sir-radar/match-forge/issues/393), when the
+Actions allowance ran out, and is reusable for later quota or GitHub outages.
+
+```sh
+make github-ci-status            # mode, drift, time left, local CI and launchd health
+make github-ci-verify            # same, non-zero exit on drift or a fail-closed error
+make github-ci-off UNTIL_UTC=2026-12-01T00:00:00Z REASON="Actions quota exhausted"
+make github-ci-off HOURS=24 REASON="GitHub Actions quota unavailable" SIGNATURE=request.txt.sig
+make github-ci-on                # restore hosted CI now
+```
+
+**Authorization.** A window needs a one-line reason and an absolute expiry at
+most 14 days away. The Issue #393 grant covers windows ending at
+2026-12-01T00:00Z. Any other window needs the owner's SSH signature: the first
+`github-ci-off` writes `github-ci-off-request.txt` in the state directory and
+stops with `OWNER_SIGNATURE_REQUIRED`. The owner signs it with
+`ssh-keygen -Y sign -n matchforge-delivery -f "$owner_key"` and the operator
+repeats the command with `SIGNATURE=`. The signature covers expiry and reason
+and is checked against the delivery controller's owner key on every use, so a
+forged or extended activation record is rejected. Restoring hosted CI needs no
+signature.
+
+**Policy.** The owner-only record `.local/ci-window/active` holds the window.
+It is valid only while it verifies and both the host clock and a fresh GitHub
+time sample are inside it; admission stops 30 seconds before the expiry. Any
+failure means strict mode. The controller also requires GitHub's live rules to
+have dropped only `Deterministic checks`.
+
+**Transitions.** `off` checks the restore LaunchAgent and local CI health
+(sandbox, tools, Docker, evidence key), snapshots the hosted configuration,
+pauses merges and waits for a release cycle boundary, disables Actions for the
+repository (every trigger, including reruns and schedules), removes only
+`Deterministic checks` from `Protect main`, verifies every other rule against
+the snapshot and only then writes the window. `on` drains the same way and
+restores the exact snapshot. Both are idempotent: repeating `off` with the
+same expiry and reason, or `on` in hosted mode, changes nothing. Concurrent
+commands are refused (`TRANSITIONING`). An interrupted `off` leaves strict,
+fail-closed rules; repeating it finishes. Every transition is appended to
+`audit.jsonl`. The running services read the window on every cycle, so no
+launchd restart is needed to switch.
+
+**Local verification.** `scripts/pr_local_ci.py` is trusted host code. For a
+reviewed head and live `main` it computes the merge tree with
+`git merge-tree`, creates a deterministic merge-preview commit and a linked
+worktree (its own Compose project and ports), and selects jobs with the host's
+copy of the [classifier](../.github/scripts/classify-changes.sh). Migration
+release safety, the operation declaration and diff hygiene are checked with
+host code, never the candidate's copy. Locked dependencies install with
+network access. The selected jobs then run the same commands as the workflow
+inside `sandbox-exec`: no internet, no keychain or GitHub token, no reads of
+`~/.config/matchforge`, the delivery App key or the evidence key, no writes
+outside the checkout and verifier caches, and no connections to the operating
+PostgreSQL, Redis, API or web ports. Integration shards create and drop their
+own disposable PostgreSQL. Python and native lanes run in parallel; integration
+shards follow. The first failure stops the run.
+
+The runner writes HMAC-signed evidence keyed by `main` SHA and merge tree: the
+plan, each job's result and duration, the runner digest and the log path. A
+merge, or GitHub's branch update, that produces the same tree against the same
+`main` reuses it. Nothing else does. One runner runs at a time and a request is
+never run twice concurrently. Crashed checkouts are removed after five hours
+and logs after seven days. A failing job is `CI_FAILED`; an infrastructure
+error is `LOCAL_CI_ERROR` and retries after ten minutes.
+
+Browser jobs (`browser`, `integration-live`) may reach the internet, as hosted
+runners can, because the pages load Google Fonts; every other denial applies.
+Known differences from hosted CI: dependency advisory inventories are not
+recorded, macOS replaces the Ubuntu runner image, and actionlint runs without
+shellcheck when it is not installed (the job log says so).
+
+**Controller.** In the window the controller requests local evidence for the
+merge preview of each candidate into live `main` instead of reading Actions
+runs. `CI_WAITING` starts the runner; its completion wakes the controller.
+Self-review freshness, follow-up Issues, owner authorization for high-risk
+changes, stale-decision checks and the source-bound `MatchForge Follow-Up Gate`
+are unchanged. The gate summary names the local evidence. Without the signal
+workflow, the controller's event cursor is the newest Issue or PR update.
+
+**Release agent.** In the window the `CI` checkpoint verifies the merged PR and
+the merge commit's parents, then requires local evidence for the merge
+commit's tree against its first parent. The release authorization records
+`ci_source: LOCAL`. Backup, migration classification, restore rehearsal,
+deployment and probe gates are unchanged. A cutover that has not switched
+services when the window ends needs hosted evidence.
+
+**Expiry and restoration.** Code stops accepting local evidence at the expiry
+even if nothing else runs. The `com.matchforge.ci-window-restore` LaunchAgent
+runs every five minutes. After the expiry it removes the window, restores the
+exact `Protect main` rule and reads it back, re-enables Actions, then
+dispatches one one-minute `pr-delivery-events.yml` run. If GitHub still refuses
+the job for billing, Actions go off again, the owner is notified (macOS
+notification and a comment on Issue #393), and it probes again an hour later.
+The spending limit stays at $0, so a refused probe costs nothing. Merges and
+releases wait in strict mode throughout.
+
+| State | Merges | Releases |
+| --- | --- | --- |
+| `HOSTED_CI_ON` | Hosted `Deterministic checks` | Hosted push run |
+| `LOCAL_CI_ONLY_UNTIL <UTC>` | Signed local evidence | Signed local evidence |
+| `EXPIRED_RESTORE_PENDING` | Blocked: `RULESET_NOT_ACTIVE` | Waiting for hosted CI |
+| `ERROR_FAIL_CLOSED` | Blocked | Waiting for hosted CI |
+| `DRIFT_DETECTED` | Blocked unless the live rules match the mode | As the mode |
+| `TRANSITIONING` | Paused | Drained |
+| GitHub outage (any mode) | `API_RETRY` | `remote: UNAVAILABLE`, retried |
+| Local test failure | `CI_FAILED` | `CI_FAILED` |
+
+**Installation** (once per host, from reviewed code):
+
+```sh
+make ci-window COMMAND=setup ARGS="--workspace $PWD --owner-key .local/pr-delivery/owner-approval.pub --port 55433 --port 56379 --port 8080 --port 3000"
+make ci-window COMMAND=launchd ARGS="--source $HOME/.local/share/matchforge/releases/current --python $HOME/.local/share/matchforge/releases/current/.venv/bin/python"
+launchctl bootstrap "gui/$(id -u)" .local/ci-window/com.matchforge.ci-window-restore.plist
+```
+
+`setup` records the workspace, the job `PATH`, the owner key and the operating
+ports the sandbox must not reach, and creates the evidence signing key. Install
+the controller with `scripts.install_pr_delivery --ci-window <state>` and add
+`"ci_window": "<state>"` to `~/.config/matchforge/release-agent.json`.
+
+After restoration, a commit merged while hosted CI was off and not yet released
+can get hosted checks on a `ci-recovery/<sha>` branch:
+`gh workflow run ci.yml --ref "ci-recovery/$sha"`. Record the post-reset
+canary with `make ci-window COMMAND=canary SHA=<sha>`.
+
 ### Install and verify
 
 Register a private App for this repository with Actions read and Checks,
