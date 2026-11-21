@@ -27,7 +27,9 @@ class UnsafeCheckout(RuntimeError):
     """The operator must resolve a condition before a fast-forward is safe."""
 
 
-def git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+def git(
+    root: Path, *args: str, check: bool = True, input_text: str | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             "git",
@@ -47,6 +49,7 @@ def git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
             **{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
             **GIT_ENV,
         },
+        input=input_text,
         capture_output=True,
         text=True,
         encoding="utf-8",

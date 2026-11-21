@@ -124,25 +124,33 @@ class GitTree:
             return "HIGH"
         return "ROUTINE"
 
-    def conflicts(self, base: str, head: str) -> str:
+    def conflict_paths(self, base: str, head: str) -> tuple[str, ...]:
         process = subprocess.run(
             [
-                "git",
+                "/usr/bin/git",
                 "-C",
                 str(self.path),
                 "merge-tree",
                 "--write-tree",
                 "--name-only",
+                "-z",
                 "--no-messages",
                 base,
                 head,
             ],
             capture_output=True,
             timeout=30,
-            text=True,
         )
-        paths = process.stdout.splitlines()[1:11] if process.returncode == 1 else []
-        return ", ".join(repr(path) for path in paths) or "See GitHub's merge conflict details."
+        if process.returncode == 1:
+            rows = process.stdout.decode("utf-8", "backslashreplace").split("\0")
+            return tuple(path for path in rows[1:] if path) or ("See GitHub's conflict details.",)
+        process.check_returncode()
+        return ()
+
+    def conflicts(self, base: str, head: str) -> str:
+        return (
+            ", ".join(map(repr, self.conflict_paths(base, head))) or "Inspect GitHub mergeability."
+        )
 
 
 def decision(kind: str, target: str, binding: str) -> str:
