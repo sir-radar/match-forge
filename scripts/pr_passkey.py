@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -41,6 +42,8 @@ from scripts.pr_assessment import REPOSITORY, unique_object
 VERSION = "matchforge-delivery/v2"
 POLICY = "matchforge-pr-policy/v2"
 CHALLENGE_LIFETIME = 120
+ENROLLMENT_LIFETIME = 900
+HEX64 = re.compile(r"[0-9a-f]{64}")
 MAX_RESPONSE = 64 * 1024
 LOG = logging.getLogger("matchforge-delivery")
 Kind = Literal["approve", "reject"]
@@ -174,11 +177,12 @@ class RelyingParty:
             )
         )
 
-    def assertion_options(self, challenge: Challenge, allowed: list[bytes]) -> str:
+    def assertion_options(self, challenge: Challenge | bytes, allowed: list[bytes]) -> str:
+        value = challenge if isinstance(challenge, bytes) else challenge.value
         return options_to_json(
             generate_authentication_options(
                 rp_id=self.rp_id,
-                challenge=challenge.value,
+                challenge=value,
                 timeout=CHALLENGE_LIFETIME * 1000,
                 allow_credentials=[PublicKeyCredentialDescriptor(id=item) for item in allowed],
                 user_verification=UserVerificationRequirement.REQUIRED,
@@ -209,10 +213,11 @@ class RelyingParty:
     def verify_assertion(
         self,
         response: dict[str, Any],
-        challenge: Challenge,
+        challenge: Challenge | bytes,
         credential: Credential,
         prior_count: int,
     ) -> tuple[int, bool]:
+        expected = challenge if isinstance(challenge, bytes) else challenge.value
         try:
             check_client_data(response)
             parsed = parse_authentication_credential_json(response)
@@ -222,7 +227,7 @@ class RelyingParty:
                 raise ApprovalError("Unexpected passkey account")
             result = verify_authentication_response(
                 credential=parsed,
-                expected_challenge=challenge.value,
+                expected_challenge=expected,
                 expected_rp_id=self.rp_id,
                 expected_origin=self.origin,
                 credential_public_key=credential.public_key,
@@ -240,6 +245,33 @@ class RelyingParty:
         return max(result.new_sign_count, prior_count), result.credential_backed_up
 
 
+def check_code(credential_id: bytes) -> str:
+    """Short code shown in both the browser and the terminal for comparison."""
+    value = hashlib.sha256(credential_id).hexdigest()[:8].upper()
+    return f"{value[:4]}-{value[4:]}"
+
+
+def session_expiry(row: sqlite3.Row) -> int:
+    """Fifteen minutes to register and sign, then fifteen more for the Touch ID check."""
+    return int(row["enrolled"] or row["opened"]) + ENROLLMENT_LIFETIME
+
+
+def verification_value(session: str, nonce: str, issued: int) -> bytes:
+    """Challenge for the post-enrollment check; never valid as a PR decision."""
+    return bytes.fromhex(
+        digest(
+            {
+                "version": VERSION,
+                "purpose": "enrollment-verification",
+                "session": session,
+                "nonce": nonce,
+                "issued": issued,
+                "expires": issued + CHALLENGE_LIFETIME,
+            }
+        )
+    )
+
+
 def check_client_data(response: dict[str, Any]) -> None:
     if len(canonical(response)) > MAX_RESPONSE:
         raise ApprovalError("Passkey response is too large")
@@ -252,10 +284,18 @@ def check_client_data(response: dict[str, Any]) -> None:
 
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS registrations (
-    nonce TEXT PRIMARY KEY,
-    issued INTEGER NOT NULL,
-    candidate TEXT
+CREATE TABLE IF NOT EXISTS enrollments (
+    session TEXT PRIMARY KEY,
+    pairing TEXT NOT NULL,
+    opened INTEGER NOT NULL,
+    challenge TEXT,
+    challenge_issued INTEGER,
+    candidate TEXT,
+    credential BLOB,
+    enrolled INTEGER,
+    verify_challenge TEXT,
+    verify_issued INTEGER,
+    verified INTEGER
 ) STRICT;
 CREATE TABLE IF NOT EXISTS credentials (
     id BLOB PRIMARY KEY,
@@ -326,75 +366,238 @@ class Approvals:
         finally:
             db.close()
 
-    def start_registration(self, now: int) -> dict[str, Any]:
-        nonce = secrets.token_hex(32)
+    # -- local enrollment sessions (Issue #430) ---------------------------
+    #
+    # `make owner-auth-enroll` opens a session bound to the SHA-256 of a
+    # one-time pairing secret that only the owner's terminal and the browser
+    # page it opens know. The browser registers a passkey; the terminal shows
+    # the candidate and signs it with the owner-present SSH key; the browser
+    # then proves the stored credential with a fresh Touch ID assertion. The
+    # whole ceremony is local: no GitHub, no Admin session, no API.
+
+    def open_enrollment(
+        self, pairing: str, now: int, another: bool = False, manage: bool = False
+    ) -> dict[str, Any]:
+        """Open a session. With a passkey enrolled it only verifies one, unless
+        `another` asks to add an authenticator; `manage` lists and revokes."""
+        if not HEX64.fullmatch(pairing):
+            raise ApprovalError("Invalid enrollment pairing")
+        session = secrets.token_hex(32)
+        enrolled = len(self.active())
+        verify_only = manage or (bool(enrolled) and not another)
         with self.connect(write=True) as db:
-            db.execute("DELETE FROM registrations WHERE issued <= ?", (now - 600,))
-            if db.execute("SELECT COUNT(*) FROM registrations").fetchone()[0] >= 6:
-                raise ApprovalError("Too many enrollment attempts. Try again in ten minutes.")
-            db.execute("INSERT INTO registrations VALUES (?, ?, NULL)", (nonce, now))
+            # Unfinished sessions go; sessions that stored or verified a passkey stay as audit.
+            db.execute(
+                "DELETE FROM enrollments WHERE opened <= ? AND verified IS NULL "
+                "AND (enrolled IS NULL OR candidate IS NULL)",
+                (now - ENROLLMENT_LIFETIME,),
+            )
+            recent = db.execute(
+                "SELECT COUNT(*) FROM enrollments WHERE opened > ?", (now - ENROLLMENT_LIFETIME,)
+            ).fetchone()[0]
+            if recent >= 6:
+                raise ApprovalError("Too many enrollment sessions. Try again in fifteen minutes.")
+            db.execute(
+                "INSERT INTO enrollments (session, pairing, opened, enrolled) VALUES (?, ?, ?, ?)",
+                (session, pairing, now, now if verify_only else None),
+            )
         return {
-            "nonce": nonce,
-            "publicKey": json.loads(
-                self.rp.registration_options(bytes.fromhex(nonce), self.active())
-            ),
+            "session": session,
+            "expires": now + ENROLLMENT_LIFETIME,
+            "enrolled": enrolled,
+            "mode": "manage" if manage else "verify" if verify_only else "enroll",
         }
 
-    def validate_registration(self, nonce: str, response: dict[str, Any], now: int) -> str:
-        with self.connect(write=True) as db:
-            row = db.execute("SELECT * FROM registrations WHERE nonce = ?", (nonce,)).fetchone()
-            if (
-                row is None
-                or row["candidate"] is not None
-                or not (row["issued"] <= now < row["issued"] + CHALLENGE_LIFETIME)
-            ):
-                raise ApprovalError("Enrollment challenge is missing, expired or used")
-            credential = self.rp.verify_registration(response, bytes.fromhex(nonce))
-            message = self.rp.credential_message(credential)
-            db.execute("UPDATE registrations SET candidate = ? WHERE nonce = ?", (message, nonce))
-            return message
-
-    def finish_registration(self, nonce: str, signature: str, now: int) -> None:
+    def passkeys(self, session: str, secret: str, now: int) -> list[dict[str, Any]]:
+        """Active passkeys for the local terminal; no GitHub or Admin session."""
         with self.connect() as db:
-            row = db.execute("SELECT * FROM registrations WHERE nonce = ?", (nonce,)).fetchone()
-        if (
-            row is None
-            or row["candidate"] is None
-            or not row["issued"] <= now < row["issued"] + 600
-        ):
-            raise ApprovalError("Enrollment authorization expired")
-        info = json.loads(row["candidate"].splitlines()[3])
-        self.authorize_credential(
-            Credential(
+            self.paired(db, session, secret, now)
+            rows = db.execute(
+                "SELECT id, enrolled, backup_eligible, backed_up FROM credentials "
+                "WHERE revoked IS NULL ORDER BY enrolled, id"
+            ).fetchall()
+        return [
+            {
+                "id": bytes_to_base64url(row["id"]),
+                "check": check_code(row["id"]),
+                "enrolled": row["enrolled"],
+                "synced": bool(row["backup_eligible"]),
+                "backed_up": bool(row["backed_up"]),
+            }
+            for row in rows
+        ]
+
+    @staticmethod
+    def paired(db: sqlite3.Connection, session: str, secret: str, now: int) -> sqlite3.Row:
+        if not (HEX64.fullmatch(session) and HEX64.fullmatch(secret)):
+            raise ApprovalError("Invalid enrollment session")
+        row = db.execute("SELECT * FROM enrollments WHERE session = ?", (session,)).fetchone()
+        proof = hashlib.sha256(bytes.fromhex(secret)).hexdigest()
+        if row is None or not hmac.compare_digest(proof, row["pairing"]):
+            raise ApprovalError("Enrollment session is unknown or not paired with this terminal")
+        if row["verified"] is None and now >= session_expiry(row):
+            raise ApprovalError("Enrollment session expired. Run `make owner-auth-enroll` again.")
+        return cast(sqlite3.Row, row)
+
+    def enrollment_options(self, session: str, secret: str, now: int) -> dict[str, Any]:
+        challenge = secrets.token_hex(32)
+        with self.connect(write=True) as db:
+            row = self.paired(db, session, secret, now)
+            if row["candidate"] is not None or row["enrolled"] is not None:
+                raise ApprovalError("This session already has a passkey. Continue in the terminal.")
+            db.execute(
+                "UPDATE enrollments SET challenge = ?, challenge_issued = ? WHERE session = ?",
+                (challenge, now, session),
+            )
+        options = self.rp.registration_options(bytes.fromhex(challenge), self.active())
+        return {"publicKey": json.loads(options)}
+
+    def enrollment_register(
+        self, session: str, secret: str, response: dict[str, Any], now: int
+    ) -> dict[str, Any]:
+        with self.connect(write=True) as db:
+            row = self.paired(db, session, secret, now)
+            if row["candidate"] is not None or row["enrolled"] is not None:
+                raise ApprovalError("This session already has a passkey. Continue in the terminal.")
+            if row["challenge"] is None or not (
+                row["challenge_issued"] <= now < row["challenge_issued"] + CHALLENGE_LIFETIME
+            ):
+                raise ApprovalError("Passkey prompt expired. Start it again on this page.")
+            credential = self.rp.verify_registration(response, bytes.fromhex(row["challenge"]))
+            if db.execute("SELECT 1 FROM credentials WHERE id = ?", (credential.id,)).fetchone():
+                raise ApprovalError("Passkey ID was already registered")
+            db.execute(
+                "UPDATE enrollments SET candidate = ?, credential = ?, challenge = NULL "
+                "WHERE session = ?",
+                (self.rp.credential_message(credential), credential.id, session),
+            )
+        return {"check": check_code(credential.id)}
+
+    def enrollment_state(self, session: str, secret: str, now: int) -> dict[str, Any]:
+        with self.connect() as db:
+            row = self.paired(db, session, secret, now)
+        state = (
+            "verified"
+            if row["verified"] is not None
+            else "enrolled"
+            if row["enrolled"] is not None
+            else "candidate"
+            if row["candidate"] is not None
+            else "waiting"
+        )
+        result: dict[str, Any] = {"state": state, "expires": session_expiry(row)}
+        if row["credential"] is not None:
+            result["check"] = check_code(row["credential"])
+        if state == "candidate":
+            result["message"] = row["candidate"]
+        return result
+
+    def enrollment_finish(self, session: str, secret: str, certificate: str, now: int) -> None:
+        with self.connect(write=True) as db:
+            row = self.paired(db, session, secret, now)
+            if row["candidate"] is None:
+                raise ApprovalError("Create the passkey in the browser first")
+            if row["enrolled"] is not None:
+                stored = db.execute(
+                    "SELECT certificate FROM credentials WHERE id = ?", (row["credential"],)
+                ).fetchone()
+                if stored is not None and stored[0] == certificate:
+                    return  # The earlier reply was lost; the enrollment is already durable.
+                raise ApprovalError("This session is already enrolled")
+            info = json.loads(row["candidate"].splitlines()[3])
+            credential = Credential(
                 base64url_to_bytes(info["id"]),
                 base64url_to_bytes(info["public_key"]),
                 info["backup_eligible"],
                 info["backed_up"],
                 info["sign_count"],
-            ),
-            signature,
-            now,
-        )
+            )
+            if credential.id != row["credential"]:
+                raise ApprovalError("Enrollment candidate is inconsistent")
+            self.insert_credential(db, credential, certificate, now)
+            db.execute("UPDATE enrollments SET enrolled = ? WHERE session = ?", (now, session))
+
+    def verification_options(self, session: str, secret: str, now: int) -> dict[str, Any]:
+        nonce = secrets.token_hex(32)
+        with self.connect(write=True) as db:
+            row = self.paired(db, session, secret, now)
+            if row["enrolled"] is None:
+                raise ApprovalError("Sign the enrollment in the terminal first")
+            allowed = (
+                [row["credential"]]
+                if row["credential"] is not None
+                else [
+                    item[0]
+                    for item in db.execute(
+                        "SELECT id FROM credentials WHERE revoked IS NULL ORDER BY enrolled, id"
+                    )
+                ]
+            )
+            db.execute(
+                "UPDATE enrollments SET verify_challenge = ?, verify_issued = ? WHERE session = ?",
+                (nonce, now, session),
+            )
+            value = verification_value(session, nonce, now)
+            return {"publicKey": json.loads(self.rp.assertion_options(value, allowed))}
+
+    def verification_finish(
+        self, session: str, secret: str, response: dict[str, Any], now: int
+    ) -> None:
+        with self.connect(write=True) as db:
+            row = self.paired(db, session, secret, now)
+            if row["enrolled"] is None or row["verify_challenge"] is None:
+                raise ApprovalError("Start the Touch ID check on this page first")
+            if not row["verify_issued"] <= now < row["verify_issued"] + CHALLENGE_LIFETIME:
+                raise ApprovalError("Touch ID check expired. Start it again.")
+            # Read back from the credential table and recheck its SSH certificate:
+            # this proves the durable enrollment, not the in-memory candidate.
+            credential_id = row["credential"]
+            if credential_id is None:  # verify-only: any active enrolled passkey
+                try:
+                    credential_id = parse_authentication_credential_json(response).raw_id
+                except (WebAuthnException, ValueError, KeyError, TypeError) as error:
+                    raise ApprovalError("Malformed passkey assertion") from error
+            credential = self.registered(db, credential_id)
+            prior = db.execute(
+                "SELECT counter FROM credentials WHERE id = ?", (credential.id,)
+            ).fetchone()[0]
+            value = verification_value(session, row["verify_challenge"], row["verify_issued"])
+            counter, backed_up = self.rp.verify_assertion(response, value, credential, prior)
+            db.execute(
+                "UPDATE credentials SET counter = ?, backed_up = ? WHERE id = ?",
+                (counter, backed_up, credential.id),
+            )
+            db.execute(
+                "UPDATE enrollments SET verified = ?, verify_challenge = NULL, credential = ? "
+                "WHERE session = ?",
+                (now, credential.id, session),
+            )
+        LOG.info("Owner passkey enrollment verified with a user-verified assertion")
 
     def authorize_credential(self, credential: Credential, certificate: str, now: int) -> None:
+        with self.connect(write=True) as db:
+            self.insert_credential(db, credential, certificate, now)
+
+    def insert_credential(
+        self, db: sqlite3.Connection, credential: Credential, certificate: str, now: int
+    ) -> None:
         if not self.verify_owner(self.rp.credential_message(credential), certificate):
             raise ApprovalError("Independent owner authorization required for enrollment")
         try:
-            with self.connect(write=True) as db:
-                db.execute(
-                    "INSERT INTO credentials VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
-                    (
-                        credential.id,
-                        credential.public_key,
-                        credential.backup_eligible,
-                        credential.backed_up,
-                        credential.sign_count,
-                        credential.sign_count,
-                        credential.backed_up,
-                        certificate,
-                        now,
-                    ),
-                )
+            db.execute(
+                "INSERT INTO credentials VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
+                (
+                    credential.id,
+                    credential.public_key,
+                    credential.backup_eligible,
+                    credential.backed_up,
+                    credential.sign_count,
+                    credential.sign_count,
+                    credential.backed_up,
+                    certificate,
+                    now,
+                ),
+            )
         except sqlite3.IntegrityError as error:
             raise ApprovalError("Passkey ID was already registered") from error
 

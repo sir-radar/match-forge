@@ -31,7 +31,7 @@ from typing import Any
 from webauthn.helpers import base64url_to_bytes
 
 from scripts.pr_approval_http import ApprovalHTTP, SessionCheck
-from scripts.pr_approval_view import ApprovalView
+from scripts.pr_approval_view import AppNotInstalled, ApprovalView
 from scripts.pr_assessment import MAIN, Blocked
 from scripts.pr_controller import INDEPENDENT_GATE, Checks
 from scripts.pr_github import CHECKS, App, GitHub, GitHubError, private_file
@@ -103,8 +103,10 @@ class Authority:
     def __init__(self, state: Path, release_state: Path) -> None:
         self.settings = Settings.load(state / "authority.json")
         check_isolation(state, self.settings.agent_uids)
-        self.app = App(state, authority=True)
-        if self.app.id == self.settings.delivery_app_id:
+        # Without the App the service still serves local enrollment
+        # (Issue #430); publication waits until setup installs the App.
+        self.app = App(state, authority=True) if (state / "app.json").exists() else None
+        if self.app is not None and self.app.id == self.settings.delivery_app_id:
             raise ValueError("The Owner Authorization App must be independent of the delivery App")
         self.tree = GitTree(mirror(state))
         self.owner = OwnerDecisions(state / "owner-approval.pub")
@@ -131,11 +133,19 @@ class Authority:
             False,
         )
 
+    def github(self) -> App:
+        if self.app is None:
+            raise AppNotInstalled(
+                "Owner Authorization App is not installed yet; local enrollment is available"
+            )
+        return self.app
+
     def read(self) -> GitHub:
-        return self.app.client(READ)
+        return self.github().client(READ)
 
     def checks(self) -> Checks:
-        return Checks(self.read(), self.app.client(CHECKS), self.app.id, INDEPENDENT_GATE)
+        app = self.github()
+        return Checks(self.read(), app.client(CHECKS), app.id, INDEPENDENT_GATE)
 
     def cycle(self) -> str:
         read = self.read()

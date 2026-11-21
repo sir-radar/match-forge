@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { adminApprovalStatus } from "@/lib/admin-server";
+import { adminApprovalHandoff, adminApprovalStatus } from "@/lib/admin-server";
 
 const token = "4102444800.abc." + "0".repeat(64);
 
@@ -39,6 +39,13 @@ describe("adminApprovalStatus", () => {
     expect(await adminApprovalStatus(token)).toEqual({ kind });
   });
 
+  it("names a GitHub outage instead of a generic unavailable state", async () => {
+    respond(503, { code: "github_unavailable", error: "GitHub could not be reached (connection timed out or failed)." });
+    expect(await adminApprovalStatus(token)).toEqual({
+      kind: "github", detail: "GitHub could not be reached (connection timed out or failed).",
+    });
+  });
+
   it.each([
     ["ECONNREFUSED", "unconfigured"],
     ["UNABLE_TO_VERIFY_LEAF_SIGNATURE", "untrusted"],
@@ -48,5 +55,43 @@ describe("adminApprovalStatus", () => {
   ])("maps %s to %s", async (code, kind) => {
     failWith(code);
     expect(await adminApprovalStatus(token)).toEqual({ kind });
+  });
+});
+
+describe("adminApprovalHandoff", () => {
+  const code = "ab".repeat(32);
+
+  it("needs an unlocked session and never contacts the service without one", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    expect(await adminApprovalHandoff(undefined)).toEqual({ kind: "locked" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("sends the session server to server and puts only a one-time code in the URL", async () => {
+    respond(200, { code, expires_in: 60 });
+    expect(await adminApprovalHandoff(token, 427)).toEqual({
+      kind: "ok", location: `https://localhost:8443/admin/approvals/session?code=${code}&pr=427`,
+    });
+    const [url, init] = vi.mocked(fetch).mock.calls[0];
+    expect(url).toBe("https://localhost:8443/admin/approvals/handoff");
+    expect(init).toMatchObject({ method: "POST", redirect: "error", headers: { "X-MatchForge-Owner-Session": token } });
+    expect(String(url)).not.toContain(token);
+  });
+
+  it.each([
+    [403, { code: "owner_session_invalid" }, "rejected"],
+    [503, { code: "session_verifier_unavailable" }, "verifier"],
+    [200, { code: "not-a-code" }, "unavailable"],
+  ])("maps HTTP %i to %s", async (status, body, kind) => {
+    respond(status, body);
+    expect(await adminApprovalHandoff(token)).toEqual({ kind });
+  });
+
+  it("explains a stopped or untrusted approval service", async () => {
+    failWith("ECONNREFUSED");
+    expect(await adminApprovalHandoff(token)).toEqual({ kind: "unconfigured" });
+    failWith("DEPTH_ZERO_SELF_SIGNED_CERT");
+    expect(await adminApprovalHandoff(token)).toEqual({ kind: "untrusted" });
   });
 });

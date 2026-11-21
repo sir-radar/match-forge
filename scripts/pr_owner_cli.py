@@ -307,7 +307,10 @@ def services() -> list[str]:
 
 
 def sign_enrollment() -> int:
-    """Sign a passkey enrollment or revocation message shown in Admin."""
+    """Sign a passkey revocation message shown in Admin.
+
+    Enrollment no longer goes through Admin: use `make owner-auth-enroll`.
+    """
     require_owner_terminal()
     paths = Paths(Path(os.environ["MATCHFORGE_LOCAL"]))
     key, pinned = paths.owner_key(), paths.pinned_key()
@@ -317,8 +320,10 @@ def sign_enrollment() -> int:
     if not message.endswith("\n"):
         message += "\n"
     lines = message.split("\n")
-    if len(lines) != 5 or lines[1] != REPOSITORY or lines[2] not in {"enroll", "revoke"}:
-        raise OwnerError("Copy the passkey enrollment or revocation message from Admin first")
+    if len(lines) == 5 and lines[2] == "enroll":
+        raise OwnerError("Enroll passkeys with `make owner-auth-enroll` instead")
+    if len(lines) != 5 or lines[1] != REPOSITORY or lines[2] != "revoke":
+        raise OwnerError("Copy the passkey revocation message from Admin first")
     body = json.loads(lines[3])
     print(f"\n{lines[2].upper()} passkey for {body['rp_id']} ({body['origin']})")
     print(f"  credential {body['id']}\n  backed up  {body['backed_up']}\n")
