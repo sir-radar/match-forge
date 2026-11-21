@@ -1026,8 +1026,11 @@ func (store *PostgresProductStore) applyOfficialAction(
 	case "inspect", "run", "backfill":
 		details["from_date"], details["date"] = input.FromDate, input.Date
 	default:
+		// Resume keeps the stored interval, so its reason is built from that column.
 		_, err = transaction.Exec(ctx, `UPDATE football.official_source_scopes SET status=$3,
-			reason_code=$4, reason=$5, revision=revision+1, updated_at=statement_timestamp()
+			reason_code=$4, reason=CASE WHEN $3='ENABLED'
+			    THEN 'Acquired automatically every ' || schedule_interval_hours || ' hours.' ELSE $5 END,
+			revision=revision+1, updated_at=statement_timestamp()
 			WHERE publisher_code=$1 AND scope_code=$2`, publisher, scope, next,
 			officialReasonCode(next), strings.TrimSpace(officialStatusReason(next, 0)+" "+input.Note))
 	}
