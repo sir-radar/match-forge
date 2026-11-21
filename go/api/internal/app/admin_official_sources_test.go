@@ -1,0 +1,177 @@
+package app
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func officialGuidance(t *testing.T, state officialScopeState, action string) officialActionGuidance {
+	t.Helper()
+	for _, guidance := range officialActions(state) {
+		if guidance.Action == action {
+			return guidance
+		}
+	}
+	t.Fatalf("no guidance for %s", action)
+	return officialActionGuidance{}
+}
+
+func TestOfficialActionsExplainAdmissionRequirements(t *testing.T) {
+	adapter, competition, basis := "FOOTBALL_DATA_CSV", "0190f7a2-0000-7000-8000-000000000001", "REGULATION_90"
+	state := officialScopeState{Status: "EXTRACTABLE", Adapter: &adapter, Evidence: []string{"https://example.org"}}
+	if got := officialGuidance(t, state, "admit"); got.Enabled || !strings.Contains(got.Reason, "Map") {
+		t.Fatalf("admit without a mapping = %+v", got)
+	}
+	state.CompetitionID = &competition
+	if got := officialGuidance(t, state, "admit"); got.Enabled || !strings.Contains(got.Reason, "score basis") {
+		t.Fatalf("admit without a score basis = %+v", got)
+	}
+	state.ScoreBasis = &basis
+	if got := officialGuidance(t, state, "admit"); !got.Enabled || !got.Approval || !got.Confirm {
+		t.Fatalf("admit when ready = %+v", got)
+	}
+	if got := officialGuidance(t, state, "run"); got.Enabled {
+		t.Fatalf("a scope that is not admitted must not run: %+v", got)
+	}
+}
+
+func TestOfficialActionsFollowLifecycle(t *testing.T) {
+	cases := map[string][]string{
+		"DISCOVERED": {"inspect", "map", "reject", "retire"},
+		"ADMITTED":   {"inspect", "map", "enable", "schedule", "run", "backfill", "retire"},
+		"ENABLED":    {"inspect", "schedule", "pause", "run", "backfill", "retire"},
+		"PAUSED":     {"inspect", "map", "schedule", "resume", "run", "backfill", "retire"},
+		"REJECTED":   {"reopen", "retire"},
+		"RETIRED":    {"reopen"},
+		"BLOCKED":    {"reopen", "reject", "retire"},
+	}
+	for status, want := range cases {
+		var enabled []string
+		for _, guidance := range officialActions(officialScopeState{Status: status, Evidence: []string{"x"}}) {
+			if guidance.Enabled {
+				enabled = append(enabled, guidance.Action)
+			}
+		}
+		slices.Sort(enabled)
+		slices.Sort(want)
+		if !slices.Equal(enabled, want) {
+			t.Errorf("%s enabled %v, want %v", status, enabled, want)
+		}
+	}
+	busy := officialActions(officialScopeState{Status: "ENABLED", Active: true})
+	for _, guidance := range busy {
+		if (guidance.Action == "run" || guidance.Action == "inspect") && guidance.Enabled {
+			t.Fatalf("%s must wait for the active job", guidance.Action)
+		}
+	}
+}
+
+func TestOfficialHTTPSRejectsUnsafeURLs(t *testing.T) {
+	for _, raw := range []string{
+		"http://example.org/", "https://127.0.0.1/", "https://user:pw@example.org/",
+		"https://example.org:8443/", "https://intranet.local/", "https://example.org/#x",
+		"https://example.org/a b", "ftp://example.org/", "", "https://localhost/",
+	} {
+		if _, err := officialHTTPS(raw); err == nil {
+			t.Errorf("accepted %q", raw)
+		}
+	}
+	value, err := officialHTTPS("https://WWW.Example-FA.org/results?season=2030")
+	if err != nil || officialDomain(value) != "example-fa.org" {
+		t.Fatalf("valid URL: %v %v", value, err)
+	}
+}
+
+func TestOfficialProposalValidation(t *testing.T) {
+	valid := officialProposal{
+		PublisherName: "Example FA", Website: "https://example-fa.org/", Region: "EUROPE", CountryCode: "GB",
+		ScopeName: "Premier Division", URL: "https://example-fa.org/results.csv", ScoreBasis: "REGULATION_90",
+	}
+	if err := valid.validate(); err != nil {
+		t.Fatalf("valid proposal: %v", err)
+	}
+	extend := officialProposal{PublisherCode: "example_fa", ScopeName: "Cup", URL: "https://example-fa.org/cup"}
+	if err := extend.validate(); err != nil {
+		t.Fatalf("new scope for an existing publisher: %v", err)
+	}
+	for name, mutate := range map[string]func(*officialProposal){
+		"bad url":         func(p *officialProposal) { p.URL = "http://example-fa.org/" },
+		"bad region":      func(p *officialProposal) { p.Region = "MARS" },
+		"bad country":     func(p *officialProposal) { p.CountryCode = "gbr" },
+		"bad basis":       func(p *officialProposal) { p.ScoreBasis = "AWARDED" },
+		"bad evidence":    func(p *officialProposal) { p.EvidenceURLs = []string{"https://10.0.0.1/"} },
+		"no scope":        func(p *officialProposal) { p.ScopeName = " " },
+		"bad competition": func(p *officialProposal) { p.CompetitionID = "x" },
+	} {
+		proposal := valid
+		mutate(&proposal)
+		if proposal.validate() == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+func TestOfficialSlug(t *testing.T) {
+	if got := officialSlug("Ligue 1 McDonald's", "scope"); got != "ligue_1_mcdonald_s" {
+		t.Fatalf("slug = %q", got)
+	}
+	if got := officialSlug("2030 Cup", "scope"); got != "scope_2030_cup" {
+		t.Fatalf("leading digit slug = %q", got)
+	}
+	if got := officialSlug("Кубок", "scope"); got != "scope" {
+		t.Fatalf("non-latin slug = %q", got)
+	}
+}
+
+func TestOfficialSourceCommandArgs(t *testing.T) {
+	args, err := syncCommandArgs(SyncRequest{
+		Type: SyncOfficialSources, ExternalOperation: "sync", ExternalSource: "example_fa", OfficialScope: "premier",
+		Initiator: officialSourceScheduleInitiator, FromDate: "2030-08-01", Date: "2030-08-31",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"official-sources", "--source-operation sync", "--source example_fa", "--scope premier",
+		"--scheduled", "--from-date 2030-08-01", "--date 2030-08-31"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("args %q missing %q", joined, want)
+		}
+	}
+	manual, _ := syncCommandArgs(SyncRequest{Type: SyncOfficialSources, ExternalOperation: "discover", Initiator: "OWNER"})
+	if strings.Contains(strings.Join(manual, " "), "--scheduled") {
+		t.Fatal("manual runs must not claim the schedule")
+	}
+	request := syncRequestFromRun(SyncRun{Type: SyncOfficialSources, Parameters: syncParameters(SyncRequest{
+		Type: SyncOfficialSources, ExternalOperation: "sync", ExternalSource: "example_fa", OfficialScope: "premier",
+	})})
+	if request.OfficialScope != "premier" || request.ExternalSource != "example_fa" {
+		t.Fatalf("retry lost the scope: %+v", request)
+	}
+}
+
+func TestReadOfficialGate(t *testing.T) {
+	root := t.TempDir()
+	write := func(body string) {
+		if err := os.MkdirAll(filepath.Join(root, "docs"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "docs", "project-status.json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"official_source_federation":{"gate_g1":"IN_PROGRESS"}}`)
+	if gate := readOfficialGate(root); gate.CanonicalWrite != "GATED" || gate.G2 != "NOT_STARTED" {
+		t.Fatalf("in-progress gate = %+v", gate)
+	}
+	write(`{"official_source_federation":{"gate_g1":"PASS","gate_g2":"PASS"}}`)
+	if gate := readOfficialGate(root); gate.CanonicalWrite != "ALLOWED" {
+		t.Fatalf("passed gate = %+v", gate)
+	}
+	if gate := readOfficialGate(t.TempDir()); gate.CanonicalWrite != "GATED" {
+		t.Fatalf("missing status must stay gated: %+v", gate)
+	}
+}

@@ -66,6 +66,7 @@ const (
 	SyncManualBackup        SyncType = "MANUAL_BACKUP"
 	SyncStorageLifecycle    SyncType = "STORAGE_LIFECYCLE"
 	SyncRivalryMaintenance  SyncType = "RIVALRY_MAINTENANCE"
+	SyncOfficialSources     SyncType = "OFFICIAL_SOURCES"
 )
 
 type SyncRequest struct {
@@ -74,6 +75,7 @@ type SyncRequest struct {
 	ExternalOperation       string   `json:"source_operation,omitempty"`
 	ExternalTimezone        string   `json:"source_timezone,omitempty"`
 	ExternalVersion         string   `json:"source_version,omitempty"`
+	OfficialScope           string   `json:"official_scope,omitempty"`
 	StorageScheduleSlot     string   `json:"-"`
 	Date                    string   `json:"date,omitempty"`
 	FixtureID               string   `json:"fixture_id,omitempty"`
@@ -483,6 +485,7 @@ func syncParameters(request SyncRequest) map[string]interface{} {
 		"source_operation": request.ExternalOperation,
 		"source_timezone":  request.ExternalTimezone,
 		"source_version":   request.ExternalVersion,
+		"official_scope":   request.OfficialScope,
 	} {
 		if value != "" {
 			parameters[key] = value
@@ -753,6 +756,11 @@ func syncSummaryFailed(summary map[string]interface{}, request SyncRequest) bool
 // syncFailureMessage prefers the plain-language issue an external source job
 // reports, so Admin can show why a website check or qualification failed.
 func syncFailureMessage(summary map[string]interface{}, request SyncRequest) string {
+	if request.Type == SyncOfficialSources {
+		if issue, ok := summary["issue"].(string); ok && issue != "" {
+			return issue
+		}
+	}
 	if request.Type == SyncExternalPredictions {
 		if issue, ok := summary["issue"].(string); ok && issue != "" {
 			return issue
@@ -955,6 +963,7 @@ func syncRequestFromRun(run SyncRun) SyncRequest {
 	request.ExternalOperation = stringParameter(run.Parameters, "source_operation")
 	request.ExternalTimezone = stringParameter(run.Parameters, "source_timezone")
 	request.ExternalVersion = stringParameter(run.Parameters, "source_version")
+	request.OfficialScope = stringParameter(run.Parameters, "official_scope")
 	request.PendingOnly, _ = run.Parameters["pending_only"].(bool)
 	return request
 }
@@ -1452,6 +1461,7 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		SyncFotMob:              "fotmob-sync",
 		SyncPitchAPI:            "pitchapi-sync",
 		SyncAllData:             "sync-all",
+		SyncOfficialSources:     "official-sources",
 	}[request.Type]
 	if command == "" {
 		return nil, fmt.Errorf("unsupported sync type %q", request.Type)
@@ -1460,6 +1470,9 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 	args = appendSyncDateArgs(args, request)
 	args = appendSyncSelectorArgs(args, request)
 	args = appendExternalSyncArgs(args, request)
+	if request.Type == SyncOfficialSources {
+		args = appendOfficialSourceArgs(args, request)
+	}
 	if request.Type == SyncHistoryBackfill {
 		if request.HistoryProvider != "" {
 			args = append(args, "--provider-only", request.HistoryProvider)
@@ -1493,17 +1506,33 @@ func appendExternalSyncArgs(args []string, request SyncRequest) []string {
 	return args
 }
 
+// appendOfficialSourceArgs passes the operation, publisher and scope. Only the
+// official schedule asks for --scheduled, which limits acquisition to ENABLED scopes.
+func appendOfficialSourceArgs(args []string, request SyncRequest) []string {
+	args = append(args, "--source-operation", request.ExternalOperation)
+	if request.ExternalSource != "" {
+		args = append(args, "--source", request.ExternalSource)
+	}
+	if request.OfficialScope != "" {
+		args = append(args, "--scope", request.OfficialScope)
+	}
+	if request.Initiator == officialSourceScheduleInitiator {
+		args = append(args, "--scheduled")
+	}
+	return args
+}
+
 func appendSyncDateArgs(args []string, request SyncRequest) []string {
 	dateTypes := map[SyncType]bool{
 		SyncMVP: true, SyncExternalPredictions: true, SyncResultRecovery: true, SyncFotMob: true,
-		SyncPitchAPI: true, SyncAllData: true, SyncExternalSettlement: true,
+		SyncPitchAPI: true, SyncAllData: true, SyncExternalSettlement: true, SyncOfficialSources: true,
 	}
 	if request.Date != "" && dateTypes[request.Type] {
 		args = append(args, "--date", request.Date)
 	}
 	fromDateTypes := map[SyncType]bool{
 		SyncMVP: true, SyncFotMob: true, SyncPitchAPI: true, SyncAllData: true,
-		SyncExternalPredictions: true, SyncExternalSettlement: true,
+		SyncExternalPredictions: true, SyncExternalSettlement: true, SyncOfficialSources: true,
 	}
 	if request.FromDate != "" && fromDateTypes[request.Type] {
 		args = append(args, "--from-date", request.FromDate)
