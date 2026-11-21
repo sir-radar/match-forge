@@ -91,6 +91,12 @@ keeps an explicitly disabled job disabled. Use the installer command in
 [Install and verify](ci.md#install-and-verify). Do not rerun settings setup
 for a code refresh.
 
+The installer and local-main sync accept `extensions.worktreeConfig` in the
+shared repository config, so linked worktrees keep their own
+`config.worktree`. The primary `.git/config.worktree` must be absent or have no
+settings, and local includes, filters and URL rewrites still block. Errors name
+the exact setting and file to fix.
+
 For the first refresh from a controller without `reconcile.lock`, set or
 retain the global `pause` and confirm any in-flight GitHub merge, branch
 update or gate mutation has settled. Observe a completed paused reconciliation
