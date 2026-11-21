@@ -12,8 +12,9 @@ from scripts.pr_assessment import MAIN, REPOSITORY, Blocked, require_complete
 from scripts.pr_controller import Checks
 from scripts.pr_follow_ups import read_release_state
 from scripts.pr_github import GitHub
+from scripts.pr_owner_auth import OwnerAuthority
 from scripts.pr_passkey import Approvals, ReviewScope
-from scripts.pr_policy import GitTree
+from scripts.pr_policy import GitTree, OwnerDecisions
 from scripts.pr_review import read_review
 
 REPO_URL = f"https://github.com/{REPOSITORY}"
@@ -28,9 +29,11 @@ class ApprovalView:
         tree: GitTree,
         approvals: Approvals,
         release_state: Path,
+        owner: OwnerDecisions,
     ) -> None:
         self.client, self.app_id, self.tree = client, app_id, tree
         self.approvals, self.release_state = approvals, release_state
+        self.authority = OwnerAuthority(owner, approvals)
         self.lock = threading.Lock()
         self.cached: tuple[float, list[dict[str, Any]]] = (0, [])
 
@@ -55,7 +58,8 @@ class ApprovalView:
             require_complete(review.assessment)
         except Blocked:
             scope = None
-        resolved = self.approvals.decision(scope) if scope is not None else None
+        decision = self.authority.resolve(scope, comments) if scope is not None else None
+        resolved = decision.kind if decision else None
         reason = latest["output"]["summary"] if latest else "Waiting for gate evaluation."
         if not current:
             reason = "The controller must integrate the live main before a decision can be made."
@@ -64,6 +68,7 @@ class ApprovalView:
             state=self.status(number, resolved, current, reason),
             gate=reason,
             binding=scope.fingerprint if scope else None,
+            source=decision.source if decision else None,
         )
         return details, scope
 
