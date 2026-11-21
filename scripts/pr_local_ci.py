@@ -39,6 +39,9 @@ RUNNER_SOURCES = (
     ".github/scripts/classify_makefile.py",
 )
 JOB_TIMEOUT = 45 * 60
+# merge-tree --write-tree needs Git 2.38+. Homebrew's Git on the operating host
+# is older and first on the release agent's PATH; the system Git is current.
+GIT = "/usr/bin/git"
 # Plan job → integration shard used by `make integration-check`.
 SHARDS = {
     "storage": "core",
@@ -132,7 +135,7 @@ def write_evidence(state: Path, record: dict[str, Any]) -> None:
 
 def git(gitdir: Path, *args: str, env: dict[str, str] | None = None) -> str:
     return subprocess.run(
-        ["git", f"--git-dir={gitdir}", "-c", "core.hooksPath=/dev/null", *args],
+        [GIT, f"--git-dir={gitdir}", "-c", "core.hooksPath=/dev/null", *args],
         capture_output=True,
         text=True,
         check=True,
@@ -144,7 +147,7 @@ def git(gitdir: Path, *args: str, env: dict[str, str] | None = None) -> str:
 def merge_tree(gitdir: Path, base: str, head: str) -> str:
     """The tree GitHub's merge of head into base produces, or ValueError on conflict."""
     result = subprocess.run(
-        ["git", f"--git-dir={gitdir}", "merge-tree", "--write-tree", base, head],
+        [GIT, f"--git-dir={gitdir}", "merge-tree", "--write-tree", base, head],
         capture_output=True,
         text=True,
         timeout=60,
@@ -161,6 +164,8 @@ class Runner:
         config = json.loads((state / "config.json").read_text())
         self.workspace = Path(config["workspace"])
         self.path = config["path"]
+        # Host-side Git calls (selector, release-safety checks) use the same tools.
+        os.environ["PATH"] = self.path
         self.protected_ports = [int(port) for port in config["protected_ports"]]
         self.mirror = state / "mirror.git"
         self.cache = state / "cache"
