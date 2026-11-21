@@ -15,6 +15,8 @@ from scripts.pr_delivery import github, run
 LABEL = "com.matchforge.pr-delivery"
 SOURCE_FILES = (
     "scripts/__init__.py",
+    ".github/scripts/classify_makefile.py",
+    "scripts/ci_selection.py",
     "scripts/pr_approval_ceremony.css",
     "scripts/pr_approval_ceremony.js",
     "scripts/pr_approval_html.py",
@@ -22,6 +24,8 @@ SOURCE_FILES = (
     "scripts/pr_approval_runtime.py",
     "scripts/pr_approval_view.py",
     "scripts/pr_assessment.py",
+    "scripts/pr_ci_window.py",
+    "scripts/pr_local_ci.py",
     "scripts/pr_controller.py",
     "scripts/pr_follow_ups.py",
     "scripts/pr_github.py",
@@ -37,13 +41,19 @@ SOURCE_FILES = (
 )
 
 
-def install(directory: Path, release_state: Path, python: Path) -> None:
+def install(
+    directory: Path,
+    release_state: Path,
+    python: Path,
+    ci_window: Path | None = None,
+    bootstrap: str | None = None,
+) -> None:
     if not (directory / "app.pem").is_file():
         raise ValueError("Finish the repository-scoped App installation first")
-    sha = github(f"repos/{REPOSITORY}/git/ref/heads/main")["object"]["sha"]
+    sha = bootstrap or github(f"repos/{REPOSITORY}/git/ref/heads/main")["object"]["sha"]
     if not re.fullmatch("[0-9a-f]{40}", sha):
-        raise ValueError("GitHub did not return a main commit")
-    run("git", "fetch", "origin", "main")
+        raise ValueError("Install from an exact commit")
+    run("git", "fetch", "origin", "main" if bootstrap is None else sha)
     source = directory / "deployments" / sha
     for relative in SOURCE_FILES:
         file = source / relative
@@ -61,6 +71,7 @@ def install(directory: Path, release_state: Path, python: Path) -> None:
             str(directory),
             "--release-state",
             str(release_state),
+            *(["--ci-window", str(ci_window)] if ci_window else []),
         ],
         "WorkingDirectory": str(source),
         "RunAtLoad": True,
@@ -88,8 +99,19 @@ def main() -> None:
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--release-state", type=Path, required=True)
     parser.add_argument("--python", type=Path, required=True)
+    parser.add_argument("--ci-window", type=Path)
+    parser.add_argument(
+        "--bootstrap-commit",
+        help="Issue #393 bootstrap only: the locally verified PR head that adds local CI",
+    )
     args = parser.parse_args()
-    install(args.state.absolute(), args.release_state.absolute(), args.python.absolute())
+    install(
+        args.state.absolute(),
+        args.release_state.absolute(),
+        args.python.absolute(),
+        args.ci_window.absolute() if args.ci_window else None,
+        args.bootstrap_commit,
+    )
 
 
 if __name__ == "__main__":

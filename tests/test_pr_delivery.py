@@ -386,7 +386,7 @@ def test_priority_selects_current_pull_and_stale_waits_for_ci(
     monkeypatch.setattr(controller, "checks", type("Checks", (), {"app_id": 7})())
     monkeypatch.setattr(controller, "tree", type("Tree", (), {"path": Path(".")})())
     monkeypatch.setattr(api, "git_fetch", lambda *_args: None, raising=False)
-    monkeypatch.setattr("scripts.pr_controller.required_rules", lambda *_args: None)
+    monkeypatch.setattr("scripts.pr_controller.required_rules", lambda *_args, **_kw: None)
     monkeypatch.setattr(controller, "merge", lambda candidate: f"merge {candidate.number}")
     monkeypatch.setattr(controller, "update", lambda candidate: f"update {candidate.number}")
     monkeypatch.setattr(controller, "find_candidates", lambda *_args: ([stale, current], False))

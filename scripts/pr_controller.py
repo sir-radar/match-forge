@@ -11,6 +11,7 @@ from urllib.parse import quote, urlencode
 
 from scripts.actions_attempt import actions_budget_refusal
 from scripts.pr_assessment import GATE, MAIN, Blocked, clock, require_complete
+from scripts.pr_ci_window import LocalVerification, Verification
 from scripts.pr_follow_ups import Registry
 from scripts.pr_github import GitHub, GitHubError
 from scripts.pr_passkey import Approvals
@@ -30,7 +31,7 @@ class Candidate:
     base: str
     branch_base: str
     assessment_id: int
-    ci: tuple[int, int]
+    ci: tuple[int, int] | Verification
     risk: str
     authorization: str = ""
 
@@ -117,7 +118,9 @@ def deterministic_ci(read: GitHub, pull: dict[str, Any]) -> tuple[int, int]:
     return run_id, attempt
 
 
-def required_rules(read: GitHub, app_id: int, approval_app: int | None = None) -> None:
+def required_rules(
+    read: GitHub, app_id: int, approval_app: int | None = None, *, allow_local: bool = False
+) -> bool:
     rules = read.get(f"/rules/branches/{MAIN}")
     strict = {
         (entry["context"], entry.get("integration_id"))
@@ -126,12 +129,20 @@ def required_rules(read: GitHub, app_id: int, approval_app: int | None = None) -
         and rule["parameters"]["strict_required_status_checks_policy"]
         for entry in rule["parameters"]["required_status_checks"]
     }
-    required = {(DETERMINISTIC, ACTIONS_APP), (GATE, app_id)}
+    hosted = (DETERMINISTIC, ACTIONS_APP) in strict
+    configured = any(
+        entry["context"] == DETERMINISTIC
+        for rule in rules
+        if rule["type"] == "required_status_checks"
+        for entry in rule["parameters"]["required_status_checks"]
+    )
+    local = allow_local and not configured
+    required = {(GATE, app_id)}
     if approval_app is not None:
         required.add((INDEPENDENT_GATE, approval_app))
     kinds = {rule["type"] for rule in rules}
     expected = {"deletion", "non_fast_forward", "pull_request", "update"}
-    if not required.issubset(strict) or not expected.issubset(kinds):
+    if not (hosted or local) or not required.issubset(strict) or not expected.issubset(kinds):
         raise Blocked("RULESET_NOT_ACTIVE: restore strict, source-bound checks and protected main")
     pull_rules = [rule["parameters"] for rule in rules if rule["type"] == "pull_request"]
     if not any(
@@ -139,6 +150,7 @@ def required_rules(read: GitHub, app_id: int, approval_app: int | None = None) -
         for rule in pull_rules
     ):
         raise Blocked("RULESET_NOT_ACTIVE: verify merge-commit and automated review settings")
+    return local
 
 
 class Controller:
@@ -153,10 +165,12 @@ class Controller:
         active: Callable[[], bool],
         approvals: Approvals | None = None,
         independent_checks: Checks | None = None,
+        local_ci: LocalVerification | None = None,
     ) -> None:
         self.read, self.writer = read, writer
         self.checks, self.registry, self.tree, self.owner = checks, registry, tree, owner
-        self.active = active
+        self.active, self.local_ci = active, local_ci
+        self.local_mode: bool | None = None
         self.approvals, self.independent_checks = approvals, independent_checks
         if approvals is not None and independent_checks is None:
             raise ValueError("Passkey approvals require a separate GitHub check publisher")
@@ -182,13 +196,26 @@ class Controller:
         # The live ref and reviewed Git ancestry already establish freshness.
         if pull["mergeable"] is not True:
             raise Blocked("GITHUB_PENDING: waiting for GitHub's mergeability calculation")
-        ci = deterministic_ci(self.read, pull)
+        ci = self.verification(pull, base, head)
         authorization = (
             self.authorization(review, base) if risk == "HIGH" and branch_base == base else ""
         )
         return Candidate(
             number, head, base, branch_base, review.comment_id, ci, risk, authorization
         )
+
+    def verification(
+        self, pull: dict[str, Any], base: str, head: str
+    ) -> tuple[int, int] | Verification:
+        # During the window GitHub no longer requires the hosted check, so local
+        # evidence for the merge preview into live main replaces it entirely.
+        # Keying on main lets the same evidence cover update-branch and the merge.
+        if self.local_ci is not None:
+            if self.local_mode is None:  # One rules read per cycle, not per PR.
+                self.local_mode = self.verify_rules()
+            if self.local_mode:
+                return self.local_ci.verify(self.tree, base, head)
+        return deterministic_ci(self.read, pull)
 
     def authorization(self, review: Review, base: str) -> str:
         number, head = review.pull["number"], review.pull["head"]["sha"]
@@ -205,9 +232,10 @@ class Controller:
             return "SSH"
         raise Blocked("OWNER_APPROVAL_REQUIRED: authorize this exact review in Admin → Approvals")
 
-    def verify_rules(self) -> None:
+    def verify_rules(self) -> bool:
         app_id = self.independent_checks.app_id if self.independent_checks else None
-        required_rules(self.read, self.checks.app_id, app_id)
+        allow_local = self.local_ci is not None and self.local_ci.authorized_time() is not None
+        return required_rules(self.read, self.checks.app_id, app_id, allow_local=allow_local)
 
     def publish_gate(self, head: str, summary: str, *, success: bool = False) -> None:
         # Close the independent check before the legacy check on failure. On
@@ -290,19 +318,24 @@ class Controller:
         return ready, waiting
 
     def publish_discovery_check(self, candidate: Candidate, live: bool) -> None:
-        if self.independent_checks is None:
-            self.pass_gate(candidate)
-        elif not live:
+        if not live and (
+            self.independent_checks is not None or isinstance(candidate.ci, Verification)
+        ):
             self.publish_gate(candidate.head, "DELIVERY_PAUSED: live approvals are paused")
+        elif self.independent_checks is None:
+            self.pass_gate(candidate)
 
     def pass_gate(self, candidate: Candidate) -> None:
-        run, attempt = candidate.ci
+        if isinstance(candidate.ci, Verification):
+            verification = candidate.ci.summary
+        else:
+            run, attempt = candidate.ci
+            verification = f"Deterministic checks passed in Actions run {run}, attempt {attempt}."
         self.publish_gate(
             candidate.head,
             f"Assessment comment {candidate.assessment_id} applies to `{candidate.head}` "
             f"against `{candidate.base}`. Issue synchronization passed. "
-            f"Deterministic checks passed in Actions run {run}, attempt {attempt}. "
-            f"{candidate.authorization}",
+            f"{verification} {candidate.authorization}",
             success=True,
         )
 
@@ -342,6 +375,12 @@ class Controller:
 
     def merge(self, candidate: Candidate) -> str:
         self.refresh(candidate)
+        if isinstance(candidate.ci, Verification) and (
+            self.local_ci is None or self.local_ci.authorized_time() is None
+        ):
+            message = "LOCAL_CI_EXPIRED: wait for the restored hosted checks"
+            self.publish_gate(candidate.head, message)
+            raise Blocked(message)
         self.pass_gate(candidate)
         result = self.writer.write(
             "PUT",
@@ -353,7 +392,13 @@ class Controller:
         return f"Merged PR #{candidate.number} at {result['sha']}."
 
 
-def event_cursor(read: GitHub) -> int:
+def event_cursor(read: GitHub, *, window: bool = False) -> int | str:
+    if window:
+        # Actions are suspended, so the signal workflow never runs. The newest
+        # issue or PR update covers pushes, comments, reviews and Issue closure
+        # in one request; local runner completion wakes the service directly.
+        latest = read.get("/issues?state=all&sort=updated&direction=desc&per_page=1")
+        return str(latest[0]["updated_at"]) if latest else ""
     try:
         response = read.get(f"/actions/workflows/{quote('pr-delivery-events.yml')}/runs?per_page=1")
     except GitHubError as error:

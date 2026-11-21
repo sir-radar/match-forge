@@ -30,7 +30,7 @@ import threading
 import time
 import urllib.request
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, Protocol
@@ -39,6 +39,9 @@ from urllib.parse import urlencode
 from scripts import release_operations as operations
 from scripts.actions_attempt import actions_budget_refusal
 from scripts.backup_destination import BackupError, Restic
+from scripts.pr_assessment import REPOSITORY, Blocked
+from scripts.pr_ci_window import LocalVerification, Verification
+from scripts.pr_policy import GitTree
 from scripts.release_backup_store import (
     LOCAL_DOES_NOT_PROTECT_AGAINST,
     LOCAL_PROTECTS_AGAINST,
@@ -242,6 +245,7 @@ class Config:
     backup_schedule_hours: int = 24
     restore_rehearsal_days: int = 7
     integrity_check_days: int = 7
+    ci_window: Path | None = None
 
     @property
     def state_dir(self) -> Path:
@@ -270,12 +274,14 @@ class Config:
             backup_schedule_hours=int(value.get("backup_schedule_hours", 24)),
             restore_rehearsal_days=int(value.get("restore_rehearsal_days", 7)),
             integrity_check_days=int(value.get("integrity_check_days", 7)),
+            ci_window=Path(value["ci_window"]) if value.get("ci_window") else None,
         )
         paths = (
             config.workspace,
             config.releases_root,
             config.runtime_env,
             *config.protected_paths,
+            *((config.ci_window,) if config.ci_window else ()),
         )
         if not all(p.is_absolute() for p in paths) or set(config.services) != {"api", "web"}:
             raise ValueError("Configure absolute paths and exactly the api and web services.")
@@ -297,6 +303,7 @@ class CIResult:
     detail: str
     run_id: int | None = None
     attempt: int | None = None
+    local: Verification | None = None
 
 
 class GitHub(Protocol):
@@ -351,7 +358,12 @@ class GitHubCLI:
             default=None,
         )
         if latest is None:
+            latest = self.recovery_run(sha, base)
+        if latest is None:
             return CIResult("PENDING", "Waiting for the CI workflow on the merged commit.")
+        return self.check_run(sha, base, latest)
+
+    def check_run(self, sha: str, base: str, latest: dict[str, Any]) -> CIResult:
         run_id, attempt = latest["id"], latest["run_attempt"]
         if latest["status"] != "completed":
             return CIResult(
@@ -366,7 +378,10 @@ class GitHubCLI:
         status, detail = check_outcome(exact, self.required)
         # A rerun can start between the run lookup and the jobs lookup.
         current = self.api(path)
-        if not self.matches_run(current, sha) or (current["run_attempt"], current["status"]) != (
+        if not self.matches_run(current, sha, latest["event"]) or (
+            current["run_attempt"],
+            current["status"],
+        ) != (
             attempt,
             "completed",
         ):
@@ -405,11 +420,28 @@ class GitHubCLI:
             self.passed_attempts[identity] = result
         return result
 
-    def matches_run(self, run: dict[str, Any], sha: str) -> bool:
+    def recovery_run(self, sha: str, base: str) -> dict[str, Any] | None:
+        # A commit merged while hosted CI was off has no push run; an operator can
+        # dispatch the same workflow on ci-recovery/<sha> once Actions are back.
+        if self.repository != REPOSITORY or self.branch != "main":
+            return None
+        event = "workflow_dispatch"
+        query = urlencode(
+            {"head_sha": sha, "branch": f"ci-recovery/{sha}", "event": event, "per_page": 100}
+        )
+        runs = self.api(f"{base}/workflows/ci.yml/runs?{query}")["workflow_runs"]
+        return max(
+            (run for run in runs if self.matches_run(run, sha, event)),
+            key=lambda run: run["run_number"],
+            default=None,
+        )
+
+    def matches_run(self, run: dict[str, Any], sha: str, event: str = "push") -> bool:
+        branch = self.branch if event == "push" else f"ci-recovery/{sha}"
         return (run.get("head_sha"), run.get("head_branch"), run.get("event")) == (
             sha,
-            self.branch,
-            "push",
+            branch,
+            event,
         )
 
     def pull_request(self, sha: str) -> dict[str, Any] | None:
@@ -1841,6 +1873,7 @@ class Agent:
     sleep: Callable[[float], None] = time.sleep
     state: dict[str, Any] = field(default_factory=dict)
     read_environment: Callable[[], dict[str, str]] | None = None
+    local_ci: LocalVerification | None = None
 
     @property
     def state_path(self) -> Path:
@@ -2390,7 +2423,10 @@ class Agent:
     def check_ci(self, record: dict[str, Any]) -> bool:
         """Reconcile the same record using current, commit-pinned GitHub evidence."""
         try:
-            result = self.github.checks(record["sha"])
+            if self.local_ci is not None and self.local_ci.authorized_time() is not None:
+                result = self.locally_verified_release(record)
+            else:
+                result = self.github.checks(record["sha"])
             if result.status == "SUCCESS" and not record.get("merge_pr_verified"):
                 record["pull_request"] = self.github.pull_request(record["sha"])
                 record["merge_pr_verified"] = record["pull_request"] is not None
@@ -2408,22 +2444,54 @@ class Agent:
             return False
         return True
 
+    def locally_verified_release(self, record: dict[str, Any]) -> CIResult:
+        """ZERO_SPEND_CI_WINDOW: signed local CI of the exact merge commit's tree.
+
+        Evidence is keyed by first parent and tree, so the PR's merge-preview
+        run is reused only when the merge produced an identical tree.
+        """
+        assert self.local_ci is not None
+        sha = record["sha"]
+        pull = self.github.pull_request(sha)
+        if not pull:
+            return CIResult("PENDING", "Waiting for the merged PR for this commit.")
+        tree = GitTree(self.git.mirror)
+        try:
+            commit, base, head = tree.git("rev-list", "--parents", "-n", "1", sha).split()
+            if (commit, head) != (sha, pull["head_sha"]):
+                raise ValueError("merge commit disagrees with the GitHub PR parents")
+            evidence = self.local_ci.verify(tree, base, sha)
+        except Blocked as reason:
+            status = "FAILURE" if str(reason).startswith("CI_FAILED") else "PENDING"
+            return CIResult(status, str(reason))
+        except (OSError, ValueError, subprocess.SubprocessError) as reason:
+            return CIResult("PENDING", f"Local release verification refused: {reason}")
+        record.update(pull_request=pull, merge_pr_verified=True)
+        return CIResult("SUCCESS", evidence.summary, local=evidence)
+
     def record_ci(self, record: dict[str, Any], result: CIResult) -> bool:
         observed = record.get("ci_workflow") or {}
         newest = (observed.get("run_id") or 0, observed.get("attempt") or 0)
         identity = (result.run_id or 0, result.attempt or 0)
-        if identity < newest:
+        # Local evidence has no Actions run ID; the ordering guard covers hosted reruns only.
+        if result.local is None and identity < newest:
             result = CIResult("PENDING", "Waiting for current CI evidence.", *newest)
         gate = {"SUCCESS": "PASS", "FAILURE": "FAIL", "PENDING": "PENDING"}[result.status]
-        changed = (record["gates"]["ci"], newest) != (
+        changed = (record["gates"]["ci"], newest, bool(observed.get("local"))) != (
             gate,
             (result.run_id or 0, result.attempt or 0),
+            result.local is not None,
         )
         now = iso(self.clock())
         record["gates"]["ci"] = gate
         record.update(
             ci_detail=result.detail,
-            ci_workflow={"run_id": result.run_id, "attempt": result.attempt, "checked_at": now},
+            ci_workflow={
+                "run_id": result.run_id,
+                "attempt": result.attempt,
+                "checked_at": now,
+                **({"local": asdict(result.local)} if result.local else {}),
+            },
         )
         if record["state"] in TERMINAL:
             return gate == "PASS"
@@ -2534,6 +2602,10 @@ class Agent:
         return prefix
 
     def begin_deployment(self, record: dict[str, Any], prefix: list[dict[str, Any]]) -> None:
+        if (record.get("ci_workflow") or {}).get("local") and (
+            self.local_ci is None or self.local_ci.authorized_time() is None
+        ):
+            raise Block("The local CI window ended before cutover; wait for hosted CI.")
         record["included_merges"] = [
             {
                 "sha": included["sha"],
@@ -2824,6 +2896,10 @@ class Agent:
                     "candidate_sha": sha,
                     "authorized_by": "MERGE_TO_MAIN",
                     "ci": "SUCCESS",
+                    # ZERO_SPEND_CI_WINDOW records which verification passed.
+                    "ci_source": "LOCAL"
+                    if (record.get("ci_workflow") or {}).get("local")
+                    else "GITHUB_ACTIONS",
                     "reference": pull.get("url") or f"{self.config.repository}@{sha}",
                     "release_id": record["release_id"],
                 },
@@ -3076,6 +3152,16 @@ class Agent:
         ):
             self.check_runtime(record)
             self.begin_deployment(record, self.refresh_target(record))
+        if (
+            (record.get("ci_workflow") or {}).get("local")
+            and current.resolve() != self.release_dir(record["sha"])
+            and (self.local_ci is None or self.local_ci.authorized_time() is None)
+        ):
+            # A stopped cutover can resume after expiry only with fresh hosted evidence.
+            result = self.github.checks(record["sha"])
+            if result.status != "SUCCESS" or result.run_id is None:
+                raise Block("Wait for hosted CI before switching the operating services.")
+            self.record_ci(record, result)
         if self.probe_all(record["sha"], record["release_id"]) is not None:
             return
         point_symlink(current, self.release_dir(record["sha"]))
@@ -3287,6 +3373,9 @@ def build_agent(config: Config) -> Agent:
     environment = load_environment(config.runtime_env)
     mirror = config.state_dir / "mirror.git"
     database = PostgresDatabase(environment, config.workspace / ".tools")
+    window = (
+        config.ci_window if (config.repository, config.branch) == (REPOSITORY, "main") else None
+    )
     return Agent(
         config=config,
         github=GitHubCLI(config.repository, config.required_checks, config.branch),
@@ -3295,6 +3384,7 @@ def build_agent(config: Config) -> Agent:
         database=database,
         services=CommandServices(config.services),
         backups=ResticBackups(config, environment, database),
+        local_ci=LocalVerification(window) if window else None,
     )
 
 
