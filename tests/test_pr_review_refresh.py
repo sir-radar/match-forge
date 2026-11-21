@@ -253,6 +253,24 @@ def test_refresh_blocks_failed_checks_wrong_author_schema_and_head_race(
     assert not published
 
 
+def test_advisory_policy_selects_review_checks_and_changed_tests(tmp_path: Path) -> None:
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    for name in (
+        "test_pr_delivery.py",
+        "test_pr_ci_window.py",
+        "test_release_risk.py",
+        "test_result.py",
+    ):
+        (tests / name).touch()
+    plan = dict(pr_review_checks.commands(["policy"], ["tests/test_result.py"], tmp_path))
+    assert plan["pytest"][-3:] == [
+        "tests/test_pr_ci_window.py",
+        "tests/test_pr_delivery.py",
+        "tests/test_result.py",
+    ]
+
+
 @pytest.mark.skipif(
     not Path("/usr/bin/sandbox-exec").is_file() or bool(os.getenv("MATCHFORGE_REVIEW_SANDBOX")),
     reason="macOS sandbox required and cannot run nested",

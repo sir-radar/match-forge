@@ -12,13 +12,13 @@ import tempfile
 from pathlib import Path
 
 from scripts import release_operations, release_risk
-from scripts.pr_local_ci import POLICY_TESTS
 from scripts.pr_main_sync import git
 from scripts.pr_policy import GitTree
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTEST = re.compile(r"(?:tests|python/football/tests)/[A-Za-z0-9_/]+\.py")
 ADVISORY_TEST_LIMIT = 12
+REVIEW_POLICY_TESTS = ("tests/test_pr_delivery.py", "tests/test_pr_ci_window.py")
 
 
 def release_checks(tree: GitTree, base: str, head: str) -> None:
@@ -31,7 +31,7 @@ def release_checks(tree: GitTree, base: str, head: str) -> None:
 
 def commands(plan: list[str], changed: list[str], work: Path) -> list[tuple[str, list[str]]]:
     checks = [("docs", [sys.executable, "scripts/check_docs.py"])]
-    tests = set(POLICY_TESTS.split()) if "policy" in plan else set()
+    tests = set(REVIEW_POLICY_TESTS) if "policy" in plan else set()
     tests.update(
         path
         for path in changed
@@ -109,7 +109,10 @@ def offline_checks(
         results = []
         for name, command in commands(plan, changed, work):
             log = logs / f"{name}.log"
+            display = shlex.join(["python", *command[1:]])
             with log.open("w") as output:
+                output.write(f"$ {display}\n")
+                output.flush()
                 try:
                     result = subprocess.run(
                         sandbox_command(work, scratch, command),
@@ -126,7 +129,6 @@ def offline_checks(
                     outcome, detail = "FAIL", "Timed out after 180 seconds"
             with log.open("rb") as output:
                 digest = hashlib.file_digest(output, "sha256").hexdigest()
-            display = shlex.join(["python", *command[1:]])
             results.append(
                 {
                     "command": display
