@@ -619,9 +619,10 @@ def _process_prediction(
                 or previous["evidence"].get("fixture_association") == _association(row)
             )
         )
+        preserve_finalized = _preserve_finalized(cursor, previous, finalized, row, reason)
         appended = (
             0
-            if unchanged_pending or (manual and finalized)
+            if unchanged_pending or preserve_finalized
             else _append_settlement(
                 cursor, prediction_id, requested_at, row, state, reason, previous
             )
@@ -633,7 +634,7 @@ def _process_prediction(
             (prediction_id,),
         )
         category = (
-            (finalized if manual else None)
+            (finalized if preserve_finalized else None)
             or reason
             or ("NEWLY_VOIDED" if state == "VOID" else "NEWLY_SETTLED")
         )
@@ -682,7 +683,8 @@ WHERE o.provider_code=identity.provider_code AND o.provider_match_id=identity.pr
 def _settlement_input(cursor: Cursor[dict[str, Any]], prediction_id: UUID) -> dict[str, Any]:
     row = cursor.execute(
         """SELECT ep.market,ep.selection,ep.binding_id,ep.date_status,ep.collected_at,
-            fixture.kickoff_at,context.context_match_id,context.basis AS context_basis,
+            fixture.fixture_id AS result_fixture_id,fixture.kickoff_at,
+            context.context_match_id,context.basis AS context_basis,
             context.policy_version,context.decided_at AS context_decided_at,
             context.evidence->>'historical_recovery'='true' AS context_historical_recovery,
             CASE WHEN ep.effective_match_status='CONTEXTUAL' THEN fixture.fixture_id END
@@ -691,6 +693,7 @@ def _settlement_input(cursor: Cursor[dict[str, Any]], prediction_id: UUID) -> di
             ep.source_code,ep.original_date_text,ep.prediction_date,
             review.prediction_id IS NOT NULL AS date_reviewed,
             ep.effective_match_status, identity.provider_code AS native_provider,
+            identity.provider_fixture_id AS native_identity,
             coalesce(fixture.status,native.canonical_status,'UNKNOWN') AS fixture_status,
             fixture.identity_status,
             native.observation_id IS NOT NULL AS native_fixture,
@@ -938,6 +941,62 @@ def _finalized_category(
     return "ALREADY_VOIDED" if state == "VOID" else "ALREADY_SETTLED"
 
 
+def _preserve_finalized(
+    cursor: Cursor[dict[str, Any]],
+    previous: dict[str, Any] | None,
+    finalized: str | None,
+    row: dict[str, Any],
+    reason: str | None,
+) -> bool:
+    if finalized is None:
+        return False
+    if finalized != "FINALIZED_NEEDS_REVIEW":
+        return True
+    # Result corrections require a qualified fixture. Source and association
+    # issues need review and leave the prior result unchanged.
+    if reason not in {None, "MATCH_NOT_FINISHED", "QUALIFIED_SCORE_UNAVAILABLE"}:
+        return True
+    assert previous is not None
+    evidence = previous["evidence"]
+    if evidence.get("native_match_id"):
+        return (previous["provider_code"], evidence["native_match_id"]) != (
+            row["native_provider"],
+            row["native_identity"],
+        )
+    if row["result_fixture_id"] is None:
+        return True
+    prior_fixture_id: str | None = evidence.get("result_fixture_id")
+    if prior_fixture_id is not None:
+        return prior_fixture_id != str(row["result_fixture_id"])
+    return not _legacy_result_matches_fixture(cursor, previous, row["result_fixture_id"])
+
+
+def _legacy_result_matches_fixture(
+    cursor: Cursor[dict[str, Any]], previous: dict[str, Any], fixture_id: UUID
+) -> bool:
+    # Older revisions predate explicit result fixture evidence. Resolve the
+    # immutable binding and contextual decision used when the revision was made.
+    prior = cursor.execute(
+        """SELECT coalesce(CASE WHEN binding.binding_id IS NULL THEN ep.fixture_id
+                    ELSE binding.fixture_id END, context.fixture_id) AS fixture_id
+        FROM football.external_predictions ep
+        LEFT JOIN LATERAL (
+            SELECT b.binding_id,b.fixture_id FROM football.external_prediction_bindings b
+            WHERE b.prediction_id=ep.prediction_id AND b.decided_at<=%s
+            ORDER BY b.decided_at DESC,b.binding_id DESC LIMIT 1
+        ) binding ON true
+        LEFT JOIN football.external_prediction_context_matches context
+            ON context.prediction_id=ep.prediction_id AND context.context_match_id=%s
+        WHERE ep.prediction_id=%s""",
+        (
+            previous["settled_at"],
+            previous["evidence"].get("context_match_id"),
+            previous["prediction_id"],
+        ),
+    ).fetchone()
+    return prior is not None and prior["fixture_id"] == fixture_id
+
+
 def _append_settlement(
     cursor: Cursor[dict[str, Any]],
     prediction_id: UUID,
@@ -1017,6 +1076,9 @@ def _append_settlement(
                     "recovery_snapshot_id": row["recovery_snapshot_id"],
                     "native_snapshot_id": row["native_snapshot_id"],
                     "native_match_id": row["native_match_id"],
+                    "result_fixture_id": str(row["result_fixture_id"])
+                    if row["result_fixture_id"]
+                    else None,
                     "fixture_association": _association(row),
                     **_association_evidence(row),
                 },

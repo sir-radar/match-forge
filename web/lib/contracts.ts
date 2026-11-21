@@ -399,6 +399,33 @@ export type HistoryQueueProgress = {
   succeeded: number;
   failed: number;
 };
+const COLLECTION_COUNTS = [
+  "detected", "parsed", "duplicates", "conflicts", "inserted", "existing", "source_revisions",
+  "captures", "fixture_evidence", "persistence_failures",
+] as const;
+type CollectionCount = typeof COLLECTION_COUNTS[number];
+
+export type ExternalSourceCollection = {
+  source: string;
+  requested_date: string | null;
+  source_local_date: string | null;
+  observed_at: string | null;
+  configuration_version: number | null;
+  attempted: boolean;
+  status: string;
+  error: string | null;
+  counts: Partial<Record<CollectionCount, number>>;
+  rejected: Record<string, number> | null;
+};
+
+export type ExternalCollectionSummary = {
+  status: string;
+  collected: number | null;
+  failed_sources: number | null;
+  issue: string | null;
+  sources: ExternalSourceCollection[];
+};
+
 export type SyncRun = {
   run_id: string;
   sync_type: SyncType;
@@ -412,6 +439,7 @@ export type SyncRun = {
   error_message: string | null;
   log_path: string | null;
   history_queue?: HistoryQueueProgress;
+  external_collection?: ExternalCollectionSummary;
 };
 export type HistoricalCoverage = {
   provider_history?: ProviderHistoryProgress[];
@@ -924,19 +952,59 @@ export function parseExternalCollectionActivity(value: unknown) {
   };
 }
 
+function parseExternalSourceCollection(value: unknown, requestedDate: string | null): ExternalSourceCollection {
+  const item = object(value, "collection source");
+  const counts: ExternalSourceCollection["counts"] = {};
+  for (const key of COLLECTION_COUNTS) {
+    if (item[key] != null) counts[key] = integer(item[key], key, 0);
+  }
+  return {
+    source: text(item.source, "collection source code"),
+    requested_date: item.requested_date == null ? requestedDate : text(item.requested_date, "source requested date"),
+    source_local_date: item.source_local_date == null ? null : text(item.source_local_date, "source local date"),
+    observed_at: item.observed_at == null ? null : timestamp(item.observed_at, "source observed_at"),
+    configuration_version: item.configuration_version == null ? null : integer(item.configuration_version, "configuration_version", 1),
+    attempted: boolean(item.attempted, "source attempted"),
+    status: text(item.status, "source status"),
+    error: item.error == null ? null : nullableText(item.error, "source error"),
+    counts,
+    rejected: item.rejected == null ? null : countRecord(item.rejected, "source rejected"),
+  };
+}
+
+function parseExternalCollectionSummary(summary: Record<string, unknown>, fallbackDate: string | null): ExternalCollectionSummary | undefined {
+  // Review jobs and pre-collection errors do not have a collection result.
+  if (summary.sources === undefined && summary.collected === undefined) return undefined;
+  const requestedDate = summary.requested_date == null ? fallbackDate : text(summary.requested_date, "collection requested date");
+  return {
+    status: text(summary.status, "collection status"),
+    collected: summary.collected == null ? null : integer(summary.collected, "collected", 0),
+    failed_sources: summary.failed_sources == null ? null : integer(summary.failed_sources, "failed_sources", 0),
+    issue: summary.issue == null ? null : text(summary.issue, "collection issue"),
+    sources: summary.sources == null ? [] : array(summary.sources, "collection sources")
+      .map((source) => parseExternalSourceCollection(source, requestedDate)),
+  };
+}
+
 export function parseSyncRun(value: unknown): SyncRun {
   const item = object(value, "sync run");
   const syncType = text(item.sync_type, "sync_type") as SyncType;
   const status = parseSyncStatus(item.status);
   if (!["MVP_SYNC", "OPENFOOTBALL", "FOOTBALL_DATA_UK", "HISTORY_BACKFILL", "FORECAST_REFRESH", "CONTEXT_REPORTS", "PUBLIC_REPORTS", "EXTERNAL_PREDICTIONS", "EXTERNAL_PREDICTION_SETTLEMENT", "FOTMOB_SYNC", "PITCHAPI_SYNC", "ALL_DATA", "MANUAL_BACKUP", "STORAGE_LIFECYCLE", "RESULT_RECOVERY", "RIVALRY_MAINTENANCE"].includes(syncType)) throw new Error("invalid sync_type");
   const historyQueue = item.history_queue === undefined ? undefined : object(item.history_queue, "history_queue");
+  const summary = object(item.summary, "summary");
+  const requestedDate = nullableText(item.requested_date, "requested_date");
+  const collection = syncType === "EXTERNAL_PREDICTIONS" ? summary
+    : syncType === "ALL_DATA" && summary.external_predictions !== undefined
+      ? object(summary.external_predictions, "external_predictions") : undefined;
   return {
     run_id: text(item.run_id, "run_id"), sync_type: syncType, status,
     requested_at: text(item.requested_at, "requested_at"),
     started_at: nullableText(item.started_at, "started_at"),
     finished_at: nullableText(item.finished_at, "finished_at"),
-    requested_date: nullableText(item.requested_date, "requested_date"),
-    parameters: object(item.parameters, "parameters"), summary: object(item.summary, "summary"),
+    requested_date: requestedDate,
+    parameters: object(item.parameters, "parameters"), summary,
+    external_collection: collection && parseExternalCollectionSummary(collection, requestedDate),
     error_message: nullableText(item.error_message, "error_message"),
     log_path: nullableText(item.log_path, "log_path"),
     history_queue: historyQueue ? {

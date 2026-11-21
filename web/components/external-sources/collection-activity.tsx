@@ -22,13 +22,21 @@ const OPERATIONS: Record<string, string> = {
 type Activity = ReturnType<typeof parseExternalCollectionActivity>;
 type Attempt = Activity["attempts"][number];
 
+const SKIPPED_COLLECTION: Record<string, string> = {
+  SOURCE_DISABLED: "The source was disabled.",
+  NO_DATE_PAGE: "The source has no supported page for this date.",
+  NOT_YET_PUBLISHED: "The source had yet to publish predictions for this date.",
+  SOURCE_BUSY: "Another operation was using this source.",
+  SOURCE_COOLDOWN: "The source was cooling down.",
+};
+
 // A successful empty page, a skipped run and a failure read differently.
 function outcome(attempt: Attempt) {
-  if (!attempt.attempted) return { label: "Skipped", detail: attempt.status === "SOURCE_DISABLED" ? "The source was paused." : attempt.status === "NO_DATE_PAGE" ? "No page exists for this day yet." : "Not attempted." };
-  if (attempt.status === "ENABLED") return { label: "Completed", detail: `${attempt.parsed} predictions collected.` };
+  if (!attempt.attempted) return { label: "Skipped", detail: attempt.error ?? SKIPPED_COLLECTION[attempt.status] ?? "Collection skipped." };
+  if (attempt.status === "ENABLED") return { label: "Completed", detail: `${attempt.parsed} predictions accepted.` };
   if (attempt.status === "NO_PREDICTIONS") return { label: "Completed", detail: "The page had no predictions for this day." };
   const issue = describeIssue(attempt.status);
-  if (attempt.status === "PARTIAL") return { label: "Completed with issues", detail: `${attempt.parsed} predictions collected; some rows could not be read.` };
+  if (attempt.status === "PARTIAL") return { label: "Completed with issues", detail: `${attempt.parsed} predictions accepted. Review the extraction details.` };
   return { label: "Failed", detail: issue ? `${issue.title}. ${issue.explanation}` : "The collection did not complete." };
 }
 

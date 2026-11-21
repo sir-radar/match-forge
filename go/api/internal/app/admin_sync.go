@@ -285,7 +285,15 @@ func NewCommandSyncRunner(
 	}
 }
 
+func (request SyncRequest) withExternalCollectionEndDate(now time.Time) SyncRequest {
+	if request.Type == SyncExternalPredictions && request.FromDate != "" && request.Date == "" {
+		request.Date = now.In(time.FixedZone(externalDefaultTimezone, 60*60)).Format(time.DateOnly)
+	}
+	return request
+}
+
 func (runner *CommandSyncRunner) Start(ctx context.Context, request SyncRequest) (SyncRun, error) {
+	request = request.withExternalCollectionEndDate(time.Now())
 	args, err := syncCommandArgs(request)
 	if err != nil {
 		return SyncRun{}, err
@@ -618,11 +626,22 @@ func (runner *CommandSyncRunner) executeAction(ctx context.Context, runID string
 		return runner.storageReview(ctx, runID)
 	}
 	if request.Type == SyncExternalPredictions {
-		bounded, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		bounded, cancel := context.WithTimeout(ctx, externalCollectionTimeout(request))
 		defer cancel()
 		return runner.runCommand(bounded, runID, args, logFile, false)
 	}
 	return runner.runCommand(ctx, runID, args, logFile, request.Type == SyncManualBackup)
+}
+
+func externalCollectionTimeout(request SyncRequest) time.Duration {
+	const dayBudget = 3 * time.Minute
+	from, fromErr := time.Parse(time.DateOnly, request.FromDate)
+	to, toErr := time.Parse(time.DateOnly, request.Date)
+	if fromErr != nil || toErr != nil || from.After(to) {
+		return dayBudget
+	}
+	days := (to.Unix()-from.Unix())/86400 + 1
+	return time.Duration(days) * dayBudget
 }
 
 func (runner *CommandSyncRunner) markRunning(ctx context.Context, runID string) bool {
@@ -710,18 +729,37 @@ func syncCompletion(summary map[string]interface{}, request SyncRequest) (string
 		}
 		return "FAILED", &message
 	}
-	if summary["status"] != "COMPLETED_WITH_ERRORS" && summary["status"] != "FAILED" {
+	if !syncSummaryFailed(summary, request) {
 		return "SUCCEEDED", nil
 	}
 	message := syncFailureMessage(summary, request)
 	return "FAILED", &message
 }
 
+// The recorded status keeps the existing run-state contract. The source summary
+// describes extraction warnings and any skipped dates for completed collections.
+func syncSummaryFailed(summary map[string]interface{}, request SyncRequest) bool {
+	switch summary["status"] {
+	case "FAILED":
+		return true
+	case "COMPLETED_WITH_ERRORS":
+		failed, reported := summary["failed_sources"].(float64)
+		return request.Type != SyncExternalPredictions || request.ExternalOperation != "" || !reported || failed != 0
+	default:
+		return false
+	}
+}
+
 // syncFailureMessage prefers the plain-language issue an external source job
 // reports, so Admin can show why a website check or qualification failed.
 func syncFailureMessage(summary map[string]interface{}, request SyncRequest) string {
-	if issue, ok := summary["issue"].(string); ok && request.Type == SyncExternalPredictions && issue != "" {
-		return issue
+	if request.Type == SyncExternalPredictions {
+		if issue, ok := summary["issue"].(string); ok && issue != "" {
+			return issue
+		}
+		if source, ok := syncSummarySourceIssue(summary); ok {
+			return source
+		}
 	}
 	return "one or more data synchronization operations failed; see the run summary for details"
 }
@@ -777,7 +815,7 @@ func syncCommandSummary(lastLine string, waitErr error, logFile *os.File) (map[s
 }
 
 func syncSummaryHasCause(summary map[string]interface{}) bool {
-	for _, key := range []string{"errors", "failure_reasons"} {
+	for _, key := range []string{"issue", "errors", "failure_reasons"} {
 		switch value := summary[key].(type) {
 		case map[string]interface{}:
 			if len(value) > 0 {
@@ -793,7 +831,21 @@ func syncSummaryHasCause(summary map[string]interface{}) bool {
 			}
 		}
 	}
-	return false
+	_, found := syncSummarySourceIssue(summary)
+	return found
+}
+
+func syncSummarySourceIssue(summary map[string]interface{}) (string, bool) {
+	sources, _ := summary["sources"].([]interface{})
+	for _, entry := range sources {
+		source, _ := entry.(map[string]interface{})
+		issue, _ := source["error"].(string)
+		attempted, _ := source["attempted"].(bool)
+		if attempted && strings.TrimSpace(issue) != "" {
+			return issue, true
+		}
+	}
+	return "", false
 }
 
 func (runner *CommandSyncRunner) cancelled(runID string) {
@@ -1451,7 +1503,7 @@ func appendSyncDateArgs(args []string, request SyncRequest) []string {
 	}
 	fromDateTypes := map[SyncType]bool{
 		SyncMVP: true, SyncFotMob: true, SyncPitchAPI: true, SyncAllData: true,
-		SyncExternalSettlement: true,
+		SyncExternalPredictions: true, SyncExternalSettlement: true,
 	}
 	if request.FromDate != "" && fromDateTypes[request.Type] {
 		args = append(args, "--from-date", request.FromDate)

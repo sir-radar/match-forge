@@ -33,7 +33,8 @@ func (runner *CommandSyncRunner) dueExternalSource(ctx context.Context) (SyncReq
 	request := SyncRequest{Type: SyncExternalPredictions, Initiator: "EXTERNAL_SOURCE_SCHEDULE"}
 	err := runner.pool.QueryRow(ctx, `WITH scheduled AS (
 		SELECT settings.source_code,settings.schedule_hour,settings.reviewed_at,
-		    timezone(COALESCE(version.configuration->>'timezone','Africa/Lagos'),statement_timestamp()) AS local_now
+		    timezone(COALESCE(version.configuration->>'timezone',
+		        CASE WHEN settings.source_code='tips1960' THEN 'UTC' ELSE 'Africa/Lagos' END),statement_timestamp()) AS local_now
 		FROM football.external_source_settings settings
 		LEFT JOIN football.external_source_versions version ON version.source_code=settings.source_code
 			AND version.version=settings.approved_version
@@ -47,7 +48,8 @@ func (runner *CommandSyncRunner) dueExternalSource(ctx context.Context) (SyncReq
 		       max(collected_at) AS last_attempt,
 		       max(collected_at) FILTER (WHERE status IN ('ACCESS_DENIED','ROBOTS_DENIED','AUTH_REQUIRED','PAID_ONLY')) AS refused_at
 		FROM football.external_prediction_collection_attempts
-		WHERE source_code=scheduled.source_code AND prediction_date=scheduled.local_now::date AND attempted
+		WHERE source_code=scheduled.source_code AND prediction_date=scheduled.local_now::date
+		  AND (attempted OR status='NOT_YET_PUBLISHED')
 	) record ON true
 	WHERE extract(hour from scheduled.local_now)>=scheduled.schedule_hour
 	  AND NOT EXISTS (

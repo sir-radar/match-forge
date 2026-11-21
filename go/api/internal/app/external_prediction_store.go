@@ -22,6 +22,36 @@ const externalEligibleSQL = `(pf.identity_status='VERIFIED' AND (ep.effective_ma
     AND validation.generation=validation.completed_generation
     AND (binding.evidence->>'method' IS DISTINCT FROM 'REVIEWED_VERIFIED_PROVIDER_ID'
          OR binding.decided_at<pf.kickoff_at))`
+
+// A retained result belongs to the fixture that qualified it. An unresolved
+// association can serve a result qualified by independent native evidence.
+// A later canonical binding can use the result for the same native match.
+const externalResultFixtureSQL = `(result.settlement_state='PENDING' OR
+    CASE
+        WHEN ep.effective_fixture_id IS NULL THEN
+            ep.effective_match_status='UNMATCHED'
+            AND result.evidence->>'fixture_association'='VERIFIED_PROVIDER_ONLY'
+        WHEN result.evidence->>'result_fixture_id' IS NOT NULL THEN
+            result.evidence->>'result_fixture_id'=ep.effective_fixture_id::text
+        WHEN result.evidence->>'context_match_id' IS NOT NULL THEN EXISTS (
+            SELECT 1 FROM football.external_prediction_context_matches prior
+            WHERE prior.fixture_id=ep.effective_fixture_id AND prior.prediction_id=ep.prediction_id
+              AND prior.context_match_id::text=result.evidence->>'context_match_id'
+        )
+        WHEN result.evidence->>'native_match_id' IS NOT NULL THEN EXISTS (
+            SELECT 1 FROM football.match_provider_mappings mapping
+            JOIN football.providers provider ON provider.id=mapping.provider_id
+            WHERE mapping.id=binding.mapping_id AND mapping.match_id=ep.effective_fixture_id
+              AND mapping.mapping_confidence=1 AND provider.code=result.provider_code
+              AND mapping.provider_match_id=result.evidence->>'native_match_id'
+        )
+        ELSE coalesce((
+            SELECT prior.fixture_id FROM football.external_prediction_bindings prior
+            WHERE prior.prediction_id=ep.prediction_id AND prior.decided_at<=result.settled_at
+            ORDER BY prior.decided_at DESC,prior.binding_id DESC LIMIT 1
+        ),ep.fixture_id)=ep.effective_fixture_id
+    END)`
+
 const externalPredictionFromSQL = `
     FROM football.external_prediction_current ep
     JOIN football.external_prediction_sources eps ON eps.source_code=ep.source_code
@@ -45,6 +75,7 @@ const externalPredictionFromSQL = `
       ON report_work.report_kind='COMPARISON' AND report_work.scope_id=ep.prediction_id
       AND report_work.horizon='LATEST'
     LEFT JOIN football.external_prediction_current_results result ON result.prediction_id=ep.prediction_id
+      AND ` + externalResultFixtureSQL + `
     ` + rivalryJoin + `
     WHERE true`
 

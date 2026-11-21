@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 from football.product.external_prediction_sources import (
@@ -351,3 +351,92 @@ def test_collector_preserves_verified_namespace_and_holds_conflicting_links() ->
     )[0]
     assert conflict.provider_fixture_id is None
     assert len(conflict.conflicting_fixture_references) == 2
+
+
+def test_1960tips_uses_gmt_and_returns_explicit_publishing_notice() -> None:
+    requested = []
+    html = """
+    <h1>Today's Football Predictions — Wed, 30 Sep 2026</h1>
+    <p>Tips for Today's Matches are being added...</p>
+    """
+
+    def fetch(url: str) -> str:
+        requested.append(url)
+        return html
+
+    result = collect_sources(
+        TARGET_DATE,
+        requested_source="tips1960",
+        fetcher=fetch,
+        today=date(2026, 10, 1),
+        observed_at=datetime(2026, 9, 30, 23, 30, tzinfo=UTC),
+    )[0]
+    assert requested == ["https://www.1960tips.com/todays-predictions"]
+    assert result.status == "NOT_YET_PUBLISHED" and result.error and not result.rows
+
+
+def test_source_without_historical_page_returns_date_specific_unavailability() -> None:
+    def forbidden_fetch(_: str) -> str:
+        pytest.fail("Relative source should not request an unsupported date")
+
+    relative = collect_sources(
+        TARGET_DATE,
+        requested_source="matchoutlook",
+        today=date(2026, 10, 2),
+        fetcher=forbidden_fetch,
+    )[0]
+    assert relative.status == "NO_DATE_PAGE" and relative.error
+
+    slybet = collect_sources(
+        TARGET_DATE,
+        requested_source="slybet",
+        today=date(2026, 10, 2),
+        fetcher=lambda _: '<table class="smp-picks-table"><th>02.10.26</th></table>',
+    )[0]
+    assert slybet.status == "NO_DATE_PAGE" and slybet.error
+
+
+def test_custom_source_reports_malformed_rows_with_valid_picks() -> None:
+    html = """
+    <section><h2>Best Picks</h2><p>30th , Wed Sep 2026</p>
+      <article><p>League</p><p>Home</p><p>Away</p><p>Odds: 1.4</p><p>Pick: Home(1)</p></article>
+      <article><p>Missing fixture information</p><p>Pick: Away(2)</p></article>
+    </section>
+    """
+    result = collect_sources(
+        TARGET_DATE,
+        requested_source="r2bet",
+        today=TARGET_DATE,
+        fetcher=lambda _: html,
+    )[0]
+    assert result.status == "PARTIAL" and result.detected == 2
+    assert result.rejected == {"missing R2Bet fixture fields or pick": 1}
+    assert len(result.rows) == 1 and result.rows[0].original_selection == "Home(1)"
+
+
+def test_transport_failure_with_valid_source_fallback_is_operational_partial() -> None:
+    from email.message import Message
+    from urllib.error import HTTPError
+
+    from football.providers.base import ProviderFetchError
+
+    html = """
+    <table class="smp-picks-table"><th>30.09.26</th>
+      <tr><td><span class="smp-team1">Home</span><span class="smp-team2">Away</span></td>
+        <td class="smp-col-1x2">2</td></tr>
+    </table>
+    """
+
+    def fetch(url: str) -> str:
+        if url == "https://slybet.net/":
+            raise ProviderFetchError("private transport diagnostics") from HTTPError(
+                url, 429, "Rate limit", Message(), None
+            )
+        return html
+
+    result = collect_sources(
+        TARGET_DATE, requested_source="slybet", today=TARGET_DATE, fetcher=fetch
+    )[0]
+    assert result.status == "PARTIAL" and result.operational_error
+    assert result.error == "Source returned HTTP 429"
+    assert [row.selection for row in result.rows] == ["AWAY_WIN"]

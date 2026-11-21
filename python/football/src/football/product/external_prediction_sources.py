@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import UTC, date, datetime
 from email.message import Message
 from html.parser import HTMLParser
+from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 
 from football.product.domain import map_external_market
@@ -16,10 +18,11 @@ from football.product.external_predictions import (
     provider_fixture_reference,
     r2bet_match_id,
 )
-from football.providers.base import UrllibHttpTransport
+from football.providers.base import ProviderFetchError, UrllibHttpTransport
 
 FetchPage = Callable[[str], str]
-Parser = Callable[[str, date, str], tuple[ImportedPrediction, ...]]
+Parser = Callable[[str, date, str, Counter[str]], tuple[ImportedPrediction, ...]]
+PredictionKey = tuple[date, str, str, str, str, str]
 
 
 class ParserBrokenError(ValueError):
@@ -28,6 +31,14 @@ class ParserBrokenError(ValueError):
 
 class SourceDateMismatchError(ParserBrokenError):
     """A displayed calendar date contradicts the requested source partition."""
+
+
+class SourceDateUnavailableError(ParserBrokenError):
+    """The published tables do not include the requested date."""
+
+
+class SourceNotPublishedError(ParserBrokenError):
+    """The source explicitly says this day's predictions are still being added."""
 
 
 def source_prediction_date(source: str, text: str) -> date:
@@ -94,6 +105,43 @@ class SourceCollection:
     status: str
     rows: tuple[ImportedPrediction, ...] = ()
     error: str | None = None
+    detected: int | None = None
+    rejected: dict[str, int] = field(default_factory=dict)
+    duplicates: int | None = None
+    conflicts: int | None = None
+    operational_error: bool = False
+
+
+@dataclass
+class PredictionGroups:
+    """Group oriented fixtures and quarantine conflicting picks across pages."""
+
+    rows: dict[PredictionKey, ImportedPrediction] = field(default_factory=dict)
+    conflicted: set[PredictionKey] = field(default_factory=set)
+    duplicates: int = 0
+
+    def add(self, row: ImportedPrediction) -> None:
+        reference = row.fixture_reference_url or (
+            row.kickoff_at.isoformat() if row.kickoff_at else ""
+        )
+        key = (
+            row.prediction_date,
+            row.competition,
+            row.home_team,
+            row.away_team,
+            row.market,
+            reference,
+        )
+        previous = self.rows.get(key)
+        if previous is None:
+            self.rows[key] = row
+        elif previous.selection != row.selection:
+            self.conflicted.add(key)
+        else:
+            self.duplicates += 1
+
+    def accepted(self) -> tuple[ImportedPrediction, ...]:
+        return tuple(row for key, row in self.rows.items() if key not in self.conflicted)
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,6 +206,7 @@ def _mapped_prediction(
     away_team: str,
     raw_selection: str,
     unmapped_market: str = "UNMAPPED",
+    original_selection: str | None = None,
 ) -> ImportedPrediction | None:
     selection_text = raw_selection.strip()
     if not selection_text:
@@ -176,6 +225,7 @@ def _mapped_prediction(
         away_team=away_team,
         market=market,
         selection=selection,
+        original_selection=original_selection or selection_text,
     )
 
 
@@ -234,8 +284,13 @@ def _split_fixture(value: str) -> tuple[str, str] | None:
     return parts[0], parts[1]
 
 
+def _rejected_row(rejected: Counter[str] | None, reason: str) -> None:
+    if rejected is not None:
+        rejected[reason] += 1
+
+
 def parse_r2bet(
-    html: str, prediction_date: date, source_page: str
+    html: str, prediction_date: date, source_page: str, rejected: Counter[str] | None = None
 ) -> tuple[ImportedPrediction, ...]:
     root = _tree(html)
     best_picks = next(
@@ -278,7 +333,8 @@ def parse_r2bet(
         odds_index = next(
             (index for index, value in enumerate(values) if value.startswith("Odds:")), None
         )
-        if pick_index is None or odds_index is None or odds_index < 2:
+        if pick_index is None or odds_index is None or odds_index < 3:
+            _rejected_row(rejected, "missing R2Bet fixture fields or pick")
             continue
         row = _mapped_prediction(
             source_page=source_page,
@@ -289,13 +345,15 @@ def parse_r2bet(
             away_team=values[odds_index - 1],
             raw_selection=values[pick_index].removeprefix("Pick:").strip(),
         )
-        if row is not None:
-            rows.append(_fixture_metadata(row, article))
+        if row is None or not row.home_team or not row.away_team:
+            _rejected_row(rejected, "empty R2Bet team or pick")
+            continue
+        rows.append(_fixture_metadata(replace(row, source_timezone="Africa/Lagos"), article))
     return tuple(rows)
 
 
 def parse_1960tips(
-    html: str, prediction_date: date, source_page: str
+    html: str, prediction_date: date, source_page: str, rejected: Counter[str] | None = None
 ) -> tuple[ImportedPrediction, ...]:
     root = _tree(html)
     heading = next(
@@ -313,9 +371,11 @@ def parse_1960tips(
         match = _first(item, class_name="tb-match")
         tip = _first(item, class_name="tb-tip")
         if competition is None or match is None or tip is None:
+            _rejected_row(rejected, "missing 1960Tips fixture fields or pick")
             continue
         fixture = _split_fixture(_text(match))
         if fixture is None:
+            _rejected_row(rejected, "invalid 1960Tips fixture teams")
             continue
         row = _mapped_prediction(
             source_page=source_page,
@@ -326,34 +386,55 @@ def parse_1960tips(
             away_team=fixture[1],
             raw_selection=_text(tip),
         )
-        if row is not None:
-            rows.append(_fixture_metadata(row, item))
+        if row is None:
+            _rejected_row(rejected, "empty 1960Tips pick")
+            continue
+        rows.append(_fixture_metadata(replace(row, source_timezone="UTC"), item))
+    publishing_notice = "tips for today's matches are being added"
+    if not rows and not rejected and publishing_notice in _text(root).casefold():
+        raise SourceNotPublishedError("1960Tips says free predictions are still being added")
     return tuple(rows)
 
 
 def parse_slybet(
-    html: str, prediction_date: date, source_page: str
+    html: str, prediction_date: date, source_page: str, rejected: Counter[str] | None = None
 ) -> tuple[ImportedPrediction, ...]:
     root = _tree(html)
     expected = prediction_date.strftime("%d.%m.%y")
     tables = _elements(root, tag="table", class_name="smp-picks-table")
     if not tables:
         raise ParserBrokenError("SlyBet predictions table was not found")
-    table = next(
-        (
-            item
-            for item in tables
-            if any(_text(header) == expected for header in _elements(item, tag="th"))
-        ),
-        None,
+    headings = [tuple(_text(header) for header in _elements(table, tag="th")) for table in tables]
+    if not any(
+        re.fullmatch(r"\d{2}\.\d{2}\.\d{2}", label) for labels in headings for label in labels
+    ):
+        raise ParserBrokenError("SlyBet table dates were not found")
+    matching = [table for table, labels in zip(tables, headings, strict=True) if expected in labels]
+    if not matching:
+        raise SourceDateUnavailableError(
+            "SlyBet's published tables do not include the requested date"
+        )
+    return tuple(
+        row
+        for table in matching
+        for row in _slybet_rows(table, prediction_date, expected, source_page, rejected)
     )
-    if table is None:
-        return ()
+
+
+def _slybet_rows(
+    table: Element,
+    prediction_date: date,
+    date_text: str,
+    source_page: str,
+    rejected: Counter[str] | None,
+) -> list[ImportedPrediction]:
     rows: list[ImportedPrediction] = []
     for item in _elements(table, tag="tr"):
         home = _first(item, class_name="smp-team1")
         away = _first(item, class_name="smp-team2")
-        if home is None or away is None:
+        if home is None or away is None or not _text(home) or not _text(away):
+            if _elements(item, tag="td"):
+                _rejected_row(rejected, "missing SlyBet fixture teams")
             continue
         date_cell = _first(item, class_name="smp-col-date")
         flag = _first(date_cell, tag="img") if date_cell is not None else None
@@ -365,39 +446,42 @@ def parse_slybet(
             ),
             (
                 "TOTAL_GOALS",
-                _slybet_total(_text(_first(item, class_name="smp-col-ou") or Element("td", {}))),
+                _text(_first(item, class_name="smp-col-ou") or Element("td", {})),
             ),
             (
                 "BTTS",
-                _slybet_btts(_text(_first(item, class_name="smp-col-btts") or Element("td", {}))),
+                _text(_first(item, class_name="smp-col-btts") or Element("td", {})),
             ),
         )
+        if not any(value for _, value in raw_values):
+            _rejected_row(rejected, "empty SlyBet picks")
         for unmapped_market, raw_selection in raw_values:
             row = _mapped_prediction(
                 source_page=source_page,
                 prediction_date=prediction_date,
-                original_date_text=expected,
+                original_date_text=date_text,
                 competition=competition,
                 home_team=_text(home),
                 away_team=_text(away),
-                raw_selection=raw_selection,
+                raw_selection=_slybet_selection(unmapped_market, raw_selection),
                 unmapped_market=unmapped_market,
+                original_selection=raw_selection,
             )
             if row is not None:
                 rows.append(_fixture_metadata(row, item))
-    return tuple(rows)
+    return rows
 
 
-def _slybet_total(value: str) -> str:
-    return {"+2.5": "Over 2.5", "-2.5": "Under 2.5"}.get(value, value)
-
-
-def _slybet_btts(value: str) -> str:
-    return "BTTS" if value.casefold() in {"yes", "gg", "btts"} else value
+def _slybet_selection(market: str, value: str) -> str:
+    if market == "TOTAL_GOALS":
+        return {"+2.5": "Over 2.5", "-2.5": "Under 2.5"}.get(value, value)
+    if market == "BTTS" and value.casefold() in {"yes", "gg", "btts"}:
+        return "BTTS"
+    return value
 
 
 def parse_matchoutlook(
-    html: str, prediction_date: date, source_page: str
+    html: str, prediction_date: date, source_page: str, rejected: Counter[str] | None = None
 ) -> tuple[ImportedPrediction, ...]:
     root = _tree(html)
     section_id, title = _matchoutlook_section(source_page)
@@ -412,6 +496,7 @@ def parse_matchoutlook(
         title_element = _first(item, class_name="match-title")
         content = _first(item, class_name="match-content")
         if title_element is None or content is None:
+            _rejected_row(rejected, "missing MatchOutlook fixture fields")
             continue
         direct_bold = [child for child in content.children if child.tag == "b"]
         versus = next(
@@ -420,6 +505,7 @@ def parse_matchoutlook(
         )
         bet = next((child for child in direct_bold if _has_class(child, "our-bet")), None)
         if versus is None or versus == 0 or versus + 1 >= len(direct_bold) or bet is None:
+            _rejected_row(rejected, "missing MatchOutlook teams or pick")
             continue
         selection = _text(bet).removeprefix("Best Bet:").strip()
         row = _mapped_prediction(
@@ -431,8 +517,10 @@ def parse_matchoutlook(
             away_team=_text(direct_bold[versus + 1]),
             raw_selection=selection,
         )
-        if row is not None:
-            rows.append(_fixture_metadata(row, item))
+        if row is None or not row.home_team or not row.away_team:
+            _rejected_row(rejected, "empty MatchOutlook team or pick")
+            continue
+        rows.append(_fixture_metadata(row, item))
     return tuple(rows)
 
 
@@ -460,6 +548,7 @@ def collect_sources(
     requested_source: str | None = None,
     fetcher: FetchPage = fetch_page,
     today: date,
+    observed_at: datetime | None = None,
 ) -> tuple[SourceCollection, ...]:
     if requested_source is not None and requested_source not in _KNOWN_SOURCES:
         raise ValueError(f"unknown external prediction source: {requested_source}")
@@ -467,7 +556,12 @@ def collect_sources(
     for adapter in _ADAPTERS:
         if requested_source is not None and adapter.source_code != requested_source:
             continue
-        results.append(_collect_source(adapter, prediction_date, today, fetcher))
+        local_today = (
+            observed_at.astimezone(UTC).date()
+            if observed_at and adapter.source_code == "tips1960"
+            else today
+        )
+        results.append(_collect_source(adapter, prediction_date, local_today, fetcher))
     if requested_source in {None, "forebet"}:
         results.append(
             SourceCollection(
@@ -485,48 +579,109 @@ def _collect_source(
 ) -> SourceCollection:
     source_page = adapter.page_url(prediction_date, today)
     if source_page is None:
-        return SourceCollection(adapter.source_code, "", "NO_DATE_PAGE")
-    source_pages = (source_page, *adapter.additional_page_urls)
-    rows: tuple[ImportedPrediction, ...] = ()
-    parsed_pages = 0
-    parser_errors: list[str] = []
-    transport_errors: list[str] = []
-    date_mismatch = False
-    for page in source_pages:
-        page_label = f"{page}: " if len(source_pages) > 1 else ""
-        try:
-            page_rows = adapter.parser(fetcher(page), prediction_date, page)
-        except ParserBrokenError as error:
-            date_mismatch = date_mismatch or isinstance(error, SourceDateMismatchError)
-            parser_errors.append(f"{page_label}{error}")
-        except OSError as error:
-            transport_errors.append(f"{page_label}{error}")
-        else:
-            parsed_pages += 1
-            rows = rows or page_rows
-    if not rows:
-        if transport_errors:
-            return SourceCollection(
-                adapter.source_code,
-                source_page,
-                "TECHNICALLY_UNAVAILABLE",
-                error="; ".join(transport_errors),
-            )
-        if parser_errors:
-            return SourceCollection(
-                adapter.source_code,
-                source_page,
-                "DATE_MISMATCH" if date_mismatch else "PARSER_BROKEN",
-                error="; ".join(parser_errors),
-            )
-        if parsed_pages > 0:
-            return SourceCollection(adapter.source_code, source_page, "NO_PREDICTIONS")
+        return SourceCollection(
+            adapter.source_code,
+            "",
+            "NO_DATE_PAGE",
+            error="The source has no published page for the requested date",
+        )
+    pages = [
+        _parse_source_page(adapter, prediction_date, page, fetcher)
+        for page in (source_page, *adapter.additional_page_urls)
+    ]
+    return _merge_source_pages(pages)
+
+
+def _parse_source_page(
+    adapter: SourceAdapter, day: date, page: str, fetcher: FetchPage
+) -> SourceCollection:
+    rejected: Counter[str] = Counter()
+    try:
+        rows = adapter.parser(fetcher(page), day, page, rejected)
+    except SourceDateUnavailableError as error:
+        return SourceCollection(adapter.source_code, page, "NO_DATE_PAGE", error=str(error))
+    except SourceNotPublishedError as error:
+        return SourceCollection(adapter.source_code, page, "NOT_YET_PUBLISHED", error=str(error))
+    except ParserBrokenError as error:
+        status = "DATE_MISMATCH" if isinstance(error, SourceDateMismatchError) else "PARSER_BROKEN"
+        return SourceCollection(adapter.source_code, page, status, error=str(error))
+    except (ValueError, LookupError, RecursionError):
+        return SourceCollection(
+            adapter.source_code, page, "PARSER_BROKEN", error="Malformed source document"
+        )
+    except (OSError, ProviderFetchError) as error:
+        return _source_fetch_failure(adapter.source_code, page, error)
     return SourceCollection(
         adapter.source_code,
-        rows[0].source_page if rows else source_page,
-        "PARTIAL" if rows and (parser_errors or transport_errors) else "ENABLED",
+        page,
+        "ENABLED" if rows else "NO_PREDICTIONS",
         rows=rows,
-        error="; ".join((*parser_errors, *transport_errors)) or None,
+        detected=len(rows) + sum(rejected.values()),
+        rejected=dict(rejected),
+    )
+
+
+def _source_fetch_failure(
+    code: str, page: str, error: OSError | ProviderFetchError
+) -> SourceCollection:
+    cause = error.__cause__ if isinstance(error, ProviderFetchError) else error
+    if isinstance(cause, HTTPError):
+        status = {401: "AUTH_REQUIRED", 402: "PAID_ONLY", 403: "ACCESS_DENIED", 429: "RATE_LIMITED"}
+        return SourceCollection(
+            code,
+            page,
+            status.get(cause.code, "HTTP_ERROR"),
+            error=f"Source returned HTTP {cause.code}",
+            operational_error=True,
+        )
+    return SourceCollection(
+        code,
+        page,
+        "TECHNICALLY_UNAVAILABLE",
+        error="Source page could not be opened",
+        operational_error=True,
+    )
+
+
+def _merge_source_pages(pages: list[SourceCollection]) -> SourceCollection:
+    parsed_pages = [page for page in pages if page.detected is not None]
+    failures = [
+        page
+        for page in pages
+        if page.operational_error or page.status in {"DATE_MISMATCH", "PARSER_BROKEN"}
+    ]
+    if not parsed_pages:
+        return (failures or pages)[0]
+    # Alternative URLs are fallback copies of a prediction day, not pagination.
+    selected = next((page for page in parsed_pages if page.rows or page.rejected), parsed_pages[0])
+    return _finish_source_page(selected, failures)
+
+
+def _finish_source_page(
+    page: SourceCollection, failures: list[SourceCollection]
+) -> SourceCollection:
+    groups = PredictionGroups()
+    for row in page.rows:
+        groups.add(row)
+    rows = groups.accepted()
+    issues = [failure.error for failure in failures if failure.error]
+    issues.extend(f"{reason} ({count})" for reason, count in sorted(page.rejected.items()))
+    if groups.conflicted:
+        issues.append(f"Conflicting picks for {len(groups.conflicted)} fixture markets")
+    if issues and not rows:
+        status = "PARSER_BROKEN" if page.rejected or groups.conflicted else failures[0].status
+    elif issues:
+        status = "PARTIAL"
+    else:
+        status = page.status
+    return replace(
+        page,
+        status=status,
+        rows=rows,
+        error="; ".join(issues) or None,
+        duplicates=groups.duplicates,
+        conflicts=len(groups.conflicted),
+        operational_error=any(failure.operational_error for failure in failures),
     )
 
 
