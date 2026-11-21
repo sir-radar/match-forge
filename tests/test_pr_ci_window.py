@@ -1,0 +1,415 @@
+from __future__ import annotations
+
+import copy
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from scripts import pr_ci_settings as settings
+from scripts import pr_local_ci
+from scripts.pr_assessment import Blocked
+from scripts.pr_ci_window import END, MARKER, START, LocalVerification, Verification
+from scripts.pr_controller import Candidate, Controller, required_rules
+from scripts.pr_policy import GitTree
+from scripts.release_agent import Agent
+
+ACTIVE = START + timedelta(days=1)
+HOSTED = settings.HOSTED
+FOLLOW_UP = {"context": "MatchForge Follow-Up Gate", "integration_id": 12}
+INDEPENDENT = {"context": "MatchForge Owner Authorization", "integration_id": 13}
+
+
+def git(directory: Path, *args: str) -> str:
+    return subprocess.check_output(["git", "-C", str(directory), *args], text=True).strip()
+
+
+def commit(directory: Path) -> str:
+    git(directory, "add", ".")
+    git(directory, "commit", "--quiet", "-m", "fixture")
+    return git(directory, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str, str]:
+    monkeypatch.delenv("GITHUB_SHA", raising=False)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "--quiet", "--initial-branch", "main")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "fixture@example.test")
+    (repo / "docs").mkdir()
+    (repo / "docs/README.md").write_text("# Docs\n\n[Guide](guide.md)\n")
+    (repo / "docs/guide.md").write_text("# Guide\n")
+    base = commit(repo)
+    git(repo, "switch", "--quiet", "-c", "canary")
+    (repo / "docs/guide.md").write_text("# Guide\n\nDelivery verification.\n")
+    operations = repo / "infrastructure/release/operations"
+    operations.mkdir(parents=True)
+    (operations / "ci-window-canary.json").write_text(
+        '{"version":1,"classification":"NONE","operations":[]}\n'
+    )
+    return repo, base, commit(repo)
+
+
+def window(directory: Path, **kwargs: Any) -> LocalVerification:
+    directory.mkdir(mode=0o700)
+    (directory / "active").write_text(MARKER)
+    (directory / "active").chmod(0o600)
+    sources = {"clock": lambda: ACTIVE, "remote_clock": lambda: ACTIVE} | kwargs
+    return LocalVerification(directory, **sources)
+
+
+class Launches:
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: list[str]) -> Any:
+        self.calls.append(argv)
+        return subprocess.Popen(["true"])
+
+
+def evidence(state: Path, base: str, tree: str, status: str = "success", **extra: Any) -> None:
+    pr_local_ci.write_evidence(
+        state,
+        {
+            "version": pr_local_ci.EVIDENCE_VERSION,
+            "base": base,
+            "tree": tree,
+            "head": "h",
+            "status": status,
+            "plan": ["python"],
+            "jobs": [{"name": "python", "status": status}],
+            "runner": "r" * 64,
+            "finished_at": ACTIVE.isoformat(),
+            "log": "/log",
+        }
+        | extra,
+    )
+
+
+def test_signed_evidence_for_exact_merge_tree_gates_and_starts_runner(
+    tmp_path: Path, repository: tuple[Path, str, str]
+) -> None:
+    repo, base, head = repository
+    launches = Launches()
+    verifier = window(tmp_path / "state", launch=launches)
+    (verifier.directory / "evidence.key").write_text(os.urandom(32).hex())
+    (verifier.directory / "evidence.key").chmod(0o600)
+    tree = GitTree(repo / ".git")
+    merged = git(repo, "rev-parse", "HEAD^{tree}")
+    with pytest.raises(Blocked, match="CI_WAITING"):
+        verifier.verify(tree, base, head)
+    assert launches.calls[0][-2:] == [base, head]
+    evidence(verifier.directory, base, merged, "failure")
+    with pytest.raises(Blocked, match="CI_FAILED: local python failed"):
+        verifier.verify(tree, base, head)
+    evidence(verifier.directory, base, merged)
+    result = verifier.verify(tree, base, head)
+    assert (result.base, result.sha, result.tree, result.plan) == (base, head, merged, ("python",))
+    path = verifier.directory / "evidence" / f"{base}-{merged}.json"
+    record = json.loads(path.read_text())
+    record["status"] = "success"
+    record["tree"] = "0" * 40
+    path.write_text(json.dumps(record))
+    with pytest.raises(Blocked, match="LOCAL_CI_BLOCKED"):
+        verifier.verify(tree, base, head)
+    evidence(verifier.directory, base, merged, finished_at=(START - timedelta(1)).isoformat())
+    with pytest.raises(Blocked, match="CI_WAITING"):
+        verifier.verify(tree, base, head)
+    evidence(verifier.directory, base, merged, "error", detail="docker down")
+    with pytest.raises(Blocked, match="LOCAL_CI_ERROR: docker down"):
+        verifier.verify(tree, base, head)
+    verifier.clock = lambda: END
+    with pytest.raises(Blocked, match="LOCAL_CI_UNAVAILABLE"):
+        verifier.verify(tree, base, head)
+
+
+def test_runner_plan_maps_selected_jobs_and_sandbox_denies_secrets(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "config.json").write_text(
+        json.dumps(
+            {"workspace": str(tmp_path), "path": "/usr/bin:/bin", "protected_ports": [55433]}
+        )
+    )
+    runner = pr_local_ci.Runner(state, tmp_path, "a" * 40, "b" * 40)
+    plan = {
+        "plan": ["browser", "frontend", "go", "python", "storage-recovery"],
+        "numerical": "false",
+        "integration": "true",
+        "go_checks": "false",
+    }
+    python, native, integration = runner.jobs(plan)
+    assert [name for name, _ in python] == ["baseline", "python"]
+    assert [name for name, _ in native] == ["go", "frontend", "browser"]
+    assert [name for name, _ in integration] == ["integration-recovery"]
+    assert "make lint-migrations" in dict(native)["go"]
+    profile = runner.profile(tmp_path / "work")
+    assert '(deny network-outbound (remote ip "localhost:55433"))' in profile
+    assert str(state.resolve()) in profile and "Keychains" in profile
+
+
+def test_window_expiry_clock_rollback_outage_and_insecure_activation(tmp_path: Path) -> None:
+    now: datetime = ACTIVE
+    remote: datetime | None = ACTIVE
+
+    def server() -> Any:
+        if remote is None:
+            raise OSError("offline")
+        return remote
+
+    verifier = window(tmp_path / "state", clock=lambda: now, remote_clock=server)
+    assert verifier.authorized_time() == ACTIVE
+    for point in (START - timedelta(seconds=1), END, ACTIVE - timedelta(hours=1)):
+        now = point
+        assert verifier.authorized_time() is None
+    now, remote = ACTIVE, END
+    verifier.sample = None
+    assert verifier.authorized_time() is None
+    remote, verifier.sample = None, None
+    assert verifier.authorized_time() is None
+    remote = ACTIVE
+    assert verifier.authorized_time() == ACTIVE
+    marker = verifier.directory / "active"
+    marker.chmod(0o644)
+    assert verifier.authorized_time() is None
+    marker.chmod(0o600)
+    marker.write_text("malformed")
+    assert verifier.authorized_time() is None
+    marker.unlink()
+    assert verifier.authorized_time() is None
+
+
+def status(checks: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "type": "required_status_checks",
+        "parameters": {
+            "strict_required_status_checks_policy": True,
+            "required_status_checks": checks,
+        },
+    }
+
+
+class Rules:
+    def __init__(self, checks: list[dict[str, Any]]) -> None:
+        self.checks = checks
+
+    def get(self, path: str) -> Any:
+        assert path == "/rules/branches/main"
+        return [{"type": kind} for kind in ("deletion", "non_fast_forward", "update")] + [
+            {
+                "type": "pull_request",
+                "parameters": {
+                    "allowed_merge_methods": ["merge"],
+                    "required_approving_review_count": 0,
+                },
+            },
+            status(self.checks),
+        ]
+
+
+def test_rules_only_relax_hosted_requirement_and_preserve_both_apps() -> None:
+    assert not required_rules(Rules([HOSTED, FOLLOW_UP, INDEPENDENT]), 12, 13, allow_local=True)  # type: ignore[arg-type]
+    assert required_rules(Rules([FOLLOW_UP, INDEPENDENT]), 12, 13, allow_local=True)  # type: ignore[arg-type]
+    for checks, allowed in (
+        ([FOLLOW_UP, INDEPENDENT], False),
+        ([FOLLOW_UP], True),
+        ([FOLLOW_UP, INDEPENDENT, {"context": "Deterministic checks", "integration_id": 99}], True),
+    ):
+        with pytest.raises(Blocked, match="RULESET_NOT_ACTIVE"):
+            required_rules(Rules(checks), 12, 13, allow_local=allowed)  # type: ignore[arg-type]
+
+
+def test_merge_rechecks_expiry_after_publishing(monkeypatch: pytest.MonkeyPatch) -> None:
+    controller = object.__new__(Controller)
+    controller.local_ci = None
+    candidate = Candidate(
+        1,
+        "head",
+        "base",
+        "base",
+        1,
+        Verification("base", "head", "tree", "v", ACTIVE.isoformat()),
+        "ROUTINE",
+    )
+    published = []
+    monkeypatch.setattr(controller, "refresh", lambda *_: None)
+    monkeypatch.setattr(controller, "pass_gate", lambda *_: pytest.fail("green gate after expiry"))
+    monkeypatch.setattr(controller, "publish_gate", lambda *args: published.append(args))
+    with pytest.raises(Blocked, match="LOCAL_CI_EXPIRED"):
+        controller.merge(candidate)
+    assert published == [("head", "LOCAL_CI_EXPIRED: wait for the restored hosted checks")]
+
+
+def test_releases_use_merge_tree_evidence_and_recheck_pr_identity(
+    tmp_path: Path, repository: tuple[Path, str, str]
+) -> None:
+    repo, base, head = repository
+    git(repo, "switch", "--quiet", "main")
+    git(repo, "merge", "--quiet", "--no-ff", "canary")
+    merge = git(repo, "rev-parse", "HEAD")
+    pull = {"number": 1, "head_sha": head, "merged_at": ACTIVE.isoformat()}
+    agent = object.__new__(Agent)
+    agent.local_ci = window(tmp_path / "state", launch=Launches())
+    (agent.local_ci.directory / "evidence.key").write_text(os.urandom(32).hex())
+    (agent.local_ci.directory / "evidence.key").chmod(0o600)
+    agent.git = type("Mirror", (), {"mirror": repo / ".git"})()
+    agent.github = type("GitHub", (), {"pull_request": lambda self, sha: pull})()
+    record: dict[str, Any] = {"sha": merge}
+    assert agent.locally_verified_release(record).status == "PENDING"
+    # The PR merge-preview evidence covers the merge commit with the same tree.
+    evidence(agent.local_ci.directory, base, git(repo, "rev-parse", "HEAD^{tree}"))
+    result = agent.locally_verified_release(record)
+    assert result.status == "SUCCESS" and result.local
+    assert (result.local.base, result.local.sha) == (base, merge)
+    assert record["merge_pr_verified"] is True
+    evidence(agent.local_ci.directory, base, git(repo, "rev-parse", "HEAD^{tree}"), "failure")
+    assert agent.locally_verified_release({"sha": merge}).status == "FAILURE"
+    pull["head_sha"] = merge
+    assert agent.locally_verified_release({"sha": merge}).status == "PENDING"
+
+
+def test_restores_rule_before_actions_and_retries_after_outage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state"
+    window(state)
+    actions = {"enabled": True, "allowed_actions": "all", "sha_pinning_required": False}
+    original = {
+        "repository": "sir-radar/match-forge",
+        "actions": actions,
+        "workflow_permissions": {},
+        "workflows": {},
+    }
+    (state / "before.json").write_text(json.dumps(original))
+    (state / "before.json").chmod(0o600)
+    (state / "restore-required.json").touch()
+    updates: list[str] = []
+    enabled = False
+    unavailable = True
+
+    def api(path: str) -> Any:
+        return (
+            {"enabled": False}
+            if path == settings.ACTIONS and not enabled
+            else actions
+            if path == settings.ACTIONS
+            else {}
+        )
+
+    def set_actions(method: str, path: str, body: dict[str, Any]) -> None:
+        nonlocal enabled
+        assert updates[-1] == "rule" and not (state / "active").exists()
+        if unavailable:
+            raise RuntimeError("GitHub outage")
+        enabled = True
+        updates.append("actions")
+
+    monkeypatch.setattr(settings, "utcnow", lambda: END)
+    monkeypatch.setattr(settings, "github_time", lambda: END)
+    monkeypatch.setattr(settings, "switch_rule", lambda *args, **kwargs: updates.append("rule"))
+    monkeypatch.setattr(settings, "github", api)
+    monkeypatch.setattr(settings, "update", set_actions)
+    monkeypatch.setattr(settings, "workflow_states", dict)
+    monkeypatch.setattr(settings, "verify_rules", lambda *args, **kwargs: None)
+    monkeypatch.setattr(settings, "probe_allowance", lambda *args: updates.append("probe"))
+    with pytest.raises(RuntimeError, match="outage"):
+        settings.restore(state)
+    assert (state / "restore-required.json").exists()
+    unavailable = False
+    settings.restore(state)
+    assert updates == ["rule", "rule", "actions", "probe"]
+    assert (state / "restored.json").is_file()
+    assert not (state / "restore-required.json").exists()
+
+
+def test_ruleset_delta_only_removes_source_bound_hosted_check() -> None:
+    rule = {
+        "rules": [{"type": "deletion"}, status([HOSTED, FOLLOW_UP, INDEPENDENT])],
+        "bypass_actors": [],
+    }
+    expected = copy.deepcopy(rule)
+    expected["rules"][1]["parameters"]["required_status_checks"].pop(0)
+    assert settings.without_hosted(rule) == expected
+    assert rule["rules"][1]["parameters"]["required_status_checks"][0] == HOSTED
+    with pytest.raises(ValueError, match="original source"):
+        settings.without_hosted(expected)
+
+
+def test_launchd_runs_and_retries_independently(tmp_path: Path) -> None:
+    job = settings.launch_job(tmp_path, tmp_path / "trusted", Path(sys.executable))
+    assert job["RunAtLoad"] and job["StartInterval"] == 300
+    assert job["ProgramArguments"][-1] == "restore"
+    assert job["WorkingDirectory"] == str(tmp_path / "trusted")
+
+
+def test_controller_uses_local_evidence_only_after_github_drops_hosted_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from scripts import pr_controller
+
+    controller = object.__new__(Controller)
+    controller.local_mode = None
+    controller.read = object()  # type: ignore[assignment]
+    controller.tree = GitTree(tmp_path)
+    controller.local_ci = window(tmp_path / "state")
+    verified = Verification("base", "head", "tree", "v", ACTIVE.isoformat())
+    monkeypatch.setattr(controller.local_ci, "verify", lambda *args: verified)
+    monkeypatch.setattr(pr_controller, "deterministic_ci", lambda *args: (7, 1))
+    monkeypatch.setattr(controller, "verify_rules", lambda: True)
+    assert controller.verification({}, "base", "head") is verified
+    controller.local_mode = False
+    assert controller.verification({}, "base", "head") == (7, 1)
+
+
+def test_allowance_probe_turns_actions_off_until_hosted_runner_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    now = END
+    runs: list[dict[str, Any]] = [{"id": 5}]
+    calls: list[tuple[str, str]] = []
+    refused = {"id": 9, "runner_name": "", "steps": []}
+    started = {"id": 10, "runner_name": "GitHub Actions 1", "steps": [{"name": "true"}]}
+    job = refused
+
+    def api(path: str) -> Any:
+        if path.endswith("/runs?event=workflow_dispatch&per_page=1"):
+            return {"workflow_runs": runs[-1:]}
+        if path.endswith("/jobs"):
+            return {"jobs": [job]}
+        if path.endswith("/annotations"):
+            return (
+                [{"message": "The job was not started because ... spending limit"}]
+                if job is refused
+                else []
+            )
+        return runs[-1]
+
+    monkeypatch.setattr(settings, "utcnow", lambda: now)
+    monkeypatch.setattr(settings, "github", api)
+    monkeypatch.setattr(settings, "update", lambda method, path, body: calls.append((method, path)))
+    with pytest.raises(ValueError, match="ALLOWANCE_PROBE_PENDING: dispatched"):
+        settings.probe_allowance(state)
+    assert calls[-1][1].endswith("pr-delivery-events.yml/dispatches")
+    runs.append({"id": 6, "status": "completed", "conclusion": "failure"})
+    with pytest.raises(ValueError, match="ALLOWANCE_NOT_RESET"):
+        settings.probe_allowance(state)
+    assert calls[-1] == ("PUT", settings.ACTIONS)
+    with pytest.raises(ValueError, match="waiting before the next hosted probe"):
+        settings.probe_allowance(state)
+    now = END + timedelta(hours=2)
+    with pytest.raises(ValueError, match="dispatched"):
+        settings.probe_allowance(state)
+    runs.append({"id": 7, "status": "completed", "conclusion": "success"})
+    job = started
+    settings.probe_allowance(state)
+    assert json.loads((state / "probe.json").read_text())["result"] == "started"
+    settings.probe_allowance(state)  # Idempotent once proven.
