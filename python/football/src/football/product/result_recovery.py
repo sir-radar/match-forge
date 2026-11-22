@@ -42,14 +42,15 @@ from football.product.sync_support import _api_football_score_basis, _mapping
 from football.providers.base import ProviderFetchError
 from football.providers.fotmob import FotmobResponse
 from football.providers.pitchapi import PitchApiResponse
+from football.providers.soccerway import SoccerwayResponse
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 
 if TYPE_CHECKING:
     from football.product.sync import ProductSync
 
-Calendar = FotmobResponse | PitchApiResponse
+Calendar = FotmobResponse | PitchApiResponse | SoccerwayResponse
 
-RECOVERY_PROVIDERS = ("fotmob", "pitchapi", "api_football")
+RECOVERY_PROVIDERS = ("fotmob", "pitchapi", "soccerway", "api_football")
 LEASE = timedelta(minutes=15)
 # Finished results are rechecked for provider corrections at these offsets from
 # kickoff, then no longer: unchanged historical seasons are not downloaded again.
@@ -980,7 +981,7 @@ def operational_route(
     fetch: Callable[[date], Calendar],
     normalize: Callable[[Any], Sequence[FixtureObservation]],
 ) -> RecoveryRoute:
-    """FotMob or PitchAPI through the operational observation owner."""
+    """FotMob, PitchAPI or Soccerway through the operational observation owner."""
 
     def acquire(
         day: date, requested: frozenset[str], counts: SyncCounts
