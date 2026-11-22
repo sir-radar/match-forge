@@ -256,7 +256,7 @@ def test_score_rules() -> None:
 )
 def test_uncertain_clusters_are_held_for_review(change: dict[str, object], reason: str) -> None:
     verified, provisional, known = arsenal_lyon()
-    decision = classify([verified, replace(provisional, **change)], known)
+    decision = classify([verified, replace(provisional, **change)], known)  # type: ignore[arg-type]
     assert decision["classification"] == REVIEW_REQUIRED
     assert reason in decision["reasons"]
 

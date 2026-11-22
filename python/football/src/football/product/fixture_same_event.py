@@ -545,10 +545,13 @@ def _member_reviews(members: Sequence[Member]) -> list[str]:
     chosen = representative(members)
     reasons = []
     others = [member for member in members if member is not chosen]
+    # Earlier decisions that serve another member are never chained or overridden.
     if any(
         member.resolution_status not in {None, "UNIQUE", "DUPLICATE_RESOLVED"}
-        or member.resolution_version in POLICY_VERSIONS
-        and member.representative_fixture_id != chosen.fixture_id
+        or (
+            member.resolution_status == "DUPLICATE_RESOLVED"
+            and member.representative_fixture_id != chosen.fixture_id
+        )
         for member in others
     ):
         reasons.append("MEMBER_HAS_ACTIVE_RESOLUTION")
