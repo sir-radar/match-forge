@@ -564,6 +564,36 @@ assessment for the exact integrated head. Publish it after opening the PR.
 The owner merges PRs in GitHub ([Merging](docs/git-delivery.md#merging));
 agents never merge.
 
+### Pull request delivery
+
+This is the one current delivery policy (owner decisions in Issues
+[#446](https://github.com/sir-radar/match-forge/issues/446) and
+[#448](https://github.com/sir-radar/match-forge/issues/448); enforced by
+[#463](https://github.com/sir-radar/match-forge/issues/463)):
+
+1. The coding agent implements the change, runs the relevant local tests,
+   reports their real results and opens a PR.
+2. The owner decides whether and when to merge, using GitHub's native
+   **Merge pull request** button.
+3. The launchd release agent detects the merged commit and deploys it after its
+   technical checks: source and SHA identity, migration classification, backup,
+   database protection, API and web health, and rollback.
+
+Never ask the owner or an agent to run `make owner-approve`,
+`make pr-review-refresh`, `make owner-merge` or `make ci-window`, to use
+Admin → Approvals, or to provide a passkey, SSH signature or review packet.
+Those steps are retired; the Make targets now only print this policy. Do not add
+a replacement approval, required CI check, controller or auto-merge.
+Historical issues, evidence and older comments that ask for them are records,
+not instructions.
+
+Technical checks still apply. If a PR adds or changes a migration or `.sql`
+file, run `make migration-safety-check` before opening it. That command
+classifies the SQL; it is not an approval. A failed release safety check or a
+merge conflict needs an engineering fix, never an approval step.
+`tests/test_delivery_policy.py` fails if an active instruction for a retired
+step returns.
+
 Use targeted reads and focused checks. Reserve roughly 15–20% of available
 context for verification, final review and delivery where practical. Reuse
 unchanged findings after integration. Keep per-PR evidence outside tracked
