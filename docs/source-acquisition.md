@@ -1060,6 +1060,30 @@ If an interrupted first acquisition preserved some raw files but did not publish
 
 Checksum conflicts use the stable `SB_SOURCE_CHECKSUM_MISMATCH` code defined by the StatsBomb quality policy. They are fatal for the acquisition scope.
 
+### One-time historical recovery
+
+`football.product.cli historical-recovery` (#471) plans, and with `--execute`
+runs or resumes, one comprehensive recovery of MatchForge's historical gaps
+([historical_recovery.py](../python/football/src/football/product/historical_recovery.py)).
+It adds no writer of its own; each stage calls the existing owner:
+
+| Stage | Owner | Effect |
+| --- | --- | --- |
+| `INVENTORY_BEFORE` | read-only SQL | Overdue unresolved fixtures, stale postponements, finished results without team history, provisional identities, date-only history kickoffs, recovery state, open reviews, external predictions and official decisions, each with the largest competitions and date range |
+| `PLAN` | the owners' dry runs | History re-qualification in a rolled-back transaction, external settlement in audit-only mode and the due recovery work; a dry run that does not complete refuses the run (`PlanRefused`) |
+| `OFFICIAL_REPARSE` | `official_sources.reparse_scope` | Re-extracts and reconciles every runnable official scope; canonical writes stay behind G1/G2 |
+| `REQUALIFY` | `history_requalification.run` | Replays retained API-Football responses through reconciliation and qualification, checkpointed per snapshot |
+| `RESULT_RECOVERY` | `recover-results` | Recovery passes (eight dates per provider) until no provider selects a date; provider windows, quotas and per-fixture backoff decide what is requested |
+| `EXTERNAL_SETTLEMENT` | `reconcile_external_predictions` | Re-settles external predictions against recovered results (append-only revisions) |
+| `INVENTORY_AFTER` | read-only SQL | The same inventory, for the before/after report |
+
+The run ledger is `football.historical_recovery_runs`: a stage's summary is
+saved when it completes, and an interrupted run resumes at its first unfinished
+stage. An advisory lock admits one executor, and a unique index lets one
+comprehensive run (`COMPREHENSIVE_HISTORY_471`) complete; asking again returns
+`ALREADY_COMPLETED` and changes nothing. Ongoing acquisition, result recovery
+and settlement keep running on their own schedules.
+
 ## Storage evolution
 
 `ImmutableRawStore` currently provides the local filesystem implementation used for development and deterministic tests. A later object-store implementation must preserve the same exclusive publication, checksum, path, manifest, retry, and attribution contracts.
