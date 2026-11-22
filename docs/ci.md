@@ -329,7 +329,21 @@ Use `services-status` for a read-only view of API, web, release agent, and
 GitHub controller. Its release section lists the deployed SHA and release ID,
 the latest merge the agent has seen on GitHub `main`, the local checkout's
 SHA (releases never use it) and each newer merge with its state and blocked
-or failure reason. A stopped controller is expected since #446.
+or failure reason. A stopped controller is expected since #446. Its host
+section shows memory pressure, swap use and paging over two seconds, the
+heavy-job slots in use, and the running worktree Compose stacks with their idle
+time ([idle worktree services](operations/storage-lifecycle.md#idle-worktree-services)).
+
+The build, test, integration, restore-test, web build and test, and benchmark
+targets run through `scripts/host_resources.py gate`. That gives them host-wide
+slots, one per 8 GiB of RAM, so two on the 16 GB Mac; `MATCHFORGE_HEAVY_SLOTS`
+overrides the count. A job in a linked worktree waits while every slot is taken
+or memory pressure is critical. It also waits while pressure is elevated and the
+host is paging. A running `pg_dump`, `pg_restore` or `restic` takes one slot. Under
+elevated pressure the job runs with half the compiler parallelism. Nothing
+blocks for good: after `MATCHFORGE_HEAVY_MAX_WAIT` seconds (default 1800) the job
+runs anyway. Release copies and the operating checkout never wait. Nested
+targets reuse their parent's slot.
 `services-start` and `services-stop` manage only the
 application and release jobs. Controller status shows the installed pin,
 launchd state and PID, heartbeat and local delivery mode, then labels each

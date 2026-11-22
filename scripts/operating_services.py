@@ -21,6 +21,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+from scripts import host_resources, worktree_services
 from scripts.pr_controller_ops import ControllerJobs, OpsError, inspect_job, run_launchctl
 
 AGENT = "com.matchforge.release-agent"
@@ -201,6 +202,14 @@ def status(launch_agents: Path, config_path: Path = DEFAULT_CONFIG) -> int:
         print("\n".join(release_summary(config_path)))
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"  release state unavailable: {error}")
+        failed = True
+    print("Host resources:")
+    try:
+        print("\n".join(host_resources.status_lines()))
+        workspace = worktree_services.workspace_from(config_path)
+        print("\n".join(worktree_services.summary_lines(workspace)))
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"  host resources unavailable: {error}")
         failed = True
     try:
         controller.status(controller.installation())
