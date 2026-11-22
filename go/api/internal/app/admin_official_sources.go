@@ -459,7 +459,17 @@ func (application *App) officialSourceDetail(response http.ResponseWriter, reque
 		application.respondProduct(response, nil, err)
 		return
 	}
-	application.writeJSON(response, http.StatusOK, map[string]any{"scope": scopes[0], "history": history})
+	var parsed struct {
+		Inspection map[string]any `json:"inspection"`
+	}
+	_ = json.Unmarshal(history, &parsed)
+	reasonCode, _ := scopes[0]["reason_code"].(string)
+	workspace, err := store.officialWorkspace(request.Context(), publisher, scope, reasonCode, parsed.Inspection)
+	if err != nil {
+		application.respondProduct(response, nil, err)
+		return
+	}
+	application.writeJSON(response, http.StatusOK, map[string]any{"scope": scopes[0], "history": history, "workspace": workspace})
 }
 
 // --- Proposals ----------------------------------------------------------------
