@@ -1,12 +1,15 @@
-"""Owner-operated manual PR merge, independent of the controller's schedule (Issue #434).
+"""Retired owner-operated PR merge fallback (Issue #434, retired by #446 and #463).
 
-`make owner-merge PR=<n>` reads live GitHub state, evaluates it with the same
+The owner now merges with GitHub's Merge pull request button, and the Make
+target `owner-merge` only prints that policy. `make owner-merge-status` still
+reads the journal of earlier merges. When run directly, the merge command reads
+live GitHub state, evaluates it with the same
 `Controller.evaluate`/`ready`/`submit` policy the scheduled controller uses,
-shows an exact-head preview, takes a typed confirmation and an owner-present
-SSH signature over the exact PR, head and main, and then performs at most one
+shows an exact-head preview, takes a typed confirmation and an owner-present SSH
+signature over the exact PR, head and main, and then performs at most one
 conditional merge write with the delivery App. It ignores the global delivery
-pause (an autonomous-mode control), never the repository rules, required
-checks, owner approval, CI mode or follow-up gates.
+pause (an autonomous-mode control), never the repository rules, required checks,
+owner approval, CI mode or follow-up gates.
 
 Every attempt is journaled before the write. A timeout or server error after
 the write is `OUTCOME_UNKNOWN`: nothing is resent until GitHub shows whether
@@ -29,6 +32,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scripts.delivery_policy import MERGE_ON_GITHUB
 from scripts.pr_assessment import GATE, MAIN, REPOSITORY, Blocked
 from scripts.pr_ci_window import LocalVerification, Verification
 from scripts.pr_controller import INDEPENDENT_GATE, Candidate, Checks, Controller
@@ -360,7 +364,7 @@ class Delivery:
                     POLICY_BLOCKED,
                     f"BRANCH_BEHIND: PR #{number} was reviewed against {candidate.branch_base[:12]}"
                     f", not live main {base[:12]}. Update the branch "
-                    f"(`gh pr update-branch {number}`), then `make pr-review-refresh PR={number}`.",
+                    f"(`gh pr update-branch {number}`). {MERGE_ON_GITHUB}",
                 )
             comments = self.controller.registry.comments(number)
             review = read_review(self.read, self.tree, pull, base, comments)
@@ -498,8 +502,8 @@ class Delivery:
         raise Outcome(
             OUTCOME_UNKNOWN,
             f"The merge request was sent but GitHub's answer was lost ({error}). Do not "
-            f"merge by hand. Run `make owner-merge-status PR={number}` when GitHub is "
-            "reachable; a rerun of `make owner-merge` checks GitHub before sending anything.",
+            f"merge again. Run `make owner-merge-status PR={number}` when GitHub is "
+            "reachable to see whether the merge happened.",
         )
 
     def sync(self, sha: str) -> str:

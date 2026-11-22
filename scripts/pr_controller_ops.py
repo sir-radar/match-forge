@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scripts.delivery_policy import MERGE_ON_GITHUB
 from scripts.pr_service_state import exclusive, read_state
 
 LABEL = "com.matchforge.pr-delivery"
@@ -290,9 +291,14 @@ class ControllerJobs:
         )
         if job.last_exit is not None:
             print(f"  launchd last exit code: {job.last_exit}.")
-        print_reconciliation(installation, heartbeat, health)
-        print_sync(installation.state)
-        print_branches(installation.state)
+        if disabled and not job.loaded:
+            # Stopped on purpose (Issue #446). Its old sync and PR state is stale
+            # and nothing waits for it, so report that instead of a repair step.
+            print(f"  intentionally stopped. {MERGE_ON_GITHUB}")
+        else:
+            print_reconciliation(installation, heartbeat, health)
+            print_sync(installation.state)
+            print_branches(installation.state)
         if installation.release_state is not None:
             print_release(installation.release_state)
 

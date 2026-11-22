@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from scripts.actions_attempt import actions_budget_refusal
+from scripts.delivery_policy import MERGE_ON_GITHUB
 from scripts.pr_assessment import GATE, MAIN, REPOSITORY, Blocked, require_complete
 from scripts.pr_ci_window import LocalVerification, Verification
 from scripts.pr_follow_ups import Registry
@@ -270,10 +271,7 @@ class Controller:
                 return f"Owner Authorization {summary.removeprefix('OWNER_APPROVED: ')}"
         if resolved is not None:
             return f"{resolved.source} approval of {scope.fingerprint}"
-        raise Blocked(
-            "OWNER_APPROVAL_REQUIRED: approve this exact review in Admin → Approvals "
-            f"or with `make owner-approve PR={scope.number}`"
-        )
+        raise Blocked(f"OWNER_APPROVAL_REQUIRED: retired controller gate. {MERGE_ON_GITHUB}")
 
     def verify_rules(self) -> bool:
         active = self.authority is not None and self.authority.active

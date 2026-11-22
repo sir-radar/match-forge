@@ -95,7 +95,7 @@ def test_conflict_handoff_and_dirty_worktree(
     assert fresh.observe(metadata(conflict), upstream, client, True) == "CONFLICT_NEEDS_REPAIR"
     data = json.loads(fresh.path.read_text())["7"]
     assert data["head"] == conflict and data["base"] == upstream
-    assert "common.txt" in data["reason"] and "make pr-review-refresh PR=7" in data["reason"]
+    assert "common.txt" in data["reason"] and "make pr-review-refresh" not in data["reason"]
     fresh.observe(metadata(conflict), upstream, client, True)
     assert json.loads(fresh.path.read_text())["7"] == data
 

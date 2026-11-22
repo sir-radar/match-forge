@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from scripts.delivery_policy import CONFLICT_REPAIR
 from scripts.pr_assessment import MAIN, Blocked
 from scripts.pr_github import GitHub, GitHubError
 from scripts.pr_main_sync import git
@@ -125,11 +126,7 @@ class Freshness:
             return state
         paths = self.tree.conflict_paths(base, head)
         if paths:
-            reason = (
-                f"Conflicts: {', '.join(map(repr, paths))}. PR author: fetch main, resolve only "
-                f"the conflicts, run focused tests, push normally, then run "
-                f"make pr-review-refresh PR={number}."
-            )
+            reason = f"Conflicts: {', '.join(map(repr, paths))}. {CONFLICT_REPAIR}"
             self.record(pull, base, "CONFLICT_NEEDS_REPAIR", reason)
             return "CONFLICT_NEEDS_REPAIR"
         if same_scope and (held := self.retry_hold(previous, live, pull["mergeable"])):
