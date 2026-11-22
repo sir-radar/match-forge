@@ -472,6 +472,7 @@ _DATE_KEYS = (
 )
 _NAME_KEYS = (
     "name",
+    "internationalName",
     "officialName",
     "displayName",
     "teamName",
@@ -614,7 +615,8 @@ def _goals(node: Mapping[str, Any], home: object, away: object) -> tuple[int, in
             return pair[0], pair[1]
     score = node.get("score")
     if isinstance(score, dict):
-        score = score.get("fullTime") or score.get("ft") or score
+        # "regular" is the score after 90 minutes where a record also has a total.
+        score = score.get("fullTime") or score.get("ft") or score.get("regular") or score
         if isinstance(score, dict):
             pair = _whole(score.get("home")), _whole(score.get("away"))
             if pair[0] is not None and pair[1] is not None:
@@ -636,6 +638,9 @@ def _moment(node: Mapping[str, Any]) -> tuple[date, str | None] | None:
     """
     for key in _DATE_KEYS:
         value = node.get(key)
+        if isinstance(value, dict):
+            # {"dateTime": "...Z", "date": "..."}: the most precise field wins.
+            value = _first(value, ("dateTime", "utc", "dateTimeUtc", "date"))
         if isinstance(value, bool) or value in (None, ""):
             continue
         if isinstance(value, int | float):
@@ -661,7 +666,7 @@ def _decided_beyond_90(node: Mapping[str, Any]) -> bool:
         return True
     score = node.get("score")
     if isinstance(score, dict):
-        for key in ("penalties", "extraTime", "penaltyShootout"):
+        for key in ("penalties", "penalty", "extraTime", "penaltyShootout"):
             part = score.get(key)
             if isinstance(part, dict) and any(v not in (None, 0) for v in part.values()):
                 return True

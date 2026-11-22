@@ -379,11 +379,34 @@ repairs them as a class instead of one by one:
    honoured for the page and HTTPS to public addresses only. It uses the
    Playwright Chromium build already installed for web tests.
 
-The share in step 4 counts only parsed fixtures on days the competition has
-MatchForge fixtures, so sparse coverage does not hide a match, and a feed whose
-identified fixtures fall in several competitions (more than 20% elsewhere) is
-not mapped (`COMPETITION_MIXED_COMPETITIONS`). A `robots.txt` answered with any
-4xx except 429 has no rules (RFC 9309).
+7. **Known API families.** Some APIs serve many competitions and are named by
+   the publisher's page rather than fetched by it. When a page names a family's
+   base and parameters, the endpoint is built and verified like any other
+   candidate. The first family is UEFA: competition pages name
+   `https://match.uefa.com/` with `competitionId` and `seasonYear`, giving
+   `v5/matches` over a six-week window (the API returns about 22 KB a match).
+
+Fixture identity (step 4) in detail:
+
+- The share counts only parsed fixtures on days the competition has MatchForge
+  fixtures, so sparse coverage does not hide a match. Fifteen identical
+  fixtures are decisive on their own, because publishers spell clubs
+  differently ("GNK Dinamo" for Dinamo Zagreb).
+- The competition's name must share a distinctive word with the scope's name
+  or code, ignoring the publisher's own words and generic words (league, cup,
+  UEFA ...): "UEFA Europa League" never maps to "UEFA Nations League", while
+  "LaLiga" matches "La Liga" and the code `segunda` matches "Segunda División".
+- A feed whose identified fixtures fall in several competitions (more than 20%
+  elsewhere) is not mapped (`COMPETITION_MIXED_COMPETITIONS`).
+- Several candidates may parse; the best-ranked one whose fixtures identify the
+  scope's competition is used (`inspection.chosen_over` names a higher-ranked
+  candidate that belonged to another competition).
+
+Date-windowed API resources are re-centred on the day of each acquisition, with
+the window length unchanged, so a stored endpoint never drifts out of season. A
+`robots.txt` answered with any 4xx except 429 has no rules, and robots.txt
+redirects are followed across hosts (RFC 9309); page redirects to another host
+are still refused.
 
 Each inspection records `diagnosis.code`: `ACTIVATED`, `EXTRACTABLE`,
 `COMPETITION_<outcome>` (`TOO_FEW_FIXTURES`, `NO_MATCHING_COMPETITION`,

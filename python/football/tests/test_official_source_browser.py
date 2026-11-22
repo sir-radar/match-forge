@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from football.product import external_source_http
 from football.product import official_source_browser as browser
 from football.product.external_source_http import SourceAccessError
 
@@ -30,7 +31,7 @@ def test_requests_must_be_https_to_public_hosts(monkeypatch: pytest.MonkeyPatch)
             raise SourceAccessError("RESTRICTED_DESTINATION", "private")
         return resolved[host]
 
-    monkeypatch.setattr(browser.http, "_addresses", addresses)
+    monkeypatch.setattr(external_source_http, "_addresses", addresses)
     public = browser._PublicHosts()
     assert public("https://api.example.org/v1/matches")
     assert not public("http://api.example.org/v1/matches")

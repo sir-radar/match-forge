@@ -674,8 +674,9 @@ def inspect_scope(
         inspection: dict[str, Any] = {"checked_at": now.isoformat(), "url": scope["url"]}
         survey = _survey(scope, reader, inspection, browser)
         if survey.best is not None:
+            best = _choose(connection, scope, survey, inspection)
             status, reason_code, reason = _page_outcome(
-                connection, scope, survey.best, data_root, inspection
+                connection, scope, best, data_root, inspection
             )
         elif survey.readable is not None:
             status, reason_code, reason = _unparsed_outcome(scope, survey, data_root, inspection)
@@ -898,6 +899,34 @@ def _page_outcome(
     return "EXTRACTABLE", "ADAPTER_VERIFIED", f"{parsed} for {scope['competition_name']}."
 
 
+MAX_MAPPING_CANDIDATES = 4
+
+
+def _choose(
+    connection: Connection[Any], scope: dict[str, Any], survey: _Survey, inspection: dict[str, Any]
+) -> _Candidate:
+    """The best-ranked candidate whose fixtures identify the scope's competition.
+
+    A publisher's pages often reach several competitions' feeds (the men's
+    competition from a women's page). The candidate that parses most is used
+    unless a lower-ranked one is the right competition.
+    """
+    assert survey.best is not None
+    ordered = [
+        item for _rank, item in sorted(survey.ranked, key=lambda pair: pair[0], reverse=True)
+    ]
+    for candidate in ordered[:MAX_MAPPING_CANDIDATES]:
+        found, _evidence = repair.match_competition(
+            connection, scope, candidate.result.observations
+        )
+        wanted = scope["competition_id"]
+        if found is not None and (wanted is None or found["competition_id"] == str(wanted)):
+            if candidate is not survey.best:
+                inspection["chosen_over"] = survey.best.page.url
+            return candidate
+    return survey.best
+
+
 def _other_competition(
     connection: Connection[Any],
     scope: dict[str, Any],
@@ -1004,6 +1033,8 @@ class _Candidate:
 @dataclass
 class _Survey:
     best: _Candidate | None = None
+    # Every parsing candidate with its rank; the best one that maps is used.
+    ranked: list[tuple[tuple[int, int, int], _Candidate]] = field(default_factory=list)
     readable: Page | None = None
     readable_tried: dict[str, Any] = field(default_factory=dict)
     error: SourceAccessError | None = None
@@ -1073,6 +1104,8 @@ class _Walk:
         self.seen: set[str] = set()
         self.readers: dict[str, Callable[[str], Page]] = {}
         self.attempts: list[dict[str, Any]] = []
+        # Endpoints built from a publisher page: the page is their provenance.
+        self.referrers: dict[str, str] = {}
         self.survey = _Survey()
         self.ranked: tuple[int, int, int] | None = None
 
@@ -1099,15 +1132,29 @@ class _Walk:
         attempt: dict[str, Any] = {"url": url, "access": "OK", "depth": depth}
         if page.url != url:
             attempt["final_url"] = page.url
-        self.consider(page, depth, attempt)
+        self.consider(page, depth, attempt, referrer=self.referrers.get(url))
         self.attempts.append(attempt)
-        if depth < MAX_SURVEY_DEPTH and "html" in page.content_type:
-            links = repair.follow_links(self.scope, page.url, page.raw, self.domain, LINKS_PER_PAGE)
-            for link in links:
-                if link.url not in self.seen:
-                    self.sequence += 1
-                    self.survey.links += 1
-                    heapq.heappush(self.queue, (-link.score, self.sequence, link.url, depth + 1))
+        if "html" in page.content_type:
+            self.expand(page, depth)
+
+    def push(self, url: str, score: int, depth: int) -> None:
+        self.sequence += 1
+        heapq.heappush(self.queue, (-score, self.sequence, url, depth))
+
+    def expand(self, page: Page, depth: int) -> None:
+        """Queue the API endpoints a page names and, within the depth limit, its links."""
+        for endpoint in repair.family_endpoints(page.raw, datetime.now(UTC).date()):
+            if endpoint not in self.seen and endpoint not in self.referrers:
+                self.referrers[endpoint] = page.url
+                self.push(endpoint, 100, depth + 1)
+        if depth >= MAX_SURVEY_DEPTH:
+            return
+        for link in repair.follow_links(
+            self.scope, page.url, page.raw, self.domain, LINKS_PER_PAGE
+        ):
+            if link.url not in self.seen:
+                self.survey.links += 1
+                self.push(link.url, link.score, depth + 1)
 
     def browse(self, browser: Browser) -> None:
         """Render the best fixture routes; prefer replaying their APIs over the browser.
@@ -1203,11 +1250,13 @@ class _Walk:
             attempt["rejected"] = "The page names another gender or age group"
             return
         rank = (counts["results"], counts["fixtures"], -depth)
+        candidate = _Candidate(
+            page, adapter, settings, tried, result, depth, referrer, browser_page
+        )
+        self.survey.ranked.append((rank, candidate))
         if self.ranked is None or rank > self.ranked:
             self.ranked = rank
-            self.survey.best = _Candidate(
-                page, adapter, settings, tried, result, depth, referrer, browser_page
-            )
+            self.survey.best = candidate
 
 
 _MATCH_LIKE = re.compile(rb'"(?:home|away|visit)[A-Za-z_]*"\s*:', re.I)
@@ -1660,16 +1709,24 @@ def _fetch_resource(
 ) -> Page:
     """Read the scope's resource directly, or by rendering its page when it needs that."""
     if scope.get("acquisition_method") != "BROWSER":
-        return reader(scope["url"])(scope["url"])
+        url = repair.recenter(scope["url"], datetime.now(UTC).date())
+        return reader(url)(url)
     page_url = (scope.get("inspection") or {}).get("browser_page")
     if browser is None or not page_url:
         raise SourceAccessError("BROWSER_UNAVAILABLE", "This scope is read by rendering its page")
     wanted = urlsplit(scope["url"])
-    for document in browser(page_url):
-        found = urlsplit(document.url)
-        # The page may ask for a different date window each day; host and path identify the API.
-        if (found.hostname, found.path) == (wanted.hostname, wanted.path):
-            return Page(document.url, document.content_type, "", len(document.raw), 1, document.raw)
+    # The page may ask for a different date window each day, so host and path
+    # identify the API. One endpoint (GraphQL) can answer several queries; the
+    # match-shaped, largest answer is the match list.
+    found = [
+        document
+        for document in browser(page_url)
+        if (urlsplit(document.url).hostname, urlsplit(document.url).path)
+        == (wanted.hostname, wanted.path)
+    ]
+    if found:
+        best = max(found, key=lambda item: (_match_like(item.raw), len(item.raw)))
+        return Page(best.url, best.content_type, "", len(best.raw), 1, best.raw)
     raise SourceAccessError(
         "BROWSER_RESOURCE_MISSING", f"{page_url} no longer requests {wanted.path}"
     )

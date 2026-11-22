@@ -178,7 +178,9 @@ def _read(
         status, location, content_type, body = _request(url, extra_types)
         if status in _REDIRECTS and location:
             redirected = source_url(urljoin(url.geturl(), location))
-            if redirected.hostname != origin.hostname:
+            # RFC 9309 2.3.1.2: robots.txt redirects are followed, also to another
+            # host (each hop is still pinned to public addresses by _request).
+            if redirected.hostname != origin.hostname and not robots:
                 raise SourceAccessError(
                     "REDIRECT_REVIEW",
                     "Another hostname requires a separate source review",

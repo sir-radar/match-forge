@@ -381,6 +381,83 @@ def divisions(text: str) -> set[int]:
     return found
 
 
+_GENERIC = {
+    "uefa",
+    "fifa",
+    "afc",
+    "caf",
+    "concacaf",
+    "conmebol",
+    "ofc",
+    "the",
+    "of",
+    "de",
+    "la",
+    "le",
+    "fc",
+    "football",
+    "futbol",
+    "soccer",
+    "league",
+    "liga",
+    "cup",
+    "copa",
+    "pokal",
+    "coupe",
+    "championship",
+    "champions",
+    "women",
+    "womens",
+    "men",
+    "mens",
+    "competition",
+    "catalogue",
+    "national",
+    "senior",
+    "season",
+    "tournament",
+    "u17",
+    "u19",
+    "u20",
+    "u21",
+    "u23",
+}
+
+
+def _distinct(text: str) -> set[str]:
+    return {
+        token
+        for token in words(text)
+        if token not in _GENERIC and not token.isdigit() and len(token) > 1
+    }
+
+
+def names_agree(scope_name: str, competition_name: str) -> bool:
+    """False when both names have distinctive words and share none ("Europa" vs "Nations").
+
+    Spacing differs between publishers ("LaLiga" and "La Liga"), so a word may
+    also match inside the other name with its spaces removed.
+    """
+    left, right = _distinct(scope_name), _distinct(competition_name)
+    if not left or not right:
+        return True
+    joined_left, joined_right = "".join(words(scope_name)), "".join(words(competition_name))
+    return bool(
+        left & right
+        or any(token in joined_right for token in left if len(token) > 3)
+        or any(token in joined_left for token in right if len(token) > 3)
+    )
+
+
+def _competition_words(scope: Mapping[str, Any]) -> str:
+    """The scope name without its publisher's words ("APF competition catalogue" names none)."""
+    publisher = set(
+        words(f"{scope.get('publisher_code') or ''} {scope.get('publisher_name') or ''}")
+    )
+    text = f"{scope.get('name') or ''} {scope.get('scope_code') or ''}"
+    return " ".join(token for token in words(text) if token not in publisher)
+
+
 def compatible(scope: Mapping[str, Any], competition_name: str) -> bool:
     """A competition may be mapped only when its name has the scope's gender, age and division.
 
@@ -394,6 +471,8 @@ def compatible(scope: Mapping[str, Any], competition_name: str) -> bool:
         return False
     found_gender = gender(competition_name) or "MEN"
     if found_gender != (_scope_gender(scope) or "MEN"):
+        return False
+    if not names_agree(_competition_words(scope), competition_name):
         return False
     found_age, scope_age = age(competition_name), _scope_age(scope)
     if scope_age is None:
@@ -904,6 +983,7 @@ def parsed_fixtures(observations: Iterable[object]) -> list[Parsed]:
 
 
 MIXED_SHARE = 0.2
+STRONG_MATCHES = 15
 
 
 def match_competition(
@@ -942,7 +1022,9 @@ def match_competition(
     share = count / comparable if comparable else 0.0
     evidence |= {"matched": count, "comparable": comparable, "share": round(share, 3)}
     evidence["other_competitions"] = others
-    if count < MIN_FIXTURE_MATCHES or share < MIN_FIXTURE_SHARE:
+    # Many identical fixtures are decisive even when spelling differs for the rest
+    # ("GNK Dinamo" for Dinamo Zagreb); the ambiguity and mixed-feed checks still apply.
+    if count < MIN_FIXTURE_MATCHES or (share < MIN_FIXTURE_SHARE and count < STRONG_MATCHES):
         evidence["outcome"] = "WEAK_MATCH"
         return None, evidence
     if len(ranked) > 1 and ranked[1][1] >= AMBIGUOUS_SHARE * count:
@@ -977,7 +1059,11 @@ def _rank(
             ranked.append((competition, count, name, kind, country))
         else:
             rejected.append(
-                {"competition": name, "matched": count, "why": "gender, age or division differs"}
+                {
+                    "competition": name,
+                    "matched": count,
+                    "why": "gender, age, division or name differs",
+                }
             )
     return ranked, rejected
 
@@ -1024,10 +1110,27 @@ def _fixture_hits(
 # window (and page size) turns it into a season feed when the API allows it.
 SEASON_WINDOW = timedelta(days=240)
 MAX_PAGE_SIZE = 200
-_FROM_KEY = re.compile(r"(^|[^a-z])(from|start|since|gte|after|datefrom|startdate)([^a-z]|$)", re.I)
-_TO_KEY = re.compile(r"(^|[^a-z])(to|end|until|lte|before|dateto|enddate)([^a-z]|$)", re.I)
-_SIZE_KEY = re.compile(r"(^|[^a-z])(page\.?size|pagesize|per_?page|limit|size)([^a-z]|$)", re.I)
+_FROM_WORDS = {"from", "start", "since", "gte", "after"}
+_TO_WORDS = {"to", "end", "until", "lte", "before"}
 _DATE_VALUE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+
+
+def _key_words(key: str) -> set[str]:
+    """Words of a query parameter name: "fromDate", "match_date[gte]", "page.size"."""
+    return set(re.findall(r"[a-z]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", key).casefold()))
+
+
+def _from_key(key: str) -> bool:
+    return bool(_key_words(key) & _FROM_WORDS)
+
+
+def _to_key(key: str) -> bool:
+    return bool(_key_words(key) & _TO_WORDS) and not _from_key(key)
+
+
+def _size_key(key: str) -> bool:
+    found = _key_words(key)
+    return bool(found & {"size", "limit"}) or {"per", "page"} <= found
 
 
 def widen(url: str, today: date) -> str | None:
@@ -1038,14 +1141,92 @@ def widen(url: str, today: date) -> str | None:
     changed = False
     query = []
     for key, value in parse_qsl(parts.query, keep_blank_values=True):
-        if _DATE_VALUE.match(value) and (_FROM_KEY.search(key) or _TO_KEY.search(key)):
-            day = today - SEASON_WINDOW if _FROM_KEY.search(key) else today + SEASON_WINDOW
+        if _DATE_VALUE.match(value) and (_from_key(key) or _to_key(key)):
+            day = today - SEASON_WINDOW if _from_key(key) else today + SEASON_WINDOW
             value = day.isoformat() + value[10:]
             changed = True
-        elif _SIZE_KEY.search(key) and value.isdigit() and int(value) < MAX_PAGE_SIZE:
+        elif _size_key(key) and value.isdigit() and int(value) < MAX_PAGE_SIZE:
             value = str(MAX_PAGE_SIZE)
             changed = True
         query.append((key, value))
     if not changed:
         return None
     return parts._replace(query=urlencode(query, safe=":[]")).geturl()
+
+
+def recenter(url: str, today: date) -> str:
+    """The same date-windowed API call over a window of the same length around today.
+
+    A resource stored with absolute dates would drift out of season; each
+    acquisition reads the window around the day it runs.
+    """
+    from urllib.parse import parse_qsl, urlencode
+
+    parts = urlsplit(url)
+    pairs = parse_qsl(parts.query, keep_blank_values=True)
+    starts = [(i, v) for i, (k, v) in enumerate(pairs) if _DATE_VALUE.match(v) and _from_key(k)]
+    ends = [(i, v) for i, (k, v) in enumerate(pairs) if _DATE_VALUE.match(v) and _to_key(k)]
+    if len(starts) != 1 or len(ends) != 1:
+        return url
+    (first, start), (last, end) = starts[0], ends[0]
+    span = date.fromisoformat(end[:10]) - date.fromisoformat(start[:10])
+    if span.days < 0:
+        return url
+    begin = today - span // 2
+    pairs[first] = (pairs[first][0], (begin).isoformat() + start[10:])
+    pairs[last] = (pairs[last][0], (begin + span).isoformat() + end[10:])
+    return parts._replace(query=urlencode(pairs, safe=":[]")).geturl()
+
+
+@dataclass(frozen=True)
+class ApiFamily:
+    """A match API several publishers' pages name, with the parameters a page gives it.
+
+    A page that names ``base`` and every parameter yields the endpoint, which is
+    then read and verified like any other candidate.
+    """
+
+    base: str
+    template: str
+    parameters: Mapping[str, re.Pattern[bytes]]
+    window: timedelta
+
+
+API_FAMILIES = (
+    # UEFA competition pages name match.uefa.com with their competition and season.
+    ApiFamily(
+        base="https://match.uefa.com/",
+        template=(
+            "https://match.uefa.com/v5/matches?competitionId={competitionId}"
+            "&seasonYear={seasonYear}&fromDate={from}&toDate={to}&limit=200&offset=0&order=ASC"
+        ),
+        parameters={
+            "competitionId": re.compile(rb"competitionId\s*=\s*'(\d{1,5})'"),
+            "seasonYear": re.compile(rb"seasonYear(?:&quot;|\")\s*:\s*(\d{4})"),
+        },
+        # About 22 KB a match: a six-week window stays within the 2 MB read limit
+        # even in the busiest weeks of a league phase.
+        window=timedelta(days=21),
+    ),
+)
+
+
+def family_endpoints(raw: bytes, today: date) -> list[str]:
+    """Match API endpoints that known API families build from a publisher page."""
+    found = []
+    for family in API_FAMILIES:
+        if family.base.encode() not in raw:
+            continue
+        values: dict[str, str] = {}
+        for name, pattern in family.parameters.items():
+            match = pattern.search(raw)
+            if match is None:
+                break
+            values[name] = match[1].decode()
+        else:
+            values |= {
+                "from": (today - family.window).isoformat(),
+                "to": (today + family.window).isoformat(),
+            }
+            found.append(family.template.format(**values))
+    return found

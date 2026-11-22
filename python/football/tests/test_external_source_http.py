@@ -68,3 +68,24 @@ def test_a_rate_limited_robots_file_is_not_permission(monkeypatch: pytest.Monkey
     with pytest.raises(SourceAccessError) as raised:
         SourceReader("https://api.example.org/")("https://api.example.org/v2/matches")
     assert raised.value.code == "RATE_LIMITED"
+
+
+def test_a_robots_file_redirected_to_another_host_is_followed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def request(
+        url: object, extra_types: frozenset[str] = frozenset()
+    ) -> tuple[int, str, str, bytes]:
+        host, path = getattr(url, "hostname", ""), getattr(url, "path", "")
+        if (host, path) == ("api.example.org", "/robots.txt"):
+            return 301, "https://www.example.org/robots.txt", "text/html", b""
+        if path == "/robots.txt":
+            return 200, "", "text/plain", b"User-agent: *\nDisallow: /private\n"
+        return 200, "", "application/json", b"[]"
+
+    monkeypatch.setattr(http, "_request", request)
+    reader = SourceReader("https://api.example.org/")
+    assert reader("https://api.example.org/v5/matches").raw == b"[]"
+    with pytest.raises(SourceAccessError) as denied:
+        reader("https://api.example.org/private/x")
+    assert denied.value.code == "ROBOTS_DENIED"
