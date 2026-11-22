@@ -572,7 +572,9 @@ This is the one current delivery policy (owner decisions in Issues
 [#463](https://github.com/sir-radar/match-forge/issues/463)):
 
 1. The coding agent implements the change, runs the relevant local tests,
-   reports their real results and opens a PR.
+   reports their real results and opens a PR. Its body says `Closes #N` for each
+   Issue the PR completes and `Refs #N` for partial or evidence-gated work
+   ([Issue closure](docs/git-delivery.md#issue-closure)).
 2. The owner decides whether and when to merge, using GitHub's native
    **Merge pull request** button.
 3. The launchd release agent detects the merged commit and deploys it after its

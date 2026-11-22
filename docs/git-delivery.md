@@ -383,6 +383,36 @@ Rollback (owner, Settings → Rules → Rulesets): re-enable `MatchForge deliver
 controller` and add the `MatchForge Follow-Up Gate` status check back to
 `Protect main`. This re-creates the controller dependency.
 
+## Issue closure
+
+A source Issue closes when the PR that completes it merges into `main`
+([Issue #411](https://github.com/sir-radar/match-forge/issues/411)). GitHub does
+this natively; no controller, workflow or extra step is involved.
+
+- Write `Closes #N` (or `Fixes #N`, `Resolves #N`) for each Issue whose agreed
+  scope and acceptance criteria this PR completes. Repeat the keyword for each
+  Issue: `Closes #1, closes #2`. In `Closes #1 and #2` only #1 closes.
+- Write `Refs #N` for a partial step, an epic, an architecture decision, or an
+  Issue that still needs activation, deployment or operating evidence. State the
+  pending conditions next to it. `Refs`, `Tracks` and bare mentions never close
+  anything. Do not move core acceptance criteria to a follow-up to close early.
+- Never use a closing keyword for an Issue in another repository or for an
+  App-owned obligation Issue (`<!-- matchforge-follow-up:v1 … -->`). Those close
+  only with verified completion evidence through `scripts/pr_follow_ups.py`,
+  which reads and changes App-owned obligation Issues only.
+- After opening the PR, run `make issue-links-check PR=<number>` (or
+  `BODY=<file>` before opening). It prints which Issues close on merge and which
+  stay open, and fails on a missing, cross-repository or obligation link. It
+  never writes to GitHub.
+
+`make issue-closure-reconcile` is a bounded, rerunnable sweep of the most
+recent merged PRs (`LIMIT`, default 200). Without `APPLY=1` it only reports.
+With `APPLY=1` it closes an open Issue only when GitHub itself lists it as closed
+by a PR merged into `main` and the native close did not happen, adding one audit
+comment. It never reopens an Issue and skips one the owner reopened. Every
+other open Issue a merged PR mentions is reported with its reason for review.
+It uses the local `gh` login (or `GH_TOKEN`).
+
 ## Final handoff
 
 Report at minimum:
