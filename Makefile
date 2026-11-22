@@ -168,6 +168,16 @@ architecture-check:
 docs-check:
 	@python3 scripts/check_docs.py
 
+# Issue #411 (docs/git-delivery.md, "Issue closure"). Read-only unless APPLY=1.
+# make issue-links-check PR=<number> | BODY=<file>
+# make issue-closure-reconcile [LIMIT=200] [APPLY=1]
+.PHONY: issue-links-check issue-closure-reconcile
+issue-links-check:
+	@test -n "$(PR)$(BODY)" || { echo 'Set PR=<number> or BODY=<file>'; exit 2; }
+	@$(TOOL_ENV); uv run --locked python -m scripts.issue_closure check $(if $(PR),--pr "$(PR)",--body-file "$(BODY)")
+issue-closure-reconcile:
+	@$(TOOL_ENV); uv run --locked python -m scripts.issue_closure reconcile $(if $(LIMIT),--limit "$(LIMIT)") $(if $(APPLY),--apply)
+
 # GitHub-hosted CI switch (docs/ci.md, "Hosted CI switch"). Local verification,
 # self-review, App checks and owner approvals stay on in every mode.
 CI_WINDOW_STATE ?= $(SHARED_LOCAL)/ci-window

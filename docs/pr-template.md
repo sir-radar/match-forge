@@ -18,6 +18,10 @@ Reference, where available:
 - bug/reproduction;
 - architecture requirement.
 
+Link the source Issue with `Closes #N` when this PR completes it, or `Refs #N`
+with the pending conditions when it does not
+([Issue closure](git-delivery.md#issue-closure)).
+
 ## What Changed
 
 Group by responsibility, not just filenames.
