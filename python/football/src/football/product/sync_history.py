@@ -20,6 +20,7 @@ from football.product.api_football import (
 from football.product.domain import (
     MINIMUM_HISTORY_MATCHES,
 )
+from football.product.fixture_same_event import resolve_new_fixtures
 from football.product.football_data_org import (
     FootballDataOrgError,
 )
@@ -640,7 +641,10 @@ class ProductHistoryMixin(ProductStorageMixin, ProductResponseMixin):
                 WHERE football.product_fixtures.status <> 'FINISHED'
                    OR football.product_fixtures.home_score IS NULL
                    OR football.product_fixtures.away_score IS NULL
+                RETURNING fixture_id
                 """,
                 (observed_at, from_date, through_date),
             )
-            return updated + cursor.rowcount
+            stored = [row[0] for row in cursor.fetchall()]
+        resolve_new_fixtures(self.connection, stored)
+        return updated + len(stored)
