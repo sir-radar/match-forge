@@ -257,6 +257,9 @@ database, not the operating one. A worktree whose `.env` already sets its own
 ports declares `MATCHFORGE_DEV_ISOLATED=true` and keeps them. A worktree can
 never claim the reserved name, a name written in `.env` is ignored, and
 `make clean` (or any `down --volumes`) is refused for the operating project.
+Worktree stacks also load `compose.worktree.yaml` (slower idle healthchecks).
+A stack idle for five hours is stopped automatically
+([idle worktree services](docs/operations/storage-lifecycle.md#idle-worktree-services)).
 Worktrees created before this change still carry the old `compose.yaml`; merge
 `main` into them before running Docker Compose there.
 

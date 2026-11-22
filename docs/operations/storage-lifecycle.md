@@ -375,6 +375,34 @@ request's branch and final commit. Then:
 - Worktree removal is blocked when it overlaps the operating data root or a
   policy `protected_paths` entry.
 
+#### Idle worktree services
+
+A running Compose service blocks worktree removal, and before Issue #468 nothing
+stopped one: stacks stayed up for days and filled swap on the 16 GB host. After
+each cycle the release-agent supervisor runs `scripts/worktree_services.py reap`,
+at most every 15 minutes. It runs only `docker stop`. Containers, volumes and
+the worktree stay, and `./scripts/compose.sh up -d --wait` brings the stack
+back. Once a stack is stopped, the five-hour check above can remove its merged
+worktree.
+
+It selects only `mf-wt-…` projects whose name equals the one derived from the
+working directory Compose recorded. The operating project, release rehearsal
+containers and CI projects are never selected. A stack is stopped when it was
+seen at least twice and nothing used it for the policy's `inactivity_seconds`
+(never under five hours). Use means any of these: an open PostgreSQL client
+session, a process working in or naming the worktree, a container start, a
+change to HEAD or the reflog, a newer file, or a change in PostgreSQL's
+inserted, updated or deleted row counters. A database that cannot be read keeps
+the stack running. Use is checked again just before the stop, and at most ten
+stacks are stopped per run. Decisions are appended to
+`.local/worktree-services/events.jsonl`. `python -m scripts.worktree_services audit`
+prints the evidence and decision for every stack without changing anything.
+
+Worktree stacks also load `compose.worktree.yaml`. It checks health every 30
+seconds instead of every 2, with a 1-second start interval so `up --wait` stays
+fast. The operating stack keeps `compose.yaml` unchanged, so this never
+recreates its containers.
+
 Temporary dumps in the primary checkout belong to a pull request by name: a
 directory directly in `.local/tmp/` named `pr-<number>`, `pr-<number>-<purpose>`
 or exactly the task branch with `/` replaced by `-` (for example
