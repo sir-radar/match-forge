@@ -63,6 +63,14 @@ Each fixture, and each external prediction with a canonical fixture, carries a n
 pagination. The fixture explorer filters its loaded day locally and remembers the choice
 in browser storage; the field is context only and never a forecast input.
 
+### International break reminder
+
+`GET /v1/international-break?timezone=<DISPLAY_TIME_ZONE>` returns the FIFA men's
+calendar state and, on a qualifying return weekend, a `reminder` with its window ID,
+dates, `expires_at` and the returning men's leagues. The Matches page renders it in
+its own Suspense boundary and keys dismissal on the window ID. Rules:
+[international break reminder](../operations/international-break-reminder.md).
+
 ### Implemented live match extension
 
 `GET /v1/fixtures` accepts `date=YYYY-MM-DD` and an optional IANA `timezone`.
