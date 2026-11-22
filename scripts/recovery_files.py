@@ -236,6 +236,8 @@ def _require_classified_columns(connection: Connection[Any]) -> None:
         ("product_history_sync_attempts", "last_resolution_path"),  # Inline decision history.
         ("product_sync_runs", "log_path"),  # Diagnostic stream; authoritative state is in the DB.
         ("product_model_evaluations", "report_uri"),
+        # Discovery cache pointer: a missing file is looked up again, so not a dependency.
+        ("official_source_discovery_lookups", "evidence_path"),
         # Dispositions copy the path of the registration they name; not a dependency.
         ("recovery_scope_retirements", "registered_path"),
         ("source_manifest_corrections", "registered_path"),
