@@ -28,6 +28,20 @@ export UV_CACHE_DIR := $(or $(MATCHFORGE_CACHE_ROOT),$(SHARED_LOCAL))/uv-cache
 	services-stop services-start services-status \
 	github-controller-start github-controller-stop github-controller-restart github-controller-status github-controller-logs
 
+.PHONY: help
+help:
+	@printf '%s\n' \
+	  'Owner delivery commands (docs/ci.md, "Autonomous PR delivery"):' \
+	  '  make owner-approve PR=<n>        sign approval of an exact high-risk review (does not merge)' \
+	  '  make owner-merge PR=<n>          merge one eligible PR now, independently of the controller' \
+	  '                                   schedule and pause; same gates; owner SSH key required' \
+	  '  make owner-merge-status PR=<n>   read-only: GitHub merge outcome, audit record, deployment' \
+	  '  make owner-auth-status           owner gate for every open PR' \
+	  '  make github-controller-status    controller health, pin and per-PR freshness' \
+	  '  make services-status             API, web, release agent and controller' \
+	  'If GitHub is unreachable nothing can merge: owner-merge reports GITHUB_UNREACHABLE or' \
+	  'OUTCOME_UNKNOWN and never resends a write before GitHub shows its outcome.'
+
 bootstrap:
 	./scripts/bootstrap.sh
 
@@ -232,6 +246,18 @@ owner-auth-rollback:
 	@$(OWNER_SETUP) rollback
 owner-sign-enrollment:
 	@$(OWNER_CLI) sign-enrollment
+
+# Owner manual merge fallback (Issue #434; docs/ci.md, "Owner manual merge").
+# Merges one eligible PR now, independently of the controller's schedule and
+# global pause, under the same gates. Needs the owner's terminal and SSH key.
+OWNER_MERGE := $(TOOL_ENV); uv run --locked python -m scripts.pr_owner_merge \
+	--state "$(SHARED_LOCAL)/pr-delivery" --release-state "$(SHARED_LOCAL)/release-agent/state.json" \
+	--primary "$(patsubst %/,%,$(dir $(SHARED_LOCAL)))" \
+	$(if $(wildcard $(CI_WINDOW_STATE)),--ci-window "$(CI_WINDOW_STATE)") $(if $(WAIT),--wait "$(WAIT)")
+.PHONY: owner-merge owner-merge-status
+owner-merge owner-merge-status:
+	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
+	@$(OWNER_MERGE) $(if $(filter owner-merge-status,$@),status,merge) "$(PR)"
 
 project-status-check:
 	@$(TOOL_ENV); uv run python -m football.project_status docs/project-status.json

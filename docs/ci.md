@@ -392,6 +392,85 @@ or an earlier forced stop leaves a merge outcome uncertain, use the existing
 global pause and inspect the PR merge result and GitHub main before resuming.
 Never manually repeat an uncertain merge or remove a held lock file.
 
+### Owner manual merge
+
+Automatic merge stays the default. When the controller is delayed, paused,
+stalled or defective, the owner can merge one eligible PR now from their
+own terminal, without the controller loop and without an AI agent:
+
+```sh
+make owner-merge PR=429
+make owner-merge-status PR=429
+```
+
+`owner-merge` reads the PR, live main, rules and evidence from GitHub with
+the delivery App's read token. It evaluates them with the controller's own
+`Controller.evaluate` and `Controller.ready`. It prints the PR title, exact
+head and main SHAs, risk, review and assessment, CI mode, owner
+authorization, follow-ups, mergeability, the `MatchForge Follow-Up Gate`
+and `MatchForge Owner Authorization` checks, changed files, migrations and
+autonomous-mode health. After you type `merge <n>`, it asks for an SSH
+signature over the PR, head, main and a five-minute expiry. The signature
+uses the pinned owner key and the same custody checks as `owner-approve`:
+passphrase or hardware touch, not loaded in `ssh-agent`, refused in a
+coding-agent environment. It then re-reads everything and sends one
+conditional merge (`sha` = reviewed head, merge commit) with the delivery
+App. GitHub's ruleset admits only that App for PR merges. **Approve** and
+**Merge** are separate. `owner-approve` never merges, and `owner-merge`
+never approves: a high-risk PR still needs its owner approval first.
+
+Only the global `pause` file and the repository auto-merge switch are
+ignored, because they control autonomous delivery. Everything else applies
+unchanged, including the ruleset, required checks, `matchforge:pause`, the
+current review, follow-ups, owner approval and the CI mode. In
+`CI_NONBLOCKING` the signed policy and its expiry are rechecked before the
+write. There is no override. A blocked merge reports the exact blocker,
+and the remedy is the normal one: refresh the review, update the branch,
+approve, finish the follow-up, or wait for CI.
+
+The command uses a private Git mirror and an owner-merge lease, so a CLI
+merge and a second request cannot both write. It waits up to 30 seconds
+for the controller's reconciliation lock and then proceeds without it.
+GitHub's exact-head condition already prevents a double merge, and a
+running controller keeps processing other PRs. Stopping launchd is not
+needed.
+
+| Result | Meaning and next step |
+| --- | --- |
+| `MERGED` / `ALREADY_MERGED` | GitHub main contains the head. It shows the merge SHA and merger, then follows deployment. |
+| `DEPLOYMENT_PENDING` / `DEPLOYED` / `DEPLOYMENT_FAILED` | Read from the release agent's record for that exact SHA. `DEPLOYED` needs it serving that SHA. |
+| `POLICY_BLOCKED` | A gate failed or GitHub refused (405/422). The blocker is named. Nothing merged. |
+| `CONFLICT` / `STALE_HEAD` | Repair conflicts, or rerun after the head or main moved. A signed intent never carries over. |
+| `GITHUB_UNREACHABLE` | Reads failed or were rate-limited before any write. Nothing merged. Rerun when GitHub answers. |
+| `OUTCOME_UNKNOWN` | The write was sent and its answer was lost. Nothing is resent. A rerun first asks GitHub whether that exact head merged. |
+| `IN_PROGRESS` | Another owner merge holds the lease. |
+
+GitHub cannot be merged to while it is unreachable, and nothing is queued
+offline. Every attempt is journaled to `owner-merge/` in the delivery state
+before the write, with `audit.jsonl` holding the owner identity, method,
+head, base, CI mode, authorization and outcome. `owner-merge-status`
+combines that record, GitHub's merge state, the release record and local
+main sync. Never merge by hand in the GitHub UI after `OUTCOME_UNKNOWN`.
+Run the status command first.
+
+After `MERGED` the release agent deploys the merge commit as usual, with
+backup, migration classification, preflights and probes. The command
+watches its record for up to 15 minutes (`WAIT=<seconds>`). A failed or
+stalled release does not undo the merge. Follow
+[Automated releases](operations/rollback-policy.md#automated-releases) and
+check with `make services-status`. If the controller's lock was free, the
+command also fast-forwards the primary `main` through the governed sync. A
+divergent or dirty primary reports `BLOCKED` and leaves the merge intact.
+Repair it as in [Local main synchronization](git-delivery.md#local-main-synchronization).
+
+Admin → Approvals has no **Merge now** button yet. Use the CLI. It needs
+only the delivery state, `gh`-free App credentials and your SSH key, so it
+works when Admin or passkeys do not. The trust boundary is the one
+described under [Trust boundary](#trust-boundary). The delivery App key is
+agent-reachable, so the signature is an owner-presence and audit control,
+while GitHub's rules and the Owner Authorization check remain the
+enforcement.
+
 ### Synchronize the primary checkout
 
 After a successful controller merge, the service attempts sync in that same
@@ -617,6 +696,8 @@ on a two-minute challenge bound to the scope and a single-use nonce.
   `make owner-auth-setup ACTIVATE=1` after repair. After restoring an older
   database snapshot, rotate `owner_handle` and re-enroll before activation.
 - For the global pause and in-flight merges, see [Pause and recover](#pause-and-recover).
+- Approved, but the controller is stalled or paused: run
+  `make owner-merge PR=<number>` ([Owner manual merge](#owner-manual-merge)).
 
 The verifier is pinned in the Python lockfile. Its transaction and
 relying-party checks follow the [WebAuthn specification](https://www.w3.org/TR/webauthn-3/),
