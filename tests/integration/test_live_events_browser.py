@@ -2,6 +2,7 @@
 
 import json
 import os
+import socket
 import statistics
 import subprocess
 import threading
@@ -17,11 +18,19 @@ import psycopg
 import pytest
 
 from tests.integration import test_live_context as live
-from tests.integration.test_remediation_browser import browser_addresses
 from tests.integration.test_team_identity_correction import isolated_database
 
 ROUNDS = int(os.environ.get("MATCHFORGE_LIVE_EVENTS_ROUNDS", "5"))
 RUN = "00000000-0000-4000-8000-0000000000e4"
+
+
+def browser_addresses() -> tuple[str, str]:
+    """Fixed loopback addresses, so the API can restart on the same port."""
+    # Hold both sockets until the kernel has assigned distinct loopback ports.
+    with socket.socket() as api, socket.socket() as web:
+        api.bind(("127.0.0.1", 0))
+        web.bind(("127.0.0.1", 0))
+        return f"127.0.0.1:{api.getsockname()[1]}", str(web.getsockname()[1])
 
 
 class Api:
