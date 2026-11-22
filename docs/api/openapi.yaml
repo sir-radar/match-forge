@@ -1067,7 +1067,7 @@ paths:
         - { name: publisher, in: path, required: true, schema: { type: string, pattern: '^[a-z][a-z0-9_]{0,62}$' } }
         - { name: scope, in: path, required: true, schema: { type: string, pattern: '^[a-z][a-z0-9_]{0,62}$' } }
       responses:
-        '200': { description: '{scope, history {inspection, events (latest 50), snapshots (latest 20), extractions (latest 20: extraction_id, snapshot_id, adapter, extraction_version, kickoff_timezone, run_id, records_seen, fixtures, results, exact_kickoffs, date_only_kickoffs, finding_counts, extracted_at), runs (latest 20)}}' }
+        '200': { description: '{scope, history {inspection, events (latest 50), snapshots (latest 20), extractions (latest 20: extraction_id, snapshot_id, adapter, extraction_version, kickoff_timezone, run_id, records_seen, fixtures, results, exact_kickoffs, date_only_kickoffs, finding_counts, extracted_at), results (latest 50 official result decisions: decision_id, snapshot_id, fixture_id, outcome RECOVER|CORRECT|CONFIRMED|HELD|AMBIGUOUS|UNMATCHED|STALE|BASIS_MISMATCH|NOT_APPLICABLE, official_home, official_away, score_basis, canonical_status, canonical_home, canonical_away, reason, home_team, away_team, decided_at, applied_at), result_counts {outcome: count}, runs (latest 20)}}' }
         '404': { description: Official source not found }
   /v1/admin/official-sources/proposals:
     post:

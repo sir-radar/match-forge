@@ -438,6 +438,18 @@ func (application *App) officialSourceDetail(response http.ResponseWriter, reque
 			JOIN football.official_source_snapshots o USING (snapshot_id)
 			WHERE o.publisher_code=$1 AND o.scope_code=$2
 			ORDER BY x.extracted_at DESC LIMIT 20) x), '[]'),
+		'results', COALESCE((SELECT jsonb_agg(d ORDER BY decided_at DESC) FROM (
+			SELECT d.decision_id, d.snapshot_id, d.fixture_id, d.outcome, d.official_home,
+			       d.official_away, d.score_basis, d.canonical_status, d.canonical_home,
+			       d.canonical_away, d.reason, d.evidence->>'home' AS home_team,
+			       d.evidence->>'away' AS away_team, d.decided_at, a.applied_at
+			FROM football.official_result_decisions d
+			LEFT JOIN football.official_result_applications a USING (decision_id)
+			WHERE d.publisher_code=$1 AND d.scope_code=$2
+			ORDER BY d.decided_at DESC LIMIT 50) d), '[]'),
+		'result_counts', COALESCE((SELECT jsonb_object_agg(outcome, n) FROM (
+			SELECT outcome, count(*) AS n FROM football.official_result_decisions
+			WHERE publisher_code=$1 AND scope_code=$2 GROUP BY outcome) c), '{}'),
 		'runs', COALESCE((SELECT jsonb_agg(r ORDER BY requested_at DESC) FROM (
 			SELECT run_id, status, requested_at, started_at, finished_at, parameters, summary, error_message
 			FROM football.product_sync_runs WHERE sync_type='OFFICIAL_SOURCES'

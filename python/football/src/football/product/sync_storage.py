@@ -17,6 +17,7 @@ from football.product.api_football import (
     fixture_status,
     inferred_division,
 )
+from football.product.derived_standings import calculate_standings
 from football.product.domain import (
     fixture_identity,
     stable_id,
@@ -34,7 +35,6 @@ from football.product.sync_support import (
     FALLBACK_PROVIDER_CODE,
     PROVIDER_CODE,
     _api_football_score_basis,
-    _empty_standing,
     _football_data_fixture_season,
     _football_data_score_basis,
     _football_data_status,
@@ -154,101 +154,12 @@ class ProductStorageMixin(ProductIdentityMixin):
 
     def _calculate_standings(self, competition_id: UUID, season: int, observed_at: datetime) -> int:
         """Fall back to completed results when provider standings are unavailable."""
-        season_id = stable_id("season", competition_id, season)
-        with self.connection.cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT history.home_team_id, history.away_team_id,
-                       history.home_goals, history.away_goals
-                FROM football.product_eligible_match_history history
-                JOIN football.matches m ON m.id = history.fixture_id
-                WHERE history.competition_id = %s AND m.season_id = %s
-                  AND history.known_at <= %s
-                ORDER BY history.kickoff_at, history.fixture_id
-                """,
-                (competition_id, season_id, observed_at),
-            )
-            matches = cursor.fetchall()
-        if not matches:
-            return 0
-        table: dict[UUID, dict[str, int]] = {}
-        for home_id, away_id, home_goals, away_goals in matches:
-            home = table.setdefault(home_id, _empty_standing())
-            away = table.setdefault(away_id, _empty_standing())
-            home["played"] += 1
-            away["played"] += 1
-            home["goals_for"] += home_goals
-            home["goals_against"] += away_goals
-            away["goals_for"] += away_goals
-            away["goals_against"] += home_goals
-            if home_goals > away_goals:
-                home["won"] += 1
-                home["points"] += 3
-                away["lost"] += 1
-            elif away_goals > home_goals:
-                away["won"] += 1
-                away["points"] += 3
-                home["lost"] += 1
-            else:
-                home["drawn"] += 1
-                away["drawn"] += 1
-                home["points"] += 1
-                away["points"] += 1
-        ranked = sorted(
-            table.items(),
-            key=lambda item: (
-                -item[1]["points"],
-                -(item[1]["goals_for"] - item[1]["goals_against"]),
-                -item[1]["goals_for"],
-                str(item[0]),
-            ),
+        return calculate_standings(
+            self.connection,
+            competition_id,
+            stable_id("season", competition_id, season),
+            observed_at,
         )
-        self._reset_standings(competition_id)
-        with self.connection.cursor() as cursor:
-            for position, (team_id, row) in enumerate(ranked, start=1):
-                cursor.execute(
-                    """
-                    INSERT INTO football.product_standings (
-                        competition_id, team_id, position, played, won, drawn, lost,
-                        goals_for, goals_against, goal_difference, points,
-                        source_provider_code, updated_at
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                        'matchforge_results', %s)
-                    ON CONFLICT (competition_id, team_id) DO UPDATE SET
-                        position = EXCLUDED.position, played = EXCLUDED.played,
-                        won = EXCLUDED.won, drawn = EXCLUDED.drawn, lost = EXCLUDED.lost,
-                        goals_for = EXCLUDED.goals_for, goals_against = EXCLUDED.goals_against,
-                        goal_difference = EXCLUDED.goal_difference, points = EXCLUDED.points,
-                        source_provider_code = EXCLUDED.source_provider_code,
-                        updated_at = EXCLUDED.updated_at
-                    """,
-                    (
-                        competition_id,
-                        team_id,
-                        position,
-                        row["played"],
-                        row["won"],
-                        row["drawn"],
-                        row["lost"],
-                        row["goals_for"],
-                        row["goals_against"],
-                        row["goals_for"] - row["goals_against"],
-                        row["points"],
-                        observed_at,
-                    ),
-                )
-            cursor.execute(
-                """
-                UPDATE football.product_competitions
-                SET standings_available = true,
-                    source_roles = jsonb_set(source_roles, '{standings}',
-                        '["api_football", "matchforge_results"]'::jsonb),
-                    updated_at = %s
-                WHERE competition_id = %s
-                """,
-                (observed_at, competition_id),
-            )
-        return len(ranked)
 
     def _store_fixtures(
         self, rows: Sequence[Mapping[str, Any]], snapshot_id: UUID, observed_at: datetime

@@ -98,4 +98,5 @@ critical tests/integration/test_migration_20261121032855.py
 critical tests/integration/test_migration_20261121200007.py
 critical tests/integration/test_migration_20261122004939.py
 critical tests/integration/test_migration_20261122010141.py
+critical tests/integration/test_migration_20261122024430.py
 feature tests/integration/test_official_sources.py

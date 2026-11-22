@@ -181,6 +181,14 @@ async function ScopeDetail({ id }: { id: string }) {
           {Object.keys(item.finding_counts).length > 0 && ` · ${Object.entries(item.finding_counts).map(([rule, count]) => `${rule.replace(/^MF_NORM_/, "")} ${count}`).join(", ")}`}
           {" "}· snapshot <code>{item.snapshot_id.slice(0, 8)}</code></li>)}</ul>}
     </details>
+    <details><summary className="min-h-11 cursor-pointer py-2">Official results ({Object.entries(history.result_counts).map(([outcome, count]) => `${count} ${outcome.toLowerCase().replaceAll("_", " ")}`).join(", ") || "none"})</summary>
+      {!history.results.length ? <p className="mf-muted">No official results reconciled yet.</p> :
+        <ul className="grid gap-1 text-sm">{history.results.map((item) => <li key={item.decision_id}>
+          {when(item.decided_at)} · <strong>{item.outcome}</strong> · {item.home_team} {item.official_home}–{item.official_away} {item.away_team}
+          {item.canonical_status && ` · MatchForge ${item.canonical_status.toLowerCase()}${item.canonical_home === null ? "" : ` ${item.canonical_home}–${item.canonical_away}`}`}
+          {" "}· {item.reason}{item.applied_at ? ` · applied ${when(item.applied_at)}` : ""}
+          {item.fixture_id && <> · <code>{item.fixture_id.slice(0, 8)}</code></>}</li>)}</ul>}
+    </details>
     <details><summary className="min-h-11 cursor-pointer py-2">Runs ({history.runs.length})</summary>
       <ul className="grid gap-1 text-sm">{history.runs.map((run) => <li key={run.run_id}>
         {when(run.requested_at)} · {String(run.parameters.source_operation ?? "")} · {run.status.toLowerCase()}

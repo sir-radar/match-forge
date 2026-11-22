@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit
 
+import psycopg
 from psycopg import Connection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -419,8 +420,9 @@ def _reconcile_scope(
 def _scope(connection: Connection[Any], publisher: str, scope: str) -> dict[str, Any]:
     with connection.cursor(row_factory=dict_row) as cursor:
         row = cursor.execute(
-            """SELECT s.*, c.name AS competition_name
+            """SELECT s.*, c.name AS competition_name, p.publisher_name
                FROM football.official_source_scopes s
+               JOIN football.official_source_publishers p USING (publisher_code)
                LEFT JOIN football.product_competitions c USING (competition_id)
                WHERE s.publisher_code=%s AND s.scope_code=%s FOR UPDATE OF s""",
             (publisher, scope),
@@ -906,6 +908,35 @@ def sync_scope(
     to_date: date | None = None,
     reader: Callable[[str], Callable[[str], Page]] = official_reader,
 ) -> dict[str, Any]:
+    """Acquire one admitted scope, then reconcile its official results."""
+    summary = _acquire_scope(
+        connection,
+        publisher,
+        scope_code,
+        data_root,
+        run_id=run_id,
+        scheduled=scheduled,
+        from_date=from_date,
+        to_date=to_date,
+        reader=reader,
+    )
+    if summary.get("status") == "FAILED" or "snapshot" not in summary:
+        return summary
+    return _with_results(connection, summary, publisher, scope_code, data_root)
+
+
+def _acquire_scope(
+    connection: Connection[Any],
+    publisher: str,
+    scope_code: str,
+    data_root: Path,
+    *,
+    run_id: str | None,
+    scheduled: bool,
+    from_date: date | None = None,
+    to_date: date | None = None,
+    reader: Callable[[str], Callable[[str], Page]] = official_reader,
+) -> dict[str, Any]:
     """Acquire one admitted scope. Identical bytes are recorded once."""
     summary: dict[str, Any] = {
         "operation": "sync",
@@ -1051,7 +1082,88 @@ def sync_scope(
     }
 
 
+def reconcile_results(
+    connection: Connection[Any], publisher: str, scope_code: str, data_root: Path
+) -> dict[str, Any]:
+    """Reconcile the scope's latest official snapshot with canonical results (G2).
+
+    Decisions are always recorded; RECOVER and CORRECT apply only while
+    canonical_writes() allows it. See football.product.official_results.
+    """
+    from football.product.official_results import reconcile_scope
+
+    with connection.transaction():
+        scope = _scope(connection, publisher, scope_code)
+    adapter = ADAPTERS.get(scope["adapter"] or "")
+    if scope["status"] not in _RUNNABLE or adapter is None:
+        return {"skipped": f"{publisher}/{scope_code} is {scope['status']}"}
+
+    def parse(raw: bytes, snapshot: dict[str, Any]) -> tuple[list[object], str]:
+        result = adapter.parse(
+            raw,
+            publisher=publisher,
+            competition=_source_competition(scope),
+            season=scope.get("season_label"),
+            kickoff_timezone=scope.get("kickoff_timezone"),
+            options=_options(scope, snapshot["url"]),
+        )
+        with connection.transaction():
+            extraction, _new = _record_extraction(
+                connection,
+                str(snapshot["snapshot_id"]),
+                adapter,
+                scope.get("kickoff_timezone"),
+                result,
+                None,
+                settings_digest(scope),
+            )
+        return list(result.observations), extraction
+
+    allowed = canonical_writes()["status"] == "ALLOWED"
+    return reconcile_scope(connection, scope, data_root, parse=parse, allowed=allowed)
+
+
+def _with_results(
+    connection: Connection[Any],
+    summary: dict[str, Any],
+    publisher: str,
+    scope_code: str,
+    data_root: Path,
+) -> dict[str, Any]:
+    """Add result reconciliation to an acquisition summary; a failure is reported, not raised."""
+    try:
+        results = reconcile_results(connection, publisher, scope_code, data_root)
+    except (ValueError, OSError, psycopg.Error) as error:
+        _event(
+            connection,
+            publisher,
+            scope_code,
+            "RESULT_RECONCILIATION_FAILED",
+            f"Official result reconciliation failed: {error}",
+        )
+        return summary | {
+            "status": "COMPLETED_WITH_ERRORS",
+            "official_results": {"error": str(error)},
+        }
+    return summary | {"official_results": results}
+
+
 def reparse_scope(
+    connection: Connection[Any],
+    publisher: str,
+    scope_code: str,
+    data_root: Path,
+    *,
+    run_id: str | None,
+) -> dict[str, Any]:
+    """Re-extract retained snapshots, then reconcile the latest one's results."""
+    summary = _reextract_scope(connection, publisher, scope_code, data_root, run_id=run_id)
+    if not summary.get("snapshots"):
+        return summary
+    return _with_results(connection, summary, publisher, scope_code, data_root)
+
+
+def _reextract_scope(
     connection: Connection[Any],
     publisher: str,
     scope_code: str,
