@@ -51,9 +51,15 @@ export type OfficialExtraction = {
   run_id: string | null; fixtures: number; results: number; exact_kickoffs: number; date_only_kickoffs: number;
   finding_counts: Record<string, number>; extracted_at: string;
 };
+export type OfficialResultDecision = {
+  decision_id: string; fixture_id: string | null; outcome: string; official_home: number | null; official_away: number | null;
+  canonical_status: string | null; canonical_home: number | null; canonical_away: number | null; reason: string;
+  home_team: string | null; away_team: string | null; decided_at: string; applied_at: string | null;
+};
 export type OfficialDetail = {
   scope: OfficialScope;
-  history: { inspection: Record<string, unknown> | null; events: OfficialEvent[]; snapshots: OfficialSnapshot[]; extractions: OfficialExtraction[]; runs: Array<OfficialRun & { parameters: Record<string, unknown>; summary: Record<string, unknown> }> };
+  history: { inspection: Record<string, unknown> | null; events: OfficialEvent[]; snapshots: OfficialSnapshot[]; extractions: OfficialExtraction[];
+    results: OfficialResultDecision[]; result_counts: Record<string, number>; runs: Array<OfficialRun & { parameters: Record<string, unknown>; summary: Record<string, unknown> }> };
 };
 
 function object(value: unknown, field: string): Record<string, unknown> {
@@ -144,6 +150,22 @@ function parseTimezoneEvidence(value: unknown): OfficialTimezoneEvidence | null 
   };
 }
 
+function nullableScore(value: unknown, field: string): number | null {
+  return value === null || value === undefined ? null : integer(value, field);
+}
+
+function parseResultDecision(value: unknown): OfficialResultDecision {
+  const item = object(value, "result decision");
+  return {
+    decision_id: text(item.decision_id, "decision_id"), fixture_id: nullableText(item.fixture_id, "fixture_id"),
+    outcome: text(item.outcome, "outcome"), official_home: nullableScore(item.official_home, "official_home"),
+    official_away: nullableScore(item.official_away, "official_away"), canonical_status: nullableText(item.canonical_status, "canonical_status"),
+    canonical_home: nullableScore(item.canonical_home, "canonical_home"), canonical_away: nullableScore(item.canonical_away, "canonical_away"),
+    reason: text(item.reason, "reason"), home_team: nullableText(item.home_team, "home_team"), away_team: nullableText(item.away_team, "away_team"),
+    decided_at: text(item.decided_at, "decided_at"), applied_at: nullableText(item.applied_at, "applied_at"),
+  };
+}
+
 function parseExtraction(value: unknown): OfficialExtraction {
   const item = object(value, "extraction");
   const counts = object(item.finding_counts ?? {}, "finding_counts");
@@ -219,6 +241,10 @@ export function parseOfficialDetail(value: unknown): OfficialDetail {
       }),
       // Older API builds have no extractions; treat a missing list as empty.
       extractions: history.extractions === undefined ? [] : list(history.extractions, "extractions", parseExtraction),
+      // Older API builds have no official result decisions.
+      results: history.results === undefined ? [] : list(history.results, "results", parseResultDecision),
+      result_counts: history.result_counts === undefined ? {} : Object.fromEntries(
+        Object.entries(object(history.result_counts, "result_counts")).map(([key, count]) => [key, integer(count, `result_counts.${key}`)])),
       runs: list(history.runs, "runs", (item) => {
         const run = object(item, "run");
         return { ...parseRun(run), parameters: object(run.parameters, "parameters"), summary: object(run.summary ?? {}, "summary") };

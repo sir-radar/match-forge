@@ -147,6 +147,35 @@ independent G1 technical acceptance, disposable restoration and replay
 verification, and an explicitly authorized operating canary. Fixtures awaiting
 Admin review are never canaries.
 
+#### Official result writer
+
+`football.product.official_results` implements G2 for admitted official
+scopes. After each acquisition or re-extraction it reconciles the scope's latest
+retained snapshot:
+
+| Step | Rule |
+| --- | --- |
+| Identity | The scope's mapped competition, the official date ±1 day, and both team names exactly as MatchForge or a provider already names them, in the same orientation. Two candidates, a reversed pairing or a name shared by two teams is `AMBIGUOUS`; no candidate is `UNMATCHED`. No similarity matching. |
+| Outcome | `RECOVER` (no final yet), `CORRECT` (a different final, or the same score with an unknown basis), `CONFIRMED`, `STALE` (a later official revision is in force), `HELD`, `BASIS_MISMATCH` (extra time or penalties), `NOT_APPLICABLE` (postponed, awarded or still in play). |
+| Holds | The latest Resolution Center decision governs: an approval holds unless it approved this score; a block, deferral or evidence request holds. Evidence registered by someone else after that decision holds. Provider disagreement alone never holds. |
+| Apply | `RECOVER` and `CORRECT` add an `official_<publisher>` provider observation, change the fixture result and team history, recalculate derived (`matchforge_results`) standings, release the secondary-disagreement quarantine and record one `official_result_applications` row. Existing triggers queue settlement revisions, context, form, reports and serving events. |
+| Precedence | `keep_official_fixture_result` and `keep_official_history_result` keep an applied official result against any later non-official write and record it in `official_result_refusals`. Secondary finals that disagree with it are not disputes. |
+| Review | `AMBIGUOUS`, `HELD`, `BASIS_MISMATCH` and not-played cases register the official claim (checksummed citation) on each fixture concerned in the Resolution Center (`agent:official-results`). |
+
+Every reconciliation is an immutable `official_result_decisions` row; the same
+revision against the same canonical state is recorded once, so scheduled runs,
+backfills and re-extractions converge. Earlier knowledge-time reads keep their
+values through the history decision trail, and the first settlement record
+stays as it was while the latest settlement revision is effective.
+
+Decisions are always recorded. Applications run only while
+`canonical_writes()` reports `ALLOWED` (`gate_g1` and `gate_g2` `PASS` in
+`docs/project-status.json`); until then the scope's Manage panel shows what
+each official result would do. A newer official revision supersedes an
+applied one. A Resolution Center approval of a different value holds the
+fixture; applying that approved value is not implemented yet. The migration
+refuses to roll back once applications exist.
+
 ## Official publisher discovery
 
 The [official source catalogue](../config/official-source-catalog.json) records
