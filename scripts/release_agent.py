@@ -99,8 +99,9 @@ GATES = ("ci", "backup", "migration", "service", "recovery")
 RESTORE_EFFECTS = {"DATA_MUTATION", "DESTRUCTIVE"}
 # The rehearsal server is thrown away after one restore, so it is tuned for a
 # bulk load (PostgreSQL manual, "Populating a Database" and "Non-Durable
-# Settings"): no fsync or full-page images, minimal WAL and few checkpoints,
-# and more memory for index builds. What the rehearsal proves is unchanged:
+# Settings"): no fsync or full-page images, minimal WAL and few checkpoints.
+# Memory settings stay at their defaults: a measured 256 MB
+# maintenance_work_mem slowed the staged rehearsal. What it proves is unchanged:
 # pg_restore --exit-on-error must load every object of the verified archive,
 # and the table count and Goose ledger must match the operating database.
 REHEARSAL_SERVER_SETTINGS = tuple(
@@ -115,8 +116,6 @@ REHEARSAL_SERVER_SETTINGS = tuple(
         "max_wal_size=4GB",
         "checkpoint_timeout=1h",
         "autovacuum=off",
-        "shared_buffers=512MB",
-        "maintenance_work_mem=512MB",
     )
     for argument in ("-c", setting)
 )
