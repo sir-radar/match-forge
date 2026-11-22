@@ -361,6 +361,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Record the owner switch for unattended merges; refuses while any gate fails",
     )
     add_activation_arguments(team_activation)
+    historical = commands.add_parser(
+        "historical-recovery",
+        help="Plan, or with --execute run or resume, the one-time historical recovery",
+    )
+    historical.add_argument("--execute", action="store_true")
+    historical.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
     official = commands.add_parser("official-sources")
     official.add_argument(
         "--source-operation",
@@ -410,10 +420,12 @@ def main(argv: list[str] | None = None) -> int:
         "rivalry-maintenance",
         "result-quarantine",
         "official-sources",
+        "historical-recovery",
         "result-review",
     }:
         return {
             "official-sources": _run_official_sources,
+            "historical-recovery": _run_historical_recovery,
             "refresh-competition-geography": _run_competition_geography,
             "rivalry-maintenance": _run_rivalry_maintenance,
             "result-quarantine": _run_result_quarantine,
@@ -699,6 +711,22 @@ def _run_rivalry_maintenance(args: argparse.Namespace) -> int:
         return 1
     print(json.dumps(result, sort_keys=True))
     return 1 if result["status"] == "COMPLETED_WITH_ERRORS" else 0
+
+
+def _run_historical_recovery(args: argparse.Namespace) -> int:
+    from football.product import historical_recovery
+
+    owners = historical_recovery.default_owners(args.database_url, args.data_root)
+    try:
+        with psycopg.connect(args.database_url) as connection:
+            result = historical_recovery.recover(
+                connection, owners, args.data_root, execute=args.execute
+            )
+    except (*_DATA_OPERATION_ERRORS, psycopg.Error, historical_recovery.PlanRefused) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True, default=str))
+    return 0
 
 
 def _run_official_sources(args: argparse.Namespace) -> int:

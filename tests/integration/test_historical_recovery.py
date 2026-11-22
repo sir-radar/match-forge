@@ -1,0 +1,127 @@
+"""One-time historical recovery: plan, checkpointed execution, resume and no repeat."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import psycopg
+import pytest
+from football.product import historical_recovery as recovery
+
+
+@pytest.fixture
+def connection() -> Iterator[psycopg.Connection[Any]]:
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        conn.execute("DELETE FROM football.historical_recovery_runs")
+        conn.commit()
+        yield conn
+        conn.rollback()
+        conn.execute("DELETE FROM football.historical_recovery_runs")
+        conn.commit()
+
+
+class _Owners:
+    def __init__(self, *, recovery_failures: int = 0, dry_run_complete: bool = True) -> None:
+        self.calls: list[str] = []
+        self.recovery_failures = recovery_failures
+        self.dry_run_complete = dry_run_complete
+        self.passes = 0
+
+    def requalify(self, dry_run: bool, _checkpoint: Path) -> dict[str, Any]:
+        self.calls.append("requalify:dry" if dry_run else "requalify")
+        return {"complete": self.dry_run_complete or not dry_run, "qualified": 3}
+
+    def settle(self, _connection: Any, audit_only: bool) -> dict[str, Any]:
+        self.calls.append("settle:audit" if audit_only else "settle")
+        return {"counts": {"SETTLED": 2}}
+
+    def recover_pass(self, _connection: Any) -> dict[str, Any]:
+        self.calls.append("recover")
+        if self.recovery_failures:
+            self.recovery_failures -= 1
+            raise RuntimeError("provider outage")
+        self.passes += 1
+        selected = 1 if self.passes < 3 else 0
+        return {"recovered": selected, "providers": {"fotmob": {"selected_dates": selected}}}
+
+    def official_reparse(self, _connection: Any) -> dict[str, Any]:
+        self.calls.append("official")
+        return {"scopes": 0, "results": {}}
+
+    def bind(self) -> recovery.Owners:
+        return recovery.Owners(
+            self.requalify, self.settle, self.recover_pass, self.official_reparse, lambda _c: {}
+        )
+
+
+def test_planning_runs_only_dry_runs_and_changes_nothing(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    owners = _Owners()
+    result = recovery.recover(connection, owners.bind(), tmp_path, execute=False)
+    assert result["status"] == "PLANNED"
+    assert owners.calls == ["requalify:dry", "settle:audit"]
+    run = recovery._run(connection)
+    assert run is not None and run["status"] == "PLANNED"
+    assert set(run["stages"]) == {"INVENTORY_BEFORE", "PLAN"}
+    assert set(run["inventory_before"]["gaps"]) == set(recovery._GAPS)
+
+
+def test_an_interrupted_run_resumes_at_its_unfinished_stage_and_never_repeats(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    owners = _Owners(recovery_failures=1)
+    with pytest.raises(RuntimeError, match="provider outage"):
+        recovery.recover(connection, owners.bind(), tmp_path, execute=True)
+    failed = recovery._run(connection)
+    assert failed is not None and failed["status"] == "FAILED"
+    assert failed["stages"]["OFFICIAL_REPARSE"]["status"] == "COMPLETED"
+    assert failed["stages"]["RESULT_RECOVERY"]["status"] == "FAILED"
+
+    owners.calls.clear()
+    done = recovery.recover(connection, owners.bind(), tmp_path, execute=True)
+    assert done["status"] == "COMPLETED"
+    # Completed stages are not repeated; recovery runs until no provider selects a date.
+    assert owners.calls == ["recover", "recover", "recover", "settle"]
+    stages = done["report"]["stages"]
+    assert stages["RESULT_RECOVERY"]["summary"] == {
+        "passes": 3,
+        "recovered": 2,
+        "corrected": 0,
+        "verified_unchanged": 0,
+        "unresolved": 0,
+    }
+    assert set(done["report"]["gaps"]) == set(recovery._GAPS)
+
+    owners.calls.clear()
+    again = recovery.recover(connection, owners.bind(), tmp_path, execute=True)
+    assert again["status"] == "ALREADY_COMPLETED" and owners.calls == []
+    # The database allows one completed comprehensive run.
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        connection.execute(
+            """INSERT INTO football.historical_recovery_runs
+               (kind, status, finished_at, inventory_after) VALUES (%s,'COMPLETED',now(),'{}')""",
+            (recovery.KIND,),
+        )
+    connection.rollback()
+
+
+def test_a_dry_run_that_does_not_complete_refuses_the_plan(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    owners = _Owners(dry_run_complete=False)
+    with pytest.raises(recovery.PlanRefused):
+        recovery.recover(connection, owners.bind(), tmp_path, execute=True)
+    assert "official" not in owners.calls and "recover" not in owners.calls
+
+
+def test_only_one_executor_runs_at_a_time(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as holder:
+        holder.execute("SELECT pg_advisory_lock(%s)", (recovery.LOCK_KEY,))
+        result = recovery.recover(connection, _Owners().bind(), tmp_path, execute=True)
+    assert result == {"status": "ALREADY_RUNNING"}
