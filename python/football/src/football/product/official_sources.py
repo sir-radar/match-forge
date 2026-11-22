@@ -36,7 +36,7 @@ from football.contracts.observations_v2 import (
     ResultObservationV2,
     TeamObservationV2,
 )
-from football.product import official_formats
+from football.product import official_formats, official_source_browser
 from football.product import official_source_repair as repair
 from football.product.external_source_http import Page, SourceAccessError, SourceReader
 from football.product.official_source_catalog import (
@@ -236,6 +236,8 @@ ADAPTERS: dict[str, Adapter] = {
         ),
     ),
 }
+# Renders a publisher page and returns what it produced (see official_source_browser).
+Browser = Callable[[str], list[official_source_browser.Document]]
 # Binary formats the bounded reader may return for official scopes.
 READER_TYPES = frozenset({"application/pdf"})
 
@@ -647,6 +649,7 @@ def inspect_scope(
     scope_code: str,
     data_root: Path,
     reader: Callable[[str], Callable[[str], Page]] = official_reader,
+    browser: Browser | None = None,
 ) -> dict[str, Any]:
     """Find a working resource for the scope, map it and admit it when its evidence is complete.
 
@@ -669,10 +672,11 @@ def inspect_scope(
         now = datetime.now(UTC)
         previous = scope.get("inspection") or {}
         inspection: dict[str, Any] = {"checked_at": now.isoformat(), "url": scope["url"]}
-        survey = _survey(scope, reader, inspection)
+        survey = _survey(scope, reader, inspection, browser)
         if survey.best is not None:
+            best = _choose(connection, scope, survey, inspection)
             status, reason_code, reason = _page_outcome(
-                connection, scope, survey.best, data_root, inspection
+                connection, scope, best, data_root, inspection
             )
         elif survey.readable is not None:
             status, reason_code, reason = _unparsed_outcome(scope, survey, data_root, inspection)
@@ -886,12 +890,41 @@ def _page_outcome(
             f"{parsed} at {page.url}. {_mapping_note(match)} Map the scope to a MatchForge "
             "competition before admission.",
         )
-    if page.url.split("?")[0] != scope["url"].split("?")[0]:
+    if page.url.split("?")[0] != scope["url"].split("?")[0] or best.referrer:
         _use_resource(connection, scope, page.url, best.depth)
+    _use_method(connection, scope, best, inspection)
     if best.settings is not None:
         _use_extraction(connection, scope, adapter, best.settings, counts)
     inspection["diagnosis"] = {"code": "EXTRACTABLE", "detail": parsed}
     return "EXTRACTABLE", "ADAPTER_VERIFIED", f"{parsed} for {scope['competition_name']}."
+
+
+MAX_MAPPING_CANDIDATES = 4
+
+
+def _choose(
+    connection: Connection[Any], scope: dict[str, Any], survey: _Survey, inspection: dict[str, Any]
+) -> _Candidate:
+    """The best-ranked candidate whose fixtures identify the scope's competition.
+
+    A publisher's pages often reach several competitions' feeds (the men's
+    competition from a women's page). The candidate that parses most is used
+    unless a lower-ranked one is the right competition.
+    """
+    assert survey.best is not None
+    ordered = [
+        item for _rank, item in sorted(survey.ranked, key=lambda pair: pair[0], reverse=True)
+    ]
+    for candidate in ordered[:MAX_MAPPING_CANDIDATES]:
+        found, _evidence = repair.match_competition(
+            connection, scope, candidate.result.observations
+        )
+        wanted = scope["competition_id"]
+        if found is not None and (wanted is None or found["competition_id"] == str(wanted)):
+            if candidate is not survey.best:
+                inspection["chosen_over"] = survey.best.page.url
+            return candidate
+    return survey.best
 
 
 def _other_competition(
@@ -972,6 +1005,9 @@ def _mapping_note(match: Mapping[str, Any]) -> str:
 
 MAX_ALTERNATES = 3
 MAX_SURVEY_PAGES = 8
+# Rendering is the fallback for fixture pages that load matches in the browser.
+MAX_RENDERS = 2
+MAX_REPLAYS = 12
 MAX_SURVEY_DEPTH = 2
 LINKS_PER_PAGE = 6
 AUTO_SCHEDULE_HOURS = 24
@@ -988,11 +1024,17 @@ class _Candidate:
     tried: dict[str, Any]
     result: NormalizationResult
     depth: int
+    # The publisher page whose script called this resource (an API on another host).
+    referrer: str | None = None
+    # Set when the resource can only be read by rendering this page.
+    browser_page: str | None = None
 
 
 @dataclass
 class _Survey:
     best: _Candidate | None = None
+    # Every parsing candidate with its rank; the best one that maps is used.
+    ranked: list[tuple[tuple[int, int, int], _Candidate]] = field(default_factory=list)
     readable: Page | None = None
     readable_tried: dict[str, Any] = field(default_factory=dict)
     error: SourceAccessError | None = None
@@ -1010,6 +1052,7 @@ def _survey(
     scope: Mapping[str, Any],
     reader: Callable[[str], Callable[[str], Page]],
     inspection: dict[str, Any],
+    browser: Browser | None = None,
 ) -> _Survey:
     """Read the scope's candidate resources best first and keep the one that parses best.
 
@@ -1023,6 +1066,8 @@ def _survey(
         _priority, _order, url, depth = heapq.heappop(walk.queue)
         if url not in walk.seen:
             walk.visit(url, depth)
+    if walk.survey.best is None and browser is not None:
+        walk.browse(browser)
     survey = walk.survey
     if survey.best is None and survey.readable is None and survey.error is None:
         survey.error = SourceAccessError(
@@ -1059,6 +1104,8 @@ class _Walk:
         self.seen: set[str] = set()
         self.readers: dict[str, Callable[[str], Page]] = {}
         self.attempts: list[dict[str, Any]] = []
+        # Endpoints built from a publisher page: the page is their provenance.
+        self.referrers: dict[str, str] = {}
         self.survey = _Survey()
         self.ranked: tuple[int, int, int] | None = None
 
@@ -1085,17 +1132,107 @@ class _Walk:
         attempt: dict[str, Any] = {"url": url, "access": "OK", "depth": depth}
         if page.url != url:
             attempt["final_url"] = page.url
-        self.consider(page, depth, attempt)
+        self.consider(page, depth, attempt, referrer=self.referrers.get(url))
         self.attempts.append(attempt)
-        if depth < MAX_SURVEY_DEPTH and "html" in page.content_type:
-            links = repair.follow_links(self.scope, page.url, page.raw, self.domain, LINKS_PER_PAGE)
-            for link in links:
-                if link.url not in self.seen:
-                    self.sequence += 1
-                    self.survey.links += 1
-                    heapq.heappush(self.queue, (-link.score, self.sequence, link.url, depth + 1))
+        if "html" in page.content_type:
+            self.expand(page, depth)
 
-    def consider(self, page: Page, depth: int, attempt: dict[str, Any]) -> None:
+    def push(self, url: str, score: int, depth: int) -> None:
+        self.sequence += 1
+        heapq.heappush(self.queue, (-score, self.sequence, url, depth))
+
+    def expand(self, page: Page, depth: int) -> None:
+        """Queue the API endpoints a page names and, within the depth limit, its links."""
+        for endpoint in repair.family_endpoints(page.raw, datetime.now(UTC).date()):
+            if endpoint not in self.seen and endpoint not in self.referrers:
+                self.referrers[endpoint] = page.url
+                self.push(endpoint, 100, depth + 1)
+        if depth >= MAX_SURVEY_DEPTH:
+            return
+        for link in repair.follow_links(
+            self.scope, page.url, page.raw, self.domain, LINKS_PER_PAGE
+        ):
+            if link.url not in self.seen:
+                self.survey.links += 1
+                self.push(link.url, link.score, depth + 1)
+
+    def browse(self, browser: Browser) -> None:
+        """Render the best fixture routes; prefer replaying their APIs over the browser.
+
+        Each JSON response a page receives is replayed directly, first over a
+        season-long window, then as captured. Only when no replay parses does
+        the browser itself become the acquisition route.
+        """
+        routes = sorted(
+            (
+                item["url"]
+                for item in self.attempts
+                if item["access"] == "OK" and repair.link_score(self.scope, item["url"]) > 0
+            ),
+            key=lambda url: -repair.link_score(self.scope, url),
+        )
+        today = datetime.now(UTC).date()
+        for route in list(dict.fromkeys([*routes, self.scope["url"]]))[:MAX_RENDERS]:
+            try:
+                documents = browser(route)
+            except SourceAccessError as failure:
+                self.attempts.append(
+                    {
+                        "url": route,
+                        "access": failure.code,
+                        "message": str(failure),
+                        "via": "BROWSER",
+                    }
+                )
+                continue
+            replays = 0
+            for document in documents:
+                page = Page(
+                    document.url, document.content_type, "", len(document.raw), 1, document.raw
+                )
+                attempt: dict[str, Any] = {
+                    "url": document.url,
+                    "access": "OK",
+                    "depth": 3,
+                    "via": "BROWSER",
+                    "method": document.method,
+                    "page": route,
+                }
+                if document.method == "GET" and replays < MAX_REPLAYS and _match_like(document.raw):
+                    replays += 1
+                    if self.replay(document.url, route, today, attempt):
+                        self.attempts.append(attempt)
+                        continue
+                self.consider(page, 3, attempt, referrer=route, browser_page=route)
+                if "fixtures" in attempt or document.method == "RENDER":
+                    self.attempts.append(attempt)
+
+    def replay(self, url: str, route: str, today: date, attempt: dict[str, Any]) -> bool:
+        """Read a captured API directly; True when a direct read parses fixtures."""
+        for target in [item for item in (repair.widen(url, today), url) if item]:
+            try:
+                host = urlsplit(target).hostname or ""
+                if host not in self.readers:
+                    self.readers[host] = self.reader(target)
+                page = self.readers[host](target)
+            except (SourceAccessError, ValueError) as failure:
+                attempt["replay"] = getattr(failure, "code", "INVALID_URL")
+                continue
+            direct: dict[str, Any] = {}
+            self.consider(page, 2, direct, referrer=route)
+            if "fixtures" in direct:
+                attempt |= direct | {"replayed": target, "via": "API"}
+                return True
+        return False
+
+    def consider(
+        self,
+        page: Page,
+        depth: int,
+        attempt: dict[str, Any],
+        referrer: str | None = None,
+        browser_page: str | None = None,
+    ) -> None:
         scope = dict(self.scope)
         adapter, settings, tried, result = _detect(page, scope)
         conflict = repair.conflicts(scope, f"{urlsplit(page.url).path} {_title(page)}")
@@ -1113,9 +1250,24 @@ class _Walk:
             attempt["rejected"] = "The page names another gender or age group"
             return
         rank = (counts["results"], counts["fixtures"], -depth)
+        candidate = _Candidate(
+            page, adapter, settings, tried, result, depth, referrer, browser_page
+        )
+        self.survey.ranked.append((rank, candidate))
         if self.ranked is None or rank > self.ranked:
             self.ranked = rank
-            self.survey.best = _Candidate(page, adapter, settings, tried, result, depth)
+            self.survey.best = candidate
+
+
+_MATCH_LIKE = re.compile(rb'"(?:home|away|visit)[A-Za-z_]*"\s*:', re.I)
+
+
+def _match_like(raw: bytes) -> bool:
+    """Whether a JSON body names home or away sides (worth replaying as a feed)."""
+    return _MATCH_LIKE.search(raw[:MAX_MATCH_SCAN]) is not None
+
+
+MAX_MATCH_SCAN = 500_000
 
 
 def _use_resource(connection: Connection[Any], scope: dict[str, Any], url: str, depth: int) -> None:
@@ -1136,6 +1288,39 @@ def _use_resource(connection: Connection[Any], scope: dict[str, Any], url: str, 
         details={"from": scope["url"], "to": url, "depth": depth},
     )
     scope["url"] = url
+
+
+def _use_method(
+    connection: Connection[Any], scope: dict[str, Any], best: _Candidate, inspection: dict[str, Any]
+) -> None:
+    """Record how the resource is read: over plain HTTPS, or by rendering a publisher page."""
+    if best.referrer:
+        # The publisher's own page calls this resource: that page is its provenance.
+        inspection["referrer"] = best.referrer
+        scope["referrer"] = best.referrer
+    method = "BROWSER" if best.browser_page else None
+    if best.browser_page:
+        inspection["browser_page"] = best.browser_page
+    current = scope.get("acquisition_method")
+    if method == current or (method is None and current != "BROWSER"):
+        return
+    connection.execute(
+        """UPDATE football.official_source_scopes SET acquisition_method=%s,
+             revision=revision+1, updated_at=statement_timestamp()
+           WHERE publisher_code=%s AND scope_code=%s""",
+        (method, scope["publisher_code"], scope["scope_code"]),
+    )
+    _event(
+        connection,
+        scope["publisher_code"],
+        scope["scope_code"],
+        "ACQUISITION_METHOD_SET",
+        f"Acquired by rendering {best.browser_page}: its API cannot be read directly"
+        if method
+        else "Acquired directly over HTTPS; rendering is no longer needed",
+        details={"from": current, "to": method, "page": best.browser_page},
+    )
+    scope["acquisition_method"] = method
 
 
 def _use_extraction(
@@ -1295,6 +1480,10 @@ def _auto_admit(
     if not evidence and domain and (host == domain or host.endswith("." + domain)):
         # A resource served from the publisher's own domain is its own provenance.
         evidence = [scope["url"]]
+    referrer = scope.get("referrer")
+    if not evidence and domain and referrer and canonical_domain(referrer).endswith(domain):
+        # An API on another host that the publisher's own page calls.
+        evidence = [referrer, scope["url"]]
     if scope["score_basis"] is None:
         return status, "SCORE_BASIS_REQUIRED", reason + " Record the score basis it reports."
     if not evidence:
@@ -1332,6 +1521,7 @@ def sync_scope(
     from_date: date | None = None,
     to_date: date | None = None,
     reader: Callable[[str], Callable[[str], Page]] = official_reader,
+    browser: Browser | None = None,
 ) -> dict[str, Any]:
     """Acquire one admitted scope, then reconcile its official results."""
     summary = _acquire_scope(
@@ -1344,6 +1534,7 @@ def sync_scope(
         from_date=from_date,
         to_date=to_date,
         reader=reader,
+        browser=browser,
     )
     if summary.get("status") == "FAILED" or "snapshot" not in summary:
         return summary
@@ -1361,6 +1552,7 @@ def _acquire_scope(
     from_date: date | None = None,
     to_date: date | None = None,
     reader: Callable[[str], Callable[[str], Page]] = official_reader,
+    browser: Browser | None = None,
 ) -> dict[str, Any]:
     """Acquire one admitted scope. Identical bytes are recorded once."""
     summary: dict[str, Any] = {
@@ -1389,7 +1581,7 @@ def _acquire_scope(
                 "issue": f"Adapter {scope['adapter']} is not registered in this build",
             }
     try:
-        page = reader(scope["url"])(scope["url"])
+        page = _fetch_resource(scope, reader, browser)
     except SourceAccessError as error:
         with connection.transaction():
             _event(
@@ -1508,6 +1700,36 @@ def _acquire_scope(
         "extraction_id": extraction,
         "extraction": "NEW",
     }
+
+
+def _fetch_resource(
+    scope: Mapping[str, Any],
+    reader: Callable[[str], Callable[[str], Page]],
+    browser: Browser | None,
+) -> Page:
+    """Read the scope's resource directly, or by rendering its page when it needs that."""
+    if scope.get("acquisition_method") != "BROWSER":
+        url = repair.recenter(scope["url"], datetime.now(UTC).date())
+        return reader(url)(url)
+    page_url = (scope.get("inspection") or {}).get("browser_page")
+    if browser is None or not page_url:
+        raise SourceAccessError("BROWSER_UNAVAILABLE", "This scope is read by rendering its page")
+    wanted = urlsplit(scope["url"])
+    # The page may ask for a different date window each day, so host and path
+    # identify the API. One endpoint (GraphQL) can answer several queries; the
+    # match-shaped, largest answer is the match list.
+    found = [
+        document
+        for document in browser(page_url)
+        if (urlsplit(document.url).hostname, urlsplit(document.url).path)
+        == (wanted.hostname, wanted.path)
+    ]
+    if found:
+        best = max(found, key=lambda item: (_match_like(item.raw), len(item.raw)))
+        return Page(best.url, best.content_type, "", len(best.raw), 1, best.raw)
+    raise SourceAccessError(
+        "BROWSER_RESOURCE_MISSING", f"{page_url} no longer requests {wanted.path}"
+    )
 
 
 def _revised_during_fetch(connection: Connection[Any], scope: Mapping[str, Any]) -> str | None:
@@ -1711,7 +1933,9 @@ def run_operation(
     if publisher is None or scope is None:
         raise ValueError(f"{operation} needs --source and --scope")
     if operation == "inspect":
-        return inspect_scope(connection, publisher, scope, data_root)
+        return inspect_scope(
+            connection, publisher, scope, data_root, browser=official_source_browser.render
+        )
     if operation == "reparse":
         return reparse_scope(connection, publisher, scope, data_root, run_id=run_id)
     if operation == "sync":
@@ -1724,5 +1948,6 @@ def run_operation(
             scheduled=scheduled,
             from_date=from_date,
             to_date=to_date,
+            browser=official_source_browser.render,
         )
     raise ValueError(f"Unknown official source operation {operation}")

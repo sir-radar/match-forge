@@ -932,3 +932,127 @@ def test_unchanged_failures_back_off_instead_of_retrying_the_same_configuration(
     assert inspection["failures"] == 2
     assert inspection["outcome"] == ["ACCESS_RESTRICTED", "ACCESS_DENIED"]
     assert inspection["next_attempt_at"] > inspection["checked_at"]
+
+
+SHELL_HOME = b'<html><title>Example FA</title><a href="/premier/fixtures">Fixtures</a></html>'
+SHELL_PAGE = b"<html><title>Premier fixtures</title><div id='app'></div></html>"
+API = "https://api.example-data.com/v1/matches"
+TODAY_API = API + "?from=2026-11-22&to=2026-11-22&pageSize=20"
+
+
+def _api_matches(numbers: range) -> bytes:
+    return json.dumps(
+        {
+            "matches": [
+                {
+                    "id": n,
+                    "kickoff": f"2030-09-0{n}T15:00:00Z",
+                    "homeTeam": {"name": f"Team {n}"},
+                    "awayTeam": {"name": "Alpha"},
+                    "status": "FINISHED",
+                    "score": {"fullTime": {"home": n, "away": 0}},
+                }
+                for n in numbers
+            ]
+        }
+    ).encode()
+
+
+def _client_rendered_site(api_status: int | None) -> Callable[[str], Callable[[str], Page]]:
+    """The publisher pages are an empty shell; the API answers directly unless api_status."""
+
+    def fetch(url: str) -> Page:
+        pages = {
+            "https://example-fa.org/": SHELL_HOME,
+            "https://example-fa.org/premier/fixtures": SHELL_PAGE,
+        }
+        if url in pages:
+            return Page(url, "text/html", "", len(pages[url]), 1, pages[url])
+        if url.startswith(API) and api_status is None:
+            # The captured call covers one day; the widened season window covers four matches.
+            raw = _api_matches(range(2, 3) if url == TODAY_API else range(2, 6))
+            return Page(url, "application/json", "", len(raw), 1, raw)
+        raise SourceAccessError("ACCESS_DENIED", f"Source returned HTTP {api_status or 404}")
+
+    return lambda _base: fetch
+
+
+def _browser(method: str = "GET", requests_api: bool = True) -> Any:
+    from football.product.official_source_browser import Document
+
+    def render(url: str) -> list[Document]:
+        documents = [Document(url, "RENDER", "text/html", SHELL_PAGE)]
+        if requests_api and url.endswith("/premier/fixtures"):
+            raw = _api_matches(range(2, 6))
+            documents.insert(0, Document(TODAY_API, method, "application/json", raw))
+        return documents
+
+    return render
+
+
+def _shell_scope(connection: psycopg.Connection[Any]) -> None:
+    _add_league_teams(connection, "FC Team {n}", "2030-09-0{n}T15:00Z")
+    connection.execute(
+        """UPDATE football.official_source_scopes SET url='https://example-fa.org/',
+             evidence_urls='{}' WHERE scope_code='premier'"""
+    )
+
+
+def test_a_client_rendered_page_is_repaired_to_its_api_over_a_season_window(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    _shell_scope(connection)
+    summary = registry.inspect_scope(
+        connection, "example_fa", "premier", tmp_path, _client_rendered_site(None), _browser()
+    )
+    assert summary["status_after"] == "ENABLED"
+    row = connection.execute(
+        """SELECT url, acquisition_method, evidence_urls, competition_id
+           FROM football.official_source_scopes WHERE scope_code='premier'"""
+    ).fetchone()
+    assert row is not None
+    url, method, evidence, competition = row
+    # Read directly (no browser), over the widened window, with the calling page as provenance.
+    assert url.startswith(API + "?from=") and url != TODAY_API
+    assert (method, competition) == (None, LEAGUE)
+    assert evidence == ["https://example-fa.org/premier/fixtures", url]
+    replayed = [item for item in _scope(connection)[3]["attempts"] if item.get("via") == "API"]
+    assert replayed and replayed[0]["fixtures"] == 4
+
+
+def test_an_api_that_cannot_be_replayed_is_acquired_by_rendering(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    _shell_scope(connection)
+    site, browser = _client_rendered_site(403), _browser("POST")
+    summary = registry.inspect_scope(connection, "example_fa", "premier", tmp_path, site, browser)
+    assert summary["status_after"] == "ENABLED"
+    status, _adapter, _reason, inspection = _scope(connection)
+    assert inspection["browser_page"] == "https://example-fa.org/premier/fixtures"
+    assert connection.execute(
+        """SELECT url, acquisition_method FROM football.official_source_scopes
+           WHERE scope_code='premier'"""
+    ).fetchone() == (TODAY_API, "BROWSER")
+    acquired = registry.sync_scope(
+        connection,
+        "example_fa",
+        "premier",
+        tmp_path,
+        run_id=None,
+        scheduled=True,
+        reader=site,
+        browser=browser,
+    )
+    assert (acquired["snapshot"], acquired["fixtures"], acquired["results"]) == ("NEW", 4, 4)
+    # A page that stops calling the API fails the run visibly instead of storing something else.
+    missing = registry.sync_scope(
+        connection,
+        "example_fa",
+        "premier",
+        tmp_path,
+        run_id=None,
+        scheduled=True,
+        reader=site,
+        browser=_browser("POST", requests_api=False),
+    )
+    assert missing["status"] == "FAILED" and missing["issue"].startswith("BROWSER_RESOURCE_MISSING")

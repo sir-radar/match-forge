@@ -360,11 +360,58 @@ repairs them as a class instead of one by one:
    (`EXTRACTION_INFERRED`). Each repair increments the scope revision, so catalog
    reconciliation never restores the seeded URL.
 
+6. **Client-rendered pages.** When no resource parses, inspection renders up to
+   two fixture routes once in headless Chromium
+   ([official_source_browser.py](../python/football/src/football/product/official_source_browser.py))
+   and collects the JSON responses the page received and its rendered HTML.
+   Each captured `GET` API is replayed directly, first over a season-long
+   window (date parameters widened to ±240 days, page size to 200), then as
+   captured; a replay that parses becomes the scope's resource and needs no
+   browser again. The publisher page that called it is its provenance
+   evidence. Only when no replay parses (for example a GraphQL `POST`, or an
+   API that refuses direct reads) is the scope acquired by rendering
+   (`acquisition_method` `BROWSER`, page in `inspection.browser_page`); each run
+   renders the page and keeps the response with the resource's host and path,
+   or fails with `BROWSER_RESOURCE_MISSING`. Rendering is bounded: one page at a
+   time host-wide (`BROWSER_BUSY` otherwise, retried on backoff), a 256 MB
+   JavaScript heap, no images, media, fonts or stylesheets, no service
+   workers, a 30-second navigation limit, at most 40 responses of 2 MB, robots
+   honoured for the page and HTTPS to public addresses only. It uses the
+   Playwright Chromium build already installed for web tests.
+
+7. **Known API families.** Some APIs serve many competitions and are named by
+   the publisher's page rather than fetched by it. When a page names a family's
+   base and parameters, the endpoint is built and verified like any other
+   candidate. The first family is UEFA: competition pages name
+   `https://match.uefa.com/` with `competitionId` and `seasonYear`, giving
+   `v5/matches` over a six-week window (the API returns about 22 KB a match).
+
+Fixture identity (step 4) in detail:
+
+- The share counts only parsed fixtures on days the competition has MatchForge
+  fixtures, so sparse coverage does not hide a match. Fifteen identical
+  fixtures are decisive on their own, because publishers spell clubs
+  differently ("GNK Dinamo" for Dinamo Zagreb).
+- The competition's name must share a distinctive word with the scope's name
+  or code, ignoring the publisher's own words and generic words (league, cup,
+  UEFA ...): "UEFA Europa League" never maps to "UEFA Nations League", while
+  "LaLiga" matches "La Liga" and the code `segunda` matches "Segunda División".
+- A feed whose identified fixtures fall in several competitions (more than 20%
+  elsewhere) is not mapped (`COMPETITION_MIXED_COMPETITIONS`).
+- Several candidates may parse; the best-ranked one whose fixtures identify the
+  scope's competition is used (`inspection.chosen_over` names a higher-ranked
+  candidate that belonged to another competition).
+
+Date-windowed API resources are re-centred on the day of each acquisition, with
+the window length unchanged, so a stored endpoint never drifts out of season. A
+`robots.txt` answered with any 4xx except 429 has no rules, and robots.txt
+redirects are followed across hosts (RFC 9309); page redirects to another host
+are still refused.
+
 Each inspection records `diagnosis.code`: `ACTIVATED`, `EXTRACTABLE`,
 `COMPETITION_<outcome>` (`TOO_FEW_FIXTURES`, `NO_MATCHING_COMPETITION`,
 `WEAK_MATCH`, `AMBIGUOUS`), `FIXTURE_ROUTE_CLIENT_RENDERED` (a fixture route was
-found but its matches are loaded by the browser from an API, which needs that
-API's adapter), `NO_FIXTURE_ROUTE_FOUND` or `COMPETITION_MISMATCH`. It
+found, but neither its APIs nor its rendered page gave parsable matches), `NO_FIXTURE_ROUTE_FOUND` or `COMPETITION_MISMATCH`. It
 also records the repair engine digest, the outcome and a failure count: an
 unchanged outcome under the same engine and URL is retried after 6 hours,
 doubling to at most 7 days (`next_attempt_at`).

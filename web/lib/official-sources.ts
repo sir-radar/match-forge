@@ -49,7 +49,11 @@ export type OfficialAutomation = {
 export const DIAGNOSIS_TEXT: Record<string, string> = {
   ACTIVATED: "Admitted and scheduled automatically",
   EXTRACTABLE: "Parses fixtures; waiting for score basis or evidence",
-  FIXTURE_ROUTE_CLIENT_RENDERED: "Fixture page found, but its matches load in the browser from an API that needs an adapter",
+  FIXTURE_ROUTE_CLIENT_RENDERED: "Fixture page found, but neither its APIs nor its rendered page gave parsable matches",
+  COMPETITION_MIXED_COMPETITIONS: "The feed mixes several MatchForge competitions",
+  BROWSER_BUSY: "Waiting for the page renderer; retried automatically",
+  BROWSER_UNAVAILABLE: "The page renderer could not start",
+  BROWSER_RESOURCE_MISSING: "The rendered page no longer requests its match API",
   NO_FIXTURE_ROUTE_FOUND: "No fixture or result page found on the publisher's site",
   NO_PARSABLE_RESOURCE: "Readable pages, none with parsable matches",
   COMPETITION_TOO_FEW_FIXTURES: "Too few parsed fixtures to identify the competition",

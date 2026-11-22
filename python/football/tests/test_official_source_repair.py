@@ -272,3 +272,52 @@ def test_scheduler_hashes_the_same_engine_files() -> None:
     )
     assert block is not None
     assert tuple(re.findall(r'"([^"]+)"', block[1])) == repair._ENGINE_FILES
+
+
+def test_captured_api_calls_widen_to_a_season_window() -> None:
+    from datetime import date
+
+    url = "https://api.example.org/v2/matches?from=2026-11-22%2000:00:00Z&to=2026-11-22&page.size=20&competitionID=10"
+    widened = repair.widen(url, date(2026, 11, 22))
+    assert widened is not None
+    assert "from=2026-03-27+00%3A00%3A00Z" in widened or "from=2026-03-27+00:00:00Z" in widened
+    assert (
+        "to=2027-07-20" in widened and "page.size=200" in widened and "competitionID=10" in widened
+    )
+    assert (
+        repair.widen("https://api.example.org/v2/matches?competition=1", date(2026, 11, 22)) is None
+    )
+
+
+def test_competition_names_must_share_a_distinctive_word() -> None:
+    europa = {"name": "UEFA Europa League", "publisher_code": "uefa", "gender": "MEN"}
+    catalogue = {"name": "APF competition catalogue", "publisher_code": "apf", "gender": "MEN"}
+    laliga = {"name": "LaLiga EA Sports", "publisher_code": "laliga", "gender": "MEN"}
+    assert not repair.compatible(europa, "UEFA Nations League")
+    assert repair.compatible(europa, "UEFA Europa League")
+    assert repair.compatible(catalogue, "Division Profesional - Clausura")
+    assert repair.compatible(laliga, "La Liga")
+
+
+def test_known_api_families_are_built_from_the_page_and_recentred() -> None:
+    from datetime import date
+
+    page = (
+        b"var base = 'https://match.uefa.com/'; competitionId = '14'; {&quot;seasonYear&quot;:2027}"
+    )
+    [endpoint] = repair.family_endpoints(page, date(2026, 11, 22))
+    assert "competitionId=14&seasonYear=2027&fromDate=2026-11-01&toDate=2026-12-13" in endpoint
+    moved = repair.recenter(endpoint, date(2027, 2, 1))
+    assert "fromDate=2027-01-11&toDate=2027-02-22" in moved
+    assert repair.family_endpoints(b"competitionId = '14'", date(2026, 11, 22)) == []
+
+
+def test_mapping_thresholds_are_documented_constants() -> None:
+    # Fixture identity: at least 3 identical fixtures and half the comparable ones,
+    # or 15 identical fixtures; never when another competition is close or mixed in.
+    assert (repair.MIN_FIXTURE_MATCHES, repair.MIN_FIXTURE_SHARE, repair.STRONG_MATCHES) == (
+        3,
+        0.5,
+        15,
+    )
+    assert (repair.AMBIGUOUS_SHARE, repair.MIXED_SHARE) == (0.8, 0.2)
