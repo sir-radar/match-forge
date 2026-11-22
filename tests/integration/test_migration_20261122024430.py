@@ -290,3 +290,60 @@ def test_official_correction_revises_external_settlement_once(
             "SELECT correct FROM football.external_prediction_results WHERE prediction_id=%s",
             (PREDICTION,),
         ).fetchone() == (True,)
+
+
+def _duplicate_team_fixture(
+    connection: Connection[Any], fixture_id: UUID, number: int, *, day_offset: int
+) -> UUID:
+    """A provisional duplicate of the fixture's home team (same name) with its own fixture."""
+    competition, home, away, kickoff, season = connection.execute(
+        """SELECT f.competition_id, f.home_team_id, f.away_team_id, f.kickoff_at, m.season_id
+             FROM football.product_fixtures f JOIN football.matches m ON m.id=f.fixture_id
+            WHERE f.fixture_id=%s""",
+        (fixture_id,),
+    ).fetchone()  # type: ignore[misc]
+    team = UUID(int=486_001)
+    if number == 1:
+        connection.execute("INSERT INTO football.teams (id) VALUES (%s)", (team,))
+        connection.execute(
+            """INSERT INTO football.product_teams (team_id,name,updated_at)
+               SELECT %s, name, clock_timestamp() FROM football.product_teams WHERE team_id=%s""",
+            (team, home),
+        )
+    other = UUID(int=486_100 + number)
+    connection.execute(
+        "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+        (other, competition, season),
+    )
+    connection.execute(
+        """INSERT INTO football.product_fixtures
+           (fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,status,
+            identity_status,forecast_availability,updated_at)
+           VALUES (%s,%s,%s,%s,%s,'SCHEDULED','PROVISIONAL','NOT_ENOUGH_HISTORY',
+                   clock_timestamp())""",
+        (other, competition, team, away, kickoff + timedelta(days=day_offset)),
+    )
+    return other
+
+
+def test_a_name_shared_with_a_provisional_duplicate_is_identified_by_its_one_fixture(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    _sync_object, fixture_id, *_rest = _finished_with_history(connection, tmp_path)
+    _scope(connection, fixture_id)
+    # "Operational Home" now names two teams: the verified one and a provisional
+    # duplicate that plays on another date. The one fixture on the official date decides.
+    _duplicate_team_fixture(connection, fixture_id, 1, day_offset=30)
+    official = _csv((DAY, "Operational Home", "Operational Away", 2, 1))
+    summary = _sync(connection, tmp_path, official)
+    assert summary["official_results"]["outcomes"] == {"CONFIRMED": 1}
+    decided = connection.execute(
+        "SELECT fixture_id FROM football.official_result_decisions WHERE outcome='CONFIRMED'"
+    ).fetchall()
+    assert decided == [(fixture_id,)]
+
+    # A second fixture of the same match on that date (a split duplicate) stays ambiguous.
+    _duplicate_team_fixture(connection, fixture_id, 2, day_offset=0)
+    summary = _sync(connection, tmp_path, _csv((DAY, "Operational Home", "Operational Away", 2, 2)))
+    assert summary["official_results"]["outcomes"] == {"AMBIGUOUS": 1}
+    assert _state(connection, fixture_id)[:3] == ("FINISHED", 2, 1)

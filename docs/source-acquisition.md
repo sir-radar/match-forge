@@ -155,7 +155,7 @@ retained snapshot:
 
 | Step | Rule |
 | --- | --- |
-| Identity | The scope's mapped competition, the official date ±1 day, and both team names exactly as MatchForge or a provider already names them, in the same orientation. Two candidates, a reversed pairing or a name shared by two teams is `AMBIGUOUS`; no candidate is `UNMATCHED`. No similarity matching. |
+| Identity | The scope's mapped competition, the official date ±1 day, and both team names exactly as MatchForge, a provider or a team alias already names them, in the same orientation. A name shared by several teams (usually provisional duplicates) is identified by the one fixture between the named sides on that date. Two candidate fixtures or a reversed pairing is `AMBIGUOUS`; no candidate is `UNMATCHED`. No similarity matching. |
 | Outcome | `RECOVER` (no final yet), `CORRECT` (a different final, or the same score with an unknown basis), `CONFIRMED`, `STALE` (a later official revision is in force), `HELD`, `BASIS_MISMATCH` (extra time or penalties), `NOT_APPLICABLE` (postponed, awarded or still in play). |
 | Holds | The latest Resolution Center decision governs: an approval holds unless it approved this score; a block, deferral or evidence request holds. Evidence registered by someone else after that decision holds. Provider disagreement alone never holds. |
 | Apply | `RECOVER` and `CORRECT` add an `official_<publisher>` provider observation, change the fixture result and team history, recalculate derived (`matchforge_results`) standings, release the secondary-disagreement quarantine and record one `official_result_applications` row. Existing triggers queue settlement revisions, context, form, reports and serving events. |
@@ -420,7 +420,13 @@ Fixture identity (step 4) in detail:
   candidate that belonged to another competition).
 
 Date-windowed API resources are re-centred on the day of each acquisition, with
-the window length unchanged, so a stored endpoint never drifts out of season. A
+the window length unchanged, so a stored endpoint never drifts out of season.
+Acquisition reads that window in windows of at most 31 days
+(`official_sources.acquire_windows`): an answer with as many records as the page
+size it asked for may be cut short, so it is not stored and its window is halved
+and read again. Each window is a snapshot of its own and is reconciled on its
+own; a window without fixtures (an off-season) is skipped, and only a range with
+no fixtures at all is an acquisition failure. A
 `robots.txt` answered with any 4xx except 429 has no rules, and robots.txt
 redirects are followed across hosts (RFC 9309); page redirects to another host
 are still refused.
@@ -1069,13 +1075,18 @@ It adds no writer of its own; each stage calls the existing owner:
 
 | Stage | Owner | Effect |
 | --- | --- | --- |
-| `INVENTORY_BEFORE` | read-only SQL | Overdue unresolved fixtures, stale postponements, finished results without team history, provisional identities, date-only history kickoffs, recovery state, open reviews, external predictions and official decisions, each with the largest competitions and date range |
-| `PLAN` | the owners' dry runs | History re-qualification in a rolled-back transaction, external settlement in audit-only mode and the due recovery work; a dry run that does not complete refuses the run (`PlanRefused`) |
+| `INVENTORY_BEFORE` | read-only SQL | Overdue unresolved fixtures, stale postponements, finished results without team history, provisional identities, date-only history kickoffs, recovery state, open reviews, external predictions, official decisions and official matches MatchForge lacks, each by year with the largest competitions and date range |
+| `PLAN` | the owners' dry runs | History re-qualification in a rolled-back transaction, external settlement in audit-only mode, the due recovery work, the same-event census (rolled back) and the official history windows; a dry run that does not complete refuses the run (`PlanRefused`) |
+| `IDENTITY_SAME_EVENT` | `fixture_same_event.census --apply` | Resolves fixtures split by an unlinked team that the census classifies `AUTO_ELIGIBLE`; other clusters stay for review or a team-merge decision |
+| `OFFICIAL_HISTORY` | `official_sources.acquire_windows` | Reads each runnable date-windowed official scope back over 400 days in page-safe windows and reconciles every window; canonical writes stay behind G1/G2 |
 | `OFFICIAL_REPARSE` | `official_sources.reparse_scope` | Re-extracts and reconciles every runnable official scope; canonical writes stay behind G1/G2 |
 | `REQUALIFY` | `history_requalification.run` | Replays retained API-Football responses through reconciliation and qualification, checkpointed per snapshot |
 | `RESULT_RECOVERY` | `recover-results` | Recovery passes (eight dates per provider) until no provider selects a date; provider windows, quotas and per-fixture backoff decide what is requested |
 | `EXTERNAL_SETTLEMENT` | `reconcile_external_predictions` | Re-settles external predictions against recovered results (append-only revisions) |
 | `INVENTORY_AFTER` | read-only SQL | The same inventory, for the before/after report |
+
+A dry run's inventory and plan are made again when execution starts, so the
+before/after comparison describes the state the run acted on.
 
 The run ledger is `football.historical_recovery_runs`: a stage's summary is
 saved when it completes, and an interrupted run resumes at its first unfinished

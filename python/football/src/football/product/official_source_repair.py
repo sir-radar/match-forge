@@ -1172,28 +1172,58 @@ def widen(url: str, today: date) -> str | None:
     return parts._replace(query=urlencode(query, safe=":[]")).geturl()
 
 
+def date_window(url: str) -> tuple[date, date] | None:
+    """The one from/to date pair of a date-windowed API call, or None."""
+    from urllib.parse import parse_qsl
+
+    pairs = parse_qsl(urlsplit(url).query, keep_blank_values=True)
+    starts = [v for k, v in pairs if _DATE_VALUE.match(v) and _from_key(k)]
+    ends = [v for k, v in pairs if _DATE_VALUE.match(v) and _to_key(k)]
+    if len(starts) != 1 or len(ends) != 1:
+        return None
+    begin, end = date.fromisoformat(starts[0][:10]), date.fromisoformat(ends[0][:10])
+    return (begin, end) if begin <= end else None
+
+
+def rewindow(url: str, begin: date, end: date) -> str:
+    """The same date-windowed API call over [begin, end]; other URLs are returned unchanged."""
+    if date_window(url) is None:
+        return url
+    from urllib.parse import parse_qsl, urlencode
+
+    parts = urlsplit(url)
+    query = []
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        if _DATE_VALUE.match(value) and _from_key(key):
+            value = begin.isoformat() + value[10:]
+        elif _DATE_VALUE.match(value) and _to_key(key):
+            value = end.isoformat() + value[10:]
+        query.append((key, value))
+    return parts._replace(query=urlencode(query, safe=":[]")).geturl()
+
+
+def page_size(url: str) -> int | None:
+    """The page size an API call asks for, when its query names one."""
+    from urllib.parse import parse_qsl
+
+    for key, value in parse_qsl(urlsplit(url).query, keep_blank_values=True):
+        if _size_key(key) and value.isdigit() and int(value) > 0:
+            return int(value)
+    return None
+
+
 def recenter(url: str, today: date) -> str:
     """The same date-windowed API call over a window of the same length around today.
 
     A resource stored with absolute dates would drift out of season; each
     acquisition reads the window around the day it runs.
     """
-    from urllib.parse import parse_qsl, urlencode
-
-    parts = urlsplit(url)
-    pairs = parse_qsl(parts.query, keep_blank_values=True)
-    starts = [(i, v) for i, (k, v) in enumerate(pairs) if _DATE_VALUE.match(v) and _from_key(k)]
-    ends = [(i, v) for i, (k, v) in enumerate(pairs) if _DATE_VALUE.match(v) and _to_key(k)]
-    if len(starts) != 1 or len(ends) != 1:
+    window = date_window(url)
+    if window is None:
         return url
-    (first, start), (last, end) = starts[0], ends[0]
-    span = date.fromisoformat(end[:10]) - date.fromisoformat(start[:10])
-    if span.days < 0:
-        return url
+    span = window[1] - window[0]
     begin = today - span // 2
-    pairs[first] = (pairs[first][0], (begin).isoformat() + start[10:])
-    pairs[last] = (pairs[last][0], (begin + span).isoformat() + end[10:])
-    return parts._replace(query=urlencode(pairs, safe=":[]")).geturl()
+    return rewindow(url, begin, begin + span)
 
 
 @dataclass(frozen=True)

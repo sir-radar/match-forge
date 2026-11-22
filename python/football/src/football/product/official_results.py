@@ -5,9 +5,11 @@ is reconciled with MatchForge's canonical fixture:
 
 * Identity: the scope's mapped competition, the official date (one day either
   side, since a date-only kickoff is a local date), and both teams named exactly
-  as MatchForge or a provider already names them, in the same orientation. A
-  name used for two teams, two candidate fixtures or a reversed orientation is
-  AMBIGUOUS; nothing matching is UNMATCHED. No similarity matching.
+  as MatchForge, a provider or a team alias already names them, in the same
+  orientation. A name may belong to several teams (provisional duplicates); the
+  one fixture between the named sides on that date identifies the match. Two
+  candidate fixtures or a reversed orientation is AMBIGUOUS; nothing matching is
+  UNMATCHED. No similarity matching.
 * Outcome: RECOVER (no canonical final yet), CORRECT (a different final, or the
   same score with an unknown basis), CONFIRMED, STALE (a later official revision
   is already in force), HELD (a review case holds it), BASIS_MISMATCH (extra time
@@ -155,7 +157,10 @@ def team_names(connection: Connection[Any], competition_id: UUID) -> dict[str, s
            SELECT f.away_team_id, o.provider_away_team_name
              FROM football.product_provider_fixture_observations o
              JOIN football.product_fixtures f ON f.fixture_id=o.canonical_fixture_id
-            WHERE f.competition_id=%(c)s AND o.provider_away_team_name IS NOT NULL""",
+            WHERE f.competition_id=%(c)s AND o.provider_away_team_name IS NOT NULL
+           UNION
+           SELECT a.team_id, a.normalized_name FROM football.product_team_aliases a
+             JOIN teams USING (team_id)""",
         {"c": competition_id},
     ).fetchall()
     names: dict[str, set[UUID]] = defaultdict(set)
@@ -197,10 +202,6 @@ def identify(
     """The one canonical fixture this official result is, or why there is none."""
     home, away = names.get(normalize(result.home), set()), names.get(normalize(result.away), set())
     teams = {"home": result.home, "away": result.away}
-    if len(home) > 1 or len(away) > 1:
-        return Decision(
-            "AMBIGUOUS", None, "A team name belongs to more than one team", evidence=teams
-        )
     if not home or not away:
         missing = [side for side, found in (("home", home), ("away", away)) if not found]
         return Decision(
@@ -209,6 +210,11 @@ def identify(
             f"No MatchForge team is named {' or '.join(teams[side] for side in missing)}",
             evidence=teams,
         )
+    # A name can belong to several teams, usually a verified club and the
+    # provisional duplicates other providers created. The fixture decides: a team
+    # plays once on a date, so exactly one fixture of the competition between the
+    # named sides on that date is the match, whichever of the name's teams it uses.
+    # Two such fixtures (a split, duplicated match) stay ambiguous.
     found = _candidates(connection, competition_id, result, home, away)
     if len(found) == 1:
         return found[0]
@@ -643,13 +649,18 @@ def _review(
     return added
 
 
-def _latest_snapshot(connection: Connection[Any], scope: dict[str, Any]) -> dict[str, Any] | None:
+def _snapshot(
+    connection: Connection[Any], scope: dict[str, Any], snapshot_id: str | None
+) -> dict[str, Any] | None:
+    """The scope's given snapshot, or its latest one."""
     with connection.cursor(row_factory=dict_row) as cursor:
         return cursor.execute(
             """SELECT snapshot_id, url, sha256, raw_path, acquired_at
                  FROM football.official_source_snapshots
-                WHERE publisher_code=%s AND scope_code=%s ORDER BY acquired_at DESC LIMIT 1""",
-            (scope["publisher_code"], scope["scope_code"]),
+                WHERE publisher_code=%s AND scope_code=%s
+                  AND (%s::uuid IS NULL OR snapshot_id=%s::uuid)
+                ORDER BY acquired_at DESC LIMIT 1""",
+            (scope["publisher_code"], scope["scope_code"], snapshot_id, snapshot_id),
         ).fetchone()
 
 
@@ -661,8 +672,9 @@ def reconcile_scope(
     parse: Callable[[bytes, dict[str, Any]], tuple[list[object], str]],
     allowed: bool,
     now: datetime | None = None,
+    snapshot_id: str | None = None,
 ) -> dict[str, Any]:
-    """Reconcile the scope's latest official snapshot; apply RECOVER/CORRECT if allowed.
+    """Reconcile one official snapshot (the latest by default); apply RECOVER/CORRECT if allowed.
 
     ``parse`` returns the observations and the extraction ID for retained bytes.
     Each official result is decided and applied in its own transaction.
@@ -671,7 +683,7 @@ def reconcile_scope(
     outcomes: dict[str, int] = defaultdict(int)
     if scope.get("competition_id") is None or scope.get("score_basis") is None:
         return summary | {"skipped": "The scope has no mapped competition and score basis"}
-    snapshot = _latest_snapshot(connection, scope)
+    snapshot = _snapshot(connection, scope, snapshot_id)
     if snapshot is None:
         return summary | {"skipped": "No retained snapshot"}
     raw = (data_root / snapshot["raw_path"]).read_bytes()
