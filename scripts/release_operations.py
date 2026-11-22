@@ -14,6 +14,12 @@ from typing import Any
 DECLARATIONS = "infrastructure/release/operations"
 V4_MERGE = "289669b35c1718178f82e5bdadd7e115aebd929c"
 V4_OPERATION = "external-contextual-v4"
+# Merges that shipped without a declaration while CI was optional (#448). Each
+# was reviewed as needing no post-deployment operation; add none without review.
+UNDECLARED_MERGES = {
+    # PR #451: one migration declaration line and its integration test.
+    "8dc1d3542d03b3ae903c8747d4d379cc3b95cc8a": 451,
+}
 IDENTIFIER = re.compile(r"[a-z][a-z0-9-]{0,79}")
 MIGRATION = re.compile(r"infrastructure/migrations/(\d{12,14})_[^/]+\.sql")
 SUCCESS = {"COMPLETED"}

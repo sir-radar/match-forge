@@ -348,8 +348,11 @@ check is required, so a failing or missing optional check shows as
 ruleset, which let only the GitHub App update `main`, is disabled, not deleted.
 The `com.matchforge.ci-window-restore` LaunchAgent, which would have restored
 `MatchForge Follow-Up Gate` and `Deterministic checks` on 1 December, is
-unloaded. Merging into `main` does not by itself guarantee local deployment;
-the release agent is unchanged.
+unloaded. The release agent detects each merge on its own 60-second cycle and
+deploys it without CI, an approval or a running controller
+([Issue #448](https://github.com/sir-radar/match-forge/issues/448)). It still
+blocks a release for a concrete safety failure, such as an understated
+migration declaration, a missing backup or a failed health check.
 
 Rollback (owner, Settings → Rules → Rulesets): re-enable `MatchForge delivery
 controller` and add the `MatchForge Follow-Up Gate` status check back to
