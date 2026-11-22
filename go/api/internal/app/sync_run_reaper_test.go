@@ -1,0 +1,64 @@
+package app
+
+import (
+	"context"
+	"testing"
+)
+
+// A run whose worker died is failed and frees its lanes even though no new run
+// asks for them; runs with a live heartbeat are left alone.
+func TestSyncLaneClaimsDatabaseReapsOrphanedRuns(t *testing.T) {
+	fixture := newLaneClaimsFixture(t)
+	ctx := context.Background()
+	pool := fixture.runner.pool
+
+	orphan := fixture.mustEnqueue(SyncHistoryBackfill)
+	if !fixture.runner.markRunning(ctx, orphan) {
+		t.Fatal("history backfill did not start")
+	}
+	queued := fixture.mustEnqueue(SyncExternalPredictions)
+	live := fixture.mustEnqueue(SyncResultRecovery)
+	if !fixture.runner.markRunning(ctx, live) {
+		t.Fatal("result recovery did not start")
+	}
+	// The worker of orphan died mid-run and the worker of queued never started:
+	// both heartbeats froze past the lease, and orphan's work lease expired.
+	mustExec(t, pool, `UPDATE football.product_sync_runs
+		SET heartbeat_at = clock_timestamp() - interval '10 minutes'
+		WHERE run_id = ANY($1::uuid[])`, []string{orphan, queued})
+	mustExec(t, pool, `UPDATE football.work_items
+		SET lease_until = clock_timestamp() - interval '8 minutes',
+		    heartbeat_at = clock_timestamp() - interval '10 minutes'
+		WHERE work_id = $1`, orphan)
+
+	reaped, err := fixture.runner.ReapStaleSyncRuns(ctx)
+	if err != nil || reaped < 2 {
+		t.Fatalf("reaped %d runs: %v", reaped, err)
+	}
+	for _, id := range []string{orphan, queued} {
+		if status, message := readTestSyncRun(t, pool, id); status != "FAILED" || message != "worker lease expired; safe to retry" {
+			t.Fatalf("stale run %s recorded as %s %q", id, status, message)
+		}
+		var workState string
+		if err = pool.QueryRow(ctx, `SELECT state FROM football.work_items WHERE work_id = $1`, id).Scan(&workState); err != nil || workState != "FAILED" {
+			t.Fatalf("stale run %s left work item %s: %v", id, workState, err)
+		}
+	}
+	if status, _ := readTestSyncRun(t, pool, live); status != "RUNNING" {
+		t.Fatalf("live run reaped: %s", status)
+	}
+	if claims := queryInt(t, pool, `SELECT count(*)::int FROM football.product_sync_run_lane_claims
+		WHERE run_id = ANY($1::uuid[])`, []string{orphan, queued}); claims != 0 {
+		t.Fatalf("reaped runs kept %d lane claims", claims)
+	}
+	if claims := queryInt(t, pool, `SELECT count(*)::int FROM football.product_sync_run_lane_claims
+		WHERE run_id = $1`, live); claims != 1 {
+		t.Fatalf("live run holds %d lane claims", claims)
+	}
+
+	if reaped, err = fixture.runner.ReapStaleSyncRuns(ctx); err != nil || reaped != 0 {
+		t.Fatalf("second sweep reaped %d runs: %v", reaped, err)
+	}
+	fixture.mustEnqueue(SyncHistoryBackfill)
+	fixture.requireConflict(SyncResultRecovery, live)
+}
