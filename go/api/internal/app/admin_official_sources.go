@@ -1,0 +1,1151 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+// Official Sources (Admin → Data Sync → Official Sources) manages the durable
+// official-source registry. Network inspection, acquisition and discovery run
+// as OFFICIAL_SOURCES sync runs in Python; this file validates requests, records
+// lifecycle decisions and reports state. Nothing here writes football data.
+
+var (
+	officialCode           = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+	officialCountryCode    = regexp.MustCompile(`^[A-Z]{2}$`)
+	officialSourceCompCode = regexp.MustCompile(`^[A-Za-z0-9._-]{1,40}$`)
+	officialSlugSeparator  = regexp.MustCompile(`[^a-z0-9]+`)
+	errOfficialConflict    = errors.New("official source changed or the action is unavailable in its current state")
+)
+
+var officialRegions = map[string]bool{"GLOBAL": true, "EUROPE": true, "AFRICA": true, "AMERICAS": true, "ASIA": true, "OCEANIA": true}
+var officialScoreBases = map[string]bool{"REGULATION_90": true, "EXTRA_TIME": true, "PENALTY_SHOOTOUT": true}
+var officialRunnable = map[string]bool{"ADMITTED": true, "ENABLED": true, "PAUSED": true}
+
+// officialTransitions lists the states each lifecycle action may start from.
+// "*" means any state except RETIRED. The registry CHECK constraints enforce
+// admission evidence independently of this table.
+type officialTransition struct {
+	from     map[string]bool
+	to       string
+	approval bool
+	confirm  bool
+}
+
+var officialTransitions = map[string]officialTransition{
+	"inspect":  {from: states("DISCOVERED", "INSPECTION_REQUIRED", "ACCESS_RESTRICTED", "EXTRACTABLE", "MAPPING_REQUIRED", "ADAPTER_REQUIRED", "ADMITTED", "ENABLED", "PAUSED")},
+	"map":      {from: states("DISCOVERED", "INSPECTION_REQUIRED", "EXTRACTABLE", "MAPPING_REQUIRED", "ADAPTER_REQUIRED", "ADMITTED", "PAUSED"), approval: true},
+	"admit":    {from: states("EXTRACTABLE"), to: "ADMITTED", approval: true, confirm: true},
+	"enable":   {from: states("ADMITTED"), to: "ENABLED", approval: true},
+	"schedule": {from: states("ENABLED", "PAUSED", "ADMITTED"), approval: true},
+	"pause":    {from: states("ENABLED"), to: "PAUSED", approval: true},
+	"resume":   {from: states("PAUSED"), to: "ENABLED", approval: true},
+	"run":      {from: officialRunnable, approval: true},
+	"backfill": {from: officialRunnable, approval: true},
+	"reject":   {from: states("DISCOVERED", "INSPECTION_REQUIRED", "ACCESS_RESTRICTED", "EXTRACTABLE", "MAPPING_REQUIRED", "ADAPTER_REQUIRED", "BLOCKED"), to: "REJECTED", approval: true, confirm: true},
+	"retire":   {from: states("*"), to: "RETIRED", approval: true, confirm: true},
+	"reopen":   {from: states("REJECTED", "RETIRED", "BLOCKED", "ACCESS_RESTRICTED", "ADAPTER_REQUIRED"), to: "INSPECTION_REQUIRED", approval: true},
+}
+
+var officialActionLabels = map[string]string{
+	"inspect": "Inspect", "map": "Map competition", "admit": "Admit", "enable": "Enable schedule",
+	"schedule": "Change schedule", "pause": "Pause", "resume": "Resume", "run": "Run now",
+	"backfill": "Historical backfill", "reject": "Reject", "retire": "Retire", "reopen": "Reopen",
+}
+
+func states(values ...string) map[string]bool {
+	result := map[string]bool{}
+	for _, value := range values {
+		result[value] = true
+	}
+	return result
+}
+
+func (transition officialTransition) allows(status string) bool {
+	if transition.from["*"] {
+		return status != "RETIRED"
+	}
+	return transition.from[status]
+}
+
+type officialActionGuidance struct {
+	Action   string `json:"action"`
+	Label    string `json:"label"`
+	Enabled  bool   `json:"enabled"`
+	Reason   string `json:"reason,omitempty"`
+	Approval bool   `json:"requires_owner_approval"`
+	Confirm  bool   `json:"requires_confirmation"`
+}
+
+type officialScopeState struct {
+	Status        string
+	Adapter       *string
+	CompetitionID *string
+	ScoreBasis    *string
+	Evidence      []string
+	Interval      *int
+	Revision      int
+	Active        bool
+}
+
+// officialActions explains, for each action, whether the backend would accept
+// it now. The browser renders this guidance and never infers eligibility.
+func officialActions(state officialScopeState) []officialActionGuidance {
+	order := []string{"inspect", "map", "admit", "enable", "schedule", "pause", "resume", "run", "backfill", "reopen", "reject", "retire"}
+	result := make([]officialActionGuidance, 0, len(order))
+	for _, action := range order {
+		transition := officialTransitions[action]
+		guidance := officialActionGuidance{Action: action, Label: officialActionLabels[action], Approval: transition.approval, Confirm: transition.confirm}
+		switch {
+		case !transition.allows(state.Status):
+			guidance.Reason = officialStateReason(action, state.Status)
+		case action == "admit" && state.Adapter == nil:
+			guidance.Reason = "Inspect the resource first; admission needs a supported adapter"
+		case action == "admit" && state.CompetitionID == nil:
+			guidance.Reason = "Map the scope to a MatchForge competition first"
+		case action == "admit" && state.ScoreBasis == nil:
+			guidance.Reason = "Record the score basis the publisher reports first"
+		case action == "admit" && len(state.Evidence) == 0:
+			guidance.Reason = "Add official ownership or resource evidence first"
+		case (action == "inspect" || action == "run" || action == "backfill") && state.Active:
+			guidance.Reason = "A job for this scope is already queued or running"
+		default:
+			guidance.Enabled = true
+		}
+		result = append(result, guidance)
+	}
+	return result
+}
+
+func officialStateReason(action, status string) string {
+	switch action {
+	case "admit":
+		return "Only an EXTRACTABLE scope can be admitted; this one is " + status
+	case "run", "backfill":
+		return "Only admitted scopes can be acquired; this one is " + status
+	case "enable":
+		return "Only an ADMITTED scope can be scheduled; this one is " + status
+	case "pause":
+		return "Only an ENABLED scope can be paused"
+	case "resume":
+		return "Only a PAUSED scope can be resumed"
+	default:
+		return "Not available while the scope is " + status
+	}
+}
+
+// --- Gate -------------------------------------------------------------------
+
+type officialGate struct {
+	Programme      string `json:"programme"`
+	G1             string `json:"gate_g1"`
+	G2             string `json:"gate_g2"`
+	CanonicalWrite string `json:"canonical_writes"`
+	Reason         string `json:"reason"`
+}
+
+func readOfficialGate(repoRoot string) officialGate {
+	gate := officialGate{G1: "UNKNOWN", G2: "NOT_STARTED", CanonicalWrite: "GATED"}
+	var status struct {
+		Federation struct {
+			Programme string `json:"programme"`
+			G1        string `json:"gate_g1"`
+			G2        string `json:"gate_g2"`
+		} `json:"official_source_federation"`
+	}
+	payload, err := os.ReadFile(filepath.Join(repoRoot, "docs", "project-status.json"))
+	if err == nil && json.Unmarshal(payload, &status) == nil {
+		gate.Programme = status.Federation.Programme
+		gate.G1 = valueOrDefault(status.Federation.G1, "NOT_STARTED")
+		gate.G2 = valueOrDefault(status.Federation.G2, "NOT_STARTED")
+	}
+	if gate.G1 == "PASS" && gate.G2 == "PASS" {
+		gate.CanonicalWrite, gate.Reason = "ALLOWED", "G1 and G2 passed"
+		return gate
+	}
+	gate.Reason = "Official results are collected and parsed, but cannot correct or add canonical results until G1 and G2 pass (G1 " +
+		gate.G1 + ", G2 " + gate.G2 + ")."
+	return gate
+}
+
+// --- Reads ------------------------------------------------------------------
+
+func (application *App) officialSourceStore() (*PostgresProductStore, *CommandSyncRunner, bool) {
+	store, storeOK := application.product.(*PostgresProductStore)
+	runner, runnerOK := application.syncRunner.(*CommandSyncRunner)
+	return store, runner, storeOK && runnerOK
+}
+
+// officialScopeRuns adds the latest acquisition run, consecutive failures and
+// the next scheduled time to each scope row aliased s. Failures back off from
+// 15 minutes, doubling, but never wait longer than the configured interval.
+const officialScopeRuns = `
+	LEFT JOIN LATERAL (
+		SELECT run_id, status, requested_at, finished_at, error_message
+		FROM football.product_sync_runs r
+		WHERE r.sync_type='OFFICIAL_SOURCES' AND r.parameters->>'source_operation' IN ('sync','inspect')
+		  AND r.parameters->>'source'=s.publisher_code AND r.parameters->>'official_scope'=s.scope_code
+		ORDER BY requested_at DESC LIMIT 1) last_run ON true
+	LEFT JOIN LATERAL (
+		SELECT max(requested_at) AS requested_at FROM football.product_sync_runs r
+		WHERE r.sync_type='OFFICIAL_SOURCES' AND r.parameters->>'source_operation'='sync'
+		  AND r.parameters->>'source'=s.publisher_code AND r.parameters->>'official_scope'=s.scope_code
+		  AND r.status='SUCCEEDED') last_success ON true
+	LEFT JOIN LATERAL (
+		SELECT count(*)::int AS failures, max(requested_at) AS requested_at
+		FROM football.product_sync_runs r
+		WHERE r.sync_type='OFFICIAL_SOURCES' AND r.parameters->>'source_operation'='sync'
+		  AND r.parameters->>'source'=s.publisher_code AND r.parameters->>'official_scope'=s.scope_code
+		  AND r.status IN ('FAILED','CANCELLED')
+		  AND r.requested_at > coalesce(last_success.requested_at, '-infinity')) failed ON true
+	CROSS JOIN LATERAL (SELECT CASE
+		WHEN s.status<>'ENABLED' THEN NULL
+		WHEN failed.failures > 0 THEN failed.requested_at + least(
+			make_interval(hours => s.schedule_interval_hours),
+			interval '15 minutes' * power(2, least(failed.failures, 10) - 1))
+		WHEN last_success.requested_at IS NULL THEN s.updated_at
+		ELSE last_success.requested_at + make_interval(hours => s.schedule_interval_hours)
+	END AS next_due_at) due
+	CROSS JOIN LATERAL (SELECT EXISTS (
+		SELECT 1 FROM football.product_sync_run_lane_claims claim
+		WHERE claim.lane='OFFICIAL_SOURCE:' || s.publisher_code || '/' || s.scope_code) AS active) lane`
+
+type officialScopeFilter struct {
+	Status    string
+	Query     string
+	Publisher string
+	Page      int
+	PageSize  int
+}
+
+func readOfficialFilter(request *http.Request) (officialScopeFilter, error) {
+	query := request.URL.Query()
+	filter := officialScopeFilter{
+		Status: query.Get("status"), Query: strings.TrimSpace(query.Get("q")),
+		Publisher: query.Get("publisher"), Page: 1, PageSize: 25,
+	}
+	if filter.Status != "" && !regexp.MustCompile(`^[A-Z_]{3,40}$`).MatchString(filter.Status) {
+		return filter, errors.New("invalid status filter")
+	}
+	if filter.Publisher != "" && !officialCode.MatchString(filter.Publisher) {
+		return filter, errors.New("invalid publisher filter")
+	}
+	if len(filter.Query) > 100 {
+		return filter, errors.New("search is limited to 100 characters")
+	}
+	for key, target := range map[string]*int{"page": &filter.Page, "page_size": &filter.PageSize} {
+		if raw := query.Get(key); raw != "" {
+			value, err := strconv.Atoi(raw)
+			if err != nil || value < 1 || (key == "page_size" && value > 100) {
+				return filter, errors.New(key + " is out of range")
+			}
+			*target = value
+		}
+	}
+	return filter, nil
+}
+
+func (application *App) officialSources(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "private, no-store")
+	store, runner, ok := application.officialSourceStore()
+	if !ok {
+		application.respondProduct(response, nil, errProductUnavailable)
+		return
+	}
+	filter, err := readOfficialFilter(request)
+	if err != nil {
+		application.publicError(response, http.StatusBadRequest, err.Error())
+		return
+	}
+	body, err := store.officialSourceOverview(request.Context(), filter)
+	if err != nil {
+		application.respondProduct(response, nil, err)
+		return
+	}
+	body["gate"] = readOfficialGate(runner.repoRoot)
+	body["catalog_file_sha256"] = officialCatalogDigest(runner.repoRoot)
+	application.writeJSON(response, http.StatusOK, body)
+}
+
+func (store *PostgresProductStore) officialSourceOverview(ctx context.Context, filter officialScopeFilter) (map[string]any, error) {
+	var counts, settings, options json.RawMessage
+	var publishers int
+	err := store.pool.QueryRow(ctx, `SELECT
+		COALESCE((SELECT jsonb_object_agg(status, n) FROM (
+			SELECT status, count(*) AS n FROM football.official_source_scopes GROUP BY status) c), '{}'),
+		(SELECT count(*) FROM football.official_source_publishers),
+		(SELECT COALESCE(jsonb_agg(jsonb_build_object('code', publisher_code, 'name', publisher_name)
+			ORDER BY publisher_name, publisher_code), '[]') FROM football.official_source_publishers),
+		(SELECT jsonb_build_object(
+			'discovery_enabled', discovery_enabled, 'discovery_interval_hours', discovery_interval_hours,
+			'discovery_max_candidates', discovery_max_candidates, 'catalog_sha256', catalog_sha256,
+			'catalog_reconciled_at', catalog_reconciled_at,
+			'discovery_last_run', (SELECT jsonb_build_object('run_id', run_id, 'status', status,
+				'requested_at', requested_at, 'finished_at', finished_at, 'error_message', error_message,
+				'summary', summary)
+				FROM football.product_sync_runs WHERE sync_type='OFFICIAL_SOURCES'
+				  AND parameters->>'source_operation'='discover' ORDER BY requested_at DESC LIMIT 1),
+			'discovery_next_due_at', CASE WHEN discovery_enabled THEN coalesce((
+				SELECT max(requested_at) FROM football.product_sync_runs WHERE sync_type='OFFICIAL_SOURCES'
+				  AND parameters->>'source_operation'='discover') + make_interval(hours => discovery_interval_hours),
+				statement_timestamp()) END)
+		 FROM football.official_source_settings)`).Scan(&counts, &publishers, &options, &settings)
+	if err != nil {
+		return nil, err
+	}
+	where := `WHERE ($1='' OR s.status=$1) AND ($2='' OR s.publisher_code=$2)
+		AND ($3='' OR s.name ILIKE '%'||$3||'%' OR p.publisher_name ILIKE '%'||$3||'%'
+		     OR s.scope_code ILIKE '%'||$3||'%' OR p.canonical_domain ILIKE '%'||$3||'%'
+		     OR c.name ILIKE '%'||$3||'%')`
+	var total int
+	if err = store.pool.QueryRow(ctx, `SELECT count(*) FROM football.official_source_scopes s
+		JOIN football.official_source_publishers p USING (publisher_code)
+		LEFT JOIN football.product_competitions c USING (competition_id) `+where,
+		filter.Status, filter.Publisher, filter.Query).Scan(&total); err != nil {
+		return nil, err
+	}
+	rows, err := store.pool.Query(ctx, `SELECT `+officialScopeColumns+`
+		FROM football.official_source_scopes s
+		JOIN football.official_source_publishers p USING (publisher_code)
+		LEFT JOIN football.product_competitions c USING (competition_id)
+		`+officialScopeRuns+` `+where+`
+		ORDER BY CASE s.status WHEN 'ENABLED' THEN 0 WHEN 'PAUSED' THEN 1 WHEN 'ADMITTED' THEN 2
+		  WHEN 'EXTRACTABLE' THEN 3 WHEN 'MAPPING_REQUIRED' THEN 4 WHEN 'DISCOVERED' THEN 5 ELSE 6 END,
+		  p.publisher_name, s.name
+		LIMIT $4 OFFSET $5`,
+		filter.Status, filter.Publisher, filter.Query, filter.PageSize, (filter.Page-1)*filter.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	scopes, err := scanOfficialScopes(rows)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"counts": counts, "publishers": publishers, "publisher_options": options, "settings": settings,
+		"scopes": scopes, "total": total, "page": filter.Page, "page_size": filter.PageSize,
+	}, nil
+}
+
+const officialScopeColumns = `jsonb_build_object(
+		'publisher_code', s.publisher_code, 'publisher_name', p.publisher_name,
+		'publisher_origin', p.origin, 'canonical_domain', p.canonical_domain, 'region', p.region,
+		'country_code', p.country_code, 'website', p.website, 'terms_url', p.terms_url,
+		'scope_code', s.scope_code, 'name', s.name, 'url', s.url, 'status', s.status,
+		'reason_code', s.reason_code, 'reason', s.reason, 'origin', s.origin,
+		'evidence_urls', s.evidence_urls, 'adapter', s.adapter,
+		'competition_id', s.competition_id, 'competition_name', c.name,
+		'source_competition_code', s.source_competition_code, 'season_label', s.season_label,
+		'score_basis', s.score_basis, 'schedule_interval_hours', s.schedule_interval_hours,
+		'inspected_at', s.inspected_at, 'updated_at', s.updated_at, 'revision', s.revision,
+		'discovery', s.discovery,
+		'last_run', CASE WHEN last_run.run_id IS NULL THEN NULL ELSE jsonb_build_object(
+			'run_id', last_run.run_id, 'status', last_run.status, 'requested_at', last_run.requested_at,
+			'finished_at', last_run.finished_at, 'error_message', last_run.error_message) END,
+		'last_success_at', last_success.requested_at, 'consecutive_failures', failed.failures,
+		'next_due_at', due.next_due_at, 'active', lane.active,
+		'snapshots', (SELECT count(*) FROM football.official_source_snapshots o
+			WHERE o.publisher_code=s.publisher_code AND o.scope_code=s.scope_code)),
+	s.status, s.adapter, s.competition_id::text, s.score_basis, s.evidence_urls,
+	s.schedule_interval_hours, s.revision, lane.active`
+
+func scanOfficialScopes(rows pgx.Rows) ([]map[string]any, error) {
+	defer rows.Close()
+	scopes := []map[string]any{}
+	for rows.Next() {
+		var raw json.RawMessage
+		var state officialScopeState
+		if err := rows.Scan(&raw, &state.Status, &state.Adapter, &state.CompetitionID, &state.ScoreBasis,
+			&state.Evidence, &state.Interval, &state.Revision, &state.Active); err != nil {
+			return nil, err
+		}
+		var scope map[string]any
+		if err := json.Unmarshal(raw, &scope); err != nil {
+			return nil, err
+		}
+		scope["actions"] = officialActions(state)
+		scopes = append(scopes, scope)
+	}
+	return scopes, rows.Err()
+}
+
+func (application *App) officialSourceDetail(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "private, no-store")
+	store, _, ok := application.officialSourceStore()
+	if !ok {
+		application.respondProduct(response, nil, errProductUnavailable)
+		return
+	}
+	publisher, scope := request.PathValue("publisher"), request.PathValue("scope")
+	if !officialCode.MatchString(publisher) || !officialCode.MatchString(scope) {
+		application.publicError(response, http.StatusBadRequest, "Invalid official source")
+		return
+	}
+	rows, err := store.pool.Query(request.Context(), `SELECT `+officialScopeColumns+`
+		FROM football.official_source_scopes s
+		JOIN football.official_source_publishers p USING (publisher_code)
+		LEFT JOIN football.product_competitions c USING (competition_id)
+		`+officialScopeRuns+` WHERE s.publisher_code=$1 AND s.scope_code=$2`, publisher, scope)
+	if err != nil {
+		application.respondProduct(response, nil, err)
+		return
+	}
+	scopes, err := scanOfficialScopes(rows)
+	if err == nil && len(scopes) == 0 {
+		application.publicError(response, http.StatusNotFound, "Official source not found")
+		return
+	}
+	if err != nil {
+		application.respondProduct(response, nil, err)
+		return
+	}
+	var history json.RawMessage
+	err = store.pool.QueryRow(request.Context(), `SELECT jsonb_build_object(
+		'inspection', (SELECT inspection FROM football.official_source_scopes WHERE publisher_code=$1 AND scope_code=$2),
+		'events', COALESCE((SELECT jsonb_agg(e ORDER BY event_id DESC) FROM (
+			SELECT event_id, action, from_status, to_status, actor, reason, details, recorded_at
+			FROM football.official_source_events WHERE publisher_code=$1 AND (scope_code=$2 OR scope_code IS NULL)
+			ORDER BY event_id DESC LIMIT 50) e), '[]'),
+		'snapshots', COALESCE((SELECT jsonb_agg(o ORDER BY acquired_at DESC) FROM (
+			SELECT snapshot_id, run_id, url, sha256, size_bytes, content_type, raw_path, adapter,
+			       records_seen, fixtures, results, findings, acquired_at
+			FROM football.official_source_snapshots WHERE publisher_code=$1 AND scope_code=$2
+			ORDER BY acquired_at DESC LIMIT 20) o), '[]'),
+		'runs', COALESCE((SELECT jsonb_agg(r ORDER BY requested_at DESC) FROM (
+			SELECT run_id, status, requested_at, started_at, finished_at, parameters, summary, error_message
+			FROM football.product_sync_runs WHERE sync_type='OFFICIAL_SOURCES'
+			  AND parameters->>'source'=$1 AND parameters->>'official_scope'=$2
+			ORDER BY requested_at DESC LIMIT 20) r), '[]'))`, publisher, scope).Scan(&history)
+	if err != nil {
+		application.respondProduct(response, nil, err)
+		return
+	}
+	application.writeJSON(response, http.StatusOK, map[string]any{"scope": scopes[0], "history": history})
+}
+
+// --- Proposals ----------------------------------------------------------------
+
+type officialProposal struct {
+	Preview               bool     `json:"preview"`
+	PublisherCode         string   `json:"publisher_code"`
+	PublisherName         string   `json:"publisher_name"`
+	Website               string   `json:"website"`
+	Region                string   `json:"region"`
+	CountryCode           string   `json:"country_code"`
+	OwnershipEvidenceURLs []string `json:"ownership_evidence_urls"`
+	TermsURL              string   `json:"terms_url"`
+	ScopeName             string   `json:"scope_name"`
+	URL                   string   `json:"url"`
+	CompetitionType       string   `json:"competition_type"`
+	Gender                string   `json:"gender"`
+	AgeCategory           string   `json:"age_category"`
+	SeasonLabel           string   `json:"season_label"`
+	ScoreBasis            string   `json:"score_basis"`
+	AcquisitionMethod     string   `json:"acquisition_method"`
+	EvidenceURLs          []string `json:"evidence_urls"`
+	CompetitionID         string   `json:"competition_id"`
+	SourceCompetitionCode string   `json:"source_competition_code"`
+	Note                  string   `json:"note"`
+}
+
+type officialDuplicate struct {
+	Kind          string `json:"kind"`
+	PublisherCode string `json:"publisher_code"`
+	ScopeCode     string `json:"scope_code,omitempty"`
+	Message       string `json:"message"`
+	Blocking      bool   `json:"blocking"`
+}
+
+type officialPlan struct {
+	PublisherAction string              `json:"publisher_action"`
+	PublisherCode   string              `json:"publisher_code"`
+	ScopeCode       string              `json:"scope_code"`
+	CanonicalDomain string              `json:"canonical_domain"`
+	Duplicates      []officialDuplicate `json:"duplicates"`
+	Accepted        bool                `json:"accepted"`
+}
+
+// officialHTTPS mirrors the reader's rules: HTTPS, default port, public DNS
+// name, no credentials or fragment. The reader re-checks DNS answers at fetch time.
+func officialHTTPS(raw string) (*url.URL, error) {
+	if raw == "" || len(raw) > 1024 || strings.ContainsAny(raw, " \\\t\r\n") {
+		return nil, errors.New("Enter an HTTPS URL without spaces")
+	}
+	value, err := url.Parse(raw)
+	if err != nil || value.Scheme != "https" || value.Hostname() == "" || value.User != nil ||
+		value.Fragment != "" || (value.Port() != "" && value.Port() != "443") {
+		return nil, errors.New("Use a public HTTPS URL on the default port without credentials or fragments")
+	}
+	host := strings.ToLower(value.Hostname())
+	if !regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$`).MatchString(host) {
+		return nil, errors.New("Use a public DNS hostname, not an IP address")
+	}
+	for _, suffix := range []string{".local", ".localhost", ".internal", ".test", ".invalid", ".example"} {
+		if strings.HasSuffix(host, suffix) {
+			return nil, errors.New("Use a public DNS hostname")
+		}
+	}
+	return value, nil
+}
+
+func officialDomain(value *url.URL) string {
+	return strings.TrimPrefix(strings.ToLower(value.Hostname()), "www.")
+}
+
+func officialSlug(value string, fallback string) string {
+	slug := strings.Trim(officialSlugSeparator.ReplaceAllString(strings.ToLower(value), "_"), "_")
+	if len(slug) > 48 {
+		slug = strings.TrimRight(slug[:48], "_")
+	}
+	if slug == "" {
+		return fallback
+	}
+	if !officialCode.MatchString(slug) {
+		slug = fallback + "_" + slug
+	}
+	return slug
+}
+
+func (proposal *officialProposal) validate() error {
+	proposal.PublisherName = strings.TrimSpace(proposal.PublisherName)
+	proposal.ScopeName = strings.TrimSpace(proposal.ScopeName)
+	proposal.SeasonLabel = strings.TrimSpace(proposal.SeasonLabel)
+	if proposal.PublisherCode != "" && !officialCode.MatchString(proposal.PublisherCode) {
+		return errors.New("Publisher code must be lowercase letters, digits and underscores")
+	}
+	if proposal.ScopeName == "" || len(proposal.ScopeName) > 200 {
+		return errors.New("Enter the competition or resource name (up to 200 characters)")
+	}
+	if _, err := officialHTTPS(proposal.URL); err != nil {
+		return errors.New("Resource URL: " + err.Error())
+	}
+	if proposal.PublisherCode == "" {
+		if proposal.PublisherName == "" || len(proposal.PublisherName) > 200 {
+			return errors.New("Enter the publisher name (up to 200 characters)")
+		}
+		if _, err := officialHTTPS(proposal.Website); err != nil {
+			return errors.New("Publisher website: " + err.Error())
+		}
+		if !officialRegions[proposal.Region] {
+			return errors.New("Choose the organizer region")
+		}
+		if proposal.CountryCode != "" && !officialCountryCode.MatchString(proposal.CountryCode) {
+			return errors.New("Country code must be two uppercase letters, for example GB")
+		}
+	}
+	if proposal.TermsURL != "" {
+		if _, err := officialHTTPS(proposal.TermsURL); err != nil {
+			return errors.New("Terms URL: " + err.Error())
+		}
+	}
+	if len(proposal.EvidenceURLs)+len(proposal.OwnershipEvidenceURLs) > 20 {
+		return errors.New("Add at most 20 evidence links")
+	}
+	for _, link := range append(append([]string{}, proposal.EvidenceURLs...), proposal.OwnershipEvidenceURLs...) {
+		if _, err := officialHTTPS(link); err != nil {
+			return errors.New("Evidence link " + link + ": " + err.Error())
+		}
+	}
+	if proposal.ScoreBasis != "" && !officialScoreBases[proposal.ScoreBasis] {
+		return errors.New("Score basis must be REGULATION_90, EXTRA_TIME or PENALTY_SHOOTOUT")
+	}
+	if proposal.SourceCompetitionCode != "" && !officialSourceCompCode.MatchString(proposal.SourceCompetitionCode) {
+		return errors.New("Source competition code may use letters, digits, dot, dash and underscore")
+	}
+	if proposal.CompetitionID != "" {
+		var id pgtype.UUID
+		if id.Scan(proposal.CompetitionID) != nil || !id.Valid {
+			return errors.New("Competition ID must be a UUID")
+		}
+	}
+	for _, field := range []string{proposal.CompetitionType, proposal.Gender, proposal.AgeCategory, proposal.AcquisitionMethod, proposal.SeasonLabel, proposal.Note} {
+		if len(field) > 200 {
+			return errors.New("Keep descriptive fields under 200 characters")
+		}
+	}
+	return nil
+}
+
+func (application *App) officialSourceProposal(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "private, no-store")
+	store, runner, ok := application.officialSourceStore()
+	if !ok {
+		application.respondProduct(response, nil, errProductUnavailable)
+		return
+	}
+	var proposal officialProposal
+	if !application.decodeResolution(response, request, &proposal) {
+		return
+	}
+	if err := proposal.validate(); err != nil {
+		application.publicError(response, http.StatusBadRequest, err.Error())
+		return
+	}
+	plan, err := store.applyOfficialProposal(request.Context(), proposal, adminInitiator(request))
+	if err != nil {
+		application.respondProduct(response, nil, err)
+		return
+	}
+	if !plan.Accepted || proposal.Preview {
+		status := http.StatusOK
+		if !plan.Accepted && !proposal.Preview {
+			status = http.StatusConflict
+		}
+		application.writeJSON(response, status, map[string]any{"plan": plan})
+		return
+	}
+	// Inspection is read-only and starts at once so the new scope shows its access and format.
+	run, err := runner.Start(request.Context(), SyncRequest{
+		Type: SyncOfficialSources, ExternalOperation: "inspect", ExternalSource: plan.PublisherCode,
+		OfficialScope: plan.ScopeCode, Initiator: adminInitiator(request),
+	})
+	body := map[string]any{"plan": plan}
+	if err == nil {
+		body["run"] = run
+	} else {
+		body["run_error"] = err.Error()
+	}
+	application.writeJSON(response, http.StatusCreated, body)
+}
+
+// applyOfficialProposal resolves the publisher by code or canonical domain and
+// never creates a second publisher for a known domain. With preview set it
+// reports the plan and duplicates without writing.
+func (store *PostgresProductStore) applyOfficialProposal(ctx context.Context, proposal officialProposal, actor string) (officialPlan, error) {
+	plan := officialPlan{Duplicates: []officialDuplicate{}}
+	transaction, err := store.pool.Begin(ctx)
+	if err != nil {
+		return plan, err
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	// Serialize proposals so two requests cannot create the same publisher.
+	if _, err = transaction.Exec(ctx, `LOCK TABLE football.official_source_publishers IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+		return plan, err
+	}
+	if proposal.PublisherCode != "" {
+		var domain string
+		err = transaction.QueryRow(ctx, `SELECT canonical_domain FROM football.official_source_publishers WHERE publisher_code=$1`,
+			proposal.PublisherCode).Scan(&domain)
+		if errors.Is(err, pgx.ErrNoRows) {
+			plan.Duplicates = append(plan.Duplicates, officialDuplicate{Kind: "UNKNOWN_PUBLISHER", PublisherCode: proposal.PublisherCode,
+				Message: "No publisher has this code", Blocking: true})
+			return plan, nil
+		}
+		if err != nil {
+			return plan, err
+		}
+		plan.PublisherAction, plan.PublisherCode, plan.CanonicalDomain = "EXTEND", proposal.PublisherCode, domain
+	} else {
+		website, _ := officialHTTPS(proposal.Website)
+		plan.CanonicalDomain = officialDomain(website)
+		var existing string
+		err = transaction.QueryRow(ctx, `SELECT publisher_code FROM football.official_source_publishers WHERE canonical_domain=$1`,
+			plan.CanonicalDomain).Scan(&existing)
+		switch {
+		case err == nil:
+			plan.PublisherAction, plan.PublisherCode = "EXTEND", existing
+			plan.Duplicates = append(plan.Duplicates, officialDuplicate{Kind: "DOMAIN", PublisherCode: existing,
+				Message: plan.CanonicalDomain + " already belongs to " + existing + "; the scope will be added to that publisher"})
+		case errors.Is(err, pgx.ErrNoRows):
+			plan.PublisherAction = "CREATE"
+			plan.PublisherCode = officialSlug(strings.NewReplacer(".", "_", "-", "_").Replace(plan.CanonicalDomain), "publisher")
+			var taken bool
+			if err = transaction.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM football.official_source_publishers WHERE publisher_code=$1)`,
+				plan.PublisherCode).Scan(&taken); err != nil {
+				return plan, err
+			}
+			if taken {
+				digest := sha256.Sum256([]byte(plan.CanonicalDomain))
+				plan.PublisherCode = plan.PublisherCode[:min(len(plan.PublisherCode), 50)] + "_" + hex.EncodeToString(digest[:4])
+			}
+		default:
+			return plan, err
+		}
+		names, err := nameDuplicates(ctx, transaction, proposal.PublisherName, plan.PublisherCode)
+		if err != nil {
+			return plan, err
+		}
+		plan.Duplicates = append(plan.Duplicates, names...)
+	}
+	if err = scopeDuplicates(ctx, transaction, proposal, &plan); err != nil {
+		return plan, err
+	}
+	plan.ScopeCode, err = nextScopeCode(ctx, transaction, plan.PublisherCode, proposal.ScopeName)
+	if err != nil {
+		return plan, err
+	}
+	plan.Accepted = true
+	for _, duplicate := range plan.Duplicates {
+		plan.Accepted = plan.Accepted && !duplicate.Blocking
+	}
+	if proposal.Preview || !plan.Accepted {
+		return plan, nil
+	}
+	if err = insertOfficialProposal(ctx, transaction, proposal, plan, actor); err != nil {
+		return plan, err
+	}
+	return plan, transaction.Commit(ctx)
+}
+
+// nameDuplicates warns about publishers with the same name on another domain.
+// Names are not unique, so this never blocks a proposal.
+func nameDuplicates(ctx context.Context, transaction pgx.Tx, name, code string) ([]officialDuplicate, error) {
+	rows, err := transaction.Query(ctx, `SELECT publisher_code, canonical_domain FROM football.official_source_publishers
+		WHERE lower(publisher_name)=lower($1) AND publisher_code<>$2`, name, code)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var warnings []officialDuplicate
+	for rows.Next() {
+		var other, domain string
+		if err = rows.Scan(&other, &domain); err != nil {
+			return nil, err
+		}
+		warnings = append(warnings, officialDuplicate{Kind: "NAME", PublisherCode: other,
+			Message: "A publisher with this name uses " + domain + "; check that this is a different organizer"})
+	}
+	return warnings, rows.Err()
+}
+
+func scopeDuplicates(ctx context.Context, transaction pgx.Tx, proposal officialProposal, plan *officialPlan) error {
+	rows, err := transaction.Query(ctx, `SELECT publisher_code, scope_code, status,
+		  lower(name)=lower($2) AND coalesce(season_label,'')=$3 AND publisher_code=$1 AS same_scope,
+		  url=$4 AS same_url, competition_id IS NOT NULL AND competition_id::text=$5 AS same_competition
+		FROM football.official_source_scopes
+		WHERE (publisher_code=$1 AND (lower(name)=lower($2) OR url=$4)) OR ($5<>'' AND competition_id::text=$5)`,
+		plan.PublisherCode, proposal.ScopeName, proposal.SeasonLabel, proposal.URL, proposal.CompetitionID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var publisher, scope, status string
+		var sameScope, sameURL, sameCompetition bool
+		if err = rows.Scan(&publisher, &scope, &status, &sameScope, &sameURL, &sameCompetition); err != nil {
+			return err
+		}
+		switch {
+		case sameScope:
+			plan.Duplicates = append(plan.Duplicates, officialDuplicate{Kind: "SCOPE", PublisherCode: publisher, ScopeCode: scope, Blocking: true,
+				Message: publisher + "/" + scope + " already registers this competition and season (" + status + ")"})
+		case sameURL && publisher == plan.PublisherCode:
+			plan.Duplicates = append(plan.Duplicates, officialDuplicate{Kind: "RESOURCE", PublisherCode: publisher, ScopeCode: scope,
+				Message: "The same resource URL is registered as " + publisher + "/" + scope + " (" + status + ")"})
+		case sameCompetition:
+			plan.Duplicates = append(plan.Duplicates, officialDuplicate{Kind: "COMPETITION", PublisherCode: publisher, ScopeCode: scope,
+				Message: "This competition already has an official scope " + publisher + "/" + scope + " (" + status + ")"})
+		}
+	}
+	return rows.Err()
+}
+
+func nextScopeCode(ctx context.Context, transaction pgx.Tx, publisher, name string) (string, error) {
+	base := officialSlug(name, "scope")
+	code := base
+	for suffix := 2; ; suffix++ {
+		var taken bool
+		if err := transaction.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM football.official_source_scopes
+			WHERE publisher_code=$1 AND scope_code=$2)`, publisher, code).Scan(&taken); err != nil {
+			return "", err
+		}
+		if !taken {
+			return code, nil
+		}
+		code = base[:min(len(base), 56)] + "_" + strconv.Itoa(suffix)
+	}
+}
+
+func nullable(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+
+func insertOfficialProposal(ctx context.Context, transaction pgx.Tx, proposal officialProposal, plan officialPlan, actor string) error {
+	if plan.PublisherAction == "CREATE" {
+		if _, err := transaction.Exec(ctx, `INSERT INTO football.official_source_publishers
+			(publisher_code, publisher_name, region, country_code, website, canonical_domain,
+			 ownership_evidence_urls, terms_url, origin)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'ADMIN')`,
+			plan.PublisherCode, proposal.PublisherName, proposal.Region, nullable(proposal.CountryCode),
+			proposal.Website, plan.CanonicalDomain, nonNil(proposal.OwnershipEvidenceURLs), nullable(proposal.TermsURL)); err != nil {
+			return err
+		}
+		if err := recordOfficialEvent(ctx, transaction, plan.PublisherCode, "", "PROPOSED", "", "", actor,
+			"Admin proposed publisher "+proposal.PublisherName, map[string]any{"website": proposal.Website}); err != nil {
+			return err
+		}
+	} else if len(proposal.OwnershipEvidenceURLs) > 0 {
+		if _, err := transaction.Exec(ctx, `UPDATE football.official_source_publishers
+			SET ownership_evidence_urls=ARRAY(SELECT DISTINCT unnest(ownership_evidence_urls || $2::text[])),
+			    updated_at=statement_timestamp() WHERE publisher_code=$1`,
+			plan.PublisherCode, proposal.OwnershipEvidenceURLs); err != nil {
+			return err
+		}
+	}
+	evidence := append(nonNil(proposal.EvidenceURLs), proposal.OwnershipEvidenceURLs...)
+	reason := "Proposed by Admin. Access, format and official ownership are not yet verified."
+	if _, err := transaction.Exec(ctx, `INSERT INTO football.official_source_scopes
+		(publisher_code, scope_code, name, url, status, reason_code, reason, evidence_urls,
+		 competition_type, gender, age_category, season_label, score_basis, acquisition_method,
+		 competition_id, source_competition_code, origin, revision)
+		VALUES ($1,$2,$3,$4,'INSPECTION_REQUIRED','ADMIN_PROPOSAL',$5,
+		 ARRAY(SELECT DISTINCT unnest($6::text[])),$7,$8,$9,$10,$11,$12,$13::uuid,$14,'ADMIN',1)`,
+		plan.PublisherCode, plan.ScopeCode, proposal.ScopeName, proposal.URL, reason, evidence,
+		nullable(proposal.CompetitionType), nullable(proposal.Gender), nullable(proposal.AgeCategory),
+		nullable(proposal.SeasonLabel), nullable(proposal.ScoreBasis), nullable(proposal.AcquisitionMethod),
+		nullable(proposal.CompetitionID), nullable(proposal.SourceCompetitionCode)); err != nil {
+		var pgError *pgconn.PgError
+		if errors.As(err, &pgError) && pgError.Code == "23503" {
+			return errOfficialConflict
+		}
+		return err
+	}
+	return recordOfficialEvent(ctx, transaction, plan.PublisherCode, plan.ScopeCode, "PROPOSED", "", "INSPECTION_REQUIRED", actor,
+		strings.TrimSpace(reason+" "+proposal.Note), map[string]any{"url": proposal.URL, "duplicates": plan.Duplicates})
+}
+
+func nonNil(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
+}
+
+func recordOfficialEvent(ctx context.Context, transaction pgx.Tx, publisher, scope, action, from, to, actor, reason string, details map[string]any) error {
+	encoded, err := json.Marshal(details)
+	if err != nil {
+		return err
+	}
+	_, err = transaction.Exec(ctx, `INSERT INTO football.official_source_events
+		(publisher_code, scope_code, action, from_status, to_status, actor, reason, details)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)`,
+		publisher, nullable(scope), action, nullable(from), nullable(to), actor, reason, encoded)
+	return err
+}
+
+// --- Lifecycle actions --------------------------------------------------------
+
+type officialActionInput struct {
+	Action                string   `json:"action"`
+	Revision              int      `json:"revision"`
+	Confirmed             bool     `json:"confirmed"`
+	Note                  string   `json:"note"`
+	CompetitionID         string   `json:"competition_id"`
+	SourceCompetitionCode string   `json:"source_competition_code"`
+	ScoreBasis            string   `json:"score_basis"`
+	SeasonLabel           string   `json:"season_label"`
+	EvidenceURLs          []string `json:"evidence_urls"`
+	IntervalHours         int      `json:"interval_hours"`
+	FromDate              string   `json:"from_date"`
+	Date                  string   `json:"date"`
+}
+
+func (input *officialActionInput) validate() error {
+	if len(input.Note) > 1000 {
+		return errors.New("Keep the note under 1000 characters")
+	}
+	switch input.Action {
+	case "enable", "schedule":
+		if input.IntervalHours < 1 || input.IntervalHours > 720 {
+			return errors.New("Choose an interval between 1 and 720 hours")
+		}
+	case "map":
+		if input.CompetitionID != "" {
+			var id pgtype.UUID
+			if id.Scan(input.CompetitionID) != nil || !id.Valid {
+				return errors.New("Competition ID must be a UUID")
+			}
+		}
+		if input.ScoreBasis != "" && !officialScoreBases[input.ScoreBasis] {
+			return errors.New("Score basis must be REGULATION_90, EXTRA_TIME or PENALTY_SHOOTOUT")
+		}
+		if input.SourceCompetitionCode != "" && !officialSourceCompCode.MatchString(input.SourceCompetitionCode) {
+			return errors.New("Source competition code may use letters, digits, dot, dash and underscore")
+		}
+		if len(input.SeasonLabel) > 40 || len(input.EvidenceURLs) > 20 {
+			return errors.New("Season label or evidence list is too long")
+		}
+		for _, link := range input.EvidenceURLs {
+			if _, err := officialHTTPS(link); err != nil {
+				return errors.New("Evidence link " + link + ": " + err.Error())
+			}
+		}
+	case "backfill":
+		if input.FromDate == "" || input.Date == "" {
+			return errors.New("Historical backfill needs a start and end date")
+		}
+		if _, err := validateSyncDateRange(input.Date, input.FromDate); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (application *App) officialSourceAction(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "private, no-store")
+	store, runner, ok := application.officialSourceStore()
+	if !ok {
+		application.respondProduct(response, nil, errProductUnavailable)
+		return
+	}
+	publisher, scope := request.PathValue("publisher"), request.PathValue("scope")
+	if !officialCode.MatchString(publisher) || !officialCode.MatchString(scope) {
+		application.publicError(response, http.StatusBadRequest, "Invalid official source")
+		return
+	}
+	var input officialActionInput
+	if !application.decodeResolution(response, request, &input) {
+		return
+	}
+	transition, known := officialTransitions[input.Action]
+	if !known {
+		application.publicError(response, http.StatusBadRequest, "Unknown official source action")
+		return
+	}
+	if err := input.validate(); err != nil {
+		application.publicError(response, http.StatusBadRequest, err.Error())
+		return
+	}
+	if transition.approval && !application.ownerApproved(request) {
+		application.resolutionError(response, http.StatusForbidden, "owner_approval_required", "Unlock owner actions to continue", false, "")
+		return
+	}
+	if transition.confirm && !input.Confirmed {
+		application.publicError(response, http.StatusBadRequest, "Confirm this decision before continuing")
+		return
+	}
+	actor := adminInitiator(request)
+	if transition.approval {
+		actor = "OWNER"
+	}
+	status, err := store.applyOfficialAction(request.Context(), publisher, scope, input, transition.to, actor)
+	if errors.Is(err, errOfficialConflict) {
+		application.publicError(response, http.StatusConflict, err.Error())
+		return
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		application.publicError(response, http.StatusNotFound, "Official source not found")
+		return
+	}
+	if err != nil {
+		var pgError *pgconn.PgError
+		if errors.As(err, &pgError) && pgError.Code == "23514" {
+			application.publicError(response, http.StatusConflict, "Admission needs official evidence, a supported adapter, a mapped competition and a score basis")
+			return
+		}
+		application.respondProduct(response, nil, err)
+		return
+	}
+	body := map[string]any{"status": status}
+	if operation := map[string]string{"inspect": "inspect", "run": "sync", "backfill": "sync"}[input.Action]; operation != "" {
+		run, startErr := runner.Start(request.Context(), SyncRequest{
+			Type: SyncOfficialSources, ExternalOperation: operation, ExternalSource: publisher, OfficialScope: scope,
+			Initiator: actor, FromDate: input.FromDate, Date: input.Date,
+		})
+		if startErr != nil {
+			application.writeSyncError(response, startErr)
+			return
+		}
+		body["run"] = run
+		application.writeJSON(response, http.StatusAccepted, body)
+		return
+	}
+	application.writeJSON(response, http.StatusOK, body)
+}
+
+// applyOfficialAction checks the current state and the caller's revision under a
+// row lock, records the immutable event and bumps the revision in one transaction.
+func (store *PostgresProductStore) applyOfficialAction(
+	ctx context.Context, publisher, scope string, input officialActionInput, to, actor string,
+) (string, error) {
+	transaction, err := store.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	var status string
+	var revision int
+	var adapter, competition *string
+	err = transaction.QueryRow(ctx, `SELECT status, revision, adapter, competition_id::text FROM football.official_source_scopes
+		WHERE publisher_code=$1 AND scope_code=$2 FOR UPDATE`, publisher, scope).Scan(&status, &revision, &adapter, &competition)
+	if err != nil {
+		return "", err
+	}
+	if input.Revision != revision || !officialTransitions[input.Action].allows(status) {
+		return "", errOfficialConflict
+	}
+	next := status
+	if to != "" {
+		next = to
+	}
+	details := map[string]any{"revision": revision}
+	reason := strings.TrimSpace(officialActionLabels[input.Action] + ". " + input.Note)
+	switch input.Action {
+	case "map":
+		// A changed mapping on an admitted scope needs a fresh admission decision.
+		if officialRunnable[status] || status == "MAPPING_REQUIRED" {
+			next = "EXTRACTABLE"
+		}
+		if adapter == nil && next == "EXTRACTABLE" {
+			next = "INSPECTION_REQUIRED"
+		}
+		details["competition_id"], details["score_basis"] = input.CompetitionID, input.ScoreBasis
+		details["source_competition_code"], details["season_label"] = input.SourceCompetitionCode, input.SeasonLabel
+		_, err = transaction.Exec(ctx, `UPDATE football.official_source_scopes SET
+			competition_id=$3::uuid, source_competition_code=$4, score_basis=$5, season_label=$6,
+			evidence_urls=ARRAY(SELECT DISTINCT unnest(evidence_urls || $7::text[])),
+			status=$8, schedule_interval_hours=CASE WHEN $8 IN ('ENABLED','PAUSED') THEN schedule_interval_hours END,
+			reason_code='ADMIN_MAPPING', reason=$9, revision=revision+1, updated_at=statement_timestamp()
+			WHERE publisher_code=$1 AND scope_code=$2`,
+			publisher, scope, nullable(input.CompetitionID), nullable(input.SourceCompetitionCode),
+			nullable(input.ScoreBasis), nullable(input.SeasonLabel), nonNil(input.EvidenceURLs), next,
+			"Admin mapped the scope. "+officialMappingNext(next))
+	case "enable", "schedule":
+		details["interval_hours"] = input.IntervalHours
+		_, err = transaction.Exec(ctx, `UPDATE football.official_source_scopes SET status=$3,
+			schedule_interval_hours=$4, reason_code=$5, reason=$6, revision=revision+1, updated_at=statement_timestamp()
+			WHERE publisher_code=$1 AND scope_code=$2`, publisher, scope, next, input.IntervalHours,
+			officialReasonCode(next), officialStatusReason(next, input.IntervalHours))
+	case "inspect", "run", "backfill":
+		details["from_date"], details["date"] = input.FromDate, input.Date
+	default:
+		// Resume keeps the stored interval, so its reason is built from that column.
+		_, err = transaction.Exec(ctx, `UPDATE football.official_source_scopes SET status=$3,
+			reason_code=$4, reason=CASE WHEN $3='ENABLED'
+			    THEN 'Acquired automatically every ' || schedule_interval_hours || ' hours.' ELSE $5 END,
+			revision=revision+1, updated_at=statement_timestamp()
+			WHERE publisher_code=$1 AND scope_code=$2`, publisher, scope, next,
+			officialReasonCode(next), strings.TrimSpace(officialStatusReason(next, 0)+" "+input.Note))
+	}
+	if err != nil {
+		return "", err
+	}
+	action := strings.ToUpper(input.Action)
+	if action == "RUN" || action == "BACKFILL" || action == "INSPECT" {
+		action += "_REQUESTED"
+	}
+	if err = recordOfficialEvent(ctx, transaction, publisher, scope, action, status, next, actor, reason, details); err != nil {
+		return "", err
+	}
+	return next, transaction.Commit(ctx)
+}
+
+func officialMappingNext(status string) string {
+	if status == "EXTRACTABLE" {
+		return "Ready for an admission decision."
+	}
+	return "Inspect the resource to confirm a supported adapter."
+}
+
+func officialReasonCode(status string) string {
+	return map[string]string{
+		"ADMITTED": "ADMITTED_BY_OWNER", "ENABLED": "SCHEDULED", "PAUSED": "PAUSED_BY_OWNER",
+		"REJECTED": "REJECTED_BY_OWNER", "RETIRED": "RETIRED_BY_OWNER", "INSPECTION_REQUIRED": "REOPENED",
+	}[status]
+}
+
+func officialStatusReason(status string, interval int) string {
+	switch status {
+	case "ADMITTED":
+		return "Owner admitted the scope for acquisition. It runs on demand until a schedule is enabled."
+	case "ENABLED":
+		return "Acquired automatically every " + strconv.Itoa(interval) + " hours."
+	case "PAUSED":
+		return "Owner paused scheduled acquisition."
+	case "REJECTED":
+		return "Owner rejected this candidate. Discovery will not nominate it again."
+	case "RETIRED":
+		return "Owner retired this scope."
+	default:
+		return "Reopened for inspection."
+	}
+}
+
+// --- Discovery and catalog ----------------------------------------------------
+
+type officialDiscoveryInput struct {
+	Action        string `json:"action"`
+	Enabled       *bool  `json:"enabled"`
+	IntervalHours int    `json:"interval_hours"`
+	MaxCandidates int    `json:"max_candidates"`
+}
+
+func (application *App) officialSourceDiscovery(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "private, no-store")
+	store, runner, ok := application.officialSourceStore()
+	if !ok {
+		application.respondProduct(response, nil, errProductUnavailable)
+		return
+	}
+	var input officialDiscoveryInput
+	if !application.decodeResolution(response, request, &input) {
+		return
+	}
+	if input.Action != "run" && input.Action != "configure" && input.Action != "reconcile" {
+		application.publicError(response, http.StatusBadRequest, "Unknown discovery action")
+		return
+	}
+	if input.Action != "reconcile" && !application.ownerApproved(request) {
+		application.resolutionError(response, http.StatusForbidden, "owner_approval_required", "Unlock owner actions to continue", false, "")
+		return
+	}
+	if input.Action == "configure" {
+		if input.Enabled == nil || input.IntervalHours < 1 || input.IntervalHours > 2160 || input.MaxCandidates < 1 || input.MaxCandidates > 200 {
+			application.publicError(response, http.StatusBadRequest, "Choose an interval of 1–2160 hours and 1–200 candidates per run")
+			return
+		}
+		_, err := store.pool.Exec(request.Context(), `UPDATE football.official_source_settings SET discovery_enabled=$1,
+			discovery_interval_hours=$2, discovery_max_candidates=$3, updated_at=statement_timestamp()`,
+			*input.Enabled, input.IntervalHours, input.MaxCandidates)
+		if err != nil {
+			application.respondProduct(response, nil, err)
+			return
+		}
+		application.writeJSON(response, http.StatusOK, map[string]any{"status": "UPDATED"})
+		return
+	}
+	operation := map[string]string{"run": "discover", "reconcile": "reconcile"}[input.Action]
+	run, err := runner.Start(request.Context(), SyncRequest{Type: SyncOfficialSources, ExternalOperation: operation, Initiator: adminInitiator(request)})
+	if err != nil {
+		application.writeSyncError(response, err)
+		return
+	}
+	application.writeJSON(response, http.StatusAccepted, map[string]any{"run": run})
+}
+
+// officialCompetitions lists MatchForge competitions for the mapping picker.
+func (application *App) officialCompetitions(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "private, no-store")
+	store, _, ok := application.officialSourceStore()
+	if !ok {
+		application.respondProduct(response, nil, errProductUnavailable)
+		return
+	}
+	query := strings.TrimSpace(request.URL.Query().Get("q"))
+	if len(query) < 2 || len(query) > 100 {
+		application.publicError(response, http.StatusBadRequest, "Search with 2 to 100 characters")
+		return
+	}
+	var result json.RawMessage
+	err := store.pool.QueryRow(request.Context(), `SELECT COALESCE(jsonb_agg(c ORDER BY c.name), '[]') FROM (
+		SELECT competition_id, name, country, season_label, competition_type FROM football.product_competitions
+		WHERE name ILIKE '%'||$1||'%' OR country ILIKE '%'||$1||'%' ORDER BY name LIMIT 25) c`, query).Scan(&result)
+	application.respondProduct(response, map[string]any{"competitions": result}, err)
+}

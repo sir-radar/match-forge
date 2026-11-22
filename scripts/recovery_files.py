@@ -223,6 +223,8 @@ FILE_COLUMNS = {
     "provider_resource_authority": ("artifact_path", "artifact_sha256", None),
     "provider_resource_coverage": ("artifact_path", "artifact_sha256", None),
     "canonical_resource_coverage": ("artifact_path", "artifact_sha256", None),
+    # Immutable official-source resources under the data root.
+    "official_source_snapshots": ("raw_path", "sha256", "size_bytes"),
 }
 
 

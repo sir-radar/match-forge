@@ -100,7 +100,10 @@ prediction settlement and the paginated audit log; bulk and history operations s
 in a collapsed Advanced section. Live Sync (`/admin/live-sync`) owns provider
 monitoring, request budgets, cooldowns, provider job history and manual provider
 fetches. Both read the same backend history (`GET /v1/admin/sync-runs/history`)
-through `components/sync-audit-log.tsx`. Market Readiness (`/admin/market-readiness`),
+through `components/sync-audit-log.tsx`. Official Sources (`/admin/data-sync/official-sources`) is
+the Data Sync sub-page for the official-source registry: add or discover sources,
+admission, schedules, run now, backfill and per-scope history; its runs also appear
+in the Data Sync audit log. Market Readiness (`/admin/market-readiness`),
 Resolution Center, External Sources, Backup & Recovery and Storage Management keep
 their own pages.
 

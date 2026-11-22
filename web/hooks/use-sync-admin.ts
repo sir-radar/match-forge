@@ -17,16 +17,23 @@ const LANES: Partial<Record<SyncType, string[]>> = {
   HISTORY_BACKFILL: ["BULK"], MVP_SYNC: ["BULK", "FORECASTS"], OPENFOOTBALL: ["BULK", "FORECASTS"],
   FOOTBALL_DATA_UK: ["BULK", "FORECASTS"], ALL_DATA: ["BULK", "EXTERNAL_PREDICTIONS", "FORECASTS"],
 };
-export function syncLanes(type: SyncType, source?: unknown): string[] {
+export function syncLanes(type: SyncType, source?: unknown, parameters?: Record<string, unknown>): string[] {
   if (type === "EXTERNAL_PREDICTIONS" && typeof source === "string" && source) return [`EXTERNAL_SOURCE:${source}`];
+  if (type === "OFFICIAL_SOURCES") {
+    const scope = parameters?.official_scope, operation = parameters?.source_operation;
+    return [typeof scope === "string" && scope ? `OFFICIAL_SOURCE:${String(source)}/${scope}` : `OFFICIAL_SOURCES:${typeof operation === "string" && operation ? operation : "catalog"}`];
+  }
   return LANES[type] ?? ["BULK", "EXTERNAL_PREDICTIONS", "FORECASTS", "RESULT_RECOVERY"];
 }
-export function syncLane(type: SyncType, source?: unknown): string { return syncLanes(type, source)[0]; }
+export function syncLane(type: SyncType, source?: unknown, parameters?: Record<string, unknown>): string { return syncLanes(type, source, parameters)[0]; }
 function lanesOverlap(run: SyncRun, lanes: string[]): boolean {
-  return syncLanes(run.sync_type, run.parameters.source).some((lane) => lanes.includes(lane));
+  return syncLanes(run.sync_type, run.parameters.source, run.parameters).some((lane) => lanes.includes(lane));
 }
 const LANE_LABELS: Record<string, string> = { LIVE_FOTMOB: "FotMob", LIVE_PITCHAPI: "PitchAPI", PUBLIC_REPORTS: "Report", RESULT_RECOVERY: "Result recovery", RIVALRIES: "Rivalry", FORECASTS: "Forecast", EXTERNAL_PREDICTIONS: "External prediction" };
-export function laneLabel(lane: string): string { return LANE_LABELS[lane] ?? (lane.startsWith("EXTERNAL_SOURCE:") ? lane.slice("EXTERNAL_SOURCE:".length) : "Bulk"); }
+export function laneLabel(lane: string): string {
+  if (lane.startsWith("OFFICIAL_SOURCE")) return `Official source ${lane.slice(lane.indexOf(":") + 1)}`;
+  return LANE_LABELS[lane] ?? (lane.startsWith("EXTERNAL_SOURCE:") ? lane.slice("EXTERNAL_SOURCE:".length) : "Bulk");
+}
 function runActive(run: SyncRun): boolean { return run.status === "QUEUED" || run.status === "RUNNING"; }
 
 export function mergeSyncRuns(current: SyncRun[], incoming: SyncRun[]): SyncRun[] {

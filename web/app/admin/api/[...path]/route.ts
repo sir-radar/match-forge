@@ -9,7 +9,8 @@ import { OWNER_SESSION_COOKIE } from "@/lib/owner-session";
 // actions also forward the HttpOnly owner session, which the API verifies.
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-const GETS = [new RegExp("^resolution/(identity|fixtures|external|missing|results|parity|cutover|history|detail|overview)$"), new RegExp(`^sync-runs/${UUID}$`), /^rivalries$/];
+const GETS = [new RegExp("^resolution/(identity|fixtures|external|missing|results|parity|cutover|history|detail|overview)$"), new RegExp(`^sync-runs/${UUID}$`), /^rivalries$/,
+  /^official-sources\/competitions$/, /^official-sources\/[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}$/];
 const POSTS = new Map<string, string>([
   ["releases/retry", "/v1/admin/releases/retry"],
   ["releases/operations/retry", "/v1/admin/releases/operations/retry"],
@@ -21,10 +22,13 @@ const POSTS = new Map<string, string>([
   ["sync/rivalry-maintenance", "/v1/admin/sync/rivalry-maintenance"],
   ["rivalry-bindings", "/v1/admin/rivalry-bindings"],
   ["rivalries/bulk", "/v1/admin/rivalries/bulk"],
+  ["official-sources/proposals", "/v1/admin/official-sources/proposals"],
 ]);
 const APPROVALS = new Set(["resolution/apply", "resolution/batch-apply", "rivalry-bindings", "rivalries/bulk"]);
 const RIVALRY_ACTION = /^rivalries\/[a-z0-9][a-z0-9-]{0,159}\/actions$/;
 const SOURCE_ACTION = /^external-sources\/(?:[a-z][a-z0-9_]{0,62}\/)?actions$/;
+// Official source lifecycle and discovery actions carry owner approval like source actions.
+const OFFICIAL_ACTION = /^official-sources\/(?:discovery|[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}\/actions)$/;
 const SOURCE_CONTROL = new RegExp(`^external-sources/runs/${UUID}/(stop|retry)$`);
 const MAX_BODY = 128 * 1024;
 
@@ -63,7 +67,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
   const path = (await params).path.join("/");
-  const sourceAction = SOURCE_ACTION.test(path) || SOURCE_CONTROL.test(path) || RIVALRY_ACTION.test(path);
+  const sourceAction = SOURCE_ACTION.test(path) || SOURCE_CONTROL.test(path) || RIVALRY_ACTION.test(path) || OFFICIAL_ACTION.test(path);
   const target = sourceAction ? `/v1/admin/${path}` : POSTS.get(path);
   if (!sameOrigin(request, true)) return denied(403, "forbidden", "Same-origin Admin requests only");
   if (!target) return denied(404, "not_found", "Unsupported Admin request");
