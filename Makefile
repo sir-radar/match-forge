@@ -116,7 +116,7 @@ migration-safety-check:
 
 lint-shell:
 	@bash -n .github/scripts/classify-changes.sh
-	@set -e; for script in scripts/bootstrap.sh scripts/doctor.sh scripts/integration.sh scripts/storage-integration.sh scripts/toolchain.sh scripts/code-intelligence.sh scripts/check-migrations-current.sh scripts/compose.sh scripts/compose-project.sh scripts/load-env.sh scripts/rehearse_pitr.sh scripts/prepare_release.sh scripts/start_release.sh scripts/release_service.sh scripts/run_release_agent.sh; do sh -n "$$script"; done
+	@set -e; for script in scripts/bootstrap.sh scripts/doctor.sh scripts/integration.sh scripts/storage-integration.sh scripts/toolchain.sh scripts/code-intelligence.sh scripts/check-migrations-current.sh scripts/compose.sh scripts/compose-project.sh scripts/load-env.sh scripts/rehearse_pitr.sh scripts/prepare_release.sh scripts/release_web_build.sh scripts/start_release.sh scripts/release_service.sh scripts/run_release_agent.sh; do sh -n "$$script"; done
 
 
 test: test-coverage test-native
@@ -170,6 +170,16 @@ architecture-check:
 
 docs-check:
 	@python3 scripts/check_docs.py
+
+# Issue #411 (docs/git-delivery.md, "Issue closure"). Read-only unless APPLY=1.
+# make issue-links-check PR=<number> | BODY=<file>
+# make issue-closure-reconcile [LIMIT=200] [APPLY=1]
+.PHONY: issue-links-check issue-closure-reconcile
+issue-links-check:
+	@test -n "$(PR)$(BODY)" || { echo 'Set PR=<number> or BODY=<file>'; exit 2; }
+	@$(TOOL_ENV); uv run --locked python -m scripts.issue_closure check $(if $(PR),--pr "$(PR)",--body-file "$(BODY)")
+issue-closure-reconcile:
+	@$(TOOL_ENV); uv run --locked python -m scripts.issue_closure reconcile $(if $(LIMIT),--limit "$(LIMIT)") $(if $(APPLY),--apply)
 
 # GitHub-hosted CI switch (docs/ci.md, "Hosted CI switch"). Local verification,
 # self-review, App checks and owner approvals stay on in every mode.

@@ -1,0 +1,90 @@
+package app
+
+import (
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+const (
+	operationWorkerPath   = ".local/release-agent/operation-worker.json"
+	operationStatusDir    = ".local/release-agent/operation-status"
+	operationFileLimit    = 1 << 20
+	operationWorkerStale  = 3 * time.Minute
+	awaitingWorkerStatus  = "AWAITING_WORKER"
+	awaitingWorkerMessage = "Activated, but no operation worker has checked it recently."
+)
+
+// ReleaseOperationWorker is the supervisor's record of the operation worker's
+// lifecycle (#465). The supervisor writes it beside every release cycle, so it
+// stays current while a long build holds the release state still.
+type ReleaseOperationWorker struct {
+	SupervisorPID       int     `json:"supervisor_pid"`
+	CheckedAt           string  `json:"checked_at"`
+	Worker              string  `json:"worker"`
+	WorkerPID           *int    `json:"worker_pid"`
+	StartedAt           *string `json:"started_at"`
+	LastExitAt          *string `json:"last_exit_at"`
+	LastExitStatus      *int    `json:"last_exit_status"`
+	ConsecutiveFailures int     `json:"consecutive_failures"`
+	NextStartAt         *string `json:"next_start_at"`
+	Reason              string  `json:"reason"`
+	Stale               bool    `json:"stale"`
+}
+
+func readOperationFile(path string, value any) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() > operationFileLimit {
+		return false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	body, err := io.ReadAll(io.LimitReader(file, operationFileLimit))
+	return err == nil && json.Unmarshal(body, value) == nil
+}
+
+// overlayOperationWorker shows each operation's live checkpoint and the worker's
+// lifecycle. The release state copies checkpoints only when a cycle runs, so a
+// long build would otherwise show a stale or silent PENDING.
+func (view *ReleaseView) overlayOperationWorker(root string, now time.Time) {
+	var worker ReleaseOperationWorker
+	if readOperationFile(filepath.Join(root, operationWorkerPath), &worker) {
+		checked, err := time.Parse(time.RFC3339, worker.CheckedAt)
+		worker.Stale = err != nil || now.Sub(checked) > operationWorkerStale
+		view.OperationWorker = &worker
+	}
+	working := view.OperationWorker != nil && !view.OperationWorker.Stale &&
+		view.OperationWorker.Worker != "STOPPED"
+	apply := func(operation *ReleaseOperation) {
+		if operation.Status == "COMPLETED" || !releaseOperationID.MatchString(operation.ID) {
+			return
+		}
+		var live ReleaseOperationProgress
+		path := filepath.Join(root, operationStatusDir, operation.ID+".json")
+		if readOperationFile(path, &live) && live.Status != "" {
+			operation.ReleaseOperationProgress = live
+			return
+		}
+		if operation.Status == "PENDING" && view.activated[operation.ID] && !working {
+			operation.Status, operation.Reason = awaitingWorkerStatus, awaitingWorkerMessage
+		}
+	}
+	for index := range view.ActiveOperations {
+		apply(&view.ActiveOperations[index])
+	}
+	for index := range view.Releases {
+		for op := range view.Releases[index].Operations {
+			apply(&view.Releases[index].Operations[op])
+		}
+	}
+	if view.LatestMerged != nil {
+		for op := range view.LatestMerged.Operations {
+			apply(&view.LatestMerged.Operations[op])
+		}
+	}
+}

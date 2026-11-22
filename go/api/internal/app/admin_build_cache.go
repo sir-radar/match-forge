@@ -19,7 +19,7 @@ const (
 )
 
 // buildCacheNames are the shared release caches under RELEASES_ROOT/.cache.
-var buildCacheNames = map[string]bool{"uv": true, "go-build": true, "go-modules": true, "cargo-target": true}
+var buildCacheNames = map[string]bool{"uv": true, "go-build": true, "go-modules": true, "cargo-target": true, "next-build": true}
 
 type BuildCacheEntry struct {
 	Name  string `json:"name"`
@@ -86,7 +86,7 @@ func (application *App) pruneBuildCaches(response http.ResponseWriter, request *
 		Caches []string `json:"caches"`
 	}
 	if !decodeStorage(response, request, &body) || !validBuildCacheSelection(body.Caches) {
-		application.publicError(response, http.StatusBadRequest, "Choose one or more of uv, go-build, go-modules and cargo-target.")
+		application.publicError(response, http.StatusBadRequest, "Choose one or more of uv, go-build, go-modules, cargo-target and next-build.")
 		return
 	}
 	root := application.config.RepoRoot
