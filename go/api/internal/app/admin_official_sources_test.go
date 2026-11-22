@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -252,5 +253,52 @@ func TestOfficialOutcomeFilterAndEngineDigest(t *testing.T) {
 	digest := officialRepairEngineDigest(root)
 	if len(digest) != 64 || officialRepairEngineDigest(t.TempDir()) != "" {
 		t.Fatalf("engine digest %q", digest)
+	}
+}
+
+func TestServingDatabaseOfficialOutcomesAndAutomation(t *testing.T) {
+	pool := servingDatabasePool(t)
+	ctx := context.Background()
+	store := NewPostgresProductStore(pool)
+	publisher, _ := seedEditableSource(t, pool)
+	// "mens" was inspected by the current engine and not repaired: an exception.
+	mustExec(t, pool, `UPDATE football.official_source_scopes SET inspected_at=statement_timestamp(),
+		inspection='{"engine":"current","diagnosis":{"code":"NO_FIXTURE_ROUTE_FOUND","detail":"x"},
+		             "next_attempt_at":"2030-01-01T00:00:00Z","failures":2}'
+		WHERE publisher_code=$1 AND scope_code='mens'`, publisher)
+	read := func(outcome string) map[string]any {
+		body, err := store.officialSourceOverview(ctx, officialScopeFilter{Publisher: publisher, Outcome: outcome, Engine: "current", Page: 1, PageSize: 25})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	exceptions := read("EXCEPTION")["scopes"].([]map[string]any)
+	if len(exceptions) != 1 || exceptions[0]["scope_code"] != "mens" || exceptions[0]["outcome"] != "EXCEPTION" ||
+		exceptions[0]["next_attempt_at"] != "2030-01-01T00:00:00Z" {
+		t.Fatalf("exceptions: %+v", exceptions)
+	}
+	repairing := read("REPAIRING")["scopes"].([]map[string]any)
+	if len(repairing) != 1 || repairing[0]["scope_code"] != "womens" {
+		t.Fatalf("repairing: %+v", repairing)
+	}
+	var automation struct {
+		Outcomes   map[string]int `json:"outcomes"`
+		Exceptions []struct {
+			Diagnosis string `json:"diagnosis"`
+			Scopes    int    `json:"scopes"`
+		} `json:"exceptions"`
+	}
+	if err := json.Unmarshal(read("")["automation"].(json.RawMessage), &automation); err != nil {
+		t.Fatal(err)
+	}
+	if automation.Outcomes["EXCEPTION"] < 1 || automation.Outcomes["REPAIRING"] < 1 ||
+		!slices.ContainsFunc(automation.Exceptions, func(item struct {
+			Diagnosis string `json:"diagnosis"`
+			Scopes    int    `json:"scopes"`
+		}) bool {
+			return item.Diagnosis == "NO_FIXTURE_ROUTE_FOUND"
+		}) {
+		t.Fatalf("automation: %+v", automation)
 	}
 }

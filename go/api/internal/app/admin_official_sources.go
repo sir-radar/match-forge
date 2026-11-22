@@ -336,8 +336,8 @@ func (store *PostgresProductStore) officialSourceOverview(ctx context.Context, f
 		filter.Status, filter.Publisher, filter.Query, filter.Outcome, filter.Engine).Scan(&total); err != nil {
 		return nil, err
 	}
-	rows, err := store.pool.Query(ctx, `SELECT `+officialScopeColumns+`
-		  || jsonb_build_object('outcome', `+officialOutcome("$5")+`)
+	// The outcome is merged into the scope object, the first selected column.
+	rows, err := store.pool.Query(ctx, `SELECT jsonb_build_object('outcome', `+officialOutcome("$5")+`) || `+officialScopeColumns+`
 		FROM football.official_source_scopes s
 		JOIN football.official_source_publishers p USING (publisher_code)
 		LEFT JOIN football.product_competitions c USING (competition_id)
