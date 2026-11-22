@@ -41,6 +41,10 @@ def conflict_scopes(prepared: dict[str, Any]) -> set[str]:
     """Overlapping identities or fixture effects require separate review transactions."""
     if prepared["action"] not in MUTATIONS:
         return set()
+    # An external association changes only its own prediction's record; many picks
+    # may name the same fixture without touching it or each other.
+    if prepared["case_key"].startswith("external_prediction:"):
+        return {prepared["case_key"]}
     detail, candidate = prepared["detail"], prepared["candidate"]
     if detail.get("affected_fixtures_has_more"):
         raise ValueError("unbounded fixture effects require single-case review")
