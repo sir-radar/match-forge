@@ -181,6 +181,55 @@ def release_summary(config_path: Path) -> list[str]:
             f"  {str(record['sha'])[:12]}: {record.get('state')}"
             + (f" — {reason}" if reason else "")
         )
+        lines.extend(stage_detail(record))
+    lines.extend(operation_summary(state, state_path.parent))
+    return lines
+
+
+def operation_summary(state: dict[str, Any], directory: Path) -> list[str]:
+    """Issue #465: the operation worker's lifecycle and each open operation's live status."""
+    activated = state.get("operation_activation") or {}
+    progress = state.get("operation_progress") or {}
+    open_ids = [key for key in activated if (progress.get(key) or {}).get("status") != "COMPLETED"]
+    if not open_ids:
+        return []
+    try:
+        worker = json.loads((directory / "operation-worker.json").read_text())
+        line = (
+            f"  operation worker: {worker['worker']} (checked {worker['checked_at']},"
+            f" failures {worker['consecutive_failures']}) — {worker['reason']}"
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        line = "  operation worker: no report yet (the supervisor has not started it)"
+    lines = [line]
+    for key in sorted(open_ids):
+        try:
+            status = json.loads((directory / "operation-status" / f"{key}.json").read_text())
+        except FileNotFoundError:
+            status = {"status": "PENDING", "reason": "No worker has checked it yet."}
+        except (OSError, ValueError):
+            status = {"status": "BLOCKED", "reason": "Checkpoint unreadable."}
+        reason = status.get("reason") or ""
+        lines.append(
+            f"  operation {key}: {status.get('status')}" + (f" — {reason}" if reason else "")
+        )
+    return lines
+
+
+def stage_detail(record: dict[str, Any]) -> list[str]:
+    """Issue #465: when the open step started and, for a backup, its measured phases."""
+    if record.get("state") in {"SUCCEEDED", "FAILED", "ROLLED_BACK", "SUPERSEDED"}:
+        return []
+    lines = []
+    if record.get("step_started_at"):
+        lines.append(f"    {record.get('step')} step started {record['step_started_at']}")
+    progress = record.get("backup_progress") or {}
+    if progress and not progress.get("finished_at"):
+        done = ", ".join(f"{p['phase']} {p['seconds']:.0f} s" for p in progress["completed"])
+        lines.append(
+            f"    backup phase {progress.get('phase')} since {progress.get('phase_started_at')}"
+            + (f" (done: {done})" if done else "")
+        )
     return lines
 
 

@@ -274,7 +274,9 @@ const releaseObservabilityState = `{
      "migration_analysis": {"202611200300": {"detected_effect": "BEHAVIOR_CHANGE", "immediate_data_change": false, "runtime_behavior_change": true,
        "findings": [%[2]s]}},
      "timings": {"PREPARE": 312.4, "ASSESS": 2.1},
-     "build_preparation": {"reused": true, "stages_seconds": {"next_build": 42, "artifact_checks": 0}},
+     "build_preparation": {"reused": true, "stages_seconds": {"next_build": 42, "artifact_checks": 0}, "web_build_cache": "WARM"},
+     "backup_progress": {"started_at": "2026-11-17T10:01:00Z", "phase": "RESTORE_REHEARSAL", "phase_started_at": "2026-11-17T10:11:00Z",
+       "completed": [{"phase": "DUMP_AND_UPLOAD", "seconds": 300.1}]},
      "backup_point": {"snapshot_id": "s", "bytes": 30341515266, "restore_rehearsal": {"status": "PASS", "duration_seconds": 400.5, "mode": "STAGED_PARALLEL", "jobs": 4, "fallback": null},
        "timings": {"dump_and_upload_seconds": 300.1, "stage_and_checksum_seconds": 250.2, "archive_list_seconds": 0.4, "restore_seconds": 400.5, "cleanup_seconds": 0, "retention_seconds": 9.2,
          "restore_plan": {"mode": "STAGED_PARALLEL", "jobs": 4, "reason": null, "archive_bytes": 30341515266, "free_bytes": 257000000000, "required_bytes": 121000000000}}},
@@ -321,8 +323,13 @@ func assertTimingProjection(t *testing.T, record ReleaseRecord) {
 	if record.Timings["PREPARE"] != 312.4 || *record.DurationSeconds != 1500.2 {
 		t.Fatalf("step timings not projected: %+v", record.Timings)
 	}
-	if record.BuildPreparation == nil || !record.BuildPreparation.Reused || record.BuildPreparation.StagesSeconds["next_build"] != 42 {
+	if record.BuildPreparation == nil || !record.BuildPreparation.Reused || record.BuildPreparation.StagesSeconds["next_build"] != 42 ||
+		record.BuildPreparation.WebBuildCache == nil || *record.BuildPreparation.WebBuildCache != "WARM" {
 		t.Fatalf("build preparation not projected: %+v", record.BuildPreparation)
+	}
+	if progress := record.BackupProgress; progress == nil || progress.Phase == nil || *progress.Phase != "RESTORE_REHEARSAL" ||
+		len(progress.Completed) != 1 || progress.Completed[0] != (ReleaseBackupPhase{Phase: "DUMP_AND_UPLOAD", Seconds: 300.1}) {
+		t.Fatalf("backup progress not projected: %+v", record.BackupProgress)
 	}
 	want := &ReleaseBackupTimings{
 		DumpAndUploadSeconds:    new(300.1),

@@ -136,6 +136,22 @@ describe("release Admin", () => {
     expect(screen.getByText("42 s")).toBeVisible();
   });
 
+  it("shows the running backup phase and measured phases, and the Next.js cache state", () => {
+    const { source, emit } = fakeSource();
+    const initial = view();
+    const progress = { started_at: "2026-11-17T10:00:00Z", phase: "RESTORE_REHEARSAL", phase_started_at: "2026-11-17T10:20:00Z",
+      completed: [{ phase: "CLEANUP", seconds: 2.6 }, { phase: "DUMP_AND_UPLOAD", seconds: 935.4 }] };
+    const backingUp = { ...blocked, state: "BACKING_UP", blocked_reason: null, step_started_at: "2026-11-17T10:00:00Z", backup_progress: progress,
+      build_preparation: { reused: false, stages_seconds: { next_build: 42 }, web_build_cache: "WARM" } };
+    render(<ReleaseAdmin initial={initial} createSource={() => source} />);
+    act(() => emit({ ...initial, latest_merged: backingUp, releases: [backingUp] }));
+    expect(screen.getByText(/Backup phase: Restore rehearsal since/)).toBeVisible();
+    expect(screen.getByText("Finished: Stale resource cleanup 2.6 s · Dump and encrypted upload 15 min 35 s")).toBeVisible();
+    expect(screen.getByText(/Next.js cache: warm\./)).toBeVisible();
+    act(() => emit({ ...initial, latest_merged: { ...backingUp, backup_progress: { ...progress, completed: [{ phase: "CLEANUP", seconds: -1 }] } } }));
+    expect(screen.getByRole("alert")).toHaveTextContent("incompatible");
+  });
+
   it("applies server-sent updates and reports incompatible ones", () => {
     const { source, emit } = fakeSource();
     render(<ReleaseAdmin initial={view()} createSource={() => source} />);
@@ -288,4 +304,21 @@ it("rejects unknown operation statuses in release updates", () => {
     source_pr: 369, merge_sha: next, depends_on: [], status: "SUCCESS",
   };
   expect(() => parseReleaseView({ ...view(), active_operations: [operation] })).toThrow("Invalid release operations");
+});
+
+it("shows activated operations awaiting the worker and the worker's lifecycle", () => {
+  const operation = {
+    id: "result-review-cases", handler: "verify-migration-ledger@1", classification: "MANUAL",
+    purpose: "Register disputed-result cases", environment: "operating", database: "football",
+    source_pr: 395, merge_sha: next, depends_on: [], status: "AWAITING_WORKER",
+    reason: "Activated, but no operation worker has checked it recently.",
+  };
+  const worker = { checked_at: "2026-11-17T10:00:00Z", worker: "BACKING_OFF", worker_pid: null, started_at: null,
+    last_exit_at: "2026-11-17T09:59:00Z", last_exit_status: 3, consecutive_failures: 2,
+    next_start_at: "2026-11-17T10:04:00Z", reason: "The last run exited with status 3; retrying after a backoff.", stale: false };
+  const { source } = fakeSource();
+  render(<ReleaseAdmin initial={parseReleaseView({ ...view(), active_operations: [operation], operation_worker: worker })} createSource={() => source} />);
+  expect(screen.getByText(/Register disputed-result cases · Awaiting the operation worker/)).toBeVisible();
+  expect(screen.getByText(/Operation worker: backing off after a failure, checked .* with status 3\. Next run/)).toBeVisible();
+  expect(() => parseReleaseView({ ...view(), active_operations: [operation], operation_worker: { ...worker, worker: "HUNG" } })).toThrow("Invalid operation worker status");
 });

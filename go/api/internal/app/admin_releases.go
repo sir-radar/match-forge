@@ -100,6 +100,7 @@ type ReleaseBackupPoint struct {
 		Mode            string  `json:"mode,omitempty"`
 		Jobs            int     `json:"jobs,omitempty"`
 		Fallback        *string `json:"fallback,omitempty"`
+		ServerSettings  string  `json:"server_settings,omitempty"`
 	} `json:"restore_rehearsal"`
 	Timings *ReleaseBackupTimings `json:"timings,omitempty"`
 }
@@ -200,27 +201,51 @@ type ReleaseRecord struct {
 	MigrationAnalysis map[string]*ReleaseMigrationAnalysis `json:"migration_analysis,omitempty"`
 	BackupRequirement string                               `json:"backup_requirement,omitempty"`
 	BackupPoint       *ReleaseBackupPoint                  `json:"backup_point,omitempty"`
-	RestoreComparison *ReleaseRestoreComparison            `json:"restore_comparison,omitempty"`
-	WritersFenced     bool                                 `json:"writers_fenced,omitempty"`
-	Rollback          string                               `json:"rollback,omitempty"`
-	Outcome           string                               `json:"outcome,omitempty"`
-	BlockedReason     *string                              `json:"blocked_reason,omitempty"`
-	Environment       *ReleaseEnvironment                  `json:"environment,omitempty"`
-	Timings           map[string]float64                   `json:"timings,omitempty"`
-	BuildPreparation  *ReleaseBuildPreparation             `json:"build_preparation,omitempty"`
-	DurationSeconds   *float64                             `json:"duration_seconds,omitempty"`
-	CIDetail          string                               `json:"ci_detail,omitempty"`
-	PullRequest       *ReleasePullRequest                  `json:"pull_request,omitempty"`
-	MigrationVersion  *int64                               `json:"migration_version,omitempty"`
-	CIWorkflow        *ReleaseCIWorkflow                   `json:"ci_workflow,omitempty"`
-	RetryAction       *ReleaseRetryAction                  `json:"retry_action,omitempty"`
-	Retry             *ReleaseRetry                        `json:"retry,omitempty"`
-	Events            []ReleaseEvent                       `json:"events,omitempty"`
+	BackupProgress    *ReleaseBackupProgress               `json:"backup_progress,omitempty"`
+	// BackupProgressInterrupted is the last attempt's gate when it did not finish.
+	BackupProgressInterrupted *ReleaseBackupProgress    `json:"backup_progress_interrupted,omitempty"`
+	RestoreComparison         *ReleaseRestoreComparison `json:"restore_comparison,omitempty"`
+	WritersFenced             bool                      `json:"writers_fenced,omitempty"`
+	Rollback                  string                    `json:"rollback,omitempty"`
+	Outcome                   string                    `json:"outcome,omitempty"`
+	BlockedReason             *string                   `json:"blocked_reason,omitempty"`
+	Environment               *ReleaseEnvironment       `json:"environment,omitempty"`
+	Timings                   map[string]float64        `json:"timings,omitempty"`
+	BuildPreparation          *ReleaseBuildPreparation  `json:"build_preparation,omitempty"`
+	DurationSeconds           *float64                  `json:"duration_seconds,omitempty"`
+	CIDetail                  string                    `json:"ci_detail,omitempty"`
+	PullRequest               *ReleasePullRequest       `json:"pull_request,omitempty"`
+	MigrationVersion          *int64                    `json:"migration_version,omitempty"`
+	CIWorkflow                *ReleaseCIWorkflow        `json:"ci_workflow,omitempty"`
+	RetryAction               *ReleaseRetryAction       `json:"retry_action,omitempty"`
+	Retry                     *ReleaseRetry             `json:"retry,omitempty"`
+	Events                    []ReleaseEvent            `json:"events,omitempty"`
 }
 
 type ReleaseBuildPreparation struct {
 	Reused        bool               `json:"reused"`
 	StagesSeconds map[string]float64 `json:"stages_seconds"`
+	// WebBuildCache is WARM, COLD or RESET (a warm build failed and was redone cold).
+	WebBuildCache *string `json:"web_build_cache,omitempty"`
+	// StageMode is PARALLEL, or SERIAL when the host was short of memory.
+	StageMode         string `json:"stage_mode,omitempty"`
+	AvailableMemoryMB *int   `json:"available_memory_mb,omitempty"`
+}
+
+// ReleaseBackupPhase is one finished phase of the backup gate.
+type ReleaseBackupPhase struct {
+	Phase   string  `json:"phase"`
+	Seconds float64 `json:"seconds"`
+}
+
+// ReleaseBackupProgress is the backup gate's current phase and measured phase
+// times (issue #465). It never carries an estimate of what remains.
+type ReleaseBackupProgress struct {
+	StartedAt      string               `json:"started_at"`
+	Phase          *string              `json:"phase"`
+	PhaseStartedAt *string              `json:"phase_started_at"`
+	Completed      []ReleaseBackupPhase `json:"completed"`
+	FinishedAt     string               `json:"finished_at,omitempty"`
 }
 
 type ReleaseRunning struct {
@@ -305,8 +330,9 @@ type ReleaseAgentStatus struct {
 }
 
 type releaseState struct {
-	Operations        map[string]ReleaseOperationDefinition `json:"operations"`
-	OperationProgress map[string]ReleaseOperationProgress   `json:"operation_progress"`
+	Operations          map[string]ReleaseOperationDefinition `json:"operations"`
+	OperationProgress   map[string]ReleaseOperationProgress   `json:"operation_progress"`
+	OperationActivation map[string]json.RawMessage            `json:"operation_activation"`
 
 	UpdatedAt  string             `json:"updated_at"`
 	Running    *ReleaseRunning    `json:"running"`
@@ -320,7 +346,10 @@ type releaseState struct {
 
 // ReleaseView is the Admin projection of release state plus the serving build.
 type ReleaseView struct {
-	ActiveOperations []ReleaseOperation `json:"active_operations,omitempty"`
+	ActiveOperations []ReleaseOperation      `json:"active_operations,omitempty"`
+	OperationWorker  *ReleaseOperationWorker `json:"operation_worker,omitempty"`
+	// activated holds operations whose release has deployed; they await the worker.
+	activated map[string]bool
 
 	Installed      bool               `json:"installed"`
 	Message        string             `json:"message,omitempty"`
@@ -380,6 +409,10 @@ func projectReleases(body []byte, servingCommit string, now time.Time) ReleaseVi
 	}
 
 	view.ActiveOperations = state.projectOperations()
+	view.activated = make(map[string]bool, len(state.OperationActivation))
+	for id := range state.OperationActivation {
+		view.activated[id] = true
+	}
 	compareReleaseRestores(state.Releases)
 	view.Queue = projectReleaseQueue(state.Releases, state.Running, state.Agent)
 	for index := len(state.Releases) - 1; index >= 0 && len(view.Releases) < releaseHistoryLimit; index-- {
@@ -529,6 +562,7 @@ func (application *App) releaseView(page int) ReleaseView {
 		view.Agent.Health = "CURRENT"
 	}
 	view.paginateHistory(page)
+	view.overlayOperationWorker(application.config.RepoRoot, now)
 	// A request recorded since the agent's last cycle shows as pending at once.
 	if pending := readBuildCacheRequest(application.config.RepoRoot); pending != nil && view.Installed {
 		if view.BuildCache == nil {
