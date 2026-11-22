@@ -64,6 +64,13 @@ function Automation({ automation, query }: { automation: OfficialAutomation | nu
       <span className="text-2xl font-semibold tabular-nums">{count(outcome)}</span>
       <span className="mf-muted text-sm">{detail}</span>
     </li>)}</ul>
+    {automation.working && <dl className="flex flex-wrap gap-x-8 gap-y-2 text-sm" aria-label="Working sources">
+      <div><dt>Verified working</dt><dd className="text-xl font-semibold tabular-nums">{automation.working.verified}</dd></div>
+      <div><dt>Awaiting first successful acquisition</dt><dd className="text-xl font-semibold tabular-nums">{automation.working.awaiting_acquisition}</dd></div>
+      <div><dt>Producing results</dt><dd className="text-xl font-semibold tabular-nums">{automation.working.with_results}</dd></div>
+      <div><dt>Fixtures only</dt><dd className="text-xl font-semibold tabular-nums">{automation.working.fixtures_only}</dd></div>
+      <div><dt>Scheduled retries</dt><dd className="text-xl font-semibold tabular-nums">{automation.scheduled_retries}</dd></div>
+    </dl>}
     <dl className="grid gap-1 text-sm sm:grid-cols-2">
       <div><dt className="inline font-semibold">Acquired </dt><dd className="inline">{automation.fixtures} fixtures and {automation.results} results from {automation.scopes_with_snapshots} sources{automation.last_acquired_at && <>, latest {when(automation.last_acquired_at)}</>}</dd></div>
       <div><dt className="inline font-semibold">Repaired automatically </dt><dd className="inline">{automation.repaired} sources (URL, mapping or competition)</dd></div>
@@ -162,6 +169,10 @@ function ScopeRow({ scope, query }: { scope: OfficialScope; query: OfficialQuery
       {scope.diagnosis ? <div className="text-xs">{diagnosisText(scope.diagnosis.code)}{scope.diagnosis.detail && ` · ${scope.diagnosis.detail}`}</div>
         : <div className="text-xs">{scope.reason}</div>}
       {scope.adapter && <div className="mf-muted text-xs">Adapter {scope.adapter}</div>}
+      {scope.latest_acquisition
+        ? <div className="text-xs">Latest: {scope.latest_acquisition.fixtures} fixtures, {scope.latest_acquisition.results} results · {when(scope.latest_acquisition.acquired_at)}</div>
+        : scope.outcome === "WORKING" && <div className="text-xs">Awaiting its first successful acquisition</div>}
+      {scope.repair_failures > 1 && scope.outcome === "EXCEPTION" && <div className="mf-muted text-xs">{scope.repair_failures} repair attempts with the same outcome</div>}
       {scope.outcome === "EXCEPTION" && scope.next_attempt_at && <div className="mf-muted text-xs">Next automatic attempt {when(scope.next_attempt_at)}</div>}
       {scope.outcome === "REPAIRING" && <div className="mf-muted text-xs">Queued for automatic repair</div>}</td>
     <td>{scope.competition_name ?? "Not mapped"}{scope.score_basis && <div className="mf-muted text-xs">{scope.score_basis}</div>}</td>

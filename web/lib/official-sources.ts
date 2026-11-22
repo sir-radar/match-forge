@@ -29,6 +29,7 @@ export type OfficialScope = {
   /** Automation outcome and the inspection's diagnosis; absent from an older API. */
   outcome: OfficialOutcome | null; diagnosis: OfficialDiagnosis | null;
   next_attempt_at: string | null; repair_failures: number; candidate_resource: string | null;
+  latest_acquisition: { fixtures: number; results: number; acquired_at: string } | null;
 };
 
 export const OFFICIAL_OUTCOMES = ["WORKING", "REPAIRING", "EXCEPTION", "CLOSED"] as const;
@@ -43,6 +44,8 @@ export type OfficialAutomation = {
   exceptions: Array<{ diagnosis: string; scopes: number }>; inspected_by_engine: number; unresolved: number;
   next_attempt_at: string | null; repaired: number; scopes_with_snapshots: number; fixtures: number; results: number;
   last_acquired_at: string | null;
+  working: { verified: number; awaiting_acquisition: number; with_results: number; fixtures_only: number } | null;
+  scheduled_retries: number;
 };
 
 // Plain-language diagnoses; anything else falls back to the code.
@@ -211,6 +214,22 @@ export function parseOfficialScope(value: unknown): OfficialScope {
     next_attempt_at: nullableText(item.next_attempt_at ?? null, "next_attempt_at"),
     repair_failures: item.repair_failures === undefined ? 0 : integer(item.repair_failures, "repair_failures"),
     candidate_resource: nullableText(item.candidate_resource ?? null, "candidate_resource"),
+    latest_acquisition: parseAcquisition(item.latest_acquisition),
+  };
+}
+
+function parseAcquisition(value: unknown): OfficialScope["latest_acquisition"] {
+  if (value === null || value === undefined) return null;
+  const item = object(value, "latest_acquisition");
+  return { fixtures: integer(item.fixtures, "fixtures"), results: integer(item.results, "results"), acquired_at: text(item.acquired_at, "acquired_at") };
+}
+
+function parseWorking(value: unknown): OfficialAutomation["working"] {
+  if (value === null || value === undefined) return null;
+  const item = object(value, "working");
+  return {
+    verified: integer(item.verified, "verified"), awaiting_acquisition: integer(item.awaiting_acquisition, "awaiting_acquisition"),
+    with_results: integer(item.with_results, "with_results"), fixtures_only: integer(item.fixtures_only, "fixtures_only"),
   };
 }
 
@@ -238,6 +257,8 @@ function parseAutomation(value: unknown): OfficialAutomation | null {
     scopes_with_snapshots: integer(item.scopes_with_snapshots, "scopes_with_snapshots"),
     fixtures: integer(item.fixtures, "fixtures"), results: integer(item.results, "results"),
     last_acquired_at: nullableText(item.last_acquired_at, "last_acquired_at"),
+    working: parseWorking(item.working),
+    scheduled_retries: item.scheduled_retries === undefined ? 0 : integer(item.scheduled_retries, "scheduled_retries"),
   };
 }
 

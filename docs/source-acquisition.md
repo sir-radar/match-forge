@@ -439,7 +439,12 @@ inspected by the current engine) and **Technical exceptions** (inspected by it
 and not repaired; still retried on backoff), with exceptions grouped by
 diagnosis, the fixtures and results acquired, the number of sources repaired
 automatically and the next automatic retry. Each tile filters the list
-(`?outcome=`), and each row shows its diagnosis and next automatic attempt.
+(`?outcome=`), and each row shows its diagnosis, next automatic attempt,
+repair attempts and latest acquisition (fixtures and results). An enabled source
+is not assumed to work: working sources are split into **verified** (a snapshot
+and a successful latest acquisition) and **awaiting acquisition**, and verified
+ones into **producing results** and **fixtures only**; exceptions whose next
+attempt is scheduled are counted as **scheduled retries**.
 Adding or discovering sources sits behind a disclosure.
 
 Any other format stays `ADAPTER_REQUIRED` and the scope shows the development

@@ -283,8 +283,10 @@ func TestServingDatabaseOfficialOutcomesAndAutomation(t *testing.T) {
 		t.Fatalf("repairing: %+v", repairing)
 	}
 	var automation struct {
-		Outcomes   map[string]int `json:"outcomes"`
-		Exceptions []struct {
+		Working          map[string]int `json:"working"`
+		ScheduledRetries *int           `json:"scheduled_retries"`
+		Outcomes         map[string]int `json:"outcomes"`
+		Exceptions       []struct {
 			Diagnosis string `json:"diagnosis"`
 			Scopes    int    `json:"scopes"`
 		} `json:"exceptions"`
@@ -300,5 +302,9 @@ func TestServingDatabaseOfficialOutcomesAndAutomation(t *testing.T) {
 			return item.Diagnosis == "NO_FIXTURE_ROUTE_FOUND"
 		}) {
 		t.Fatalf("automation: %+v", automation)
+	}
+	// The future next attempt is a scheduled retry; nothing is working yet.
+	if automation.ScheduledRetries == nil || *automation.ScheduledRetries < 1 || automation.Working["verified"] != 0 {
+		t.Fatalf("working and retries: %+v", automation)
 	}
 }
