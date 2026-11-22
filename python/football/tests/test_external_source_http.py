@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import socket
+import ssl
 
 import pytest
 from football.product import external_source_http as http
@@ -16,6 +17,9 @@ from football.product.external_source_http import SourceAccessError, SourceReade
         OSError(errno.EHOSTUNREACH, "No route to host"),
         ConnectionResetError(errno.ECONNRESET, "Connection reset by peer"),
         TimeoutError("timed out"),
+        ssl.SSLCertVerificationError(
+            1, "certificate verify failed: unable to get local issuer certificate"
+        ),
     ],
 )
 def test_socket_failures_are_transport_failures(
@@ -27,6 +31,28 @@ def test_socket_failures_are_transport_failures(
     monkeypatch.setattr(http, "_request", request)
     with pytest.raises(SourceAccessError) as raised:
         SourceReader("https://example.org/")("https://example.org/fixtures")
+    assert raised.value.code == "TRANSPORT_FAILED"
+    assert "valid HTTPS response (" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        TimeoutError("The read operation timed out"),
+        ssl.SSLCertVerificationError(1, "certificate verify failed"),
+    ],
+)
+def test_a_robots_check_that_cannot_connect_is_a_transport_failure(
+    monkeypatch: pytest.MonkeyPatch, failure: OSError
+) -> None:
+    # The browser fallback asks the robots policy directly; a TLS or timeout
+    # failure there used to crash the whole inspection (#486).
+    def request(*_args: object, **_kwargs: object) -> object:
+        raise failure
+
+    monkeypatch.setattr(http, "_request", request)
+    with pytest.raises(SourceAccessError) as raised:
+        SourceReader("https://example.org/").allows("https://example.org/fixtures")
     assert raised.value.code == "TRANSPORT_FAILED"
 
 
