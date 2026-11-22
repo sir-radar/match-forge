@@ -47,7 +47,7 @@ def test_html_scope_needs_a_declared_mapping_and_versions_extractions_by_it(
     mapped = registry.inspect_scope(
         connection, "example_fa", "premier", tmp_path, reader=_reader("text/html", HTML)
     )
-    assert (mapped["status_after"], mapped["reason_code"]) == ("EXTRACTABLE", "ADAPTER_VERIFIED")
+    assert (mapped["status_after"], mapped["reason_code"]) == ("ENABLED", "AUTO_ADMITTED")
     assert _scope(connection)[1] == "HTML_RESULTS_TABLE"
 
     _admit(connection)

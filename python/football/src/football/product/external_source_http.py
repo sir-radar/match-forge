@@ -215,11 +215,11 @@ class SourceReader:
         if self.policy is None:
             url = self.origin._replace(path="/robots.txt", query="").geturl()
             response = self._record(_read(url, robots=True))
-            if response.body and response.content_type != "text/plain":
-                raise SourceAccessError(
-                    "ROBOTS_UNAVAILABLE", "Source robots policy could not be read"
-                )
             policy = RobotFileParser()
+            # RFC 9309: a 4xx means no policy, and a served file is parsed as is.
+            # A page that is not a robots file (such as an HTML "not found" page
+            # returned with 200) has no records, so nothing is disallowed; a real
+            # Disallow is still honoured whatever the content type.
             policy.parse(response.body.splitlines())
             self.policy = policy
         return self.policy

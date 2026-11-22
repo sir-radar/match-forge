@@ -1111,7 +1111,7 @@ paths:
   /v1/admin/official-sources/{publisher}/{scope}/actions:
     post:
       operationId: changeAdminOfficialSource
-      description: 'inspect, map, timezone, admit, enable, schedule, pause, resume, run, backfill, reject, retire or reopen. revision must match the current scope. All but inspect need an unlocked owner session or the owner credential; admit, reject and retire also need confirmed=true. timezone records a verified IANA kickoff timezone (kickoff_timezone, timezone_authority, timezone_evidence_url) or, with an empty kickoff_timezone and a note, removes it; it then re-extracts retained snapshots. inspect, run, backfill and timezone start an OFFICIAL_SOURCES run and return 202 with it.'
+      description: 'inspect, map, timezone, admit, enable, schedule, pause, resume, run, backfill, reject, retire or reopen. revision must match the current scope. All but inspect need an unlocked owner session or the owner credential; admit, reject and retire also need confirmed=true. timezone records a verified IANA kickoff timezone (kickoff_timezone, timezone_authority, timezone_evidence_url) or, with an empty kickoff_timezone and a note, removes it; it then re-extracts retained snapshots. inspect, map, run, backfill and timezone start an OFFICIAL_SOURCES run and return 202 with it; the inspection after map admits and schedules the scope when its adapter, competition, score basis and evidence are complete. admit stays available but is not required.'
       security: [ { AdminCLI: [] } ]
       requestBody:
         required: true

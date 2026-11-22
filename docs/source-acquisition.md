@@ -174,13 +174,26 @@ sync runner, audit log and stop/retry controls.
 | --- | --- | --- |
 | Add source | Admin | Validates HTTPS URLs, resolves the publisher by code or canonical domain (never a second publisher for a known domain), warns on duplicate names, resources and competitions, blocks a duplicate competition-season scope, then starts an inspection. |
 | Discover | Owner or schedule | Nominates organizers of covered MatchForge competitions without an official scope, from Wikidata (organizer P664 with official website P856, same country, exact label or alias). Bounded by the configured candidate limit. Existing and rejected candidates are skipped. Off by default. |
-| Inspect | Admin or automatic | Reads the resource through the bounded external-source reader (public addresses only, robots policy, request, size and redirect limits) and keeps the bytes immutably. Sets `ACCESS_RESTRICTED`, `ADAPTER_REQUIRED`, `MAPPING_REQUIRED` or `EXTRACTABLE`. |
+| Inspect | Schedule, Admin or automatic | Reads the resource through the bounded external-source reader (public addresses only, robots policy, request, size and redirect limits) and keeps the bytes immutably. If the resource is unreadable, up to three same-domain evidence pages are tried and every attempt is recorded. Sets `ACCESS_RESTRICTED`, `ADAPTER_REQUIRED`, `MAPPING_REQUIRED` or `EXTRACTABLE`. The API schedule inspects new scopes and re-inspects unresolved ones weekly, two per tick. |
 | Map | Owner | Binds the scope to a MatchForge competition, the competition code inside the resource, the score basis and extra evidence. |
 | Set kickoff timezone | Owner | Records the IANA timezone of the resource's local kickoff times with the authority and HTTPS evidence that establish it, then re-extracts the retained snapshots. Removing it needs a note. |
-| Admit | Owner, confirmed | `EXTRACTABLE` → `ADMITTED`. The database refuses admission without evidence, an adapter, a mapped competition and a score basis. |
-| Enable / pause / resume | Owner | Scheduled acquisition every N hours. The API scheduler runs due scopes without a browser, at most three at a time; failures back off from 15 minutes, doubling, up to the interval. |
+| Admit | Automatic (or owner) | An inspected scope whose adapter parses fixtures, whose competition is mapped and which has a score basis and official evidence is admitted and scheduled every 24 hours (`AUTO_ADMITTED`). A discovered scope is mapped automatically when at least four, and half, of its parsed teams are teams of the discovered competition in MatchForge (`AUTO_MAPPED`); a league defaults to `REGULATION_90`. The database refuses admission without evidence, an adapter, a mapped competition and a score basis. |
+| Enable / pause / resume | Automatic, owner can change | Scheduled acquisition every N hours. The API scheduler runs due scopes without a browser, at most three at a time; failures back off from 15 minutes, doubling, up to the interval. |
 | Run now / backfill | Owner | Same acquisition job; backfill reports fixtures and results within the date range. |
 | Reject / retire / reopen | Owner | Immutable audit event; rejected candidates are kept and never renominated. |
+
+#### Acquisition policy
+
+The owner authorizes MatchForge to fetch and process data from every accessible
+football information source. No source needs a per-publisher permission
+decision: publisher terms are kept as metadata (`terms_url`, `terms_notes`) and
+never block inspection, admission or acquisition. Technical controls are
+honoured, not bypassed: authentication, paywalls, HTTP refusals, rate limits and
+robots `Disallow` rules stop that request and are recorded, and inspection then
+tries the scope's other same-domain resources. A `robots.txt` that is not a
+robots file (an HTML page served with 200) has no rules, as RFC 9309 parses it.
+Admission is a data-integrity step (adapter, competition identity, score basis
+and evidence), not a permission review.
 
 A resource needs no code when an existing parser reads it
 (`football.product.official_sources.ADAPTERS`):
@@ -222,15 +235,11 @@ regular expressions; a new layout is a reviewed adapter in
 `football.product.official_formats`.
 
 Seed catalogue formats (134 scopes, 22 November 2026): 13 HTML pages, 8 PDFs,
-1 HTML table and 112 with the acquisition method still unresearched. Of the
-HTML and PDF scopes, several are schedules or announcements without results
-(`SCHEDULE_ONLY_SAMPLE`, `ANNOUNCEMENTS_ONLY_SAMPLE`), several are refused
-(`HTTP_FORBIDDEN`) or blocked by terms (`AUTOMATED_ACCESS_TERMS_RESTRICTED`,
-`RETENTION_TERMS_UNVERIFIED`), and the J.League data site and WE League
-scoresheets (`ACCESS_USE_UNVERIFIED`) are readable by these adapters but need
-an owner decision on permitted retention and use before admission. WE League
-answers `/robots.txt` with an HTML page, so the bounded reader stops at
-`ROBOTS_UNAVAILABLE` until that is resolved with the publisher.
+1 HTML table and 112 with the acquisition method still unresearched. Several
+HTML and PDF scopes are schedules or announcements without results
+(`SCHEDULE_ONLY_SAMPLE`, `ANNOUNCEMENTS_ONLY_SAMPLE`) and a few endpoints refuse
+anonymous requests (`HTTP_FORBIDDEN`, `SIGN_IN_REQUIRED`). The J.League data
+site and WE League scoresheets parse with these adapters.
 
 Acquisition stores each distinct resource once
 (`football.official_source_snapshots`, raw bytes under

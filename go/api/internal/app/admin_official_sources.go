@@ -125,7 +125,7 @@ func officialActions(state officialScopeState) []officialActionGuidance {
 			guidance.Reason = "Record the score basis the publisher reports first"
 		case action == "admit" && len(state.Evidence) == 0:
 			guidance.Reason = "Add official ownership or resource evidence first"
-		case (action == "inspect" || action == "run" || action == "backfill" || action == "timezone") && state.Active:
+		case (action == "inspect" || action == "map" || action == "run" || action == "backfill" || action == "timezone") && state.Active:
 			guidance.Reason = "A job for this scope is already queued or running"
 		default:
 			guidance.Enabled = true
@@ -1067,7 +1067,7 @@ func (application *App) officialSourceAction(response http.ResponseWriter, reque
 		return
 	}
 	body := map[string]any{"status": status}
-	if operation := map[string]string{"inspect": "inspect", "run": "sync", "backfill": "sync", "timezone": "reparse"}[input.Action]; operation != "" {
+	if operation := map[string]string{"inspect": "inspect", "map": "inspect", "run": "sync", "backfill": "sync", "timezone": "reparse"}[input.Action]; operation != "" {
 		run, startErr := runner.Start(request.Context(), SyncRequest{
 			Type: SyncOfficialSources, ExternalOperation: operation, ExternalSource: publisher, OfficialScope: scope,
 			Initiator: actor, FromDate: input.FromDate, Date: input.Date,
@@ -1112,7 +1112,8 @@ func (store *PostgresProductStore) applyOfficialAction(
 	reason := strings.TrimSpace(officialActionLabels[input.Action] + ". " + input.Note)
 	switch input.Action {
 	case "map":
-		// A changed mapping on an admitted scope needs a fresh admission decision.
+		// A changed mapping is re-verified: the scope returns to EXTRACTABLE and the
+		// inspection started below admits it again when its evidence is complete.
 		if officialRunnable[status] || status == "MAPPING_REQUIRED" {
 			next = "EXTRACTABLE"
 		}
@@ -1193,7 +1194,7 @@ func (store *PostgresProductStore) applyOfficialAction(
 
 func officialMappingNext(status string) string {
 	if status == "EXTRACTABLE" {
-		return "Ready for an admission decision."
+		return "Inspection runs next and admits it when its evidence is complete."
 	}
 	return "Inspect the resource to confirm a supported adapter."
 }

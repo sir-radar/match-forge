@@ -16,6 +16,7 @@ from football.product import official_source_discovery as discovery
 from football.product import official_sources as registry
 from football.product.external_source_http import Page, SourceAccessError
 from football.product.official_source_catalog import CATALOG_PATH
+from psycopg.types.json import Jsonb
 
 LEAGUE = UUID(int=9700)
 CUP = UUID(int=9701)
@@ -167,8 +168,19 @@ def test_inspection_classifies_format_mapping_and_access(
         "UPDATE football.official_source_scopes SET competition_id=%s WHERE scope_code='premier'",
         (LEAGUE,),
     )
-    registry.inspect_scope(connection, "example_fa", "premier", tmp_path, _reader())
-    assert _scope(connection)[:3] == ("EXTRACTABLE", "FOOTBALL_DATA_CSV", "ADAPTER_VERIFIED")
+    # Complete integrity evidence admits and schedules the scope without a click.
+    admitted = registry.inspect_scope(connection, "example_fa", "premier", tmp_path, _reader())
+    assert admitted["status_after"] == "ENABLED"
+    assert _scope(connection)[:3] == ("ENABLED", "FOOTBALL_DATA_CSV", "AUTO_ADMITTED")
+    assert connection.execute(
+        """SELECT schedule_interval_hours, (SELECT count(*) FROM football.official_source_events
+             WHERE scope_code='premier' AND action='AUTO_ADMITTED')
+           FROM football.official_source_scopes WHERE scope_code='premier'"""
+    ).fetchone() == (registry.AUTO_SCHEDULE_HOURS, 1)
+    connection.execute(
+        """UPDATE football.official_source_scopes SET status='INSPECTION_REQUIRED',
+             schedule_interval_hours=NULL WHERE scope_code='premier'"""
+    )
 
     html = b"<html><table><tr><td>Alpha 2-1 Beta</td></tr></table></html>"
     registry.inspect_scope(
@@ -367,3 +379,110 @@ def test_discovery_keeps_partial_results_when_wikidata_refuses(
     partial = discovery.discover(connection, tmp_path, second_refused)
     assert partial["status"] == "COMPLETED_WITH_ERRORS"
     assert partial["batches_skipped"] == 1
+
+
+def test_inspection_tries_same_domain_evidence_when_the_resource_is_unreadable(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    connection.execute(
+        """UPDATE football.official_source_scopes SET competition_id=%s,
+             evidence_urls='{https://example-fa.org/about,https://other.example.com/x,
+                             https://example-fa.org/results/2030.csv}'
+           WHERE scope_code='premier'""",
+        (LEAGUE,),
+    )
+    seen: list[str] = []
+
+    def reader(_base: str) -> Callable[[str], Page]:
+        def fetch(url: str) -> Page:
+            seen.append(url)
+            if url.endswith("/results.csv"):
+                raise SourceAccessError("ACCESS_DENIED", "Source returned HTTP 403")
+            if url.endswith("/about"):
+                return Page(url, "text/html", "<p>About</p>", 12, 1, b"<p>About</p>")
+            return Page(url, "text/csv", CSV.decode(), len(CSV), 1, CSV)
+
+        return fetch
+
+    summary = registry.inspect_scope(connection, "example_fa", "premier", tmp_path, reader)
+    # The first readable page is used; another domain is never tried.
+    assert seen == ["https://example-fa.org/results.csv", "https://example-fa.org/about"]
+    assert summary["reason_code"] == "NO_SUPPORTED_ADAPTER"
+    attempts = _scope(connection)[3]["attempts"]
+    assert [item["access"] for item in attempts] == ["ACCESS_DENIED", "OK"]
+
+
+def test_discovered_scope_is_mapped_by_matching_teams_and_admitted(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    for number in range(2, 6):
+        team = UUID(int=9722 + number)
+        connection.execute("INSERT INTO football.teams (id) VALUES (%s)", (team,))
+        connection.execute(
+            "INSERT INTO football.product_teams (team_id,name,country,updated_at) "
+            "VALUES (%s,%s,'Exampleland',clock_timestamp())",
+            (team, f"Team {number}"),
+        )
+        connection.execute(
+            "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+            (UUID(int=9800 + number), LEAGUE, SEASON),
+        )
+        connection.execute(
+            """INSERT INTO football.product_fixtures
+               (fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,status,
+                forecast_availability,updated_at)
+               VALUES (%s,%s,%s,%s,'2030-08-01T15:00Z','SCHEDULED','NOT_ENOUGH_HISTORY',
+                       clock_timestamp())""",
+            (UUID(int=9800 + number), LEAGUE, team, HOME),
+        )
+    csv = b"Div,Date,HomeTeam,AwayTeam,FTHG,FTAG\n" + b"".join(
+        f"X1,0{n}/08/2030,Team {n},Alpha,1,0\n".encode() for n in range(2, 6)
+    )
+    connection.execute(
+        """UPDATE football.official_source_scopes SET score_basis=NULL, discovery=%s
+           WHERE scope_code='premier'""",
+        (Jsonb({"competition_id": str(LEAGUE)}),),
+    )
+    summary = registry.inspect_scope(
+        connection, "example_fa", "premier", tmp_path, _reader("text/csv", csv)
+    )
+    assert summary["status_after"] == "ENABLED"
+    row = connection.execute(
+        "SELECT competition_id, score_basis FROM football.official_source_scopes "
+        "WHERE scope_code='premier'"
+    ).fetchone()
+    assert row == (LEAGUE, "REGULATION_90")
+
+    # Names that are not the competition's teams leave the mapping to an Admin.
+    connection.execute(
+        """UPDATE football.official_source_scopes SET status='INSPECTION_REQUIRED',
+             competition_id=NULL, schedule_interval_hours=NULL WHERE scope_code='premier'"""
+    )
+    stranger = CSV.replace(b"Alpha", b"Gamma").replace(b"Beta", b"Delta")
+    summary = registry.inspect_scope(
+        connection, "example_fa", "premier", tmp_path, _reader("text/csv", stranger)
+    )
+    assert summary["status_after"] == "MAPPING_REQUIRED"
+
+
+def test_robots_page_served_as_html_is_not_a_refusal() -> None:
+    from football.product import external_source_http as http
+
+    pages = {
+        "/robots.txt": (200, "text/html", b"<html><title>Not found</title></html>"),
+        "/files/a.pdf": (200, "application/pdf", b"%PDF-1.4"),
+    }
+
+    def request(url: Any, extra_types: frozenset[str] = frozenset()) -> tuple[int, str, str, bytes]:
+        status, kind, body = pages[url.path]
+        return status, "", kind, body
+
+    original = http._request
+    http._request = request  # type: ignore[assignment]
+    try:
+        page = http.SourceReader("https://example.org/", registry.READER_TYPES)(
+            "https://example.org/files/a.pdf"
+        )
+    finally:
+        http._request = original  # type: ignore[assignment]
+    assert page.content_type == "application/pdf"

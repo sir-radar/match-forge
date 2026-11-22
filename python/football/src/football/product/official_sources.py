@@ -29,7 +29,11 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from football.contracts.observations import ObservationProvenance, ObservationTime, ScoreBasis
-from football.contracts.observations_v2 import FixtureObservationV2, ResultObservationV2
+from football.contracts.observations_v2 import (
+    FixtureObservationV2,
+    ResultObservationV2,
+    TeamObservationV2,
+)
 from football.product import official_formats
 from football.product.external_source_http import Page, SourceAccessError, SourceReader
 from football.product.official_source_catalog import (
@@ -575,7 +579,15 @@ def inspect_scope(
     data_root: Path,
     reader: Callable[[str], Callable[[str], Page]] = official_reader,
 ) -> dict[str, Any]:
-    """Check access and format. Moves research states only; admission stays an Admin act."""
+    """Check access and format, then admit the scope when its integrity evidence is complete.
+
+    The resource URL is tried first, then same-domain evidence pages, and every
+    attempt is recorded. Under the owner's data-acquisition policy no per-source
+    approval is needed: a scope whose adapter parses fixtures, whose competition
+    is mapped (by an Admin or by matching team names against the discovered
+    competition), and which has a score basis and official evidence is admitted
+    and scheduled automatically. Canonical writes stay behind the G2 checks.
+    """
     summary: dict[str, Any] = {"operation": "inspect", "publisher": publisher, "scope": scope_code}
     with connection.transaction():
         scope = _scope(connection, publisher, scope_code)
@@ -584,69 +596,14 @@ def inspect_scope(
         checked_at = datetime.now(UTC).isoformat()
         inspection: dict[str, Any] = {"checked_at": checked_at, "url": scope["url"]}
         try:
-            page = reader(scope["url"])(scope["url"])
+            page = _fetch_first(scope, reader, inspection)
         except SourceAccessError as error:
             inspection |= {"access": error.code, "message": str(error)}
-            if error.code in _RESTRICTED:
-                status, reason_code = "ACCESS_RESTRICTED", error.code
-            elif error.code in _FORMAT_ERRORS:
-                status, reason_code = "ADAPTER_REQUIRED", error.code
-            else:
-                status, reason_code = "INSPECTION_REQUIRED", error.code
-            reason = str(error)
+            status, reason_code, reason = _access_outcome(error)
         else:
-            adapter, tried = _detect(page, scope)
-            inspection |= {
-                "access": "OK",
-                "final_url": page.url,
-                "content_type": page.content_type,
-                "size_bytes": page.size,
-                "sha256": hashlib.sha256(page.raw).hexdigest(),
-                "requests": page.requests,
-                "adapters_tried": tried,
-            }
-            unreadable = any(
-                finding.get("rule") == "MF_NORM_EXTRACTION_UNAVAILABLE"
-                for counts in tried.values()
-                for finding in counts.get("findings", [])
+            status, reason_code, reason = _page_outcome(
+                connection, scope, page, data_root, inspection
             )
-            if adapter is None:
-                status = "ADAPTER_REQUIRED"
-                reason_code = "EXTRACTION_UNAVAILABLE" if unreadable else "NO_SUPPORTED_ADAPTER"
-                reason = (
-                    f"The resource ({page.content_type}) does not match a supported adapter "
-                    f"({', '.join(ADAPTERS)}). Parsing it needs a new adapter in "
-                    "football.product.official_sources.ADAPTERS."
-                )
-                if tried:
-                    reason += " Closest: " + "; ".join(
-                        f"{code}: {_tried_note(counts)}" for code, counts in tried.items()
-                    )
-                inspection["development_task"] = {
-                    "title": f"Official source adapter for {publisher}/{scope_code}",
-                    "body": (
-                        f"Resource {page.url} returns {page.content_type} "
-                        f"({page.size} bytes, sha256 {inspection['sha256']}). Add a "
-                        "normalizer that emits FixtureObservationV2 and ResultObservationV2, "
-                        "register it in ADAPTERS and re-inspect the scope."
-                    ),
-                }
-                inspection["raw_path"] = _publish_raw(data_root, scope, page, "bin")
-            else:
-                inspection["adapter"] = adapter.code
-                inspection["raw_path"] = _publish_raw(data_root, scope, page, adapter.extension)
-                if scope["competition_id"] is None:
-                    status, reason_code = "MAPPING_REQUIRED", "COMPETITION_NOT_MAPPED"
-                    reason = (
-                        f"{adapter.code} parses {tried[adapter.code]['fixtures']} fixtures. "
-                        "Map the scope to a MatchForge competition before admission."
-                    )
-                else:
-                    status, reason_code = "EXTRACTABLE", "ADAPTER_VERIFIED"
-                    reason = (
-                        f"{adapter.code} parses {tried[adapter.code]['fixtures']} fixtures for "
-                        f"{scope['competition_name']}. Ready for an admission decision."
-                    )
         before = scope["status"]
         # Admitted scopes keep their runtime state; inspection only records evidence.
         if before in _RUNNABLE:
@@ -677,11 +634,264 @@ def inspect_scope(
             after=status,
             details={
                 key: inspection[key]
-                for key in ("access", "content_type", "sha256", "adapter")
+                for key in ("access", "content_type", "sha256", "adapter", "attempts")
                 if key in inspection
             },
         )
+        if status == "EXTRACTABLE":
+            scope["adapter"] = adapter_code
+            status, reason_code, reason = _auto_admit(
+                connection, scope, status, reason_code, reason
+            )
     return summary | {"status_after": status, "reason_code": reason_code, "reason": reason}
+
+
+def _access_outcome(error: SourceAccessError) -> tuple[str, str, str]:
+    if error.code in _RESTRICTED:
+        return "ACCESS_RESTRICTED", error.code, str(error)
+    if error.code in _FORMAT_ERRORS:
+        return "ADAPTER_REQUIRED", error.code, str(error)
+    return "INSPECTION_REQUIRED", error.code, str(error)
+
+
+def _page_outcome(
+    connection: Connection[Any],
+    scope: dict[str, Any],
+    page: Page,
+    data_root: Path,
+    inspection: dict[str, Any],
+) -> tuple[str, str, str]:
+    publisher, scope_code = scope["publisher_code"], scope["scope_code"]
+    adapter, tried = _detect(page, scope)
+    inspection |= {
+        "access": "OK",
+        "final_url": page.url,
+        "content_type": page.content_type,
+        "size_bytes": page.size,
+        "sha256": hashlib.sha256(page.raw).hexdigest(),
+        "requests": page.requests,
+        "adapters_tried": tried,
+    }
+    unreadable = any(
+        finding.get("rule") == "MF_NORM_EXTRACTION_UNAVAILABLE"
+        for counts in tried.values()
+        for finding in counts.get("findings", [])
+    )
+    if adapter is None:
+        status = "ADAPTER_REQUIRED"
+        reason_code = "EXTRACTION_UNAVAILABLE" if unreadable else "NO_SUPPORTED_ADAPTER"
+        reason = (
+            f"The resource ({page.content_type}) does not match a supported adapter "
+            f"({', '.join(ADAPTERS)}). Parsing it needs a new adapter in "
+            "football.product.official_sources.ADAPTERS."
+        )
+        if tried:
+            reason += " Closest: " + "; ".join(
+                f"{code}: {_tried_note(counts)}" for code, counts in tried.items()
+            )
+        inspection["development_task"] = {
+            "title": f"Official source adapter for {publisher}/{scope_code}",
+            "body": (
+                f"Resource {page.url} returns {page.content_type} "
+                f"({page.size} bytes, sha256 {inspection['sha256']}). Add a "
+                "normalizer that emits FixtureObservationV2 and ResultObservationV2, "
+                "register it in ADAPTERS and re-inspect the scope."
+            ),
+        }
+        inspection["raw_path"] = _publish_raw(data_root, scope, page, "bin")
+    else:
+        inspection["adapter"] = adapter.code
+        inspection["raw_path"] = _publish_raw(data_root, scope, page, adapter.extension)
+        if page.url != scope["url"] and page.url.split("?")[0] != scope["url"].split("?")[0]:
+            _use_resource(connection, scope, page.url)
+        if scope["competition_id"] is None:
+            _auto_map(connection, scope, adapter, page, inspection)
+        if scope["competition_id"] is None:
+            status, reason_code = "MAPPING_REQUIRED", "COMPETITION_NOT_MAPPED"
+            reason = (
+                f"{adapter.code} parses {tried[adapter.code]['fixtures']} fixtures. "
+                "Map the scope to a MatchForge competition before admission."
+            )
+        else:
+            status, reason_code = "EXTRACTABLE", "ADAPTER_VERIFIED"
+            reason = (
+                f"{adapter.code} parses {tried[adapter.code]['fixtures']} fixtures for "
+                f"{scope['competition_name']}."
+            )
+    return status, reason_code, reason
+
+
+MAX_ALTERNATES = 3
+AUTO_SCHEDULE_HOURS = 24
+# Team-name agreement needed to map a discovered scope to its competition.
+MIN_MATCHED_TEAMS = 4
+MIN_MATCHED_SHARE = 0.5
+
+
+def _fetch_first(
+    scope: Mapping[str, Any],
+    reader: Callable[[str], Callable[[str], Page]],
+    inspection: dict[str, Any],
+) -> Page:
+    """Read the scope URL, else the first readable same-domain evidence page.
+
+    Each attempt is recorded. A refusal is never retried around: robots, login
+    and HTTP denials are reported for that URL and the next candidate is tried.
+    """
+    domain = canonical_domain(scope["url"])
+    candidates = [scope["url"]] + [
+        url
+        for url in dict.fromkeys(scope.get("evidence_urls") or [])
+        if url != scope["url"] and url.startswith("https://") and canonical_domain(url) == domain
+    ][:MAX_ALTERNATES]
+    attempts: list[dict[str, str]] = []
+    inspection["attempts"] = attempts
+    error: SourceAccessError | None = None
+    for url in candidates:
+        try:
+            page = reader(url)(url)
+        except SourceAccessError as failure:
+            attempts.append({"url": url, "access": failure.code, "message": str(failure)})
+            error = error or failure
+            continue
+        attempts.append({"url": url, "access": "OK"})
+        return page
+    assert error is not None
+    raise error
+
+
+def _use_resource(connection: Connection[Any], scope: dict[str, Any], url: str) -> None:
+    connection.execute(
+        """UPDATE football.official_source_scopes SET url=%s, updated_at=statement_timestamp()
+           WHERE publisher_code=%s AND scope_code=%s""",
+        (url, scope["publisher_code"], scope["scope_code"]),
+    )
+    _event(
+        connection,
+        scope["publisher_code"],
+        scope["scope_code"],
+        "RESOURCE_SWITCHED",
+        f"The listed resource was unreadable; {url} on the same publisher domain was readable",
+        details={"from": scope["url"], "to": url},
+    )
+    scope["url"] = url
+
+
+def _team_key(name: str) -> str:
+    from football.product.official_source_discovery import normalize
+
+    return normalize(name)
+
+
+def _auto_map(
+    connection: Connection[Any],
+    scope: dict[str, Any],
+    adapter: Adapter,
+    page: Page,
+    inspection: dict[str, Any],
+) -> None:
+    """Map a discovered scope when its parsed teams are the competition's teams."""
+    candidate = (scope.get("discovery") or {}).get("competition_id")
+    if candidate is None:
+        return
+    result = adapter.parse(
+        page.raw,
+        publisher=scope["publisher_code"],
+        competition=_source_competition(scope),
+        season=scope.get("season_label"),
+        kickoff_timezone=scope.get("kickoff_timezone"),
+        options=_options(scope, page.url),
+    )
+    parsed = {
+        _team_key(item.name) for item in result.observations if isinstance(item, TeamObservationV2)
+    }
+    known = {
+        _team_key(row[0])
+        for row in connection.execute(
+            """SELECT DISTINCT t.name FROM football.product_fixtures f
+               JOIN football.product_teams t ON t.team_id IN (f.home_team_id, f.away_team_id)
+               WHERE f.competition_id=%s""",
+            (candidate,),
+        )
+    }
+    matched = parsed & known
+    share = len(matched) / len(parsed) if parsed else 0.0
+    inspection["team_match"] = {"parsed": len(parsed), "matched": len(matched), "share": share}
+    if len(matched) < MIN_MATCHED_TEAMS or share < MIN_MATCHED_SHARE:
+        return
+    row = connection.execute(
+        """SELECT name, competition_type FROM football.product_competitions
+           WHERE competition_id=%s""",
+        (candidate,),
+    ).fetchone()
+    if row is None:
+        return
+    basis = scope["score_basis"] or ("REGULATION_90" if row[1] == "LEAGUE" else None)
+    connection.execute(
+        """UPDATE football.official_source_scopes SET competition_id=%s, score_basis=%s,
+             updated_at=statement_timestamp()
+           WHERE publisher_code=%s AND scope_code=%s""",
+        (candidate, basis, scope["publisher_code"], scope["scope_code"]),
+    )
+    _event(
+        connection,
+        scope["publisher_code"],
+        scope["scope_code"],
+        "AUTO_MAPPED",
+        f"{len(matched)} of {len(parsed)} parsed teams are {row[0]} teams in MatchForge",
+        details={"competition_id": str(candidate), "matched": sorted(matched)[:40]},
+    )
+    scope["competition_id"], scope["competition_name"], scope["score_basis"] = (
+        candidate,
+        row[0],
+        basis,
+    )
+
+
+def _auto_admit(
+    connection: Connection[Any],
+    scope: dict[str, Any],
+    status: str,
+    reason_code: str,
+    reason: str,
+) -> tuple[str, str, str]:
+    """Admit and schedule an EXTRACTABLE scope whose integrity evidence is complete.
+
+    Missing integrity facts (score basis, official evidence) leave it EXTRACTABLE
+    with the reason; there is no per-source approval.
+    """
+    evidence = list(scope.get("evidence_urls") or [])
+    if not evidence:
+        owner = connection.execute(
+            """SELECT ownership_evidence_urls FROM football.official_source_publishers
+               WHERE publisher_code=%s""",
+            (scope["publisher_code"],),
+        ).fetchone()
+        evidence = list(owner[0]) if owner and owner[0] else []
+    if scope["score_basis"] is None:
+        return status, "SCORE_BASIS_REQUIRED", reason + " Record the score basis it reports."
+    if not evidence:
+        return status, "EVIDENCE_REQUIRED", reason + " Add official ownership or resource evidence."
+    interval = scope["schedule_interval_hours"] or AUTO_SCHEDULE_HOURS
+    note = f"Admitted automatically and acquired every {interval} hours."
+    connection.execute(
+        """UPDATE football.official_source_scopes
+           SET status='ENABLED', reason_code='AUTO_ADMITTED', reason=%s, evidence_urls=%s,
+               schedule_interval_hours=%s, revision=revision+1, updated_at=statement_timestamp()
+           WHERE publisher_code=%s AND scope_code=%s""",
+        (reason + " " + note, evidence, interval, scope["publisher_code"], scope["scope_code"]),
+    )
+    _event(
+        connection,
+        scope["publisher_code"],
+        scope["scope_code"],
+        "AUTO_ADMITTED",
+        note,
+        before=status,
+        after="ENABLED",
+        details={"adapter": scope.get("adapter"), "competition_id": str(scope["competition_id"])},
+    )
+    return "ENABLED", "AUTO_ADMITTED", reason + " " + note
 
 
 def sync_scope(
