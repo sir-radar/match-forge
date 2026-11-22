@@ -23,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from scripts.release_agent import Config, ResticBackups, ResticDestination, Retry
+from scripts.release_agent import Config, ResticBackups, ResticDestination, Retry, docker_cpus
 
 ROOT = Path(__file__).resolve().parents[1]
 RESTIC = ROOT / ".tools/bin/restic"
@@ -166,8 +166,10 @@ def test_restore_plan_falls_back_to_serial_without_space_cpus_or_opt_in(
     plan = backups.restore_plan(GIB, observed)
     assert plan["mode"] == "STAGED_PARALLEL" and plan["jobs"] == 2
 
-    monkeypatch.setattr("scripts.release_agent.docker_cpus", lambda: 1)
-    assert backups.restore_plan(GIB, observed)["mode"] == "SERIAL_STREAM"
+    monkeypatch.setattr("scripts.release_agent.docker_cpus", lambda: 8)
+    monkeypatch.setattr("scripts.release_agent.os.cpu_count", lambda: 1)
+    plan = backups.restore_plan(GIB, observed)
+    assert plan["mode"] == "SERIAL_STREAM" and plan["jobs"] == 1
 
     serial, _, _, _ = setup(tmp_path / "serial", restore_jobs=1)
     assert serial.restore_plan(GIB, observed)["reason"] == "Parallel restore is disabled."
@@ -338,13 +340,16 @@ def test_real_point_capture_verify_and_rehearsal(
             ],  # noqa: E501
         )
         monkeypatch.setattr(backups, "rehearsal_image", lambda: IMAGE)
-        # Keep the requested restore mode independent of the runner's CPU count.
-        monkeypatch.setattr("scripts.release_agent.os.cpu_count", lambda: 4)
-        monkeypatch.setattr("scripts.release_agent.docker_cpus", lambda: 4)
-        monkeypatch.setattr(
-            "scripts.release_agent.shutil.disk_usage",
-            lambda _: shutil._ntuple_diskusage(1000 * GIB, 0, 1000 * GIB),  # type: ignore[attr-defined]
-        )
+        host_cpus, daemon_cpus = os.cpu_count(), docker_cpus()
+        if fail_parallel:
+            # This case must enter parallel pg_restore to inject a partial write.
+            # The healthy cases below exercise the actual host's resource limits.
+            monkeypatch.setattr("scripts.release_agent.os.cpu_count", lambda: 2)
+            monkeypatch.setattr("scripts.release_agent.docker_cpus", lambda: 2)
+            monkeypatch.setattr(
+                "scripts.release_agent.shutil.disk_usage",
+                lambda _: shutil._ntuple_diskusage(1000 * GIB, 0, 1000 * GIB),  # type: ignore[attr-defined]
+            )
         target = ResticDestination(
             "local", str(repo), {"RESTIC_PASSWORD_FILE": str(password)}, identity
         )
@@ -367,6 +372,15 @@ def test_real_point_capture_verify_and_rehearsal(
                 if command[:2] == ["docker", "exec"] and "--jobs" in command:
                     name = command[2]
                     attempted.append(name)
+                    volumes = docker(
+                        "inspect",
+                        "--format",
+                        '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}',
+                        name,
+                        check=True,
+                    ).stdout.split()
+                    assert volumes, "the partial restore must own a disposable data volume"
+                    failed_volumes.extend(volumes)
                     assert (
                         docker(
                             "exec",
@@ -398,14 +412,25 @@ def test_real_point_capture_verify_and_rehearsal(
             monkeypatch.setattr(subprocess, "run", fail_after_create)
         rehearsal = backups.verify_and_rehearse(target, point, observed)
         assert rehearsal["status"] == "PASS" and rehearsal["network_isolated"]
+        plan = point["timings"]["restore_plan"]
+        resources = {
+            "host_cpus": host_cpus,
+            "docker_cpus": daemon_cpus,
+            "configured_jobs": jobs,
+            "resource_override": fail_parallel,
+            "plan": plan,
+        }
         if fail_parallel:
+            assert plan["mode"] == "STAGED_PARALLEL" and plan["jobs"] == 2, resources
             assert attempted
             assert rehearsal["mode"] == "STAGED_SERIAL"
             assert rehearsal["jobs"] == 1
             assert "parallel" in rehearsal["fallback"].lower()
         else:
-            assert rehearsal["mode"] == ("STAGED_PARALLEL" if jobs > 1 else "SERIAL_STREAM")
-            assert rehearsal["jobs"] == jobs
+            assert plan["jobs"] == min(jobs, host_cpus or 1, daemon_cpus or 1), resources
+            assert rehearsal["mode"] == plan["mode"], resources
+            expected_jobs = plan["jobs"] if plan["mode"] == "STAGED_PARALLEL" else 1
+            assert rehearsal["jobs"] == expected_jobs, resources
         assert point["toc_entries"] > 6
         assert not list(backups.staging_dir.glob("stage-*"))
         # A mismatched ledger is detected after a real restore.
@@ -437,6 +462,6 @@ def test_real_point_capture_verify_and_rehearsal(
             )
             assert restored["status"] == "PASS"
         assert docker("ps", "-aq", "--filter", f"label={backups.rehearsal_label}").stdout == ""
-        print(json.dumps({"jobs": jobs, "bytes": size, **point["timings"]}, sort_keys=True))
+        print(json.dumps(resources | {"bytes": size, **point["timings"]}, sort_keys=True))
     finally:
         docker("rm", "-f", "--volumes", source)

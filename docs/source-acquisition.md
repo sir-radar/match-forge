@@ -158,8 +158,48 @@ A reachable page establishes only what the inspection captured. Review
 acquisition rights, request limits, season coverage, identifiers and score
 semantics before integrating a route.
 
-Discovery does not register a runtime provider or schedule requests. Integrated
-providers use the existing provider registration, competition mappings,
+The catalogue is a seed, not a whitelist. The API loads it into the durable
+official-source registry (`football.official_source_*` tables) when a build
+carries a new catalogue digest; Admin decisions and rows added by Admin or
+discovery are never overwritten by a reseed.
+
+### Official source registry and onboarding
+
+Admin → Data Sync → [Official Sources](../web/app/admin/data-sync/official-sources/page.tsx)
+manages the registry. Every network step runs as an `OFFICIAL_SOURCES` sync run
+in its own lane (`OFFICIAL_SOURCE:<publisher>/<scope>`), through the existing
+sync runner, audit log and stop/retry controls.
+
+| Step | Who | What happens |
+| --- | --- | --- |
+| Add source | Admin | Validates HTTPS URLs, resolves the publisher by code or canonical domain (never a second publisher for a known domain), warns on duplicate names, resources and competitions, blocks a duplicate competition-season scope, then starts an inspection. |
+| Discover | Owner or schedule | Nominates organizers of covered MatchForge competitions without an official scope, from Wikidata (organizer P664 with official website P856, same country, exact label or alias). Bounded by the configured candidate limit. Existing and rejected candidates are skipped. Off by default. |
+| Inspect | Admin or automatic | Reads the resource through the bounded external-source reader (public addresses only, robots policy, request, size and redirect limits) and keeps the bytes immutably. Sets `ACCESS_RESTRICTED`, `ADAPTER_REQUIRED`, `MAPPING_REQUIRED` or `EXTRACTABLE`. |
+| Map | Owner | Binds the scope to a MatchForge competition, the competition code inside the resource, the score basis and extra evidence. |
+| Admit | Owner, confirmed | `EXTRACTABLE` → `ADMITTED`. The database refuses admission without evidence, an adapter, a mapped competition and a score basis. |
+| Enable / pause / resume | Owner | Scheduled acquisition every N hours. The API scheduler runs due scopes without a browser, at most three at a time; failures back off from 15 minutes, doubling, up to the interval. |
+| Run now / backfill | Owner | Same acquisition job; backfill reports fixtures and results within the date range. |
+| Reject / retire / reopen | Owner | Immutable audit event; rejected candidates are kept and never renominated. |
+
+A resource needs no code when an existing parser reads it. The adapters are
+`OPENFOOTBALL_JSON` and `FOOTBALL_DATA_CSV`
+(`football.product.official_sources.ADAPTERS`, reusing the provider
+normalizers). Any other format stays `ADAPTER_REQUIRED` and the scope shows the
+development task for a new adapter. Admin cannot submit parsing code.
+
+Acquisition stores each distinct resource once
+(`football.official_source_snapshots`, raw bytes under
+`raw/official-sources/`) and records parsed fixture and result counts. It
+writes no canonical football data: official precedence and corrections stay
+gated until `gate_g1` and `gate_g2` in `docs/project-status.json` are `PASS`
+(G2 also needs its explicit canary authorization). The page shows that gate.
+
+Diagnostics: run history and failures for a scope are on its Manage panel and
+in the Data Sync audit log (type Official sources). Run a step by hand with
+`uv run python -m football.product.cli official-sources --source-operation
+{reconcile,inspect,sync,discover} [--source CODE --scope CODE]`.
+
+Integrated providers use the existing provider registration, competition mappings,
 resource capabilities and history scope checkpoints. Store fetched bytes and
 lineage through the immutable snapshot and resource paths below. Use trusted
 native mappings and the existing result recovery path for any future verified

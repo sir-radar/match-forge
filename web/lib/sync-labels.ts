@@ -10,7 +10,11 @@ const SYNC_TYPE_LABELS: Record<SyncType, string> = {
   PUBLIC_REPORTS: "Reports and automatic settlement", EXTERNAL_PREDICTIONS: "External prediction collection",
   EXTERNAL_PREDICTION_SETTLEMENT: "Prediction settlement", ALL_DATA: "Full data sync", FOTMOB_SYNC: "FotMob fixtures and scores",
   PITCHAPI_SYNC: "PitchAPI fixtures and scores", MANUAL_BACKUP: "Manual backup", STORAGE_LIFECYCLE: "Storage lifecycle",
-  RESULT_RECOVERY: "Result recovery", RIVALRY_MAINTENANCE: "Rivalry maintenance",
+  RESULT_RECOVERY: "Result recovery", RIVALRY_MAINTENANCE: "Rivalry maintenance", OFFICIAL_SOURCES: "Official sources",
+};
+
+const OFFICIAL_OPERATIONS: Record<string, string> = {
+  reconcile: "Official catalog update", discover: "Official source discovery", inspect: "Official source inspection", sync: "Official source acquisition",
 };
 
 export function syncTypeLabel(type: SyncType): string { return SYNC_TYPE_LABELS[type]; }
@@ -23,6 +27,11 @@ export function runLabel(run: SyncRun): string {
   }
   const source = run.parameters.source;
   if (run.sync_type === "EXTERNAL_PREDICTIONS" && typeof source === "string" && source) return `External source · ${source}`;
+  if (run.sync_type === "OFFICIAL_SOURCES") {
+    const operation = OFFICIAL_OPERATIONS[String(run.parameters.source_operation)] ?? "Official sources";
+    const scope = run.parameters.official_scope;
+    return typeof scope === "string" && scope ? `${operation} · ${String(source)}/${scope}` : operation;
+  }
   return syncTypeLabel(run.sync_type);
 }
 

@@ -124,6 +124,12 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/sync/result-recovery", application.startSync(SyncResultRecovery))
 	mux.HandleFunc("POST /v1/admin/sync/forecast-refresh", application.startSync(SyncForecastRefresh))
 	mux.HandleFunc("POST /v1/admin/sync/rivalry-maintenance", application.startSync(SyncRivalryMaintenance))
+	mux.HandleFunc("GET /v1/admin/official-sources", application.officialSources)
+	mux.HandleFunc("GET /v1/admin/official-sources/competitions", application.officialCompetitions)
+	mux.HandleFunc("POST /v1/admin/official-sources/proposals", application.officialSourceProposal)
+	mux.HandleFunc("POST /v1/admin/official-sources/discovery", application.officialSourceDiscovery)
+	mux.HandleFunc("GET /v1/admin/official-sources/{publisher}/{scope}", application.officialSourceDetail)
+	mux.HandleFunc("POST /v1/admin/official-sources/{publisher}/{scope}/actions", application.officialSourceAction)
 	mux.HandleFunc("GET /v1/admin/rivalries", application.listRivalries)
 	mux.HandleFunc("GET /v1/admin/rivalry-overview", application.rivalryOverview)
 	mux.HandleFunc("GET /v1/admin/rivalry-links", application.rivalryLinkQueue)
@@ -244,6 +250,7 @@ func (application *App) runOperationalSyncSchedule(ctx context.Context) {
 			application.enqueueOperationalProvider(ctx, syncType)
 		}
 		application.enqueueExternalSourceSchedule(ctx)
+		application.enqueueOfficialSourceSchedule(ctx)
 		select {
 		case <-ctx.Done():
 			return

@@ -1,0 +1,653 @@
+"""Official source registry jobs: catalog reconciliation, inspection and acquisition.
+
+Each job runs as an OFFICIAL_SOURCES sync run in its own lane. Inspection and
+acquisition read publisher resources through the bounded HTTPS reader used for
+external sources (public addresses only, robots policy, request and size limits),
+keep the exact bytes immutably and parse them with an existing normalizer. A new
+publisher therefore needs no code when its resource matches a registered adapter;
+any other format is recorded as ADAPTER_REQUIRED.
+
+Nothing here writes canonical football data. Official precedence and corrections
+stay disabled until the federation gates in docs/project-status.json allow them.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+
+from psycopg import Connection
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+from football.contracts.observations import ObservationProvenance, ObservationTime
+from football.contracts.observations_v2 import FixtureObservationV2, ResultObservationV2
+from football.product.external_source_http import Page, SourceAccessError, SourceReader
+from football.product.official_source_catalog import (
+    CATALOG_PATH,
+    canonical_domain,
+    load_catalog,
+)
+from football.providers.native.reader import native_json
+from football.providers.normalization import files
+from football.providers.normalization.common import (
+    NormalizationContext,
+    NormalizationResult,
+    ObservationCollector,
+)
+from football.storage.raw import ImmutableFileStore
+
+STATUS_PATH = Path(__file__).resolve().parents[5] / "docs/project-status.json"
+SYSTEM_ACTOR = "system:official-sources"
+# Access refusals are kept as ACCESS_RESTRICTED rather than retried as transient.
+_RESTRICTED = {
+    "AUTH_REQUIRED",
+    "PAID_ONLY",
+    "ACCESS_DENIED",
+    "ROBOTS_DENIED",
+    "RESTRICTED_DESTINATION",
+    "REDIRECT_REVIEW",
+}
+_FORMAT_ERRORS = {"UNSUPPORTED_CONTENT", "RESPONSE_LIMIT"}
+_RUNNABLE = {"ADMITTED", "ENABLED", "PAUSED"}
+_FINDING_SAMPLE = 20
+
+
+@dataclass(frozen=True)
+class Adapter:
+    """A code-owned parser an Admin can assign to a scope without code changes."""
+
+    code: str
+    description: str
+    content_types: frozenset[str]
+    normalizer: Callable[[ObservationCollector, object], None]
+    decode_json: bool
+    extension: str
+
+    def parse(
+        self, raw: bytes, *, publisher: str, competition: str | None, season: str | None
+    ) -> NormalizationResult:
+        now = datetime.now(UTC)
+        context = NormalizationContext(
+            provenance=ObservationProvenance(
+                provider=f"official_{publisher}",
+                provider_native_id=None,
+                source_snapshot_id=uuid.uuid4(),
+                source_resource_id=uuid.uuid4(),
+                source_sha256=hashlib.sha256(raw).hexdigest(),
+            ),
+            time=ObservationTime(observed_at=now, acquired_at=now, known_at=now),
+            resource_key=self.code,
+            competition_native_id=competition,
+            season_label=season,
+        )
+        output = ObservationCollector(context, "results")
+        try:
+            self.normalizer(output, native_json(raw) if self.decode_json else raw)
+        except ValueError as error:
+            output.finding("RESOURCE_INVALID", "resource", str(error))
+        return output.result()
+
+
+# Resource formats an existing MatchForge normalizer already reads. Adding an
+# entry is the only code change a new format needs.
+ADAPTERS: dict[str, Adapter] = {
+    "OPENFOOTBALL_JSON": Adapter(
+        "OPENFOOTBALL_JSON",
+        "football.json fixtures and results (a matches list with team1, team2 and score.ft)",
+        frozenset({"application/json", "text/plain"}),
+        files.openfootball,
+        decode_json=True,
+        extension="json",
+    ),
+    "FOOTBALL_DATA_CSV": Adapter(
+        "FOOTBALL_DATA_CSV",
+        "Results CSV with Div, Date, HomeTeam, AwayTeam, FTHG and FTAG columns",
+        frozenset({"text/csv", "text/plain"}),
+        files.football_data_uk,
+        decode_json=False,
+        extension="csv",
+    ),
+}
+
+
+def canonical_writes() -> dict[str, str]:
+    """Whether official results may change canonical data. Read, never decided, here."""
+    status = json.loads(STATUS_PATH.read_text(encoding="utf-8"))
+    federation = status.get("official_source_federation", {})
+    gate_g1, gate_g2 = federation.get("gate_g1"), federation.get("gate_g2")
+    if gate_g1 == "PASS" and gate_g2 == "PASS":
+        return {"status": "ALLOWED", "reason": "G1 and G2 passed"}
+    return {
+        "status": "GATED",
+        "reason": f"Canonical writes wait for G1 and G2 (G1 {gate_g1 or 'NOT_STARTED'}, "
+        f"G2 {gate_g2 or 'NOT_STARTED'}). Snapshots and parsed counts are kept for review.",
+    }
+
+
+def _event(
+    connection: Connection[Any],
+    publisher: str,
+    scope: str | None,
+    action: str,
+    reason: str,
+    *,
+    before: str | None = None,
+    after: str | None = None,
+    details: dict[str, Any] | None = None,
+    actor: str = SYSTEM_ACTOR,
+) -> None:
+    connection.execute(
+        """INSERT INTO football.official_source_events
+           (publisher_code, scope_code, action, from_status, to_status, actor, reason, details)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (publisher, scope, action, before, after, actor, reason, Jsonb(details or {})),
+    )
+
+
+# --- Catalog reconciliation -------------------------------------------------
+
+
+def reconcile_catalog(connection: Connection[Any], path: Path = CATALOG_PATH) -> dict[str, Any]:
+    """Seed the registry from the catalog. Repeatable; never overrides Admin decisions.
+
+    Catalog rows are inserted when missing. An existing catalog row is refreshed
+    only while no Admin action has touched it (revision 1). Rows added by Admin or
+    discovery are never changed here.
+    """
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    catalog = load_catalog(path)
+    summary: dict[str, Any] = {
+        "operation": "reconcile",
+        "catalog_sha256": digest,
+        "publishers_added": 0,
+        "scopes_added": 0,
+        "scopes_refreshed": 0,
+        "conflicts": [],
+    }
+    with connection.transaction():
+        for source in catalog["sources"]:
+            _reconcile_publisher(connection, source, summary)
+        connection.execute(
+            """UPDATE football.official_source_settings
+               SET catalog_sha256=%s, catalog_reconciled_at=statement_timestamp(),
+                   updated_at=statement_timestamp()""",
+            (digest,),
+        )
+    return summary
+
+
+def _reconcile_publisher(
+    connection: Connection[Any], source: dict[str, Any], summary: dict[str, Any]
+) -> None:
+    code, domain = source["publisher_code"], canonical_domain(source["website"])
+    holder = connection.execute(
+        "SELECT publisher_code FROM football.official_source_publishers WHERE canonical_domain=%s",
+        (domain,),
+    ).fetchone()
+    if holder is not None and holder[0] != code:
+        summary["conflicts"].append(
+            {"publisher_code": code, "reason": f"{domain} already belongs to {holder[0]}"}
+        )
+        return
+    inserted = connection.execute(
+        """INSERT INTO football.official_source_publishers
+           (publisher_code, publisher_name, region, country_code, website, canonical_domain,
+            ownership_evidence_urls, terms_url, terms_notes, origin)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'CATALOG')
+           ON CONFLICT (publisher_code) DO UPDATE SET
+             publisher_name=EXCLUDED.publisher_name, region=EXCLUDED.region,
+             country_code=EXCLUDED.country_code, website=EXCLUDED.website,
+             canonical_domain=EXCLUDED.canonical_domain,
+             ownership_evidence_urls=EXCLUDED.ownership_evidence_urls,
+             terms_url=EXCLUDED.terms_url, terms_notes=EXCLUDED.terms_notes,
+             updated_at=statement_timestamp()
+           WHERE official_source_publishers.origin='CATALOG' AND (
+             official_source_publishers.publisher_name, official_source_publishers.region,
+             official_source_publishers.country_code, official_source_publishers.website,
+             official_source_publishers.ownership_evidence_urls,
+             official_source_publishers.terms_url, official_source_publishers.terms_notes)
+             IS DISTINCT FROM (EXCLUDED.publisher_name, EXCLUDED.region, EXCLUDED.country_code,
+             EXCLUDED.website, EXCLUDED.ownership_evidence_urls, EXCLUDED.terms_url,
+             EXCLUDED.terms_notes)
+           RETURNING (xmax = 0)""",
+        (
+            code,
+            source["publisher_name"],
+            source["region"],
+            source.get("country_code"),
+            source["website"],
+            domain,
+            source.get("ownership_evidence_urls", []),
+            source.get("terms_url"),
+            source.get("terms_notes"),
+        ),
+    ).fetchone()
+    if inserted is not None and inserted[0]:
+        summary["publishers_added"] += 1
+        _event(connection, code, None, "CATALOG_SEEDED", "Added from the seed catalog")
+    for scope in source["scopes"]:
+        _reconcile_scope(connection, code, scope, summary)
+
+
+def _reconcile_scope(
+    connection: Connection[Any], publisher: str, scope: dict[str, Any], summary: dict[str, Any]
+) -> None:
+    row = connection.execute(
+        """INSERT INTO football.official_source_scopes
+           (publisher_code, scope_code, name, url, status, reason_code, reason, evidence_urls,
+            competition_type, gender, age_category, acquisition_method, resources, origin)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'CATALOG')
+           ON CONFLICT (publisher_code, scope_code) DO UPDATE SET
+             name=EXCLUDED.name, url=EXCLUDED.url, status=EXCLUDED.status,
+             reason_code=EXCLUDED.reason_code, reason=EXCLUDED.reason,
+             evidence_urls=EXCLUDED.evidence_urls, competition_type=EXCLUDED.competition_type,
+             gender=EXCLUDED.gender, age_category=EXCLUDED.age_category,
+             acquisition_method=EXCLUDED.acquisition_method, resources=EXCLUDED.resources,
+             updated_at=statement_timestamp()
+           WHERE official_source_scopes.origin='CATALOG' AND official_source_scopes.revision=1
+             AND (official_source_scopes.name, official_source_scopes.url,
+                  official_source_scopes.status, official_source_scopes.reason_code,
+                  official_source_scopes.reason, official_source_scopes.evidence_urls,
+                  official_source_scopes.competition_type, official_source_scopes.gender,
+                  official_source_scopes.age_category, official_source_scopes.acquisition_method,
+                  official_source_scopes.resources)
+             IS DISTINCT FROM (EXCLUDED.name, EXCLUDED.url, EXCLUDED.status,
+                  EXCLUDED.reason_code, EXCLUDED.reason, EXCLUDED.evidence_urls,
+                  EXCLUDED.competition_type, EXCLUDED.gender, EXCLUDED.age_category,
+                  EXCLUDED.acquisition_method, EXCLUDED.resources)
+           RETURNING (xmax = 0), status""",
+        (
+            publisher,
+            scope["scope_code"],
+            scope["name"],
+            scope["url"],
+            scope["status"],
+            scope["reason_code"],
+            scope["reason"],
+            scope["evidence_urls"],
+            scope.get("competition_type"),
+            scope.get("gender"),
+            scope.get("age_category"),
+            scope.get("acquisition_method"),
+            scope.get("resources"),
+        ),
+    ).fetchone()
+    if row is None:
+        return
+    if row[0]:
+        summary["scopes_added"] += 1
+        _event(
+            connection,
+            publisher,
+            scope["scope_code"],
+            "CATALOG_SEEDED",
+            "Added from the seed catalog",
+            after=row[1],
+        )
+    else:
+        summary["scopes_refreshed"] += 1
+        _event(
+            connection,
+            publisher,
+            scope["scope_code"],
+            "CATALOG_REFRESHED",
+            "Seed catalog research changed",
+            after=row[1],
+        )
+
+
+# --- Inspection and acquisition --------------------------------------------
+
+
+def _scope(connection: Connection[Any], publisher: str, scope: str) -> dict[str, Any]:
+    with connection.cursor(row_factory=dict_row) as cursor:
+        row = cursor.execute(
+            """SELECT s.*, c.name AS competition_name
+               FROM football.official_source_scopes s
+               LEFT JOIN football.product_competitions c USING (competition_id)
+               WHERE s.publisher_code=%s AND s.scope_code=%s FOR UPDATE OF s""",
+            (publisher, scope),
+        ).fetchone()
+    if row is None:
+        raise ValueError(f"Unknown official source scope {publisher}/{scope}")
+    return row
+
+
+def _source_competition(scope: dict[str, Any]) -> str:
+    """The competition code inside the resource (a CSV Div or a football.json code)."""
+    return str(scope["source_competition_code"] or scope["scope_code"])
+
+
+def _parsed_counts(
+    result: NormalizationResult, from_date: date | None, to_date: date | None
+) -> dict[str, Any]:
+    def in_range(moment: datetime | None) -> bool:
+        if moment is None:
+            return from_date is None and to_date is None
+        day = moment.date()
+        return (from_date is None or day >= from_date) and (to_date is None or day <= to_date)
+
+    fixtures = [
+        item
+        for item in result.observations
+        if isinstance(item, FixtureObservationV2) and in_range(item.kickoff_at)
+    ]
+    keys = {item.fixture.source_record_key for item in fixtures}
+    results = [
+        item
+        for item in result.observations
+        if isinstance(item, ResultObservationV2) and item.fixture.source_record_key in keys
+    ]
+    return {
+        "records_seen": result.records_seen,
+        "fixtures": len(fixtures),
+        "results": len(results),
+        "findings": [
+            {"rule": finding.rule_code, "message": finding.message}
+            for finding in result.findings[:_FINDING_SAMPLE]
+        ],
+        "finding_count": len(result.findings),
+    }
+
+
+def _detect(page: Page, scope: dict[str, Any]) -> tuple[Adapter | None, dict[str, Any]]:
+    """Return the first registered adapter that parses fixtures from this resource."""
+    tried: dict[str, Any] = {}
+    for adapter in ADAPTERS.values():
+        if page.content_type not in adapter.content_types:
+            continue
+        result = adapter.parse(
+            page.raw,
+            publisher=scope["publisher_code"],
+            competition=_source_competition(scope),
+            season=scope.get("season_label"),
+        )
+        counts = _parsed_counts(result, None, None)
+        tried[adapter.code] = counts
+        if counts["fixtures"] > 0:
+            return adapter, tried
+    return None, tried
+
+
+def _publish_raw(data_root: Path, scope: dict[str, Any], page: Page, extension: str) -> str:
+    digest = hashlib.sha256(page.raw).hexdigest()
+    relative = (
+        f"raw/official-sources/{scope['publisher_code']}/{scope['scope_code']}/{digest}.{extension}"
+    )
+    ImmutableFileStore(data_root).publish(relative, page.raw)
+    return relative
+
+
+def inspect_scope(
+    connection: Connection[Any],
+    publisher: str,
+    scope_code: str,
+    data_root: Path,
+    reader: Callable[[str], Callable[[str], Page]] = SourceReader,
+) -> dict[str, Any]:
+    """Check access and format. Moves research states only; admission stays an Admin act."""
+    summary: dict[str, Any] = {"operation": "inspect", "publisher": publisher, "scope": scope_code}
+    with connection.transaction():
+        scope = _scope(connection, publisher, scope_code)
+        if scope["status"] in {"RETIRED", "REJECTED"}:
+            raise ValueError(f"{publisher}/{scope_code} is {scope['status']}; reopen it first")
+        checked_at = datetime.now(UTC).isoformat()
+        inspection: dict[str, Any] = {"checked_at": checked_at, "url": scope["url"]}
+        try:
+            page = reader(scope["url"])(scope["url"])
+        except SourceAccessError as error:
+            inspection |= {"access": error.code, "message": str(error)}
+            if error.code in _RESTRICTED:
+                status, reason_code = "ACCESS_RESTRICTED", error.code
+            elif error.code in _FORMAT_ERRORS:
+                status, reason_code = "ADAPTER_REQUIRED", error.code
+            else:
+                status, reason_code = "INSPECTION_REQUIRED", error.code
+            reason = str(error)
+        else:
+            adapter, tried = _detect(page, scope)
+            inspection |= {
+                "access": "OK",
+                "final_url": page.url,
+                "content_type": page.content_type,
+                "size_bytes": page.size,
+                "sha256": hashlib.sha256(page.raw).hexdigest(),
+                "requests": page.requests,
+                "adapters_tried": tried,
+            }
+            if adapter is None:
+                status, reason_code = "ADAPTER_REQUIRED", "NO_SUPPORTED_ADAPTER"
+                reason = (
+                    f"The resource ({page.content_type}) does not match a supported adapter "
+                    f"({', '.join(ADAPTERS)}). Parsing it needs a new adapter in "
+                    "football.product.official_sources.ADAPTERS."
+                )
+                if tried:
+                    reason += " Closest: " + "; ".join(
+                        f"{code} parsed no fixtures"
+                        + (f" ({counts['findings'][0]['message']})" if counts["findings"] else "")
+                        for code, counts in tried.items()
+                    )
+                inspection["development_task"] = {
+                    "title": f"Official source adapter for {publisher}/{scope_code}",
+                    "body": (
+                        f"Resource {page.url} returns {page.content_type} "
+                        f"({page.size} bytes, sha256 {inspection['sha256']}). Add a "
+                        "normalizer that emits FixtureObservationV2 and ResultObservationV2, "
+                        "register it in ADAPTERS and re-inspect the scope."
+                    ),
+                }
+                inspection["raw_path"] = _publish_raw(data_root, scope, page, "bin")
+            else:
+                inspection["adapter"] = adapter.code
+                inspection["raw_path"] = _publish_raw(data_root, scope, page, adapter.extension)
+                if scope["competition_id"] is None:
+                    status, reason_code = "MAPPING_REQUIRED", "COMPETITION_NOT_MAPPED"
+                    reason = (
+                        f"{adapter.code} parses {tried[adapter.code]['fixtures']} fixtures. "
+                        "Map the scope to a MatchForge competition before admission."
+                    )
+                else:
+                    status, reason_code = "EXTRACTABLE", "ADAPTER_VERIFIED"
+                    reason = (
+                        f"{adapter.code} parses {tried[adapter.code]['fixtures']} fixtures for "
+                        f"{scope['competition_name']}. Ready for an admission decision."
+                    )
+        before = scope["status"]
+        # Admitted scopes keep their runtime state; inspection only records evidence.
+        if before in _RUNNABLE:
+            status, reason_code, reason = before, scope["reason_code"], scope["reason"]
+        adapter_code = inspection.get("adapter", scope["adapter"])
+        connection.execute(
+            """UPDATE football.official_source_scopes
+               SET status=%s, reason_code=%s, reason=%s, inspection=%s, adapter=%s,
+                   inspected_at=statement_timestamp(), updated_at=statement_timestamp()
+               WHERE publisher_code=%s AND scope_code=%s""",
+            (
+                status,
+                reason_code,
+                reason,
+                Jsonb(inspection),
+                adapter_code,
+                publisher,
+                scope_code,
+            ),
+        )
+        _event(
+            connection,
+            publisher,
+            scope_code,
+            "INSPECTED",
+            reason,
+            before=before,
+            after=status,
+            details={
+                key: inspection[key]
+                for key in ("access", "content_type", "sha256", "adapter")
+                if key in inspection
+            },
+        )
+    return summary | {"status_after": status, "reason_code": reason_code, "reason": reason}
+
+
+def sync_scope(
+    connection: Connection[Any],
+    publisher: str,
+    scope_code: str,
+    data_root: Path,
+    *,
+    run_id: str | None,
+    scheduled: bool,
+    from_date: date | None = None,
+    to_date: date | None = None,
+    reader: Callable[[str], Callable[[str], Page]] = SourceReader,
+) -> dict[str, Any]:
+    """Acquire one admitted scope. Identical bytes are recorded once."""
+    summary: dict[str, Any] = {
+        "operation": "sync",
+        "publisher": publisher,
+        "scope": scope_code,
+        "scheduled": scheduled,
+        "from_date": from_date.isoformat() if from_date else None,
+        "date": to_date.isoformat() if to_date else None,
+        "canonical_writes": canonical_writes(),
+    }
+    with connection.transaction():
+        scope = _scope(connection, publisher, scope_code)
+        allowed = {"ENABLED"} if scheduled else _RUNNABLE
+        if scope["status"] not in allowed:
+            return summary | {
+                "status": "FAILED",
+                "issue": f"{publisher}/{scope_code} is {scope['status']}; only "
+                f"{', '.join(sorted(allowed))} scopes can be acquired"
+                + (" on schedule" if scheduled else ""),
+            }
+        adapter = ADAPTERS.get(scope["adapter"] or "")
+        if adapter is None:
+            return summary | {
+                "status": "FAILED",
+                "issue": f"Adapter {scope['adapter']} is not registered in this build",
+            }
+    try:
+        page = reader(scope["url"])(scope["url"])
+    except SourceAccessError as error:
+        with connection.transaction():
+            _event(
+                connection,
+                publisher,
+                scope_code,
+                "ACQUISITION_FAILED",
+                str(error),
+                details={"access": error.code, "run_id": run_id},
+            )
+        return summary | {"status": "FAILED", "issue": f"{error.code}: {error}"}
+    digest = hashlib.sha256(page.raw).hexdigest()
+    result = adapter.parse(
+        page.raw,
+        publisher=publisher,
+        competition=_source_competition(scope),
+        season=scope.get("season_label"),
+    )
+    counts = _parsed_counts(result, from_date, to_date)
+    summary |= {"sha256": digest, "content_type": page.content_type, "adapter": adapter.code}
+    summary |= counts
+    with connection.transaction():
+        existing = connection.execute(
+            """SELECT snapshot_id FROM football.official_source_snapshots
+               WHERE publisher_code=%s AND scope_code=%s AND sha256=%s""",
+            (publisher, scope_code, digest),
+        ).fetchone()
+        if existing is not None:
+            return summary | {"snapshot": "UNCHANGED", "snapshot_id": str(existing[0])}
+        if _parsed_counts(result, None, None)["fixtures"] == 0:
+            _event(
+                connection,
+                publisher,
+                scope_code,
+                "ACQUISITION_FAILED",
+                f"{adapter.code} parsed no fixtures from the current resource",
+                details={"sha256": digest, "run_id": run_id},
+            )
+            return summary | {
+                "status": "FAILED",
+                "issue": f"{adapter.code} parsed no fixtures; the publisher format may have "
+                "changed. Re-inspect the scope.",
+            }
+        raw_path = _publish_raw(data_root, scope, page, adapter.extension)
+        all_counts = _parsed_counts(result, None, None)
+        snapshot = connection.execute(
+            """INSERT INTO football.official_source_snapshots
+               (publisher_code, scope_code, run_id, url, sha256, size_bytes, content_type,
+                raw_path, adapter, records_seen, fixtures, results, findings)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING snapshot_id""",
+            (
+                publisher,
+                scope_code,
+                run_id,
+                page.url,
+                digest,
+                page.size,
+                page.content_type,
+                raw_path,
+                adapter.code,
+                all_counts["records_seen"],
+                all_counts["fixtures"],
+                all_counts["results"],
+                Jsonb(all_counts["findings"]),
+            ),
+        ).fetchone()
+        assert snapshot is not None
+        _event(
+            connection,
+            publisher,
+            scope_code,
+            "SNAPSHOT_ACQUIRED",
+            f"Acquired {all_counts['fixtures']} fixtures and {all_counts['results']} results",
+            details={"snapshot_id": str(snapshot[0]), "sha256": digest, "run_id": run_id},
+        )
+    return summary | {"snapshot": "NEW", "snapshot_id": str(snapshot[0]), "raw_path": raw_path}
+
+
+def run_operation(
+    connection: Connection[Any],
+    operation: str,
+    *,
+    data_root: Path,
+    publisher: str | None = None,
+    scope: str | None = None,
+    run_id: str | None = None,
+    scheduled: bool = False,
+    from_date: date | None = None,
+    to_date: date | None = None,
+    discover: Callable[[Connection[Any], Path], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Entry point for `football.product.cli official-sources`."""
+    if operation == "reconcile":
+        return reconcile_catalog(connection)
+    if operation == "discover":
+        from football.product.official_source_discovery import discover as wikidata_discovery
+
+        return (discover or wikidata_discovery)(connection, data_root)
+    if publisher is None or scope is None:
+        raise ValueError(f"{operation} needs --source and --scope")
+    if operation == "inspect":
+        return inspect_scope(connection, publisher, scope, data_root)
+    if operation == "sync":
+        return sync_scope(
+            connection,
+            publisher,
+            scope,
+            data_root,
+            run_id=run_id,
+            scheduled=scheduled,
+            from_date=from_date,
+            to_date=to_date,
+        )
+    raise ValueError(f"Unknown official source operation {operation}")

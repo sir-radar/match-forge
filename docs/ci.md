@@ -996,3 +996,43 @@ A cancellation near the job deadline needs its logs checked for timeout;
 GitHub's cancellation count alone does not identify the cause. Compare
 before/after wall time and total runner time across multiple attempts before
 changing budgets, cache policy or runner size.
+
+
+### Reliability and quota
+
+Use the weekly report to find repeated failed steps, first observed signatures,
+same-head duplicate runs and success after a prior failed attempt. Run the
+report locally when a new signature needs immediate triage. Inspect the linked
+job and all attempts before deciding whether a case is a regression, a race,
+an environment failure or a billing refusal. A newer head on the same PR
+supports a superseded cancellation. Confirm it in the attempt's logs where
+available. The report keeps cancellations and skipped jobs separate.
+
+Runner minutes sum job execution timestamps. The PR estimate rounds each
+started Linux job up to a full minute. GitHub's per-job usage endpoint can
+return zero for executed jobs or be unavailable. The report marks that billing
+data unavailable. Use the workflow's **Usage** view or the owner account's
+billing export for billed usage. With a current owner billing figure, append
+`--account-minutes-used USED --account-minutes-included INCLUDED` to print
+warnings at 70%, 85% and 95%. The scheduled report uses its read-only repository
+token and has no account billing credential.
+
+When GitHub refuses to start a required job for billing, the controller
+reports `CI_BUDGET_BLOCKED` and keeps the check pending. Match the
+annotation to the latest run and exact attempt. An executed test failure
+remains a failure. There is no automatic Actions rerun. The release agent does
+not read CI; the owner's merge authorizes a release (#448).
+
+Failed standalone browser jobs retain traces and screenshots for three days.
+Disposable integration jobs retain test names, timings and result categories
+for the same period. They strip exception text, captured output and properties
+from JUnit XML. The browser artifacts use synthetic inputs and disposable
+services. Never attach environment files, credential files or operating data.
+
+[Issue #387](https://github.com/sir-radar/match-forge/issues/387) records the
+30-run failure census and repeat commands. [PR #385](https://github.com/sir-radar/match-forge/pull/385)
+contains the hosted selection benchmarks. Its delivery-only comparison saved
+40.17 measured runner-minutes (41.35 to 1.18). Its comprehensive comparison
+cut wall time (21m 27s to 10m 49s) while using 2.17 more runner-minutes.
+Treat these as individual observations and continue tracking selective and
+comprehensive runs separately.

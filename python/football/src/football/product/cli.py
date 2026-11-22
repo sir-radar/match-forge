@@ -46,6 +46,7 @@ from football.product.history_requests import HistoryDeferred, HistoryRequestBud
 from football.product.history_worker import HistorySyncWorker
 from football.product.identity_admission import RetainedEvidenceChanged
 from football.product.identity_backlog import add_backlog_arguments, run_backlog
+from football.product.official_sources import run_operation as run_official_operation
 from football.product.openfootball import run_backfill as run_openfootball_backfill
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.provider_history_scopes import discover_fotmob, discover_pitchapi, run_scopes
@@ -360,6 +361,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Record the owner switch for unattended merges; refuses while any gate fails",
     )
     add_activation_arguments(team_activation)
+    official = commands.add_parser("official-sources")
+    official.add_argument(
+        "--source-operation",
+        choices=("reconcile", "inspect", "sync", "discover"),
+        required=True,
+    )
+    official.add_argument("--source")
+    official.add_argument("--scope")
+    official.add_argument("--date", type=date.fromisoformat)
+    official.add_argument("--from-date", type=date.fromisoformat)
+    official.add_argument("--scheduled", action="store_true")
+    official.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
     preview = commands.add_parser("development-provider-preview")
     preview.add_argument("--fixture-id", type=UUID, required=True)
     preview.add_argument("--knowledge-cutoff", type=datetime.fromisoformat, required=True)
@@ -392,9 +409,11 @@ def main(argv: list[str] | None = None) -> int:
         "refresh-competition-geography",
         "rivalry-maintenance",
         "result-quarantine",
+        "official-sources",
         "result-review",
     }:
         return {
+            "official-sources": _run_official_sources,
             "refresh-competition-geography": _run_competition_geography,
             "rivalry-maintenance": _run_rivalry_maintenance,
             "result-quarantine": _run_result_quarantine,
@@ -680,6 +699,28 @@ def _run_rivalry_maintenance(args: argparse.Namespace) -> int:
         return 1
     print(json.dumps(result, sort_keys=True))
     return 1 if result["status"] == "COMPLETED_WITH_ERRORS" else 0
+
+
+def _run_official_sources(args: argparse.Namespace) -> int:
+    run_id = _sync_run_id()
+    try:
+        with psycopg.connect(args.database_url, autocommit=True) as connection:
+            result = run_official_operation(
+                connection,
+                args.source_operation,
+                data_root=args.data_root,
+                publisher=args.source,
+                scope=args.scope,
+                run_id=str(run_id) if run_id else None,
+                scheduled=args.scheduled,
+                from_date=args.from_date,
+                to_date=args.date,
+            )
+    except (*_DATA_OPERATION_ERRORS, psycopg.Error) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True, default=str))
+    return 1 if result.get("status") == "FAILED" else 0
 
 
 def _live_fotmob_client(

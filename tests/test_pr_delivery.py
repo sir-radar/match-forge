@@ -291,7 +291,34 @@ def test_ci_requires_the_exact_successful_aggregate_and_attempt() -> None:
     with pytest.raises(Blocked, match="rerun"):
         deterministic_ci(client, pull())
     run["conclusion"] = "failure"
-    with pytest.raises(Blocked, match="13, attempt 2"):
+    with pytest.raises(Blocked, match="CI_FAILED:.*13, attempt 2"):
+        deterministic_ci(client, pull())
+
+    refusal = {
+        "annotation_level": "failure",
+        "message": (
+            "The job was not started because recent account payments have failed "
+            "or your spending limit needs to be increased."
+        ),
+    }
+    refused_job = {
+        "id": 31,
+        "name": "Classify changes",
+        "head_sha": OTHER,
+        "run_id": 13,
+        "conclusion": "failure",
+        "steps": [],
+    }
+    jobs.append(refused_job)
+    api.urls["/check-runs/31/annotations"] = [refusal]
+    with pytest.raises(Blocked, match="CI_FAILED"):
+        deterministic_ci(client, pull())
+    refused_job["head_sha"] = HEAD
+    with pytest.raises(Blocked, match="CI_BUDGET_BLOCKED:.*13, attempt 2"):
+        deterministic_ci(client, pull())
+    # A runner that executed a test cannot masquerade as a startup billing refusal.
+    refused_job["steps"] = [{"name": "Test", "conclusion": "failure"}]
+    with pytest.raises(Blocked, match="CI_FAILED"):
         deterministic_ci(client, pull())
 
 

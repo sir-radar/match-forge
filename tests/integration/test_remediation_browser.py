@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import socket
 import subprocess
 import time
@@ -17,6 +18,7 @@ from uuid import uuid4
 import psycopg
 import pytest
 from football.product.domain import FinishedMatch, forecast_from_history
+from psycopg.conninfo import conninfo_to_dict
 
 from tests.integration import test_live_context as live
 from tests.integration import test_product_analytics as analytics
@@ -67,21 +69,20 @@ def api_fixture_identity(monkeypatch):
     )
 
 
-def browser_addresses() -> tuple[str, str]:
-    # Hold both sockets until the kernel has assigned distinct loopback ports.
-    with socket.socket() as api, socket.socket() as web:
-        api.bind(("127.0.0.1", 0))
+def browser_port() -> str:
+    with socket.socket() as web:
         web.bind(("127.0.0.1", 0))
-        return f"127.0.0.1:{api.getsockname()[1]}", str(web.getsockname()[1])
+        return str(web.getsockname()[1])
 
 
 @contextmanager
 def running_application(database, repository, log_path):
-    address, web_port = browser_addresses()
-    backend = f"http://{address}"
+    web_port = browser_port()
+    db = conninfo_to_dict(database)
     env = os.environ | {
         "DATABASE_URL": database,
-        "API_ADDR": address,
+        "POSTGRES_ADDR": f"{db['host']}:{db['port']}",
+        "API_ADDR": "127.0.0.1:0",
         "WEB_ORIGIN": f"http://127.0.0.1:{web_port}",
         "PLAYWRIGHT_WEB_PORT": web_port,
         "MATCHFORGE_REPO_ROOT": str(repository),
@@ -90,7 +91,6 @@ def running_application(database, repository, log_path):
         # The disposable application must never run the host's storage policy.
         "MATCHFORGE_STORAGE_POLICY": "",
         "MATCHFORGE_REAL_PROVIDER_E2E": "false",
-        "MATCHFORGE_REMEDIATION_BACKEND": backend,
     }
     with log_path.open("w") as log:
         process = subprocess.Popen(
@@ -102,15 +102,22 @@ def running_application(database, repository, log_path):
         try:
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
-                assert process.poll() is None, log_path.read_text()
-                try:
-                    with urllib.request.urlopen(f"{backend}/healthz", timeout=1):
-                        break
-                except (urllib.error.URLError, TimeoutError):
-                    time.sleep(0.05)
+                diagnostics = log_path.read_text()
+                assert process.poll() is None, diagnostics
+                listener = re.search(
+                    r'"msg":"api listening","address":"(127\.0\.0\.1:[0-9]+)"', diagnostics
+                )
+                if listener:
+                    backend = f"http://{listener[1]}"
+                    try:
+                        with urllib.request.urlopen(f"{backend}/readyz", timeout=1):
+                            break
+                    except (urllib.error.URLError, TimeoutError):
+                        pass
+                time.sleep(0.05)
             else:
                 raise TimeoutError(f"isolated API did not start: {log_path.read_text()}")
-            yield process, env
+            yield process, env | {"MATCHFORGE_REMEDIATION_BACKEND": backend}
         finally:
             process.terminate()
             try:
@@ -154,7 +161,8 @@ def test_normal_application_scheduler_reaches_real_browser(report_database, tmp_
                 "test",
                 "remediation-backend.spec.ts",
                 "--project=desktop",
-                "--workers=1",
+                "--project=mobile",
+                "--workers=2",
             ],
             cwd=root / "web",
             env=env,
