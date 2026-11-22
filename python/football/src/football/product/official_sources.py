@@ -35,7 +35,7 @@ from football.contracts.observations_v2 import (
     ResultObservationV2,
     TeamObservationV2,
 )
-from football.product import official_formats
+from football.product import official_formats, official_source_repair
 from football.product.external_source_http import Page, SourceAccessError, SourceReader
 from football.product.official_source_catalog import (
     CATALOG_PATH,
@@ -64,6 +64,9 @@ _RESTRICTED = {
 }
 _FORMAT_ERRORS = {"UNSUPPORTED_CONTENT", "RESPONSE_LIMIT"}
 _RUNNABLE = {"ADMITTED", "ENABLED", "PAUSED"}
+# Resource roles recorded by Admin source edits (SOURCE_REVISED events).
+_FEED_ROLES = {"FIXTURES_AND_RESULTS", "FIXTURE_SCHEDULE", "MATCH_RESULTS", "ARCHIVE"}
+_NOT_FEEDS = {"ANNOUNCEMENT", "STANDINGS", "MATCH_REPORT", "CORRECTION_NOTICES"}
 _FINDING_SAMPLE = 20
 
 
@@ -268,9 +271,10 @@ def _event(
 def reconcile_catalog(connection: Connection[Any], path: Path = CATALOG_PATH) -> dict[str, Any]:
     """Seed the registry from the catalog. Repeatable; never overrides Admin decisions.
 
-    Catalog rows are inserted when missing. An existing catalog row is refreshed
-    only while no Admin action has touched it (revision 1). Rows added by Admin or
-    discovery are never changed here.
+    Catalog rows are inserted when missing. An existing catalog scope is refreshed
+    only while no Admin action has touched it (revision 1), and a catalog publisher
+    only until an Admin edits it (a PUBLISHER_EDITED event). Rows added by Admin or
+    discovery are never changed here, so a corrected URL survives every reseed.
     """
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     catalog = load_catalog(path)
@@ -319,7 +323,11 @@ def _reconcile_publisher(
              ownership_evidence_urls=EXCLUDED.ownership_evidence_urls,
              terms_url=EXCLUDED.terms_url, terms_notes=EXCLUDED.terms_notes,
              updated_at=statement_timestamp()
-           WHERE official_source_publishers.origin='CATALOG' AND (
+           WHERE official_source_publishers.origin='CATALOG'
+             AND NOT EXISTS (SELECT 1 FROM football.official_source_events e
+               WHERE e.publisher_code=official_source_publishers.publisher_code
+                 AND e.scope_code IS NULL AND e.action='PUBLISHER_EDITED')
+             AND (
              official_source_publishers.publisher_name, official_source_publishers.region,
              official_source_publishers.country_code, official_source_publishers.website,
              official_source_publishers.ownership_evidence_urls,
@@ -429,7 +437,21 @@ def _scope(connection: Connection[Any], publisher: str, scope: str) -> dict[str,
         ).fetchone()
     if row is None:
         raise ValueError(f"Unknown official source scope {publisher}/{scope}")
+    links = connection.execute(
+        """SELECT details->'after'->'resources' FROM football.official_source_events
+           WHERE publisher_code=%s AND scope_code=%s AND action='SOURCE_REVISED'
+           ORDER BY event_id DESC LIMIT 1""",
+        (publisher, scope),
+    ).fetchone()
+    row["resource_links"] = links[0] if links and isinstance(links[0], list) else []
     return row
+
+
+def _role(scope: Mapping[str, Any], url: str) -> str | None:
+    for link in scope.get("resource_links") or []:
+        if link.get("url") == url:
+            return cast(str | None, link.get("role"))
+    return None
 
 
 def _source_competition(scope: dict[str, Any]) -> str:
@@ -673,7 +695,15 @@ def _page_outcome(
         "sha256": hashlib.sha256(page.raw).hexdigest(),
         "requests": page.requests,
         "adapters_tried": tried,
+        "resource_role": _role(scope, page.url),
     }
+    tables = official_source_repair.tables_summary(page)
+    if tables:
+        inspection["tables"] = tables
+    exclude = [scope["url"], *(link.get("url", "") for link in scope.get("resource_links") or [])]
+    candidates = official_source_repair.link_candidates(page, scope, exclude)
+    if candidates:
+        inspection["link_candidates"] = candidates
     unreadable = any(
         finding.get("rule") == "MF_NORM_EXTRACTION_UNAVAILABLE"
         for counts in tried.values()
@@ -691,15 +721,14 @@ def _page_outcome(
             reason += " Closest: " + "; ".join(
                 f"{code}: {_tried_note(counts)}" for code, counts in tried.items()
             )
+        task = official_source_repair.development_task(
+            page, tables, candidates, inspection["sha256"], bool(scope.get("extraction"))
+        )
         inspection["development_task"] = {
-            "title": f"Official source adapter for {publisher}/{scope_code}",
-            "body": (
-                f"Resource {page.url} returns {page.content_type} "
-                f"({page.size} bytes, sha256 {inspection['sha256']}). Add a "
-                "normalizer that emits FixtureObservationV2 and ResultObservationV2, "
-                "register it in ADAPTERS and re-inspect the scope."
-            ),
+            "title": f"{task['title']} for {publisher}/{scope_code}",
+            "body": task["body"],
         }
+        reason += " Next: " + task["title"].lower() + "."
         inspection["raw_path"] = _publish_raw(data_root, scope, page, "bin")
     else:
         inspection["adapter"] = adapter.code
@@ -708,7 +737,14 @@ def _page_outcome(
             _use_resource(connection, scope, page.url)
         if scope["competition_id"] is None:
             _auto_map(connection, scope, adapter, page, inspection)
-        if scope["competition_id"] is None:
+        mismatch = (
+            _mapped_team_mismatch(connection, scope, adapter, page, inspection)
+            if scope["competition_id"] is not None
+            else None
+        )
+        if mismatch is not None:
+            status, reason_code, reason = "MAPPING_REQUIRED", "COMPETITION_MISMATCH", mismatch
+        elif scope["competition_id"] is None:
             status, reason_code = "MAPPING_REQUIRED", "COMPETITION_NOT_MAPPED"
             reason = (
                 f"{adapter.code} parses {tried[adapter.code]['fixtures']} fixtures. "
@@ -741,11 +777,19 @@ def _fetch_first(
     and HTTP denials are reported for that URL and the next candidate is tried.
     """
     domain = canonical_domain(scope["url"])
-    candidates = [scope["url"]] + [
+    # Secondary resources an Admin marked as fixtures, results or archive come
+    # before plain evidence pages; announcement pages are never tried as feeds.
+    roles = {link["url"]: link.get("role") for link in scope.get("resource_links") or []}
+    alternates = [
         url
         for url in dict.fromkeys(scope.get("evidence_urls") or [])
-        if url != scope["url"] and url.startswith("https://") and canonical_domain(url) == domain
-    ][:MAX_ALTERNATES]
+        if url != scope["url"]
+        and url.startswith("https://")
+        and canonical_domain(url) == domain
+        and roles.get(url) not in _NOT_FEEDS
+    ]
+    alternates.sort(key=lambda url: 0 if roles.get(url) in _FEED_ROLES else 1)
+    candidates = [scope["url"]] + alternates[:MAX_ALTERNATES]
     attempts: list[dict[str, str]] = []
     inspection["attempts"] = attempts
     error: SourceAccessError | None = None
@@ -847,6 +891,58 @@ def _auto_map(
         candidate,
         row[0],
         basis,
+    )
+
+
+def _mapped_team_mismatch(
+    connection: Connection[Any],
+    scope: dict[str, Any],
+    adapter: Adapter,
+    page: Page,
+    inspection: dict[str, Any],
+) -> str | None:
+    """Explain why the parsed teams are not the mapped competition's teams.
+
+    A resource that parses is not automatically the right one: after a resource
+    change the same adapter could read another competition (a men's feed for a
+    women's scope). When MatchForge knows enough of the competition's teams, the
+    parsed teams must agree with them before the scope can be admitted.
+    """
+    known = {
+        _team_key(row[0])
+        for row in connection.execute(
+            """SELECT DISTINCT t.name FROM football.product_fixtures f
+               JOIN football.product_teams t ON t.team_id IN (f.home_team_id, f.away_team_id)
+               WHERE f.competition_id=%s""",
+            (scope["competition_id"],),
+        )
+    }
+    if len(known) < MIN_MATCHED_TEAMS:
+        return None
+    result = adapter.parse(
+        page.raw,
+        publisher=scope["publisher_code"],
+        competition=_source_competition(scope),
+        season=scope.get("season_label"),
+        kickoff_timezone=scope.get("kickoff_timezone"),
+        options=_options(scope, page.url),
+    )
+    parsed = {
+        _team_key(item.name) for item in result.observations if isinstance(item, TeamObservationV2)
+    }
+    matched = parsed & known
+    share = len(matched) / len(parsed) if parsed else 0.0
+    inspection["mapped_team_match"] = {
+        "parsed": len(parsed),
+        "matched": len(matched),
+        "share": share,
+    }
+    if share >= MIN_MATCHED_SHARE:
+        return None
+    return (
+        f"Only {len(matched)} of {len(parsed)} parsed teams are {scope['competition_name']} "
+        "teams in MatchForge. Check that the resource covers this competition, or map "
+        "the scope to the competition it does cover."
     )
 
 
@@ -977,6 +1073,9 @@ def _acquire_scope(
             )
         return summary | {"status": "FAILED", "issue": f"{error.code}: {error}"}
     digest = hashlib.sha256(page.raw).hexdigest()
+    fenced = _revised_during_fetch(connection, scope)
+    if fenced is not None:
+        return summary | {"status": "FAILED", "issue": fenced}
     timezone = scope.get("kickoff_timezone")
     result = adapter.parse(
         page.raw,
@@ -1080,6 +1179,30 @@ def _acquire_scope(
         "extraction_id": extraction,
         "extraction": "NEW",
     }
+
+
+def _revised_during_fetch(connection: Connection[Any], scope: Mapping[str, Any]) -> str | None:
+    """Refuse bytes fetched under a resource configuration that has since changed.
+
+    Admin edits wait for the scope's lane, so this only fires if one slipped in
+    between reading the scope and storing the snapshot; the next run reads the
+    revised resource, and no snapshot is attributed to the wrong URL.
+    """
+    row = connection.execute(
+        """SELECT url, adapter, extraction FROM football.official_source_scopes
+           WHERE publisher_code=%s AND scope_code=%s""",
+        (scope["publisher_code"], scope["scope_code"]),
+    ).fetchone()
+    if row is None or (row[0], row[1], row[2]) == (
+        scope["url"],
+        scope["adapter"],
+        scope.get("extraction"),
+    ):
+        return None
+    return (
+        "SOURCE_REVISED: the scope's resource changed while this run was fetching; "
+        "nothing was stored and the next run reads the revised resource"
+    )
 
 
 def reconcile_results(
