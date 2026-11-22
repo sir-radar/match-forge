@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "merges": [
+    {
+      "sha": "8dc1d3542d03b3ae903c8747d4d379cc3b95cc8a",
+      "pull_request": 451,
+      "reason": "One migration declaration line and its integration test (#448). No post-deployment operation."
+    },
+    {
+      "sha": "a9c607d6e4ccecf4264bf4051602c61fffa6cde7",
+      "pull_request": 453,
+      "reason": "Migration generator placeholder and make migration-safety-check: scripts, Makefile, docs and tests only (#441). No migration, data or post-deployment operation."
+    },
+    {
+      "sha": "e3108fb54177340a794864e9fe6b03c81d93a930",
+      "pull_request": 449,
+      "reason": "GitHub controller reliability and status reporting: scripts, docs and tests only (#441). The controller is stopped; no migration or post-deployment operation."
+    }
+  ]
+}
