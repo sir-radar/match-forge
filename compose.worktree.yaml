@@ -1,0 +1,17 @@
+# Merged over compose.yaml for linked worktrees only (scripts/compose.sh).
+# A 2-second healthcheck costs each idle container 5-15% of a core in the Docker
+# VM; a dozen idle worktree stacks kept OrbStack busy around the clock.
+# start_interval keeps `up --wait` as fast as before; after start the check runs
+# every 30 seconds. The operating project keeps compose.yaml unchanged, so this
+# file never recreates the authoritative PostgreSQL or Redis containers.
+services:
+  postgres:
+    healthcheck:
+      interval: 30s
+      start_period: 120s
+      start_interval: 1s
+  redis:
+    healthcheck:
+      interval: 30s
+      start_period: 60s
+      start_interval: 1s

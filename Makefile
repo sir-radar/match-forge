@@ -19,6 +19,9 @@ BUILD_WORKTREE_STATE = $(shell test -z "$$(git status --porcelain)" && echo clea
 GIT_COMMON_DIR := $(shell git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
 SHARED_LOCAL := $(or $(wildcard $(patsubst %/.git,%,$(filter %/.git,$(GIT_COMMON_DIR)))/.local),$(CURDIR)/.local)
 export UV_CACHE_DIR := $(or $(MATCHFORGE_CACHE_ROOT),$(SHARED_LOCAL))/uv-cache
+# Heavy builds, tests, restores and benchmarks share host-wide, memory-aware slots
+# (scripts/host_resources.py). Use after $(TOOL_ENV) so uv is on PATH.
+HEAVY = uv run --no-project --quiet python -I $(CURDIR)/scripts/host_resources.py gate --label $@ --
 
 .PHONY: bootstrap doctor up down clean migrate migration-new migration-safety-check migration-statusmigrations-current format format-check lint test test-coverage test-native build integration integration-check check project-status-check docs-check identity-check entity-crosswalk-review entity-crosswalk-apply canonical-history-audit pretraining-snapshot-check pretraining-check postgres-restore-test sprint2-evaluate h2h-context-evaluate full-coverage-v2-reevaluate full-coverage-v2-replacement-evaluate v2-final-readiness v2-final-evaluate model-fit model-forecast model-evaluate probability-benchmark dev dev-go dev-python dev-rust mvp-sync fotmob-sync pitchapi-sync openfootball-sync football-data-uk-sync history-backfill forecast-refresh all-data-sync external-predictions web-install web-lint web-test web-build web-e2e \
 	prototype-bootstrap prototype-up prototype-down prototype-test prototype-run \
@@ -121,14 +124,14 @@ test: test-coverage test-native
 test-native: test-rust test-go
 
 test-rust:
-	@$(TOOL_ENV); cargo test --workspace --all-targets --all-features
+	@$(TOOL_ENV); $(HEAVY) cargo test --workspace --all-targets --all-features
 
 test-go:
-	@$(TOOL_ENV); cd go/api && go test ./...
+	@$(TOOL_ENV); cd go/api && $(HEAVY) go test ./...
 
 # Runs the unit suite once and fails below the floor in pyproject.toml.
 test-coverage:
-	@$(TOOL_ENV); uv run coverage run -m pytest --ignore=tests/integration
+	@$(TOOL_ENV); $(HEAVY) uv run coverage run -m pytest --ignore=tests/integration
 	@$(TOOL_ENV); uv run coverage report --skip-covered
 
 build: build-python build-rust build-go
@@ -138,11 +141,11 @@ build-python:
 	@$(TOOL_ENV); UV_CACHE_DIR="$${TMPDIR:-/tmp}/football-forecasting-uv-build-cache" uv build --no-build-isolation --out-dir .local/dist
 
 build-rust:
-	@$(TOOL_ENV); cargo build --workspace --all-targets --all-features
+	@$(TOOL_ENV); $(HEAVY) cargo build --workspace --all-targets --all-features
 
 build-go:
 	@mkdir -p .local/bin
-	@$(TOOL_ENV); cd go/api && go build -ldflags "-X main.version=$(API_BUILD_VERSION) -X football-forecasting/go/api/internal/app.buildCommitSHA=$(CODE_COMMIT_SHA) -X football-forecasting/go/api/internal/app.buildDependencyLockSHA256=$(DEPENDENCY_LOCK_SHA256) -X football-forecasting/go/api/internal/app.buildWorktreeState=$(BUILD_WORKTREE_STATE) -X football-forecasting/go/api/internal/app.buildTime=$(API_BUILD_TIME)" -o $(CURDIR)/.local/bin/football-api ./cmd/api
+	@$(TOOL_ENV); cd go/api && $(HEAVY) go build -ldflags "-X main.version=$(API_BUILD_VERSION) -X football-forecasting/go/api/internal/app.buildCommitSHA=$(CODE_COMMIT_SHA) -X football-forecasting/go/api/internal/app.buildDependencyLockSHA256=$(DEPENDENCY_LOCK_SHA256) -X football-forecasting/go/api/internal/app.buildWorktreeState=$(BUILD_WORKTREE_STATE) -X football-forecasting/go/api/internal/app.buildTime=$(API_BUILD_TIME)" -o $(CURDIR)/.local/bin/football-api ./cmd/api
 	@$(TOOL_ENV); cd go/api && go build -o $(CURDIR)/.local/bin/matchforge-storage ./cmd/storage
 
 integration: build
@@ -150,15 +153,15 @@ integration: build
 # CI times build separately; local integration still builds its prerequisites.
 integration integration-check:
 	./scripts/compose.sh up -d --wait
-	@case "$${INTEGRATION_SHARD:-all}" in \
-	  all|storage|core) ./scripts/storage-integration.sh && ./scripts/integration.sh ;; \
-	  identity|recovery|live) ./scripts/storage-integration.sh ;; \
-	  serving) ./scripts/integration.sh serving ;; \
+	@$(TOOL_ENV); case "$${INTEGRATION_SHARD:-all}" in \
+	  all|storage|core) $(HEAVY) sh -c './scripts/storage-integration.sh && ./scripts/integration.sh' ;; \
+	  identity|recovery|live) $(HEAVY) ./scripts/storage-integration.sh ;; \
+	  serving) $(HEAVY) ./scripts/integration.sh serving ;; \
 	  *) printf 'Invalid integration shard\n' >&2; exit 8 ;; \
 	esac
 
 postgres-restore-test: up
-	./scripts/storage-integration.sh
+	@$(TOOL_ENV); $(HEAVY) ./scripts/storage-integration.sh
 
 check: format-check lint test architecture-check build project-status-check docs-check web-lint web-test web-build
 
@@ -306,7 +309,7 @@ model-evaluate:
 	@$(TOOL_ENV); uv run football models evaluate --observations "$(MODEL_OBSERVATIONS)"
 
 probability-benchmark:
-	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); uv run football benchmarks collect --provider "$(BENCHMARK_PROVIDER)" --provider-fixture-id "$(PROVIDER_FIXTURE_ID)"
+	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); $(HEAVY) uv run football benchmarks collect --provider "$(BENCHMARK_PROVIDER)" --provider-fixture-id "$(PROVIDER_FIXTURE_ID)"
 
 prototype-bootstrap:
 	@test -x $(UV) || { echo "missing $(UV); run make bootstrap" >&2; exit 3; }
@@ -346,10 +349,10 @@ web-lint:
 	cd web && pnpm lint && pnpm typecheck
 
 web-test:
-	cd web && pnpm test
+	@$(TOOL_ENV); cd web && $(HEAVY) pnpm test
 
 web-build:
-	cd web && pnpm build
+	@$(TOOL_ENV); cd web && $(HEAVY) pnpm build
 
 web-e2e: web-build
 	cd web && pnpm test:e2e
