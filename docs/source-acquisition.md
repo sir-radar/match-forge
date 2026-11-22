@@ -203,11 +203,11 @@ sync runner, audit log and stop/retry controls.
 | --- | --- | --- |
 | Add source | Admin | Validates HTTPS URLs, resolves the publisher by code or canonical domain (never a second publisher for a known domain), warns on duplicate names, resources and competitions, blocks a duplicate competition-season scope, then starts an inspection. |
 | Discover | Owner or schedule | Nominates organizers of covered MatchForge competitions without an official scope, from Wikidata (organizer P664 with official website P856, same country, exact label or alias). Bounded by the configured candidate limit. Existing and rejected candidates are skipped. When Wikidata has no answer, a gap whose country has exactly one admitted official publisher is nominated under it (`REGISTRY_COUNTRY_PUBLISHER`). Off by default. |
-| Inspect | Schedule, Admin or automatic | Reads the resource through the bounded external-source reader (public addresses only, robots policy, request, size and redirect limits) and keeps the bytes immutably. If the resource is unreadable, up to three same-domain evidence pages are tried and every attempt is recorded. Sets `ACCESS_RESTRICTED`, `ADAPTER_REQUIRED`, `MAPPING_REQUIRED` or `EXTRACTABLE`. The API schedule inspects new scopes and re-inspects unresolved ones weekly, two per tick. |
+| Inspect | Schedule, Admin or automatic | Finds a working resource without an Admin ([automatic repair](#automatic-source-repair)): reads the listed URL, same-publisher evidence pages, the publisher's site and the fixture or result links they contain, best first and within a fixed budget, through the bounded external-source reader (public addresses only, robots policy, request, size and redirect limits). Keeps the bytes immutably and records every attempt. Sets `ACCESS_RESTRICTED`, `ADAPTER_REQUIRED`, `MAPPING_REQUIRED`, `INSPECTION_REQUIRED` or `EXTRACTABLE` with a `diagnosis`. The API schedule inspects new scopes, re-inspects every unresolved scope once when a newer repair engine is deployed and otherwise on its backoff, two per tick. |
 | Map | Owner | Binds the scope to a MatchForge competition, the competition code inside the resource, the score basis and extra evidence. |
 | Edit source | Owner (preview needs no session) | Corrects an existing scope instead of adding a duplicate: resource URLs with a purpose and one primary resource, metadata, publisher details, mapping, kickoff timezone and extraction mapping. See [Editing a source](#editing-a-source). |
 | Set kickoff timezone | Owner | Records the IANA timezone of the resource's local kickoff times with the authority and HTTPS evidence that establish it, then re-extracts the retained snapshots. Removing it needs a note. |
-| Admit | Automatic (or owner) | An inspected scope whose adapter parses fixtures, whose competition is mapped and which has a score basis and official evidence is admitted and scheduled every 24 hours (`AUTO_ADMITTED`). A discovered scope is mapped automatically when at least four, and half, of its parsed teams are teams of the discovered competition in MatchForge (`AUTO_MAPPED`); a league defaults to `REGULATION_90`. The database refuses admission without evidence, an adapter, a mapped competition and a score basis. |
+| Admit | Automatic (or owner) | An inspected scope whose adapter parses fixtures, whose competition is mapped and which has a score basis and official evidence is admitted and scheduled every 24 hours (`AUTO_ADMITTED`). A scope is mapped automatically by fixture identity (`AUTO_MAPPED`, see below), or, for a discovered scope, when at least four, and half, of its parsed teams are teams of the discovered competition; a league defaults to `REGULATION_90`. A resource on the publisher's own domain is its own provenance evidence. The database refuses admission without evidence, an adapter, a mapped competition and a score basis. |
 | Enable / pause / resume | Automatic, owner can change | Scheduled acquisition every N hours. The API scheduler runs due scopes without a browser, at most three at a time; failures back off from 15 minutes, doubling, up to the interval. |
 | Run now / backfill | Owner | Same acquisition job; backfill reports fixtures and results within the date range. |
 | Reject / retire / reopen | Owner | Immutable audit event; rejected candidates are kept and never renominated. |
@@ -292,6 +292,7 @@ A resource needs no code when an existing parser reads it
 | `HTML_RESULTS_TABLE` | An HTML results table | Extraction mapping |
 | `PDF_RESULTS_TABLE` | A results table in a PDF's text layer | Extraction mapping |
 | `WELEAGUE_SCORESHEET_PDF` | One WE League scoresheet: halves, final score, kickoff, document number | None |
+| `STRUCTURED_MATCH_DATA` | Matches in schema.org `SportsEvent` JSON-LD, page JSON (`__NEXT_DATA__`, `application/json` scripts) or a JSON endpoint | None |
 
 The two table adapters are declarative. In Map, an owner gives the scope an
 extraction mapping: the header text of the date, home, away and score (or home
@@ -306,7 +307,9 @@ table index. For example, a J.League-style results page:
 ```
 
 Text is NFKC-normalized, so full-width digits and dashes read as ASCII, and a
-trailing weekday such as `(土)` is ignored. A score that is not a plain `n-n`
+weekday such as `(土)` after the date or `ons.` before it is ignored. Section
+rows shorter than the header (`Runde 2`) are skipped, and cells after the
+mapped columns are ignored. A score that is not a plain `n-n`
 (penalties, awards, abandonments) refuses that row rather than guessing it. A
 renamed or missing header reports that no table matches, so a publisher's layout
 change never shifts columns. A PDF must have a text layer: an encrypted or
@@ -315,6 +318,65 @@ enabled. Parsing is bounded (5,000 rows, 40 PDF pages, 2 million characters).
 The scoresheet adapter accepts a final score only when it equals the sum of the
 halves and the recorded duration is 90 minutes. Each extraction records the
 mapping digest, so a corrected mapping adds an extraction beside the old one.
+
+`STRUCTURED_MATCH_DATA` treats an object as a match when it names two different
+teams and an ISO date. It emits a result only when the object says the match
+finished and gives both goals as whole numbers; a live, scheduled or unknown
+state stays a fixture, and cancelled or postponed matches are skipped. A stated
+UTC offset (`2030-11-20T19:30:00+0000`) makes the kickoff exact.
+
+#### Automatic source repair
+
+Seeded scopes often point at a publisher's home page or a news article.
+Inspection ([official_source_repair.py](../python/football/src/football/product/official_source_repair.py))
+repairs them as a class instead of one by one:
+
+1. **Find the fixture resource.** Up to eight resources are read per
+   inspection, best first: the listed URL, up to three same-publisher evidence
+   pages, the publisher's site, then links (and URLs named in scripts) on the
+   publisher's hosts whose path or text has a fixture or result route word in
+   one of several languages (`fixtures`, `spielplan`, `kampprogram`,
+   `resultados`, `日程` ...). Links that name another gender or age group than
+   the scope, or that are news, video, shop, standings or account pages, are
+   not followed. A refused URL is recorded and not retried around.
+2. **Infer the mapping.** When a scope has no extraction mapping, the table
+   adapters try mappings read from the resource's own headers (`Dato`, `Hjemme`,
+   `Ude`, `Resultat` ...) and the one `strftime` format that reads at least 90%
+   of the date cells. Formats that read the same cells differently (day/month
+   against month/day) give no mapping. A mapping counts only if the adapter then
+   parses fixtures from the same bytes.
+3. **Choose the best resource.** The resource with the most results, then
+   fixtures, is kept, unless its path or title names another gender or age group.
+4. **Map the competition by fixture identity.** Parsed fixtures are compared
+   with MatchForge fixtures: both teams (club affixes such as `FC` ignored) on the
+   same date, give or take a day. The competition is mapped only when at least
+   three fixtures and half of the parsed ones match, its name has the scope's
+   gender, age group and division (an unmarked name is a senior men's top
+   division), and no second competition matches 80% as well. For a scope already
+   mapped, a resource whose fixtures belong to another competition, or whose
+   teams are not the competition's teams, is not used (`COMPETITION_MISMATCH`).
+5. **Keep the repair.** Only then does the scope get the new URL
+   (`RESOURCE_SWITCHED`, with the old URL in the event) and the inferred mapping
+   (`EXTRACTION_INFERRED`). Each repair increments the scope revision, so catalog
+   reconciliation never restores the seeded URL.
+
+Each inspection records `diagnosis.code`: `ACTIVATED`, `EXTRACTABLE`,
+`COMPETITION_<outcome>` (`TOO_FEW_FIXTURES`, `NO_MATCHING_COMPETITION`,
+`WEAK_MATCH`, `AMBIGUOUS`), `FIXTURE_ROUTE_CLIENT_RENDERED` (a fixture route was
+found but its matches are loaded by the browser from an API, which needs that
+API's adapter), `NO_FIXTURE_ROUTE_FOUND` or `COMPETITION_MISMATCH`. It
+also records the repair engine digest, the outcome and a failure count: an
+unchanged outcome under the same engine and URL is retried after 6 hours,
+doubling to at most 7 days (`next_attempt_at`).
+
+The Official Sources page leads with these outcomes instead of raw statuses:
+**Working and scheduled** (admitted), **Awaiting automated repair** (not yet
+inspected by the current engine) and **Technical exceptions** (inspected by it
+and not repaired; still retried on backoff), with exceptions grouped by
+diagnosis, the fixtures and results acquired, the number of sources repaired
+automatically and the next automatic retry. Each tile filters the list
+(`?outcome=`), and each row shows its diagnosis and next automatic attempt.
+Adding or discovering sources sits behind a disclosure.
 
 Any other format stays `ADAPTER_REQUIRED` and the scope shows the development
 task for a new adapter. Admin cannot submit parsing code, expressions or

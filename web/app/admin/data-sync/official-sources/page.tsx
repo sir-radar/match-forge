@@ -5,7 +5,7 @@ import { OwnerSessionProvider, OwnerSessionStatus } from "@/components/external-
 import { OfficialSources, type OfficialQuery } from "@/components/official-sources/registry";
 import { WORKSPACE_TABS } from "@/components/official-sources/shared";
 import { SectionLoading } from "@/components/resolution/section-state";
-import { OFFICIAL_STATUSES } from "@/lib/official-sources";
+import { OFFICIAL_OUTCOMES, OFFICIAL_STATUSES } from "@/lib/official-sources";
 import { OWNER_SESSION_COOKIE, ownerSessionExpiry } from "@/lib/owner-session";
 
 export const dynamic = "force-dynamic";
@@ -23,6 +23,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     q: value("q").slice(0, 100),
     page: /^[1-9]\d{0,4}$/.test(value("page")) ? value("page") : "",
     open: CODE.test(value("open")) ? value("open") : "",
+    outcome: (OFFICIAL_OUTCOMES as readonly string[]).includes(value("outcome")) ? value("outcome") : "",
   };
   if (query.open) {
     query.tab = WORKSPACE_TABS.some(([key]) => key === value("tab")) ? value("tab") : "";

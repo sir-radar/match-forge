@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { officialOverview, officialScope, officialWorkspace } from "@/test-fixtures/official-sources";
-import { parseOfficialDetail, parseOfficialOverview } from "./official-sources";
+import { diagnosisText, parseOfficialDetail, parseOfficialOverview } from "./official-sources";
 
 describe("official source contract", () => {
   it("parses the overview", () => {
@@ -11,6 +11,20 @@ describe("official source contract", () => {
   it("treats an unknown status as a release mismatch, not an empty list", () => {
     expect(() => parseOfficialOverview({ ...officialOverview, scopes: [{ ...officialScope, status: "LIVE" }] })).toThrow(/status/);
     expect(() => parseOfficialOverview({ ...officialOverview, scopes: undefined })).toThrow(/scopes/);
+  });
+  it("reads automation outcomes and diagnoses, and tolerates an older API without them", () => {
+    expect(parseOfficialOverview(officialOverview).automation).toBeNull();
+    expect(parseOfficialOverview(officialOverview).scopes[0]).toMatchObject({ outcome: null, diagnosis: null, repair_failures: 0 });
+    const parsed = parseOfficialOverview({ ...officialOverview,
+      scopes: [{ ...officialScope, outcome: "EXCEPTION", diagnosis: { code: "FIXTURE_ROUTE_CLIENT_RENDERED", detail: "8 read" },
+        next_attempt_at: "2026-11-22T18:00:00Z", repair_failures: 2, candidate_resource: null }],
+      automation: { engine: "e", outcomes: { WORKING: 3, EXCEPTION: 1, LATER: 9 }, exceptions: [{ diagnosis: "ACCESS_DENIED", scopes: 1 }],
+        inspected_by_engine: 4, unresolved: 1, next_attempt_at: null, repaired: 3, scopes_with_snapshots: 3,
+        fixtures: 120, results: 80, last_acquired_at: "2026-11-22T12:00:00Z" } });
+    expect(parsed.automation).toMatchObject({ outcomes: { WORKING: 3, EXCEPTION: 1 }, fixtures: 120, results: 80 });
+    expect(parsed.scopes[0]).toMatchObject({ outcome: "EXCEPTION", repair_failures: 2, diagnosis: { code: "FIXTURE_ROUTE_CLIENT_RENDERED" } });
+    expect(diagnosisText("ACCESS_DENIED")).toMatch(/403/);
+    expect(diagnosisText("SOMETHING_NEW")).toBe("something new");
   });
 });
 

@@ -26,7 +26,47 @@ export type OfficialScope = {
   next_due_at: string | null; active: boolean; snapshots: number; actions: OfficialAction[];
   kickoff_timezone: string | null; kickoff_timezone_evidence: OfficialTimezoneEvidence | null;
   extraction: Record<string, unknown> | null;
+  /** Automation outcome and the inspection's diagnosis; absent from an older API. */
+  outcome: OfficialOutcome | null; diagnosis: OfficialDiagnosis | null;
+  next_attempt_at: string | null; repair_failures: number; candidate_resource: string | null;
 };
+
+export const OFFICIAL_OUTCOMES = ["WORKING", "REPAIRING", "EXCEPTION", "CLOSED"] as const;
+export type OfficialOutcome = typeof OFFICIAL_OUTCOMES[number];
+export const OUTCOME_TEXT: Record<OfficialOutcome, string> = {
+  WORKING: "Working and scheduled", REPAIRING: "Awaiting automated repair",
+  EXCEPTION: "Technical exceptions", CLOSED: "Rejected or retired",
+};
+export type OfficialDiagnosis = { code: string; detail: string };
+export type OfficialAutomation = {
+  engine: string; outcomes: Partial<Record<OfficialOutcome, number>>;
+  exceptions: Array<{ diagnosis: string; scopes: number }>; inspected_by_engine: number; unresolved: number;
+  next_attempt_at: string | null; repaired: number; scopes_with_snapshots: number; fixtures: number; results: number;
+  last_acquired_at: string | null;
+};
+
+// Plain-language diagnoses; anything else falls back to the code.
+export const DIAGNOSIS_TEXT: Record<string, string> = {
+  ACTIVATED: "Admitted and scheduled automatically",
+  EXTRACTABLE: "Parses fixtures; waiting for score basis or evidence",
+  FIXTURE_ROUTE_CLIENT_RENDERED: "Fixture page found, but its matches load in the browser from an API that needs an adapter",
+  NO_FIXTURE_ROUTE_FOUND: "No fixture or result page found on the publisher's site",
+  NO_PARSABLE_RESOURCE: "Readable pages, none with parsable matches",
+  COMPETITION_TOO_FEW_FIXTURES: "Too few parsed fixtures to identify the competition",
+  COMPETITION_NO_MATCHING_COMPETITION: "Parsed fixtures match no MatchForge competition of this gender, age and division",
+  COMPETITION_WEAK_MATCH: "Parsed fixtures match a competition only weakly",
+  COMPETITION_AMBIGUOUS: "Parsed fixtures match two competitions equally",
+  COMPETITION_MISMATCH: "The resource belongs to another competition",
+  SCORE_BASIS_REQUIRED: "Cup results need score-basis evidence",
+  EVIDENCE_REQUIRED: "Needs official provenance evidence",
+  ACCESS_DENIED: "Publisher refuses access (HTTP 403)", AUTH_REQUIRED: "Publisher requires sign-in",
+  ROBOTS_DENIED: "robots.txt disallows the resource", REDIRECT_REVIEW: "Redirects to another site (sign-in)",
+  TRANSPORT_FAILED: "No valid HTTPS response", RESPONSE_LIMIT: "Resource exceeds the 2 MB limit",
+  NO_RELEVANT_RESOURCE: "Every readable page belongs to another competition",
+};
+export function diagnosisText(code: string) {
+  return DIAGNOSIS_TEXT[code] ?? code.replaceAll("_", " ").toLowerCase();
+}
 
 export type OfficialTimezoneEvidence = { authority: string; evidence_url: string; recorded_by: string; recorded_at: string | null; note: string };
 
@@ -41,7 +81,7 @@ export type OfficialSettings = {
 export type OfficialOverview = {
   gate: OfficialGate; catalog_file_sha256: string; counts: Partial<Record<OfficialStatus, number>>;
   publishers: number; publisher_options: Array<{ code: string; name: string }>; settings: OfficialSettings; scopes: OfficialScope[];
-  total: number; page: number; page_size: number;
+  total: number; page: number; page_size: number; automation: OfficialAutomation | null;
 };
 
 export type OfficialEvent = { event_id: number; action: string; from_status: string | null; to_status: string | null; actor: string; reason: string; details: Record<string, unknown>; recorded_at: string };
@@ -162,6 +202,38 @@ export function parseOfficialScope(value: unknown): OfficialScope {
     kickoff_timezone: nullableText(item.kickoff_timezone, "kickoff_timezone"),
     kickoff_timezone_evidence: parseTimezoneEvidence(item.kickoff_timezone_evidence),
     extraction: item.extraction === null || item.extraction === undefined ? null : object(item.extraction, "extraction"),
+    outcome: (OFFICIAL_OUTCOMES as readonly unknown[]).includes(item.outcome) ? item.outcome as OfficialOutcome : null,
+    diagnosis: parseDiagnosis(item.diagnosis),
+    next_attempt_at: nullableText(item.next_attempt_at ?? null, "next_attempt_at"),
+    repair_failures: item.repair_failures === undefined ? 0 : integer(item.repair_failures, "repair_failures"),
+    candidate_resource: nullableText(item.candidate_resource ?? null, "candidate_resource"),
+  };
+}
+
+function parseDiagnosis(value: unknown): OfficialDiagnosis | null {
+  if (value === null || value === undefined) return null;
+  const item = object(value, "diagnosis");
+  return { code: text(item.code, "diagnosis code"), detail: typeof item.detail === "string" ? item.detail : "" };
+}
+
+function parseAutomation(value: unknown): OfficialAutomation | null {
+  if (value === null || value === undefined) return null;
+  const item = object(value, "automation");
+  const outcomes = object(item.outcomes, "automation outcomes");
+  return {
+    engine: text(item.engine, "engine"),
+    outcomes: Object.fromEntries(Object.entries(outcomes)
+      .filter(([key]) => (OFFICIAL_OUTCOMES as readonly string[]).includes(key))
+      .map(([key, count]) => [key, integer(count, `outcomes.${key}`)])),
+    exceptions: list(item.exceptions, "exceptions", (entry) => {
+      const row = object(entry, "exception");
+      return { diagnosis: text(row.diagnosis, "diagnosis"), scopes: integer(row.scopes, "scopes") };
+    }),
+    inspected_by_engine: integer(item.inspected_by_engine, "inspected_by_engine"), unresolved: integer(item.unresolved, "unresolved"),
+    next_attempt_at: nullableText(item.next_attempt_at, "next_attempt_at"), repaired: integer(item.repaired, "repaired"),
+    scopes_with_snapshots: integer(item.scopes_with_snapshots, "scopes_with_snapshots"),
+    fixtures: integer(item.fixtures, "fixtures"), results: integer(item.results, "results"),
+    last_acquired_at: nullableText(item.last_acquired_at, "last_acquired_at"),
   };
 }
 
@@ -234,6 +306,7 @@ export function parseOfficialOverview(value: unknown): OfficialOverview {
     },
     scopes: list(body.scopes, "scopes", parseOfficialScope),
     total: integer(body.total, "total"), page: integer(body.page, "page"), page_size: integer(body.page_size, "page_size"),
+    automation: parseAutomation(body.automation),
   };
 }
 
