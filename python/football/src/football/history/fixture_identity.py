@@ -462,7 +462,11 @@ def audit_canonical_history(rows: Sequence[CanonicalHistoryRow]) -> CanonicalHis
 def persist_resolutions(
     connection: Connection[Any], identities: Sequence[RealFixtureIdentityV1], created_at: datetime
 ) -> None:
-    """Replace active V1 rows atomically; repeated identical audits converge."""
+    """Replace active V1 rows atomically; repeated identical audits converge.
+
+    A member another policy has resolved (a same-event, crosswalk, team-merge or
+    operator decision) keeps that decision: the audit never deactivates it.
+    """
     if created_at.tzinfo is None or created_at.utcoffset() is None:
         raise ValueError("created_at must include a timezone")
     members = [member for item in identities for member in item.member_fixture_ids]
@@ -471,15 +475,25 @@ def persist_resolutions(
     with connection.cursor() as cursor:
         cursor.execute(
             """UPDATE football.fixture_identity_resolutions SET active = false
-               WHERE active AND (resolution_version = %s OR member_fixture_id = ANY(%s))""",
-            (RESOLUTION_VERSION, members),
+               WHERE active AND resolution_version = %s""",
+            (RESOLUTION_VERSION,),
         )
+        decided = {
+            row[0]
+            for row in cursor.execute(
+                """SELECT member_fixture_id FROM football.fixture_identity_resolutions
+                   WHERE active AND member_fixture_id = ANY(%s)""",
+                (members,),
+            )
+        }
         for item in identities:
             evidence = {
                 "provider_evidence": [evidence_payload(value) for value in item.provider_evidence],
                 "member_fixture_ids": [str(value) for value in item.member_fixture_ids],
             }
             for member in item.member_fixture_ids:
+                if member in decided:
+                    continue
                 cursor.execute(
                     """
                     INSERT INTO football.fixture_identity_resolutions (
