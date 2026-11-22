@@ -31,6 +31,9 @@ const SOURCE_ACTION = /^external-sources\/(?:[a-z][a-z0-9_]{0,62}\/)?actions$/;
 const OFFICIAL_ACTION = /^official-sources\/(?:discovery|[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}\/(?:actions|edit))$/;
 const SOURCE_CONTROL = new RegExp(`^external-sources/runs/${UUID}/(stop|retry)$`);
 const MAX_BODY = 128 * 1024;
+// A batch of up to 100 external association approvals carries a reason per case.
+const MAX_BATCH_BODY = 512 * 1024;
+const BATCHES = new Set(["resolution/batch-preview", "resolution/batch-apply"]);
 
 function sameOrigin(request: NextRequest, write: boolean) {
   const origin = request.headers.get("origin");
@@ -73,7 +76,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!target) return denied(404, "not_found", "Unsupported Admin request");
   if (!(request.headers.get("content-type") ?? "").startsWith("application/json")) return denied(415, "invalid_request", "Content-Type must be application/json");
   const body = await request.text();
-  if (body.length > MAX_BODY) return denied(413, "invalid_request", "Request is too large");
+  if (body.length > (BATCHES.has(path) ? MAX_BATCH_BODY : MAX_BODY)) return denied(413, "invalid_request", "Request is too large");
   const authorization = APPROVALS.has(path) || sourceAction ? request.headers.get("authorization") ?? undefined : undefined;
   const ownerSession = sourceAction || path === "rivalry-bindings" || path === "rivalries/bulk" ? request.cookies.get(OWNER_SESSION_COOKIE)?.value : undefined;
   try {

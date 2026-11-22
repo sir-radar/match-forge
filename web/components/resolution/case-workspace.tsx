@@ -4,11 +4,14 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore, useTransition, type ReactNode } from "react";
 import type { AdminResult } from "@/lib/admin-errors";
-import type { CaseDetail, CaseItem, ResolutionPage, ResolutionView } from "@/lib/resolution";
+import { bulkProposal, type BatchOutcome, type CaseDetail, type CaseItem, type ResolutionPage, type ResolutionView } from "@/lib/resolution";
+import { hiddenCount, useBulkSelection, type BulkSelection } from "@/lib/bulk-selection";
 import { CLOSED_STATUSES, KIND_OPTIONS, PROVIDER_FILTER, STATUS_OPTIONS, hasFilters, hrefFor, plainLabel, type ResolutionQuery } from "@/lib/resolution-url";
 import { CaseReview, type Recorded } from "@/components/resolution/case-review";
 import { associationExplanation } from "@/components/external-association";
 import { BatchReview } from "@/components/resolution/batch-review";
+import { BulkSelectionBar } from "@/components/resolution/bulk-selection-bar";
+import { EXTERNAL_BULK_LIMIT, ExternalBulkApproval, type BulkRow } from "@/components/resolution/external-bulk-approval";
 import { ResultRecovery } from "@/components/resolution/result-recovery";
 import { EmptyMessage, SectionFailure } from "@/components/resolution/section-state";
 import { RetryButton } from "@/components/resolution/retry-button";
@@ -40,6 +43,17 @@ export function CaseWorkspace({ view, query, cases, detail }: { view: Resolution
   if (cases.ok && cases.data !== lastGood) setLastGood(cases.data);
   const shown = cases.ok ? cases.data : lastGood;
   const [selected, setSelected] = useState<string[]>([]);
+  // External associations: selections persist across filters and pages within this tab.
+  const bulk = useBulkSelection<BulkRow>(EXTERNAL_BULK_LIMIT);
+  // The dialog keeps the rows it opened with; results stay visible after the selection changes.
+  const [confirming, setConfirming] = useState<BulkRow[] | null>(null);
+  const confirm = () => setConfirming([...bulk.selection.values()]);
+  const finished = (outcomes: BatchOutcome[]) => {
+    // Failed records stay selected for a safe retry; every other outcome is settled.
+    bulk.remove(outcomes.filter((item) => item.outcome !== "FAILED").map((item) => item.case_key));
+    // Approved records leave this page; reload its cases in place, from the first page.
+    if (query.page > 1) go({ page: 1, open: "" }, true); else start(() => router.refresh());
+  };
   // Recovery can remove the row during refresh and remount its review as a linked case.
   const [recorded, setRecorded] = useState<{ caseKey: string; outcome: Recorded }>();
   if (recorded && recorded.caseKey !== query.open) setRecorded(undefined);
@@ -61,7 +75,9 @@ export function CaseWorkspace({ view, query, cases, detail }: { view: Resolution
       <div className="flex justify-end"><button type="button" className="mf-button" onClick={() => go({ open: "" })}>Close</button></div>
       {review}
     </section>}
-    {shown && <Results view={view} query={query} data={shown} review={review} go={go} pending={pending} stale={!cases.ok} selected={selected} setSelected={setSelected} />}
+    {shown && <Results view={view} query={query} data={shown} review={review} go={go} pending={pending} stale={!cases.ok} selected={selected} setSelected={setSelected} bulk={view === "external" ? bulk : undefined} onApproveSelected={confirm} />}
+    {view === "external" && !shown?.items.length && bulk.selection.size > 0 && <BulkSelectionBar label="Selected associations" selected={bulk.selection.size} hidden={bulk.selection.size} limit={bulk.limit} displayedEligible={0} onSelectDisplayed={() => undefined} onClear={bulk.clear} onApprove={confirm} />}
+    {confirming && <ExternalBulkApproval rows={confirming} onClose={() => setConfirming(null)} onFinished={finished} />}
     {!!selected.length && <BatchReview key={selected.join(",")} keys={selected} clear={() => setSelected([])} onApplied={() => start(() => router.refresh())} />}
   </section>;
 }
@@ -94,9 +110,16 @@ function Filters({ view, query, go, pending }: { view: ResolutionView; query: Re
   </form>;
 }
 
-function Results({ view, query, data, review, go, pending, stale, selected, setSelected }: { view: ResolutionView; query: ResolutionQuery; data: ResolutionPage; review: ReactNode; go: (next: Partial<ResolutionQuery>) => void; pending: boolean; stale: boolean; selected: string[]; setSelected: (value: string[]) => void }) {
+function bulkRow(item: CaseItem): BulkRow | null {
+  const proposal = bulkProposal(item);
+  return proposal?.category ? { case_key: item.case_key, title: title(item), subtitle: subtitle(item), proposal } : null;
+}
+
+function Results({ view, query, data, review, go, pending, stale, selected, setSelected, bulk, onApproveSelected }: { view: ResolutionView; query: ResolutionQuery; data: ResolutionPage; review: ReactNode; go: (next: Partial<ResolutionQuery>) => void; pending: boolean; stale: boolean; selected: string[]; setSelected: (value: string[]) => void; bulk?: BulkSelection<BulkRow>; onApproveSelected: () => void }) {
   const first = (data.page - 1) * data.page_size + 1, last = first + data.items.length - 1;
   const selectable = BATCH_VIEWS.includes(view);
+  const rows = bulk ? data.items.map((item) => ({ key: item.case_key, item: bulkRow(item) })) : [];
+  const eligible = rows.flatMap((row) => row.item?.proposal.eligible ? [{ key: row.key, item: row.item }] : []);
   if (!data.total) {
     if (hasFilters(query)) return <EmptyMessage title="No results match the selected filters."><button type="button" className="mf-button" onClick={() => go({ q: "", status: "", provider: "", kind: "", key: "", page: 1, open: "" })}>Clear filters</button></EmptyMessage>;
     return <EmptyMessage title={view === "history" ? "No resolution activity has been recorded for this scope." : view === "results" ? "There are no missing or disputed results." : "There are currently no issues requiring attention."} />;
@@ -109,14 +132,21 @@ function Results({ view, query, data, review, go, pending, stale, selected, setS
     {!!data.blockers?.length && <details className="mf-notice"><summary>Migration blockers ({data.blockers.length})</summary><ul className="list-disc pl-5">{data.blockers.map((blocker) => <li key={blocker}>{blocker}</li>)}</ul></details>}
     {!!data.groups.length && <RootCauses groups={data.groups} go={go} />}
     {stale && <p className="mf-notice mf-notice-warning">These results may be out of date. <RetryButton label="Check again" /></p>}
+    {bulk && (rows.some((row) => row.item) || bulk.selection.size > 0) && <BulkSelectionBar label="Bulk approval" selected={bulk.selection.size} hidden={hiddenCount(bulk.selection, data.items.map((item) => item.case_key))} limit={bulk.limit} displayedEligible={eligible.filter((row) => !bulk.selection.has(row.key)).length} onSelectDisplayed={() => bulk.selectDisplayed(eligible)} onClear={bulk.clear} onApprove={onApproveSelected} />}
     <ul aria-label="Resolution cases" className="grid gap-px bg-[var(--high)]">
       {data.items.map((item) => {
         const key = item.case_key, open = query.open === key, region = `case-${cssId(key)}`;
+        const row = bulk ? rows.find((entry) => entry.key === key)?.item ?? null : null;
+        const chosen = bulk?.selection.has(key) ?? false;
         return <li key={`${key}:${String(item.event_id ?? "")}`} className="bg-[var(--container)]">
           <div className="grid items-start gap-2 p-3 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)_auto_auto] md:items-center">
             <div className="flex min-w-0 items-start gap-2">
               {selectable && <input type="checkbox" className="mt-1" value={key} aria-label={`Select ${title(item)}`} checked={selected.includes(key)} disabled={!selected.includes(key) && selected.length >= 20} onChange={() => setSelected(selected.includes(key) ? selected.filter((value) => value !== key) : [...selected, key])} />}
-              <div className="min-w-0"><p className="font-semibold [overflow-wrap:anywhere]">{title(item)}</p>{subtitle(item) && <p className="mf-muted text-xs [overflow-wrap:anywhere]">{subtitle(item)}</p>}</div>
+              {bulk && row && <input type="checkbox" className="mt-1" value={key} aria-label={`Select ${title(item)} for bulk approval`} checked={chosen} disabled={!chosen && (!row.proposal.eligible || bulk.selection.size >= bulk.limit)} title={row.proposal.eligible ? undefined : row.proposal.explanation ?? undefined} onChange={() => bulk.toggle(key, row)} />}
+              <div className="min-w-0"><p className="font-semibold [overflow-wrap:anywhere]">{title(item)}</p>{subtitle(item) && <p className="mf-muted text-xs [overflow-wrap:anywhere]">{subtitle(item)}</p>}
+                {row?.proposal.eligible && row.proposal.candidate && <p className="text-xs [overflow-wrap:anywhere]">Proposed: {row.proposal.candidate.home_team} vs {row.proposal.candidate.away_team} · {row.proposal.candidate.competition}</p>}
+                {row && !row.proposal.eligible && <p className="mf-muted text-xs">Needs individual review: {row.proposal.explanation}</p>}
+              </div>
             </div>
             <p className="text-sm">{view === "external" ? associationExplanation(item.reason) ?? item.problem : item.problem}</p>
             <span className="mf-badge justify-self-start">{plainLabel(item.status)}</span>

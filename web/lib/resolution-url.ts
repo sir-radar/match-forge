@@ -19,7 +19,8 @@ export const TABS: { key: ResolutionTab; label: string }[] = [
 export const STATUS_OPTIONS: Record<ResolutionView, string[]> = {
   identity: ["NEEDS_REVIEW", "CONTRADICTORY", "UNRESOLVED", "BLOCKED", "VERIFIED"],
   fixtures: ["CONTRADICTORY", "REVIEW_REQUIRED", "NEEDS_REVIEW", "BLOCKED", "RESOLVED", "AUTO_ACCEPTED", "MANUAL_ACCEPTED"],
-  external: ["NEEDS_REVIEW", "UNMATCHED", "CONTEXTUAL_MATCH"],
+  // Contextual matches are policy suggestions awaiting confirmation; confirmed ones are REVIEWED_MATCH.
+  external: ["NEEDS_REVIEW", "UNMATCHED", "CONTEXTUAL_MATCH", "REVIEWED_MATCH"],
   missing: ["BLOCKED"],
   results: ["NEEDS_ADMIN_REVIEW", "EVIDENCE_REQUESTED", "DEFERRED", "HELD", "RESOLVED_VERIFIED", "EVIDENCE_REJECTED", "NO_LONGER_CONFLICTING", "NOT_YET_CHECKED", "RECHECK_DUE", "IN_PROGRESS", "AWAITING_RESCHEDULE", "NO_RECORDS_RETURNED", "RESULT_NOT_PUBLISHED", "REQUEST_FAILED_RETRYING", "RATE_LIMITED", "IDENTITY_NOT_VERIFIED", "RESULT_CONFLICT", "EVIDENCE_UNQUALIFIED", "GENUINELY_UNAVAILABLE", "PROVIDER_WINDOW_EXPIRED", "CAPABILITY_UNSUPPORTED"],
   parity: ["PASS", "FAIL", "BLOCKED", "NOT_RUN"],
@@ -28,7 +29,7 @@ export const STATUS_OPTIONS: Record<ResolutionView, string[]> = {
 };
 // Closed records leave the active tabs; a status filter can still show them. History
 // keeps every decision.
-export const CLOSED_STATUSES: ReadonlySet<string> = new Set(["VERIFIED", "RESOLVED", "AUTO_ACCEPTED", "MANUAL_ACCEPTED", "CONTEXTUAL_MATCH"]);
+export const CLOSED_STATUSES: ReadonlySet<string> = new Set(["VERIFIED", "RESOLVED", "AUTO_ACCEPTED", "MANUAL_ACCEPTED", "REVIEWED_MATCH"]);
 
 export const KIND_OPTIONS: Partial<Record<ResolutionView, { value: string; label: string }[]>> = {
   identity: [{ value: "team", label: "Teams" }, { value: "competition", label: "Competitions" }],

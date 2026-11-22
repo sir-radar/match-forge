@@ -94,8 +94,28 @@ function detail(key) {
   return null;
 }
 
+// Bulk external approval journeys use their own provider namespace (bulk-…), so the
+// parallel desktop and mobile projects never see each other's approvals.
+const bulkApproved = new Set();
+const bulkCandidate = (n) => ({ home_team: `Home ${n}`, away_team: `Away ${n}`, competition: "Test League", kickoff_at: "2026-11-20T15:00:00Z", identity_status: "VERIFIED", date_relation: "SAME_DAY", competition_relation: "MATCH", orientation: "HOME_AWAY" });
+function bulkRows(provider) {
+  const row = (n, status, reason, eligible) => ({
+    case_key: `external_prediction:${provider}-${status === "CONTEXTUAL_MATCH" ? "cm" : "nr"}-${String(n).padStart(2, "0")}${eligible ? "" : "-blocked"}`, kind: "external_prediction",
+    name: `Pick ${status === "CONTEXTUAL_MATCH" ? "CM" : "NR"} ${n} · 2026-11-20`, provider, status, reason, candidates: eligible ? 1 : 2, problem: reason, next_step: "Review prediction fixture",
+    bulk: { category: status, eligible, outcome: eligible ? "READY" : "NEEDS_INDIVIDUAL_REVIEW", blocker: eligible ? null : "MULTIPLE_CANDIDATES", explanation: eligible ? null : "The review reason needs a decision beyond confirming a candidate.",
+      fixture_id: eligible ? `00000000-0000-4000-8000-${String(n).padStart(12, "0")}` : null, review_reason: reason, candidate: eligible ? bulkCandidate(n) : null, candidate_count: eligible ? 1 : 2 },
+  });
+  const rows = [
+    ...Array.from({ length: 45 }, (_, index) => row(index + 1, "CONTEXTUAL_MATCH", "UNIQUE_SAME_DAY", true)),
+    row(1, "NEEDS_REVIEW", "MULTIPLE_CANDIDATES", false), row(2, "NEEDS_REVIEW", "MULTIPLE_CANDIDATES", false),
+    ...Array.from({ length: 25 }, (_, index) => row(index + 3, "NEEDS_REVIEW", "COMPETITION_UNCONFIRMED", true)),
+  ];
+  return rows.map((item) => bulkApproved.has(item.case_key) ? { ...item, status: "REVIEWED_MATCH", bulk: { ...item.bulk, category: null, eligible: false, outcome: "ALREADY_RESOLVED" } } : item);
+}
+
 function page(view, url) {
-  let items = views[view] ?? [];
+  const bulkProvider = view === "external" && (url.searchParams.get("provider") ?? "").startsWith("bulk-") ? url.searchParams.get("provider") : null;
+  let items = bulkProvider ? bulkRows(bulkProvider).filter((item) => url.searchParams.get("status") || ["NEEDS_REVIEW", "UNMATCHED"].includes(item.status)) : views[view] ?? [];
   const q = (url.searchParams.get("q") ?? "").toLowerCase(), status = url.searchParams.get("status"), provider = url.searchParams.get("provider");
   items = items.filter((item) => (!q || JSON.stringify(item).toLowerCase().includes(q)) && (!status || item.status === status) && (!provider || item.provider === provider));
   const number = Number(url.searchParams.get("page") ?? 1), size = 20;
@@ -320,8 +340,14 @@ createServer(async (request, response) => {
     const decision = await body(request);
     return send(response, 200, { request_id: decision.request_id, case_key: decision.case_key, action: decision.action, detail: { result: { status: "APPLIED", downstream_status: "QUEUED; EXISTING_REFRESH_QUEUES_OWN_PUBLICATION" } } });
   }
+  const externalBatch = (requests) => requests.every((decision) => decision.case_key.startsWith("external_prediction:bulk-") && decision.action === "APPROVE");
   if (request.method === "POST" && url.pathname === "/v1/admin/resolution/batch-preview") {
     const { requests } = await body(request);
+    if (externalBatch(requests)) return send(response, 200, { items: requests.map((decision) => bulkApproved.has(decision.case_key)
+      ? { case_key: decision.case_key, status: "BLOCKED", outcome: "ALREADY_RESOLVED", error: "This pick already has a verified or reviewed association." }
+      : decision.case_key.endsWith("-blocked")
+        ? { case_key: decision.case_key, status: "BLOCKED", outcome: "NEEDS_INDIVIDUAL_REVIEW", error: "More than one candidate fixture is retained; choose one individually." }
+        : { case_key: decision.case_key, status: "PREVIEWED", outcome: "READY", preview: { ...decision, detail: { case_key: decision.case_key }, allowed: true, qualification: { status: "QUALIFIED", reason: "EXTERNAL_ONLY_REVIEWED_ASSOCIATION" }, evidence_version: digest } }) });
     return send(response, 200, { items: requests.map((decision, index) => index === requests.length - 1 && requests.length > 1
       ? { case_key: decision.case_key, status: "BLOCKED", error: "overlapping identity or fixture effects require separate review" }
       : { case_key: decision.case_key, status: "PREVIEWED", preview: { ...decision, candidate: decision.candidate ?? {}, detail: { case_key: decision.case_key }, allowed: true, qualification: { status: "QUALIFIED", reason: "REVIEW_WORKFLOW_ONLY" }, evidence_version: digest } }) });
@@ -329,6 +355,14 @@ createServer(async (request, response) => {
   if (request.method === "POST" && url.pathname === "/v1/admin/resolution/batch-apply") {
     if (request.headers.authorization !== "Bearer mock-owner") return fail(response, 403, "owner_approval_required", "authenticated owner approval required");
     const { requests } = await body(request);
+    if (externalBatch(requests)) {
+      const items = requests.map((decision) => {
+        const already = bulkApproved.has(decision.case_key);
+        bulkApproved.add(decision.case_key);
+        return { case_key: decision.case_key, status: "SUCCEEDED", outcome: already ? "ALREADY_RESOLVED" : "APPROVED", event: { request_id: decision.request_id, case_key: decision.case_key, action: decision.action, detail: { result: { status: already ? "UNCHANGED" : "APPLIED" } } } };
+      });
+      return send(response, 200, { items, succeeded: items.length, blocked: 0 });
+    }
     const items = requests.map((decision, index) => index === 0
       ? { case_key: decision.case_key, status: "SUCCEEDED", event: { request_id: decision.request_id, case_key: decision.case_key, action: decision.action, detail: {} } }
       : { case_key: decision.case_key, status: "BLOCKED", error: "evidence or review changed; preview again before approval" });
