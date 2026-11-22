@@ -217,11 +217,12 @@ def main() -> None:  # noqa: PLR0915 - one linear benchmark
     parser.add_argument("--output", type=Path)
     parser.add_argument("--backup-gate", action="store_true")
     parser.add_argument("--server-settings", action="store_true")
+    parser.add_argument("--scratch-root", type=Path, default=ROOT / ".local")
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, terminate)
     restic_binary = ROOT / ".tools/bin/restic"
     source = f"matchforge-release-benchmark-{secrets.token_hex(4)}"
-    scratch = Path(tempfile.mkdtemp(prefix="release-benchmark-", dir=ROOT / ".local"))
+    scratch = Path(tempfile.mkdtemp(prefix="release-benchmark-", dir=args.scratch_root))
     result: dict[str, Any] = {"image": IMAGE, "tables": args.tables, "rows_per_table": args.rows}
     cleaner: ResticBackups | None = None
     try:

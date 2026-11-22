@@ -88,10 +88,11 @@ def main() -> None:
     parser.add_argument("--source", type=Path, required=True, help="Repository with the commits")
     parser.add_argument("--script", type=Path, required=True, help="prepare_release.sh to time")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--scratch-root", type=Path, default=ROOT / ".local")
     parser.add_argument("commits", nargs="+")
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, terminate)
-    scratch = Path(tempfile.mkdtemp(prefix="release-build-benchmark-", dir=ROOT / ".local"))
+    scratch = Path(tempfile.mkdtemp(prefix="release-build-benchmark-", dir=args.scratch_root))
     try:
         releases, workspace = scratch / "releases", scratch / "workspace"
         releases.mkdir()

@@ -34,6 +34,7 @@ type IncludedMerge = { sha: string; pull_request: ReleasePull; ci_workflow: Rele
 const OPERATION_LABELS = {
   NOT_REQUIRED: "Not required", PENDING: "Pending", WAITING_FOR_PREREQUISITES: "Waiting for prerequisites",
   AWAITING_WORKER: "Awaiting the operation worker", WAITING_FOR_CUTOVER: "Waiting for release cutover",
+  WAITING_FOR_RESOURCES: "Waiting for an idle host",
   WAITING_FOR_APPROVAL: "Waiting for owner approval", RUNNING: "Running", RETRY_SCHEDULED: "Retry scheduled",
   COMPLETED: "Completed", FAILED: "Failed", BLOCKED: "Blocked", CANCELLED: "Cancelled", SUPERSEDED: "Superseded",
 } as const;

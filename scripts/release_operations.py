@@ -35,6 +35,8 @@ class Handler:
     batch_limit: int
     verification: str
     recovery: str
+    # Handlers that verify or change the database are bound to declared migrations.
+    needs_migrations: bool = True
 
 
 HANDLERS = {
@@ -61,6 +63,19 @@ HANDLERS = {
         "Verify that the deployment-time cohort has no remaining eligible predictions.",
         "Keep committed predictions. Resolve authorization, source compatibility or database"
         " integrity before resuming from the saved cohort.",
+    ),
+    # Benchmarks the release path when the host is idle (#465). It never
+    # connects to the operating database and never delays a deployment.
+    "release-performance-validation@1": Handler(
+        frozenset({"AUTOMATIC"}),
+        (),
+        "none",
+        (),
+        1,
+        "Measure release preparation and the restore rehearsal on an idle host.",
+        "Results are evidence only. A run that a release interrupts waits for the next"
+        " idle window; retry a failed run from Admin.",
+        needs_migrations=False,
     ),
 }
 
@@ -125,6 +140,14 @@ def valid_ids(values: Any, pattern: re.Pattern[str]) -> bool:
     )
 
 
+def check_migrations(handler: Handler, versions: set[str], migrations: set[str]) -> None:
+    if not handler.needs_migrations:
+        if versions:
+            raise ValueError("This handler takes no migrations.")
+    elif not versions or not set(handler.migrations) <= versions <= migrations:
+        raise ValueError("Operation requires migrations present in the release.")
+
+
 def validate_operation(value: Any, migrations: set[str]) -> dict[str, Any]:
     if not isinstance(value, dict) or value.keys() != V4_DECLARATION.keys():
         raise ValueError("Operation fields must match the version 1 contract.")
@@ -144,9 +167,7 @@ def validate_operation(value: Any, migrations: set[str]) -> dict[str, Any]:
         raise ValueError("Operation target differs from the registered handler scope.")
     if not valid_ids(value["migrations"], re.compile(r"\d{12,14}")):
         raise ValueError("Expected unique migration versions.")
-    versions = set(value["migrations"])
-    if not versions or not set(handler.migrations) <= versions <= migrations:
-        raise ValueError("Operation requires migrations present in the release.")
+    check_migrations(handler, set(value["migrations"]), migrations)
     if not valid_ids(value["depends_on"], IDENTIFIER):
         raise ValueError("Expected unique operation dependency IDs.")
     return value

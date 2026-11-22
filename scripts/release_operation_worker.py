@@ -23,6 +23,7 @@ from football.product.external_prediction_recovery import (
 )
 
 from scripts import release_operations as operations
+from scripts import release_performance_validation as performance
 from scripts.backup_recovery import _SELF_AUTHORITATIVE_SQL, require_compose_database
 from scripts.release_agent import (
     Agent,
@@ -35,6 +36,7 @@ from scripts.release_agent import (
     load_environment,
     owner_only,
     parse_time,
+    remove_tree,
     resource_lock,
     terminate,
     write_private,
@@ -408,6 +410,8 @@ class Worker:
         running: dict[str, Any],
     ) -> bool:
         key = operation["id"]
+        if operation["handler"] == performance.HANDLER:
+            return self.validate_performance(operation, progress, running)
         self.check_migrations(running, operation)
         if self.agent.probe_all(running["sha"], running["release_id"]) is None:
             raise Prerequisite("Waiting for verified API and frontend readiness.")
@@ -450,6 +454,61 @@ class Worker:
             )
         self.save(key, progress)
         return False
+
+    def validate_performance(
+        self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        """Benchmark the release path only on an idle host; never delay a release."""
+        key = operation["id"]
+        now = self.now()
+        waiting_since = progress.setdefault("waiting_since", iso(now))
+        if reason := performance.busy_reason(self.agent.load(), performance.host_snapshot()):
+            if (now - parse_time(waiting_since)).total_seconds() > performance.MAX_WAIT_SECONDS:
+                progress.pop("waiting_since")
+                progress.update(
+                    status="FAILED",
+                    reason=f"No idle host window within 7 days. {reason}",
+                    next_attempt_at=None,
+                    retry_token=secrets.token_hex(16),
+                )
+            else:
+                self.wait_for_resources(progress, reason)
+            self.save(key, progress)
+            return False
+        progress.update(
+            status="RUNNING", started_at=iso(now), executing_sha=running["sha"], reason=None
+        )
+        self.save(key, progress)
+        scratch = self.directory / "performance-validation" / "scratch"
+        try:
+            result = performance.validate(
+                release_dir=self.agent.release_dir(running["sha"]),
+                mirror=self.agent.git.mirror,
+                commits=performance.benchmark_commits(self.agent.git.run, running["sha"]),
+                scratch=scratch,
+                should_stop=lambda: performance.release_activity(self.agent.load()),
+            )
+        except performance.Interrupted as stop:
+            progress["interruptions"] = progress.get("interruptions", 0) + 1
+            self.wait_for_resources(progress, f"Stopped for a release: {stop}")
+            self.save(key, progress)
+            return True
+        except (TimeoutError, RuntimeError, ValueError, KeyError) as error:
+            raise Retry(f"Performance validation: {error}") from error
+        finally:
+            if scratch.exists():
+                remove_tree(scratch)
+        evidence = self.directory / "performance-validation" / f"{running['release_id']}.json"
+        write_private(
+            evidence, result | {"serving_sha": running["sha"], "measured_at": iso(self.now())}
+        )
+        progress["checkpoint"] = f"performance-validation/{evidence.name}"
+        progress.pop("waiting_since", None)
+        return self.complete(key, progress, running, performance.summary(result))
+
+    def wait_for_resources(self, progress: dict[str, Any], reason: str) -> None:
+        later = self.now() + timedelta(seconds=performance.RECHECK_SECONDS)
+        progress.update(status="WAITING_FOR_RESOURCES", reason=reason, next_attempt_at=iso(later))
 
     def record_existing_verification(
         self, key: str, cutoff: datetime, progress: dict[str, Any]

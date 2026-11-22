@@ -812,7 +812,26 @@ registered `verify-migration-ledger@1` handler is read-only. It completes an
 `AUTOMATIC` operation once the declared migrations and operating identity are
 verified. For a `MANUAL` operation it records `migrations_verified_at` and stays
 `BLOCKED`: a verified migration does not show that the declared manual data
-work was done. The V4 backfill limits
+work was done.
+
+The `release-performance-validation@1` handler (#465) is `AUTOMATIC`, takes no
+migrations, declares database `none` and never connects to the operating
+database. It runs `scripts/benchmark_release_build.py` on the serving commit
+and its two first-parent predecessors (oldest first, so cold then warm, each
+labelled web, API or mixed), then `scripts/benchmark_release_rehearsal.py
+--server-settings` on a disposable container, all in a scratch directory under
+the agent state directory. It starts only when the release agent is idle, at
+least 6,144 MB of memory is available and the 1-minute load average is at most
+three quarters of the CPUs. Until then it reports `WAITING_FOR_RESOURCES` with
+the reason and rechecks every 10 minutes. A release that starts during a run
+stops the benchmarks (SIGTERM to their process group, so they remove their
+containers and scratch files) within about 10 s, and the operation waits for the
+next idle window. A run has a 40-minute budget; an overrun retries with the
+usual backoff. With no idle window in 7 days it fails with a retry token. It
+never delays a deployment: open operations do not block later releases, and the
+handler has no conflict paths. Results are written to
+`.local/release-agent/performance-validation/<release-id>.json` and summarised
+in the operation's verification text. The V4 backfill limits
 each batch to 25 predictions collected by the verified deployment cutoff. It
 uses the existing per-prediction transaction and rechecks eligibility under the
 prediction lock. Already evaluated unmatched predictions leave the cohort.
