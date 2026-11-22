@@ -30,7 +30,6 @@ import json
 import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from contextlib import nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -157,12 +156,11 @@ def reconcile_overdue(
 ) -> dict[str, Any]:
     """Apply retained terminal provider states to overdue fixtures; classify the rest.
 
-    With ``commit`` false the caller owns an enclosing transaction (the dry run)
-    and each fixture becomes a savepoint inside it.
+    With ``commit`` false (the dry run) each fixture is applied in its own
+    transaction that is rolled back, so no lock outlives one fixture.
     """
     overdue = _overdue(connection)
-    if commit:
-        connection.commit()
+    _end(connection, commit)
     latest, missing = _latest_retained(data_root, snapshots, {row[0] for row in overdue})
     outcome: Counter[str] = Counter()
     by_status: Counter[str] = Counter()
@@ -187,7 +185,7 @@ def reconcile_overdue(
             outcome["STORED_ROW_NEWER_THAN_RETAINED_EVIDENCE"] += 1
             continue
         try:
-            with connection.transaction():
+            with connection.transaction(force_rollback=not commit):
                 sync._store_fixtures((row,), cast(UUID, snapshot_id), acquired_at)
         except psycopg.Error as error:
             outcome["APPLY_ERROR"] += 1
@@ -222,8 +220,7 @@ def _replay(
 ) -> None:
     if state["reconciliation"] is None:
         snapshots = _snapshots(connection, None)
-        if not dry_run:
-            connection.commit()
+        _end(connection, not dry_run)
         state["reconciliation"] = reconcile_overdue(
             connection, sync, data_root, snapshots, commit=not dry_run
         )
@@ -231,8 +228,7 @@ def _replay(
     after = (state["after"][0], state["after"][1]) if state["after"] else None
     kinds: Counter[str] = Counter(state["qualified_by_snapshot_kind"])
     for snapshot_id, acquired_at, path, sha256, identity in _snapshots(connection, after):
-        if not dry_run:
-            connection.commit()
+        _end(connection, not dry_run)
         if time.monotonic() - started > time_limit:
             break
         try:
@@ -241,8 +237,7 @@ def _replay(
             state["missing_files"].append(path)
             rows = ()
         if rows:
-            with connection.transaction():
-                qualified = sync._qualify_finished_history(rows, snapshot_id, acquired_at)
+            qualified = _qualify(connection, sync, rows, snapshot_id, acquired_at, dry_run)
             state["finished_rows"] += _finished(rows)
             state["qualified"] += qualified
             kinds[_kind(str(identity))] += qualified
@@ -294,12 +289,47 @@ def run(
     with psycopg.connect(database_url) as connection:
         sync = ProductSync(connection, cast(Any, None), data_root, data_root / "unused-artifact")
         state["complete"] = False
-        # A dry run is one transaction that is rolled back at the end, so later
-        # snapshots see what earlier ones would have written and the counts
-        # equal those of a real run. A real run commits per fixture and snapshot.
-        with connection.transaction(force_rollback=True) if dry_run else nullcontext():
-            _replay(connection, sync, data_root, state, save, dry_run, started, time_limit)
+        # A real run commits per fixture and snapshot. A dry run rolls each one
+        # back, so it never holds the identity lock or written rows for longer
+        # than a real run would (one long rolled-back transaction deadlocked with
+        # live identity admission, #486). Each step is therefore counted without
+        # the rows earlier steps would have written, so dry-run counts approximate
+        # a real run's.
+        _replay(connection, sync, data_root, state, save, dry_run, started, time_limit)
+        _end(connection, not dry_run)
     return state
+
+
+DEADLOCK_RETRIES = 3
+
+
+def _end(connection: Connection[Any], commit: bool) -> None:
+    """End the implicit read transaction: commit a real run, roll back a dry run."""
+    if commit:
+        connection.commit()
+    else:
+        connection.rollback()
+
+
+def _qualify(
+    connection: Connection[Any],
+    sync: ProductSync,
+    rows: Any,
+    snapshot_id: Any,
+    acquired_at: Any,
+    dry_run: bool,
+) -> int:
+    """Qualify one snapshot's finished rows, retrying it when chosen as a deadlock victim."""
+    for attempt in range(DEADLOCK_RETRIES):
+        try:
+            with connection.transaction(force_rollback=dry_run):
+                return int(sync._qualify_finished_history(rows, snapshot_id, acquired_at))
+        except psycopg.errors.DeadlockDetected:
+            connection.rollback()
+            if attempt == DEADLOCK_RETRIES - 1:
+                raise
+            time.sleep(1 + attempt)
+    return 0
 
 
 REPAIR_WINDOW = timedelta(hours=72)
