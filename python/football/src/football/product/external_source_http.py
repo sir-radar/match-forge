@@ -206,7 +206,11 @@ class SourceReader:
                     extra_types=self.extra_types,
                 )
             )
-        except (ssl.SSLError, socket.gaierror, http.client.HTTPException, TimeoutError) as error:
+        except SourceAccessError:
+            raise
+        except (ssl.SSLError, OSError, http.client.HTTPException) as error:
+            # Any socket failure (DNS, refused or unreachable host, reset, timeout)
+            # is a transport failure of this URL, not a crash of the whole job.
             raise SourceAccessError(
                 "TRANSPORT_FAILED", "Source did not return a valid HTTPS response"
             ) from error
