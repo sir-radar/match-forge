@@ -130,7 +130,13 @@ remains in history.
 The agent refreshes the target before an expensive backup and before the first
 migration or service switch. It verifies Git and the merged PR while the current API
 still serves traffic, before pausing migration writers. It can select a newer
-verified target while the serving release stays in place. Once it records the intent to migrate or switch
+verified target while the serving release stays in place. Before a backup or
+migration it always moves to the newest verified target, so one recovery point
+covers the combined release. A code-only release that is already built and
+assessed deploys even when a newer merge arrived during its build, and records
+`NEWER_MERGE_FOLLOWS`; the newer merge deploys next (#465). Previously the
+finished build was discarded at that point, which a steady stream of merges
+could repeat indefinitely. Once it records the intent to migrate or switch
 services, it completes that release or recovers it before starting another.
 It checks for follow-up work immediately after health verification, with at
 most three release attempts or reselections in a cycle. The launchd interval
@@ -163,12 +169,34 @@ Go and Next.js outputs. The previous release's agent runs the first
 preparation after this change merges. The optimized preparation applies once
 that release becomes current.
 
-Webpack keys its cache to absolute paths, and each release builds in its own
-directory. The earlier cache-seeding test compiled in 6.2 s cold and 5.9 s
-seeded. After each build the release drops `.next/cache/webpack`, `swc` and
-`.tsbuildinfo` (about 133 MB), and keeps `.previewinfo` and `.rscinfo`, which
-hold the build's keys. Development checkouts keep their own caches in
+Webpack keys its cache to absolute paths, so a cache inside each release
+directory never hits. Since #465 the Next.js app is compiled in one persistent
+directory, `RELEASES_ROOT/.cache/web-build`, by `scripts/release_web_build.sh`
+(the agent's own copy, not the commit's). It fetches the exact commit into a
+sparse `web/` checkout, removes everything Git does not track except
+`node_modules`, `.next` and `tsconfig.tsbuildinfo`, and requires every tracked
+file to match the commit. The webpack, SWC and TypeScript caches survive
+between releases, with Next.js's preview and server-action keys
+(`.previewinfo`, `.rscinfo`), which Next.js keeps with a persisted cache by
+design; regenerating them per release recompiled every module that embeds
+them (about 7–13 s). Fetched data and images start empty for every release. The build still embeds the exact
+commit (`BUILD_ID` and the version route's SHA), so no artifact crosses
+commits. The cache starts empty when the Node or pnpm version,
+`package.json`, `pnpm-lock.yaml`, `tsconfig.json`, `next.config.*` or the
+build-variable fingerprint changes. If a build with a warm cache fails, it is
+retried once from an empty cache before the commit is reported as broken. The
+release receives `.next` without the compiler caches and installs its own
+`node_modules`, which `next start` uses. Build preparation records the cache
+state as `WARM`, `COLD` or `RESET`. Admin → Releases → Build caches can clear
+it as `next-build`. Development checkouts keep their own caches in
 `.local/`, `target/` and `web/.next/`.
+
+The locked Python environment, the Go build and the release's web
+dependency installation run beside the Next.js build. Each records its own
+duration, so the stages overlap; `background_wait` is the time spent waiting
+for them after Next.js finished. If any stage fails, the script waits for the
+others before exiting, so nothing keeps writing into a release the agent sets
+aside.
 
 The shared caches are not pruned automatically. Admin → Releases → Build
 caches shows their sizes, measured every ten minutes, and can clear any of
@@ -194,8 +222,15 @@ target while a newer merge waits. The agent updates its lock-file heartbeat
 while long stages run. Release history shows the included PRs,
 superseding commit, gate results, retries, backup points and recovery
 outcomes. Build preparation shows the timings for checkout, the locked Python
-environment, the Go build, web dependencies, Next.js and artifact checks. A
-verified same-commit reuse shows the original build timings. For the latest
+environment, the Go build, web runtime dependencies, Next.js, the wait for the
+parallel stages and artifact checks, and the Next.js cache state. A
+verified same-commit reuse shows the original build timings. While the backup
+gate runs, Admin → Releases and `make services-status` show its current
+phase (cleanup, dump and upload, checksum read-back or staging, archive
+listing, restore rehearsal, retention), when it started and the measured time
+of each finished phase. There is no percentage or estimate. A gate attempt
+that failed or was interrupted is kept as `backup_progress_interrupted`
+beside the retry. For the latest
 merge it also shows configuration readiness (missing variable names, affected
 services and how to fix them, never values), each
 migration's declared and detected effect with its backup policy and
@@ -483,8 +518,20 @@ out, the agent removes the failed container and its volume, then streams the
 same verified archive to a fresh isolated container for one serial attempt.
 The ledger records the fallback reason, actual worker count and elapsed time
 for both attempts. A failure in the serial attempt leaves the backup gate
-closed. Docker's free space must also cover the database, or the rehearsal
-retries with the measured figures.
+closed. Docker's free space must also cover the database and 4 GB of WAL, or
+the rehearsal retries with the measured figures.
+
+The rehearsal server is thrown away after one restore, so since #465 it runs
+with bulk-load settings from the PostgreSQL manual's "Populating a Database"
+and "Non-Durable Settings": `fsync`, `synchronous_commit` and
+`full_page_writes` off, `wal_level=minimal`, `max_wal_size=4GB`,
+`checkpoint_timeout=1h`, autovacuum off, and a 1 GB `/dev/shm`. Memory
+settings keep their defaults; the measurement below found a larger
+`maintenance_work_mem` slower. The rehearsal records
+`server_settings: DISPOSABLE_BULK_LOAD`. What it proves is unchanged:
+`pg_restore --exit-on-error` must load every object of the verified archive,
+and the table count and Goose ledger must match the operating database. The
+operating database's settings are not touched.
 
 Staged archives, rehearsal containers (labelled per workspace) and stale Restic
 locks are removed before each point and on idle cycles, so an interrupted
@@ -735,8 +782,21 @@ verification. An earlier release can finish its operations while a newer release
 serves. Admin keeps unfinished operations visible even after those releases
 leave the recent history page.
 
-The existing launchd job supervises the short-lived batch worker alongside the
-deployment cycles. There is one operating database batch at a time. A compatible
+The existing launchd job (`scripts/run_release_agent.sh`) supervises the
+short-lived batch worker beside the deployment cycles. Since #465 the cycle runs
+in the background and the supervisor checks the worker every 15 s, so a long
+PREPARE or backup no longer delays activated operations: before, the worker
+started only after a whole cycle returned. Each run does one bounded step. The
+next run starts 60 s after a clean exit; after a failed run the delay doubles
+up to 30 minutes, and a run longer than an hour is stopped and counted as a
+failure. The supervisor starts workers only from the release it was loaded
+from; after a cutover it exits when the worker is idle and launchd starts the
+new release's supervisor. It writes `.local/release-agent/operation-worker.json`
+(state, last exit, failures, next start). Admin → Releases and
+`make services-status` show it with each open operation's live checkpoint. An
+activated operation without a checkpoint shows `AWAITING_WORKER` when no worker
+has reported for three minutes, and `WAITING_FOR_CUTOVER` while a conflicting
+release cuts over. There is one operating database batch at a time. A compatible
 code release can proceed while it runs. A cutover that adds migrations or changes
 registered handler dependencies waits for the current checkpoint. The worker
 holds at the boundary while the cutover is pending. It rechecks serving code and
@@ -748,7 +808,11 @@ dispatcher in `scripts/release_operation_worker.py`, and tests for authorization
 resource claims, limited execution, retries, verification and recovery. Deploy
 the handler before a PR declares it. The manifest only supplies validated data.
 Handler code owns commands, limits, database access and verification. The
-registered `verify-migration-ledger@1` handler is read-only. The V4 backfill limits
+registered `verify-migration-ledger@1` handler is read-only. It completes an
+`AUTOMATIC` operation once the declared migrations and operating identity are
+verified. For a `MANUAL` operation it records `migrations_verified_at` and stays
+`BLOCKED`: a verified migration does not show that the declared manual data
+work was done. The V4 backfill limits
 each batch to 25 predictions collected by the verified deployment cutoff. It
 uses the existing per-prediction transaction and rechecks eligibility under the
 prediction lock. Already evaluated unmatched predictions leave the cohort.
