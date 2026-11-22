@@ -56,7 +56,32 @@ export type OfficialResultDecision = {
   canonical_status: string | null; canonical_home: number | null; canonical_away: number | null; reason: string;
   home_team: string | null; away_team: string | null; decided_at: string; applied_at: string | null;
 };
+export type OfficialResourceLink = { url: string; role: string; primary: boolean; note?: string };
+// The editable configuration of one scope, as the edit API reads and writes it.
+export type OfficialSourceState = {
+  publisher_name: string; website: string; region: string; country_code: string; terms_url: string;
+  ownership_evidence_urls: string[]; name: string; competition_type: string; gender: string; age_category: string;
+  season_label: string; score_basis: string; acquisition_method: string; source_competition_code: string;
+  competition_id: string; resources: OfficialResourceLink[]; evidence_urls: string[]; kickoff_timezone: string;
+  timezone_authority: string; timezone_evidence_url: string; extraction: Record<string, unknown> | null;
+};
+export type OfficialChange = { field: string; label: string; before: unknown; after: unknown };
+export type OfficialRevision = {
+  event_id: number; kind: string; revision_from: number; revision_to: number; rolled_back_to?: number;
+  actor: string; reason: string; recorded_at: string; changes: OfficialChange[];
+};
+export type OfficialReadiness = { key: string; label: string; done: boolean; detail: string };
+export type OfficialNextStep = { code: string; title: string; detail: string; action: string; tab: string };
+export type OfficialSuggestion = { url: string; label: string; role: string; reason: string; source: string };
+export type OfficialWorkspace = {
+  state: OfficialSourceState; readiness: OfficialReadiness[]; next_action: OfficialNextStep;
+  suggestions: OfficialSuggestion[]; revisions: OfficialRevision[]; resource_roles: Record<string, string>;
+  immutable_fields: string[]; active_run_id: string | null; revision: number; canonical_domain: string;
+};
+
 export type OfficialDetail = {
+  // Null when the API predates source editing.
+  workspace: OfficialWorkspace | null;
   scope: OfficialScope;
   history: { inspection: Record<string, unknown> | null; events: OfficialEvent[]; snapshots: OfficialSnapshot[]; extractions: OfficialExtraction[];
     results: OfficialResultDecision[]; result_counts: Record<string, number>; runs: Array<OfficialRun & { parameters: Record<string, unknown>; summary: Record<string, unknown> }> };
@@ -212,10 +237,78 @@ export function parseOfficialOverview(value: unknown): OfficialOverview {
   };
 }
 
+function optionalText(value: unknown, field: string): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value !== "string") throw new Error(`${field} must be text`);
+  return value;
+}
+function urls(value: unknown, field: string): string[] {
+  return value === null || value === undefined ? [] : texts(value, field);
+}
+
+export function parseSourceState(value: unknown): OfficialSourceState {
+  const item = object(value, "state");
+  const field = (key: string) => optionalText(item[key], key);
+  return {
+    publisher_name: text(item.publisher_name, "publisher_name"), website: text(item.website, "website"),
+    region: text(item.region, "region"), country_code: field("country_code"), terms_url: field("terms_url"),
+    ownership_evidence_urls: urls(item.ownership_evidence_urls, "ownership_evidence_urls"), name: text(item.name, "name"),
+    competition_type: field("competition_type"), gender: field("gender"), age_category: field("age_category"),
+    season_label: field("season_label"), score_basis: field("score_basis"), acquisition_method: field("acquisition_method"),
+    source_competition_code: field("source_competition_code"), competition_id: field("competition_id"),
+    resources: list(item.resources, "resources", (entry) => {
+      const link = object(entry, "resource");
+      return { url: text(link.url, "resource url"), role: text(link.role, "resource role"), primary: boolean(link.primary, "primary"),
+        note: typeof link.note === "string" ? link.note : undefined };
+    }),
+    evidence_urls: urls(item.evidence_urls, "evidence_urls"), kickoff_timezone: field("kickoff_timezone"),
+    timezone_authority: field("timezone_authority"), timezone_evidence_url: field("timezone_evidence_url"),
+    extraction: item.extraction === null || item.extraction === undefined ? null : object(item.extraction, "extraction"),
+  };
+}
+
+function parseChange(value: unknown): OfficialChange {
+  const item = object(value, "change");
+  return { field: text(item.field, "field"), label: text(item.label, "label"), before: item.before ?? null, after: item.after ?? null };
+}
+
+export function parseWorkspace(value: unknown): OfficialWorkspace | null {
+  if (value === undefined || value === null) return null;
+  const item = object(value, "workspace");
+  const next = object(item.next_action, "next_action");
+  return {
+    state: parseSourceState(item.state),
+    readiness: list(item.readiness, "readiness", (entry) => {
+      const row = object(entry, "readiness");
+      return { key: text(row.key, "key"), label: text(row.label, "label"), done: boolean(row.done, "done"), detail: optionalText(row.detail, "detail") };
+    }),
+    next_action: { code: text(next.code, "code"), title: text(next.title, "title"), detail: optionalText(next.detail, "detail"),
+      action: text(next.action, "action"), tab: text(next.tab, "tab") },
+    suggestions: list(item.suggestions, "suggestions", (entry) => {
+      const row = object(entry, "suggestion");
+      return { url: text(row.url, "url"), label: optionalText(row.label, "label"), role: text(row.role, "role"),
+        reason: optionalText(row.reason, "reason"), source: optionalText(row.source, "source") };
+    }),
+    revisions: list(item.revisions, "revisions", (entry) => {
+      const row = object(entry, "revision");
+      return { event_id: integer(row.event_id, "event_id"), kind: text(row.kind, "kind"),
+        revision_from: integer(row.revision_from, "revision_from"), revision_to: integer(row.revision_to, "revision_to"),
+        rolled_back_to: typeof row.rolled_back_to === "number" ? row.rolled_back_to : undefined,
+        actor: text(row.actor, "actor"), reason: text(row.reason, "reason"), recorded_at: text(row.recorded_at, "recorded_at"),
+        changes: row.changes === null || row.changes === undefined ? [] : list(row.changes, "changes", parseChange) };
+    }),
+    resource_roles: Object.fromEntries(Object.entries(object(item.resource_roles, "resource_roles")).map(([key, label]) => [key, text(label, key)])),
+    immutable_fields: texts(item.immutable_fields, "immutable_fields"),
+    active_run_id: nullableText(item.active_run_id, "active_run_id"),
+    revision: integer(item.revision, "revision"), canonical_domain: text(item.canonical_domain, "canonical_domain"),
+  };
+}
+
 export function parseOfficialDetail(value: unknown): OfficialDetail {
   const body = object(value, "official source");
   const history = object(body.history, "history");
   return {
+    workspace: parseWorkspace(body.workspace),
     scope: parseOfficialScope(body.scope),
     history: {
       inspection: history.inspection === null || history.inspection === undefined ? null : object(history.inspection, "inspection"),

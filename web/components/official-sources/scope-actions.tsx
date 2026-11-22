@@ -15,30 +15,40 @@ const CONFIRM: Record<string, string> = {
   retire: "Retire this scope? Scheduled acquisition stops.",
 };
 const FORM_ACTIONS = new Set(["map", "timezone", "enable", "schedule", "backfill"]);
+// Destructive decisions sit behind a disclosure, below the everyday actions.
+const DESTRUCTIVE = new Set(["reject", "retire"]);
 const SCORE_BASES = ["REGULATION_90", "EXTRA_TIME", "PENALTY_SHOOTOUT"];
 
 type Competition = { competition_id: string; name: string; country: string; season_label: string };
 
-export function ScopeActions({ scope }: { scope: OfficialScope }) {
+export function ScopeActions({ scope, only }: { scope: OfficialScope; only?: readonly string[] }) {
   const [open, setOpen] = useState<string | null>(null);
+  const actions = only ? scope.actions.filter((item) => only.includes(item.action)) : scope.actions;
   const send = (action: string, extra: object = {}) => postOfficial(scopePath(scope.publisher_code, scope.scope_code), {
     action, revision: scope.revision, confirmed: CONFIRM[action] !== undefined, ...extra,
   });
-  const buttons = scope.actions.filter((item) => !FORM_ACTIONS.has(item.action));
-  const forms = scope.actions.filter((item) => FORM_ACTIONS.has(item.action));
+  const buttons = actions.filter((item) => !FORM_ACTIONS.has(item.action) && !DESTRUCTIVE.has(item.action));
+  const forms = actions.filter((item) => FORM_ACTIONS.has(item.action));
+  const destructive = actions.filter((item) => DESTRUCTIVE.has(item.action) && item.enabled);
+  const button = (item: OfficialAction) => <ActionButton key={item.action} label={item.label}
+    owner={item.requires_owner_approval} confirm={CONFIRM[item.action]} primary={item.action === "admit" || item.action === "run"}
+    progressLabel={`${item.label} · ${scope.publisher_code}/${scope.scope_code}`} perform={() => send(item.action)} />;
   return <div className="grid gap-2">
     <div className="flex flex-wrap gap-2">
-      {buttons.filter((item) => item.enabled).map((item) => <ActionButton key={item.action} label={item.label}
-        owner={item.requires_owner_approval} confirm={CONFIRM[item.action]} primary={item.action === "admit" || item.action === "run"}
-        progressLabel={`${item.label} · ${scope.publisher_code}/${scope.scope_code}`} perform={() => send(item.action)} />)}
+      {buttons.filter((item) => item.enabled).map(button)}
       {forms.filter((item) => item.enabled).map((item) => <button key={item.action} type="button" className="mf-button"
         aria-expanded={open === item.action} onClick={() => setOpen(open === item.action ? null : item.action)}>{item.label}</button>)}
     </div>
+    {destructive.length > 0 && <details className="text-sm">
+      <summary className="min-h-11 cursor-pointer py-2">More actions</summary>
+      <p className="mf-muted">These end or pause work on this scope and ask for confirmation. Its history is kept.</p>
+      <div className="flex flex-wrap gap-2">{destructive.map(button)}</div>
+    </details>}
     {open === "map" && <MapForm scope={scope} action={forms.find((item) => item.action === "map")!} send={send} />}
     {(open === "enable" || open === "schedule") && <ScheduleForm scope={scope} action={forms.find((item) => item.action === open)!} send={send} />}
     {open === "timezone" && <TimezoneForm scope={scope} action={forms.find((item) => item.action === "timezone")!} send={send} />}
     {open === "backfill" && <BackfillForm action={forms.find((item) => item.action === "backfill")!} send={send} />}
-    <Unavailable actions={scope.actions} />
+    <Unavailable actions={actions} />
   </div>;
 }
 
