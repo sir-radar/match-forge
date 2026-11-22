@@ -39,12 +39,19 @@ SCOPES = {
         "matchforge-recoverable-verified",
     ),
 }
+# A sync run counts only while its worker lease is live. The API heartbeats
+# running work and can finish a run only within syncRunLease (2 minutes,
+# go/api/internal/app/admin_sync.go), so an older QUEUED or RUNNING row is an
+# orphan of a worker that died. A process that is still writing holds a
+# transaction, which the pg_stat_activity check below still sees (#441).
 BLOCKING_WORK = """
 SELECT EXISTS (SELECT FROM football.work_items
                WHERE state='RUNNING' AND lease_until > statement_timestamp())
  OR EXISTS (SELECT FROM football.storage_operations WHERE state IN ('PENDING','RUNNING'))
  OR EXISTS (SELECT FROM football.storage_lifecycle_resources WHERE state='DELETING')
- OR EXISTS (SELECT FROM football.product_sync_runs WHERE status IN ('QUEUED','RUNNING'))
+ OR EXISTS (SELECT FROM football.product_sync_runs WHERE status IN ('QUEUED','RUNNING')
+            AND COALESCE(heartbeat_at, requested_at)
+                >= statement_timestamp() - interval '2 minutes')
  OR EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
             AND pid<>pg_backend_pid() AND backend_type='client backend'
             AND (backend_xid IS NOT NULL OR (state IS NOT NULL AND query IS NULL)))

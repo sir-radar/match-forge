@@ -53,6 +53,49 @@ def test_preflight_blocks_concurrent_backup_without_mutating_it() -> None:
         assert not observe_database()["busy"]
 
 
+@pytest.mark.parametrize("stale", [False, True])
+def test_migration_ignores_sync_runs_whose_worker_lease_expired(stale: bool) -> None:
+    """Issue #441: an orphaned RUNNING sync run must not stall every drain."""
+    database_url = os.environ["TEST_DATABASE_URL"]
+    database = PostgresDatabase({"DATABASE_URL": database_url}, Path(".tools"))
+    run_id = uuid4()
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        # The work adapter claims a 2-minute lease and stamps the heartbeat.
+        connection.execute(
+            "INSERT INTO football.product_sync_runs (run_id,sync_type,status,worker_id)"
+            " VALUES (%s,'HISTORY_BACKFILL','RUNNING',%s::text)",
+            (run_id, run_id),
+        )
+        try:
+            if stale:
+                # Age the run like a worker that died two hours ago.
+                connection.execute(
+                    "UPDATE football.work_items SET heartbeat_at = clock_timestamp()"
+                    " - interval '2 hours', lease_until = clock_timestamp()"
+                    " - interval '118 minutes' WHERE work_id=%s",
+                    (run_id,),
+                )
+                connection.execute(
+                    "UPDATE football.product_sync_runs SET heartbeat_at = clock_timestamp()"
+                    " - interval '2 hours' WHERE run_id=%s",
+                    (run_id,),
+                )
+            assert database.busy() is (not stale)
+            assert observe_database()["busy"] is (not stale)
+            if stale:
+                # A live writer is still seen through its open transaction.
+                with connection.transaction():
+                    connection.execute("SELECT pg_current_xact_id()")
+                    assert database.busy()
+        finally:
+            connection.execute(
+                "UPDATE football.product_sync_runs SET status='CANCELLED',"
+                " finished_at=clock_timestamp(), error_message='test finished' WHERE run_id=%s",
+                (run_id,),
+            )
+        assert not database.busy()
+
+
 @pytest.mark.parametrize("expired", [False, True])
 def test_migration_blocks_only_unexpired_work_leases(expired: bool) -> None:
     database_url = os.environ["TEST_DATABASE_URL"]
