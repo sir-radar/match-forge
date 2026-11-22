@@ -241,8 +241,9 @@ func TestServingDatabaseOfficialSourceEditRevisionsAndRollback(t *testing.T) {
 		t.Fatalf("relevance: %+v %v", plan.Issues, err)
 	}
 	// An in-flight job fences the scope.
-	run := queryString(t, pool, `INSERT INTO football.product_sync_runs (sync_type, status, parameters)
-		VALUES ('OFFICIAL_SOURCES','SUCCEEDED', jsonb_build_object('source',$1::text,'official_scope','womens','source_operation','inspect'))
+	run := queryString(t, pool, `INSERT INTO football.product_sync_runs (sync_type, status, parameters, started_at, finished_at)
+		VALUES ('OFFICIAL_SOURCES','SUCCEEDED', jsonb_build_object('source',$1::text,'official_scope','womens','source_operation','inspect'),
+		        clock_timestamp(), clock_timestamp())
 		RETURNING run_id::text`, publisher)
 	mustExec(t, pool, `INSERT INTO football.product_sync_run_lane_claims (lane, run_id) VALUES ('OFFICIAL_SOURCE:'||$1||'/womens', $2::uuid)`, publisher, run)
 	if _, err = edit(false, 2, mens); !errors.Is(err, errOfficialJobActive) {
@@ -306,8 +307,10 @@ func TestServingDatabaseOfficialSourceEditNeedsTheOwner(t *testing.T) {
 		"resources": []map[string]any{{"url": "https://" + domain + "/wnl/", "role": "MATCH_RESULTS", "primary": true}}}
 	call := func(body map[string]any, owner bool) *httptest.ResponseRecorder {
 		encoded, _ := json.Marshal(body)
-		request := httptest.NewRequest(http.MethodPost, "/v1/admin/official-sources/"+publisher+"/womens/edit", strings.NewReader(string(encoded)))
+		request := localAdminTestRequest(http.MethodPost, "/v1/admin/official-sources/"+publisher+"/womens/edit", strings.NewReader(string(encoded)))
 		request.Header.Set("Content-Type", "application/json")
+		// The Admin bridge's origin; saving additionally needs the owner credential.
+		request.Header.Set("Origin", "http://127.0.0.1:3000")
 		if owner {
 			request.Header.Set("Authorization", "Bearer owner-secret")
 		}
@@ -335,7 +338,8 @@ func TestServingDatabaseOfficialSourceEditNeedsTheOwner(t *testing.T) {
 	if response := call(map[string]any{"preview": true, "revision": 1, "state": state, "unknown": true}, false); response.Code != http.StatusBadRequest {
 		t.Fatalf("unknown field: %d %s", response.Code, response.Body)
 	}
-	detail := httptest.NewRequest(http.MethodGet, "/v1/admin/official-sources/"+publisher+"/womens", nil)
+	detail := localAdminTestRequest(http.MethodGet, "/v1/admin/official-sources/"+publisher+"/womens", nil)
+	detail.Header.Set("Origin", "http://127.0.0.1:3000")
 	response := httptest.NewRecorder()
 	application.Handler().ServeHTTP(response, detail)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"workspace"`) || !strings.Contains(response.Body.String(), `"next_action"`) {
