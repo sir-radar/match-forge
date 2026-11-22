@@ -183,7 +183,7 @@ def render(
     url: str, *, lock_path: Path = LOCK_PATH, wait: float = LOCK_WAIT_SECONDS
 ) -> list[Document]:
     """Render ``url`` once and return its JSON responses, then its rendered HTML."""
-    if not SourceReader(url)._robots().can_fetch(http.USER_AGENT, url):
+    if not SourceReader(url).allows(url):
         raise SourceAccessError("ROBOTS_DENIED", "robots.txt disallows this page")
     capture = _Capture()
     if not capture.public(url):

@@ -7,6 +7,8 @@ import ipaddress
 import re
 import socket
 import ssl
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.parse import SplitResult, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
@@ -209,6 +211,24 @@ def _status_error(status: int) -> SourceAccessError:
     return SourceAccessError(codes.get(status, "HTTP_ERROR"), f"Source returned HTTP {status}")
 
 
+@contextmanager
+def _transport() -> Iterator[None]:
+    """Report any socket failure as a transport failure of the URL, not a crashed job.
+
+    DNS, refused or unreachable hosts, resets, timeouts and TLS failures (such as
+    a server that omits its intermediate certificate) all qualify.
+    """
+    try:
+        yield
+    except SourceAccessError:
+        raise
+    except (ssl.SSLError, OSError, http.client.HTTPException) as error:
+        reason = str(error).splitlines()[0][:160] if str(error) else type(error).__name__
+        raise SourceAccessError(
+            "TRANSPORT_FAILED", f"Source did not return a valid HTTPS response ({reason})"
+        ) from error
+
+
 class SourceReader:
     """Reuse the robots review within a bounded inspection or collection run."""
 
@@ -227,7 +247,7 @@ class SourceReader:
             raise SourceAccessError(
                 "RESTRICTED_DESTINATION", "Page is outside the approved hostname"
             )
-        try:
+        with _transport():
             policy = self._robots()
             return self._record(
                 _read(
@@ -237,14 +257,11 @@ class SourceReader:
                     extra_types=self.extra_types,
                 )
             )
-        except SourceAccessError:
-            raise
-        except (ssl.SSLError, OSError, http.client.HTTPException) as error:
-            # Any socket failure (DNS, refused or unreachable host, reset, timeout)
-            # is a transport failure of this URL, not a crash of the whole job.
-            raise SourceAccessError(
-                "TRANSPORT_FAILED", "Source did not return a valid HTTPS response"
-            ) from error
+
+    def allows(self, value: str) -> bool:
+        """Whether the origin's robots policy lets this user agent read ``value``."""
+        with _transport():
+            return self._robots().can_fetch(USER_AGENT, value)
 
     def _robots(self) -> RobotFileParser:
         if self.policy is None:
