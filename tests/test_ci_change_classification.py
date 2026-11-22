@@ -444,7 +444,7 @@ SERVICES_TARGETS = (
             id="rust-recipe",
         ),
         pytest.param(
-            edit_makefile("cd go/api && go test ./...", "cd go/api && go test -count=1 ./..."),
+            edit_makefile("$(HEAVY) go test ./...", "$(HEAVY) go test -count=1 ./..."),
             {"go"},
             True,
             id="go-recipe",
@@ -459,13 +459,13 @@ SERVICES_TARGETS = (
             id="go-binary-build",
         ),
         pytest.param(
-            edit_makefile("cd web && pnpm build", "cd web && pnpm build --no-lint"),
+            edit_makefile("$(HEAVY) pnpm build", "$(HEAVY) pnpm build --no-lint"),
             WEB_UI,
             False,
             id="frontend-recipe",
         ),
         pytest.param(
-            edit_makefile("cd web && pnpm build", "cd web && pnpm build --no-lint").replace(
+            edit_makefile("$(HEAVY) pnpm build", "$(HEAVY) pnpm build --no-lint").replace(
                 "cargo test --workspace", "cargo test --locked --workspace"
             ),
             WEB_UI | {"rust"},
@@ -515,8 +515,8 @@ SERVICES_TARGETS = (
         ),
         pytest.param(
             edit_makefile(
-                "serving) ./scripts/integration.sh serving ;;",
-                "serving) ./scripts/integration.sh serving -v ;;",
+                "serving) $(HEAVY) ./scripts/integration.sh serving ;;",
+                "serving) $(HEAVY) ./scripts/integration.sh serving -v ;;",
             ),
             FULL,
             True,

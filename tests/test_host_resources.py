@@ -1,0 +1,183 @@
+from __future__ import annotations
+
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+
+from scripts import host_resources as hr
+
+VM_STAT = "Mach Virtual Memory Statistics:\nSwapins:  {ins}.\nSwapouts:  {outs}.\n"
+
+
+def fake_host(level: int, swaps: list[tuple[int, int]], memsize: int = 16 * 1024**3, ps: str = ""):
+    readings = iter(swaps)
+
+    def run(args: Sequence[str]) -> str:
+        joined = " ".join(args)
+        if joined == "vm_stat":
+            ins, outs = next(readings)
+            return VM_STAT.format(ins=ins, outs=outs)
+        if "vm.swapusage" in joined:
+            return "vm.swapusage: total = 4096.00M  used = 1024.50M  free = 3071.50M  (encrypted)"
+        if "hw.memsize" in joined:
+            return f"{memsize}\n"
+        if "pressure_level" in joined:
+            return f"{level}\n"
+        if "memorystatus_level" in joined:
+            return "40\n"
+        if args[0] == "ps":
+            return ps
+        return ""
+
+    return run
+
+
+def test_reads_macos_memory_and_swap() -> None:
+    memory = hr.read_memory(fake_host(2, [(10, 20)]))
+    assert (memory.pressure, memory.free_percent) == ("warn", 40)
+    assert (memory.swap_total_mb, memory.swap_used_mb) == (4096.0, 1024.5)
+    assert (memory.swapins, memory.swapouts) == (10, 20)
+
+
+@pytest.mark.parametrize(
+    ("level", "swaps", "waits"),
+    [
+        (1, [(0, 0), (9_000, 9_000)], False),  # normal pressure never waits
+        (2, [(0, 0), (1, 1)], False),  # elevated but not paging
+        (2, [(0, 0), (500, 500)], True),  # elevated and paging
+        (4, [(0, 0), (0, 0)], True),  # critical
+    ],
+)
+def test_waits_only_under_real_pressure(level: int, swaps, waits: bool) -> None:
+    memory, swapping = hr.sample(fake_host(level, swaps), 1.0, lambda _: None)
+    assert (hr.under_pressure(memory, swapping) is not None) is waits
+
+
+def test_two_slots_on_a_16_gb_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MATCHFORGE_HEAVY_SLOTS", raising=False)
+    assert hr.default_slots(hr.read_memory(fake_host(1, [(0, 0)]))) == 2
+    assert hr.default_slots(hr.read_memory(fake_host(1, [(0, 0)], memsize=64 * 1024**3))) == 4
+    monkeypatch.setenv("MATCHFORGE_HEAVY_SLOTS", "1")
+    assert hr.default_slots(hr.read_memory(fake_host(1, [(0, 0)]))) == 1
+
+
+def test_slots_are_exclusive(tmp_path: Path) -> None:
+    with hr.slot(tmp_path, 2) as first, hr.slot(tmp_path, 2) as second:
+        assert first is not None and second is not None
+        with hr.slot(tmp_path, 2) as third:
+            assert third is None
+        assert len(hr.held_slots(tmp_path, 2)) == 2
+    assert hr.held_slots(tmp_path, 2) == []
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.fixture
+def gate_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("MATCHFORGE_STATE_ROOT", str(tmp_path))
+    monkeypatch.delenv(hr.HELD_ENV, raising=False)
+    monkeypatch.setenv("MATCHFORGE_HEAVY_SLOTS", "1")
+    return tmp_path / "heavy-jobs"
+
+
+def test_gate_runs_with_a_held_slot_and_marks_nesting(gate_env: Path) -> None:
+    seen: list[dict[str, str]] = []
+    clock = Clock()
+
+    def execute(command: list[str], env: dict[str, str]) -> int:
+        seen.append(env)
+        assert len(hr.held_slots(gate_env, 1)) == 1
+        return 7
+
+    code = hr.gate(
+        ["true"],
+        label="build-rust",
+        run=fake_host(1, [(0, 0)] * 2),
+        sleep=clock.sleep,
+        clock=clock,
+        execute=execute,
+        priority=False,
+    )
+    assert code == 7 and seen[0][hr.HELD_ENV] == "build-rust"
+    assert hr.held_slots(gate_env, 1) == []
+
+
+def test_nested_gate_passes_straight_through(gate_env: Path, monkeypatch) -> None:
+    monkeypatch.setenv(hr.HELD_ENV, "outer")
+    with hr.slot(gate_env, 1):
+        assert hr.gate(["true"], label="inner", execute=lambda c, e: 0, priority=False) == 0
+
+
+def test_worktree_job_waits_for_a_slot_then_runs_without_approval(
+    gate_env: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("MATCHFORGE_HEAVY_MAX_WAIT", "30")
+    clock = Clock()
+    with hr.slot(gate_env, 1):
+        code = hr.gate(
+            ["true"],
+            label="test-go",
+            run=fake_host(1, [(0, 0)] * 100),
+            sleep=clock.sleep,
+            clock=clock,
+            execute=lambda c, e: 0,
+            priority=False,
+        )
+    assert code == 0 and clock.now >= 30
+
+
+def test_release_copies_never_wait(gate_env: Path) -> None:
+    clock = Clock()
+    with hr.slot(gate_env, 1):
+        hr.gate(
+            ["true"],
+            label="build",
+            run=fake_host(4, [(0, 0), (900, 900)] * 5),
+            sleep=clock.sleep,
+            clock=clock,
+            execute=lambda c, e: 0,
+            priority=True,
+        )
+    assert clock.now < 5
+
+
+def test_elevated_pressure_reduces_compiler_fan_out(gate_env: Path) -> None:
+    envs: list[dict[str, str]] = []
+    clock = Clock()
+    hr.gate(
+        ["true"],
+        label="build-go",
+        run=fake_host(2, [(0, 0)] * 2),
+        sleep=clock.sleep,
+        clock=clock,
+        execute=lambda c, e: envs.append(e) or 0,
+        priority=False,
+    )
+    assert envs[0]["CARGO_BUILD_JOBS"] and "-p=" in envs[0]["GOFLAGS"]
+
+
+def test_a_release_backup_reserves_a_slot(gate_env: Path, monkeypatch) -> None:
+    monkeypatch.setenv("MATCHFORGE_HEAVY_SLOTS", "2")
+    monkeypatch.setenv("MATCHFORGE_HEAVY_MAX_WAIT", "10")
+    clock = Clock()
+    with hr.slot(gate_env, 2):  # one development job already running
+        hr.gate(
+            ["true"],
+            label="web-build",
+            run=fake_host(1, [(0, 0)] * 100, ps="/usr/bin/pg_restore\n"),
+            sleep=clock.sleep,
+            clock=clock,
+            execute=lambda c, e: 0,
+            priority=False,
+        )
+    assert clock.now >= 10
