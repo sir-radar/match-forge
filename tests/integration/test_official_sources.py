@@ -97,7 +97,7 @@ def _reader(
     def fetch(url: str) -> Page:
         if error is not None:
             raise error
-        return Page(url, content_type, raw.decode(), len(raw), 1, raw)
+        return Page(url, content_type, raw.decode(errors="replace"), len(raw), 1, raw)
 
     return lambda _base: fetch
 

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -209,5 +210,30 @@ func TestOfficialTimezoneActionNeedsAVerifiedIANAZone(t *testing.T) {
 	}
 	if transition := officialTransitions["timezone"]; !transition.approval || transition.allows("RETIRED") {
 		t.Fatalf("timezone action must need owner approval and skip retired scopes: %+v", transition)
+	}
+}
+
+func TestOfficialExtractionMappingIsDeclarativeOnly(t *testing.T) {
+	valid := `{"version":1,"columns":{"date":"試合日","time":"K/O時刻","home":"ホーム","away":"アウェイ","score":"スコア"},"date_formats":["%y/%m/%d"]}`
+	if err := validOfficialExtraction(json.RawMessage(valid)); err != nil {
+		t.Fatalf("valid mapping refused: %v", err)
+	}
+	if err := validOfficialExtraction(json.RawMessage(`null`)); err != nil {
+		t.Fatalf("null clears the mapping: %v", err)
+	}
+	for _, raw := range []string{
+		`{"version":2,"columns":{"date":"D","home":"H","away":"A","score":"S"},"date_formats":["%d"]}`,
+		`{"version":1,"columns":{"date":"D","home":"H","away":"A","score":"S"},"date_formats":["%d"],"script":"x"}`,
+		`{"version":1,"columns":{"date":"D","home":"H","away":"A","score":"S","eval":"x"},"date_formats":["%d"]}`,
+		`{"version":1,"columns":{"date":"D","home":"H","away":"A"},"date_formats":["%d"]}`,
+		`{"version":1,"columns":{"date":"D","home":"H","away":"A","score":"S","home_goals":"G","away_goals":"g"},"date_formats":["%d"]}`,
+		`{"version":1,"columns":{"date":"D","home":"H","away":"A","score":"S"},"date_formats":["%H:%M"]}`,
+		`{"version":1,"columns":{"date":"D","home":"H","away":"A","score":"S"},"date_formats":[]}`,
+		`{"version":1,"columns":{"date":"D","home":"H","away":"A","score":"S"},"date_formats":["%d"],"table_index":99}`,
+		`[1,2]`,
+	} {
+		if validOfficialExtraction(json.RawMessage(raw)) == nil {
+			t.Errorf("accepted %s", raw)
+		}
 	}
 }

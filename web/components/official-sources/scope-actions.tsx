@@ -59,6 +59,9 @@ function MapForm({ scope, action, send }: { scope: OfficialScope; action: Offici
   const [basis, setBasis] = useState(scope.score_basis ?? "REGULATION_90");
   const [season, setSeason] = useState(scope.season_label ?? "");
   const [evidence, setEvidence] = useState("");
+  const initialMapping = scope.extraction ? JSON.stringify(scope.extraction, null, 1) : "";
+  const [mapping, setMapping] = useState(initialMapping);
+  const mappingError = mappingProblem(mapping);
   async function search() {
     setSearchError("");
     const response = await fetch(`/admin/api/official-sources/competitions?${new URLSearchParams({ q: query })}`, { cache: "no-store" });
@@ -88,11 +91,28 @@ function MapForm({ scope, action, send }: { scope: OfficialScope; action: Offici
     <label className="grid gap-1 text-sm">Season (optional)<Input value={season} onChange={(event) => setSeason(event.target.value)} maxLength={40} /></label>
     <label className="grid gap-1 text-sm">Additional official evidence links, one per line
       <textarea rows={2} value={evidence} onChange={(event) => setEvidence(event.target.value)} /></label>
-    <ActionButton label={action.label} owner={action.requires_owner_approval} primary perform={() => send("map", {
+    <label className="grid gap-1 text-sm">Results table mapping for HTML or PDF table adapters (JSON, optional)
+      <textarea rows={4} value={mapping} onChange={(event) => setMapping(event.target.value)} spellCheck={false}
+        placeholder='{"version":1,"columns":{"date":"Date","time":"Kick-off","home":"Home","away":"Away","score":"Score"},"date_formats":["%d/%m/%Y"]}' />
+      {mappingError && <span role="alert" className="text-[var(--error)]">{mappingError}</span>}</label>
+    <ActionButton label={action.label} owner={action.requires_owner_approval} primary disabled={Boolean(mappingError)} perform={() => send("map", {
       competition_id: competition, source_competition_code: code, score_basis: basis, season_label: season,
       evidence_urls: evidence.split(/\s+/).filter(Boolean),
+      // Omitted keeps the stored mapping; an emptied field clears it.
+      ...(mapping === initialMapping ? {} : { extraction: mapping.trim() ? JSON.parse(mapping) : null }),
     })} />
   </fieldset>;
+}
+
+// Shape only; the API validates fields, headers and date formats.
+function mappingProblem(text: string): string {
+  if (!text.trim()) return "";
+  try {
+    const value = JSON.parse(text);
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? "" : "The mapping must be a JSON object";
+  } catch {
+    return "The mapping is not valid JSON";
+  }
 }
 
 function ScheduleForm({ scope, action, send }: { scope: OfficialScope; action: OfficialAction; send: Send }) {

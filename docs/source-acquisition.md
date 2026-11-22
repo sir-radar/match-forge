@@ -182,11 +182,55 @@ sync runner, audit log and stop/retry controls.
 | Run now / backfill | Owner | Same acquisition job; backfill reports fixtures and results within the date range. |
 | Reject / retire / reopen | Owner | Immutable audit event; rejected candidates are kept and never renominated. |
 
-A resource needs no code when an existing parser reads it. The adapters are
-`OPENFOOTBALL_JSON` and `FOOTBALL_DATA_CSV`
-(`football.product.official_sources.ADAPTERS`, reusing the provider
-normalizers). Any other format stays `ADAPTER_REQUIRED` and the scope shows the
-development task for a new adapter. Admin cannot submit parsing code.
+A resource needs no code when an existing parser reads it
+(`football.product.official_sources.ADAPTERS`):
+
+| Adapter | Reads | Needs |
+| --- | --- | --- |
+| `OPENFOOTBALL_JSON` | football.json fixtures and results | Competition code |
+| `FOOTBALL_DATA_CSV` | Results CSV (`Div`, `Date`, `HomeTeam`, `AwayTeam`, `FTHG`, `FTAG`) | Division code |
+| `HTML_RESULTS_TABLE` | An HTML results table | Extraction mapping |
+| `PDF_RESULTS_TABLE` | A results table in a PDF's text layer | Extraction mapping |
+| `WELEAGUE_SCORESHEET_PDF` | One WE League scoresheet: halves, final score, kickoff, document number | None |
+
+The two table adapters are declarative. In Map, an owner gives the scope an
+extraction mapping: the header text of the date, home, away and score (or home
+and away goals) columns, optionally kickoff time, match number and round, one to
+five `strftime` date formats (`%d %m %y %Y %b %B %j` only) and an optional
+table index. For example, a J.League-style results page:
+
+```json
+{"version": 1,
+ "columns": {"date": "試合日", "time": "K/O時刻", "home": "ホーム", "away": "アウェイ", "score": "スコア", "round": "節"},
+ "date_formats": ["%y/%m/%d"]}
+```
+
+Text is NFKC-normalized, so full-width digits and dashes read as ASCII, and a
+trailing weekday such as `(土)` is ignored. A score that is not a plain `n-n`
+(penalties, awards, abandonments) refuses that row rather than guessing it. A
+renamed or missing header reports that no table matches, so a publisher's layout
+change never shifts columns. A PDF must have a text layer: an encrypted or
+scanned PDF is `ADAPTER_REQUIRED` with `EXTRACTION_UNAVAILABLE`, and OCR is not
+enabled. Parsing is bounded (5,000 rows, 40 PDF pages, 2 million characters).
+The scoresheet adapter accepts a final score only when it equals the sum of the
+halves and the recorded duration is 90 minutes. Each extraction records the
+mapping digest, so a corrected mapping adds an extraction beside the old one.
+
+Any other format stays `ADAPTER_REQUIRED` and the scope shows the development
+task for a new adapter. Admin cannot submit parsing code, expressions or
+regular expressions; a new layout is a reviewed adapter in
+`football.product.official_formats`.
+
+Seed catalogue formats (134 scopes, 22 November 2026): 13 HTML pages, 8 PDFs,
+1 HTML table and 112 with the acquisition method still unresearched. Of the
+HTML and PDF scopes, several are schedules or announcements without results
+(`SCHEDULE_ONLY_SAMPLE`, `ANNOUNCEMENTS_ONLY_SAMPLE`), several are refused
+(`HTTP_FORBIDDEN`) or blocked by terms (`AUTOMATED_ACCESS_TERMS_RESTRICTED`,
+`RETENTION_TERMS_UNVERIFIED`), and the J.League data site and WE League
+scoresheets (`ACCESS_USE_UNVERIFIED`) are readable by these adapters but need
+an owner decision on permitted retention and use before admission. WE League
+answers `/robots.txt` with an HTML page, so the bounded reader stops at
+`ROBOTS_UNAVAILABLE` until that is resolved with the publisher.
 
 Acquisition stores each distinct resource once
 (`football.official_source_snapshots`, raw bytes under
