@@ -29,6 +29,11 @@ class NormalizationContext:
     fixture_native_id: str | None = None
     competition_native_id: str | None = None
     season_label: str | None = None
+    # A verified IANA timezone for local kickoff times in this resource. When
+    # verified_timezone_only is set, nothing else (such as a country default)
+    # may stand in for it and unverified local times stay DATE_ONLY.
+    kickoff_timezone: str | None = None
+    verified_timezone_only: bool = False
 
     def fixture(self) -> EntityReferenceV2:
         if self.fixture_native_id is None:

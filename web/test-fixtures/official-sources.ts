@@ -13,6 +13,7 @@ export const officialScope = {
     { action: "inspect", label: "Inspect", enabled: true, requires_owner_approval: false, requires_confirmation: false },
     { action: "admit", label: "Admit", enabled: false, reason: "Map the scope to a MatchForge competition first", requires_owner_approval: true, requires_confirmation: true },
     { action: "map", label: "Map competition", enabled: true, requires_owner_approval: true, requires_confirmation: false },
+    { action: "timezone", label: "Set kickoff timezone", enabled: true, requires_owner_approval: true, requires_confirmation: false },
     { action: "run", label: "Run now", enabled: false, reason: "Only admitted scopes can be acquired; this one is EXTRACTABLE", requires_owner_approval: true, requires_confirmation: false },
   ],
 };

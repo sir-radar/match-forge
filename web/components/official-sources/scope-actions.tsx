@@ -14,7 +14,7 @@ const CONFIRM: Record<string, string> = {
   reject: "Reject this candidate? Discovery will not nominate it again.",
   retire: "Retire this scope? Scheduled acquisition stops.",
 };
-const FORM_ACTIONS = new Set(["map", "enable", "schedule", "backfill"]);
+const FORM_ACTIONS = new Set(["map", "timezone", "enable", "schedule", "backfill"]);
 const SCORE_BASES = ["REGULATION_90", "EXTRA_TIME", "PENALTY_SHOOTOUT"];
 
 type Competition = { competition_id: string; name: string; country: string; season_label: string };
@@ -36,6 +36,7 @@ export function ScopeActions({ scope }: { scope: OfficialScope }) {
     </div>
     {open === "map" && <MapForm scope={scope} action={forms.find((item) => item.action === "map")!} send={send} />}
     {(open === "enable" || open === "schedule") && <ScheduleForm scope={scope} action={forms.find((item) => item.action === open)!} send={send} />}
+    {open === "timezone" && <TimezoneForm scope={scope} action={forms.find((item) => item.action === "timezone")!} send={send} />}
     {open === "backfill" && <BackfillForm action={forms.find((item) => item.action === "backfill")!} send={send} />}
     <Unavailable actions={scope.actions} />
   </div>;
@@ -103,6 +104,35 @@ function ScheduleForm({ scope, action, send }: { scope: OfficialScope; action: O
     <ActionButton label={action.label} owner={action.requires_owner_approval} primary disabled={!valid}
       perform={() => send(action.action, { interval_hours: Number(hours) })} />
     <p className="mf-muted w-full text-sm">The API schedules runs itself; no browser needs to stay open.</p>
+  </fieldset>;
+}
+
+// IANA names only; the API re-validates against its timezone database.
+const IANA = /^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+){1,2}$/;
+
+function TimezoneForm({ scope, action, send }: { scope: OfficialScope; action: OfficialAction; send: Send }) {
+  const [zone, setZone] = useState(scope.kickoff_timezone ?? "");
+  const [authority, setAuthority] = useState(scope.kickoff_timezone_evidence?.authority ?? "");
+  const [evidence, setEvidence] = useState(scope.kickoff_timezone_evidence?.evidence_url ?? "");
+  const [note, setNote] = useState("");
+  const clearing = zone.trim() === "";
+  const valid = clearing ? note.trim().length > 0 && scope.kickoff_timezone !== null
+    : IANA.test(zone.trim()) && authority.trim().length > 0 && evidence.startsWith("https://");
+  return <fieldset className="grid max-w-xl gap-2 border p-3">
+    <legend>Kickoff timezone</legend>
+    <p className="mf-muted text-sm">Local kickoff times in this resource stay date-only until an official authority establishes their timezone.
+      Saving re-extracts the retained snapshots; earlier extractions are kept.</p>
+    <label className="grid gap-1 text-sm">IANA timezone (for example Europe/Madrid; leave empty to remove)
+      <Input value={zone} onChange={(event) => setZone(event.target.value)} maxLength={64} /></label>
+    <label className="grid gap-1 text-sm">Authority that establishes it
+      <Input value={authority} onChange={(event) => setAuthority(event.target.value)} maxLength={200} disabled={clearing} /></label>
+    <label className="grid gap-1 text-sm">Official evidence link (HTTPS)
+      <Input value={evidence} onChange={(event) => setEvidence(event.target.value)} disabled={clearing} /></label>
+    <label className="grid gap-1 text-sm">Note{clearing && " (required to remove)"}
+      <Input value={note} onChange={(event) => setNote(event.target.value)} maxLength={1000} /></label>
+    <ActionButton label={action.label} owner={action.requires_owner_approval} primary disabled={!valid}
+      progressLabel={`Re-extract · ${scope.publisher_code}/${scope.scope_code}`}
+      perform={() => send("timezone", clearing ? { note } : { kickoff_timezone: zone.trim(), timezone_authority: authority.trim(), timezone_evidence_url: evidence.trim(), note })} />
   </fieldset>;
 }
 
