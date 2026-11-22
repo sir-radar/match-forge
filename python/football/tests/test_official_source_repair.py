@@ -6,7 +6,7 @@ Pages are synthetic and layout-faithful; no publisher bytes are copied here.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from football.contracts.observations_v2 import FixtureObservationV2, ResultObservationV2
 from football.product import official_source_repair as repair
@@ -373,3 +373,20 @@ def test_acronyms_and_provider_aliases_name_one_competition() -> None:
     assert repair.names_agree("MLS", "Major League Soccer")
     assert repair.names_agree("Major League Soccer", "MLS")
     assert not repair.names_agree("UEFA Europa League", "UEFA Nations League")
+
+
+def test_date_windows_are_read_and_rewritten_with_their_time_suffix() -> None:
+    efl = (
+        "https://multi-club-matches.example/v2/matches/?from=2026-03-27"
+        "&to=2027-07-20+23:59:59Z&page.size=200&competitionID=10"
+    )
+    assert repair.date_window(efl) == (date(2026, 3, 27), date(2027, 7, 20))
+    assert repair.page_size(efl) == 200
+    narrowed = repair.rewindow(efl, date(2026, 11, 1), date(2026, 11, 30))
+    assert "from=2026-11-01&to=2026-11-30+23:59:59Z&page.size=200" in narrowed
+    mls = "https://stats.example/matches?match_date[gte]=2026-11-21&match_date[lte]=2026-12-04"
+    assert repair.date_window(mls) == (date(2026, 11, 21), date(2026, 12, 4))
+    assert repair.page_size(mls) is None
+    season = "https://api.example/matches?competition=8&season=2026&_limit=200"
+    assert repair.date_window(season) is None
+    assert repair.rewindow(season, date(2026, 1, 1), date(2026, 1, 31)) == season

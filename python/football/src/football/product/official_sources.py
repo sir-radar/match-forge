@@ -20,7 +20,7 @@ import re
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -1562,22 +1562,182 @@ def sync_scope(
     reader: Callable[[str], Callable[[str], Page]] = official_reader,
     browser: Browser | None = None,
 ) -> dict[str, Any]:
-    """Acquire one admitted scope, then reconcile its official results."""
-    summary = _acquire_scope(
+    """Acquire one admitted scope, then reconcile its official results.
+
+    A date-windowed API is read in page-safe windows (see ``acquire_windows``),
+    so a long season window is never cut to the API's first page.
+    """
+    with connection.transaction():
+        scope = _scope(connection, publisher, scope_code)
+    window = None
+    if scope.get("acquisition_method") != "BROWSER":
+        window = repair.date_window(repair.recenter(scope["url"], datetime.now(UTC).date()))
+    if window is None:
+        summary = _acquire_scope(
+            connection,
+            publisher,
+            scope_code,
+            data_root,
+            run_id=run_id,
+            scheduled=scheduled,
+            from_date=from_date,
+            to_date=to_date,
+            reader=reader,
+            browser=browser,
+        )
+        if summary.get("status") == "FAILED" or "snapshot" not in summary:
+            return summary
+        return _with_results(connection, summary, publisher, scope_code, data_root)
+    return acquire_windows(
         connection,
         publisher,
         scope_code,
         data_root,
+        begin=window[0],
+        end=window[1],
         run_id=run_id,
         scheduled=scheduled,
-        from_date=from_date,
-        to_date=to_date,
         reader=reader,
-        browser=browser,
     )
-    if summary.get("status") == "FAILED" or "snapshot" not in summary:
+
+
+MAX_WINDOW_DAYS = 31
+# Windows split while an answer fills the requested page; a day is the floor.
+MAX_WINDOW_READS = 120
+
+
+def acquire_windows(
+    connection: Connection[Any],
+    publisher: str,
+    scope_code: str,
+    data_root: Path,
+    *,
+    begin: date,
+    end: date,
+    run_id: str | None,
+    scheduled: bool,
+    reader: Callable[[str], Callable[[str], Page]] = official_reader,
+    history: bool = False,
+) -> dict[str, Any]:
+    """Acquire a date-windowed scope over [begin, end] and reconcile each window.
+
+    The range is read in windows of at most ``MAX_WINDOW_DAYS``. An answer with
+    as many records as the page size it was asked for may be cut short, so it
+    is not stored; its window is halved and read again. Each stored window is a
+    snapshot of its own and is reconciled on its own, because reconciliation of
+    the latest snapshot alone would leave the other windows unread. ``history``
+    marks a backfill read. A window without fixtures (an off-season) is skipped;
+    only a range in which no window has fixtures is an acquisition failure, and a
+    backfill range before a competition's first season is not even that.
+    """
+    with connection.transaction():
+        scope = _scope(connection, publisher, scope_code)
+    pending: list[tuple[date, date]] = []
+    start = begin
+    while start <= end:
+        stop = min(end, start + timedelta(days=MAX_WINDOW_DAYS - 1))
+        pending.append((start, stop))
+        start = stop + timedelta(days=1)
+    summary: dict[str, Any] = {
+        "operation": "sync",
+        "publisher": publisher,
+        "scope": scope_code,
+        "scheduled": scheduled,
+        "from_date": begin.isoformat(),
+        "date": end.isoformat(),
+        "canonical_writes": canonical_writes(),
+        "windows": [],
+        "fixtures": 0,
+        "results": 0,
+    }
+    reads = 0
+    while pending and reads < MAX_WINDOW_READS:
+        first, last = pending.pop(0)
+        reads += 1
+        url = repair.rewindow(scope["url"], first, last)
+        window = _acquire_scope(
+            connection,
+            publisher,
+            scope_code,
+            data_root,
+            run_id=run_id,
+            scheduled=scheduled,
+            reader=reader,
+            url=url,
+            empty_ok=True,
+        )
+        if window.get("status") == "TRUNCATED" and first < last:
+            middle = first + (last - first) // 2
+            pending[:0] = [(first, middle), (middle + timedelta(days=1), last)]
+            continue
+        entry = {
+            "from": first.isoformat(),
+            "to": last.isoformat(),
+            **{
+                key: window.get(key)
+                for key in ("status", "issue", "snapshot", "snapshot_id", "fixtures", "results")
+                if window.get(key) is not None
+            },
+        }
+        if "snapshot_id" in window:
+            summary["fixtures"] += int(window.get("fixtures") or 0)
+            summary["results"] += int(window.get("results") or 0)
+            reconciled = _with_results(
+                connection,
+                window,
+                publisher,
+                scope_code,
+                data_root,
+                snapshot_id=window["snapshot_id"],
+            )
+            entry["official_results"] = reconciled.get("official_results")
+            if reconciled.get("status") == "COMPLETED_WITH_ERRORS":
+                summary["status"] = "COMPLETED_WITH_ERRORS"
+        summary["windows"].append(entry)
+    if pending:
+        summary["unread_windows"] = [[a.isoformat(), b.isoformat()] for a, b in pending]
+    stored = [item for item in summary["windows"] if "snapshot_id" in item]
+    if not stored:
+        failures = [item for item in summary["windows"] if item.get("status") == "FAILED"]
+        if not history or failures:
+            summary["status"] = "FAILED"
+            summary["issue"] = (
+                failures[0].get("issue") if failures else "No window returned fixtures"
+            )
+            if not failures:
+                with connection.transaction():
+                    _event(
+                        connection,
+                        publisher,
+                        scope_code,
+                        "ACQUISITION_FAILED",
+                        f"No window from {begin} to {end} parsed fixtures; the publisher "
+                        "format may have changed",
+                        details={"run_id": run_id},
+                    )
         return summary
-    return _with_results(connection, summary, publisher, scope_code, data_root)
+    summary["snapshot"] = "NEW" if any(i["snapshot"] == "NEW" for i in stored) else "UNCHANGED"
+    summary["snapshot_id"] = stored[-1]["snapshot_id"]
+    summary["official_results"] = _merge_results([i.get("official_results") for i in stored])
+    return summary
+
+
+def _merge_results(items: list[Any]) -> dict[str, Any]:
+    """One summary of several windows' reconciliations."""
+    merged: dict[str, Any] = {"applied": 0, "decisions": 0, "replayed": 0, "reviews": 0}
+    outcomes: dict[str, int] = {}
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        for key in ("applied", "decisions", "replayed", "reviews"):
+            merged[key] += int(item.get(key) or 0)
+        for outcome, count in (item.get("outcomes") or {}).items():
+            outcomes[outcome] = outcomes.get(outcome, 0) + int(count)
+        if item.get("canonical_writes"):
+            merged["canonical_writes"] = item["canonical_writes"]
+        if item.get("error"):
+            merged.setdefault("errors", []).append(item["error"])
+    return merged | {"outcomes": outcomes}
 
 
 def _acquire_scope(
@@ -1592,8 +1752,15 @@ def _acquire_scope(
     to_date: date | None = None,
     reader: Callable[[str], Callable[[str], Page]] = official_reader,
     browser: Browser | None = None,
+    url: str | None = None,
+    empty_ok: bool = False,
 ) -> dict[str, Any]:
-    """Acquire one admitted scope. Identical bytes are recorded once."""
+    """Acquire one admitted scope. Identical bytes are recorded once.
+
+    ``url`` reads one window of a date-windowed resource instead of the window
+    around today. An answer that fills the page it asked for is TRUNCATED and
+    not stored. With ``empty_ok`` a window without fixtures is EMPTY, not a failure.
+    """
     summary: dict[str, Any] = {
         "operation": "sync",
         "publisher": publisher,
@@ -1620,7 +1787,7 @@ def _acquire_scope(
                 "issue": f"Adapter {scope['adapter']} is not registered in this build",
             }
     try:
-        page = _fetch_resource(scope, reader, browser)
+        page = _fetch_resource(scope, reader, browser, url)
     except SourceAccessError as error:
         with connection.transaction():
             _event(
@@ -1646,6 +1813,12 @@ def _acquire_scope(
         options=_options(scope, page.url),
     )
     counts = _parsed_counts(result, from_date, to_date)
+    size = repair.page_size(page.url) if url is not None else None
+    if size is not None and result.records_seen >= size:
+        return summary | {
+            "status": "TRUNCATED",
+            "issue": f"{result.records_seen} records fill the requested page of {size}",
+        }
     summary |= {
         "sha256": digest,
         "content_type": page.content_type,
@@ -1678,6 +1851,8 @@ def _acquire_scope(
                 "extraction": "NEW" if created else "UNCHANGED",
             }
         if _parsed_counts(result, None, None)["fixtures"] == 0:
+            if empty_ok:
+                return summary | {"status": "EMPTY"}
             _event(
                 connection,
                 publisher,
@@ -1745,10 +1920,11 @@ def _fetch_resource(
     scope: Mapping[str, Any],
     reader: Callable[[str], Callable[[str], Page]],
     browser: Browser | None,
+    url: str | None = None,
 ) -> Page:
     """Read the scope's resource directly, or by rendering its page when it needs that."""
     if scope.get("acquisition_method") != "BROWSER":
-        url = repair.recenter(scope["url"], datetime.now(UTC).date())
+        url = url or repair.recenter(scope["url"], datetime.now(UTC).date())
         return reader(url)(url)
     page_url = (scope.get("inspection") or {}).get("browser_page")
     if browser is None or not page_url:
@@ -1796,9 +1972,14 @@ def _revised_during_fetch(connection: Connection[Any], scope: Mapping[str, Any])
 
 
 def reconcile_results(
-    connection: Connection[Any], publisher: str, scope_code: str, data_root: Path
+    connection: Connection[Any],
+    publisher: str,
+    scope_code: str,
+    data_root: Path,
+    *,
+    snapshot_id: str | None = None,
 ) -> dict[str, Any]:
-    """Reconcile the scope's latest official snapshot with canonical results (G2).
+    """Reconcile one official snapshot (the latest by default) with canonical results (G2).
 
     Decisions are always recorded; RECOVER and CORRECT apply only while
     canonical_writes() allows it. See football.product.official_results.
@@ -1833,7 +2014,9 @@ def reconcile_results(
         return list(result.observations), extraction
 
     allowed = canonical_writes()["status"] == "ALLOWED"
-    return reconcile_scope(connection, scope, data_root, parse=parse, allowed=allowed)
+    return reconcile_scope(
+        connection, scope, data_root, parse=parse, allowed=allowed, snapshot_id=snapshot_id
+    )
 
 
 def _with_results(
@@ -1842,10 +2025,14 @@ def _with_results(
     publisher: str,
     scope_code: str,
     data_root: Path,
+    *,
+    snapshot_id: str | None = None,
 ) -> dict[str, Any]:
     """Add result reconciliation to an acquisition summary; a failure is reported, not raised."""
     try:
-        results = reconcile_results(connection, publisher, scope_code, data_root)
+        results = reconcile_results(
+            connection, publisher, scope_code, data_root, snapshot_id=snapshot_id
+        )
     except (ValueError, OSError, psycopg.Error) as error:
         _event(
             connection,

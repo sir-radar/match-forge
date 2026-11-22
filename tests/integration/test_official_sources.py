@@ -1056,3 +1056,113 @@ def test_an_api_that_cannot_be_replayed_is_acquired_by_rendering(
         browser=_browser("POST", requests_api=False),
     )
     assert missing["status"] == "FAILED" and missing["issue"].startswith("BROWSER_RESOURCE_MISSING")
+
+
+def _paged_api(matches: list[date]) -> tuple[Callable[[str], Callable[[str], Page]], list[str]]:
+    """A date-windowed API that answers at most ``pageSize`` matches, earliest first."""
+    from urllib.parse import parse_qs, urlsplit
+
+    requested: list[str] = []
+
+    def fetch(url: str) -> Page:
+        requested.append(url)
+        query = parse_qs(urlsplit(url).query)
+        first, last = date.fromisoformat(query["from"][0]), date.fromisoformat(query["to"][0])
+        size = int(query["pageSize"][0])
+        days = [day for day in matches if first <= day <= last][:size]
+        raw = json.dumps(
+            {
+                "matches": [
+                    {
+                        "id": day.toordinal(),
+                        "kickoff": f"{day.isoformat()}T15:00:00Z",
+                        "homeTeam": {"name": f"Home {day.toordinal()}"},
+                        "awayTeam": {"name": "Alpha"},
+                        "status": "FINISHED",
+                        "score": {"fullTime": {"home": 1, "away": 0}},
+                    }
+                    for day in days
+                ]
+            }
+        ).encode()
+        return Page(url, "application/json", "", len(raw), 1, raw)
+
+    return (lambda _base: fetch), requested
+
+
+def _windowed_scope(connection: psycopg.Connection[Any], first: date, last: date) -> None:
+    connection.execute(
+        """UPDATE football.official_source_scopes
+           SET url=%s, adapter='STRUCTURED_MATCH_DATA', competition_id=%s, status='ENABLED',
+               schedule_interval_hours=24
+           WHERE scope_code='premier'""",
+        (f"{API}?from={first}&to={last}&pageSize=4", LEAGUE),
+    )
+
+
+def test_a_windowed_api_is_read_in_windows_that_never_fill_a_page(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from datetime import timedelta
+
+    today = date.today()
+    matches = [today - timedelta(days=40) + timedelta(days=5 * n) for n in range(17)]
+    reader, requested = _paged_api(matches)
+    _windowed_scope(connection, today - timedelta(days=40), today + timedelta(days=39))
+    summary = registry.sync_scope(
+        connection, "example_fa", "premier", tmp_path, run_id=None, scheduled=True, reader=reader
+    )
+    begin = today - timedelta(days=39)
+    expected = [day for day in matches if begin <= day <= begin + timedelta(days=79)]
+    # The single 80-day call would have answered 4 of them; windows that fill the page
+    # are halved and read again, so every match is stored and reconciled exactly once.
+    assert summary["fixtures"] == len(expected) and summary["results"] == len(expected)
+    windows = summary["windows"]
+    assert windows and all(item["fixtures"] < 4 for item in windows if "snapshot_id" in item)
+    assert all("official_results" in item for item in windows if "snapshot_id" in item)
+    assert len(requested) > len(windows)  # truncated answers were read, not stored
+    stored = connection.execute(
+        "SELECT sum(fixtures) FROM football.official_source_snapshots WHERE scope_code='premier'"
+    ).fetchone()
+    assert stored == (len(expected),)
+    decided = connection.execute(
+        "SELECT count(DISTINCT snapshot_id) FROM football.official_result_decisions "
+        "WHERE scope_code='premier'"
+    ).fetchone()
+    assert decided == (len([item for item in windows if "snapshot_id" in item]),)
+
+
+def test_history_windows_skip_an_off_season_and_repeat_as_replays(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from datetime import timedelta
+
+    from football.product import historical_recovery
+
+    today = date.today()
+    # A season that ended 200 days ago; the current window is empty.
+    matches = [today - timedelta(days=260) + timedelta(days=7 * n) for n in range(8)]
+    reader, _requested = _paged_api(matches)
+    _windowed_scope(connection, today - timedelta(days=7), today + timedelta(days=7))
+    planned = historical_recovery.official_history_windows(
+        connection, tmp_path, execute=False, today=today
+    )
+    assert planned["scopes"] == 1
+    first = historical_recovery.official_history_windows(
+        connection, tmp_path, execute=True, today=today, reader=reader
+    )
+    result = first["results"]["example_fa/premier"]
+    assert result["fixtures"] == len(matches) and result["new_snapshots"] == result["stored"]
+    events = connection.execute(
+        "SELECT count(*) FROM football.official_source_events "
+        "WHERE scope_code='premier' AND action='ACQUISITION_FAILED'"
+    ).fetchone()
+    assert events == (0,)
+    again = historical_recovery.official_history_windows(
+        connection, tmp_path, execute=True, today=today, reader=reader
+    )
+    assert again["results"]["example_fa/premier"]["new_snapshots"] == 0
+    replay = connection.execute(
+        "SELECT count(*) FROM football.official_result_decisions WHERE scope_code='premier'"
+    ).fetchone()
+    assert replay == (len(matches),)
