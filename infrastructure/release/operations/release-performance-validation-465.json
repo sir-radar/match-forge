@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "release-performance-validation-465",
+      "handler": "release-performance-validation@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Benchmark release preparation (web, API and mixed changes) and the restore rehearsal settings on an idle host, as deferred #465 evidence.",
+      "environment": "operating",
+      "database": "none",
+      "migrations": [],
+      "depends_on": []
+    }
+  ]
+}
