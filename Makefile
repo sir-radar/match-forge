@@ -20,13 +20,27 @@ GIT_COMMON_DIR := $(shell git rev-parse --path-format=absolute --git-common-dir 
 SHARED_LOCAL := $(or $(wildcard $(patsubst %/.git,%,$(filter %/.git,$(GIT_COMMON_DIR)))/.local),$(CURDIR)/.local)
 export UV_CACHE_DIR := $(or $(MATCHFORGE_CACHE_ROOT),$(SHARED_LOCAL))/uv-cache
 
-.PHONY: bootstrap doctor up down clean migrate migration-new migration-status migrations-current format format-check lint test test-coverage test-native build integration integration-check check project-status-check docs-check identity-check entity-crosswalk-review entity-crosswalk-apply canonical-history-audit pretraining-snapshot-check pretraining-check postgres-restore-test sprint2-evaluate h2h-context-evaluate full-coverage-v2-reevaluate full-coverage-v2-replacement-evaluate v2-final-readiness v2-final-evaluate model-fit model-forecast model-evaluate probability-benchmark dev dev-go dev-python dev-rust mvp-sync fotmob-sync pitchapi-sync openfootball-sync football-data-uk-sync history-backfill forecast-refresh all-data-sync external-predictions web-install web-lint web-test web-build web-e2e \
+.PHONY: bootstrap doctor up down clean migrate migration-new migration-safety-check migration-statusmigrations-current format format-check lint test test-coverage test-native build integration integration-check check project-status-check docs-check identity-check entity-crosswalk-review entity-crosswalk-apply canonical-history-audit pretraining-snapshot-check pretraining-check postgres-restore-test sprint2-evaluate h2h-context-evaluate full-coverage-v2-reevaluate full-coverage-v2-replacement-evaluate v2-final-readiness v2-final-evaluate model-fit model-forecast model-evaluate probability-benchmark dev dev-go dev-python dev-rust mvp-sync fotmob-sync pitchapi-sync openfootball-sync football-data-uk-sync history-backfill forecast-refresh all-data-sync external-predictions web-install web-lint web-test web-build web-e2e \
 	prototype-bootstrap prototype-up prototype-down prototype-test prototype-run \
 	prototype-gate-a prototype-clean codex-luna codex-terra codex-sol architecture-check \
 	format-check-python format-check-rust format-check-go lint-python lint-rust lint-go \
 	lint-migrations lint-shell test-go test-rust build-python build-rust build-go \
 	services-stop services-start services-status \
 	github-controller-start github-controller-stop github-controller-restart github-controller-status github-controller-logs
+
+.PHONY: help
+help:
+	@printf '%s\n' \
+	  'Owner delivery commands (docs/ci.md, "Autonomous PR delivery"):' \
+	  '  make owner-approve PR=<n>        sign approval of an exact high-risk review (does not merge)' \
+	  '  make owner-merge PR=<n>          merge one eligible PR now, independently of the controller' \
+	  '                                   schedule and pause; same gates; owner SSH key required' \
+	  '  make owner-merge-status PR=<n>   read-only: GitHub merge outcome, audit record, deployment' \
+	  '  make owner-auth-status           owner gate for every open PR' \
+	  '  make github-controller-status    controller health, pin and per-PR freshness' \
+	  '  make services-status             API, web, release agent and controller' \
+	  'If GitHub is unreachable nothing can merge: owner-merge reports GITHUB_UNREACHABLE or' \
+	  'OUTCOME_UNKNOWN and never resends a write before GitHub shows its outcome.'
 
 bootstrap:
 	./scripts/bootstrap.sh
@@ -94,6 +108,12 @@ lint-migrations:
 # version by hand: parallel branches would choose the same one.
 migration-new:
 	@: "$${NAME:?usage: make migration-new NAME=snake_case_name}"; $(TOOL_ENV); uv run --locked python -m scripts.new_migration "$$NAME"
+
+# Required before opening or updating a PR that adds or changes SQL: the release
+# agent's own migration rules on committed Git objects (no database or network).
+# Defaults to this branch's fork point from origin/main; override with BASE/HEAD.
+migration-safety-check:
+	@$(TOOL_ENV); uv run --locked python -m scripts.migration_safety --base "$(BASE)" --head "$(HEAD)"
 
 lint-shell:
 	@bash -n .github/scripts/classify-changes.sh
@@ -226,6 +246,18 @@ owner-auth-rollback:
 	@$(OWNER_SETUP) rollback
 owner-sign-enrollment:
 	@$(OWNER_CLI) sign-enrollment
+
+# Owner manual merge fallback (Issue #434; docs/ci.md, "Owner manual merge").
+# Merges one eligible PR now, independently of the controller's schedule and
+# global pause, under the same gates. Needs the owner's terminal and SSH key.
+OWNER_MERGE := $(TOOL_ENV); uv run --locked python -m scripts.pr_owner_merge \
+	--state "$(SHARED_LOCAL)/pr-delivery" --release-state "$(SHARED_LOCAL)/release-agent/state.json" \
+	--primary "$(patsubst %/,%,$(dir $(SHARED_LOCAL)))" \
+	$(if $(wildcard $(CI_WINDOW_STATE)),--ci-window "$(CI_WINDOW_STATE)") $(if $(WAIT),--wait "$(WAIT)")
+.PHONY: owner-merge owner-merge-status
+owner-merge owner-merge-status:
+	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
+	@$(OWNER_MERGE) $(if $(filter owner-merge-status,$@),status,merge) "$(PR)"
 
 project-status-check:
 	@$(TOOL_ENV); uv run python -m football.project_status docs/project-status.json

@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Nullable attempt accounting, whose publication CHECK accepts only JSON objects, and a capture evidence table require no backfill. Previous builds never write the new columns and can still insert attempts and captures."}
+-- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Adds nullable publication accounting with an object CHECK, an operational_error flag defaulting to false and an append-only capture evidence table with immutability and publication-fence triggers. No existing row changes; previous builds omit the new columns and never write the new table."}
 -- +goose Up
 ALTER TABLE football.external_prediction_collection_attempts
     ADD COLUMN publication jsonb CHECK (jsonb_typeof(publication) = 'object'),

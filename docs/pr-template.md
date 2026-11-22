@@ -88,7 +88,9 @@ N/A — no model mathematics changed.
 
 Describe:
 
-- migrations added;
+- migrations added, each with its declared effect and why the SQL warrants it;
+- `make migration-safety-check` base and head SHAs and result (required when SQL changed);
+- the `tests/integration/test_migration_<version>.py` test for each `BEHAVIOR_CHANGE`;
 - constraints/indexes added;
 - upgrade behavior;
 - compatibility implications;
