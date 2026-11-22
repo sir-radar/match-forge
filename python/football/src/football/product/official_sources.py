@@ -893,6 +893,9 @@ def _page_outcome(
     if page.url.split("?")[0] != scope["url"].split("?")[0] or best.referrer:
         _use_resource(connection, scope, page.url, best.depth)
     _use_method(connection, scope, best, inspection)
+    stated = repair.family_basis(page.url)
+    if scope["score_basis"] is None and stated is not None:
+        _use_basis(connection, scope, *stated)
     if best.settings is not None:
         _use_extraction(connection, scope, adapter, best.settings, counts)
     inspection["diagnosis"] = {"code": "EXTRACTABLE", "detail": parsed}
@@ -1321,6 +1324,25 @@ def _use_method(
         details={"from": current, "to": method, "page": best.browser_page},
     )
     scope["acquisition_method"] = method
+
+
+def _use_basis(connection: Connection[Any], scope: dict[str, Any], basis: str, why: str) -> None:
+    """Record the score basis the resource itself states."""
+    connection.execute(
+        """UPDATE football.official_source_scopes SET score_basis=%s, revision=revision+1,
+             updated_at=statement_timestamp()
+           WHERE publisher_code=%s AND scope_code=%s""",
+        (basis, scope["publisher_code"], scope["scope_code"]),
+    )
+    _event(
+        connection,
+        scope["publisher_code"],
+        scope["scope_code"],
+        "SCORE_BASIS_SET",
+        f"{basis}: {why}",
+        details={"score_basis": basis, "resource": scope["url"]},
+    )
+    scope["score_basis"] = basis
 
 
 def _use_extraction(

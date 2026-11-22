@@ -1190,6 +1190,9 @@ class ApiFamily:
     template: str
     parameters: Mapping[str, re.Pattern[bytes]]
     window: timedelta
+    # The basis of the scores the reader takes from this API, when the API states it.
+    score_basis: str | None = None
+    basis_evidence: str = ""
 
 
 API_FAMILIES = (
@@ -1207,6 +1210,10 @@ API_FAMILIES = (
         # About 22 KB a match: a six-week window stays within the 2 MB read limit
         # even in the busiest weeks of a league phase.
         window=timedelta(days=21),
+        # Records give score.regular (after 90 minutes) apart from score.total;
+        # the reader takes regular, and keeps no result when penalties decided.
+        score_basis="REGULATION_90",
+        basis_evidence="match.uefa.com v5 score.regular is the score after 90 minutes",
     ),
 )
 
@@ -1230,3 +1237,11 @@ def family_endpoints(raw: bytes, today: date) -> list[str]:
             }
             found.append(family.template.format(**values))
     return found
+
+
+def family_basis(url: str) -> tuple[str, str] | None:
+    """The score basis (and why) a known API family states for a resource URL."""
+    for family in API_FAMILIES:
+        if url.startswith(family.base) and family.score_basis:
+            return family.score_basis, family.basis_evidence
+    return None

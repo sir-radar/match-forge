@@ -385,6 +385,10 @@ repairs them as a class instead of one by one:
    candidate. The first family is UEFA: competition pages name
    `https://match.uefa.com/` with `competitionId` and `seasonYear`, giving
    `v5/matches` over a six-week window (the API returns about 22 KB a match).
+   A family may state the basis of the scores the reader takes: UEFA records
+   give `score.regular` (after 90 minutes) apart from `score.total`, so a
+   confirmed UEFA resource records `REGULATION_90` (`SCORE_BASIS_SET`) and its
+   cup scopes need no other basis evidence.
 
 Fixture identity (step 4) in detail:
 
