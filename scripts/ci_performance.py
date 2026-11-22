@@ -11,7 +11,7 @@ import subprocess
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
-from typing import NamedTuple, TypedDict, cast
+from typing import NamedTuple, NotRequired, TypedDict, cast
 
 
 class Run(TypedDict):
@@ -21,6 +21,8 @@ class Run(TypedDict):
     conclusion: str
     html_url: str
     event: str
+    head_sha: str
+    head_branch: str
 
 
 class Step(TypedDict):
@@ -31,6 +33,8 @@ class Step(TypedDict):
 
 
 class Job(Step):
+    id: NotRequired[int]
+    html_url: NotRequired[str]
     run_attempt: int
     created_at: str | None
     steps: list[Step]
@@ -274,6 +278,116 @@ def release_timings(state: dict[str, object]) -> dict[str, list[Timings]]:
     return metrics
 
 
+def runner_seconds(job: Job) -> float:
+    # GitHub can supply timestamps for a refused or skipped job that never ran.
+    if job["conclusion"] == "skipped" or not job["steps"]:
+        return 0
+    return elapsed(job["started_at"], job["completed_at"]) or 0
+
+
+def billable_job_minutes(timing: dict[str, object]) -> dict[int, float]:
+    """Use GitHub's reported milliseconds, before any billing multipliers or rounding."""
+    billable = cast(dict[str, dict[str, list[dict[str, int]]]], timing["billable"])
+    return {
+        run["job_id"]: run["duration_ms"] / 60_000
+        for platform in billable.values()
+        for run in platform.get("job_runs", [])
+    }
+
+
+def failure_signatures(jobs: list[Job]) -> list[tuple[str, str, str]]:
+    """Only use GitHub's job/step names. Logs and artifact contents can contain credentials."""
+    return [
+        (
+            job["name"],
+            next(
+                (step["name"] for step in job["steps"] if step["conclusion"] == "failure"),
+                "startup without steps" if not job["steps"] else "no failed step reported",
+            ),
+            job.get("html_url", ""),
+        )
+        for job in jobs
+        if job["conclusion"] in {"failure", "timed_out", "startup_failure", "action_required"}
+        and job["name"] not in GATES
+        and not job["name"].endswith("Deterministic checks")
+    ]
+
+
+def budget_status(used: float, included: float) -> str:
+    if not (math.isfinite(used) and math.isfinite(included) and used >= 0 and included > 0):
+        raise ValueError("Usage and included minutes must be finite and the allowance positive")
+    percent = 100 * used / included
+    if percent >= 100:
+        return f"CI_BUDGET_BLOCKED ({percent:.1f}% of included minutes)"
+    warning = max((value for value in (70, 85, 95) if percent >= value), default=0)
+    return f"{percent:.1f}% of included minutes" + (
+        f" (crossed {warning}% warning)" if warning else ""
+    )
+
+
+def report_reliability(
+    runs: list[Run], histories: dict[int, list[Job]], billable: dict[int, float]
+) -> None:
+    revisions = Counter((run["head_branch"], run["head_sha"]) for run in runs)
+    signatures: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
+    first_links: dict[tuple[str, str], str] = {}
+    by_job: dict[str, list[Job]] = defaultdict(list)
+    rerun_success: list[int] = []
+    cancelled: Counter[str] = Counter()
+    for run in runs:
+        jobs = histories[run["id"]]
+        for job in jobs:
+            by_job[job["name"]].append(job)
+        if run["conclusion"] == "success" and any(
+            job["run_attempt"] < run["run_attempt"]
+            for job in jobs
+            if job["conclusion"] in {"failure", "timed_out", "startup_failure"}
+        ):
+            rerun_success.append(run["id"])
+        if run["conclusion"] == "cancelled":
+            superseded = any(
+                later["head_branch"] == run["head_branch"]
+                and later["head_sha"] != run["head_sha"]
+                and later["run_started_at"] >= run["run_started_at"]
+                for later in runs
+            )
+            cancelled["successor observed" if superseded else "cause unverified"] += 1
+        latest_first = sorted(jobs, key=lambda job: job["run_attempt"], reverse=True)
+        for job_name, step, link in failure_signatures(latest_first):
+            key = (job_name, step)
+            signatures[key][run["head_sha"]] += 1
+            first_links.setdefault(key, link)
+
+    print(f"- Workflow attempts: {sum(run['run_attempt'] for run in runs)}")
+    print(
+        f"- Additional runs on an unchanged branch/head: {sum(n - 1 for n in revisions.values())}"
+    )
+    print(f"- Success after a prior failed attempt: {rerun_success}")
+    print(f"- Cancelled workflows: {dict(cancelled)}")
+    print("\n| Job | Measured runner-min | GitHub billable min | Excluded / skipped |")
+    print("| --- | ---: | ---: | ---: |")
+    for name, jobs in sorted(by_job.items()):
+        minutes = sum(map(runner_seconds, jobs)) / 60
+        amounts = [billable[job.get("id", 0)] for job in jobs if job.get("id", 0) in billable]
+        value = (
+            f"{sum(amounts):.2f}" if amounts and (sum(amounts) or not minutes) else "unavailable"
+        )
+        print(f"| {name} | {minutes:.2f} | {value} | {sum(not runner_seconds(j) for j in jobs)} |")
+    print("\n| Failure signature | Occurrences | Distinct heads | History | Latest job |")
+    print("| --- | ---: | ---: | --- | --- |")
+    ranked = sorted(signatures.items(), key=lambda item: (-item[1].total(), item[0]))
+    for (job_name, step), counts in ranked[:10]:
+        history = "repeated" if counts.total() > 1 else "first observed in sample"
+        link = first_links[job_name, step]
+        print(
+            f"| {job_name} / {step} | {counts.total()} | {len(counts)} | "
+            f"{history} | [{link}]({link}) |"
+        )
+    print(
+        "\nAn unchanged-head success after a failure requires triage before calling a test flaky."
+    )
+
+
 def report(repository: str, event: str, limit: int) -> None:
     branch = "&branch=main" if event == "push" else ""
     base = f"repos/{repository}/actions"
@@ -289,19 +403,21 @@ def report(repository: str, event: str, limit: int) -> None:
     selection: Counter[tuple[str, str, str]] = Counter()
     all_attempt_seconds = 0.0
     previous_attempt_seconds = 0.0
+    histories: dict[int, list[Job]] = {}
+    billable: dict[int, float] = {}
+    timing_available = True
     for run in runs:
-        jobs = fetch_jobs(base, run["id"], all_attempts=True)
+        jobs = histories[run["id"]] = fetch_jobs(base, run["id"], all_attempts=True)
+        if timing_available:
+            try:
+                billable.update(billable_job_minutes(github(f"{base}/runs/{run['id']}/timing")))
+            except (subprocess.SubprocessError, KeyError, ValueError):
+                timing_available = False
         job_outcomes.update(job["conclusion"] for job in jobs)
         previous_attempt_seconds += sum(
-            elapsed(job["started_at"], job["completed_at"]) or 0
-            for job in jobs
-            if job["run_attempt"] < run["run_attempt"] and job["conclusion"] != "skipped"
+            runner_seconds(job) for job in jobs if job["run_attempt"] < run["run_attempt"]
         )
-        all_attempt_seconds += sum(
-            elapsed(job["started_at"], job["completed_at"]) or 0
-            for job in jobs
-            if job["conclusion"] != "skipped"
-        )
+        all_attempt_seconds += sum(runner_seconds(job) for job in jobs)
         caches.update(result for job in jobs for result in cache_results(job))
         latest = [job for job in jobs if job["run_attempt"] == run["run_attempt"]]
         reason = scope(latest)
@@ -318,6 +434,7 @@ def report(repository: str, event: str, limit: int) -> None:
     print(f"- Verification scope: {dict(scopes)}")
     print(f"- Cache outcomes: {dict(sorted(caches.items()))}")
     report_metrics(metrics)
+    report_reliability(runs, histories, billable)
     print("\n| Scope | Job | Observed result | Runs |")
     print("| --- | --- | --- | ---: |")
     for (reason, job, conclusion), count in sorted(selection.items()):
@@ -332,10 +449,19 @@ def main() -> None:
     parser.add_argument("--baseline-run", action="append", type=int, default=[])
     parser.add_argument("--candidate-run", action="append", type=int, default=[])
     parser.add_argument("--release-state", type=Path)
+    parser.add_argument("--account-minutes-used", type=float)
+    parser.add_argument("--account-minutes-included", type=float)
     args = parser.parse_args()
     if not args.repo:
         parser.error("--repo or GITHUB_REPOSITORY is required")
     print("## MatchForge CI performance")
+    if args.account_minutes_used is not None and args.account_minutes_included is not None:
+        status = budget_status(args.account_minutes_used, args.account_minutes_included)
+        print(f"\nAccount Actions usage: {status}")
+    elif args.account_minutes_used is not None or args.account_minutes_included is not None:
+        parser.error("supply both account-minute options from GitHub Billing")
+    else:
+        print("\nAccount Actions usage requires an owner billing snapshot.")
     if args.baseline_run or args.candidate_run:
         compare(args.repo, args.baseline_run, args.candidate_run)
     else:

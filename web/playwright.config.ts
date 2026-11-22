@@ -14,6 +14,7 @@ export default defineConfig({
   use: {
     baseURL: origin,
     trace: "retain-on-failure",
+    screenshot: "only-on-failure",
     ...(wsEndpoint ? { connectOptions: { wsEndpoint } } : {}),
   },
   webServer: [

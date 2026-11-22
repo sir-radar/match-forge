@@ -115,17 +115,18 @@ test("the audit log pages through the backend and advanced operations stay colla
   await expect.poll(() => reads.some((url) => url.includes("cursor=page-2"))).toBe(true);
   await expect(log.getByText("26–29 of 60")).toBeVisible();
   await expect(log.getByRole("button", { name: /^Retry PitchAPI fixtures and scores/ })).toBeEnabled();
-  const advanced = page.getByText("Advanced operations", { exact: true });
-  await expect(page.getByRole("button", { name: "Run full sync" })).toBeHidden();
-  await advanced.focus();
-  await page.keyboard.press("Enter");
-  const [started, refreshed] = await Promise.all([
-    page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/v1/admin/sync/all")),
-    page.waitForResponse((response) => response.request().method() === "GET" && response.url().endsWith("/v1/admin/sync-runs/new-run")),
-    page.getByRole("button", { name: "Run full sync" }).click(),
-  ]);
-  expect(started.status()).toBe(202);
-  expect(refreshed.ok()).toBe(true);
+  const advanced = page.locator("summary").filter({ hasText: /^Advanced operations$/ });
+  const disclosure = page.locator("details").filter({ has: advanced });
+  const submit = page.getByRole("button", { name: "Run full sync", exact: true });
+  await expect(submit).toBeHidden();
+  await advanced.press("Enter");
+  await expect(disclosure).toHaveAttribute("open", "");
+  await expect(submit).toBeEnabled();
+  const started = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/v1/admin/sync/all"));
+  const refreshed = page.waitForResponse((response) => response.request().method() === "GET" && response.url().endsWith("/v1/admin/sync-runs/new-run"));
+  await submit.press("Enter");
+  expect((await started).status()).toBe(202);
+  expect((await refreshed).ok()).toBe(true);
   const fullSync = page.getByRole("status").filter({ has: page.getByRole("button", { name: "Stop Full data sync", exact: true }) });
   await expect(fullSync.getByText("Running", { exact: true })).toBeVisible();
 });
