@@ -45,6 +45,12 @@ while :; do
         worker=
     fi
     active=$(cd "$releases/current" && pwd -P) || exit 1
+    # Stop worktree Compose stacks idle for five hours (scripts/worktree_services.py).
+    # It runs at most every 15 minutes, only stops containers and never fails a cycle.
+    if [ -f "$active/scripts/worktree_services.py" ]; then
+        (cd "$active" && ./.venv/bin/python -m scripts.worktree_services reap --config "$config" --min-interval 900) ||
+            echo "Idle worktree service check failed; retrying at the next cycle." >&2
+    fi
     if [ -z "$worker" ] && [ "$active" != "$supervisor_release" ]; then
         # launchd will load the updated supervisor at its next start.
         exit 0

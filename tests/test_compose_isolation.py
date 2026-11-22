@@ -37,7 +37,8 @@ def checkouts(tmp_path: Path) -> tuple[Path, Path, Path]:
     (primary / "scripts").mkdir(parents=True)
     for name in ("compose-project.sh", "compose.sh", "load-env.sh"):
         shutil.copy2(ROOT / "scripts" / name, primary / "scripts" / name)
-    shutil.copy2(ROOT / "compose.yaml", primary / "compose.yaml")
+    for name in ("compose.yaml", "compose.worktree.yaml"):
+        shutil.copy2(ROOT / name, primary / name)
     (primary / ".gitignore").write_text(".env\n")
     git(primary, "init", "-q", "-b", "main")
     git(primary, "add", ".")
@@ -157,6 +158,24 @@ def test_the_wrapper_passes_the_resolved_project_and_ports(checkouts, tmp_path: 
     project = argv[argv.index("--project-name") + 1]
     assert project == resolve(first)["MATCHFORGE_COMPOSE_PROJECT"]
     assert argv[argv.index("--project-directory") + 1] == str(first.resolve())
+
+
+def test_only_worktrees_get_the_slow_idle_healthcheck(checkouts, tmp_path: Path) -> None:
+    """The operating stack keeps compose.yaml alone, so its containers are never recreated."""
+    primary, first, _ = checkouts
+    env = fake_docker(tmp_path)
+    log = Path(env["DOCKER_LOG"])
+    assert run_compose(first, env, "up", "-d").returncode == 0
+    worktree = log.read_text().splitlines()
+    files = [worktree[i + 1] for i, arg in enumerate(worktree) if arg == "--file"]
+    assert files == [
+        str(first.resolve() / "compose.yaml"),
+        str(first.resolve() / "compose.worktree.yaml"),
+    ]
+    assert worktree[-2:] == ["up", "-d"]
+    assert run_compose(primary, env, "up", "-d").returncode == 0
+    operating = log.read_text().splitlines()
+    assert "compose.worktree.yaml" not in " ".join(operating)
 
 
 @pytest.mark.parametrize(

@@ -26,6 +26,7 @@ RUNTIME_ROOTS = (
     "python/football/src",
     "tests/integration",
     "compose.yaml",
+    "compose.worktree.yaml",
     "infrastructure",
 )
 SCRIPT_REFERENCE = re.compile(
@@ -406,7 +407,7 @@ FULL_PATHS = (
     ),
     (("infrastructure/migrations/*",), "migrations"),
     (("infrastructure/release/operations/*.json",), "release-operation"),
-    ((".github/*", ".env.example", "compose.yaml", "infrastructure/*"), "ci-or-operations"),
+    ((".github/*", ".env.example", "compose*.yaml", "infrastructure/*"), "ci-or-operations"),
     (("python/football/src/football/contracts/*", "config/*", "data/*"), "shared-input"),
     (("pyproject.toml", "uv.lock", ".python-version"), "python-runtime"),
     (
