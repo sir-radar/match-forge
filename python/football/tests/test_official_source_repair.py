@@ -321,3 +321,9 @@ def test_mapping_thresholds_are_documented_constants() -> None:
         15,
     )
     assert (repair.AMBIGUOUS_SHARE, repair.MIXED_SHARE) == (0.8, 0.2)
+
+
+def test_an_api_family_states_its_score_basis() -> None:
+    basis = repair.family_basis("https://match.uefa.com/v5/matches?competitionId=1")
+    assert basis is not None and basis[0] == "REGULATION_90"
+    assert repair.family_basis("https://api.example.org/v1/matches") is None
