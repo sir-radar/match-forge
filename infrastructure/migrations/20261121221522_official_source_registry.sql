@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "ADDITIVE_MIGRATION", "previous_build_compatible": true, "reason": "New official-source registry tables and a new OFFICIAL_SOURCES sync type with its own lanes. Existing sync types keep their lanes and previous builds never write the new tables."}
+-- matchforge-release: {"effect": "DATA_MUTATION", "previous_build_compatible": true, "reason": "Creates the official-source registry tables and inserts the single default discovery-settings row into the new official_source_settings table while migrating (discovery off). No existing row changes. It replaces the product_sync_runs sync_type CHECK with a superset that adds OFFICIAL_SOURCES and redefines sync_run_lanes(text, jsonb) with OFFICIAL_SOURCES branches only; every existing sync type keeps its lanes. Immutability triggers fire only on the new tables, which previous builds never read or write."}
 -- +goose Up
 -- Durable official-source registry. config/official-source-catalog.json seeds it;
 -- Admin proposals and discovery add publishers and scopes without code changes.

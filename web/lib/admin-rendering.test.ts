@@ -17,11 +17,20 @@ function pages(directory: string): string[] {
   });
 }
 
+// Retired pages that only explain where a feature went (Issue #463) load no data.
+const RETIRED = new Set(["approvals/page.tsx"]);
+
 describe("Admin pages render on the server", () => {
   const files = pages(root);
   it("finds the Admin pages", () => expect(files.length).toBeGreaterThanOrEqual(4));
   for (const file of files) {
     const source = readFileSync(file, "utf8"), name = relative(root, file);
+    if (RETIRED.has(name)) {
+      it(`${name} is a static Server Component notice`, () => {
+        expect(source).not.toMatch(/^\s*["']use client["']|fetch\(|admin-server|useEffect|useState/);
+      });
+      continue;
+    }
     it(`${name} is a dynamic Server Component that awaits its data`, () => {
       expect(source).not.toMatch(/^\s*["']use client["']/);
       expect(source).toMatch(/export default async function/);
