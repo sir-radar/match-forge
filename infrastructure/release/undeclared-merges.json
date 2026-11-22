@@ -15,6 +15,11 @@
       "sha": "e3108fb54177340a794864e9fe6b03c81d93a930",
       "pull_request": 449,
       "reason": "GitHub controller reliability and status reporting: scripts, docs and tests only (#441). The controller is stopped; no migration or post-deployment operation."
+    },
+    {
+      "sha": "6f3269b3d3217f2f3e284e7fe26c4e6f14caaab1",
+      "pull_request": 473,
+      "reason": "Official Sources editing (#470): Go API, Python worker, web and docs only. No migration, data change or post-deployment operation; revision history uses the existing immutable event table."
     }
   ]
 }
