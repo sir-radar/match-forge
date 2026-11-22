@@ -21,6 +21,8 @@ import {
 import type { MarketScope, SettlementScope, SyncRun } from "@/lib/contracts";
 import { parseBackupView, type BackupScope, type BackupView } from "@/lib/backup";
 import { parseInterpretationResponse, parseMarketReliability } from "@/lib/interpretation";
+import { parseInternationalBreak } from "@/lib/international-break";
+import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8080";
 
@@ -34,7 +36,7 @@ function fetchResponse(path: string, options: RequestOptions) {
   return fetch(`${API_BASE}${path}`, {
     method: options.method ?? "GET", signal: options.signal,
     headers: { Accept: "application/json", ...(options.origin ? { Origin: options.origin } : {}), ...(options.method === "POST" ? { "Content-Type": "application/json" } : {}) },
-    cache: path.startsWith("/v1/admin/backup") ? "no-store" : undefined,
+    cache: path.startsWith("/v1/admin/backup") || path.startsWith("/v1/international-break") ? "no-store" : undefined,
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
 }
@@ -112,6 +114,7 @@ export const api = {
     if (report.competition_id !== scope.competition_id || report.season_id !== scope.season_id || Date.parse(report.knowledge_cutoff) !== Date.parse(scope.knowledge_cutoff)) throw new Error("market report scope mismatch");
     return report;
   }, { signal }),
+  internationalBreak: (signal?: AbortSignal) => request(`/v1/international-break?${new URLSearchParams({ timezone: DISPLAY_TIME_ZONE })}`, parseInternationalBreak, { signal }),
   competitions: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/competitions?${query}`, parseCompetitions, { signal }),
   fixtureDay: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/fixtures?${query}`, parseFixtureDay, { signal }),
   live: (fixtureId: string, signal?: AbortSignal) => request(`/v1/fixtures/${encodeURIComponent(fixtureId)}/live`, (value) => {

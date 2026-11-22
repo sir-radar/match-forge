@@ -39,6 +39,21 @@ paths:
         '200': { description: Fixtures grouped by competition, content: { application/json: { schema: { $ref: '#/components/schemas/FixturePage' } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/international-break:
+    get:
+      operationId: getInternationalBreak
+      description: >-
+        Post-international-break Goals Markets reminder for senior men's club football
+        (docs/operations/international-break-reminder.md). reminder is set only from Friday 00:00 to
+        Sunday 23:59:59 in timezone after a FIFA men's international match window, and only when at
+        least one explicitly classified senior men's domestic league paused during the window and has
+        fixtures that weekend. Advisory only; it changes no forecast, market or settlement.
+      parameters:
+        - { name: timezone, in: query, schema: { type: string, default: Africa/Lagos }, description: 'IANA zone that defines the civil days.' }
+      responses:
+        '200': { description: Calendar state and the reminder, if any, content: { application/json: { schema: { $ref: '#/components/schemas/InternationalBreakView' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /v1/events:
     get:
       operationId: streamProductEvents
@@ -1925,6 +1940,41 @@ components:
       properties:
         competition: { $ref: '#/components/schemas/Competition' }
         fixtures: { type: array, items: { $ref: '#/components/schemas/Fixture' } }
+    InternationalBreakView:
+      type: object
+      required: [calendar, reminder]
+      properties:
+        calendar:
+          type: object
+          required: [version, scope, source_url, checked_on, horizon_end, status]
+          properties:
+            version: { type: string }
+            scope: { type: string, const: SENIOR_MEN }
+            source_url: { type: string, format: uri }
+            checked_on: { type: string, format: date }
+            horizon_end: { type: string, format: date }
+            status: { type: string, enum: [CURRENT, EXPIRING, EXPIRED, INVALID], description: 'EXPIRING starts a year before horizon_end. EXPIRED and INVALID never give a reminder.' }
+        reminder:
+          type: [object, 'null']
+          required: [window_id, window_start, window_end, show_from, show_until, expires_at, competitions]
+          properties:
+            window_id: { type: string, pattern: '^fifa-men-imw-[0-9]{4}-[0-9]{2}$', description: 'Stable men''s window ID; the web keys dismissal on it.' }
+            window_start: { type: string, format: date }
+            window_end: { type: string, format: date }
+            show_from: { type: string, format: date, description: 'First Friday strictly after window_end.' }
+            show_until: { type: string, format: date }
+            expires_at: { type: string, format: date-time, description: 'Monday 00:00 in timezone.' }
+            competitions:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [competition_id, name, country, fixtures]
+                properties:
+                  competition_id: { type: string, format: uuid }
+                  name: { type: string }
+                  country: { type: string }
+                  fixtures: { type: integer, minimum: 1 }
     FixturePage:
       type: object
       required: [date, groups]
