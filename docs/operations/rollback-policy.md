@@ -147,7 +147,7 @@ policy resumes after re-verifying the merged PR.
 | Prepare | Build-variable check, then `prepare_release.sh` from the mirror; writes `.build/authorization.json` | Missing configuration blocks (`BLOCKED_ENVIRONMENT`); a failed build is set aside and retried with backoff, then fails |
 | Assess | `release_risk` with the merged PR as the code review; migration ledger check; runtime-variable check | Undeclared or understated migrations fail; an unexplained ledger or missing configuration blocks |
 | Backup | Encrypted, checksum-verified release point when migrations exist | Blocks while no destination is reachable or a capacity limit holds |
-| Migrate | Goose from the release copy. If work is running, the API is stopped first so its scheduled syncs drain (`drain_timeout_seconds`, 300) | Keeps or restarts the previous release; fails the commit. Work outside the API that outlasts the drain restarts the API and blocks until the next cycle |
+| Migrate | Goose from the release copy. If work is running, the API is stopped first so its scheduled syncs drain (`drain_timeout_seconds`, 300) | Keeps or restarts the previous release; fails the commit. Work outside the API that outlasts the drain restarts the API and blocks until the next cycle. A sync run whose heartbeat is older than the 2-minute worker lease is an orphan and does not count as running work (#441) |
 | Deploy | Points `current` at the release and restarts both services | Retries, then recovers as below |
 | Verify | `/readyz`, API `/version` and web `/api/version` report the SHA and release ID | Rolls back when safe, otherwise requires a forward fix |
 
@@ -711,9 +711,14 @@ CI is optional since #446, so the release agent is the first to notice a
 missing declaration: it blocks that merge and every release containing it.
 If the block comes after the API was paused for a migration, the agent restarts
 the previous API before blocking (#448). A merged PR cannot gain a declaration
-afterwards, so a reviewed entry in `UNDECLARED_MERGES`
-(`scripts/release_operations.py`) is the only exemption. PR #451
-(`8dc1d354`) is the single entry.
+afterwards, so a reviewed entry in
+`infrastructure/release/undeclared-merges.json` is the only exemption. Each
+entry names the merge SHA, its PR number and the reviewed reason. The agent
+reads the list from the candidate it deploys, so adding an entry ships with the
+next merge and needs no new agent code or bootstrap re-pin (#441). An entry
+whose PR number differs from the merged PR, or an invalid list, blocks the
+release. Entries: PR #451 (`8dc1d354`), PR #453 (`a9c607d6`) and PR #449
+(`e3108fb5`).
 
 Declare `AUTOMATIC` for a handler that expressly permits automatic execution.
 Declare `APPROVAL_REQUIRED` for separately authorized writes and `MANUAL` when an

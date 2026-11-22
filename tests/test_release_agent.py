@@ -1264,12 +1264,75 @@ def test_undeclared_merge_blocks_after_pausing_and_restarts_the_previous_api(
     assert harness.database.versions == [] and record["api_stopped"] is False
     assert harness.services.serving["api"] == harness.origin.baseline
 
-    # A reviewed exemption releases the same record without a declaration.
+    # An exemption naming another PR is refused.
     monkeypatch.setitem(release_operations.UNDECLARED_MERGES, sha, 451)
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED" and "names PR #451" in record["blocked_reason"]
+    assert harness.services.serving["api"] == harness.origin.baseline
+
+    # A reviewed exemption releases the same record without a declaration.
+    monkeypatch.setitem(release_operations.UNDECLARED_MERGES, sha, 300)
     harness.cycle()
     assert harness.record(sha)["state"] == "SUCCEEDED"
     assert harness.database.versions == [202611200100]
     assert harness.services.serving["api"] == sha
+
+
+def exemptions(*merges: tuple[str, int]) -> str:
+    entries = [{"sha": sha, "pull_request": pull, "reason": "Reviewed."} for sha, pull in merges]
+    return json.dumps({"version": 1, "merges": entries})
+
+
+NONE_DECLARATION = '{"version":1,"classification":"NONE","operations":[]}'
+
+
+def test_candidate_exemptions_release_an_undeclared_merge_without_new_agent_code(
+    harness: Harness,
+) -> None:
+    """Issue #441: the reviewed list ships in the candidate, not in agent code."""
+    from scripts import release_operations
+
+    undeclared = harness.merge({"scripts/release_operations.py": "# enables operations\n"})
+    harness.cycle()
+    assert harness.record(undeclared)["state"] == "BLOCKED"
+    assert undeclared not in release_operations.UNDECLARED_MERGES
+
+    fix = harness.merge(
+        {
+            release_operations.UNDECLARED_PATH: exemptions((undeclared, 300)),
+            "infrastructure/release/operations/exempt-undeclared.json": NONE_DECLARATION,
+        }
+    )
+    harness.cycle()
+    assert harness.record(fix)["state"] == "SUCCEEDED"
+    assert harness.record(undeclared)["state"] == "SUPERSEDED"
+    assert harness.services.serving["api"] == fix
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "not json",
+        json.dumps({"version": 2, "merges": []}),
+        json.dumps({"version": 1, "merges": [{"sha": "abc", "pull_request": 300, "reason": "x"}]}),
+    ],
+)
+def test_invalid_candidate_exemptions_block_the_release(harness: Harness, contents: str) -> None:
+    from scripts import release_operations
+
+    sha = harness.merge(
+        {
+            "scripts/release_operations.py": "# enables operations\n",
+            release_operations.UNDECLARED_PATH: contents,
+            "infrastructure/release/operations/bad-exemptions.json": NONE_DECLARATION,
+        }
+    )
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED"
+    assert "undeclared-merge exemptions" in record["blocked_reason"]
+    assert harness.services.serving["api"] == harness.origin.baseline
 
 
 def test_reviewed_undeclared_merge_is_the_only_exemption() -> None:
