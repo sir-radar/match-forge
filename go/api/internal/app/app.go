@@ -197,9 +197,7 @@ func (application *App) Run(ctx context.Context) error {
 	if _, ok := application.syncRunner.(pendingPublicReportsRunner); ok {
 		go application.runPublicReportSchedule(ctx)
 	}
-	if _, ok := application.syncRunner.(staleSyncRunReaper); ok {
-		go application.runSyncRunReaper(ctx)
-	}
+	go application.runSyncRunReaper(ctx)
 	application.recoverStorage(ctx)
 	go application.runStorageSchedule(ctx)
 	if application.events != nil {

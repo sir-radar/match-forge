@@ -79,9 +79,13 @@ func (runner *CommandSyncRunner) ReapStaleSyncRuns(ctx context.Context) (int, er
 	return reaped, firstErr
 }
 
-// runSyncRunReaper sweeps at startup and then on a ticker.
+// runSyncRunReaper sweeps at startup and then on a ticker. A runner without
+// durable sync runs has nothing to reap.
 func (application *App) runSyncRunReaper(ctx context.Context) {
-	reaper := application.syncRunner.(staleSyncRunReaper)
+	reaper, ok := application.syncRunner.(staleSyncRunReaper)
+	if !ok {
+		return
+	}
 	ticker := time.NewTicker(syncRunReapInterval)
 	defer ticker.Stop()
 	for {
