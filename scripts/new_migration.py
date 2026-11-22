@@ -6,6 +6,10 @@ Versions are YYYYMMDDHHMMSS timestamps, so branches made in parallel do not
 pick the same number. CI (scripts/release_risk.py) rejects new migrations with
 hand-picked, future or out-of-order versions.
 
+The generated release declaration is deliberately unclassified: it fails
+`make migration-safety-check` until the author replaces every placeholder with
+an effect, a compatibility claim and a reason that match the SQL.
+
 Run it through the Makefile target, which uses the project's locked uv
 environment (Python 3.13), never a system `python3`.
 """
@@ -19,13 +23,17 @@ import re
 import sys
 from pathlib import Path
 
+from scripts.release_risk import UNCLASSIFIED
+
 MIGRATIONS = Path(__file__).resolve().parents[1] / "infrastructure/migrations"
 NAME = re.compile(r"[a-z][a-z0-9_]*")
 VERSION = re.compile(r"([0-9]+)_[^/]+\.sql")
+# Fail closed: no effect or compatibility claim is a safe default. The release
+# classifier refuses this placeholder until the author classifies the SQL.
 DECLARATION = {
-    "effect": "ADDITIVE_MIGRATION",
-    "previous_build_compatible": True,
-    "reason": "TODO: what changes and why the previous build still works.",
+    "effect": UNCLASSIFIED,
+    "previous_build_compatible": None,
+    "reason": "TODO: classify by what the SQL does, not by what it adds.",
 }
 TEMPLATE = f"-- matchforge-release: {json.dumps(DECLARATION)}\n-- +goose Up\n\n\n-- +goose Down\n\n"
 
@@ -57,11 +65,25 @@ INTEGRATION_MANIFEST = "scripts/storage-integration-tests.txt"
 
 
 def next_steps(path: Path) -> str:
-    """What CI requires before a BEHAVIOR_CHANGE migration can merge."""
+    """How to classify the migration before it can be delivered."""
     test = f"tests/integration/test_migration_{path.name.split('_', 1)[0]}.py"
-    return (
-        "Declare the effect in the first line. A BEHAVIOR_CHANGE migration also needs"
-        f" {test}, registered once as 'storage {test}' in {INTEGRATION_MANIFEST}."
+    return "\n".join(
+        (
+            "The first line is UNCLASSIFIED and fails until you replace effect,"
+            " previous_build_compatible and reason. Choose the effect from what the SQL does:",
+            "  ADDITIVE_MIGRATION  only new tables, plain nullable columns or non-unique"
+            " indexes; every existing read and write behaves exactly as before.",
+            "  BEHAVIOR_CHANGE     constraints (CHECK, NOT NULL, FOREIGN KEY, UNIQUE, a unique"
+            " index on an existing table), triggers, functions, defaults or anything that"
+            " restricts or alters writes.",
+            "  DATA_MUTATION       UPDATE, INSERT, DELETE or a backfill of existing rows.",
+            '  DESTRUCTIVE         drops or rewrites data; also needs "irreversible": true.',
+            "Set previous_build_compatible to false unless the running build's writes still"
+            " succeed against the new schema.",
+            f"A BEHAVIOR_CHANGE migration also needs {test}, registered once as"
+            f" 'storage {test}' in {INTEGRATION_MANIFEST}.",
+            "Commit, then run `make migration-safety-check` before opening or updating the PR.",
+        )
     )
 
 

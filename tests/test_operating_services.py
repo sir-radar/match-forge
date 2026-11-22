@@ -1,11 +1,12 @@
 import fcntl
+import json
 import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from scripts.operating_services import AGENT, SERVICES, Jobs, ServiceError
+from scripts.operating_services import AGENT, SERVICES, Jobs, ServiceError, release_summary
 
 DOMAIN = "gui/501"
 
@@ -114,3 +115,36 @@ def test_start_reports_a_service_that_never_answers(tmp_path: Path) -> None:
 
     with pytest.raises(ServiceError, match="did not answer"):
         jobs(tmp_path, FakeLaunchctl(set())).start(timeout=0, fetch=down)
+
+
+def test_release_summary_separates_remote_pending_and_deployed(tmp_path: Path) -> None:
+    """Issue #448: services-status names the merge seen, why it waits and what serves."""
+    workspace = tmp_path / "workspace"
+    state = workspace / ".local" / "release-agent"
+    state.mkdir(parents=True)
+    config = tmp_path / "release-agent.json"
+    config.write_text(json.dumps({"workspace": str(workspace)}))
+    records = [
+        {"sha": "a" * 40, "state": "FAILED", "outcome": "old history"},
+        {"sha": "b" * 40, "state": "SUCCEEDED"},
+        {"sha": "c" * 40, "state": "SUPERSEDED"},
+        {"sha": "d" * 40, "state": "BLOCKED", "blocked_reason": "No backup destination."},
+        {"sha": "e" * 40, "state": "PREPARING"},
+    ]
+    (state / "state.json").write_text(
+        json.dumps(
+            {
+                "running": {"sha": "b" * 40, "release_id": "r1"},
+                "agent": {"remote": "AVAILABLE", "last_cycle_at": "t"},
+                "releases": records,
+            }
+        )
+    )
+    lines = release_summary(config)
+    assert lines[0] == f"  deployed: {'b' * 12} (r1)"
+    assert lines[1].startswith(f"  latest merge seen on main: {'e' * 12}")
+    assert lines[2] == "  local checkout (not used for releases): unknown"
+    assert lines[3:] == [
+        f"  {'d' * 12}: BLOCKED — No backup destination.",
+        f"  {'e' * 12}: PREPARING",
+    ]

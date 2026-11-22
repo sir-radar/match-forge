@@ -81,6 +81,21 @@ locks and refuses conflicting work. If Git refuses during a fast-forward,
 inspect `git status` before retrying. Keep release verification separate using
 the release agent's deployed state and operating service version endpoints.
 
+A merge by `make owner-merge` uses this same governed sync. GitHub main
+having the merge and the primary checkout matching it are separate facts:
+a `BLOCKED` sync never hides or undoes a successful merge.
+
+## Owner manual merge fallback
+
+When autonomous delivery is delayed, paused or broken, the owner merges an
+eligible PR from their own terminal with `make owner-merge PR=<number>`.
+Check it with `make owner-merge-status PR=<number>`. Both use the
+controller's gates and do not depend on its loop. Agents must not run
+`owner-merge`, which refuses coding-agent environments. They may run the
+read-only status command. Outcomes, GitHub outages, protected or blocked
+PRs, `CI_NONBLOCKING` and divergent local main are covered in
+[Owner manual merge](ci.md#owner-manual-merge).
+
 ## Pinned controller refresh
 
 After the release agent verifies the merged change, refresh the controller from
@@ -223,6 +238,11 @@ integration problem. Subsequent unrelated advances in `main` are the delivery
 controller's responsibility.
 
 Review the resulting commit, including the integrated diff and changed behavior.
+If the change adds or changes any migration or `.sql` file, run
+`make migration-safety-check` on this integrated head and fix every failure
+before opening or updating the PR; see
+[backend engineering](backend-engineering.md#4-data-identity-and-persistence).
+Record its base, head and result with the executed commands.
 Write the assessment under the ignored `.local/pr-delivery/` directory using the
 [versioned schema](../schemas/contracts/pr-self-review.schema.json). Use the
 actual UTC review time, branch, head and fetched base. Name the agent and the
@@ -348,8 +368,11 @@ check is required, so a failing or missing optional check shows as
 ruleset, which let only the GitHub App update `main`, is disabled, not deleted.
 The `com.matchforge.ci-window-restore` LaunchAgent, which would have restored
 `MatchForge Follow-Up Gate` and `Deterministic checks` on 1 December, is
-unloaded. Merging into `main` does not by itself guarantee local deployment;
-the release agent is unchanged.
+unloaded. The release agent detects each merge on its own 60-second cycle and
+deploys it without CI, an approval or a running controller
+([Issue #448](https://github.com/sir-radar/match-forge/issues/448)). It still
+blocks a release for a concrete safety failure, such as an understated
+migration declaration, a missing backup or a failed health check.
 
 Rollback (owner, Settings → Rules → Rulesets): re-enable `MatchForge delivery
 controller` and add the `MatchForge Follow-Up Gate` status check back to

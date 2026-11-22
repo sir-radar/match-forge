@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from contextlib import nullcontext
+from dataclasses import asdict
 from datetime import datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
@@ -286,32 +287,40 @@ def test_merge_rechecks_expiry_after_publishing(monkeypatch: pytest.MonkeyPatch)
     assert published == [("head", "LOCAL_CI_EXPIRED: wait for the restored hosted checks")]
 
 
-def test_releases_use_merge_tree_evidence_and_recheck_pr_identity(
-    tmp_path: Path, repository: tuple[Path, str, str]
+def test_releases_are_authorized_by_the_verified_merge_without_ci(
+    repository: tuple[Path, str, str],
 ) -> None:
+    """Issue #448: a manual merge authorizes release; no CI result is read or claimed."""
     repo, base, head = repository
     git(repo, "switch", "--quiet", "main")
     git(repo, "merge", "--quiet", "--no-ff", "canary")
     merge = git(repo, "rev-parse", "HEAD")
-    pull = {"number": 1, "head_sha": head, "merged_at": ACTIVE.isoformat()}
+    pull: dict[str, Any] | None = {"number": 7, "head_sha": head, "merged_at": END.isoformat()}
     agent = object.__new__(Agent)
-    agent.local_ci = window(tmp_path / "state", launch=Launches())
-    (agent.local_ci.directory / "evidence.key").write_text(os.urandom(32).hex())
-    (agent.local_ci.directory / "evidence.key").chmod(0o600)
     agent.git = type("Mirror", (), {"mirror": repo / ".git"})()
-    agent.github = type("GitHub", (), {"pull_request": lambda self, sha: pull})()
+    agent.github = type(
+        "GitHub",
+        (),
+        {
+            "pull_request": lambda self, sha: pull,
+            "checks": lambda self, sha: pytest.fail("CI must not gate a merged release"),
+        },
+    )()
     record: dict[str, Any] = {"sha": merge}
-    assert agent.locally_verified_release(record).status == "PENDING"
-    # The PR merge-preview evidence covers the merge commit with the same tree.
-    evidence(agent.local_ci.directory, base, git(repo, "rev-parse", "HEAD^{tree}"))
-    result = agent.locally_verified_release(record)
-    assert result.status == "SUCCESS" and result.local
+    result = agent.merge_authorized_release(record)
+    assert result.status == "SUCCESS" and result.local and result.run_id is None
     assert (result.local.base, result.local.sha) == (base, merge)
+    assert result.local.tree == git(repo, "rev-parse", "HEAD^{tree}")
+    assert "no test result is claimed" in result.detail and "PR #7" in result.detail
     assert record["merge_pr_verified"] is True
-    evidence(agent.local_ci.directory, base, git(repo, "rev-parse", "HEAD^{tree}"), "failure")
-    assert agent.locally_verified_release({"sha": merge}).status == "FAILURE"
-    pull["head_sha"] = merge
-    assert agent.locally_verified_release({"sha": merge}).status == "PENDING"
+    stored = {"ci_workflow": {"local": asdict(result.local)}}
+    assert ci_source(stored) == "owner_manual_merge"
+    assert ci_policy(stored)["ci_policy"].startswith("OWNER_MANUAL_MERGE ")
+    # A PR whose head is not the merge's second parent is not this merge.
+    pull = {"number": 7, "head_sha": merge, "merged_at": END.isoformat()}
+    assert agent.merge_authorized_release({"sha": merge}).status == "PENDING"
+    pull = None
+    assert agent.merge_authorized_release({"sha": merge}).status == "PENDING"
 
 
 def test_restores_rule_before_actions_and_retries_after_outage(
@@ -667,10 +676,6 @@ def test_merge_and_cutover_recheck_nonblocking_policy(monkeypatch: pytest.Monkey
     monkeypatch.setattr(controller, "publish_gate", lambda *args: None)
     with pytest.raises(Blocked, match="CI_NONBLOCKING_ENDED"):
         controller.merge(candidate)
-    agent = object.__new__(Agent)
-    agent.local_ci = controller.local_ci
     record = {"ci_workflow": {"local": {"policy": "p", "checked_at": "t", "tree": "x"}}}
-    assert not agent.nonblocking_valid(record)
     assert ci_source(record) == "nonblocking_owner_window"
     assert ci_policy(record) == {"ci_policy": "p", "ci_policy_until": "t", "tree": "x"}
-    assert agent.nonblocking_valid({"ci_workflow": {"local": {"tree": "x"}}})
