@@ -31,6 +31,9 @@ NULLABLE_COLUMN = re.compile(
 # same rules.
 DECLARATION = re.compile(r"--\s*matchforge-release:\s*(\{.*\})\s*")
 MIGRATION_EFFECTS = set(ORDER)
+# scripts/new_migration.py writes this placeholder; it never classifies a migration.
+UNCLASSIFIED = "UNCLASSIFIED"
+PLACEHOLDER_REASON = re.compile(r"\s*(?:TODO\b|<)", re.IGNORECASE)
 EFFECTS = {
     "READ_ONLY": "LOW",
     "DISPOSABLE_CACHE": "LOW",
@@ -90,6 +93,18 @@ def reviewed_effect(changes: dict[str, Any], path: str, *, migration: bool) -> t
     return EFFECTS[effect], reason
 
 
+def refuse_placeholder(value: dict[str, Any]) -> None:
+    """The generator's unclassified template is never a release declaration."""
+    if value.get("effect") == UNCLASSIFIED:
+        raise ValueError(
+            "The generated placeholder is still UNCLASSIFIED. Classify the SQL by what it does"
+            f" (constraints, triggers, defaults, backfills), choosing one of {', '.join(ORDER)}."
+        )
+    reason = value.get("reason")
+    if isinstance(reason, str) and PLACEHOLDER_REASON.match(reason):
+        raise ValueError("reason is still a placeholder; state what changes and why.")
+
+
 def release_declaration(header: str) -> dict[str, Any] | None:
     declarations = [m[1] for line in header.splitlines() if (m := DECLARATION.fullmatch(line))]
     if not declarations:
@@ -103,6 +118,7 @@ def release_declaration(header: str) -> dict[str, Any] | None:
         raise ValueError("The declaration must be a JSON object.")
     if unknown := value.keys() - {"effect", "previous_build_compatible", "reason", "irreversible"}:
         raise ValueError(f"Unknown declaration field(s): {', '.join(sorted(unknown))}.")
+    refuse_placeholder(value)
     if value.get("effect") not in MIGRATION_EFFECTS:
         raise ValueError(f"effect must be one of {', '.join(ORDER)}.")
     if type(value.get("previous_build_compatible")) is not bool:

@@ -223,6 +223,11 @@ integration problem. Subsequent unrelated advances in `main` are the delivery
 controller's responsibility.
 
 Review the resulting commit, including the integrated diff and changed behavior.
+If the change adds or changes any migration or `.sql` file, run
+`make migration-safety-check` on this integrated head and fix every failure
+before opening or updating the PR; see
+[backend engineering](backend-engineering.md#4-data-identity-and-persistence).
+Record its base, head and result with the executed commands.
 Write the assessment under the ignored `.local/pr-delivery/` directory using the
 [versioned schema](../schemas/contracts/pr-self-review.schema.json). Use the
 actual UTC review time, branch, head and fetched base. Name the agent and the
