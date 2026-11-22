@@ -40,13 +40,13 @@ func TestOfficialActionsExplainAdmissionRequirements(t *testing.T) {
 
 func TestOfficialActionsFollowLifecycle(t *testing.T) {
 	cases := map[string][]string{
-		"DISCOVERED": {"inspect", "map", "reject", "retire"},
-		"ADMITTED":   {"inspect", "map", "enable", "schedule", "run", "backfill", "retire"},
-		"ENABLED":    {"inspect", "schedule", "pause", "run", "backfill", "retire"},
-		"PAUSED":     {"inspect", "map", "schedule", "resume", "run", "backfill", "retire"},
-		"REJECTED":   {"reopen", "retire"},
+		"DISCOVERED": {"inspect", "map", "timezone", "reject", "retire"},
+		"ADMITTED":   {"inspect", "map", "timezone", "enable", "schedule", "run", "backfill", "retire"},
+		"ENABLED":    {"inspect", "timezone", "schedule", "pause", "run", "backfill", "retire"},
+		"PAUSED":     {"inspect", "map", "timezone", "schedule", "resume", "run", "backfill", "retire"},
+		"REJECTED":   {"reopen", "retire", "timezone"},
 		"RETIRED":    {"reopen"},
-		"BLOCKED":    {"reopen", "reject", "retire"},
+		"BLOCKED":    {"reopen", "timezone", "reject", "retire"},
 	}
 	for status, want := range cases {
 		var enabled []string
@@ -173,5 +173,41 @@ func TestReadOfficialGate(t *testing.T) {
 	}
 	if gate := readOfficialGate(t.TempDir()); gate.CanonicalWrite != "GATED" {
 		t.Fatalf("missing status must stay gated: %+v", gate)
+	}
+}
+
+func TestOfficialTimezoneActionNeedsAVerifiedIANAZone(t *testing.T) {
+	valid := officialActionInput{Action: "timezone", KickoffTimezone: "Europe/Madrid",
+		TimezoneAuthority: "RFEF competition regulations", TimezoneEvidenceURL: "https://rfef.es/es/competiciones"}
+	if err := valid.validate(); err != nil {
+		t.Fatalf("valid timezone refused: %v", err)
+	}
+	for _, zone := range []string{"CET", "Etc/GMT+1", "Local", "Mars/Olympus", "../zoneinfo", "+02:00"} {
+		input := valid
+		input.KickoffTimezone = zone
+		if input.validate() == nil {
+			t.Errorf("accepted timezone %q", zone)
+		}
+	}
+	missing := valid
+	missing.TimezoneAuthority = " "
+	if missing.validate() == nil {
+		t.Error("accepted a timezone without its authority")
+	}
+	unsafe := valid
+	unsafe.TimezoneEvidenceURL = "http://rfef.es/"
+	if unsafe.validate() == nil {
+		t.Error("accepted non-HTTPS timezone evidence")
+	}
+	clear := officialActionInput{Action: "timezone"}
+	if clear.validate() == nil {
+		t.Error("removing a verified timezone needs a reason")
+	}
+	clear.Note = "Authority withdrew the regulation"
+	if err := clear.validate(); err != nil {
+		t.Fatalf("clearing with a reason refused: %v", err)
+	}
+	if transition := officialTransitions["timezone"]; !transition.approval || transition.allows("RETIRED") {
+		t.Fatalf("timezone action must need owner approval and skip retired scopes: %+v", transition)
 	}
 }

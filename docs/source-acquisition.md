@@ -176,6 +176,7 @@ sync runner, audit log and stop/retry controls.
 | Discover | Owner or schedule | Nominates organizers of covered MatchForge competitions without an official scope, from Wikidata (organizer P664 with official website P856, same country, exact label or alias). Bounded by the configured candidate limit. Existing and rejected candidates are skipped. Off by default. |
 | Inspect | Admin or automatic | Reads the resource through the bounded external-source reader (public addresses only, robots policy, request, size and redirect limits) and keeps the bytes immutably. Sets `ACCESS_RESTRICTED`, `ADAPTER_REQUIRED`, `MAPPING_REQUIRED` or `EXTRACTABLE`. |
 | Map | Owner | Binds the scope to a MatchForge competition, the competition code inside the resource, the score basis and extra evidence. |
+| Set kickoff timezone | Owner | Records the IANA timezone of the resource's local kickoff times with the authority and HTTPS evidence that establish it, then re-extracts the retained snapshots. Removing it needs a note. |
 | Admit | Owner, confirmed | `EXTRACTABLE` → `ADMITTED`. The database refuses admission without evidence, an adapter, a mapped competition and a score basis. |
 | Enable / pause / resume | Owner | Scheduled acquisition every N hours. The API scheduler runs due scopes without a browser, at most three at a time; failures back off from 15 minutes, doubling, up to the interval. |
 | Run now / backfill | Owner | Same acquisition job; backfill reports fixtures and results within the date range. |
@@ -189,15 +190,34 @@ development task for a new adapter. Admin cannot submit parsing code.
 
 Acquisition stores each distinct resource once
 (`football.official_source_snapshots`, raw bytes under
-`raw/official-sources/`) and records parsed fixture and result counts. It
+`raw/official-sources/`) and records each parse in
+`football.official_source_extractions`: adapter, extraction version, timezone
+rule, fixture and result counts, exact and date-only kickoffs, and finding
+counts. Identical bytes under the same adapter version and timezone are parsed
+into one extraction; a new verified timezone or adapter version adds a row and
+keeps the earlier ones. It
 writes no canonical football data: official precedence and corrections stay
 gated until `gate_g1` and `gate_g2` in `docs/project-status.json` are `PASS`
 (G2 also needs its explicit canary authorization). The page shows that gate.
 
+#### Kickoff times
+
+Official adapters use only the scope's verified timezone, never a country
+default. A local time without one, a stated offset that contradicts it, or a
+wall time that a daylight-saving change skips or repeats is kept as
+`DATE_ONLY` with a `TIMEZONE_REQUIRED`, `OFFSET_CONFLICT`,
+`LOCAL_TIME_NONEXISTENT` or `LOCAL_TIME_AMBIGUOUS` finding; the fixture
+keeps its date and UTC midnight is never invented. A row with an explicit
+offset (`19:30+02:00`, `17:30Z`) is exact. Historical daylight-saving rules
+come from the IANA database (`football.product.kickoff_time`). The
+Football-Data.co.uk provider path keeps its country table but no longer assumes
+UTC for an unmapped country.
+
 Diagnostics: run history and failures for a scope are on its Manage panel and
 in the Data Sync audit log (type Official sources). Run a step by hand with
 `uv run python -m football.product.cli official-sources --source-operation
-{reconcile,inspect,sync,discover} [--source CODE --scope CODE]`.
+{reconcile,inspect,sync,reparse,discover} [--source CODE --scope CODE]`.
+`reparse` reads only retained snapshot bytes and is safe to repeat.
 
 Integrated providers use the existing provider registration, competition mappings,
 resource capabilities and history scope checkpoints. Store fetched bytes and

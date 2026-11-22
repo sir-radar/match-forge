@@ -69,9 +69,18 @@ class Adapter:
     normalizer: Callable[[ObservationCollector, object], None]
     decode_json: bool
     extension: str
+    # Bumped whenever the parse of the same bytes could change, so a re-extraction
+    # is recorded beside, not over, the earlier one.
+    version: str = "1"
 
     def parse(
-        self, raw: bytes, *, publisher: str, competition: str | None, season: str | None
+        self,
+        raw: bytes,
+        *,
+        publisher: str,
+        competition: str | None,
+        season: str | None,
+        kickoff_timezone: str | None = None,
     ) -> NormalizationResult:
         now = datetime.now(UTC)
         context = NormalizationContext(
@@ -86,6 +95,9 @@ class Adapter:
             resource_key=self.code,
             competition_native_id=competition,
             season_label=season,
+            # Official scopes use only a timezone verified for the scope; no country default.
+            kickoff_timezone=kickoff_timezone,
+            verified_timezone_only=True,
         )
         output = ObservationCollector(context, "results")
         try:
@@ -113,6 +125,7 @@ ADAPTERS: dict[str, Adapter] = {
         files.football_data_uk,
         decode_json=False,
         extension="csv",
+        version="2",
     ),
 }
 
@@ -357,6 +370,63 @@ def _parsed_counts(
     }
 
 
+def _extraction_counts(result: NormalizationResult) -> dict[str, Any]:
+    counts = _parsed_counts(result, None, None)
+    fixtures = [item for item in result.observations if isinstance(item, FixtureObservationV2)]
+    rules: dict[str, int] = {}
+    for finding in result.findings:
+        rules[finding.rule_code] = rules.get(finding.rule_code, 0) + 1
+    exact = sum(1 for item in fixtures if item.kickoff_precision == "EXACT")
+    return counts | {
+        "exact_kickoffs": exact,
+        "date_only_kickoffs": len(fixtures) - exact,
+        "finding_counts": rules,
+    }
+
+
+def _record_extraction(
+    connection: Connection[Any],
+    snapshot_id: str,
+    adapter: Adapter,
+    timezone: str | None,
+    result: NormalizationResult,
+    run_id: str | None,
+) -> tuple[str, bool]:
+    """Record one parse of a snapshot. The same adapter version and timezone is kept once."""
+    counts = _extraction_counts(result)
+    row = connection.execute(
+        """INSERT INTO football.official_source_extractions
+           (snapshot_id, adapter, extraction_version, kickoff_timezone, run_id, records_seen,
+            fixtures, results, exact_kickoffs, date_only_kickoffs, finding_counts, findings)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+           ON CONFLICT DO NOTHING RETURNING extraction_id""",
+        (
+            snapshot_id,
+            adapter.code,
+            adapter.version,
+            timezone,
+            run_id,
+            counts["records_seen"],
+            counts["fixtures"],
+            counts["results"],
+            counts["exact_kickoffs"],
+            counts["date_only_kickoffs"],
+            Jsonb(counts["finding_counts"]),
+            Jsonb(counts["findings"]),
+        ),
+    ).fetchone()
+    if row is not None:
+        return str(row[0]), True
+    existing = connection.execute(
+        """SELECT extraction_id FROM football.official_source_extractions
+           WHERE snapshot_id=%s AND adapter=%s AND extraction_version=%s
+             AND coalesce(kickoff_timezone,'')=coalesce(%s,'')""",
+        (snapshot_id, adapter.code, adapter.version, timezone),
+    ).fetchone()
+    assert existing is not None
+    return str(existing[0]), False
+
+
 def _detect(page: Page, scope: dict[str, Any]) -> tuple[Adapter | None, dict[str, Any]]:
     """Return the first registered adapter that parses fixtures from this resource."""
     tried: dict[str, Any] = {}
@@ -368,6 +438,7 @@ def _detect(page: Page, scope: dict[str, Any]) -> tuple[Adapter | None, dict[str
             publisher=scope["publisher_code"],
             competition=_source_competition(scope),
             season=scope.get("season_label"),
+            kickoff_timezone=scope.get("kickoff_timezone"),
         )
         counts = _parsed_counts(result, None, None)
         tried[adapter.code] = counts
@@ -549,14 +620,22 @@ def sync_scope(
             )
         return summary | {"status": "FAILED", "issue": f"{error.code}: {error}"}
     digest = hashlib.sha256(page.raw).hexdigest()
+    timezone = scope.get("kickoff_timezone")
     result = adapter.parse(
         page.raw,
         publisher=publisher,
         competition=_source_competition(scope),
         season=scope.get("season_label"),
+        kickoff_timezone=timezone,
     )
     counts = _parsed_counts(result, from_date, to_date)
-    summary |= {"sha256": digest, "content_type": page.content_type, "adapter": adapter.code}
+    summary |= {
+        "sha256": digest,
+        "content_type": page.content_type,
+        "adapter": adapter.code,
+        "extraction_version": adapter.version,
+        "kickoff_timezone": timezone,
+    }
     summary |= counts
     with connection.transaction():
         existing = connection.execute(
@@ -565,7 +644,16 @@ def sync_scope(
             (publisher, scope_code, digest),
         ).fetchone()
         if existing is not None:
-            return summary | {"snapshot": "UNCHANGED", "snapshot_id": str(existing[0])}
+            # Same bytes: only a new adapter version or verified timezone adds an extraction.
+            extraction, created = _record_extraction(
+                connection, str(existing[0]), adapter, timezone, result, run_id
+            )
+            return summary | {
+                "snapshot": "UNCHANGED",
+                "snapshot_id": str(existing[0]),
+                "extraction_id": extraction,
+                "extraction": "NEW" if created else "UNCHANGED",
+            }
         if _parsed_counts(result, None, None)["fixtures"] == 0:
             _event(
                 connection,
@@ -604,6 +692,9 @@ def sync_scope(
             ),
         ).fetchone()
         assert snapshot is not None
+        extraction, _created = _record_extraction(
+            connection, str(snapshot[0]), adapter, timezone, result, run_id
+        )
         _event(
             connection,
             publisher,
@@ -612,7 +703,84 @@ def sync_scope(
             f"Acquired {all_counts['fixtures']} fixtures and {all_counts['results']} results",
             details={"snapshot_id": str(snapshot[0]), "sha256": digest, "run_id": run_id},
         )
-    return summary | {"snapshot": "NEW", "snapshot_id": str(snapshot[0]), "raw_path": raw_path}
+    return summary | {
+        "snapshot": "NEW",
+        "snapshot_id": str(snapshot[0]),
+        "raw_path": raw_path,
+        "extraction_id": extraction,
+        "extraction": "NEW",
+    }
+
+
+def reparse_scope(
+    connection: Connection[Any],
+    publisher: str,
+    scope_code: str,
+    data_root: Path,
+    *,
+    run_id: str | None,
+) -> dict[str, Any]:
+    """Re-extract retained snapshots under the scope's current adapter and timezone.
+
+    Reads only the immutable bytes already kept; nothing is fetched. Earlier
+    extractions stay, so reads as of an earlier time are unchanged. Repeating it
+    records nothing new.
+    """
+    summary: dict[str, Any] = {
+        "operation": "reparse",
+        "publisher": publisher,
+        "scope": scope_code,
+        "canonical_writes": canonical_writes(),
+    }
+    with connection.transaction():
+        scope = _scope(connection, publisher, scope_code)
+        adapter = ADAPTERS.get(scope["adapter"] or "")
+        if adapter is None:
+            # Nothing retained was parsed by a registered adapter; inspection comes first.
+            return summary | {
+                "snapshots": 0,
+                "extractions_created": 0,
+                "note": "No registered adapter for this scope; nothing to re-extract",
+            }
+        timezone = scope.get("kickoff_timezone")
+        snapshots = connection.execute(
+            """SELECT snapshot_id::text, raw_path, sha256 FROM football.official_source_snapshots
+               WHERE publisher_code=%s AND scope_code=%s AND adapter=%s ORDER BY acquired_at""",
+            (publisher, scope_code, adapter.code),
+        ).fetchall()
+        created = 0
+        for snapshot_id, raw_path, sha256 in snapshots:
+            raw = (data_root / raw_path).read_bytes()
+            if hashlib.sha256(raw).hexdigest() != sha256:
+                raise ValueError(f"Snapshot {snapshot_id} bytes do not match their checksum")
+            result = adapter.parse(
+                raw,
+                publisher=publisher,
+                competition=_source_competition(scope),
+                season=scope.get("season_label"),
+                kickoff_timezone=timezone,
+            )
+            _extraction, new = _record_extraction(
+                connection, snapshot_id, adapter, timezone, result, run_id
+            )
+            created += int(new)
+        if created:
+            _event(
+                connection,
+                publisher,
+                scope_code,
+                "REEXTRACTED",
+                f"Re-extracted {created} snapshot(s) with {adapter.code} v{adapter.version}"
+                + (f" in {timezone}" if timezone else " without a verified timezone"),
+                details={"run_id": run_id, "kickoff_timezone": timezone, "created": created},
+            )
+    return summary | {
+        "snapshots": len(snapshots),
+        "extractions_created": created,
+        "adapter": adapter.code,
+        "extraction_version": adapter.version,
+        "kickoff_timezone": timezone,
+    }
 
 
 def run_operation(
@@ -639,6 +807,8 @@ def run_operation(
         raise ValueError(f"{operation} needs --source and --scope")
     if operation == "inspect":
         return inspect_scope(connection, publisher, scope, data_root)
+    if operation == "reparse":
+        return reparse_scope(connection, publisher, scope, data_root, run_id=run_id)
     if operation == "sync":
         return sync_scope(
             connection,

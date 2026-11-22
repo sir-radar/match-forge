@@ -39,3 +39,22 @@ it("asks for the owner credential before an owner action when locked", () => {
   fireEvent.click(screen.getAllByRole("button", { name: "Map competition" }).at(-1)!);
   expect(screen.getByLabelText("Owner credential")).toBeInTheDocument();
 });
+
+it("records a verified kickoff timezone with its authority and evidence", async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({ status: "EXTRACTABLE", run: { run_id: "run-2", status: "QUEUED" } }, { status: 202 }));
+  vi.stubGlobal("fetch", fetch);
+  vi.stubGlobal("EventSource", class { addEventListener() {} close() {} });
+  renderScope(new Date(Date.now() + 60_000).toISOString());
+  fireEvent.click(screen.getByRole("button", { name: "Set kickoff timezone" }));
+  const save = screen.getAllByRole("button", { name: "Set kickoff timezone" }).at(-1)!;
+  fireEvent.change(screen.getByLabelText(/IANA timezone/), { target: { value: "Europe/Madrid" } });
+  expect(save).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Authority that establishes it"), { target: { value: "RFEF regulations" } });
+  fireEvent.change(screen.getByLabelText("Official evidence link (HTTPS)"), { target: { value: "https://rfef.es/reglamento" } });
+  fireEvent.click(save);
+  await waitFor(() => expect(fetch).toHaveBeenCalled());
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({
+    action: "timezone", revision: 2, kickoff_timezone: "Europe/Madrid",
+    timezone_authority: "RFEF regulations", timezone_evidence_url: "https://rfef.es/reglamento",
+  });
+});

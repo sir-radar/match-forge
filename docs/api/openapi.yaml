@@ -1049,7 +1049,7 @@ paths:
         - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
         - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
       responses:
-        '200': { description: '{gate {gate_g1, gate_g2, canonical_writes GATED|ALLOWED, reason}, catalog_file_sha256, counts, publishers, publisher_options, settings, scopes [{publisher and scope fields, status, reason, adapter, competition, schedule_interval_hours, last_run, last_success_at, consecutive_failures, next_due_at, active, snapshots, revision, actions [{action, label, enabled, reason, requires_owner_approval, requires_confirmation}]}], total, page, page_size}' }
+        '200': { description: '{gate {gate_g1, gate_g2, canonical_writes GATED|ALLOWED, reason}, catalog_file_sha256, counts, publishers, publisher_options, settings, scopes [{publisher and scope fields, status, reason, adapter, competition, schedule_interval_hours, last_run, last_success_at, consecutive_failures, next_due_at, active, snapshots, kickoff_timezone, kickoff_timezone_evidence {authority, evidence_url, recorded_by, recorded_at, note}, revision, actions [{action, label, enabled, reason, requires_owner_approval, requires_confirmation}]}], total, page, page_size}' }
         '400': { $ref: '#/components/responses/BadRequest' }
   /v1/admin/official-sources/competitions:
     get:
@@ -1067,7 +1067,7 @@ paths:
         - { name: publisher, in: path, required: true, schema: { type: string, pattern: '^[a-z][a-z0-9_]{0,62}$' } }
         - { name: scope, in: path, required: true, schema: { type: string, pattern: '^[a-z][a-z0-9_]{0,62}$' } }
       responses:
-        '200': { description: '{scope, history {inspection, events (latest 50), snapshots (latest 20), runs (latest 20)}}' }
+        '200': { description: '{scope, history {inspection, events (latest 50), snapshots (latest 20), extractions (latest 20: extraction_id, snapshot_id, adapter, extraction_version, kickoff_timezone, run_id, records_seen, fixtures, results, exact_kickoffs, date_only_kickoffs, finding_counts, extracted_at), runs (latest 20)}}' }
         '404': { description: Official source not found }
   /v1/admin/official-sources/proposals:
     post:
@@ -1111,7 +1111,7 @@ paths:
   /v1/admin/official-sources/{publisher}/{scope}/actions:
     post:
       operationId: changeAdminOfficialSource
-      description: 'inspect, map, admit, enable, schedule, pause, resume, run, backfill, reject, retire or reopen. revision must match the current scope. All but inspect need an unlocked owner session or the owner credential; admit, reject and retire also need confirmed=true. inspect, run and backfill start an OFFICIAL_SOURCES run and return 202 with it.'
+      description: 'inspect, map, timezone, admit, enable, schedule, pause, resume, run, backfill, reject, retire or reopen. revision must match the current scope. All but inspect need an unlocked owner session or the owner credential; admit, reject and retire also need confirmed=true. timezone records a verified IANA kickoff timezone (kickoff_timezone, timezone_authority, timezone_evidence_url) or, with an empty kickoff_timezone and a note, removes it; it then re-extracts retained snapshots. inspect, run, backfill and timezone start an OFFICIAL_SOURCES run and return 202 with it.'
       security: [ { AdminCLI: [] } ]
       requestBody:
         required: true
@@ -1122,7 +1122,7 @@ paths:
               additionalProperties: false
               required: [action, revision]
               properties:
-                action: { type: string, enum: [inspect, map, admit, enable, schedule, pause, resume, run, backfill, reject, retire, reopen] }
+                action: { type: string, enum: [inspect, map, timezone, admit, enable, schedule, pause, resume, run, backfill, reject, retire, reopen] }
                 revision: { type: integer }
                 confirmed: { type: boolean }
                 note: { type: string, maxLength: 1000 }
@@ -1134,6 +1134,9 @@ paths:
                 interval_hours: { type: integer, minimum: 1, maximum: 720 }
                 from_date: { type: string, format: date }
                 date: { type: string, format: date }
+                kickoff_timezone: { type: string, description: 'IANA zone name such as Europe/Madrid; fixed offsets, abbreviations and Etc/ zones are refused' }
+                timezone_authority: { type: string, maxLength: 200 }
+                timezone_evidence_url: { type: string, format: uri }
       responses:
         '200': { description: '{status} after the change' }
         '202': { description: '{status, run}' }

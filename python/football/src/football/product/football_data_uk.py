@@ -18,16 +18,15 @@ from math import isfinite
 from pathlib import Path, PurePosixPath
 from time import monotonic
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from psycopg import Connection
 
+from football.product import kickoff_time
 from football.product.historical_backfill import (
     BackfillSummary,
     HistoricalBackfillStore,
     HistoricalMatch,
     KickoffPrecision,
-    date_only_timestamp,
 )
 from football.product.historical_manifest import publish_manifest
 from football.product.identity_admission import admit_provider_mappings
@@ -217,15 +216,10 @@ def parse_csv_resource(
             division, (division, country_hint or "World", _division_number(division))
         )
         country = country_hint or mapped_country
-        raw_time = (row.get("Time") or "").strip()
-        if re.fullmatch(r"\d{1,2}:\d{2}", raw_time):
-            hour, minute = (int(value) for value in raw_time.split(":"))
-            timezone = ZoneInfo(_TIMEZONES.get(country, "UTC"))
-            kickoff = day.replace(hour=hour, minute=minute, tzinfo=timezone).astimezone(UTC)
-            precision: KickoffPrecision = "EXACT"
-        else:
-            kickoff = date_only_timestamp(day.replace(tzinfo=UTC))
-            precision = "DATE_ONLY"
+        # A country without a known timezone keeps its date only; UTC is never assumed.
+        resolved = kickoff_time.resolve(day.date(), row.get("Time"), _TIMEZONES.get(country))
+        kickoff = resolved.kickoff_at
+        precision: KickoffPrecision = resolved.precision
         inferred_season = season or _season_from_date(day)
         parsed.append(
             HistoricalMatch(

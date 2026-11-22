@@ -137,6 +137,9 @@ async function ScopeDetail({ id }: { id: string }) {
       <div><dt className="inline font-semibold">Competition </dt><dd className="inline">{scope.competition_name ?? "Not mapped"}{scope.source_competition_code && ` · code ${scope.source_competition_code}`}</dd></div>
       <div><dt className="inline font-semibold">Last inspected </dt><dd className="inline">{when(scope.inspected_at)}{inspection && typeof inspection.content_type === "string" && ` · ${inspection.content_type}`}</dd></div>
       <div><dt className="inline font-semibold">Snapshots </dt><dd className="inline">{scope.snapshots}</dd></div>
+      <div><dt className="inline font-semibold">Kickoff timezone </dt><dd className="inline">{scope.kickoff_timezone && scope.kickoff_timezone_evidence
+        ? <>{scope.kickoff_timezone} · <a href={scope.kickoff_timezone_evidence.evidence_url} rel="noreferrer">{scope.kickoff_timezone_evidence.authority}</a></>
+        : "Not verified; local times are kept date-only"}</dd></div>
       <div><dt className="inline font-semibold">Last success </dt><dd className="inline">{when(scope.last_success_at)}</dd></div>
     </dl>
     <p className="text-sm">{scope.reason}</p>
@@ -151,6 +154,14 @@ async function ScopeDetail({ id }: { id: string }) {
         <ul className="grid gap-1 text-sm">{history.snapshots.map((item) => <li key={item.snapshot_id}>
           {when(item.acquired_at)} · {item.fixtures} fixtures, {item.results} results · {item.adapter} · sha256 {item.sha256.slice(0, 12)}… · {item.raw_path}
           {item.findings.length > 0 && ` · ${item.findings.length} findings`}</li>)}</ul>}
+    </details>
+    <details><summary className="min-h-11 cursor-pointer py-2">Extractions ({history.extractions.length})</summary>
+      {!history.extractions.length ? <p className="mf-muted">No extractions recorded yet.</p> :
+        <ul className="grid gap-1 text-sm">{history.extractions.map((item) => <li key={item.extraction_id}>
+          {when(item.extracted_at)} · {item.adapter} v{item.extraction_version} · {item.kickoff_timezone ?? "no verified timezone"} ·{" "}
+          {item.fixtures} fixtures ({item.exact_kickoffs} exact, {item.date_only_kickoffs} date-only), {item.results} results
+          {Object.keys(item.finding_counts).length > 0 && ` · ${Object.entries(item.finding_counts).map(([rule, count]) => `${rule.replace(/^MF_NORM_/, "")} ${count}`).join(", ")}`}
+          {" "}· snapshot <code>{item.snapshot_id.slice(0, 8)}</code></li>)}</ul>}
     </details>
     <details><summary className="min-h-11 cursor-pointer py-2">Runs ({history.runs.length})</summary>
       <ul className="grid gap-1 text-sm">{history.runs.map((run) => <li key={run.run_id}>
