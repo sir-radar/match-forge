@@ -113,7 +113,7 @@ migration-safety-check:
 
 lint-shell:
 	@bash -n .github/scripts/classify-changes.sh
-	@set -e; for script in scripts/bootstrap.sh scripts/doctor.sh scripts/integration.sh scripts/storage-integration.sh scripts/toolchain.sh scripts/code-intelligence.sh scripts/check-migrations-current.sh scripts/compose.sh scripts/compose-project.sh scripts/load-env.sh scripts/rehearse_pitr.sh scripts/prepare_release.sh scripts/start_release.sh scripts/release_service.sh scripts/run_release_agent.sh; do sh -n "$$script"; done
+	@set -e; for script in scripts/bootstrap.sh scripts/doctor.sh scripts/integration.sh scripts/storage-integration.sh scripts/toolchain.sh scripts/code-intelligence.sh scripts/check-migrations-current.sh scripts/compose.sh scripts/compose-project.sh scripts/load-env.sh scripts/rehearse_pitr.sh scripts/prepare_release.sh scripts/release_web_build.sh scripts/start_release.sh scripts/release_service.sh scripts/run_release_agent.sh; do sh -n "$$script"; done
 
 
 test: test-coverage test-native

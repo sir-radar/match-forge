@@ -10,6 +10,8 @@ if [ ! -d "$workspace/.local" ] || [ -L "$workspace/.local" ]; then
     echo "Runtime workspace must have a real .local directory." >&2
     exit 2
 fi
+# Helpers come from this script's own checkout, never the commit being built.
+helpers=$(cd "$(dirname "$0")" && pwd -P)
 # The release agent passes its Git mirror and the operating toolchain.
 source=${MATCHFORGE_RELEASE_SOURCE:-$(cd "$(dirname "$0")/.." && pwd -P)}
 tools=$(cd "${MATCHFORGE_RELEASE_TOOLS:-$source/.tools}" && pwd -P)
@@ -48,26 +50,90 @@ record_stage() {
 }
 record_stage checkout
 
-# Python creates bytecode on import. Compiling every installed dependency
-# ahead of time adds a full environment scan before a release can start.
-UV_COMPILE_BYTECODE=false uv sync --locked
-uv run --locked --no-sync python -c 'import scripts.manual_backup'
-record_stage python_environment
+# Python, Go and the web runtime dependencies build beside the Next.js build.
+# Each job records its own duration, so stages overlap in the profile. If any
+# step fails, the exit trap waits for the jobs, so nothing keeps writing into
+# a release the agent is about to set aside.
+#
+# Parallel stages raise peak memory. When the host is already short of memory
+# (#465 measured a 2,833 s build on a Mac with 26 GB of swap in use), the
+# stages run one after another instead.
+available_mb() {
+    if [ -r /proc/meminfo ]; then
+        awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo
+    else
+        vm_stat | awk '/page size of/ { size = $8 }
+            /^Pages (free|inactive|speculative):/ { gsub(/\./, "", $NF); pages += $NF }
+            END { print int(pages * size / 1048576) }'
+    fi
+}
+available=$(available_mb 2>/dev/null || echo 0)
+mode=PARALLEL
+if [ "${available:-0}" -lt "${MATCHFORGE_PREPARE_PARALLEL_MIN_MB:-6144}" ]; then
+    mode=SERIAL
+fi
+printf '%s\t%s\n' "$mode" "${available:-0}" > "$release/.local/preparation-mode"
+echo "Preparation stages: $mode (${available:-0} MB of memory available)."
+trap 'status=$?; wait; exit "$status"' EXIT
+in_background() {
+    name=$1
+    shift
+    (
+        begun=$(date +%s)
+        "$@" > "$release/.local/$name.log" 2>&1
+        printf '%s\t%s\n' "$name" "$(($(date +%s) - begun))" >> "$profile"
+    ) &
+}
+finish_background() {
+    [ -n "$2" ] || return 0
+    if wait "$2"; then result=0; else result=$?; fi
+    cat "$release/.local/$1.log"
+    rm -f "$release/.local/$1.log"
+    return "$result"
+}
+
+python_environment() {
+    # Python creates bytecode on import. Compiling every installed dependency
+    # ahead of time adds a full environment scan before a release can start.
+    UV_COMPILE_BYTECODE=false uv sync --locked
+    uv run --locked --no-sync python -c 'import scripts.manual_backup'
+}
+in_background python_environment python_environment
+python_job=$!
+if [ "$mode" = SERIAL ]; then
+    finish_background python_environment "$python_job"
+    python_job=
+fi
 
 # CI builds the Python distribution and Rust workspace when applicable.
 # The services run from the locked Python environment and the two Go binaries.
 built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-make build-go CODE_COMMIT_SHA="$commit" API_BUILD_VERSION="matchforge-$commit" API_BUILD_TIME="$built_at"
-record_stage go_build
-make web-install
-record_stage web_dependencies
-NEXT_PUBLIC_MATCHFORGE_BUILD_SHA="$commit" NEXT_PUBLIC_MATCHFORGE_BUILD_TIME="$built_at" make web-build
+in_background go_build make build-go CODE_COMMIT_SHA="$commit" \
+    API_BUILD_VERSION="matchforge-$commit" API_BUILD_TIME="$built_at"
+go_job=$!
+if [ "$mode" = SERIAL ]; then
+    finish_background go_build "$go_job"
+    go_job=
+fi
+# The release's own node_modules serve next start; the build uses its own.
+in_background web_runtime_dependencies make web-install
+web_job=$!
+if [ "$mode" = SERIAL ]; then
+    finish_background web_runtime_dependencies "$web_job"
+    web_job=
+fi
+
+# The persistent build directory keeps the webpack, SWC and TypeScript caches
+# warm across releases (see scripts/release_web_build.sh).
+MATCHFORGE_WEB_BUILD_STATUS="$release/.local/web-build-cache" \
+    NEXT_PUBLIC_MATCHFORGE_BUILD_TIME="$built_at" \
+    "$helpers/release_web_build.sh" "$commit" "$release" "$MATCHFORGE_CACHE_ROOT/web-build" \
+    "$release/web"
 record_stage next_build
-# The webpack, SWC and type-check caches serve only the build and would miss
-# in the next release anyway: webpack keys them to absolute paths, and each
-# release builds in its own directory. Keep .previewinfo and .rscinfo, which
-# hold this build's keys.
-rm -rf web/.next/cache/webpack web/.next/cache/swc web/.next/cache/.tsbuildinfo
+finish_background web_runtime_dependencies "$web_job"
+finish_background go_build "$go_job"
+finish_background python_environment "$python_job"
+record_stage background_wait
 
 test "$(cat web/.next/BUILD_ID)" = "$commit"
 dirty=$(git status --porcelain)

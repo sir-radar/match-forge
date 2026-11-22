@@ -12,6 +12,10 @@ times both paths of ``ResticBackups`` on the same Restic snapshot:
 Use ``--backup-gate`` to time the full verified backup gate with an attached
 copy destination, and separately time any deferred copy.
 
+Use ``--server-settings`` to time the staged parallel restore on a default
+PostgreSQL server against the bulk-load settings the rehearsal now uses
+(issue #465).
+
 It never connects to the operating database or services. Everything it creates
 (containers, Restic repository, staged files) is removed on exit, including
 after failures and interrupts.
@@ -35,6 +39,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
+from scripts import release_agent
 from scripts.release_agent import Config, Database, ResticBackups, ResticDestination, terminate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -211,11 +216,13 @@ def main() -> None:  # noqa: PLR0915 - one linear benchmark
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--backup-gate", action="store_true")
+    parser.add_argument("--server-settings", action="store_true")
+    parser.add_argument("--scratch-root", type=Path, default=ROOT / ".local")
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, terminate)
     restic_binary = ROOT / ".tools/bin/restic"
     source = f"matchforge-release-benchmark-{secrets.token_hex(4)}"
-    scratch = Path(tempfile.mkdtemp(prefix="release-benchmark-", dir=ROOT / ".local"))
+    scratch = Path(tempfile.mkdtemp(prefix="release-benchmark-", dir=args.scratch_root))
     result: dict[str, Any] = {"image": IMAGE, "tables": args.tables, "rows_per_table": args.rows}
     cleaner: ResticBackups | None = None
     try:
@@ -265,7 +272,14 @@ def main() -> None:  # noqa: PLR0915 - one linear benchmark
                 "dump_and_upload_seconds": round(time.monotonic() - started, 1),
             }
             observed = {"database_bytes": result["database_bytes"], "football_tables": args.tables}
-            for label, jobs in (("serial", 1), ("staged", args.jobs)):
+            tuned = release_agent.REHEARSAL_SERVER_SETTINGS
+            runs = (
+                (("default_server", args.jobs, ()), ("bulk_load_server", args.jobs, tuned))
+                if args.server_settings
+                else (("serial", 1, tuned), ("staged", args.jobs, tuned))
+            )
+            for label, jobs, settings in runs:
+                release_agent.REHEARSAL_SERVER_SETTINGS = settings
                 point: dict[str, Any] = {
                     "snapshot_id": snapshot, "filename": "p.dump", "sha256": digest, "bytes": size,
                     "applied_migrations": [MIGRATION], "timings": {},
@@ -279,9 +293,10 @@ def main() -> None:  # noqa: PLR0915 - one linear benchmark
                     "mode": rehearsal["mode"],
                     "jobs": rehearsal["jobs"],
                 }
+            before, after = (label for label, _, _ in runs)
             result["improvement_percent"] = round(
-                100 * (1 - result["staged"]["verify_and_rehearse_seconds"]
-                       / result["serial"]["verify_and_rehearse_seconds"]), 1,
+                100 * (1 - result[after]["verify_and_rehearse_seconds"]
+                       / result[before]["verify_and_rehearse_seconds"]), 1,
             )  # fmt: skip
         result["host"] = {
             "platform": platform.platform(),

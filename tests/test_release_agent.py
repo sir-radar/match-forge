@@ -31,12 +31,14 @@ from scripts.release_agent import (
     GitHubCLI,
     PostgresDatabase,
     Retry,
+    ScriptBuilder,
     check_outcome,
     launchd_jobs,
     load_environment,
     wal_rate,
     write_private,
 )
+from scripts.release_environment import fingerprint
 from scripts.release_schema_guard import problem
 
 ADDITIVE = (
@@ -143,6 +145,7 @@ class FakeBuilder:
         digest = hashlib.sha256(sha.encode()).hexdigest()
         (release / ".build/sha256").write_text(f"{digest}  .build/bin/football-api\n")
         (release / ".build/preparation.tsv").write_text("checkout\t1\nnext_build\t42\n")
+        (release / ".build/web-build-cache").write_text("WARM\n")
         return release
 
 
@@ -228,10 +231,22 @@ class FakeServices:
 class FakeBackups:
     def __init__(self) -> None:
         self.available = True
+        self.phases: list[str] = []
+        self.on_phase: Callable[[str], None] = lambda _: None
         self.created: list[tuple[str, str]] = []
         self.maintained: list[bool] = []
 
-    def create(self, record: dict[str, Any], requirement: str) -> dict[str, Any]:
+    def create(
+        self,
+        record: dict[str, Any],
+        requirement: str,
+        kind: str = "RELEASE",
+        progress: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
+        for phase in self.phases:
+            assert progress is not None
+            progress(phase)
+            self.on_phase(phase)
         if not self.available:
             raise Block(
                 "No independent backup destination is available (ntc: DISCONNECTED)."
@@ -338,6 +353,7 @@ def test_merge_releases_automatically_and_reports_the_running_commit(
     assert record["build_preparation"] == {
         "reused": False,
         "stages_seconds": {"checkout": 1, "next_build": 42},
+        "web_build_cache": "WARM",
     }
     assert record["gates"] == {
         "ci": "PASS",
@@ -476,6 +492,31 @@ def test_reselects_after_prepare_and_backs_up_only_the_combined_target(
         middle,
         target,
     ]
+
+
+def test_prepared_code_only_release_deploys_before_a_merge_that_arrived_during_its_build(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#465: a newer merge no longer discards a finished build at DEPLOY; it follows."""
+    first = harness.merge({"web/app/page.tsx": "export default null\n"})
+    prepare = harness.builder.prepare
+    later = []
+
+    def merge_during_prepare(sha: str, log: Path, env: dict[str, str]) -> Path:
+        if sha == first:
+            later.append(harness.merge({"go/api/example.go": "package example\n"}))
+        return prepare(sha, log, env)
+
+    monkeypatch.setattr(harness.builder, "prepare", merge_during_prepare)
+    state = harness.cycle()
+    (newer,) = later
+    assert harness.record(first)["state"] == "SUCCEEDED"
+    assert "NEWER_MERGE_FOLLOWS" in [e["event"] for e in harness.record(first)["events"]]
+    assert [m["sha"] for m in harness.record(first)["included_merges"]] == [first]
+    # Each commit is built once; the newer merge deploys right after.
+    assert harness.builder.calls == [harness.origin.baseline, first, newer]
+    assert state["running"]["sha"] == newer
+    assert [m["sha"] for m in harness.record(newer)["included_merges"]] == [newer]
 
 
 def test_reselects_before_backup_when_known_head_is_verified_during_prepare(
@@ -855,7 +896,7 @@ def test_cutover_github_outage_keeps_migration_writers_serving(
     sha = harness.merge({"infrastructure/migrations/202611200100_example.sql": INCOMPATIBLE})
     original = harness.backups.create
 
-    def backup_then_outage(record: dict[str, Any], requirement: str) -> dict[str, Any]:
+    def backup_then_outage(record: dict[str, Any], requirement: str, **_: Any) -> dict[str, Any]:
         point = original(record, requirement)
         harness.github.available = False
         return point
@@ -1815,3 +1856,90 @@ def test_active_operation_checkpoint_does_not_delay_compatible_deployment(harnes
     assert harness.state()["running"]["sha"] == migration
     assert harness.record(first)["rollout_state"] == "ROLLOUT_COMPLETE"
     assert harness.state()["operations"][operation["id"]]["merge_sha"] == first
+
+
+def test_backup_gate_records_each_measured_phase(harness: Harness) -> None:
+    """Issue #465: a long gate shows its phase and phase times, never an estimate."""
+    harness.backups.phases = ["CLEANUP", "DUMP_AND_UPLOAD", "CHECKSUM_READ", "RETENTION"]
+    seen: list[dict[str, Any]] = []
+
+    def advance(phase: str) -> None:
+        # The open phase is saved for services-status and Admin while it runs.
+        record = next(r for r in harness.state()["releases"] if r["state"] == "BACKING_UP")
+        seen.append(record["backup_progress"])
+        spent = {"DUMP_AND_UPLOAD": 300, "CHECKSUM_READ": 90}.get(phase, 5)
+        harness.now += timedelta(seconds=spent)
+
+    harness.backups.on_phase = advance
+    path = "infrastructure/migrations/202611200100_example.sql"
+    sha = harness.merge({path: declared_migration("BEHAVIOR_CHANGE", TRIGGER)})
+    harness.cycle()
+    assert [s["phase"] for s in seen] == harness.backups.phases
+    assert seen[1]["completed"] == [{"phase": "CLEANUP", "seconds": 5.0}]
+    progress = harness.record(sha)["backup_progress"]
+    assert progress["phase"] is None and progress["finished_at"]
+    assert progress["completed"] == [
+        {"phase": "CLEANUP", "seconds": 5.0},
+        {"phase": "DUMP_AND_UPLOAD", "seconds": 300.0},
+        {"phase": "CHECKSUM_READ", "seconds": 90.0},
+        {"phase": "RETENTION", "seconds": 5.0},
+    ]
+    assert "backup_progress_interrupted" not in harness.record(sha)
+
+
+def test_interrupted_backup_phase_is_kept_beside_the_retry(harness: Harness) -> None:
+    harness.backups.phases = ["CLEANUP", "DUMP_AND_UPLOAD"]
+    failures = iter([True, False, False])
+
+    def fail_once(phase: str) -> None:
+        if phase == "DUMP_AND_UPLOAD" and next(failures):
+            raise Retry("The release database dump or encrypted upload failed.")
+
+    harness.backups.on_phase = fail_once
+    path = "infrastructure/migrations/202611200100_example.sql"
+    sha = harness.merge({path: declared_migration("BEHAVIOR_CHANGE", TRIGGER)})
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BACKING_UP" and record["next_attempt_at"]
+    assert record["backup_progress"]["phase"] == "DUMP_AND_UPLOAD"
+    harness.now += timedelta(seconds=harness.config.retry_seconds)
+    assert harness.cycle()["running"]["sha"] == sha
+    record = harness.record(sha)
+    assert record["backup_progress_interrupted"]["phase"] == "DUMP_AND_UPLOAD"
+    assert record["backup_progress"]["finished_at"]
+
+
+def test_code_only_release_never_opens_the_backup_gate(harness: Harness) -> None:
+    harness.backups.phases = ["CLEANUP"]
+    sha = harness.merge({"web/components/example.tsx": "export const example = 1;\n"})
+    assert harness.cycle()["running"]["sha"] == sha
+    record = harness.record(sha)
+    assert harness.backups.created == []
+    assert record["gates"]["backup"] == "NOT_REQUIRED"
+    assert "backup_progress" not in record
+
+
+def test_script_builder_passes_the_build_fingerprint_to_the_web_cache(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, str] = {}
+
+    class Finished:
+        def __init__(self, *_: object, env: dict[str, str], **__: object) -> None:
+            seen.update(env)
+
+        def __enter__(self) -> Finished:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def wait(self, timeout: float) -> int:
+            return 0
+
+    monkeypatch.setattr(subprocess, "Popen", Finished)
+    builder = ScriptBuilder(harness.config, harness.config.state_dir / "mirror.git")
+    log = harness.config.state_dir / "build.log"
+    builder.prepare("a" * 40, log, {"NEXT_PUBLIC_EXAMPLE": "one"})
+    assert seen["MATCHFORGE_BUILD_FINGERPRINT"] == fingerprint({"NEXT_PUBLIC_EXAMPLE": "one"})
+    assert seen["NEXT_PUBLIC_EXAMPLE"] == "one"

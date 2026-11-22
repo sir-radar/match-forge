@@ -85,6 +85,8 @@ BUILD_CACHES = {
     "go-build": "go-cache",
     "go-modules": "go-mod-cache",
     "cargo-target": "cargo-target",
+    # Persistent Next.js build directory: its dependencies and compiler caches.
+    "next-build": "web-build",
 }
 BUILD_CACHE_REQUEST = "requests/build-cache-prune.json"
 # Pull requests whose merge runs in a verified release. Storage cleanup reads it
@@ -95,6 +97,32 @@ BUILD_CACHE_SAMPLE_SECONDS = 600
 RETRY_TOKEN = re.compile(r"[0-9a-f]{32}")
 GATES = ("ci", "backup", "migration", "service", "recovery")
 RESTORE_EFFECTS = {"DATA_MUTATION", "DESTRUCTIVE"}
+# The rehearsal server is thrown away after one restore, so it is tuned for a
+# bulk load (PostgreSQL manual, "Populating a Database" and "Non-Durable
+# Settings"): no fsync or full-page images, minimal WAL and few checkpoints.
+# Memory settings stay at their defaults: a measured 256 MB
+# maintenance_work_mem slowed the staged rehearsal. What it proves is unchanged:
+# pg_restore --exit-on-error must load every object of the verified archive,
+# and the table count and Goose ledger must match the operating database.
+REHEARSAL_SERVER_SETTINGS = tuple(
+    argument
+    for setting in (
+        "fsync=off",
+        "synchronous_commit=off",
+        "full_page_writes=off",
+        "wal_level=minimal",
+        "max_wal_senders=0",
+        "archive_mode=off",
+        "max_wal_size=4GB",
+        "checkpoint_timeout=1h",
+        "autovacuum=off",
+    )
+    for argument in ("-c", setting)
+)
+# Parallel index builds use dynamic shared memory; Docker's default is 64 MB.
+REHEARSAL_SHM = "1g"
+# WAL the rehearsal server may keep between checkpoints (max_wal_size).
+REHEARSAL_WAL_BYTES = 4 * 1024**3
 
 
 class Retry(Exception):
@@ -614,6 +642,8 @@ class ScriptBuilder:
                     **build_env,
                     "MATCHFORGE_RELEASE_SOURCE": str(self.mirror),
                     "MATCHFORGE_RELEASE_TOOLS": str(self.config.workspace / ".tools"),
+                    # A change to the build variables starts the web build cold.
+                    "MATCHFORGE_BUILD_FINGERPRINT": fingerprint(build_env),
                 },
             ) as process,
         ):
@@ -768,7 +798,13 @@ class CommandServices:
 
 
 class Backups(Protocol):
-    def create(self, record: dict[str, Any], requirement: str) -> dict[str, Any]: ...
+    def create(
+        self,
+        record: dict[str, Any],
+        requirement: str,
+        kind: str = "RELEASE",
+        progress: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]: ...
     def maintain(self, idle: bool, publish: Callable[[dict[str, Any]], None]) -> dict[str, Any]: ...
 
 
@@ -1049,10 +1085,21 @@ class ResticBackups:
     # -- points --------------------------------------------------------------
 
     def create(
-        self, record: dict[str, Any], requirement: str, kind: str = "RELEASE"
+        self,
+        record: dict[str, Any],
+        requirement: str,
+        kind: str = "RELEASE",
+        progress: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
+        """Capture, verify and (when required) rehearse one point.
+
+        ``progress`` is called with each phase name as it starts, so a long
+        gate shows where it is instead of only BACKING_UP.
+        """
+        phase = progress or (lambda _: None)
         target, skipped = self.available()
         started = time.monotonic()
+        phase("CLEANUP")
         self.clean_up(target)
         timings: dict[str, Any] = {"cleanup_seconds": elapsed(started)}
         observed = self.database.observe()
@@ -1066,6 +1113,7 @@ class ResticBackups:
         applied = self.database.applied()
         captured_at = utcnow()
         started = time.monotonic()
+        phase("DUMP_AND_UPLOAD")
         digest, size, snapshot = self.capture(target, database, filename, record["release_id"])
         timings["dump_and_upload_seconds"] = elapsed(started)
         point = {
@@ -1104,9 +1152,10 @@ class ResticBackups:
             point["protects_against"] = list(LOCAL_PROTECTS_AGAINST)
             point["does_not_protect_against"] = list(LOCAL_DOES_NOT_PROTECT_AGAINST)
         if requirement == "VERIFIED_RESTORE":
-            point["restore_rehearsal"] = self.verify_and_rehearse(target, point, observed)
+            point["restore_rehearsal"] = self.verify_and_rehearse(target, point, observed, phase)
         else:
             started = time.monotonic()
+            phase("CHECKSUM_READ")
             point["toc_entries"] = self.verify(target, snapshot, filename, digest)
             point["verified_at"] = iso(utcnow())
             timings["checksum_read_seconds"] = elapsed(started)
@@ -1116,6 +1165,7 @@ class ResticBackups:
         catalog["points"].append({**point, "release_id": record["release_id"], "copies": {}})
         self.save_catalog(catalog)
         started = time.monotonic()
+        phase("RETENTION")
         try:
             point["retention_result"] = self.apply_retention(target, {snapshot})
         except Block as reason:
@@ -1220,7 +1270,11 @@ class ResticBackups:
         return plan | {"mode": "STAGED_PARALLEL", "reason": None}
 
     def verify_and_rehearse(
-        self, target: ResticDestination, point: dict[str, Any], observed: dict[str, Any]
+        self,
+        target: ResticDestination,
+        point: dict[str, Any],
+        observed: dict[str, Any],
+        phase: Callable[[str], None] = lambda _: None,
     ) -> dict[str, Any]:
         """Verify the stored point and rehearse its restore, reading Restic once if possible.
 
@@ -1235,12 +1289,15 @@ class ResticBackups:
             staged = self.staging_dir / f"stage-{secrets.token_hex(8)}.dump"
             try:
                 started = time.monotonic()
+                phase("STAGE_AND_CHECKSUM")
                 self.stage(target, point, staged)
                 timings["stage_and_checksum_seconds"] = elapsed(started)
                 started = time.monotonic()
+                phase("ARCHIVE_LIST")
                 point["toc_entries"] = self.list_archive(staged)
                 timings["archive_list_seconds"] = elapsed(started)
                 point["verified_at"] = iso(utcnow())
+                phase("RESTORE_REHEARSAL")
                 rehearsal = self.rehearse(
                     target, point, observed, archive=staged, jobs=plan["jobs"]
                 )
@@ -1252,11 +1309,13 @@ class ResticBackups:
                 )
         else:
             started = time.monotonic()
+            phase("CHECKSUM_READ")
             point["toc_entries"] = self.verify(
                 target, point["snapshot_id"], point["filename"], point["sha256"]
             )
             point["verified_at"] = iso(utcnow())
             timings["checksum_read_seconds"] = elapsed(started)
+            phase("RESTORE_REHEARSAL")
             rehearsal = self.rehearse(target, point, observed)
         timings["restore_seconds"] = rehearsal["duration_seconds"]
         return rehearsal
@@ -1612,6 +1671,7 @@ class ResticBackups:
                 raise Retry(f"{fallback} Serial fallback failed: {serial_error}") from serial_error
         return {
             "status": "PASS",
+            "server_settings": "DISPOSABLE_BULK_LOAD",
             "football_tables": tables,
             "applied_migrations_match": True,
             "duration_seconds": elapsed(started),
@@ -1659,7 +1719,10 @@ class ResticBackups:
                     "POSTGRES_DB=postgres",
                     "-e",
                     f"POSTGRES_PASSWORD={secrets.token_hex(16)}",
+                    "--shm-size",
+                    REHEARSAL_SHM,
                     image,
+                    *REHEARSAL_SERVER_SETTINGS,
                 ],
                 capture_output=True,
                 timeout=120,
@@ -1684,10 +1747,11 @@ class ResticBackups:
             else:
                 raise Retry("The isolated restore database did not become ready.")
             free = container_free_bytes(name)
-            if free is not None and free < int(observed["database_bytes"]):
+            needed = int(observed["database_bytes"]) + REHEARSAL_WAL_BYTES
+            if free is not None and free < needed:
                 raise Retry(
                     f"Docker has {free} bytes free for the isolated restore;"
-                    f" the database needs {observed['database_bytes']}."
+                    f" the database and its WAL need {needed}."
                 )
             restore = [
                 "pg_restore",
@@ -2647,7 +2711,18 @@ class Agent:
             self.event(record, "RETRY_REJECTED", reason)
         self.save()
 
-    def refresh_target(self, record: dict[str, Any]) -> list[dict[str, Any]]:
+    def refresh_target(
+        self, record: dict[str, Any], *, deploy_prepared: bool = False
+    ) -> list[dict[str, Any]]:
+        """Recheck the merge sequence; move to a newer verified target when one exists.
+
+        ``deploy_prepared`` keeps a built and assessed code-only release when a
+        newer merge arrives during its build (#465): the newer merge follows in
+        the next deployment instead of discarding a finished build, which a
+        steady stream of merges could otherwise repeat indefinitely. Before a
+        backup or migration the agent still moves to the newest target, so one
+        recovery point covers the combined release.
+        """
         try:
             commits = self.fetch_commits()
             prefix = self.verified_prefix(commits)
@@ -2656,6 +2731,14 @@ class Agent:
             record.update(state="BLOCKED", blocked_reason=str(reason))
             raise CIWait from reason
         if target is not None and target is not record:
+            eligible = set(self.eligible_commits(commits))
+            if deploy_prepared and record["sha"] in eligible and any(r is record for r in prefix):
+                self.event(
+                    record,
+                    "NEWER_MERGE_FOLLOWS",
+                    f"Deploying this prepared release; {target['sha'][:12]} follows next.",
+                )
+                return prefix
             raise Reselect(target)
         if target is None:
             raise CIWait
@@ -2831,6 +2914,23 @@ class Agent:
         return check.returncode == 0
 
     @staticmethod
+    def web_build_cache(release: Path) -> str | None:
+        """WARM, COLD or RESET (a warm build failed and was redone cold)."""
+        with contextlib.suppress(OSError):
+            value = (release / ".build/web-build-cache").read_text().strip()
+            return value if value in {"WARM", "COLD", "RESET"} else None
+        return None
+
+    @staticmethod
+    def preparation_mode(release: Path) -> dict[str, Any]:
+        """PARALLEL or SERIAL stages, and the memory available when the build chose."""
+        with contextlib.suppress(OSError, ValueError):
+            mode, available = (release / ".build/preparation-mode").read_text().split()
+            if mode in {"PARALLEL", "SERIAL"}:
+                return {"stage_mode": mode, "available_memory_mb": int(available)}
+        return {}
+
+    @staticmethod
     def preparation_timings(release: Path) -> dict[str, int]:
         path = release / ".build/preparation.tsv"
         with contextlib.suppress(OSError, ValueError):
@@ -2974,6 +3074,8 @@ class Agent:
         record["build_preparation"] = {
             "reused": reused,
             "stages_seconds": self.preparation_timings(release),
+            "web_build_cache": self.web_build_cache(release),
+            **self.preparation_mode(release),
         }
         action = "Reused the build for" if reused else "Built"
         self.event(record, "PREPARED", f"{action} {sha} with verified checksums.")
@@ -3088,16 +3190,46 @@ class Agent:
             with resource_lock(self.config.state_dir, "release-backups") as acquired:
                 if not acquired:
                     raise Block("Waiting for an operation recovery point to finish.")
-                record["backup_point"] = self.backups.create(record, requirement)
+                record["backup_point"] = self.backups.create(
+                    record, requirement, progress=lambda name: self.backup_phase(record, name)
+                )
         except Block:
             record["gates"]["backup"] = "BLOCKED"
             raise
+        self.backup_phase(record, None)
         record["gates"]["backup"] = "PASS"
         point = record["backup_point"]
         detail = f"Release point {point['snapshot_id'][:12]} verified."
         if fallback := (point.get("restore_rehearsal") or {}).get("fallback"):
             detail += f" {fallback} Rehearsal passed with a fresh serial restore."
         self.event(record, "BACKUP_VERIFIED", detail)
+
+    def backup_phase(self, record: dict[str, Any], name: str | None) -> None:
+        """Record which phase of the backup gate is running, and how long each took.
+
+        Only measured times are kept; there is no estimate of what remains.
+        ``None`` closes the gate. A progress record that never closed belonged
+        to an attempt that failed or was interrupted, and is kept beside the
+        new one so the retry cause stays visible.
+        """
+        now = self.clock()
+        progress = record.get("backup_progress")
+        if progress is not None and (progress.get("finished_at") or name == "CLEANUP"):
+            if not progress.get("finished_at"):
+                record["backup_progress_interrupted"] = progress
+            progress = None
+        if progress is None:
+            if name is None:
+                return
+            progress = {"started_at": iso(now), "phase": None, "completed": []}
+            record["backup_progress"] = progress
+        if progress["phase"]:
+            spent = (now - parse_time(progress["phase_started_at"])).total_seconds()
+            progress["completed"].append({"phase": progress["phase"], "seconds": round(spent, 1)})
+        progress.update(phase=name, phase_started_at=iso(now) if name else None)
+        if name is None:
+            progress["finished_at"] = iso(now)
+        self.save()
 
     def step_migrate(self, record: dict[str, Any]) -> None:
         added = record.get("added_migrations", [])
@@ -3211,7 +3343,7 @@ class Agent:
             )
         ):
             self.check_runtime(record)
-            self.begin_deployment(record, self.refresh_target(record))
+            self.begin_deployment(record, self.refresh_target(record, deploy_prepared=True))
         # A cutover stopped before #448 resumes under the owner-merge authorization.
         if (
             ci_source(record) != "owner_manual_merge"

@@ -14,9 +14,17 @@ const BUILD_STAGES = [
   ["python_environment", "Python environment"],
   ["go_build", "Go build"],
   ["web_dependencies", "Web dependencies"],
+  ["web_runtime_dependencies", "Web runtime dependencies"],
   ["next_build", "Next.js build"],
+  ["background_wait", "Waiting for parallel stages"],
   ["artifact_checks", "Artifact checks"],
 ] as const;
+const BACKUP_PHASES: Record<string, string> = {
+  CLEANUP: "Stale resource cleanup", DUMP_AND_UPLOAD: "Dump and encrypted upload", CHECKSUM_READ: "Checksum read-back",
+  STAGE_AND_CHECKSUM: "Checksum read-back and staging", ARCHIVE_LIST: "Archive listing", RESTORE_REHEARSAL: "Restore rehearsal",
+  RETENTION: "Retention",
+};
+const backupPhaseLabel = (phase: string) => BACKUP_PHASES[phase] ?? phase;
 const ACTIVE = new Set(["PENDING", "WAITING_CI", "CI_PENDING", "RETRYING", "PREPARING", "ASSESSING", "BACKING_UP", "MIGRATING", "DEPLOYING", "VERIFYING", "BLOCKED", "BLOCKED_ENVIRONMENT"]);
 
 export function ReleaseAdmin({ page = 1, initial, initialError = null, createSource, requestPrune = requestBuildCachePrune }: { page?: number; initial: ReleaseView | null; initialError?: string | null; createSource?: Parameters<typeof watchReleases>[3]; requestPrune?: typeof requestBuildCachePrune }) {
@@ -29,7 +37,7 @@ export function ReleaseAdmin({ page = 1, initial, initialError = null, createSou
     {view && !view.installed && <section className={panel}><h2>Automated releases not installed</h2><p>{view.message ?? "Complete the one-time release agent setup."}</p></section>}
     {view?.installed && <>
       <RunningVersion view={view} />
-      <ActiveOperations operations={view.active_operations} />
+      <ActiveOperations operations={view.active_operations} worker={view.operation_worker} />
       {view.queue && <DeploymentQueue view={view} />}
       {candidate && ACTIVE.has(candidate.state) && <ActiveRelease record={candidate} />}
       {view.latest_merged && <ReleaseDetail record={view.latest_merged} />}
@@ -41,10 +49,17 @@ export function ReleaseAdmin({ page = 1, initial, initialError = null, createSou
   </div>;
 }
 
-function ActiveOperations({ operations }: { operations?: ReleaseOperation[] }) {
+const WORKER_LABELS = { NOT_STARTED: "not started", RUNNING: "running", WAITING: "waiting", BACKING_OFF: "backing off after a failure", STOPPED: "stopped" } as const;
+
+function ActiveOperations({ operations, worker }: { operations?: ReleaseOperation[]; worker?: ReleaseView["operation_worker"] }) {
   if (!operations?.length) return null;
   return <section className={panel} aria-labelledby="active-release-operations">
     <h2 id="active-release-operations">Outstanding post-deployment operations</h2>
+    <p role="status">{worker
+      ? `Operation worker: ${worker.stale ? "no report since" : WORKER_LABELS[worker.worker] + ", checked"} ${date(worker.checked_at)}. ${worker.reason}` +
+        (worker.last_exit_at ? ` Last run ended ${date(worker.last_exit_at)} with status ${worker.last_exit_status}.` : "") +
+        (worker.next_start_at && worker.worker !== "RUNNING" ? ` Next run ${date(worker.next_start_at)}.` : "")
+      : "Operation worker: no report yet."}</p>
     <ul className="space-y-3">{operations.map((operation) =>
       <li key={operation.id}><OperationDetails operation={operation} allowRetry /></li>)}</ul>
   </section>;
@@ -164,6 +179,7 @@ function ActiveRelease({ record }: { record: ReleaseRecord }) {
     <h2 id="release-active">Release in progress: {shortSha(record.sha)}</h2>
     <p role="status">{statusLabel(record)} · {stepLabel(record.state === "CI_PENDING" ? "CI" : record.step)}{record.blocked_reason ? ` — ${record.blocked_reason}` : ""}</p>
     {record.step_started_at && <p>Stage started {date(record.step_started_at)}.</p>}
+    {record.backup_progress && !record.backup_progress.finished_at && <BackupProgress progress={record.backup_progress} />}
     {record.state === "BLOCKED_ENVIRONMENT" && <p>Deployment is paused while the previous release keeps serving.</p>}
     {record.next_attempt_at && <p>Automatic retry {record.attempts} scheduled for {date(record.next_attempt_at)}.</p>}
     <GateList record={record} />
@@ -319,11 +335,20 @@ function BackupTimeline({ point }: { point: ReleaseBackupPoint }) {
   </div>;
 }
 
+function BackupProgress({ progress }: { progress: NonNullable<ReleaseRecord["backup_progress"]> }) {
+  return <div>
+    {progress.phase && <p>Backup phase: {backupPhaseLabel(progress.phase)} since {date(progress.phase_started_at)}.</p>}
+    {progress.completed.length > 0 && <p>Finished: {progress.completed.map((done) => `${backupPhaseLabel(done.phase)} ${seconds(done.seconds)}`).join(" · ")}</p>}
+  </div>;
+}
+
 function BuildPreparation({ preparation }: { preparation: NonNullable<ReleaseRecord["build_preparation"]> }) {
   const stages = BUILD_STAGES.filter(([key]) => preparation.stages_seconds[key] !== undefined);
   return <div>
     <h3>Build preparation</h3>
-    <p>{preparation.reused ? "Reused a verified build for this commit." : "Built for this commit."}</p>
+    <p>{preparation.reused ? "Reused a verified build for this commit." : "Built for this commit."}
+      {preparation.web_build_cache && ` Next.js cache: ${{ WARM: "warm", COLD: "cold", RESET: "warm build failed, rebuilt cold" }[preparation.web_build_cache]}.`}
+      {preparation.stage_mode === "SERIAL" && ` Stages ran one at a time: ${preparation.available_memory_mb ?? "?"} MB of memory was available.`}</p>
     {stages.length > 0 && <>
       {preparation.reused && <p>Timings from the original build.</p>}
       <dl className="grid gap-2 sm:grid-cols-2">

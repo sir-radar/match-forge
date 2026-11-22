@@ -18,7 +18,7 @@ export type ReleaseBackupTimings = {
 };
 export type ReleaseBackupPoint = {
   destination: string; snapshot_id: string; scope: string; scope_note: string; captured_at: string; verified_at: string; bytes?: number; toc_entries?: number;
-  restore_rehearsal: { status: string; duration_seconds: number; mode?: string; jobs?: number; fallback?: string | null } | null;
+  restore_rehearsal: { status: string; duration_seconds: number; mode?: string; jobs?: number; fallback?: string | null; server_settings?: string } | null;
   timings?: ReleaseBackupTimings;
 };
 type RestoreSample = { sha: string; bytes: number; seconds: number; mode?: string };
@@ -33,6 +33,8 @@ type IncludedMerge = { sha: string; pull_request: ReleasePull; ci_workflow: Rele
 
 const OPERATION_LABELS = {
   NOT_REQUIRED: "Not required", PENDING: "Pending", WAITING_FOR_PREREQUISITES: "Waiting for prerequisites",
+  AWAITING_WORKER: "Awaiting the operation worker", WAITING_FOR_CUTOVER: "Waiting for release cutover",
+  WAITING_FOR_RESOURCES: "Waiting for an idle host",
   WAITING_FOR_APPROVAL: "Waiting for owner approval", RUNNING: "Running", RETRY_SCHEDULED: "Retry scheduled",
   COMPLETED: "Completed", FAILED: "Failed", BLOCKED: "Blocked", CANCELLED: "Cancelled", SUPERSEDED: "Superseded",
 } as const;
@@ -60,7 +62,9 @@ export type ReleaseRecord = {
   migration_effects?: Record<string, ReleaseMigrationEffect | null>; migration_analysis?: Record<string, ReleaseMigrationAnalysis | null>;
   outcome?: string; blocked_reason?: string | null; ci_detail?: string;
   environment?: ReleaseEnvironment | null; timings?: Record<string, number>; duration_seconds?: number;
-  build_preparation?: { reused: boolean; stages_seconds: Record<string, number> };
+  build_preparation?: { reused: boolean; stages_seconds: Record<string, number>; web_build_cache?: "WARM" | "COLD" | "RESET" | null;
+    stage_mode?: "PARALLEL" | "SERIAL"; available_memory_mb?: number };
+  backup_progress?: ReleaseBackupProgress; backup_progress_interrupted?: ReleaseBackupProgress;
   pull_request?: ReleasePull | null; migration_version?: number | null;
   backup_point?: ReleaseBackupPoint | null; restore_comparison?: RestoreComparison;
   ci_workflow?: ReleaseCI;
@@ -75,8 +79,19 @@ export type ReleaseBackupDestination = {
   last_integrity_check_at?: string | null; repository_bytes?: number; free_bytes?: number; max_repository_bytes?: number; min_free_bytes?: number;
   keep_last?: number; keep_daily?: number; keep_weekly?: number; protects_against?: string[]; does_not_protect_against?: string[];
 };
+// Issue #465: the supervisor's record of the operation worker, current even during a long build.
+export type ReleaseOperationWorker = {
+  checked_at: string; worker: "NOT_STARTED" | "RUNNING" | "WAITING" | "BACKING_OFF" | "STOPPED";
+  worker_pid: number | null; started_at: string | null; last_exit_at: string | null; last_exit_status: number | null;
+  consecutive_failures: number; next_start_at: string | null; reason: string; stale: boolean;
+};
+// Issue #465: the backup gate's running phase and measured phase times; no estimate of what remains.
+export type ReleaseBackupProgress = {
+  started_at: string; phase: string | null; phase_started_at: string | null;
+  completed: { phase: string; seconds: number }[]; finished_at?: string;
+};
 export type ReleaseBackups = { observed_at: string; activity: string; message: string; destinations: ReleaseBackupDestination[]; copies?: Record<string, string> };
-export type BuildCacheName = "uv" | "go-build" | "go-modules" | "cargo-target";
+export type BuildCacheName = "uv" | "go-build" | "go-modules" | "cargo-target" | "next-build";
 export type BuildCacheRequest = { request_id: string; requested_at: string; caches: BuildCacheName[]; waiting_for?: string };
 export type ReleaseBuildCache = {
   root: string; observed_at: string; entries: { name: BuildCacheName; bytes: number }[];
@@ -84,13 +99,14 @@ export type ReleaseBuildCache = {
   last_prune?: BuildCacheRequest & { status: string; detail: string; cleared: BuildCacheName[]; freed_bytes: number; started_at: string; finished_at: string };
 };
 export const BUILD_CACHE_LABELS: Record<BuildCacheName, string> = {
-  uv: "Python packages (uv)", "go-build": "Go build cache", "go-modules": "Go modules", "cargo-target": "Rust build output (Cargo)",
+  uv: "Python packages (uv)", "go-build": "Go build cache", "go-modules": "Go modules", "cargo-target": "Rust build output (Cargo)", "next-build": "Next.js build cache",
 };
 export type ReleaseView = {
   installed: boolean; message?: string; updated_at?: string; serving_commit: string; serving_matches: boolean;
   running: ReleaseRunning | null; previous: ReleaseRunning | null; latest_merged: ReleaseRecord | null;
   releases: ReleaseRecord[];
   active_operations?: ReleaseOperation[];
+  operation_worker?: ReleaseOperationWorker;
   pagination: Pagination;
   agent: { last_cycle_at: string; remote: string; message: string; health: string; activity?: string };
   queue?: {
@@ -149,7 +165,31 @@ function isCIWorkflow(value: unknown): boolean {
 
 function isBuildPreparation(value: unknown): boolean {
   return isObject(value) && typeof value.reused === "boolean" && isObject(value.stages_seconds) &&
-    Object.values(value.stages_seconds).every((seconds) => typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0);
+    Object.values(value.stages_seconds).every((seconds) => typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0) &&
+    (value.web_build_cache === undefined || value.web_build_cache === null ||
+      ["WARM", "COLD", "RESET"].includes(value.web_build_cache as string)) &&
+    (value.stage_mode === undefined || value.stage_mode === "PARALLEL" || value.stage_mode === "SERIAL") &&
+    (value.available_memory_mb === undefined || typeof value.available_memory_mb === "number" && Number.isFinite(value.available_memory_mb));
+}
+
+function isOperationWorker(value: unknown): boolean {
+  const nullableString = (item: unknown) => item === null || typeof item === "string";
+  const nullableNumber = (item: unknown) => item === null || typeof item === "number" && Number.isInteger(item);
+  return isObject(value) && typeof value.checked_at === "string" && typeof value.reason === "string" &&
+    typeof value.stale === "boolean" &&
+    ["NOT_STARTED", "RUNNING", "WAITING", "BACKING_OFF", "STOPPED"].includes(value.worker as string) &&
+    nullableNumber(value.worker_pid) && nullableNumber(value.last_exit_status) &&
+    typeof value.consecutive_failures === "number" && Number.isInteger(value.consecutive_failures) && value.consecutive_failures >= 0 &&
+    [value.started_at, value.last_exit_at, value.next_start_at].every(nullableString);
+}
+
+function isBackupProgress(value: unknown): boolean {
+  return isObject(value) && typeof value.started_at === "string" &&
+    (value.phase === null || typeof value.phase === "string") &&
+    (value.phase_started_at === null || typeof value.phase_started_at === "string") &&
+    isOptionalString(value.finished_at) && Array.isArray(value.completed) &&
+    value.completed.every((done) => isObject(done) && typeof done.phase === "string" &&
+      typeof done.seconds === "number" && Number.isFinite(done.seconds) && done.seconds >= 0);
 }
 
 function isIncludedMerge(value: unknown): boolean {
@@ -209,6 +249,10 @@ function record(value: unknown): ReleaseRecord {
   if (value.build_preparation !== undefined && !isBuildPreparation(value.build_preparation)) {
     throw new ContractError("Invalid build preparation");
   }
+  if (value.backup_progress !== undefined && !isBackupProgress(value.backup_progress) ||
+      value.backup_progress_interrupted !== undefined && !isBackupProgress(value.backup_progress_interrupted)) {
+    throw new ContractError("Invalid backup progress");
+  }
   if (!hasValidQueueEvidence(value)) {
     throw new ContractError("Invalid release queue evidence");
   }
@@ -255,6 +299,9 @@ export function parseReleaseView(value: unknown): ReleaseView {
     throw new ContractError("Invalid backup copy status");
   }
   if (!validOperations(value.active_operations)) throw new ContractError("Invalid release operations");
+  if (value.operation_worker !== undefined && !isOperationWorker(value.operation_worker)) {
+    throw new ContractError("Invalid operation worker status");
+  }
   const releases = value.releases.map(record);
   const pagination = parsePagination(value.pagination);
   const first = (pagination.page - 1) * pagination.page_size;

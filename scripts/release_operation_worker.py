@@ -23,6 +23,7 @@ from football.product.external_prediction_recovery import (
 )
 
 from scripts import release_operations as operations
+from scripts import release_performance_validation as performance
 from scripts.backup_recovery import _SELF_AUTHORITATIVE_SQL, require_compose_database
 from scripts.release_agent import (
     Agent,
@@ -35,6 +36,7 @@ from scripts.release_agent import (
     load_environment,
     owner_only,
     parse_time,
+    remove_tree,
     resource_lock,
     terminate,
     write_private,
@@ -118,10 +120,25 @@ class Worker:
         ):
             return
         self.agent.state = state
-        if self.defer_to_cutover(state):
-            return
         definitions = state.get("operations", {})
         previous = state.get("operation_progress", {})
+        if self.defer_to_cutover(state):
+            # Say why activated work has not started instead of a silent PENDING.
+            # Started operations keep their own checkpoint status.
+            for key in definitions:
+                if (
+                    key in state.get("operation_activation", {})
+                    and not (self.directory / "operation-status" / f"{key}.json").exists()
+                ):
+                    self.save(
+                        key,
+                        {
+                            "status": "WAITING_FOR_CUTOVER",
+                            "reason": "A release that conflicts with post-deployment"
+                            " operations is cutting over; the worker resumes after it.",
+                        },
+                    )
+            return
         candidates = sorted(
             definitions, key=lambda key: previous.get(key, {}).get("updated_at", "")
         )
@@ -219,6 +236,17 @@ class Worker:
         return True
 
     def accept_retry(self, key: str, progress: dict[str, Any]) -> None:
+        if (
+            progress["status"] == "FAILED"
+            and progress.get("reason") == "TimeoutExpired"
+            and "retry_token" not in progress
+            and "retry_attempts" not in progress
+        ):
+            # Earlier workers recorded a timeout as a final failure without a
+            # retry token (#465), which left the operation stuck. Retry it.
+            self.schedule_retry(progress, "TimeoutExpired")
+            self.save(key, progress)
+            return
         token = progress.get("retry_token")
         if progress["status"] != "FAILED" or not isinstance(token, str):
             return
@@ -264,7 +292,10 @@ class Worker:
             progress.update(status="WAITING_FOR_PREREQUISITES", reason=reason)
         elif isinstance(error, Block):
             progress.update(status="BLOCKED", reason=reason)
-        elif isinstance(error, Retry) or (isinstance(error, psycopg.Error) and retryable(error)):
+        elif isinstance(error, (Retry, subprocess.TimeoutExpired)) or (
+            isinstance(error, psycopg.Error) and retryable(error)
+        ):
+            # A timeout under host load is transient: retry with bounded backoff.
             self.schedule_retry(progress, reason)
         else:
             progress.update(status="FAILED", reason=reason)
@@ -360,7 +391,14 @@ class Worker:
                 running,
                 "Manual verification confirmed against the operating ledger.",
             )
-        progress.update(status="BLOCKED", reason="Waiting for the operator's verification receipt.")
+        # The ledger check is all this handler can prove. The declared manual
+        # work (the operation's purpose) is not done by it, so it stays open.
+        progress.update(
+            status="BLOCKED",
+            migrations_verified_at=iso(self.now()),
+            reason="Migrations verified. The declared manual work is not done by this"
+            " handler and stays open until it is carried out and confirmed.",
+        )
         self.save(key, progress)
         return False
 
@@ -372,6 +410,8 @@ class Worker:
         running: dict[str, Any],
     ) -> bool:
         key = operation["id"]
+        if operation["handler"] == performance.HANDLER:
+            return self.validate_performance(operation, progress, running)
         self.check_migrations(running, operation)
         if self.agent.probe_all(running["sha"], running["release_id"]) is None:
             raise Prerequisite("Waiting for verified API and frontend readiness.")
@@ -414,6 +454,61 @@ class Worker:
             )
         self.save(key, progress)
         return False
+
+    def validate_performance(
+        self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        """Benchmark the release path only on an idle host; never delay a release."""
+        key = operation["id"]
+        now = self.now()
+        waiting_since = progress.setdefault("waiting_since", iso(now))
+        if reason := performance.busy_reason(self.agent.load(), performance.host_snapshot()):
+            if (now - parse_time(waiting_since)).total_seconds() > performance.MAX_WAIT_SECONDS:
+                progress.pop("waiting_since")
+                progress.update(
+                    status="FAILED",
+                    reason=f"No idle host window within 7 days. {reason}",
+                    next_attempt_at=None,
+                    retry_token=secrets.token_hex(16),
+                )
+            else:
+                self.wait_for_resources(progress, reason)
+            self.save(key, progress)
+            return False
+        progress.update(
+            status="RUNNING", started_at=iso(now), executing_sha=running["sha"], reason=None
+        )
+        self.save(key, progress)
+        scratch = self.directory / "performance-validation" / "scratch"
+        try:
+            result = performance.validate(
+                release_dir=self.agent.release_dir(running["sha"]),
+                mirror=self.agent.git.mirror,
+                commits=performance.benchmark_commits(self.agent.git.run, running["sha"]),
+                scratch=scratch,
+                should_stop=lambda: performance.release_activity(self.agent.load()),
+            )
+        except performance.Interrupted as stop:
+            progress["interruptions"] = progress.get("interruptions", 0) + 1
+            self.wait_for_resources(progress, f"Stopped for a release: {stop}")
+            self.save(key, progress)
+            return True
+        except (TimeoutError, RuntimeError, ValueError, KeyError) as error:
+            raise Retry(f"Performance validation: {error}") from error
+        finally:
+            if scratch.exists():
+                remove_tree(scratch)
+        evidence = self.directory / "performance-validation" / f"{running['release_id']}.json"
+        write_private(
+            evidence, result | {"serving_sha": running["sha"], "measured_at": iso(self.now())}
+        )
+        progress["checkpoint"] = f"performance-validation/{evidence.name}"
+        progress.pop("waiting_since", None)
+        return self.complete(key, progress, running, performance.summary(result))
+
+    def wait_for_resources(self, progress: dict[str, Any], reason: str) -> None:
+        later = self.now() + timedelta(seconds=performance.RECHECK_SECONDS)
+        progress.update(status="WAITING_FOR_RESOURCES", reason=reason, next_attempt_at=iso(later))
 
     def record_existing_verification(
         self, key: str, cutoff: datetime, progress: dict[str, Any]

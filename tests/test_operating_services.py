@@ -148,3 +148,88 @@ def test_release_summary_separates_remote_pending_and_deployed(tmp_path: Path) -
         f"  {'d' * 12}: BLOCKED — No backup destination.",
         f"  {'e' * 12}: PREPARING",
     ]
+
+
+def test_release_summary_shows_the_open_backup_phase(tmp_path: Path) -> None:
+    """Issue #465: BACKING_UP names its measured phase instead of only the state."""
+    workspace = tmp_path / "workspace"
+    state = workspace / ".local" / "release-agent"
+    state.mkdir(parents=True)
+    config = tmp_path / "release-agent.json"
+    config.write_text(json.dumps({"workspace": str(workspace)}))
+    progress = {
+        "started_at": "2026-11-22T05:32:41Z",
+        "phase": "RESTORE_REHEARSAL",
+        "phase_started_at": "2026-11-22T05:53:00Z",
+        "completed": [
+            {"phase": "CLEANUP", "seconds": 2.6},
+            {"phase": "DUMP_AND_UPLOAD", "seconds": 935.4},
+        ],
+    }
+    records = [
+        {"sha": "b" * 40, "state": "SUCCEEDED", "backup_progress": progress | {"finished_at": "t"}},
+        {
+            "sha": "c" * 40,
+            "state": "BACKING_UP",
+            "step": "BACKUP",
+            "step_started_at": "2026-11-22T05:32:41Z",
+            "backup_progress": progress,
+        },
+    ]
+    (state / "state.json").write_text(
+        json.dumps({"running": {"sha": "a" * 40}, "agent": {}, "releases": records})
+    )
+    assert release_summary(config)[3:] == [
+        f"  {'b' * 12}: SUCCEEDED",
+        f"  {'c' * 12}: BACKING_UP",
+        "    BACKUP step started 2026-11-22T05:32:41Z",
+        "    backup phase RESTORE_REHEARSAL since 2026-11-22T05:53:00Z"
+        " (done: CLEANUP 3 s, DUMP_AND_UPLOAD 935 s)",
+    ]
+
+
+def test_release_summary_reports_the_worker_and_open_operations(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    state = workspace / ".local" / "release-agent"
+    (state / "operation-status").mkdir(parents=True)
+    config = tmp_path / "release-agent.json"
+    config.write_text(json.dumps({"workspace": str(workspace)}))
+    activation = {"serving_sha": "a" * 40, "cutoff": "2026-11-22T06:21:37Z"}
+    (state / "state.json").write_text(
+        json.dumps(
+            {
+                "running": {"sha": "a" * 40},
+                "agent": {},
+                "releases": [],
+                "operation_activation": {
+                    "done": activation,
+                    "cases": activation,
+                    "ledger": activation,
+                },
+                "operation_progress": {"done": {"status": "COMPLETED"}},
+            }
+        )
+    )
+    (state / "operation-status/cases.json").write_text(
+        json.dumps({"status": "BLOCKED", "reason": "Migrations verified."})
+    )
+    lines = release_summary(config)
+    assert lines[3:] == [
+        "  operation worker: no report yet (the supervisor has not started it)",
+        "  operation cases: BLOCKED — Migrations verified.",
+        "  operation ledger: PENDING — No worker has checked it yet.",
+    ]
+    (state / "operation-worker.json").write_text(
+        json.dumps(
+            {
+                "worker": "RUNNING",
+                "checked_at": "t",
+                "consecutive_failures": 0,
+                "reason": "Running.",
+            }
+        )
+    )
+    assert (
+        release_summary(config)[3]
+        == "  operation worker: RUNNING (checked t, failures 0) — Running."
+    )
