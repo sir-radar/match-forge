@@ -290,9 +290,8 @@ class Worker:
             progress.update(status="WAITING_FOR_PREREQUISITES", reason=reason)
         elif isinstance(error, Block):
             progress.update(status="BLOCKED", reason=reason)
-        elif (
-            isinstance(error, (Retry, subprocess.TimeoutExpired))
-            or (isinstance(error, psycopg.Error) and retryable(error))
+        elif isinstance(error, (Retry, subprocess.TimeoutExpired)) or (
+            isinstance(error, psycopg.Error) and retryable(error)
         ):
             # A timeout under host load is transient: retry with bounded backoff.
             self.schedule_retry(progress, reason)
