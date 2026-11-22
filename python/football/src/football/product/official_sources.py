@@ -222,7 +222,9 @@ ADAPTERS: dict[str, Adapter] = {
         None,
         decode_json=False,
         extension="data",
-        configure=lambda options: official_formats.structured_matches(options.basis),
+        configure=lambda options: official_formats.structured_matches(
+            options.basis, official_formats.team_directory(options.extraction)
+        ),
     ),
     "WELEAGUE_SCORESHEET_PDF": Adapter(
         "WELEAGUE_SCORESHEET_PDF",
@@ -573,7 +575,7 @@ def _record_extraction(
 
 
 def _detect(
-    page: Page, scope: dict[str, Any]
+    page: Page, scope: dict[str, Any], directory: Mapping[str, str] | None = None
 ) -> tuple[Adapter | None, Mapping[str, Any] | None, dict[str, Any], NormalizationResult | None]:
     """The adapter (and mapping) that reads the most fixtures and results from a resource.
 
@@ -587,17 +589,10 @@ def _detect(
     for adapter in ADAPTERS.values():
         if page.content_type not in adapter.content_types:
             continue
-        options: list[Mapping[str, Any] | None] = [None]
-        if adapter.needs_settings:
-            declared = scope.get("extraction")
-            options = (
-                [declared]
-                if declared
-                else list(repair.infer_table_settings(page.raw, pdf=adapter.extension == "pdf")[:3])
-            )
-            if not options:
-                tried[adapter.code] = {"skipped": "No results table with recognisable headers"}
-                continue
+        options = _settings_options(adapter, page, scope, directory)
+        if not options:
+            tried[adapter.code] = {"skipped": "No results table with recognisable headers"}
+            continue
         for settings in options:
             result = adapter.parse(
                 page.raw,
@@ -625,6 +620,23 @@ def _detect(
     if best is None:
         return None, None, tried, None
     return best[1], best[2], tried, best[3]
+
+
+def _settings_options(
+    adapter: Adapter, page: Page, scope: dict[str, Any], directory: Mapping[str, str] | None
+) -> list[Mapping[str, Any] | None]:
+    """The settings to try an adapter with; empty when a table adapter has none."""
+    declared = scope.get("extraction")
+    if adapter.needs_settings:
+        if declared:
+            return [declared]
+        return list(repair.infer_table_settings(page.raw, pdf=adapter.extension == "pdf")[:3])
+    if adapter.code == "STRUCTURED_MATCH_DATA" and directory and not declared:
+        # Records that name teams only by id are read with the publisher's directory.
+        used = {key: name for key, name in directory.items() if f'"{key}"'.encode() in page.raw}
+        if used:
+            return [None, {"version": 1, "team_names": used}]
+    return [None]
 
 
 def _tried_note(counts: Mapping[str, Any]) -> str:
@@ -1109,6 +1121,8 @@ class _Walk:
         self.attempts: list[dict[str, Any]] = []
         # Endpoints built from a publisher page: the page is their provenance.
         self.referrers: dict[str, str] = {}
+        # Team id -> name pairs the publisher's pages and scripts carry.
+        self.directory: dict[str, str] = {}
         self.survey = _Survey()
         self.ranked: tuple[int, int, int] | None = None
 
@@ -1188,8 +1202,11 @@ class _Walk:
                     }
                 )
                 continue
+            self.directory |= repair.team_directory_from(item.raw for item in documents)
             replays = 0
             for document in documents:
+                if document.method == "SCRIPT":
+                    continue
                 page = Page(
                     document.url, document.content_type, "", len(document.raw), 1, document.raw
                 )
@@ -1237,7 +1254,7 @@ class _Walk:
         browser_page: str | None = None,
     ) -> None:
         scope = dict(self.scope)
-        adapter, settings, tried, result = _detect(page, scope)
+        adapter, settings, tried, result = _detect(page, scope, self.directory)
         conflict = repair.conflicts(scope, f"{urlsplit(page.url).path} {_title(page)}")
         if self.survey.readable is None and not conflict:
             self.survey.readable, self.survey.readable_tried = page, tried
@@ -1363,7 +1380,7 @@ def _use_extraction(
         scope["publisher_code"],
         scope["scope_code"],
         "EXTRACTION_INFERRED",
-        f"{adapter.code} mapping inferred from the resource headers parses "
+        f"{adapter.code} settings inferred from the resource and its publisher's pages parse "
         f"{counts['fixtures']} fixtures and {counts['results']} results",
         details={"adapter": adapter.code, "settings": dict(settings)},
     )

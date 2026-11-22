@@ -577,9 +577,13 @@ def _first(node: Mapping[str, Any], keys: tuple[str, ...]) -> Any:
     return None
 
 
-def _team_name(value: object) -> str | None:
+def _team_name(value: object, directory: Mapping[str, str] | None = None) -> str | None:
     if isinstance(value, dict):
-        value = _first(value, _NAME_KEYS)
+        named = _first(value, _NAME_KEYS)
+        # A record may identify a team only by id; the publisher's directory names it.
+        if named is None and directory and isinstance(value.get("id"), str | int):
+            named = directory.get(str(value["id"]))
+        value = named
         if isinstance(value, dict):
             value = _first(value, _NAME_KEYS)
     if not isinstance(value, str):
@@ -676,9 +680,11 @@ def _decided_beyond_90(node: Mapping[str, Any]) -> bool:
     return False
 
 
-def _structured_match(node: Mapping[str, Any]) -> Match | None:
+def _structured_match(
+    node: Mapping[str, Any], directory: Mapping[str, str] | None = None
+) -> Match | None:
     home_value, away_value = _first(node, _HOME_KEYS), _first(node, _AWAY_KEYS)
-    home, away = _team_name(home_value), _team_name(away_value)
+    home, away = _team_name(home_value, directory), _team_name(away_value, directory)
     moment = _moment(node)
     if home is None or away is None or moment is None or home.casefold() == away.casefold():
         return None
@@ -708,14 +714,24 @@ def _structured_match(node: Mapping[str, Any]) -> Match | None:
     )
 
 
-def structured_matches(score_basis: ScoreBasis) -> Callable[[ObservationCollector, object], None]:
+def team_directory(settings: Mapping[str, Any] | None) -> dict[str, str] | None:
+    """The team id -> name directory stored in a scope's extraction settings, if any."""
+    names = (settings or {}).get("team_names")
+    if not isinstance(names, dict):
+        return None
+    return {str(key): clean(str(value))[:MAX_CELL_CHARS] for key, value in names.items()}
+
+
+def structured_matches(
+    score_basis: ScoreBasis, directory: Mapping[str, str] | None = None
+) -> Callable[[ObservationCollector, object], None]:
     def normalize(output: ObservationCollector, payload: object) -> None:
         if not isinstance(payload, bytes):
             raise ValueError("Structured extraction requires source bytes")
         emitted: set[str] = set()
         for document in json_documents(payload):
             for node in _walk(document):
-                match = _structured_match(node)
+                match = _structured_match(node, directory)
                 if match is None or match.key in emitted or len(emitted) >= MAX_ROWS:
                     continue
                 emitted.add(match.key)

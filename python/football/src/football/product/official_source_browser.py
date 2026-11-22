@@ -37,6 +37,9 @@ from football.product.external_source_config import MAX_SAMPLE_BYTES
 from football.product.external_source_http import SourceAccessError, SourceReader
 
 MAX_DOCUMENTS = 40
+# Scripts are kept only for their team directories (id -> name), bounded.
+MAX_SCRIPTS = 12
+MAX_SCRIPT_BYTES = 1_000_000
 NAVIGATION_TIMEOUT_MS = 30_000
 NETWORK_IDLE_MS = 15_000
 SETTLE_MS = 3_000
@@ -58,7 +61,7 @@ class Document:
     """One thing a rendered page produced: a JSON response or the rendered HTML."""
 
     url: str
-    method: str  # GET or POST for a response; RENDER for the page's HTML
+    method: str  # GET or POST for a response, RENDER for the page's HTML, SCRIPT for a script
     content_type: str
     raw: bytes
 
@@ -120,6 +123,7 @@ class _Capture:
     def __init__(self) -> None:
         self.public = _PublicHosts()
         self.documents: list[Document] = []
+        self.scripts = 0
 
     def route(self, handle: Any) -> None:
         request = handle.request
@@ -133,6 +137,9 @@ class _Capture:
 
         if len(self.documents) >= MAX_DOCUMENTS or item.status != 200:
             return
+        if item.request.resource_type == "script":
+            self.script(item)
+            return
         content_type = (item.headers.get("content-type") or "").split(";")[0].strip().lower()
         if "json" not in content_type and not content_type.startswith("text/plain"):
             return
@@ -142,6 +149,20 @@ class _Capture:
             return
         if len(body) <= MAX_SAMPLE_BYTES and _json_type(content_type, body):
             self.documents.append(Document(item.url, item.request.method, "application/json", body))
+
+    def script(self, item: Any) -> None:
+        """Keep a script that may map team ids to names; nothing in it is executed here."""
+        from playwright.sync_api import Error as PlaywrightError
+
+        if self.scripts >= MAX_SCRIPTS:
+            return
+        try:
+            body = item.body()
+        except PlaywrightError:
+            return
+        if len(body) <= MAX_SCRIPT_BYTES and b'case"' in body:
+            self.scripts += 1
+            self.documents.append(Document(item.url, "SCRIPT", "application/javascript", body))
 
 
 def _load(page: Any, url: str) -> bytes:

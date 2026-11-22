@@ -390,6 +390,15 @@ repairs them as a class instead of one by one:
    confirmed UEFA resource records `REGULATION_90` (`SCORE_BASIS_SET`) and its
    cup scopes need no other basis evidence.
 
+8. **Team directories.** Some match APIs name teams only by id. While
+   rendering, inspection collects id -> name pairs from the page's JSON
+   (objects with an id and a name) and from its scripts' minified switches
+   (`case"<id>":return"<club-slug>"`, slugs used only when no JSON names the
+   id). A structured resource is also read with that directory; when it then
+   parses more, the ids it uses are stored in the scope's extraction settings
+   (`team_names`), so scheduled acquisitions read the same names. A directory
+   only names ids; it never creates a match.
+
 Fixture identity (step 4) in detail:
 
 - The share counts only parsed fixtures on days the competition has MatchForge
@@ -401,7 +410,11 @@ Fixture identity (step 4) in detail:
   UEFA ...): "UEFA Europa League" never maps to "UEFA Nations League", while
   "LaLiga" matches "La Liga" and the code `segunda` matches "Segunda División".
 - A feed whose identified fixtures fall in several competitions (more than 20%
-  elsewhere) is not mapped (`COMPETITION_MIXED_COMPETITIONS`).
+  elsewhere) is not mapped (`COMPETITION_MIXED_COMPETITIONS`). MatchForge can
+  hold one competition as several records, one per provider ("MLS" and two
+  "Major League Soccer" records); records whose names agree, including by
+  acronym, are aliases: their fixtures neither mix the feed nor make the
+  mapping ambiguous, and the best-covered record is mapped.
 - Several candidates may parse; the best-ranked one whose fixtures identify the
   scope's competition is used (`inspection.chosen_over` names a higher-ranked
   candidate that belonged to another competition).

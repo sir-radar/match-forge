@@ -432,12 +432,22 @@ def _distinct(text: str) -> set[str]:
     }
 
 
+def _acronym(name: str) -> str:
+    """Initials of a name of three or more words ("Major League Soccer" -> "mls")."""
+    tokens = [token for token in words(name) if not token.isdigit()]
+    return "".join(token[0] for token in tokens) if len(tokens) >= 3 else "\0"
+
+
 def names_agree(scope_name: str, competition_name: str) -> bool:
     """False when both names have distinctive words and share none ("Europa" vs "Nations").
 
     Spacing differs between publishers ("LaLiga" and "La Liga"), so a word may
     also match inside the other name with its spaces removed.
     """
+    if _acronym(scope_name) in set(words(competition_name)) or _acronym(competition_name) in set(
+        words(scope_name)
+    ):
+        return True  # "MLS" and "Major League Soccer"
     left, right = _distinct(scope_name), _distinct(competition_name)
     if not left or not right:
         return True
@@ -1018,7 +1028,14 @@ def match_competition(
         for item in fixtures
         if any(item.day + timedelta(days=shift) in days[competition] for shift in (-1, 0, 1))
     )
-    others = sum(1 for found in hits if found and competition not in found)
+    # Several MatchForge records of one competition (one per provider) are aliases:
+    # their fixtures neither mix the feed nor make the mapping ambiguous.
+    aliases = {
+        other
+        for other, _count, other_name, _kind, _country in ranked
+        if other != competition and names_agree(name, other_name)
+    }
+    others = sum(1 for found in hits if found and not found & ({competition} | aliases))
     share = count / comparable if comparable else 0.0
     evidence |= {"matched": count, "comparable": comparable, "share": round(share, 3)}
     evidence["other_competitions"] = others
@@ -1027,7 +1044,8 @@ def match_competition(
     if count < MIN_FIXTURE_MATCHES or (share < MIN_FIXTURE_SHARE and count < STRONG_MATCHES):
         evidence["outcome"] = "WEAK_MATCH"
         return None, evidence
-    if len(ranked) > 1 and ranked[1][1] >= AMBIGUOUS_SHARE * count:
+    rivals = [item for item in ranked[1:] if item[0] not in aliases]
+    if rivals and rivals[0][1] >= AMBIGUOUS_SHARE * count:
         evidence["outcome"] = "AMBIGUOUS"
         return None, evidence
     if others > MIXED_SHARE * (count + others):
@@ -1245,3 +1263,41 @@ def family_basis(url: str) -> tuple[str, str] | None:
         if url.startswith(family.base) and family.score_basis:
             return family.score_basis, family.basis_evidence
     return None
+
+
+# --- Team directories ---------------------------------------------------------
+
+MAX_DIRECTORY = 2000
+_SWITCH = re.compile(rb'((?:case"[A-Za-z0-9_-]{8,40}":)+)return"([a-z][a-z0-9-]{2,60})"')
+_CASE = re.compile(rb'case"([A-Za-z0-9_-]{8,40})":')
+_TEAM_NAMES = ("name", "officialName", "teamName", "displayName", "shortName", "clubName")
+
+
+def team_directory_from(documents: Iterable[bytes]) -> dict[str, str]:
+    """Team id -> name pairs a publisher's responses and scripts carry.
+
+    JSON objects with an id and a name give names; a minified script switch
+    (``case"<id>":return"<club-slug>"``) gives slugs, used only when no JSON
+    names the id. A directory only names ids; it never creates a match.
+    """
+    from football.product import official_formats
+
+    named: dict[str, str] = {}
+    slugs: dict[str, str] = {}
+    for raw in documents:
+        for found in _SWITCH.finditer(raw[: 4 * 1024 * 1024]):
+            slug = found[2].decode().replace("-", " ")
+            for case in _CASE.finditer(found[1]):
+                slugs.setdefault(case[1].decode(), slug)
+        for document in official_formats.json_documents(raw):
+            for node in official_formats._walk(document):
+                identifier, name = (
+                    node.get("id"),
+                    next(
+                        (node[key] for key in _TEAM_NAMES if isinstance(node.get(key), str)), None
+                    ),
+                )
+                if isinstance(identifier, str | int) and name and len(node) <= 40:
+                    named.setdefault(str(identifier), name)
+    directory = slugs | named
+    return dict(list(directory.items())[:MAX_DIRECTORY])
