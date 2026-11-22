@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts import new_migration
+from scripts import new_migration, release_risk
 from scripts.release_risk import check_migrations, classify
 from scripts.release_sql import analyze
 
@@ -521,3 +521,156 @@ def test_generated_migration_passes_ci_once_its_integration_test_is_registered(
     write(tmp_path, test, "def test_runtime_behavior():\n    assert True\n")
     write(tmp_path, new_migration.INTEGRATION_MANIFEST, f"storage {test}\n")
     assert check_migrations(tmp_path, base, commit(tmp_path), now=NOW)["problems"] == []
+
+
+# Issue #441: a reviewed, declaration-only correction of a merged but unapplied
+# migration passes the pre-merge check; nothing else about history edits changes.
+CORRECTED = "infrastructure/migrations/202611170001_registry.sql"
+CORRECTED_TEST = "tests/integration/test_migration_202611170001.py"
+# Mirrors 20261121221522: a new table, its default row and a runtime trigger.
+REGISTRY_SQL = (
+    "CREATE TABLE football.s (id int);\nINSERT INTO football.s DEFAULT VALUES;\n"
+    "DROP TRIGGER t ON football.s;"
+)
+
+
+def understated_history(root: Path) -> tuple[str, str]:
+    """Main holds an understated migration; returns (base, original blob)."""
+    baseline(root)
+    write(root, CORRECTED_TEST, "def test_runtime_behavior():\n    assert True\n")
+    write(root, "scripts/storage-integration-tests.txt", f"critical {CORRECTED_TEST}\n")
+    write(root, CORRECTED, declared("ADDITIVE_MIGRATION", REGISTRY_SQL))
+    base = commit(root)
+    return base, git(root, "rev-parse", f"{base}:{CORRECTED}")
+
+
+def pin(monkeypatch: pytest.MonkeyPatch, original: str, corrected: str) -> None:
+    monkeypatch.setattr(
+        release_risk, "DECLARATION_CORRECTIONS", {202611170001: (original, corrected)}
+    )
+
+
+def test_pinned_declaration_correction_passes_the_pr_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base, original = understated_history(tmp_path)
+    write(tmp_path, CORRECTED, declared("DATA_MUTATION", REGISTRY_SQL))
+    head = commit(tmp_path)
+    unpinned = check_migrations(tmp_path, base, head)["problems"]
+    assert "never edit an applied migration" in unpinned[0]["message"]
+    pin(monkeypatch, original, git(tmp_path, "rev-parse", f"{head}:{CORRECTED}"))
+    result = check_migrations(tmp_path, base, head)
+    assert result["problems"] == []
+    assert result["accepted"] == [
+        {
+            "path": CORRECTED,
+            "effect": "DATA_MUTATION",
+            "detected_effect": "DATA_MUTATION",
+            "previous_build_compatible": True,
+            "backup": "VERIFIED_RESTORE",
+        }
+    ]
+    assert result["added_migrations"] == []
+
+
+def test_pinned_correction_still_obeys_added_migration_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base, original = understated_history(tmp_path)
+    write(tmp_path, CORRECTED, declared("BEHAVIOR_CHANGE", REGISTRY_SQL))
+    head = commit(tmp_path)
+    pin(monkeypatch, original, git(tmp_path, "rev-parse", f"{head}:{CORRECTED}"))
+    problems = check_migrations(tmp_path, base, head)["problems"]
+    assert "understates detected DATA_MUTATION" in problems[0]["message"]
+    write(tmp_path, CORRECTED, declared("DATA_MUTATION", REGISTRY_SQL))
+    (tmp_path / CORRECTED_TEST).unlink()
+    head = commit(tmp_path)
+    pin(monkeypatch, original, git(tmp_path, "rev-parse", f"{head}:{CORRECTED}"))
+    assert CORRECTED_TEST in check_migrations(tmp_path, base, head)["problems"][0]["message"]
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        # The SQL changes as well as the declaration.
+        lambda: declared("DATA_MUTATION", REGISTRY_SQL + "\nUPDATE football.s SET id = 2;"),
+        # Only the SQL changes; the declaration still understates it.
+        lambda: declared("ADDITIVE_MIGRATION", REGISTRY_SQL.replace("int", "bigint")),
+    ],
+)
+def test_pinned_blobs_never_admit_sql_edits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit
+) -> None:
+    base, original = understated_history(tmp_path)
+    write(tmp_path, CORRECTED, edit())
+    head = commit(tmp_path)
+    # Even a pin of these exact blobs refuses an edit outside the declaration line.
+    pin(monkeypatch, original, git(tmp_path, "rev-parse", f"{head}:{CORRECTED}"))
+    problems = check_migrations(tmp_path, base, head)["problems"]
+    assert "never edit an applied migration" in problems[0]["message"]
+
+
+def test_unreviewed_blob_or_version_is_still_a_history_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base, original = understated_history(tmp_path)
+    write(tmp_path, CORRECTED, declared("DATA_MUTATION", REGISTRY_SQL))
+    head = commit(tmp_path)
+    corrected = git(tmp_path, "rev-parse", f"{head}:{CORRECTED}")
+    for pinned in ((original, "0" * 40), ("0" * 40, corrected)):
+        pin(monkeypatch, *pinned)
+        problems = check_migrations(tmp_path, base, head)["problems"]
+        assert "never edit an applied migration" in problems[0]["message"]
+    monkeypatch.setattr(
+        release_risk, "DECLARATION_CORRECTIONS", {202611170002: (original, corrected)}
+    )
+    assert check_migrations(tmp_path, base, head)["problems"]
+
+
+def test_release_agent_never_accepts_a_corrected_migration_it_already_deployed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """classify() compares with the deployed commit; there the edit is history."""
+    deployed, original = understated_history(tmp_path)
+    write(tmp_path, CORRECTED, declared("DATA_MUTATION", REGISTRY_SQL))
+    head = commit(tmp_path)
+    pin(monkeypatch, original, git(tmp_path, "rev-parse", f"{head}:{CORRECTED}"))
+    result = classify(tmp_path, deployed, head)
+    assert result["risk"] == "UNKNOWN"
+    assert "never edit an applied migration" in result["changes"][0]["reason"]
+
+
+SERVING_441 = "cd45c0fe4208de6bd623f601399355af37147522"
+FAILED_441 = "e3108fb54177340a794864e9fe6b03c81d93a930"
+REGISTRY_441 = "infrastructure/migrations/20261121221522_official_source_registry.sql"
+
+
+def test_registry_correction_is_declaration_only_and_matches_main() -> None:
+    original, corrected = release_risk.DECLARATION_CORRECTIONS[20261121221522]
+    assert git(ROOT, "hash-object", REGISTRY_441) == corrected
+    try:
+        before = git(ROOT, "cat-file", "blob", original)
+    except subprocess.CalledProcessError:
+        pytest.skip("The original blob is unavailable in this clone.")
+    after = (ROOT / REGISTRY_441).read_text()
+    assert release_risk.without_declaration(before) == release_risk.without_declaration(after)
+    assert '"effect": "ADDITIVE_MIGRATION"' in before
+    assert '"effect": "DATA_MUTATION"' in after
+
+
+def test_registry_correction_passes_from_the_failed_merge_and_the_serving_release() -> None:
+    head = git(ROOT, "rev-parse", "HEAD")
+    for sha in (SERVING_441, FAILED_441):
+        if subprocess.run(
+            ["git", "-C", str(ROOT), "cat-file", "-e", f"{sha}^{{commit}}"]
+        ).returncode:
+            pytest.skip("The issue #441 commits are unavailable in this clone.")
+    if git(ROOT, "rev-parse", f"{FAILED_441}:{REGISTRY_441}") == git(
+        ROOT, "rev-parse", f"{head}:{REGISTRY_441}"
+    ):
+        pytest.skip("HEAD does not carry the committed correction.")
+    for base in (FAILED_441, SERVING_441):
+        result = check_migrations(ROOT, base, head)
+        assert result["problems"] == []
+        effects = {item["path"]: item["effect"] for item in result["accepted"]}
+        assert effects[REGISTRY_441] == "DATA_MUTATION"

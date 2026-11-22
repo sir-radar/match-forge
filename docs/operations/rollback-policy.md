@@ -428,6 +428,16 @@ New versions must sort after every applied version.
   is fixed by a follow-up PR that adds or corrects its declaration; merging it
   releases automatically. Never rewrite a migration the operating database has
   applied: add a new forward migration instead.
+  If the migration is already on `main`, the pre-merge check
+  (`make migration-safety-check`, CI) treats the correction as a history edit.
+  It accepts the edit only when `DECLARATION_CORRECTIONS` in
+  `scripts/release_risk.py` pins the exact original and corrected blobs, the
+  files differ in the `matchforge-release` line alone, and the PR records
+  evidence that the operating Goose ledger never applied the version. The
+  corrected declaration must still pass every rule for a new migration. The
+  release agent has no such exception: it compares with the deployed commit,
+  where an unapplied migration is still an added file. Migration
+  `20261121221522` (issue #441) is the one pinned correction.
 - `previous_build_compatible: false` stops the API before migrating and makes
   application rollback unavailable. A failure then needs a forward fix, which
   the next merge releases automatically. Reverse migrations never run.
