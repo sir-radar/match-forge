@@ -1275,7 +1275,37 @@ def test_undeclared_merge_blocks_after_pausing_and_restarts_the_previous_api(
 def test_reviewed_undeclared_merge_is_the_only_exemption() -> None:
     from scripts.release_operations import UNDECLARED_MERGES
 
-    assert UNDECLARED_MERGES == {"8dc1d3542d03b3ae903c8747d4d379cc3b95cc8a": 451}
+    assert UNDECLARED_MERGES == {
+        "8dc1d3542d03b3ae903c8747d4d379cc3b95cc8a": 451,
+        "a9c607d6e4ccecf4264bf4051602c61fffa6cde7": 453,
+        "e3108fb54177340a794864e9fe6b03c81d93a930": 449,
+    }
+
+
+def test_every_merge_after_the_serving_release_has_a_declaration_or_exemption() -> None:
+    """Issue #441: a merge with neither blocks every later release at MIGRATE."""
+    from scripts import release_operations
+
+    root = Path(__file__).resolve().parents[1]
+    serving = "cd45c0fe4208de6bd623f601399355af37147522"
+
+    def run(*args: str) -> str:
+        return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+
+    if subprocess.run(
+        ["git", "-C", str(root), "cat-file", "-e", f"{serving}^{{commit}}"]
+    ).returncode:
+        pytest.skip("The serving release commit is unavailable in this clone.")
+    for sha in run("rev-list", "--first-parent", f"{serving}..HEAD").split():
+        if len(run("rev-list", "--parents", "-n", "1", sha).split()) < 3:
+            continue  # the branch's own commits; its PR adds a declaration
+        if sha in release_operations.UNDECLARED_MERGES:
+            continue
+        base = run("rev-parse", f"{sha}^1")
+        path = release_operations.changed_manifest(run, base, sha)
+        release_operations.parse_manifest(
+            run("show", f"{sha}:{path}"), release_operations.git_migrations(run, sha)
+        )
 
 
 # -- environment validation ---------------------------------------------------------

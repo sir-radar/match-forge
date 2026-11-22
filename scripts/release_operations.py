@@ -19,6 +19,12 @@ V4_OPERATION = "external-contextual-v4"
 UNDECLARED_MERGES = {
     # PR #451: one migration declaration line and its integration test.
     "8dc1d3542d03b3ae903c8747d4d379cc3b95cc8a": 451,
+    # PR #453: migration generator placeholder and `make migration-safety-check`
+    # (scripts, Makefile, docs, tests). No migration, data or runtime operation.
+    "a9c607d6e4ccecf4264bf4051602c61fffa6cde7": 453,
+    # PR #449: GitHub controller reliability and status reporting (scripts, docs,
+    # tests). The controller is stopped; no migration or post-deployment operation.
+    "e3108fb54177340a794864e9fe6b03c81d93a930": 449,
 }
 IDENTIFIER = re.compile(r"[a-z][a-z0-9-]{0,79}")
 MIGRATION = re.compile(r"infrastructure/migrations/(\d{12,14})_[^/]+\.sql")
