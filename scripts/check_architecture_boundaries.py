@@ -153,6 +153,13 @@ _WORKER_SOURCE_CONTRACTS = {
         "storageScheduleID(",
     ),
     "go/api/internal/app/app.go": ("syncRunner.Start(ctx, SyncRequest{",),
+    # The stale-run sweep starts no work: it fails runs whose lease expired, and
+    # the status change settles their shared work item through the sync-run trigger.
+    "go/api/internal/app/sync_run_reaper.go": (
+        "football.product_sync_runs",
+        "z_drive_sync_run_work",
+        "syncRunLease",
+    ),
     "go/api/internal/app/admin_sync.go": (
         "football.product_sync_runs",
         "matchforge.sync_run_id=",

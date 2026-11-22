@@ -1383,6 +1383,8 @@ def test_reviewed_undeclared_merge_is_the_only_exemption() -> None:
         "8dc1d3542d03b3ae903c8747d4d379cc3b95cc8a": 451,
         "a9c607d6e4ccecf4264bf4051602c61fffa6cde7": 453,
         "e3108fb54177340a794864e9fe6b03c81d93a930": 449,
+        # PR #473 merged without a declaration; #475 added this reviewed entry.
+        "6f3269b3d3217f2f3e284e7fe26c4e6f14caaab1": 473,
     }
 
 
