@@ -1077,6 +1077,7 @@ It adds no writer of its own; each stage calls the existing owner:
 | --- | --- | --- |
 | `INVENTORY_BEFORE` | read-only SQL | Overdue unresolved fixtures, stale postponements, finished results without team history, provisional identities, date-only history kickoffs, recovery state, open reviews, external predictions, official decisions and official matches MatchForge lacks, each by year with the largest competitions and date range |
 | `PLAN` | the owners' dry runs | History re-qualification in a rolled-back transaction, external settlement in audit-only mode, the due recovery work, the same-event census (rolled back) and the official history windows; a dry run that does not complete refuses the run (`PlanRefused`) |
+| `PROVIDER_HISTORY` | `fotmob-sync`, `pitchapi-sync` | Offers each enabled daily-match provider, one day at a time, the dates (last 90 days) of overdue or history-less fixtures that precede its first successful sync; providers connected after a match never saw it |
 | `IDENTITY_SAME_EVENT` | `fixture_same_event.census --apply` | Resolves fixtures split by an unlinked team that the census classifies `AUTO_ELIGIBLE`; other clusters stay for review or a team-merge decision |
 | `OFFICIAL_HISTORY` | `official_sources.acquire_windows` | Reads each runnable date-windowed official scope back over 400 days in page-safe windows and reconciles every window; canonical writes stay behind G1/G2 |
 | `OFFICIAL_REPARSE` | `official_sources.reparse_scope` | Re-extracts and reconciles every runnable official scope; canonical writes stay behind G1/G2 |
