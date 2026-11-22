@@ -272,3 +272,18 @@ def test_scheduler_hashes_the_same_engine_files() -> None:
     )
     assert block is not None
     assert tuple(re.findall(r'"([^"]+)"', block[1])) == repair._ENGINE_FILES
+
+
+def test_captured_api_calls_widen_to_a_season_window() -> None:
+    from datetime import date
+
+    url = "https://api.example.org/v2/matches?from=2026-11-22%2000:00:00Z&to=2026-11-22&page.size=20&competitionID=10"
+    widened = repair.widen(url, date(2026, 11, 22))
+    assert widened is not None
+    assert "from=2026-03-27+00%3A00%3A00Z" in widened or "from=2026-03-27+00:00:00Z" in widened
+    assert (
+        "to=2027-07-20" in widened and "page.size=200" in widened and "competitionID=10" in widened
+    )
+    assert (
+        repair.widen("https://api.example.org/v2/matches?competition=1", date(2026, 11, 22)) is None
+    )

@@ -360,11 +360,35 @@ repairs them as a class instead of one by one:
    (`EXTRACTION_INFERRED`). Each repair increments the scope revision, so catalog
    reconciliation never restores the seeded URL.
 
+6. **Client-rendered pages.** When no resource parses, inspection renders up to
+   two fixture routes once in headless Chromium
+   ([official_source_browser.py](../python/football/src/football/product/official_source_browser.py))
+   and collects the JSON responses the page received and its rendered HTML.
+   Each captured `GET` API is replayed directly, first over a season-long
+   window (date parameters widened to ±240 days, page size to 200), then as
+   captured; a replay that parses becomes the scope's resource and needs no
+   browser again. The publisher page that called it is its provenance
+   evidence. Only when no replay parses (for example a GraphQL `POST`, or an
+   API that refuses direct reads) is the scope acquired by rendering
+   (`acquisition_method` `BROWSER`, page in `inspection.browser_page`); each run
+   renders the page and keeps the response with the resource's host and path,
+   or fails with `BROWSER_RESOURCE_MISSING`. Rendering is bounded: one page at a
+   time host-wide (`BROWSER_BUSY` otherwise, retried on backoff), a 256 MB
+   JavaScript heap, no images, media, fonts or stylesheets, no service
+   workers, a 30-second navigation limit, at most 40 responses of 2 MB, robots
+   honoured for the page and HTTPS to public addresses only. It uses the
+   Playwright Chromium build already installed for web tests.
+
+The share in step 4 counts only parsed fixtures on days the competition has
+MatchForge fixtures, so sparse coverage does not hide a match, and a feed whose
+identified fixtures fall in several competitions (more than 20% elsewhere) is
+not mapped (`COMPETITION_MIXED_COMPETITIONS`). A `robots.txt` answered with any
+4xx except 429 has no rules (RFC 9309).
+
 Each inspection records `diagnosis.code`: `ACTIVATED`, `EXTRACTABLE`,
 `COMPETITION_<outcome>` (`TOO_FEW_FIXTURES`, `NO_MATCHING_COMPETITION`,
 `WEAK_MATCH`, `AMBIGUOUS`), `FIXTURE_ROUTE_CLIENT_RENDERED` (a fixture route was
-found but its matches are loaded by the browser from an API, which needs that
-API's adapter), `NO_FIXTURE_ROUTE_FOUND` or `COMPETITION_MISMATCH`. It
+found, but neither its APIs nor its rendered page gave parsable matches), `NO_FIXTURE_ROUTE_FOUND` or `COMPETITION_MISMATCH`. It
 also records the repair engine digest, the outcome and a failure count: an
 unchanged outcome under the same engine and URL is retried after 6 hours,
 doubling to at most 7 days (`next_attempt_at`).

@@ -185,7 +185,11 @@ def _read(
                 )
             url = redirected
             continue
-        if status == 200 or (robots and status == 404):
+        # RFC 9309 2.3.1.3: an unavailable robots.txt (any 4xx but a rate limit) has no
+        # rules. Its body (often an HTML or JSON error page) is not parsed as rules.
+        if robots and 400 <= status < 500 and status != 429:
+            return Page(url.geturl(), content_type, "", 0, count, b"")
+        if status == 200:
             return Page(
                 url.geturl(),
                 content_type,

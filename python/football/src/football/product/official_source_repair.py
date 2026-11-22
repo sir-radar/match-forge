@@ -245,6 +245,7 @@ _ENGINE_FILES = (
     "official_formats.py",
     "official_sources.py",
     "external_source_http.py",
+    "official_source_browser.py",
 )
 
 
@@ -867,8 +868,11 @@ _AFFIXES = {
 
 
 def team_key(name: str) -> frozenset[str]:
-    tokens = [token for token in words(name) if token not in _AFFIXES]
-    return frozenset(tokens or words(name))
+    """Distinctive name tokens, singular ("Red Bulls" and "Red Bull" agree)."""
+    tokens = [token for token in words(name) if token not in _AFFIXES] or words(name)
+    return frozenset(
+        token[:-1] if len(token) > 3 and token.endswith("s") else token for token in tokens
+    )
 
 
 def same_team(left: frozenset[str], right: frozenset[str]) -> bool:
@@ -899,26 +903,26 @@ def parsed_fixtures(observations: Iterable[object]) -> list[Parsed]:
     return found
 
 
+MIXED_SHARE = 0.2
+
+
 def match_competition(
     connection: Connection[Any], scope: Mapping[str, Any], observations: Iterable[object]
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-    """The MatchForge competition whose fixtures these parsed fixtures are, with evidence."""
+    """The MatchForge competition whose fixtures these parsed fixtures are, with evidence.
+
+    The share is measured over the parsed fixtures on days the competition has
+    fixtures in MatchForge, so sparse MatchForge coverage does not hide a
+    match. A feed whose identified fixtures belong to several competitions is
+    not mapped to one of them.
+    """
     fixtures = parsed_fixtures(observations)
     evidence: dict[str, Any] = {"method": "FIXTURE_IDENTITY", "parsed_fixtures": len(fixtures)}
     if len(fixtures) < MIN_FIXTURE_MATCHES:
         evidence["outcome"] = "TOO_FEW_FIXTURES"
         return None, evidence
-    matched, competitions = _fixture_hits(connection, fixtures)
-    rejected = []
-    ranked = []
-    for competition, count in sorted(matched.items(), key=lambda pair: -pair[1]):
-        name, kind, country = competitions[competition]
-        if not compatible(scope, name):
-            rejected.append(
-                {"competition": name, "matched": count, "why": "gender, age or division differs"}
-            )
-            continue
-        ranked.append((competition, count, name, kind, country))
+    hits, days, competitions = _fixture_hits(connection, fixtures)
+    ranked, rejected = _rank(scope, hits, competitions)
     evidence["candidates"] = [
         {"competition": name, "competition_id": competition, "matched": count}
         for competition, count, name, _kind, _country in ranked[:5]
@@ -929,13 +933,23 @@ def match_competition(
         evidence["outcome"] = "NO_MATCHING_COMPETITION"
         return None, evidence
     competition, count, name, kind, country = ranked[0]
-    share = count / len(fixtures)
-    evidence |= {"matched": count, "share": round(share, 3)}
+    comparable = sum(
+        1
+        for item in fixtures
+        if any(item.day + timedelta(days=shift) in days[competition] for shift in (-1, 0, 1))
+    )
+    others = sum(1 for found in hits if found and competition not in found)
+    share = count / comparable if comparable else 0.0
+    evidence |= {"matched": count, "comparable": comparable, "share": round(share, 3)}
+    evidence["other_competitions"] = others
     if count < MIN_FIXTURE_MATCHES or share < MIN_FIXTURE_SHARE:
         evidence["outcome"] = "WEAK_MATCH"
         return None, evidence
     if len(ranked) > 1 and ranked[1][1] >= AMBIGUOUS_SHARE * count:
         evidence["outcome"] = "AMBIGUOUS"
+        return None, evidence
+    if others > MIXED_SHARE * (count + others):
+        evidence["outcome"] = "MIXED_COMPETITIONS"
         return None, evidence
     evidence["outcome"] = "MAPPED"
     return {
@@ -946,11 +960,35 @@ def match_competition(
     }, evidence
 
 
+def _rank(
+    scope: Mapping[str, Any],
+    hits: list[set[str]],
+    competitions: dict[str, tuple[str, str, str]],
+) -> tuple[list[tuple[str, int, str, str, str]], list[dict[str, Any]]]:
+    """Competitions by matched fixtures, split into compatible and rejected ones."""
+    matched: dict[str, int] = {}
+    for found in hits:
+        for competition in found:
+            matched[competition] = matched.get(competition, 0) + 1
+    ranked, rejected = [], []
+    for competition, count in sorted(matched.items(), key=lambda pair: -pair[1]):
+        name, kind, country = competitions[competition]
+        if compatible(scope, name):
+            ranked.append((competition, count, name, kind, country))
+        else:
+            rejected.append(
+                {"competition": name, "matched": count, "why": "gender, age or division differs"}
+            )
+    return ranked, rejected
+
+
 def _fixture_hits(
     connection: Connection[Any], fixtures: list[Parsed]
-) -> tuple[dict[str, int], dict[str, tuple[str, str, str]]]:
-    """How many parsed fixtures each competition has (same teams, date within a day)."""
-    days = sorted({item.day + timedelta(days=shift) for item in fixtures for shift in (-1, 0, 1)})
+) -> tuple[list[set[str]], dict[str, set[date]], dict[str, tuple[str, str, str]]]:
+    """Per parsed fixture, the competitions that have it (same teams, date within a day);
+    the days each competition has fixtures on; and each competition's name, type and country.
+    """
+    span = sorted({item.day + timedelta(days=shift) for item in fixtures for shift in (-1, 0, 1)})
     rows = connection.execute(
         """SELECT f.competition_id::text, c.name, c.competition_type, c.country,
                   (f.kickoff_at AT TIME ZONE 'UTC')::date, ht.name, at.name
@@ -959,21 +997,55 @@ def _fixture_hits(
            JOIN football.product_teams ht ON ht.team_id = f.home_team_id
            JOIN football.product_teams at ON at.team_id = f.away_team_id
            WHERE (f.kickoff_at AT TIME ZONE 'UTC')::date = ANY(%s::date[])""",
-        (days,),
+        (span,),
     ).fetchall()
     by_day: dict[date, list[tuple[str, frozenset[str], frozenset[str]]]] = {}
+    days: dict[str, set[date]] = {}
     competitions: dict[str, tuple[str, str, str]] = {}
     for competition, name, kind, country, day, home, away in rows:
         by_day.setdefault(day, []).append((competition, team_key(home), team_key(away)))
+        days.setdefault(competition, set()).add(day)
         competitions[competition] = (name, kind, country)
-    matched: dict[str, int] = {}
-    for item in fixtures:
-        hits = {
+    hits = [
+        {
             competition
             for shift in (-1, 0, 1)
             for competition, home, away in by_day.get(item.day + timedelta(days=shift), [])
             if same_team(item.home, home) and same_team(item.away, away)
         }
-        for competition in hits:
-            matched[competition] = matched.get(competition, 0) + 1
-    return matched, competitions
+        for item in fixtures
+    ]
+    return hits, days, competitions
+
+
+# --- Captured API endpoints -------------------------------------------------
+
+# A captured API call often asks for today's matches only. Widening its date
+# window (and page size) turns it into a season feed when the API allows it.
+SEASON_WINDOW = timedelta(days=240)
+MAX_PAGE_SIZE = 200
+_FROM_KEY = re.compile(r"(^|[^a-z])(from|start|since|gte|after|datefrom|startdate)([^a-z]|$)", re.I)
+_TO_KEY = re.compile(r"(^|[^a-z])(to|end|until|lte|before|dateto|enddate)([^a-z]|$)", re.I)
+_SIZE_KEY = re.compile(r"(^|[^a-z])(page\.?size|pagesize|per_?page|limit|size)([^a-z]|$)", re.I)
+_DATE_VALUE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+
+
+def widen(url: str, today: date) -> str | None:
+    """The same API call over a season-long window, or None when nothing could widen."""
+    from urllib.parse import parse_qsl, urlencode
+
+    parts = urlsplit(url)
+    changed = False
+    query = []
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        if _DATE_VALUE.match(value) and (_FROM_KEY.search(key) or _TO_KEY.search(key)):
+            day = today - SEASON_WINDOW if _FROM_KEY.search(key) else today + SEASON_WINDOW
+            value = day.isoformat() + value[10:]
+            changed = True
+        elif _SIZE_KEY.search(key) and value.isdigit() and int(value) < MAX_PAGE_SIZE:
+            value = str(MAX_PAGE_SIZE)
+            changed = True
+        query.append((key, value))
+    if not changed:
+        return None
+    return parts._replace(query=urlencode(query, safe=":[]")).geturl()

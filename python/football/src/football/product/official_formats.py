@@ -24,7 +24,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from bs4 import BeautifulSoup
@@ -417,10 +417,25 @@ def weleague_scoresheet(
 
 MAX_JSON_NODES = 200_000
 MAX_JSON_DEPTH = 40
-_HOME_KEYS = ("homeTeam", "home_team", "homeClub", "teamHome", "localTeam", "home", "team1")
+_HOME_KEYS = (
+    "homeTeam",
+    "home_team",
+    "homeTeamName",
+    "home_team_name",
+    "homeClub",
+    "teamHome",
+    "localTeam",
+    "home",
+    "team1",
+)
 _AWAY_KEYS = (
     "awayTeam",
     "away_team",
+    "awayTeamName",
+    "away_team_name",
+    "visitingTeamName",
+    "visitorTeamName",
+    "guestTeamName",
     "awayClub",
     "teamAway",
     "visitorTeam",
@@ -429,6 +444,16 @@ _AWAY_KEYS = (
     "team2",
 )
 _DATE_KEYS = (
+    "kickOffDateUTC",
+    "kickoffDateUtc",
+    "kickoffUtc",
+    "dateUtc",
+    "utcDate",
+    "planned_kickoff_time",
+    "plannedKickoffTime",
+    "startTimestamp",
+    "kickoffTimestamp",
+    "timestamp",
     "startDate",
     "kickoff",
     "kickOff",
@@ -463,8 +488,21 @@ _SCORE_PAIRS = (
     ("home_goals", "away_goals"),
     ("scoreHome", "scoreAway"),
     ("goalsHome", "goalsAway"),
+    ("home_team_goals", "away_team_goals"),
+    ("homeTeamScore", "awayTeamScore"),
+    ("homeTeamScore", "visitingTeamScore"),
+    ("home_score", "visitor_score"),
+    ("homeTeamGoals", "awayTeamGoals"),
 )
-_STATUS_KEYS = ("status", "matchStatus", "eventStatus", "state", "statusCode")
+_STATUS_KEYS = (
+    "status",
+    "matchStatus",
+    "match_status",
+    "matchPeriod",
+    "eventStatus",
+    "state",
+    "statusCode",
+)
 _FINISHED = {
     "finished",
     "ft",
@@ -479,6 +517,8 @@ _FINISHED = {
     "result",
     "closed",
     "ended",
+    "finalwhistle",
+    "fulltimefinal",
 }
 _NOT_HELD = ("cancel", "postpon", "abandon", "suspend", "annul", "void")
 _ISO = re.compile(
@@ -587,12 +627,55 @@ def _goals(node: Mapping[str, Any], home: object, away: object) -> tuple[int, in
     return None
 
 
+def _moment(node: Mapping[str, Any]) -> tuple[date, str | None] | None:
+    """The match day and local time (with offset when stated) from the first date key.
+
+    A key named for UTC (``kickOffDateUTC``) without an offset is UTC; a Unix
+    timestamp (seconds or milliseconds) is UTC; any other offset-less time is
+    local and needs the scope's verified timezone to become exact.
+    """
+    for key in _DATE_KEYS:
+        value = node.get(key)
+        if isinstance(value, bool) or value in (None, ""):
+            continue
+        if isinstance(value, int | float):
+            seconds = value / 1000 if value > 10**11 else value
+            if not 946_684_800 <= seconds <= 4_102_444_800:
+                return None
+            moment = datetime.fromtimestamp(seconds, tz=UTC)
+            return moment.date(), moment.strftime("%H:%M") + "Z"
+        found = _ISO.match(value.strip()) if isinstance(value, str) else None
+        if found is None:
+            return None
+        offset = found["offset"] or ("Z" if key.casefold().endswith("utc") else "")
+        return date.fromisoformat(found["day"]), found["time"] and found["time"] + offset
+    return None
+
+
+def _decided_beyond_90(node: Mapping[str, Any]) -> bool:
+    """Whether the record says extra time or penalties decided the match."""
+    text = " ".join(
+        str(node.get(key) or "") for key in ("resultType", "result_type", "decidedBy", "winType")
+    ).casefold()
+    if any(word in text for word in ("penalt", "extra", "aet", "shootout")):
+        return True
+    score = node.get("score")
+    if isinstance(score, dict):
+        for key in ("penalties", "extraTime", "penaltyShootout"):
+            part = score.get(key)
+            if isinstance(part, dict) and any(v not in (None, 0) for v in part.values()):
+                return True
+    for side in (_first(node, _HOME_KEYS), _first(node, _AWAY_KEYS)):
+        if isinstance(side, dict) and side.get("penaltyScore") not in (None, ""):
+            return True
+    return False
+
+
 def _structured_match(node: Mapping[str, Any]) -> Match | None:
     home_value, away_value = _first(node, _HOME_KEYS), _first(node, _AWAY_KEYS)
     home, away = _team_name(home_value), _team_name(away_value)
-    moment = _first(node, _DATE_KEYS)
-    found = _ISO.match(moment.strip()) if isinstance(moment, str) else None
-    if home is None or away is None or found is None or home.casefold() == away.casefold():
+    moment = _moment(node)
+    if home is None or away is None or moment is None or home.casefold() == away.casefold():
         return None
     status = _status(node)
     if any(marker in status for marker in _NOT_HELD):
@@ -601,9 +684,13 @@ def _structured_match(node: Mapping[str, Any]) -> Match | None:
     native_id = clean(str(native))[:120] if isinstance(native, str | int) else None
     goals = _goals(node, home_value, away_value)
     finished = status.replace(" ", "") in _FINISHED or node.get("isFinished") is True
-    time_text = found["time"] and found["time"] + (found["offset"] or "")
+    # A result decided after 90 minutes needs a scope whose basis says so; keep the fixture.
+    if _decided_beyond_90(node):
+        goals = None
+    day, time_text = moment
     round_value = _first(node, _ROUND_KEYS)
-    day = date.fromisoformat(found["day"])
+    if isinstance(round_value, dict):
+        round_value = _first(round_value, ("name", "number"))
     return Match(
         key=f"match:{native_id}" if native_id else f"match:{day}/{home}/{away}",
         day=day,

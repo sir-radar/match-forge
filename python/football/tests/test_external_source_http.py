@@ -45,3 +45,26 @@ def test_ipv4_is_tried_first_and_an_unreachable_address_falls_back(
     with pytest.raises(OSError):
         http._PinnedHTTPS("example.org", addresses).connect()
     assert tried == ["93.184.215.14", "93.184.215.15", "2001:db8::1"]
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_an_unavailable_robots_file_has_no_rules(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    def request(
+        url: object, extra_types: frozenset[str] = frozenset()
+    ) -> tuple[int, str, str, bytes]:
+        if getattr(url, "path", "") == "/robots.txt":
+            return status, "", "application/json", b'{"message":"Forbidden"}'
+        return 200, "", "application/json", b"[]"
+
+    monkeypatch.setattr(http, "_request", request)
+    page = SourceReader("https://api.example.org/")("https://api.example.org/v2/matches")
+    assert page.raw == b"[]"
+
+
+def test_a_rate_limited_robots_file_is_not_permission(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(http, "_request", lambda *_a, **_k: (429, "", "text/plain", b""))
+    with pytest.raises(SourceAccessError) as raised:
+        SourceReader("https://api.example.org/")("https://api.example.org/v2/matches")
+    assert raised.value.code == "RATE_LIMITED"
