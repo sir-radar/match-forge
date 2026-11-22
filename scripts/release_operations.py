@@ -16,10 +16,10 @@ V4_MERGE = "289669b35c1718178f82e5bdadd7e115aebd929c"
 V4_OPERATION = "external-contextual-v4"
 # Merges that shipped without a declaration while CI was optional (#448). Each
 # was reviewed as needing no post-deployment operation; add none without review.
-UNDECLARED_MERGES = {
-    # PR #451: one migration declaration line and its integration test.
-    "8dc1d3542d03b3ae903c8747d4d379cc3b95cc8a": 451,
-}
+# The list is reviewed data, not code: the release agent reads it from the
+# candidate it deploys, so a correction ships with the next merge instead of
+# needing new agent code (#441). infrastructure/ changes need owner approval.
+UNDECLARED_PATH = "infrastructure/release/undeclared-merges.json"
 IDENTIFIER = re.compile(r"[a-z][a-z0-9-]{0,79}")
 MIGRATION = re.compile(r"infrastructure/migrations/(\d{12,14})_[^/]+\.sql")
 SUCCESS = {"COMPLETED"}
@@ -83,6 +83,38 @@ def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
             raise ValueError(f"Duplicate JSON field {key!r}.")
         result[key] = value
     return result
+
+
+def parse_undeclared(raw: str) -> dict[str, int]:
+    """Reviewed exemptions: {"version": 1, "merges": [{"sha", "pull_request", "reason"}]}."""
+    value = json.loads(raw, object_pairs_hook=unique_object)
+    if (
+        not isinstance(value, dict)
+        or value.keys() != {"version", "merges"}
+        or value["version"] != 1
+    ):
+        raise ValueError("Expected version 1 and a merges list.")
+    merges = value["merges"]
+    if not isinstance(merges, list) or len(merges) > 50:
+        raise ValueError("Expected at most 50 reviewed merges.")
+    exempt: dict[str, int] = {}
+    for entry in merges:
+        if not isinstance(entry, dict) or entry.keys() != {"sha", "pull_request", "reason"}:
+            raise ValueError("Each merge needs exactly sha, pull_request and reason.")
+        sha, pull, reason = entry["sha"], entry["pull_request"], entry["reason"]
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha) or sha in exempt:
+            raise ValueError("Each merge needs a unique full commit SHA.")
+        if type(pull) is not int or pull <= 0:
+            raise ValueError(f"Merge {sha[:12]} needs its pull request number.")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError(f"Merge {sha[:12]} needs the reviewed reason.")
+        exempt[sha] = pull
+    return exempt
+
+
+UNDECLARED_MERGES = parse_undeclared(
+    (Path(__file__).resolve().parents[1] / UNDECLARED_PATH).read_text()
+)
 
 
 def valid_ids(values: Any, pattern: re.Pattern[str]) -> bool:

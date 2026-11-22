@@ -31,16 +31,12 @@ export UV_CACHE_DIR := $(or $(MATCHFORGE_CACHE_ROOT),$(SHARED_LOCAL))/uv-cache
 .PHONY: help
 help:
 	@printf '%s\n' \
-	  'Owner delivery commands (docs/ci.md, "Autonomous PR delivery"):' \
-	  '  make owner-approve PR=<n>        sign approval of an exact high-risk review (does not merge)' \
-	  '  make owner-merge PR=<n>          merge one eligible PR now, independently of the controller' \
-	  '                                   schedule and pause; same gates; owner SSH key required' \
-	  '  make owner-merge-status PR=<n>   read-only: GitHub merge outcome, audit record, deployment' \
-	  '  make owner-auth-status           owner gate for every open PR' \
-	  '  make github-controller-status    controller health, pin and per-PR freshness' \
-	  '  make services-status             API, web, release agent and controller' \
-	  'If GitHub is unreachable nothing can merge: owner-merge reports GITHUB_UNREACHABLE or' \
-	  'OUTCOME_UNKNOWN and never resends a write before GitHub shows its outcome.'
+	  'Delivery (AGENTS.md, "Pull request delivery"; Issues #446, #448):' \
+	  '  Agents implement, test and open a PR. The owner merges it with GitHub'"'"'s' \
+	  '  Merge pull request button. The release agent deploys the merged commit after' \
+	  '  its backup, migration, database and health checks. No approval or review refresh.' \
+	  '  make migration-safety-check      classify migration changes before opening a PR' \
+	  '  make services-status             API, web and release agent, and the deployed SHA'
 
 bootstrap:
 	./scripts/bootstrap.sh
@@ -208,25 +204,19 @@ local-ci:
 	@test -n "$(BASE)" -a -n "$(HEAD)" || { echo 'Set BASE and HEAD commit SHAs'; exit 2; }
 	@$(TOOL_ENV); uv run --locked python -m scripts.pr_local_ci --state "$(CI_WINDOW_STATE)" verify --source "$(GIT_COMMON_DIR)" $(if $(RERUN),--rerun) "$(BASE)" "$(HEAD)"
 
-# Advisory review checks use the existing CI selector and a disposable offline checkout.
-PR_REVIEW := $(TOOL_ENV); uv run --locked python -m scripts.pr_review_refresh --state "$(SHARED_LOCAL)/pr-review"
-.PHONY: pr-review-refresh pr-review-status
-pr-review-refresh pr-review-status:
-	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
-	@$(PR_REVIEW) $(if $(filter pr-review-status,$@),--status) "$(PR)"
+# Retired PR approval and review commands (Issue #463). They change nothing,
+# print the current policy and exit 0 so an old note never blocks anyone.
+RETIRED_PR_COMMANDS := pr-review-refresh pr-review-status owner-approve owner-reject owner-merge
+.PHONY: $(RETIRED_PR_COMMANDS)
+$(RETIRED_PR_COMMANDS):
+	@python3 -c 'import sys; sys.path.insert(0, "."); from scripts.delivery_policy import RETIRED_COMMAND; print(RETIRED_COMMAND.format(command="make $@"))'
 
-# Owner authorization (Issue #413; docs/ci.md, "Owner approvals"). Approval,
-# setup, activation and rollback need the owner's own interactive terminal.
+# Retired owner authorization tooling (Issue #413, retired by #446). Kept only
+# to inspect, revoke or roll back what was installed; no merge or release needs it.
 OWNER_CLI := $(TOOL_ENV); uv run --locked python -m scripts.pr_owner_cli --local "$(SHARED_LOCAL)"
 OWNER_SETUP := $(TOOL_ENV); uv run --locked python -m scripts.pr_owner_setup --local "$(SHARED_LOCAL)"
 OWNER_ENROLL := $(TOOL_ENV); uv run --locked python -m scripts.pr_owner_enroll --local "$(SHARED_LOCAL)"
-.PHONY: owner-approve owner-reject owner-auth-status owner-auth-doctor owner-auth-setup owner-auth-enroll owner-auth-passkeys owner-auth-revoke owner-auth-rollback owner-sign-enrollment
-owner-approve:
-	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
-	@$(OWNER_CLI) approve "$(PR)"
-owner-reject:
-	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
-	@$(OWNER_CLI) reject "$(PR)"
+.PHONY: owner-auth-status owner-auth-doctor owner-auth-setup owner-auth-enroll owner-auth-passkeys owner-auth-revoke owner-auth-rollback owner-sign-enrollment
 owner-auth-status:
 	@$(OWNER_CLI) status
 owner-auth-doctor:
@@ -247,17 +237,15 @@ owner-auth-rollback:
 owner-sign-enrollment:
 	@$(OWNER_CLI) sign-enrollment
 
-# Owner manual merge fallback (Issue #434; docs/ci.md, "Owner manual merge").
-# Merges one eligible PR now, independently of the controller's schedule and
-# global pause, under the same gates. Needs the owner's terminal and SSH key.
+# Read-only record of merges made by the retired owner-merge fallback (Issue #434).
 OWNER_MERGE := $(TOOL_ENV); uv run --locked python -m scripts.pr_owner_merge \
 	--state "$(SHARED_LOCAL)/pr-delivery" --release-state "$(SHARED_LOCAL)/release-agent/state.json" \
 	--primary "$(patsubst %/,%,$(dir $(SHARED_LOCAL)))" \
 	$(if $(wildcard $(CI_WINDOW_STATE)),--ci-window "$(CI_WINDOW_STATE)") $(if $(WAIT),--wait "$(WAIT)")
-.PHONY: owner-merge owner-merge-status
-owner-merge owner-merge-status:
+.PHONY: owner-merge-status
+owner-merge-status:
 	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
-	@$(OWNER_MERGE) $(if $(filter owner-merge-status,$@),status,merge) "$(PR)"
+	@$(OWNER_MERGE) status "$(PR)"
 
 project-status-check:
 	@$(TOOL_ENV); uv run python -m football.project_status docs/project-status.json

@@ -60,10 +60,13 @@ Its result is named `Scheduled verification`.
 
 ## Autonomous PR delivery
 
-> Retired for merging on 21 November 2026: the owner merges in GitHub and no
-> controller check, owner authorization or CI window is required. See
-> [Merging](git-delivery.md#merging). The sections below describe the retired
-> tooling and do not gate merges.
+> Retired on 21 November 2026 (Issues #446, #448, #463). The owner merges in
+> GitHub and the release agent deploys the merge; see
+> [Merging](git-delivery.md#merging) and AGENTS.md
+> [Pull request delivery](../AGENTS.md#pull-request-delivery). The sections
+> below describe retired tooling as history. They are not instructions: no PR
+> needs an owner approval, review refresh, passkey, SSH signature, review
+> packet, CI window or running controller.
 
 The [local delivery service](../scripts/pr_service.py) uses a private GitHub
 App installed only on MatchForge. The PEM is owner-only under
@@ -103,67 +106,15 @@ inspect GitHub branch access and the service logs before repairing the branch.
 
 `CONFLICT_NEEDS_REPAIR` records a durable handoff to the PR author in controller
 status. Fetch current main, resolve the listed paths in the PR worktree,
-preserve the intended changes, run focused tests, push normally, and run
-the review-refresh command below. A new head is reconciled automatically.
+preserve the intended changes, run focused tests and push normally. A new head
+is reconciled automatically.
 The controller does not force-push or dispatch coding agents.
 
 ### Refresh a PR review
 
-From a trusted MatchForge main checkout, run:
-
-```sh
-make pr-review-status PR=405
-make pr-review-refresh PR=405
-```
-
-Status reads GitHub and fetches the Git objects without moving local refs.
-It shows the exact current and prior diff links, changed paths and file modes.
-The controller and CLI retain the original unedited assessment for upstream
-merges that preserve both first-parent provenance and the complete raw
-diff, including blob IDs and file modes. Equivalent updates do not repost
-assessments or rerun the advisory review tests. Current-mode merge checks
-still apply, and a changed exact high-risk scope needs a fresh owner decision.
-
-For a material change on a synchronized branch, refresh writes a private
-packet under the shared `.local/pr-review/` directory. It includes the prior
-assessment, PR requirements, risk and the exact Git inventory. The existing
-CI selector guides bounded advisory review-policy tests and directly changed
-Python test functions in a disposable, offline macOS sandbox. When a patch
-changes only shared test code, checks select the changed test file. Advisory
-runs exclude integration-marked tests. Logs are kept with the packet. Remaining CI and
-integration jobs are recorded as `NOT_RUN`. This command starts no hosted
-workflow, containers, deployments or database operations. Its output is
-advisory in hosted CI, signed local CI and `CI_NONBLOCKING`.
-
-Inspect the anchored diffs, requirements and logs. Tests must pass, and
-the PR author must be authenticated as the owner in an interactive terminal.
-Enter actual code and security review notes, test and limitation notes,
-the assessment summary and any new follow-ups. Confirm that blockers and
-unreviewed content are resolved, then confirm the printed full head and main
-SHAs. The schema-validated record is published as a new author comment
-through the existing publisher. Prior comments and follow-up obligations
-remain on record. If publication is interrupted, rerun the command so it
-can reconcile GitHub's latest comment before retrying. For a PR authored by
-another account, coordinate genuine owner review and use the existing
-author-published assessment procedure.
-
-A successful high-risk refresh reports `READY_FOR_OWNER_APPROVAL`.
-Approve the new scope with Admin Approvals or `make owner-approve PR=405`.
-A review or an equivalent upstream merge grants no approval by itself.
-Check controller status for remaining merge gates, and the release status
-for deployment. [Refresh the pinned controller](git-delivery.md#pinned-controller-refresh)
-after the implementation merges and the release agent verifies it.
-
-Every follow-up keeps a stable obligation fingerprint and PR/head sources.
-The App retains Issue and notification records across retries. Critical records
-include an implementation prompt and mention the owner once per escalation.
-`BEFORE_MERGE` and `BEFORE_DEPLOYMENT` block merge until verified completion.
-The release path supplies no general-purpose pre-deployment Issue gate.
-Non-blocking and after-deployment Issues remain open until evidence is
-published. The service reads operation milestones from the existing release
-agent state and checks the source PR and exact merge. Completed registered
-operations can close their bound Issue. Failed or blocked operations create or
-update an Issue. The service never executes an operation from an Issue.
+Retired (Issue #463). `make pr-review-refresh` and `make pr-review-status` now
+only print the current delivery policy. Revise a PR by pushing new commits and
+updating its description with the tests that ran.
 
 ### Hosted CI switch
 
@@ -422,82 +373,10 @@ Never manually repeat an uncertain merge or remove a held lock file.
 
 ### Owner manual merge
 
-Automatic merge stays the default. When the controller is delayed, paused,
-stalled or defective, the owner can merge one eligible PR now from their
-own terminal, without the controller loop and without an AI agent:
-
-```sh
-make owner-merge PR=429
-make owner-merge-status PR=429
-```
-
-`owner-merge` reads the PR, live main, rules and evidence from GitHub with
-the delivery App's read token. It evaluates them with the controller's own
-`Controller.evaluate` and `Controller.ready`. It prints the PR title, exact
-head and main SHAs, risk, review and assessment, CI mode, owner
-authorization, follow-ups, mergeability, the `MatchForge Follow-Up Gate`
-and `MatchForge Owner Authorization` checks, changed files, migrations and
-autonomous-mode health. After you type `merge <n>`, it asks for an SSH
-signature over the PR, head, main and a five-minute expiry. The signature
-uses the pinned owner key and the same custody checks as `owner-approve`:
-passphrase or hardware touch, not loaded in `ssh-agent`, refused in a
-coding-agent environment. It then re-reads everything and sends one
-conditional merge (`sha` = reviewed head, merge commit) with the delivery
-App. GitHub's ruleset admits only that App for PR merges. **Approve** and
-**Merge** are separate. `owner-approve` never merges, and `owner-merge`
-never approves: a high-risk PR still needs its owner approval first.
-
-Only the global `pause` file and the repository auto-merge switch are
-ignored, because they control autonomous delivery. Everything else applies
-unchanged, including the ruleset, required checks, `matchforge:pause`, the
-current review, follow-ups, owner approval and the CI mode. In
-`CI_NONBLOCKING` the signed policy and its expiry are rechecked before the
-write. There is no override. A blocked merge reports the exact blocker,
-and the remedy is the normal one: refresh the review, update the branch,
-approve, finish the follow-up, or wait for CI.
-
-The command uses a private Git mirror and an owner-merge lease, so a CLI
-merge and a second request cannot both write. It waits up to 30 seconds
-for the controller's reconciliation lock and then proceeds without it.
-GitHub's exact-head condition already prevents a double merge, and a
-running controller keeps processing other PRs. Stopping launchd is not
-needed.
-
-| Result | Meaning and next step |
-| --- | --- |
-| `MERGED` / `ALREADY_MERGED` | GitHub main contains the head. It shows the merge SHA and merger, then follows deployment. |
-| `DEPLOYMENT_PENDING` / `DEPLOYED` / `DEPLOYMENT_FAILED` | Read from the release agent's record for that exact SHA. `DEPLOYED` needs it serving that SHA. |
-| `POLICY_BLOCKED` | A gate failed or GitHub refused (405/422). The blocker is named. Nothing merged. |
-| `CONFLICT` / `STALE_HEAD` | Repair conflicts, or rerun after the head or main moved. A signed intent never carries over. |
-| `GITHUB_UNREACHABLE` | Reads failed or were rate-limited before any write. Nothing merged. Rerun when GitHub answers. |
-| `OUTCOME_UNKNOWN` | The write was sent and its answer was lost. Nothing is resent. A rerun first asks GitHub whether that exact head merged. |
-| `IN_PROGRESS` | Another owner merge holds the lease. |
-
-GitHub cannot be merged to while it is unreachable, and nothing is queued
-offline. Every attempt is journaled to `owner-merge/` in the delivery state
-before the write, with `audit.jsonl` holding the owner identity, method,
-head, base, CI mode, authorization and outcome. `owner-merge-status`
-combines that record, GitHub's merge state, the release record and local
-main sync. Never merge by hand in the GitHub UI after `OUTCOME_UNKNOWN`.
-Run the status command first.
-
-After `MERGED` the release agent deploys the merge commit as usual, with
-backup, migration classification, preflights and probes. The command
-watches its record for up to 15 minutes (`WAIT=<seconds>`). A failed or
-stalled release does not undo the merge. Follow
-[Automated releases](operations/rollback-policy.md#automated-releases) and
-check with `make services-status`. If the controller's lock was free, the
-command also fast-forwards the primary `main` through the governed sync. A
-divergent or dirty primary reports `BLOCKED` and leaves the merge intact.
-Repair it as in [Local main synchronization](git-delivery.md#local-main-synchronization).
-
-Admin → Approvals has no **Merge now** button yet. Use the CLI. It needs
-only the delivery state, `gh`-free App credentials and your SSH key, so it
-works when Admin or passkeys do not. The trust boundary is the one
-described under [Trust boundary](#trust-boundary). The delivery App key is
-agent-reachable, so the signature is an owner-presence and audit control,
-while GitHub's rules and the Owner Authorization check remain the
-enforcement.
+Retired (Issue #446). The owner merges with GitHub's **Merge pull request**
+button; `make owner-merge` now only prints the current delivery policy.
+`make owner-merge-status PR=<n>` still reads the audit record of a merge made
+earlier through this fallback.
 
 ### Synchronize the primary checkout
 
@@ -565,35 +444,11 @@ uv run --locked python -m scripts.pr_settings --state "$delivery_state"   --acti
 
 #### Owner approvals
 
-High-risk PRs, as classified by `scripts/pr_policy.py`, need one owner
-decision bound to the exact review. Routine PRs never wait for the owner.
-There is one policy, `scripts/pr_owner_auth.py`, with two ways in:
-
-- **Admin → Approvals → Approve with Touch ID/passkey.** Open
-  `http://127.0.0.1:3000/admin/approvals`, follow **Review changes** to the
-  protected `https://localhost:8443` page, check the title, head and live
-  main SHAs, files and assessment, then approve, reject or defer.
-  Admin and the protected page are different hosts, so the browser never
-  sends Admin's session cookie there. **Review changes** and **Manage
-  owner passkeys** ask Admin's server to trade the unlocked session for a
-  single-use code valid for 60 seconds; the protected page redeems it,
-  re-verifies the session with the API and keeps it in its own host-only
-  `__Host-` cookie (Secure, HttpOnly, SameSite=Strict) until the session
-  expires. Opening the protected address directly cannot sign you in.
-  Passkey enrollment does not use this session; it runs from your terminal
-  with `make owner-auth-enroll`.
-- **`make owner-approve PR=<number>`** (or `make owner-reject PR=<number>`)
-  in your own terminal. It reads the live PR, shows the same scope, asks
-  you to type the PR number, signs with your passphrase- or
-  hardware-protected SSH key, publishes the signature, and waits up to
-  three minutes for the gate to change.
-
-Both bind the same scope: policy version, PR number, exact head, live main,
-the assessment digest and the digest of what was displayed. A new head,
-main or assessment needs a new decision. A valid rejection from either
-path wins. After approval the controller merges and the release agent
-deploys without further action. `make owner-auth-status` shows every open
-PR's gate; `make owner-auth-doctor` checks the installation read-only.
+Retired (Issue #446). No PR needs an owner decision, and Admin → Approvals now
+only explains the GitHub merge policy. `make owner-approve` and
+`make owner-reject` print that policy and change nothing. The setup, trust and
+recovery notes below remain so the installed keys and passkeys can be
+inspected, revoked or rolled back.
 
 ##### Setup
 
@@ -636,10 +491,8 @@ command after any interruption. It stops and names the step that needs you:
 Until activation the delivery controller verifies SSH decisions itself and
 passkey decisions are recorded in shadow. `make owner-auth-passkeys` lists enrolled
 passkeys by check code and `make owner-auth-revoke ID=<check code>` removes
-one with your owner SSH signature. Both work with GitHub offline. Admin →
-**Manage passkeys** still offers removal with `make owner-sign-enrollment`,
-which now signs revocations only, and shows the passkey list even when pull
-request status cannot be loaded from GitHub. Setup reinstalls the delivery
+one with your owner SSH signature. Both work with GitHub offline.
+`make owner-sign-enrollment` now signs revocations only. Setup reinstalls the delivery
 controller from exact main when it is out of date.
 
 ##### Trust boundary
@@ -661,7 +514,7 @@ the current CI mode, merge rules and release safeguards still apply.
 
 The SSH fallback requires owner presence: the key must have a passphrase or
 be a hardware `sk-` key, must not be loaded in `ssh-agent`, and must match
-the pinned public key. `make owner-approve` refuses to run without an
+the pinned public key. The retired approval command refused to run without an
 interactive terminal or inside a coding-agent environment. A same-UID agent
 could still fake a terminal, so the passphrase or touch is the real
 control. A coding-agent credential with repository admin can edit rulesets;
@@ -675,8 +528,8 @@ on a two-minute challenge bound to the scope and a single-use nonce.
 ##### Recovery
 
 - Canceled or expired prompt, or a changed head or main: open the review
-  again, or rerun `make owner-approve`. Stale decisions never apply.
-- GitHub outage or rate limit: `make owner-approve` retries publication
+  again. Stale decisions never apply.
+- GitHub outage or rate limit: the retired approval command retried publication
   briefly and otherwise says nothing was approved. The authority keeps the
   required check failing until it can verify; nothing merges meanwhile.
   The protected page waits at most six seconds for GitHub, retries once in
@@ -686,19 +539,6 @@ on a two-minute challenge bound to the scope and a single-use nonce.
   `make owner-auth-enroll`, `make owner-auth-passkeys` and
   `make owner-auth-revoke`. PR decisions always
   read GitHub live and fail closed with *No decision was recorded*.
-- Admin → Approvals names an unlock failure. *Owner session expired* or
-  *did not accept this owner session*: select **Load approvals** and enter
-  the owner credential; no reload is needed. *Not configured on the API*:
-  set the owner credential in the protected runtime environment and restart
-  the API. *Not running at https://localhost:8443*: run
-  `make owner-auth-doctor`. *Certificate is not trusted*: give the Next.js
-  server the chain with `NODE_EXTRA_CA_CERTS`. *Could not reach the local
-  API*: sessions cannot be verified until the API runs. None of these
-  outcomes grants access.
-- Authority down: high-risk and routine merges wait on the required check.
-  Run `make owner-auth-doctor`, then `make owner-auth-setup` to repair. A
-  KeepAlive LaunchDaemon restarts it; restarts keep decisions and
-  revocations in the protected database.
 - `localhost TLS` step fails. Setup checks the service's certificate and
   key (named-curve P-256 key, matching pair, `DNS:localhost` only,
   CA:FALSE, server-auth, not expiring within 30 days) and macOS acceptance
@@ -725,8 +565,6 @@ on a two-minute challenge bound to the scope and a single-use nonce.
   `make owner-auth-setup ACTIVATE=1` after repair. After restoring an older
   database snapshot, rotate `owner_handle` and re-enroll before activation.
 - For the global pause and in-flight merges, see [Pause and recover](#pause-and-recover).
-- Approved, but the controller is stalled or paused: run
-  `make owner-merge PR=<number>` ([Owner manual merge](#owner-manual-merge)).
 
 The verifier is pinned in the Python lockfile. Its transaction and
 relying-party checks follow the [WebAuthn specification](https://www.w3.org/TR/webauthn-3/),
