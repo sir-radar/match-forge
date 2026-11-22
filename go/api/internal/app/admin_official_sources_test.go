@@ -2,6 +2,8 @@ package app
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -235,5 +237,20 @@ func TestOfficialExtractionMappingIsDeclarativeOnly(t *testing.T) {
 		if validOfficialExtraction(json.RawMessage(raw)) == nil {
 			t.Errorf("accepted %s", raw)
 		}
+	}
+}
+
+func TestOfficialOutcomeFilterAndEngineDigest(t *testing.T) {
+	for raw, valid := range map[string]bool{"": true, "WORKING": true, "EXCEPTION": true, "REPAIRING": true, "broken": false} {
+		request := httptest.NewRequest(http.MethodGet, "/v1/admin/official-sources?outcome="+raw, nil)
+		filter, err := readOfficialFilter(request)
+		if (err == nil) != valid || (valid && filter.Outcome != raw) {
+			t.Fatalf("outcome %q: filter %+v, err %v", raw, filter, err)
+		}
+	}
+	root := filepath.Join("..", "..", "..", "..")
+	digest := officialRepairEngineDigest(root)
+	if len(digest) != 64 || officialRepairEngineDigest(t.TempDir()) != "" {
+		t.Fatalf("engine digest %q", digest)
 	}
 }

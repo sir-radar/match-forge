@@ -369,6 +369,15 @@ also records the repair engine digest, the outcome and a failure count: an
 unchanged outcome under the same engine and URL is retried after 6 hours,
 doubling to at most 7 days (`next_attempt_at`).
 
+The Official Sources page leads with these outcomes instead of raw statuses:
+**Working and scheduled** (admitted), **Awaiting automated repair** (not yet
+inspected by the current engine) and **Technical exceptions** (inspected by it
+and not repaired; still retried on backoff), with exceptions grouped by
+diagnosis, the fixtures and results acquired, the number of sources repaired
+automatically and the next automatic retry. Each tile filters the list
+(`?outcome=`), and each row shows its diagnosis and next automatic attempt.
+Adding or discovering sources sits behind a disclosure.
+
 Any other format stays `ADAPTER_REQUIRED` and the scope shows the development
 task for a new adapter. Admin cannot submit parsing code, expressions or
 regular expressions; a new layout is a reviewed adapter in

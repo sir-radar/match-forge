@@ -232,8 +232,12 @@ type officialScopeFilter struct {
 	Status    string
 	Query     string
 	Publisher string
-	Page      int
-	PageSize  int
+	// Outcome is WORKING, REPAIRING, EXCEPTION or CLOSED (officialOutcome).
+	Outcome string
+	// Engine is the repair-engine digest this build carries.
+	Engine   string
+	Page     int
+	PageSize int
 }
 
 func readOfficialFilter(request *http.Request) (officialScopeFilter, error) {
@@ -247,6 +251,10 @@ func readOfficialFilter(request *http.Request) (officialScopeFilter, error) {
 	}
 	if filter.Publisher != "" && !officialCode.MatchString(filter.Publisher) {
 		return filter, errors.New("invalid publisher filter")
+	}
+	filter.Outcome = query.Get("outcome")
+	if filter.Outcome != "" && !officialOutcomes[filter.Outcome] {
+		return filter, errors.New("invalid outcome filter")
 	}
 	if len(filter.Query) > 100 {
 		return filter, errors.New("search is limited to 100 characters")
@@ -275,6 +283,7 @@ func (application *App) officialSources(response http.ResponseWriter, request *h
 		application.publicError(response, http.StatusBadRequest, err.Error())
 		return
 	}
+	filter.Engine = officialRepairEngineDigest(runner.repoRoot)
 	body, err := store.officialSourceOverview(request.Context(), filter)
 	if err != nil {
 		application.respondProduct(response, nil, err)
@@ -311,18 +320,24 @@ func (store *PostgresProductStore) officialSourceOverview(ctx context.Context, f
 	if err != nil {
 		return nil, err
 	}
+	automation, err := store.officialAutomation(ctx, filter.Engine)
+	if err != nil {
+		return nil, err
+	}
 	where := `WHERE ($1='' OR s.status=$1) AND ($2='' OR s.publisher_code=$2)
 		AND ($3='' OR s.name ILIKE '%'||$3||'%' OR p.publisher_name ILIKE '%'||$3||'%'
 		     OR s.scope_code ILIKE '%'||$3||'%' OR p.canonical_domain ILIKE '%'||$3||'%'
-		     OR c.name ILIKE '%'||$3||'%')`
+		     OR c.name ILIKE '%'||$3||'%')
+		AND ($4='' OR ` + officialOutcome("$5") + `=$4)`
 	var total int
 	if err = store.pool.QueryRow(ctx, `SELECT count(*) FROM football.official_source_scopes s
 		JOIN football.official_source_publishers p USING (publisher_code)
 		LEFT JOIN football.product_competitions c USING (competition_id) `+where,
-		filter.Status, filter.Publisher, filter.Query).Scan(&total); err != nil {
+		filter.Status, filter.Publisher, filter.Query, filter.Outcome, filter.Engine).Scan(&total); err != nil {
 		return nil, err
 	}
 	rows, err := store.pool.Query(ctx, `SELECT `+officialScopeColumns+`
+		  || jsonb_build_object('outcome', `+officialOutcome("$5")+`)
 		FROM football.official_source_scopes s
 		JOIN football.official_source_publishers p USING (publisher_code)
 		LEFT JOIN football.product_competitions c USING (competition_id)
@@ -330,8 +345,9 @@ func (store *PostgresProductStore) officialSourceOverview(ctx context.Context, f
 		ORDER BY CASE s.status WHEN 'ENABLED' THEN 0 WHEN 'PAUSED' THEN 1 WHEN 'ADMITTED' THEN 2
 		  WHEN 'EXTRACTABLE' THEN 3 WHEN 'MAPPING_REQUIRED' THEN 4 WHEN 'DISCOVERED' THEN 5 ELSE 6 END,
 		  p.publisher_name, s.name
-		LIMIT $4 OFFSET $5`,
-		filter.Status, filter.Publisher, filter.Query, filter.PageSize, (filter.Page-1)*filter.PageSize)
+		LIMIT $6 OFFSET $7`,
+		filter.Status, filter.Publisher, filter.Query, filter.Outcome, filter.Engine,
+		filter.PageSize, (filter.Page-1)*filter.PageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -342,6 +358,7 @@ func (store *PostgresProductStore) officialSourceOverview(ctx context.Context, f
 	return map[string]any{
 		"counts": counts, "publishers": publishers, "publisher_options": options, "settings": settings,
 		"scopes": scopes, "total": total, "page": filter.Page, "page_size": filter.PageSize,
+		"automation": automation,
 	}, nil
 }
 
@@ -356,7 +373,10 @@ const officialScopeColumns = `jsonb_build_object(
 		'source_competition_code', s.source_competition_code, 'season_label', s.season_label,
 		'score_basis', s.score_basis, 'schedule_interval_hours', s.schedule_interval_hours,
 		'inspected_at', s.inspected_at, 'updated_at', s.updated_at, 'revision', s.revision,
-		'discovery', s.discovery,
+		'discovery', s.discovery, 'diagnosis', s.inspection->'diagnosis',
+		'next_attempt_at', s.inspection->>'next_attempt_at',
+		'repair_failures', coalesce((s.inspection->>'failures')::int, 0),
+		'candidate_resource', s.inspection->>'candidate_resource',
 		'extraction', s.extraction, 'kickoff_timezone', s.kickoff_timezone, 'kickoff_timezone_evidence', s.kickoff_timezone_evidence,
 		'last_run', CASE WHEN last_run.run_id IS NULL THEN NULL ELSE jsonb_build_object(
 			'run_id', last_run.run_id, 'status', last_run.status, 'requested_at', last_run.requested_at,
@@ -1315,4 +1335,52 @@ func (application *App) officialCompetitions(response http.ResponseWriter, reque
 		SELECT competition_id, name, country, season_label, competition_type FROM football.product_competitions
 		WHERE name ILIKE '%'||$1||'%' OR country ILIKE '%'||$1||'%' ORDER BY name LIMIT 25) c`, query).Scan(&result)
 	application.respondProduct(response, map[string]any{"competitions": result}, err)
+}
+
+var officialOutcomes = map[string]bool{"WORKING": true, "REPAIRING": true, "EXCEPTION": true, "CLOSED": true}
+
+// officialOutcome classifies a scope (aliased s) for the Admin: WORKING once it is
+// admitted, REPAIRING while the current repair engine (the text parameter
+// engine) has not inspected it yet, CLOSED when rejected or retired, and
+// otherwise a technical EXCEPTION that is still retried on its backoff.
+func officialOutcome(engine string) string {
+	return `(CASE WHEN s.status IN ('ENABLED','PAUSED','ADMITTED') THEN 'WORKING'
+		WHEN s.status IN ('REJECTED','RETIRED') THEN 'CLOSED'
+		WHEN s.status <> 'BLOCKED' AND (s.inspected_at IS NULL OR (` + engine + `<>''
+			AND s.inspection->>'engine' IS DISTINCT FROM ` + engine + `)) THEN 'REPAIRING'
+		ELSE 'EXCEPTION' END)`
+}
+
+// officialAutomation summarises what automation achieved and what is left:
+// scopes per outcome, exceptions per diagnosis, the next automatic attempt,
+// how far the current engine has got, and fixtures and results acquired.
+func (store *PostgresProductStore) officialAutomation(ctx context.Context, engine string) (json.RawMessage, error) {
+	var summary json.RawMessage
+	err := store.pool.QueryRow(ctx, `WITH scoped AS (
+		SELECT s.*, `+officialOutcome("$1")+` AS outcome,
+		       coalesce(s.inspection->'diagnosis'->>'code', s.reason_code) AS diagnosis
+		FROM football.official_source_scopes s),
+	latest AS (
+		SELECT DISTINCT ON (publisher_code, scope_code) fixtures, results, acquired_at
+		FROM football.official_source_snapshots
+		ORDER BY publisher_code, scope_code, acquired_at DESC)
+	SELECT jsonb_build_object(
+		'engine', $1::text,
+		'outcomes', coalesce((SELECT jsonb_object_agg(outcome, n) FROM (
+			SELECT outcome, count(*) AS n FROM scoped GROUP BY outcome) o), '{}'),
+		'exceptions', coalesce((SELECT jsonb_agg(jsonb_build_object('diagnosis', diagnosis, 'scopes', n)
+			ORDER BY n DESC, diagnosis) FROM (
+			SELECT diagnosis, count(*) AS n FROM scoped WHERE outcome='EXCEPTION' GROUP BY diagnosis) d), '[]'),
+		'inspected_by_engine', (SELECT count(*) FROM scoped
+			WHERE $1<>'' AND inspection->>'engine'=$1),
+		'unresolved', (SELECT count(*) FROM scoped WHERE outcome IN ('REPAIRING','EXCEPTION')),
+		'next_attempt_at', (SELECT min((inspection->>'next_attempt_at')::timestamptz) FROM scoped
+			WHERE outcome='EXCEPTION'),
+		'repaired', (SELECT count(DISTINCT (publisher_code, scope_code)) FROM football.official_source_events
+			WHERE action IN ('RESOURCE_SWITCHED','EXTRACTION_INFERRED','AUTO_MAPPED')),
+		'scopes_with_snapshots', (SELECT count(*) FROM latest),
+		'fixtures', (SELECT coalesce(sum(fixtures), 0) FROM latest),
+		'results', (SELECT coalesce(sum(results), 0) FROM latest),
+		'last_acquired_at', (SELECT max(acquired_at) FROM latest))`, engine).Scan(&summary)
+	return summary, err
 }

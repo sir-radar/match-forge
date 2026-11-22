@@ -2,7 +2,7 @@ import Form from "next/form";
 import Link from "next/link";
 import { EmptyMessage, SectionFailure } from "@/components/resolution/section-state";
 import { adminGet } from "@/lib/admin-server";
-import { OFFICIAL_STATUSES, STATUS_TEXT, parseOfficialOverview, type OfficialOverview, type OfficialScope } from "@/lib/official-sources";
+import { OFFICIAL_OUTCOMES, OFFICIAL_STATUSES, OUTCOME_TEXT, STATUS_TEXT, diagnosisText, parseOfficialOverview, type OfficialAutomation, type OfficialOverview, type OfficialScope } from "@/lib/official-sources";
 import { AddOfficialSource } from "./add-source";
 import { DiscoveryControls } from "./discovery-controls";
 import { OFFICIAL_PATH, href, strict, when, type OfficialQuery } from "./shared";
@@ -15,6 +15,7 @@ export async function OfficialSources({ query }: { query: OfficialQuery }) {
   const params = new URLSearchParams({ page: query.page || "1", page_size: "25" });
   if (query.status) params.set("status", query.status);
   if (query.q) params.set("q", query.q);
+  if (query.outcome) params.set("outcome", query.outcome);
   const result = await adminGet(`/v1/admin/official-sources?${params}`, strict(parseOfficialOverview));
   if (!result.ok) return <SectionFailure what="Official sources" failure={result.error} />;
   const data = result.data;
@@ -29,18 +30,52 @@ export async function OfficialSources({ query }: { query: OfficialQuery }) {
       <DiscoveryControls settings={data.settings} catalogPending={catalogPending} />
     </section>
   </>;
-  // An open source comes first; onboarding moves behind a disclosure below it.
+  // Automation does the work: outcomes come first, an open source next, and
+  // onboarding sits behind a disclosure.
+  const addOrDiscover = <details className="grid gap-3"><summary className="min-h-11 cursor-pointer py-2 font-semibold">Add or discover sources</summary>{onboarding}</details>;
   if (query.open) return <>
     <ScopeWorkspace id={query.open} query={query} />
     <ScopeList data={data} query={query} />
+    <Automation automation={data.automation} query={query} />
     <Gate data={data} catalogPending={catalogPending} />
-    <details className="grid gap-3"><summary className="min-h-11 cursor-pointer py-2 font-semibold">Add or discover sources</summary>{onboarding}</details>
+    {addOrDiscover}
   </>;
   return <>
-    <Gate data={data} catalogPending={catalogPending} />
-    {onboarding}
+    <Automation automation={data.automation} query={query} />
     <ScopeList data={data} query={query} />
+    <Gate data={data} catalogPending={catalogPending} />
+    {addOrDiscover}
   </>;
+}
+
+function Automation({ automation, query }: { automation: OfficialAutomation | null; query: OfficialQuery }) {
+  if (!automation) return null;
+  const count = (outcome: keyof typeof OUTCOME_TEXT) => automation.outcomes[outcome] ?? 0;
+  const tiles = [
+    ["WORKING", "Admitted, scheduled and acquired without a click"],
+    ["REPAIRING", "Queued for the current repair engine: URL discovery, mapping inference and competition matching"],
+    ["EXCEPTION", "Inspected by the current engine and not repairable automatically yet; retried on backoff"],
+  ] as const;
+  return <section className="grid gap-3" aria-labelledby="official-automation">
+    <h2 id="official-automation">Automation</h2>
+    <ul className="grid gap-3 sm:grid-cols-3">{tiles.map(([outcome, detail]) => <li key={outcome} className="coverage-panel grid gap-1 p-3">
+      <Link prefetch={false} className="underline" aria-current={query.outcome === outcome ? "true" : undefined}
+        href={href({ ...query, open: "" }, { outcome: query.outcome === outcome ? "" : outcome, page: "" })}>{OUTCOME_TEXT[outcome]}</Link>
+      <span className="text-2xl font-semibold tabular-nums">{count(outcome)}</span>
+      <span className="mf-muted text-sm">{detail}</span>
+    </li>)}</ul>
+    <dl className="grid gap-1 text-sm sm:grid-cols-2">
+      <div><dt className="inline font-semibold">Acquired </dt><dd className="inline">{automation.fixtures} fixtures and {automation.results} results from {automation.scopes_with_snapshots} sources{automation.last_acquired_at && <>, latest {when(automation.last_acquired_at)}</>}</dd></div>
+      <div><dt className="inline font-semibold">Repaired automatically </dt><dd className="inline">{automation.repaired} sources (URL, mapping or competition)</dd></div>
+      <div><dt className="inline font-semibold">Current engine progress </dt><dd className="inline">{automation.unresolved - count("REPAIRING")} of {automation.unresolved} unresolved sources inspected</dd></div>
+      <div><dt className="inline font-semibold">Next automatic retry </dt><dd className="inline">{when(automation.next_attempt_at)}</dd></div>
+    </dl>
+    {automation.exceptions.length > 0 && <div className="grid gap-1">
+      <h3>Technical exceptions by cause</h3>
+      <ul className="grid gap-1 text-sm">{automation.exceptions.map((item) => <li key={item.diagnosis}>
+        <span className="tabular-nums font-semibold">{item.scopes}</span> · {diagnosisText(item.diagnosis)} <code className="mf-muted text-xs">{item.diagnosis}</code></li>)}</ul>
+    </div>}
+  </section>;
 }
 
 function Gate({ data, catalogPending }: { data: OfficialOverview; catalogPending: boolean }) {
@@ -89,12 +124,14 @@ export function DiscoveryLookup({ summary }: { summary: Record<string, unknown> 
 
 function ScopeList({ data, query }: { data: OfficialOverview; query: OfficialQuery }) {
   const pages = Math.max(1, Math.ceil(data.total / data.page_size));
-  const filtered = Boolean(query.status || query.q);
+  const filtered = Boolean(query.status || query.q || query.outcome);
   return <section className="grid gap-3" aria-labelledby="official-scopes">
     <h2 id="official-scopes">Publishers and coverage</h2>
     <Form action={OFFICIAL_PATH} prefetch={false} className="flex flex-wrap items-end gap-2">
       <label className="grid gap-1">Status<select name="status" defaultValue={query.status}>
         <option value="">All</option>{OFFICIAL_STATUSES.map((status) => <option key={status} value={status}>{STATUS_TEXT[status]}</option>)}</select></label>
+      <label className="grid gap-1">Outcome<select name="outcome" defaultValue={query.outcome ?? ""}>
+        <option value="">All</option>{OFFICIAL_OUTCOMES.map((outcome) => <option key={outcome} value={outcome}>{OUTCOME_TEXT[outcome]}</option>)}</select></label>
       <label className="grid gap-1">Search<input type="search" name="q" maxLength={100} defaultValue={query.q} placeholder="Publisher, competition or domain" /></label>
       <button type="submit" className="mf-button">Filter</button>
       {filtered && <Link prefetch={false} href={OFFICIAL_PATH} className="underline">Clear filters</Link>}
@@ -122,7 +159,11 @@ function ScopeRow({ scope, query }: { scope: OfficialScope; query: OfficialQuery
     <th scope="row" className="max-w-72 whitespace-normal">{scope.publisher_name}<div className="font-normal">{scope.name}</div>
       <div className="mf-muted text-xs font-normal">{scope.canonical_domain} · {scope.origin.toLowerCase()}</div></th>
     <td className="max-w-80 whitespace-normal"><span className="mf-badge">{STATUS_TEXT[scope.status]}</span>
-      <div className="text-xs">{scope.reason}</div>{scope.adapter && <div className="mf-muted text-xs">Adapter {scope.adapter}</div>}</td>
+      {scope.diagnosis ? <div className="text-xs">{diagnosisText(scope.diagnosis.code)}{scope.diagnosis.detail && ` · ${scope.diagnosis.detail}`}</div>
+        : <div className="text-xs">{scope.reason}</div>}
+      {scope.adapter && <div className="mf-muted text-xs">Adapter {scope.adapter}</div>}
+      {scope.outcome === "EXCEPTION" && scope.next_attempt_at && <div className="mf-muted text-xs">Next automatic attempt {when(scope.next_attempt_at)}</div>}
+      {scope.outcome === "REPAIRING" && <div className="mf-muted text-xs">Queued for automatic repair</div>}</td>
     <td>{scope.competition_name ?? "Not mapped"}{scope.score_basis && <div className="mf-muted text-xs">{scope.score_basis}</div>}</td>
     <td>{scope.schedule_interval_hours ? `Every ${scope.schedule_interval_hours} h${scope.status === "PAUSED" ? " (paused)" : ""}` : "On demand"}</td>
     <td>{scope.last_run ? <>{scope.last_run.status.toLowerCase()}<div className="text-xs">{when(scope.last_run.finished_at ?? scope.last_run.requested_at)}</div>

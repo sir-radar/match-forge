@@ -4,7 +4,7 @@ import { ContractError } from "@/lib/admin-errors";
 export const OFFICIAL_PATH = "/admin/data-sync/official-sources";
 
 // tab, edit and prefill belong to the open source; they are shareable deep links.
-export type OfficialQuery = { status: string; q: string; page: string; open: string; tab?: string; edit?: string; prefill?: string; prefill_role?: string };
+export type OfficialQuery = { status: string; q: string; page: string; open: string; outcome?: string; tab?: string; edit?: string; prefill?: string; prefill_role?: string };
 export const WORKSPACE_TABS = [["overview", "Overview"], ["configuration", "Configuration"], ["extraction", "Extraction"],
   ["acquisition", "Acquisition"], ["history", "Evidence & history"]] as const;
 
