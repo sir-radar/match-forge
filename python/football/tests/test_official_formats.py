@@ -8,16 +8,18 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from football.contracts.observations_v2 import FixtureObservationV2, ResultObservationV2
 from football.contracts.observations_v3 import PeriodScoreObservationV3
 from football.product import official_formats
 from football.product.official_sources import ADAPTERS, ParseOptions
+from football.providers.normalization.common import NormalizationResult
 
 from tests.support.official_pdf import text_pdf
 
-JL_MAPPING = {
+JL_MAPPING: dict[str, Any] = {
     "version": 1,
     "columns": {
         "date": "試合日",
@@ -44,7 +46,9 @@ JL_HTML = """<html><body>
 </table></body></html>""".encode()
 
 
-def _parse(code: str, raw: bytes, mapping: object = None, url: str | None = None):  # type: ignore[no-untyped-def]
+def _parse(
+    code: str, raw: bytes, mapping: object = None, url: str | None = None
+) -> NormalizationResult:
     return ADAPTERS[code].parse(
         raw,
         publisher="example",
@@ -55,7 +59,7 @@ def _parse(code: str, raw: bytes, mapping: object = None, url: str | None = None
     )
 
 
-def _of(result, kind):  # type: ignore[no-untyped-def]
+def _of[T](result: NormalizationResult, kind: type[T]) -> list[T]:
     return [item for item in result.observations if isinstance(item, kind)]
 
 

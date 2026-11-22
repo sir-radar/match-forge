@@ -102,8 +102,11 @@ monitoring, request budgets, cooldowns, provider job history and manual provider
 fetches. Both read the same backend history (`GET /v1/admin/sync-runs/history`)
 through `components/sync-audit-log.tsx`. Official Sources (`/admin/data-sync/official-sources`) is
 the Data Sync sub-page for the official-source registry: add or discover sources,
-admission, schedules, run now, backfill and per-scope history; its runs also appear
-in the Data Sync audit log. Market Readiness (`/admin/market-readiness`),
+admission, schedules, run now, backfill and per-scope history. An open source
+(`?open=`) renders first as a server-rendered workspace with link tabs (`tab=`)
+and an editor (`edit=1`, optional `prefill=`) whose preview and save are client
+islands; onboarding moves behind a disclosure. Its runs also appear in the Data
+Sync audit log. Market Readiness (`/admin/market-readiness`),
 Resolution Center, External Sources, Backup & Recovery and Storage Management keep
 their own pages.
 

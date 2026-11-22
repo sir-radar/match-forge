@@ -26,3 +26,31 @@ export const officialOverview = {
     catalog_reconciled_at: "2026-11-21T09:00:00Z", discovery_last_run: null, discovery_next_due_at: null },
   scopes: [officialScope], total: 1, page: 1, page_size: 25,
 };
+
+export const officialWorkspace = {
+  state: {
+    publisher_name: "Bhutan Football Federation", website: "https://bhutanfootball.org/", region: "ASIA", country_code: "BT", terms_url: "",
+    ownership_evidence_urls: ["https://bhutanfootball.org/"], name: "Bhutan Women's National League", competition_type: "LEAGUE",
+    gender: "WOMEN", age_category: "SENIOR", season_label: "", score_basis: "", acquisition_method: "", source_competition_code: "",
+    competition_id: "", resources: [{ url: "https://bhutanfootball.org/category/bpl/", role: "UNSPECIFIED", primary: true }],
+    evidence_urls: [], kickoff_timezone: "", timezone_authority: "", timezone_evidence_url: "", extraction: null,
+  },
+  readiness: [{ key: "resource", label: "Primary resource is readable", done: true, detail: "text/html" }],
+  next_action: { code: "TRY_CANDIDATE", title: "Try a suggested resource", detail: "Unverified until inspected.", action: "edit", tab: "configuration" },
+  suggestions: [{ url: "https://bhutanfootball.org/bob-bhutan-womens-national-league/", label: "WNL", role: "UNSPECIFIED",
+    reason: "Names bhutan, national, womens", source: "Linked from https://bhutanfootball.org/category/bpl/" }],
+  revisions: [],
+  resource_roles: { FIXTURES_AND_RESULTS: "Fixtures and results", ANNOUNCEMENT: "Announcement or news page", STANDINGS: "Standings", UNSPECIFIED: "Not yet classified" },
+  immutable_fields: ["publisher_code", "scope_code"], active_run_id: null, revision: 1, canonical_domain: "bhutanfootball.org",
+};
+
+export const officialEditPlan = {
+  accepted: true, revision: 1, next_revision: 2,
+  changes: [{ field: "resources", label: "Resource URLs",
+    before: [{ url: "https://bhutanfootball.org/category/bpl/", role: "UNSPECIFIED", primary: true }],
+    after: [{ url: "https://bhutanfootball.org/bob-bhutan-womens-national-league/", role: "STANDINGS", primary: true }] }],
+  issues: [{ kind: "RESOURCE_ROLE", severity: "WARNING", field: "resources", message: "The primary resource is marked Standings." }],
+  impact: { status_before: "ADAPTER_REQUIRED", status_after: "INSPECTION_REQUIRED", operation: "inspect", adapter_reset: false,
+    schedule: "Not scheduled.", snapshots_retained: 0, result_decisions_retained: 0, publisher_scopes_affected: 0, summary: "Re-inspection starts after saving." },
+  state: { ...officialWorkspace.state, resources: [{ url: "https://bhutanfootball.org/bob-bhutan-womens-national-league/", role: "STANDINGS", primary: true }] },
+};

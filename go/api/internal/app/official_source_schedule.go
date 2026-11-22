@@ -16,25 +16,53 @@ const (
 	officialScheduleConcurrency = 3
 	// officialInspectionsPerTick bounds automatic inspections started per tick.
 	// New candidates are inspected without a click; unresolved ones are re-inspected
-	// weekly so a new adapter, mapping or recovered endpoint is picked up.
+	// when a newer repair engine is deployed and otherwise on their backoff.
 	officialInspectionsPerTick = 2
 )
 
 // officialDueInspection selects scopes inspection could move forward, oldest
 // first. Scopes an Admin rejected or retired are never inspected automatically.
+// A scope is due when it was never inspected, when a newer repair engine ($2)
+// may fix it, or when its backoff (next_attempt_at, written by the inspection
+// from its unchanged-failure count) has passed. Older inspections without a
+// backoff are retried weekly.
 const officialDueInspection = `SELECT s.publisher_code, s.scope_code
 	FROM football.official_source_scopes s
 	WHERE s.status IN ('DISCOVERED','INSPECTION_REQUIRED','ACCESS_RESTRICTED','ADAPTER_REQUIRED',
 		'MAPPING_REQUIRED','EXTRACTABLE')
-	  AND (s.inspected_at IS NULL OR s.inspected_at < statement_timestamp() - interval '7 days')
+	  AND (s.inspected_at IS NULL
+		OR ($2 <> '' AND s.inspection->>'engine' IS DISTINCT FROM $2)
+		OR coalesce((s.inspection->>'next_attempt_at')::timestamptz,
+			s.inspected_at + interval '7 days') <= statement_timestamp())
 	  AND NOT EXISTS (SELECT 1 FROM football.product_sync_run_lane_claims c
 		WHERE c.lane = 'OFFICIAL_SOURCE:' || s.publisher_code || '/' || s.scope_code)
 	  AND NOT EXISTS (SELECT 1 FROM football.product_sync_runs r
 		WHERE r.sync_type='OFFICIAL_SOURCES' AND r.parameters->>'source_operation'='inspect'
 		  AND r.parameters->>'source'=s.publisher_code AND r.parameters->>'official_scope'=s.scope_code
-		  AND r.requested_at > statement_timestamp() - interval '1 day')
+		  AND r.requested_at > statement_timestamp() - interval '1 hour')
 	ORDER BY s.inspected_at NULLS FIRST, s.publisher_code, s.scope_code
 	LIMIT $1`
+
+// officialRepairEngineFiles are the Python modules whose digest identifies the
+// repair engine; football.product.official_source_repair.engine_digest hashes the
+// same files in the same order.
+var officialRepairEngineFiles = []string{
+	"official_source_repair.py", "official_formats.py", "official_sources.py",
+}
+
+// officialRepairEngineDigest identifies the repair engine this build carries, or
+// "" when the files cannot be read (then only backoff decides).
+func officialRepairEngineDigest(repoRoot string) string {
+	digest := sha256.New()
+	for _, name := range officialRepairEngineFiles {
+		payload, err := os.ReadFile(filepath.Join(repoRoot, "python", "football", "src", "football", "product", name))
+		if err != nil {
+			return ""
+		}
+		digest.Write(payload)
+	}
+	return hex.EncodeToString(digest.Sum(nil))
+}
 
 // officialCatalogDigest identifies the seed catalog this build carries.
 func officialCatalogDigest(repoRoot string) string {
@@ -117,11 +145,11 @@ func (runner *CommandSyncRunner) dueOfficialSources(ctx context.Context, catalog
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	return runner.dueOfficialInspections(ctx, requests)
+	return runner.dueOfficialInspections(ctx, requests, officialRepairEngineDigest(runner.repoRoot))
 }
 
-func (runner *CommandSyncRunner) dueOfficialInspections(ctx context.Context, requests []SyncRequest) ([]SyncRequest, error) {
-	rows, err := runner.pool.Query(ctx, officialDueInspection, officialInspectionsPerTick)
+func (runner *CommandSyncRunner) dueOfficialInspections(ctx context.Context, requests []SyncRequest, engine string) ([]SyncRequest, error) {
+	rows, err := runner.pool.Query(ctx, officialDueInspection, officialInspectionsPerTick, engine)
 	if err != nil {
 		return nil, err
 	}

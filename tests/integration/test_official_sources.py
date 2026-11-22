@@ -189,7 +189,7 @@ def test_inspection_classifies_format_mapping_and_access(
     )
     status, _adapter, reason, inspection = _scope(connection)
     assert (status, reason) == ("ADAPTER_REQUIRED", "NO_SUPPORTED_ADAPTER")
-    assert "register it in ADAPTERS" in inspection["development_task"]["body"]
+    assert "official_sources.ADAPTERS" in inspection["development_task"]["body"]
     reason = connection.execute(
         "SELECT reason FROM football.official_source_scopes WHERE scope_code='premier'"
     ).fetchone()
@@ -565,11 +565,24 @@ def test_inspection_tries_same_domain_evidence_when_the_resource_is_unreadable(
         return fetch
 
     summary = registry.inspect_scope(connection, "example_fa", "premier", tmp_path, reader)
-    # The first readable page is used; another domain is never tried.
-    assert seen == ["https://example-fa.org/results.csv", "https://example-fa.org/about"]
-    assert summary["reason_code"] == "NO_SUPPORTED_ADAPTER"
+    # Every same-publisher candidate is read (another domain never is) and the one
+    # that parses replaces the unreadable resource; the old URL stays in the history.
+    assert seen == [
+        "https://example-fa.org/results.csv",
+        "https://example-fa.org/about",
+        "https://example-fa.org/results/2030.csv",
+        "https://example-fa.org/",
+    ]
+    assert summary["status_after"] == "ENABLED"
+    assert summary["resource"] == "https://example-fa.org/results/2030.csv"
     attempts = _scope(connection)[3]["attempts"]
-    assert [item["access"] for item in attempts] == ["ACCESS_DENIED", "OK"]
+    assert [item["access"] for item in attempts] == ["ACCESS_DENIED", "OK", "OK", "OK"]
+    assert connection.execute(
+        """SELECT details->>'from', details->>'to' FROM football.official_source_events
+           WHERE scope_code='premier' AND action='RESOURCE_SWITCHED'"""
+    ).fetchall() == [
+        ("https://example-fa.org/results.csv", "https://example-fa.org/results/2030.csv")
+    ]
 
 
 def test_discovered_scope_is_mapped_by_matching_teams_and_admitted(
@@ -646,3 +659,276 @@ def test_robots_page_served_as_html_is_not_a_refusal() -> None:
     finally:
         http._request = original  # type: ignore[assignment]
     assert page.content_type == "application/pdf"
+
+
+def test_admin_edits_survive_catalog_reconcile(connection: psycopg.Connection[Any]) -> None:
+    registry.reconcile_catalog(connection)
+    corrected = "https://bhutanfootball.org/bob-bhutan-womens-national-league/"
+    # What an Admin edit writes: a new revision of the scope and a publisher edit event.
+    connection.execute(
+        """UPDATE football.official_source_scopes SET url=%s, revision=revision+1
+           WHERE publisher_code='bhutan_ff' AND scope_code='womens_national_league'""",
+        (corrected,),
+    )
+    connection.execute(
+        """UPDATE football.official_source_publishers SET publisher_name='BFF (edited)'
+           WHERE publisher_code='bhutan_ff'"""
+    )
+    connection.execute(
+        """INSERT INTO football.official_source_events
+           (publisher_code, scope_code, action, actor, reason)
+           VALUES ('bhutan_ff', NULL, 'PUBLISHER_EDITED', 'OWNER', 'Admin edited the publisher')"""
+    )
+    # A changed seed catalog (or a restart) must not bring the old URL back.
+    summary = registry.reconcile_catalog(connection)
+    assert summary["scopes_refreshed"] == 0
+    assert connection.execute(
+        """SELECT s.url, p.publisher_name FROM football.official_source_scopes s
+           JOIN football.official_source_publishers p USING (publisher_code)
+           WHERE s.publisher_code='bhutan_ff' AND s.scope_code='womens_national_league'"""
+    ).fetchone() == (corrected, "BFF (edited)")
+
+
+STANDINGS_PAGE = (
+    b"<html><body><a href='/category/womens-national-league/'>Womens National League</a>"
+    b"<a href='/premier-league-results/'>Premier League results</a>"
+    b"<table><tr><th>#</th><th>TEAMS</th><th>GP</th><th>W</th><th>D</th><th>L</th>"
+    b"<th>PTS</th></tr><tr><td>1</td><td>Alpha WFC</td><td>9</td><td>9</td><td>0</td>"
+    b"<td>0</td><td>27</td></tr></table></body></html>"
+)
+
+
+def test_inspection_follows_resource_roles_and_records_repair_guidance(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    connection.execute(
+        """UPDATE football.official_source_scopes SET name='Example Women''s National League',
+             gender='WOMEN', url='https://example-fa.org/wnl/',
+             evidence_urls='{https://example-fa.org/wnl/,https://example-fa.org/news/,
+                             https://example-fa.org/wnl-standings/}'
+           WHERE scope_code='premier'"""
+    )
+    connection.execute(
+        """INSERT INTO football.official_source_events
+           (publisher_code, scope_code, action, actor, reason, details)
+           VALUES ('example_fa','premier','SOURCE_REVISED','OWNER','Edited',%s)""",
+        (
+            Jsonb(
+                {
+                    "after": {
+                        "resources": [
+                            {"url": "https://example-fa.org/wnl/", "role": "MATCH_RESULTS"},
+                            {"url": "https://example-fa.org/news/", "role": "ANNOUNCEMENT"},
+                            {"url": "https://example-fa.org/wnl-standings/", "role": "ARCHIVE"},
+                        ]
+                    }
+                }
+            ),
+        ),
+    )
+    seen: list[str] = []
+
+    def reader(_base: str) -> Callable[[str], Page]:
+        def fetch(url: str) -> Page:
+            seen.append(url)
+            if url.endswith("/wnl/"):
+                raise SourceAccessError("ACCESS_DENIED", "Source returned HTTP 403")
+            return Page(url, "text/html", "", len(STANDINGS_PAGE), 1, STANDINGS_PAGE)
+
+        return fetch
+
+    summary = registry.inspect_scope(connection, "example_fa", "premier", tmp_path, reader)
+    # Role order first; the announcement page is never tried as a feed.
+    assert seen[:2] == ["https://example-fa.org/wnl/", "https://example-fa.org/wnl-standings/"]
+    assert "https://example-fa.org/news/" not in seen
+    assert summary["status_after"] == "ADAPTER_REQUIRED"
+    inspection = _scope(connection)[3]
+    assert inspection["resource_role"] == "ARCHIVE"
+    assert [table["kind"] for table in inspection["tables"]] == ["STANDINGS"]
+    # Only the women's page is suggested, never the men's results page.
+    assert [item["url"] for item in inspection["link_candidates"]] == [
+        "https://example-fa.org/category/womens-national-league/"
+    ]
+    task = inspection["development_task"]
+    assert task["title"].startswith("Use a fixtures or results resource")
+    assert "standings table" in task["body"] and "womens-national-league" in task["body"]
+    assert "Next: use a fixtures or results resource" in summary["reason"]
+
+
+def _add_league_teams(
+    connection: psycopg.Connection[Any],
+    name: str = "Team {n}",
+    kickoff: str = "2030-08-01T15:00Z",
+) -> None:
+    """Four more LEAGUE teams, each with one home fixture against Alpha."""
+    for number in range(2, 6):
+        team = UUID(int=9722 + number)
+        connection.execute("INSERT INTO football.teams (id) VALUES (%s)", (team,))
+        connection.execute(
+            "INSERT INTO football.product_teams (team_id,name,country,updated_at) "
+            "VALUES (%s,%s,'Exampleland',clock_timestamp())",
+            (team, name.format(n=number)),
+        )
+        connection.execute(
+            "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+            (UUID(int=9800 + number), LEAGUE, SEASON),
+        )
+        connection.execute(
+            """INSERT INTO football.product_fixtures
+               (fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,status,
+                forecast_availability,updated_at)
+               VALUES (%s,%s,%s,%s,%s,'SCHEDULED','NOT_ENOUGH_HISTORY',clock_timestamp())""",
+            (UUID(int=9800 + number), LEAGUE, team, HOME, kickoff.format(n=number)),
+        )
+
+
+def test_a_parsing_resource_for_another_competition_is_not_admitted(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    _add_league_teams(connection)
+    connection.execute(
+        "UPDATE football.official_source_scopes SET competition_id=%s WHERE scope_code='premier'",
+        (LEAGUE,),
+    )
+    stranger = CSV.replace(b"Alpha", b"Gamma").replace(b"Beta", b"Delta")
+    summary = registry.inspect_scope(
+        connection, "example_fa", "premier", tmp_path, _reader("text/csv", stranger)
+    )
+    assert (summary["status_after"], summary["reason_code"]) == (
+        "MAPPING_REQUIRED",
+        "COMPETITION_MISMATCH",
+    )
+    assert _scope(connection)[3]["mapped_team_match"]["matched"] == 0
+    # The competition's own teams still admit it.
+    teams = b"".join(f"X1,0{n}/08/2030,Team {n},Alpha,1,0\n".encode() for n in range(2, 6))
+    own = b"Div,Date,HomeTeam,AwayTeam,FTHG,FTAG\n" + teams
+    admitted = registry.inspect_scope(
+        connection, "example_fa", "premier", tmp_path, _reader("text/csv", own)
+    )
+    assert admitted["status_after"] == "ENABLED"
+
+
+def test_acquisition_refuses_bytes_fetched_before_a_source_revision(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    _admit(connection)
+
+    def reader(_base: str) -> Callable[[str], Page]:
+        def fetch(url: str) -> Page:
+            # An edit lands while the old resource is being read.
+            connection.execute(
+                """UPDATE football.official_source_scopes SET url='https://example-fa.org/new.csv'
+                   WHERE scope_code='premier'"""
+            )
+            return Page(url, "text/csv", CSV.decode(), len(CSV), 1, CSV)
+
+        return fetch
+
+    summary = registry.sync_scope(
+        connection, "example_fa", "premier", tmp_path, run_id=None, scheduled=False, reader=reader
+    )
+    assert summary["status"] == "FAILED" and summary["issue"].startswith("SOURCE_REVISED")
+    assert connection.execute(
+        "SELECT count(*) FROM football.official_source_snapshots WHERE scope_code='premier'"
+    ).fetchone() == (0,)
+
+
+HOME_PAGE = b"""<html><title>Example FA</title>
+<a href="/news/a-report">News</a><a href="/premier/fixtures-results">Fixtures and results</a>
+<a href="/womens-premier/fixtures">Women's fixtures</a></html>"""
+TABLE_PAGE = b"<html><title>Premier fixtures</title><table><tr><th>Date</th><th>Home</th>" + (
+    b"<th>Away</th><th>Score</th></tr>"
+    + b"".join(
+        f"<tr><td>0{n}.09.2030</td><td>Team {n}</td><td>Alpha</td><td>{n}-0</td></tr>".encode()
+        for n in range(2, 6)
+    )
+    + b"</table></html>"
+)
+
+
+def _site(pages: dict[str, bytes]) -> Callable[[str], Callable[[str], Page]]:
+    def fetch(url: str) -> Page:
+        if url not in pages:
+            raise SourceAccessError("HTTP_ERROR", "Source returned HTTP 404")
+        raw = pages[url]
+        return Page(url, "text/html", raw.decode(), len(raw), 1, raw)
+
+    return lambda _base: fetch
+
+
+def test_home_page_scope_is_repaired_mapped_and_admitted_without_an_admin(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    _add_league_teams(connection, "FC Team {n}", "2030-09-0{n}T15:00Z")
+    connection.execute(
+        """UPDATE football.official_source_scopes SET url='https://example-fa.org/',
+             evidence_urls='{}' WHERE scope_code='premier'"""
+    )
+    site = _site(
+        {
+            "https://example-fa.org/": HOME_PAGE,
+            "https://example-fa.org/premier/fixtures-results": TABLE_PAGE,
+            "https://example-fa.org/womens-premier/fixtures": TABLE_PAGE,
+        }
+    )
+    summary = registry.inspect_scope(connection, "example_fa", "premier", tmp_path, site)
+    assert summary["status_after"] == "ENABLED"
+    row = connection.execute(
+        """SELECT url, competition_id, extraction->'columns', revision, schedule_interval_hours
+           FROM football.official_source_scopes WHERE scope_code='premier'"""
+    ).fetchone()
+    assert row == (
+        "https://example-fa.org/premier/fixtures-results",
+        LEAGUE,
+        {"date": "Date", "home": "Home", "away": "Away", "score": "Score"},
+        5,
+        registry.AUTO_SCHEDULE_HOURS,
+    )
+    actions = [
+        action
+        for (action,) in connection.execute(
+            """SELECT action FROM football.official_source_events WHERE scope_code='premier'
+               ORDER BY event_id"""
+        )
+    ]
+    assert actions == [
+        "AUTO_MAPPED",
+        "RESOURCE_SWITCHED",
+        "EXTRACTION_INFERRED",
+        "INSPECTED",
+        "AUTO_ADMITTED",
+    ]
+    attempts = _scope(connection)[3]["attempts"]
+    # The women's link is never followed for this men's scope, and news is not read.
+    assert [item["url"] for item in attempts] == [
+        "https://example-fa.org/",
+        "https://example-fa.org/premier/fixtures-results",
+    ]
+
+
+def test_fixture_identity_never_maps_across_gender(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    _add_league_teams(connection, "FC Team {n}", "2030-09-0{n}T15:00Z")
+    connection.execute(
+        """UPDATE football.official_source_scopes SET url='https://example-fa.org/table',
+             gender='WOMEN', name='Example Women''s Premier' WHERE scope_code='premier'"""
+    )
+    site = _site({"https://example-fa.org/table": TABLE_PAGE})
+    summary = registry.inspect_scope(connection, "example_fa", "premier", tmp_path, site)
+    assert summary["status_after"] == "MAPPING_REQUIRED"
+    match = _scope(connection)[3]["competition_match"]
+    assert match["outcome"] == "NO_MATCHING_COMPETITION"
+    assert match["rejected"][0]["competition"] == "Example Premier Division"
+
+
+def test_unchanged_failures_back_off_instead_of_retrying_the_same_configuration(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    denied = SourceAccessError("ACCESS_DENIED", "Source returned HTTP 403")
+    for _attempt in range(2):
+        registry.inspect_scope(connection, "example_fa", "premier", tmp_path, _reader(error=denied))
+    inspection = _scope(connection)[3]
+    assert inspection["failures"] == 2
+    assert inspection["outcome"] == ["ACCESS_RESTRICTED", "ACCESS_DENIED"]
+    assert inspection["next_attempt_at"] > inspection["checked_at"]

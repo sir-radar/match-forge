@@ -1061,10 +1061,11 @@ paths:
         - { name: status, in: query, schema: { type: string, enum: [DISCOVERED, INSPECTION_REQUIRED, ACCESS_RESTRICTED, EXTRACTABLE, MAPPING_REQUIRED, ADAPTER_REQUIRED, ADMITTED, ENABLED, PAUSED, BLOCKED, REJECTED, RETIRED] } }
         - { name: publisher, in: query, schema: { type: string, pattern: '^[a-z][a-z0-9_]{0,62}$' } }
         - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: outcome, in: query, description: 'WORKING (admitted), REPAIRING (not yet inspected by the current repair engine), EXCEPTION (inspected by it and not repaired; still retried on backoff) or CLOSED (rejected or retired)', schema: { type: string, enum: [WORKING, REPAIRING, EXCEPTION, CLOSED] } }
         - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
         - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
       responses:
-        '200': { description: '{gate {gate_g1, gate_g2, canonical_writes GATED|ALLOWED, reason}, catalog_file_sha256, counts, publishers, publisher_options, settings, scopes [{publisher and scope fields, status, reason, adapter, competition, schedule_interval_hours, last_run, last_success_at, consecutive_failures, next_due_at, active, snapshots, extraction, kickoff_timezone, kickoff_timezone_evidence {authority, evidence_url, recorded_by, recorded_at, note}, revision, actions [{action, label, enabled, reason, requires_owner_approval, requires_confirmation}]}], total, page, page_size}' }
+        '200': { description: '{gate {gate_g1, gate_g2, canonical_writes GATED|ALLOWED, reason}, catalog_file_sha256, counts, publishers, publisher_options, settings, automation {engine, outcomes {WORKING|REPAIRING|EXCEPTION|CLOSED: count}, exceptions [{diagnosis, scopes}], inspected_by_engine, unresolved, next_attempt_at, repaired, scopes_with_snapshots, fixtures, results, last_acquired_at}, scopes [{publisher and scope fields, status, reason, adapter, competition, schedule_interval_hours, last_run, last_success_at, consecutive_failures, next_due_at, active, snapshots, extraction, kickoff_timezone, kickoff_timezone_evidence {authority, evidence_url, recorded_by, recorded_at, note}, revision, outcome, diagnosis {code, detail}, next_attempt_at, repair_failures, candidate_resource, actions [{action, label, enabled, reason, requires_owner_approval, requires_confirmation}]}], total, page, page_size}' }
         '400': { $ref: '#/components/responses/BadRequest' }
   /v1/admin/official-sources/competitions:
     get:
@@ -1082,7 +1083,7 @@ paths:
         - { name: publisher, in: path, required: true, schema: { type: string, pattern: '^[a-z][a-z0-9_]{0,62}$' } }
         - { name: scope, in: path, required: true, schema: { type: string, pattern: '^[a-z][a-z0-9_]{0,62}$' } }
       responses:
-        '200': { description: '{scope, history {inspection, events (latest 50), snapshots (latest 20), extractions (latest 20: extraction_id, snapshot_id, adapter, extraction_version, kickoff_timezone, run_id, records_seen, fixtures, results, exact_kickoffs, date_only_kickoffs, finding_counts, extracted_at), results (latest 50 official result decisions: decision_id, snapshot_id, fixture_id, outcome RECOVER|CORRECT|CONFIRMED|HELD|AMBIGUOUS|UNMATCHED|STALE|BASIS_MISMATCH|NOT_APPLICABLE, official_home, official_away, score_basis, canonical_status, canonical_home, canonical_away, reason, home_team, away_team, decided_at, applied_at), result_counts {outcome: count}, runs (latest 20)}}' }
+        '200': { description: '{scope, workspace {state (the editable configuration, as for POST edit), readiness [{key, label, done, detail}], next_action {code, title, detail, action edit|inspect|map|mapping|enable|resume|reopen|none, tab}, suggestions [{url, label, role, reason, source}] (unverified candidate resources from the last inspection), revisions (latest 50 SOURCE_REVISED edits: event_id, kind EDIT|ROLLBACK, revision_from, revision_to, rolled_back_to, actor, reason, recorded_at, changes), resource_roles, immutable_fields, active_run_id, revision, canonical_domain}, history {inspection (also tables, link_candidates, resource_role and a specific development_task), events (latest 50), snapshots (latest 20), extractions (latest 20: extraction_id, snapshot_id, adapter, extraction_version, kickoff_timezone, run_id, records_seen, fixtures, results, exact_kickoffs, date_only_kickoffs, finding_counts, extracted_at), results (latest 50 official result decisions: decision_id, snapshot_id, fixture_id, outcome RECOVER|CORRECT|CONFIRMED|HELD|AMBIGUOUS|UNMATCHED|STALE|BASIS_MISMATCH|NOT_APPLICABLE, official_home, official_away, score_basis, canonical_status, canonical_home, canonical_away, reason, home_team, away_team, decided_at, applied_at), result_counts {outcome: count}, runs (latest 20)}}' }
         '404': { description: Official source not found }
   /v1/admin/official-sources/proposals:
     post:
@@ -1162,6 +1163,71 @@ paths:
         '403': { description: Owner approval required }
         '404': { description: Official source not found }
         '409': { description: 'Stale revision, transition not allowed, admission requirements unmet, or a job already holds the scope lane' }
+  /v1/admin/official-sources/{publisher}/{scope}/edit:
+    post:
+      operationId: editAdminOfficialSource
+      description: 'Replace the editable configuration of an existing scope (and its publisher) in one revision. preview=true returns {plan} without writing and needs no owner session; saving needs one. revision must match the current scope. rollback_to restores the state recorded for that revision as a new revision (state is then ignored). The plan lists changes (before and after), issues (BLOCKING: duplicate scope or publisher domain, private or unresolvable resource host, unknown competition, a running job for the scope, no change; WARNING: duplicate resource or competition, resource outside the publisher domain, a non-feed primary role, a resource that does not match the scope gender) and impact (status, operation, schedule, retained evidence). Resource, mapping, score-basis or season changes return the scope to INSPECTION_REQUIRED and start an inspection run; a timezone-only change re-extracts snapshots; descriptive changes start nothing. Each save records SOURCE_REVISED with the full before and after state; publisher changes also record PUBLISHER_EDITED, after which catalog reconciliation no longer refreshes that publisher. Snapshots, extractions, runs and result decisions are never rewritten.'
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: publisher, in: path, required: true, schema: { type: string, pattern: '^[a-z][a-z0-9_]{0,62}$' } }
+        - { name: scope, in: path, required: true, schema: { type: string, pattern: '^[a-z][a-z0-9_]{0,62}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision]
+              properties:
+                preview: { type: boolean }
+                revision: { type: integer }
+                rollback_to: { type: integer }
+                note: { type: string, maxLength: 1000 }
+                state:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    publisher_name: { type: string, maxLength: 200 }
+                    website: { type: string, format: uri }
+                    region: { type: string, enum: [GLOBAL, EUROPE, AFRICA, AMERICAS, ASIA, OCEANIA] }
+                    country_code: { type: string }
+                    terms_url: { type: string }
+                    ownership_evidence_urls: { type: array, items: { type: string, format: uri } }
+                    name: { type: string, maxLength: 200 }
+                    competition_type: { type: string }
+                    gender: { type: string, enum: ['', MEN, WOMEN, MIXED] }
+                    age_category: { type: string }
+                    season_label: { type: string, maxLength: 40 }
+                    score_basis: { type: string, enum: ['', REGULATION_90, EXTRA_TIME, PENALTY_SHOOTOUT] }
+                    acquisition_method: { type: string, maxLength: 200 }
+                    source_competition_code: { type: string }
+                    competition_id: { type: string }
+                    resources:
+                      type: array
+                      minItems: 1
+                      maxItems: 10
+                      description: 'Exactly one primary resource, which becomes the scope URL that inspection and acquisition read.'
+                      items:
+                        type: object
+                        additionalProperties: false
+                        required: [url, role, primary]
+                        properties:
+                          url: { type: string, format: uri }
+                          role: { type: string, enum: [FIXTURES_AND_RESULTS, FIXTURE_SCHEDULE, MATCH_RESULTS, STANDINGS, MATCH_REPORT, CORRECTION_NOTICES, ANNOUNCEMENT, ARCHIVE, UNSPECIFIED] }
+                          primary: { type: boolean }
+                          note: { type: string, maxLength: 200 }
+                    evidence_urls: { type: array, items: { type: string, format: uri } }
+                    kickoff_timezone: { type: string }
+                    timezone_authority: { type: string, maxLength: 200 }
+                    timezone_evidence_url: { type: string }
+                    extraction: { oneOf: [ { type: object }, { type: 'null' } ] }
+      responses:
+        '200': { description: 'Preview: {plan}. Saved: {plan, status, revision, run?, run_error?}' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { description: Owner approval required to save }
+        '404': { description: Official source or revision not found }
+        '409': { description: 'code stale_revision (with current_revision), code job_active (with active_run), a refused registry constraint, or a plan with a blocking issue' }
   /v1/admin/official-sources/discovery:
     post:
       operationId: controlAdminOfficialSourceDiscovery

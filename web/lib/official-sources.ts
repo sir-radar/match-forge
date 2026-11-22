@@ -26,7 +26,47 @@ export type OfficialScope = {
   next_due_at: string | null; active: boolean; snapshots: number; actions: OfficialAction[];
   kickoff_timezone: string | null; kickoff_timezone_evidence: OfficialTimezoneEvidence | null;
   extraction: Record<string, unknown> | null;
+  /** Automation outcome and the inspection's diagnosis; absent from an older API. */
+  outcome: OfficialOutcome | null; diagnosis: OfficialDiagnosis | null;
+  next_attempt_at: string | null; repair_failures: number; candidate_resource: string | null;
 };
+
+export const OFFICIAL_OUTCOMES = ["WORKING", "REPAIRING", "EXCEPTION", "CLOSED"] as const;
+export type OfficialOutcome = typeof OFFICIAL_OUTCOMES[number];
+export const OUTCOME_TEXT: Record<OfficialOutcome, string> = {
+  WORKING: "Working and scheduled", REPAIRING: "Awaiting automated repair",
+  EXCEPTION: "Technical exceptions", CLOSED: "Rejected or retired",
+};
+export type OfficialDiagnosis = { code: string; detail: string };
+export type OfficialAutomation = {
+  engine: string; outcomes: Partial<Record<OfficialOutcome, number>>;
+  exceptions: Array<{ diagnosis: string; scopes: number }>; inspected_by_engine: number; unresolved: number;
+  next_attempt_at: string | null; repaired: number; scopes_with_snapshots: number; fixtures: number; results: number;
+  last_acquired_at: string | null;
+};
+
+// Plain-language diagnoses; anything else falls back to the code.
+export const DIAGNOSIS_TEXT: Record<string, string> = {
+  ACTIVATED: "Admitted and scheduled automatically",
+  EXTRACTABLE: "Parses fixtures; waiting for score basis or evidence",
+  FIXTURE_ROUTE_CLIENT_RENDERED: "Fixture page found, but its matches load in the browser from an API that needs an adapter",
+  NO_FIXTURE_ROUTE_FOUND: "No fixture or result page found on the publisher's site",
+  NO_PARSABLE_RESOURCE: "Readable pages, none with parsable matches",
+  COMPETITION_TOO_FEW_FIXTURES: "Too few parsed fixtures to identify the competition",
+  COMPETITION_NO_MATCHING_COMPETITION: "Parsed fixtures match no MatchForge competition of this gender, age and division",
+  COMPETITION_WEAK_MATCH: "Parsed fixtures match a competition only weakly",
+  COMPETITION_AMBIGUOUS: "Parsed fixtures match two competitions equally",
+  COMPETITION_MISMATCH: "The resource belongs to another competition",
+  SCORE_BASIS_REQUIRED: "Cup results need score-basis evidence",
+  EVIDENCE_REQUIRED: "Needs official provenance evidence",
+  ACCESS_DENIED: "Publisher refuses access (HTTP 403)", AUTH_REQUIRED: "Publisher requires sign-in",
+  ROBOTS_DENIED: "robots.txt disallows the resource", REDIRECT_REVIEW: "Redirects to another site (sign-in)",
+  TRANSPORT_FAILED: "No valid HTTPS response", RESPONSE_LIMIT: "Resource exceeds the 2 MB limit",
+  NO_RELEVANT_RESOURCE: "Every readable page belongs to another competition",
+};
+export function diagnosisText(code: string) {
+  return DIAGNOSIS_TEXT[code] ?? code.replaceAll("_", " ").toLowerCase();
+}
 
 export type OfficialTimezoneEvidence = { authority: string; evidence_url: string; recorded_by: string; recorded_at: string | null; note: string };
 
@@ -41,7 +81,7 @@ export type OfficialSettings = {
 export type OfficialOverview = {
   gate: OfficialGate; catalog_file_sha256: string; counts: Partial<Record<OfficialStatus, number>>;
   publishers: number; publisher_options: Array<{ code: string; name: string }>; settings: OfficialSettings; scopes: OfficialScope[];
-  total: number; page: number; page_size: number;
+  total: number; page: number; page_size: number; automation: OfficialAutomation | null;
 };
 
 export type OfficialEvent = { event_id: number; action: string; from_status: string | null; to_status: string | null; actor: string; reason: string; details: Record<string, unknown>; recorded_at: string };
@@ -56,7 +96,32 @@ export type OfficialResultDecision = {
   canonical_status: string | null; canonical_home: number | null; canonical_away: number | null; reason: string;
   home_team: string | null; away_team: string | null; decided_at: string; applied_at: string | null;
 };
+export type OfficialResourceLink = { url: string; role: string; primary: boolean; note?: string };
+// The editable configuration of one scope, as the edit API reads and writes it.
+export type OfficialSourceState = {
+  publisher_name: string; website: string; region: string; country_code: string; terms_url: string;
+  ownership_evidence_urls: string[]; name: string; competition_type: string; gender: string; age_category: string;
+  season_label: string; score_basis: string; acquisition_method: string; source_competition_code: string;
+  competition_id: string; resources: OfficialResourceLink[]; evidence_urls: string[]; kickoff_timezone: string;
+  timezone_authority: string; timezone_evidence_url: string; extraction: Record<string, unknown> | null;
+};
+export type OfficialChange = { field: string; label: string; before: unknown; after: unknown };
+export type OfficialRevision = {
+  event_id: number; kind: string; revision_from: number; revision_to: number; rolled_back_to?: number;
+  actor: string; reason: string; recorded_at: string; changes: OfficialChange[];
+};
+export type OfficialReadiness = { key: string; label: string; done: boolean; detail: string };
+export type OfficialNextStep = { code: string; title: string; detail: string; action: string; tab: string };
+export type OfficialSuggestion = { url: string; label: string; role: string; reason: string; source: string };
+export type OfficialWorkspace = {
+  state: OfficialSourceState; readiness: OfficialReadiness[]; next_action: OfficialNextStep;
+  suggestions: OfficialSuggestion[]; revisions: OfficialRevision[]; resource_roles: Record<string, string>;
+  immutable_fields: string[]; active_run_id: string | null; revision: number; canonical_domain: string;
+};
+
 export type OfficialDetail = {
+  // Null when the API predates source editing.
+  workspace: OfficialWorkspace | null;
   scope: OfficialScope;
   history: { inspection: Record<string, unknown> | null; events: OfficialEvent[]; snapshots: OfficialSnapshot[]; extractions: OfficialExtraction[];
     results: OfficialResultDecision[]; result_counts: Record<string, number>; runs: Array<OfficialRun & { parameters: Record<string, unknown>; summary: Record<string, unknown> }> };
@@ -137,6 +202,38 @@ export function parseOfficialScope(value: unknown): OfficialScope {
     kickoff_timezone: nullableText(item.kickoff_timezone, "kickoff_timezone"),
     kickoff_timezone_evidence: parseTimezoneEvidence(item.kickoff_timezone_evidence),
     extraction: item.extraction === null || item.extraction === undefined ? null : object(item.extraction, "extraction"),
+    outcome: (OFFICIAL_OUTCOMES as readonly unknown[]).includes(item.outcome) ? item.outcome as OfficialOutcome : null,
+    diagnosis: parseDiagnosis(item.diagnosis),
+    next_attempt_at: nullableText(item.next_attempt_at ?? null, "next_attempt_at"),
+    repair_failures: item.repair_failures === undefined ? 0 : integer(item.repair_failures, "repair_failures"),
+    candidate_resource: nullableText(item.candidate_resource ?? null, "candidate_resource"),
+  };
+}
+
+function parseDiagnosis(value: unknown): OfficialDiagnosis | null {
+  if (value === null || value === undefined) return null;
+  const item = object(value, "diagnosis");
+  return { code: text(item.code, "diagnosis code"), detail: typeof item.detail === "string" ? item.detail : "" };
+}
+
+function parseAutomation(value: unknown): OfficialAutomation | null {
+  if (value === null || value === undefined) return null;
+  const item = object(value, "automation");
+  const outcomes = object(item.outcomes, "automation outcomes");
+  return {
+    engine: text(item.engine, "engine"),
+    outcomes: Object.fromEntries(Object.entries(outcomes)
+      .filter(([key]) => (OFFICIAL_OUTCOMES as readonly string[]).includes(key))
+      .map(([key, count]) => [key, integer(count, `outcomes.${key}`)])),
+    exceptions: list(item.exceptions, "exceptions", (entry) => {
+      const row = object(entry, "exception");
+      return { diagnosis: text(row.diagnosis, "diagnosis"), scopes: integer(row.scopes, "scopes") };
+    }),
+    inspected_by_engine: integer(item.inspected_by_engine, "inspected_by_engine"), unresolved: integer(item.unresolved, "unresolved"),
+    next_attempt_at: nullableText(item.next_attempt_at, "next_attempt_at"), repaired: integer(item.repaired, "repaired"),
+    scopes_with_snapshots: integer(item.scopes_with_snapshots, "scopes_with_snapshots"),
+    fixtures: integer(item.fixtures, "fixtures"), results: integer(item.results, "results"),
+    last_acquired_at: nullableText(item.last_acquired_at, "last_acquired_at"),
   };
 }
 
@@ -209,6 +306,74 @@ export function parseOfficialOverview(value: unknown): OfficialOverview {
     },
     scopes: list(body.scopes, "scopes", parseOfficialScope),
     total: integer(body.total, "total"), page: integer(body.page, "page"), page_size: integer(body.page_size, "page_size"),
+    automation: parseAutomation(body.automation),
+  };
+}
+
+function optionalText(value: unknown, field: string): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value !== "string") throw new Error(`${field} must be text`);
+  return value;
+}
+function urls(value: unknown, field: string): string[] {
+  return value === null || value === undefined ? [] : texts(value, field);
+}
+
+export function parseSourceState(value: unknown): OfficialSourceState {
+  const item = object(value, "state");
+  const field = (key: string) => optionalText(item[key], key);
+  return {
+    publisher_name: text(item.publisher_name, "publisher_name"), website: text(item.website, "website"),
+    region: text(item.region, "region"), country_code: field("country_code"), terms_url: field("terms_url"),
+    ownership_evidence_urls: urls(item.ownership_evidence_urls, "ownership_evidence_urls"), name: text(item.name, "name"),
+    competition_type: field("competition_type"), gender: field("gender"), age_category: field("age_category"),
+    season_label: field("season_label"), score_basis: field("score_basis"), acquisition_method: field("acquisition_method"),
+    source_competition_code: field("source_competition_code"), competition_id: field("competition_id"),
+    resources: list(item.resources, "resources", (entry) => {
+      const link = object(entry, "resource");
+      return { url: text(link.url, "resource url"), role: text(link.role, "resource role"), primary: boolean(link.primary, "primary"),
+        note: typeof link.note === "string" ? link.note : undefined };
+    }),
+    evidence_urls: urls(item.evidence_urls, "evidence_urls"), kickoff_timezone: field("kickoff_timezone"),
+    timezone_authority: field("timezone_authority"), timezone_evidence_url: field("timezone_evidence_url"),
+    extraction: item.extraction === null || item.extraction === undefined ? null : object(item.extraction, "extraction"),
+  };
+}
+
+function parseChange(value: unknown): OfficialChange {
+  const item = object(value, "change");
+  return { field: text(item.field, "field"), label: text(item.label, "label"), before: item.before ?? null, after: item.after ?? null };
+}
+
+export function parseWorkspace(value: unknown): OfficialWorkspace | null {
+  if (value === undefined || value === null) return null;
+  const item = object(value, "workspace");
+  const next = object(item.next_action, "next_action");
+  return {
+    state: parseSourceState(item.state),
+    readiness: list(item.readiness, "readiness", (entry) => {
+      const row = object(entry, "readiness");
+      return { key: text(row.key, "key"), label: text(row.label, "label"), done: boolean(row.done, "done"), detail: optionalText(row.detail, "detail") };
+    }),
+    next_action: { code: text(next.code, "code"), title: text(next.title, "title"), detail: optionalText(next.detail, "detail"),
+      action: text(next.action, "action"), tab: text(next.tab, "tab") },
+    suggestions: list(item.suggestions, "suggestions", (entry) => {
+      const row = object(entry, "suggestion");
+      return { url: text(row.url, "url"), label: optionalText(row.label, "label"), role: text(row.role, "role"),
+        reason: optionalText(row.reason, "reason"), source: optionalText(row.source, "source") };
+    }),
+    revisions: list(item.revisions, "revisions", (entry) => {
+      const row = object(entry, "revision");
+      return { event_id: integer(row.event_id, "event_id"), kind: text(row.kind, "kind"),
+        revision_from: integer(row.revision_from, "revision_from"), revision_to: integer(row.revision_to, "revision_to"),
+        rolled_back_to: typeof row.rolled_back_to === "number" ? row.rolled_back_to : undefined,
+        actor: text(row.actor, "actor"), reason: text(row.reason, "reason"), recorded_at: text(row.recorded_at, "recorded_at"),
+        changes: row.changes === null || row.changes === undefined ? [] : list(row.changes, "changes", parseChange) };
+    }),
+    resource_roles: Object.fromEntries(Object.entries(object(item.resource_roles, "resource_roles")).map(([key, label]) => [key, text(label, key)])),
+    immutable_fields: texts(item.immutable_fields, "immutable_fields"),
+    active_run_id: nullableText(item.active_run_id, "active_run_id"),
+    revision: integer(item.revision, "revision"), canonical_domain: text(item.canonical_domain, "canonical_domain"),
   };
 }
 
@@ -216,6 +381,7 @@ export function parseOfficialDetail(value: unknown): OfficialDetail {
   const body = object(value, "official source");
   const history = object(body.history, "history");
   return {
+    workspace: parseWorkspace(body.workspace),
     scope: parseOfficialScope(body.scope),
     history: {
       inspection: history.inspection === null || history.inspection === undefined ? null : object(history.inspection, "inspection"),
