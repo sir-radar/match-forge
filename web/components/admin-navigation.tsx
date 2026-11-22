@@ -14,7 +14,6 @@ export function AdminNavigation() {
     <Link href="/admin/rivalries" aria-current={pathname === "/admin/rivalries" ? "page" : undefined}>Derbies &amp; Rivalries</Link>
     <Link href="/admin/storage" aria-current={pathname === "/admin/storage" ? "page" : undefined}>Storage Management</Link>
     <Link href="/admin/backup" aria-current={pathname === "/admin/backup" ? "page" : undefined}>Backup &amp; Recovery</Link>
-    <Link href="/admin/approvals" aria-current={pathname === "/admin/approvals" ? "page" : undefined}>Approvals</Link>
     <Link href="/admin/releases" aria-current={pathname === "/admin/releases" ? "page" : undefined}>Releases</Link>
   </nav>;
 }
