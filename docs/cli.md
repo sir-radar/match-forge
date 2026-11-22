@@ -169,7 +169,10 @@ interval leaves little room for manual runs.
 stops a FotMob or PitchAPI run that holds its lane longer, recorded as FAILED
 and safe to retry. A run interrupted by an API restart is recorded as
 CANCELLED "interrupted by API shutdown"; only an Admin stop reads "stopped by
-operator". Missed schedule ticks, for example across machine sleep, start one
+operator". A run whose worker died without recording an outcome stops
+heartbeating; at startup and every minute the API records it as FAILED "worker
+lease expired; safe to retry" once its heartbeat is two minutes old, which frees
+its lanes. Missed schedule ticks, for example across machine sleep, start one
 run, not one per tick.
 Scheduled history is separately opt-in via `MATCHFORGE_HISTORY_SYNC_ENABLED`
 and uses the positive `MATCHFORGE_HISTORY_SYNC_INTERVAL`. History defers to
