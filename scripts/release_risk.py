@@ -130,6 +130,49 @@ def release_declaration(header: str) -> dict[str, Any] | None:
     return value
 
 
+# Declaration-only corrections of migrations that merged to main but never
+# reached the operating database. The pre-merge check normally rejects any edit
+# to a migration already on main; it accepts exactly these reviewed blob pairs,
+# and only when the files differ in the matchforge-release line alone. The
+# corrected declaration must still satisfy every rule for an added migration.
+# The release agent's classify() has no such exception: it compares against the
+# deployed commit, where an unapplied migration is still an added file.
+# Add an entry only with evidence that the operating Goose ledger never applied
+# the version.
+DECLARATION_CORRECTIONS: dict[int, tuple[str, str]] = {
+    # Issue #441: PR #435 declared ADDITIVE_MIGRATION; the release agent detected
+    # DATA_MUTATION at Assess for e3108fb5. On 22 November 2026 the operating
+    # ledger head was 20261118231118 and the official_source tables were absent.
+    20261121221522: (
+        "bd3d2f34ccf6fce2c3626b1d653ae977b777730e",
+        "b596010d9f06c0d5ecfe1d98d49081d6a9717562",
+    ),
+}
+
+
+def without_declaration(sql: str) -> list[str]:
+    return [line for line in sql.splitlines() if not DECLARATION.fullmatch(line)]
+
+
+def declaration_correction(root: Path, base: str, head: str, path: str, metadata: str) -> bool:
+    """True only for a reviewed, declaration-only edit listed in DECLARATION_CORRECTIONS."""
+    match = MIGRATION.fullmatch(path)
+    before_mode, after_mode, before, after, status = metadata.removeprefix(":").split()
+    pinned = DECLARATION_CORRECTIONS.get(int(match[1])) if match else None
+    if pinned is None or status != "M" or {before_mode, after_mode} != {"100644"}:
+        return False
+    try:
+        blobs = tuple(
+            git(root, "rev-parse", f"{sha}:{path}").decode().strip() for sha in (base, head)
+        )
+        if blobs != pinned:
+            return False
+        texts = [git(root, "cat-file", "blob", blob).decode() for blob in blobs]
+    except (subprocess.CalledProcessError, UnicodeDecodeError):
+        return False
+    return before != after and without_declaration(texts[0]) == without_declaration(texts[1])
+
+
 def correction(detected: str) -> str:
     example = {
         "effect": detected,
@@ -444,7 +487,10 @@ def check_migrations(
         status = metadata.removeprefix(":").split()[-1]
         if status == "D" and not MIGRATION.fullmatch(path):
             continue  # removing SQL that Goose never runs cannot change the database
-        risk, reason, declared, analysis = path_risk(root, head, path, metadata, review)
+        if declaration_correction(root, base, head, path, metadata):
+            risk, reason, declared, analysis = migration_risk(root, head, path, "A", review)
+        else:
+            risk, reason, declared, analysis = path_risk(root, head, path, metadata, review)
         if risk == "UNKNOWN":
             problems.append(migration_problem(path, reason, analysis))
         elif declared is not None:

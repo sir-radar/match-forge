@@ -30,6 +30,7 @@ from typing import Any
 
 from webauthn.helpers import base64url_to_bytes
 
+from scripts.delivery_policy import MERGE_ON_GITHUB
 from scripts.pr_approval_http import ApprovalHTTP, SessionCheck
 from scripts.pr_approval_view import AppNotInstalled, ApprovalView
 from scripts.pr_assessment import MAIN, Blocked
@@ -185,8 +186,8 @@ class Authority:
             return str(error), False
         if resolved is None:
             return (
-                "OWNER_APPROVAL_REQUIRED: approve this exact review in Admin → Approvals "
-                f"or with `make owner-approve PR={number}`. Binding {scope.fingerprint}",
+                f"OWNER_APPROVAL_REQUIRED: retired controller gate. {MERGE_ON_GITHUB} "
+                f"Binding {scope.fingerprint}",
                 False,
             )
         if resolved.kind == "reject":

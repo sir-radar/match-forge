@@ -2025,11 +2025,34 @@ class Agent:
             self.maintain_backups(idle)
             return "OK"
 
-    def operations_for_merge(self, merge: dict[str, Any]) -> list[dict[str, Any]]:
+    def undeclared_merges(self, target: str) -> dict[str, int]:
+        """Reviewed exemptions from the candidate being deployed (#441).
+
+        The candidate is the owner-merged commit this release installs, so its
+        reviewed list is authoritative; the agent's own copy applies only to a
+        candidate that predates the data file.
+        """
+        raw = self.git.show(target, operations.UNDECLARED_PATH)
+        if raw is None:
+            return dict(operations.UNDECLARED_MERGES)
+        try:
+            return operations.parse_undeclared(raw)
+        except ValueError as error:
+            raise Block(f"Invalid undeclared-merge exemptions in {target[:12]}: {error}") from error
+
+    def operations_for_merge(
+        self, merge: dict[str, Any], undeclared: dict[str, int] | None = None
+    ) -> list[dict[str, Any]]:
         sha = merge["sha"]
         if not self.git.show(sha, "scripts/release_operations.py"):
             return []
-        if sha in operations.UNDECLARED_MERGES:
+        exempt = operations.UNDECLARED_MERGES if undeclared is None else undeclared
+        if sha in exempt:
+            if exempt[sha] != merge["pull_request"]["number"]:
+                raise Block(
+                    f"Undeclared-merge exemption for {sha[:12]} names PR #{exempt[sha]},"
+                    f" not the merged PR #{merge['pull_request']['number']}."
+                )
             return []  # Reviewed: no post-deployment operation (#448).
         try:
             base = self.git.run("rev-parse", f"{sha}^1")
@@ -2046,7 +2069,8 @@ class Agent:
 
     def register_operations(self, target: dict[str, Any], included: list[dict[str, Any]]) -> None:
         definitions = self.state.setdefault("operations", {})
-        by_sha = {merge["sha"]: self.operations_for_merge(merge) for merge in included}
+        undeclared = self.undeclared_merges(target["sha"])
+        by_sha = {merge["sha"]: self.operations_for_merge(merge, undeclared) for merge in included}
         entries = [entry for declared in by_sha.values() for entry in declared]
         try:
             combined = operations.merge_definitions(definitions, entries)
