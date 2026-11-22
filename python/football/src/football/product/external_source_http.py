@@ -92,15 +92,40 @@ def _public(value: str) -> bool:
     )
 
 
+_MAX_ADDRESSES = 3
+
+
+def _connect_order(addresses: tuple[str, ...]) -> tuple[str, ...]:
+    """IPv4 first: a host without an IPv6 route must still reach dual-stack sites."""
+    ipv4 = [item for item in addresses if ipaddress.ip_address(item).version == 4]
+    other = [item for item in addresses if item not in ipv4]
+    return tuple(ipv4 + other)[:_MAX_ADDRESSES]
+
+
 class _PinnedHTTPS(http.client.HTTPSConnection):
-    def __init__(self, host: str, address: str) -> None:
+    """Connects only to the validated public addresses, trying each in turn."""
+
+    def __init__(self, host: str, addresses: tuple[str, ...]) -> None:
         super().__init__(host, timeout=_TIMEOUT)
-        self.address = address
+        self.addresses = _connect_order(addresses)
 
     def connect(self) -> None:
-        with socket.create_connection((self.address, 443), self.timeout) as connection:
+        failure: OSError | None = None
+        for address in self.addresses:
+            try:
+                connection = socket.create_connection((address, 443), self.timeout)
+            except OSError as error:
+                failure = error
+                continue
             context = ssl.create_default_context()
-            self.sock = context.wrap_socket(connection, server_hostname=self.host)
+            try:
+                self.sock = context.wrap_socket(connection, server_hostname=self.host)
+            except BaseException:
+                connection.close()
+                raise
+            return
+        assert failure is not None
+        raise failure
 
 
 def _request(
@@ -112,7 +137,7 @@ def _request(
     target = url.path or "/"
     if url.query:
         target += "?" + url.query
-    connection = _PinnedHTTPS(host, addresses[0])
+    connection = _PinnedHTTPS(host, addresses)
     try:
         connection.request(
             "GET",
