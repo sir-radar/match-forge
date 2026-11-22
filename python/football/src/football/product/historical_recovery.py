@@ -10,24 +10,28 @@ writer of its own:
    history windows. The run proceeds only when every dry run completes. A plan
    made by an earlier dry run is made again when execution starts, so the run
    acts on, and compares against, the state it finds.
-3. ``IDENTITY_SAME_EVENT``: resolve the fixtures split by an unlinked team that
+3. ``PROVIDER_HISTORY``: offer FotMob and PitchAPI the dates of unresolved
+   recent fixtures that no successful sync of theirs ever covered (they were
+   connected after those matches), through the routine ``fotmob-sync`` and
+   ``pitchapi-sync`` owners, one day at a time.
+4. ``IDENTITY_SAME_EVENT``: resolve the fixtures split by an unlinked team that
    ``fixture_same_event`` classifies AUTO_ELIGIBLE; every other cluster stays
    for review or a team-merge decision.
-4. ``OFFICIAL_HISTORY``: read every runnable date-windowed official scope back
+5. ``OFFICIAL_HISTORY``: read every runnable date-windowed official scope back
    over ``OFFICIAL_HISTORY_DAYS`` in page-safe windows and reconcile each window
    (``official_sources.acquire_windows``). Scheduled acquisition reads only the
    window around today, so earlier matches were never reconciled.
-5. ``OFFICIAL_REPARSE``: re-extract and reconcile every runnable official
+6. ``OFFICIAL_REPARSE``: re-extract and reconcile every runnable official
    scope's retained snapshots. Decisions are recorded; canonical writes stay
    behind the G1/G2 gates in ``official_sources.canonical_writes``.
-6. ``REQUALIFY``: replay retained API-Football responses through reconciliation
+7. ``REQUALIFY``: replay retained API-Football responses through reconciliation
    and qualification (``history_requalification``; checkpointed per snapshot).
-7. ``RESULT_RECOVERY``: run result recovery pass after pass until no provider
+8. ``RESULT_RECOVERY``: run result recovery pass after pass until no provider
    selects a date. Provider windows, quotas and per-fixture backoff stay with
    ``result_recovery``, so dates a provider cannot serve are not requested.
-8. ``EXTERNAL_SETTLEMENT``: re-settle external predictions against recovered
+9. ``EXTERNAL_SETTLEMENT``: re-settle external predictions against recovered
    results (append-only settlement revisions).
-9. ``INVENTORY_AFTER``: the same inventory, for the before/after comparison.
+10. ``INVENTORY_AFTER``: the same inventory, for the before/after comparison.
 
 Each stage's summary is checkpointed in ``football.historical_recovery_runs``;
 an interrupted run resumes at its first unfinished stage. An advisory lock keeps
@@ -53,6 +57,7 @@ KIND = "COMPREHENSIVE_HISTORY_471"
 STAGES = (
     "INVENTORY_BEFORE",
     "PLAN",
+    "PROVIDER_HISTORY",
     "IDENTITY_SAME_EVENT",
     "OFFICIAL_HISTORY",
     "OFFICIAL_REPARSE",
@@ -69,7 +74,10 @@ OVERDUE_GRACE = "6 hours"
 TOP_GROUPS = 25
 # The current and the previous season of a league.
 OFFICIAL_HISTORY_DAYS = 400
-_FIRST_EXECUTED = "IDENTITY_SAME_EVENT"
+_FIRST_EXECUTED = "PROVIDER_HISTORY"
+# How far back an unresolved fixture's date is offered to a daily-match provider.
+PROVIDER_HISTORY_DAYS = 90
+PROVIDER_SYNCS = {"fotmob": "FOTMOB_SYNC", "pitchapi": "PITCHAPI_SYNC"}
 
 _GAPS = {
     # Past fixtures that never reached a terminal status.
@@ -201,6 +209,10 @@ class Owners:
     same_event: Callable[[Connection[Any], bool], dict[str, Any]] = field(
         default=lambda _connection, _apply: {"skipped": "not configured"}
     )
+    # (connection, execute) -> the provider dates planned or synced
+    provider_history: Callable[[Connection[Any], bool], dict[str, Any]] = field(
+        default=lambda _connection, _execute: {"providers": {}}
+    )
     # (connection, execute) -> the official history windows planned or read
     official_history: Callable[[Connection[Any], bool], dict[str, Any]] = field(
         default=lambda _connection, _execute: {"scopes": 0}
@@ -288,7 +300,92 @@ def default_owners(database_url: str, data_root: Path) -> Owners:
         official_history=lambda connection, execute: official_history_windows(
             connection, data_root, execute=execute
         ),
+        provider_history=lambda connection, execute: provider_history(
+            connection, database_url, data_root, execute=execute
+        ),
     )
+
+
+def provider_history_dates(connection: Connection[Any]) -> dict[str, list[date]]:
+    """Per provider, the dates of unresolved recent fixtures its syncs never covered.
+
+    A fixture is unresolved when it is overdue or finished without team history.
+    A provider's coverage starts at the earliest date a successful sync of it read
+    (a sync reads from its from_date up to the day it ran).
+    """
+    import os
+
+    dates: dict[str, list[date]] = {}
+    unresolved = f"({_GAPS['overdue_unresolved']}) OR ({_GAPS['finished_without_history']})"
+    with connection.transaction():
+        for provider, sync_type in PROVIDER_SYNCS.items():
+            if os.environ.get(f"MATCHFORGE_{provider.upper()}_ENABLED") != "true":
+                continue
+            rows = connection.execute(
+                f"""WITH covered AS (
+                       SELECT min((parameters->>'from_date')::date) AS first
+                         FROM football.product_sync_runs
+                        WHERE sync_type=%s AND status='SUCCEEDED'
+                          AND parameters ? 'from_date')
+                    SELECT DISTINCT (f.kickoff_at AT TIME ZONE 'UTC')::date AS day
+                      FROM football.product_fixtures f, covered
+                     WHERE f.kickoff_at >= statement_timestamp() - make_interval(days => %s)
+                       AND ({unresolved})
+                       AND (covered.first IS NULL
+                            OR (f.kickoff_at AT TIME ZONE 'UTC')::date < covered.first)
+                     ORDER BY 1""",
+                (sync_type, PROVIDER_HISTORY_DAYS),
+            ).fetchall()
+            dates[provider] = [row[0] for row in rows]
+    return dates
+
+
+def provider_history(
+    connection: Connection[Any], database_url: str, data_root: Path, *, execute: bool
+) -> dict[str, Any]:
+    """Plan, or run, the routine provider syncs for the dates they never covered."""
+    import contextlib
+    import io
+
+    from football.product import cli
+
+    planned = provider_history_dates(connection)
+    summary: dict[str, Any] = {
+        "providers": {p: [d.isoformat() for d in days] for p, days in planned.items()}
+    }
+    if not execute:
+        return summary
+    results: dict[str, dict[str, Any]] = {}
+    for provider, days in planned.items():
+        for day in days:
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = cli.main(
+                    [
+                        "--database-url",
+                        database_url,
+                        f"{provider}-sync",
+                        "--from-date",
+                        day.isoformat(),
+                        "--date",
+                        day.isoformat(),
+                        "--data-root",
+                        str(data_root),
+                    ]
+                )
+            try:
+                result = json.loads(output.getvalue().strip().splitlines()[-1])
+            except (IndexError, ValueError):
+                result = {}
+            results.setdefault(provider, {})[day.isoformat()] = {
+                "exit": code,
+                **{
+                    key: result.get(key)
+                    for key in ("status", "fixtures", "results", "matches", "errors")
+                    if key in result
+                },
+            }
+    return summary | {"results": results}
 
 
 def same_event(connection: Connection[Any], data_root: Path, *, apply: bool) -> dict[str, Any]:
@@ -499,6 +596,7 @@ def _stage(
             "requalification": owners.requalify(True, checkpoint),
             "external_settlement": owners.settle(connection, True),
             "due_recovery": owners.due_recovery(connection),
+            "provider_history": owners.provider_history(connection, False),
             "same_event": owners.same_event(connection, False),
             "official_history": owners.official_history(connection, False),
         }
@@ -512,6 +610,7 @@ def _stage(
             "official_history_scopes": plan["official_history"].get("scopes"),
         }
     executed = {
+        "PROVIDER_HISTORY": lambda: owners.provider_history(connection, True),
         "IDENTITY_SAME_EVENT": lambda: owners.same_event(connection, True),
         "OFFICIAL_HISTORY": lambda: owners.official_history(connection, True),
         "OFFICIAL_REPARSE": lambda: owners.official_reparse(connection),

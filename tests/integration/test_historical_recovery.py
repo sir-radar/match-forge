@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -65,9 +66,9 @@ class _Owners:
             self.settle,
             self.recover_pass,
             self.official_reparse,
-            lambda _c: {},
-            self.same_event,
-            self.official_history,
+            due_recovery=lambda _c: {},
+            same_event=self.same_event,
+            official_history=self.official_history,
         )
 
 
@@ -157,3 +158,39 @@ def test_only_one_executor_runs_at_a_time(
         holder.execute("SELECT pg_advisory_lock(%s)", (recovery.LOCK_KEY,))
         result = recovery.recover(connection, _Owners().bind(), tmp_path, execute=True)
     assert result == {"status": "ALREADY_RUNNING"}
+
+
+def test_provider_history_offers_only_dates_no_successful_sync_covered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.integration.test_official_sources import _seed
+
+    monkeypatch.setenv("MATCHFORGE_FOTMOB_ENABLED", "true")
+    monkeypatch.delenv("MATCHFORGE_PITCHAPI_ENABLED", raising=False)
+    with (
+        psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn,
+        conn.transaction(force_rollback=True),
+    ):
+        _seed(conn)
+        # Three overdue fixtures: 20, 10 and 3 days ago.
+        conn.execute(
+            """UPDATE football.product_fixtures f SET kickoff_at = statement_timestamp()
+                 - make_interval(days => d.n)
+               FROM (SELECT fixture_id, (ARRAY[20, 10, 3])[row_number() OVER
+                       (ORDER BY fixture_id)] AS n FROM football.product_fixtures
+                     WHERE kickoff_at = '2030-08-01T15:00Z') d
+               WHERE f.fixture_id = d.fixture_id"""
+        )
+        # Sync-run rows are written in a transaction of their own.
+        with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as runs:
+            runs.execute(
+                """INSERT INTO football.product_sync_runs
+                   (sync_type, status, requested_at, started_at, finished_at, parameters)
+                   VALUES ('FOTMOB_SYNC','SUCCEEDED',now(),now(),now(),
+                           jsonb_build_object('from_date', (current_date - 12)::text))"""
+            )
+        dates = recovery.provider_history_dates(conn)
+        assert set(dates) == {"fotmob"}
+        assert [(date.today() - day).days for day in dates["fotmob"]] in ([20], [21])
+        planned = recovery.provider_history(conn, "", tmp_path, execute=False)
+        assert list(planned["providers"]) == ["fotmob"] and "results" not in planned
