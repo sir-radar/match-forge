@@ -327,3 +327,49 @@ def test_an_api_family_states_its_score_basis() -> None:
     basis = repair.family_basis("https://match.uefa.com/v5/matches?competitionId=1")
     assert basis is not None and basis[0] == "REGULATION_90"
     assert repair.family_basis("https://api.example.org/v1/matches") is None
+
+
+def test_team_directories_come_from_json_names_and_script_switches() -> None:
+    script = (
+        b'function t(e){switch(e){case"aaaa1111bbbb":case"cccc2222dddd":'
+        b'return"central-coast-mariners";case"eeee3333ffff":return"macarthur-fc"}}'
+    )
+    feed = json.dumps(
+        {"currentRoundMatches": [{"homeTeam": {"id": "eeee3333ffff", "name": "Macarthur"}}]}
+    ).encode()
+    directory = repair.team_directory_from([script, feed])
+    assert directory == {
+        "aaaa1111bbbb": "central coast mariners",
+        "cccc2222dddd": "central coast mariners",
+        "eeee3333ffff": "Macarthur",
+    }
+
+
+def test_records_naming_teams_by_id_read_through_the_stored_directory() -> None:
+    feed = json.dumps(
+        {
+            "matches": [
+                {
+                    "id": "m1",
+                    "kickoff": "2030-11-01T04:00:00.000Z",
+                    "home": {"id": "aaaa1111bbbb"},
+                    "away": {"id": "eeee3333ffff"},
+                    "status": "played",
+                    "score": {"fullTime": {"home": 1, "away": 1}},
+                }
+            ]
+        }
+    ).encode()
+    assert _of(_parse("STRUCTURED_MATCH_DATA", feed), FixtureObservationV2) == []
+    settings = {
+        "version": 1,
+        "team_names": {"aaaa1111bbbb": "Central Coast", "eeee3333ffff": "Macarthur"},
+    }
+    result = _parse("STRUCTURED_MATCH_DATA", feed, settings)
+    assert [(r.home_goals, r.away_goals) for r in _of(result, ResultObservationV2)] == [(1, 1)]
+
+
+def test_acronyms_and_provider_aliases_name_one_competition() -> None:
+    assert repair.names_agree("MLS", "Major League Soccer")
+    assert repair.names_agree("Major League Soccer", "MLS")
+    assert not repair.names_agree("UEFA Europa League", "UEFA Nations League")
