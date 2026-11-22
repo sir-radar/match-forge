@@ -36,9 +36,6 @@ REFERENCE = re.compile(
     r"|(?<![\w/#])(?P<repo>[\w.-]+/[\w.-]+)?#(?P<number>\d+))\b",
     re.IGNORECASE,
 )
-# A fenced or inline code span never closes or references anything.
-CODE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
-COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 PAGE = 50
 
 
@@ -54,8 +51,10 @@ def links(body: str | None) -> list[Link]:
 
     A reference is closing only when a GitHub closing keyword directly precedes
     it, so ``Closes #1 and #2`` closes #1 and merely mentions #2, as on GitHub.
+    Code spans are not exempt: GitHub linked #446 as closing from an
+    inline code span in PR #467, so a keyword anywhere in the body counts.
     """
-    text = COMMENT.sub(" ", CODE.sub(" ", body or ""))
+    text = body or ""
     found: dict[tuple[str, int], Link] = {}
     for match in REFERENCE.finditer(text):
         repository = (match["url_repo"] or match["repo"] or REPOSITORY).lower()
@@ -112,7 +111,7 @@ def check(body: str | None, reader: Reader) -> tuple[list[str], list[str]]:
                 "verified completion evidence. Use `Refs`."
             )
             continue
-        if link.closing and issue["state"] == "closed":
+        if issue["state"] == "closed":
             notes.append(f"#{link.number} is already closed.")
             continue
         effect = "closes on merge into main" if link.closing else "stays open after merge"

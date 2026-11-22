@@ -391,7 +391,8 @@ this natively; no controller, workflow or extra step is involved.
 
 - Write `Closes #N` (or `Fixes #N`, `Resolves #N`) for each Issue whose agreed
   scope and acceptance criteria this PR completes. Repeat the keyword for each
-  Issue: `Closes #1, closes #2`. In `Closes #1 and #2` only #1 closes.
+  Issue: `Closes #1, closes #2`. In `Closes #1 and #2` only #1 closes. A
+  keyword closes even inside a code span, so quote past PRs without one.
 - Write `Refs #N` for a partial step, an epic, an architecture decision, or an
   Issue that still needs activation, deployment or operating evidence. State the
   pending conditions next to it. `Refs`, `Tracks` and bare mentions never close

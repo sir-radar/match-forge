@@ -118,9 +118,10 @@ def test_one_pr_closes_several_issues_but_not_a_bare_list() -> None:
     ]
 
 
-def test_code_comments_and_cross_repository_links() -> None:
-    body = "`Closes #1`\n```\nFixes #2\n```\n<!-- Resolves #3 -->\nCloses someone/elsewhere#4"
-    assert links(body) == [Link(OTHER, 4, True)]
+def test_code_spans_still_close_and_cross_repository_links_are_kept() -> None:
+    # GitHub linked #446 as closing from an inline code span in PR #467.
+    body = "`Closes #1`\nCloses someone/elsewhere#4"
+    assert links(body) == [Link("sir-radar/match-forge", 1, True), Link(OTHER, 4, True)]
 
 
 def test_a_later_reference_does_not_downgrade_a_closing_one() -> None:
@@ -161,8 +162,9 @@ def test_check_rejects_wrong_linkage(body: str, fragment: str) -> None:
     assert any(fragment in error for error in errors), errors
 
 
-def test_check_notes_an_already_closed_issue() -> None:
-    errors, notes = check("Closes #1", FakeGitHub({1: issue(1, state="closed")}))
+@pytest.mark.parametrize("body", ["Closes #1", "Refs #1"])
+def test_check_notes_an_already_closed_issue(body: str) -> None:
+    errors, notes = check(body, FakeGitHub({1: issue(1, state="closed")}))
     assert errors == [] and notes == ["#1 is already closed."]
 
 
