@@ -143,7 +143,48 @@ def wait_for(
             time.sleep(poll)
 
 
-def status(launch_agents: Path) -> int:
+def local_head(workspace: Path) -> str:
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(workspace), "rev-parse", "HEAD"],
+            capture_output=True,
+            check=True,
+            text=True,
+            timeout=10,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return head[:12]
+
+
+def release_summary(config_path: Path) -> list[str]:
+    """Issue #448: remote merge, pending or blocked release and deployed SHA, read-only."""
+    config = json.loads(config_path.read_text())
+    state_path = Path(config["workspace"]) / ".local" / "release-agent" / "state.json"
+    state = json.loads(state_path.read_text())
+    running = state.get("running") or {}
+    agent = state.get("agent") or {}
+    releases = state.get("releases") or []
+    lines = [
+        f"  deployed: {str(running.get('sha', '-'))[:12]} ({running.get('release_id', '-')})",
+        f"  latest merge seen on main: {str(releases[-1]['sha'])[:12] if releases else '-'}"
+        f" (GitHub {agent.get('remote', 'UNKNOWN')}, last cycle {agent.get('last_cycle_at', '-')})",
+        f"  local checkout (not used for releases): {local_head(Path(config['workspace']))}",
+    ]
+    shas = [record.get("sha") for record in releases]
+    newer = shas.index(running.get("sha")) + 1 if running.get("sha") in shas else 0
+    for record in releases[newer:]:  # Merges after the deployed one, oldest first.
+        if record.get("state") == "SUPERSEDED":
+            continue
+        reason = record.get("blocked_reason") or record.get("outcome") or ""
+        lines.append(
+            f"  {str(record['sha'])[:12]}: {record.get('state')}"
+            + (f" — {reason}" if reason else "")
+        )
+    return lines
+
+
+def status(launch_agents: Path, config_path: Path = DEFAULT_CONFIG) -> int:
     """Read launchd without touching the release config or lifecycle locks."""
     controller = ControllerJobs(os.getuid(), launch_agents)
     failed = False
@@ -155,6 +196,12 @@ def status(launch_agents: Path) -> int:
         except (OpsError, OSError, subprocess.SubprocessError):
             print(f"  {label}: launchd status unavailable.")
             failed = True
+    print("Releases (deployed after the owner merges a PR on GitHub):")
+    try:
+        print("\n".join(release_summary(config_path)))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"  release state unavailable: {error}")
+        failed = True
     try:
         controller.status(controller.installation())
     except (OpsError, OSError, subprocess.SubprocessError):
@@ -173,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=900.0, help="seconds to wait")
     args = parser.parse_args(argv)
     if args.command == "status":
-        return status(args.launch_agents)
+        return status(args.launch_agents, args.config)
     try:
         config = json.loads(args.config.read_text())
     except OSError as error:

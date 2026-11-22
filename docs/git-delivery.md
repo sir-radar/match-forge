@@ -238,6 +238,11 @@ integration problem. Subsequent unrelated advances in `main` are the delivery
 controller's responsibility.
 
 Review the resulting commit, including the integrated diff and changed behavior.
+If the change adds or changes any migration or `.sql` file, run
+`make migration-safety-check` on this integrated head and fix every failure
+before opening or updating the PR; see
+[backend engineering](backend-engineering.md#4-data-identity-and-persistence).
+Record its base, head and result with the executed commands.
 Write the assessment under the ignored `.local/pr-delivery/` directory using the
 [versioned schema](../schemas/contracts/pr-self-review.schema.json). Use the
 actual UTC review time, branch, head and fetched base. Name the agent and the
@@ -363,8 +368,11 @@ check is required, so a failing or missing optional check shows as
 ruleset, which let only the GitHub App update `main`, is disabled, not deleted.
 The `com.matchforge.ci-window-restore` LaunchAgent, which would have restored
 `MatchForge Follow-Up Gate` and `Deterministic checks` on 1 December, is
-unloaded. Merging into `main` does not by itself guarantee local deployment;
-the release agent is unchanged.
+unloaded. The release agent detects each merge on its own 60-second cycle and
+deploys it without CI, an approval or a running controller
+([Issue #448](https://github.com/sir-radar/match-forge/issues/448)). It still
+blocks a release for a concrete safety failure, such as an understated
+migration declaration, a missing backup or a failed health check.
 
 Rollback (owner, Settings → Rules → Rulesets): re-enable `MatchForge delivery
 controller` and add the `MatchForge Follow-Up Gate` status check back to

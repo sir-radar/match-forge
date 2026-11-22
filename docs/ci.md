@@ -304,6 +304,12 @@ canary with `make ci-window COMMAND=canary SHA=<sha>`.
 
 #### CI_NONBLOCKING (Issue #410, ends by 2026-12-01T00:00:00Z)
 
+Since [Issue #448](https://github.com/sir-radar/match-forge/issues/448) the
+release agent no longer reads this policy, local CI or hosted CI: the owner's
+manual merge authorizes release (see the
+[release agent steps](operations/rollback-policy.md#automated-releases)). The
+text below describes the PR controller, which is stopped.
+
 `CI_NONBLOCKING_UNTIL <UTC>` layers on an active `LOCAL_CI_ONLY_UNTIL` window.
 GitHub rules and Actions stay exactly as in that window. While it is valid the
 controller and release agent neither require nor start full-suite CI: the
@@ -340,7 +346,7 @@ the serving release predates CI_NONBLOCKING, `scripts.install_release_bootstrap
 release cycle from that exact commit. It needs the owner's SSH signature over
 the commit and the serving release it replaces, and refuses when the
 dependencies differ. It hands back to the serving release's own supervisor as
-soon as a CI_NONBLOCKING release serves. `--restore` reinstates the original
+soon as a release containing `OWNER_MANUAL_MERGE` (#448) serves. `--restore` reinstates the original
 launchd job. The operation worker does not run during the bootstrap, so a
 registered release operation waits for it to end.
 
@@ -369,8 +375,12 @@ recognized controller messages. Set `GITHUB_CONTROLLER_LOG_LINES` to 1–1000 to
 choose the window. Follow mode runs until interrupted.
 
 Use `services-status` for a read-only view of API, web, release agent, and
-GitHub controller. `services-start` and `services-stop` manage only the
-application and release jobs. Controller status shows the installed pin,
+GitHub controller. Its release section lists the deployed SHA and release ID,
+the latest merge the agent has seen on GitHub `main`, the local checkout's
+SHA (releases never use it) and each newer merge with its state and blocked
+or failure reason. A stopped controller is expected since #446.
+`services-start` and `services-stop` manage only the application and release
+jobs. Controller status shows the installed pin,
 launchd state and PID, heartbeat, last successful reconciliation, last
 reconciliation error, and local delivery mode. A fresh heartbeat confirms
 process activity. Use the reconciliation result and PR checks to verify merge
