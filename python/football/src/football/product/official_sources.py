@@ -1525,6 +1525,30 @@ def _auto_admit(
         evidence = [referrer, scope["url"]]
     if scope["score_basis"] is None:
         return status, "SCORE_BASIS_REQUIRED", reason + " Record the score basis it reports."
+    holder = _feed_holder(connection, scope)
+    if holder is not None:
+        duplicate = (
+            reason + f" {holder} already acquires this resource for the same competition; "
+            "this scope needs a resource of its own."
+        )
+        connection.execute(
+            """UPDATE football.official_source_scopes
+               SET status='MAPPING_REQUIRED', reason_code='DUPLICATE_RESOURCE', reason=%s,
+                   updated_at=statement_timestamp()
+               WHERE publisher_code=%s AND scope_code=%s""",
+            (duplicate, scope["publisher_code"], scope["scope_code"]),
+        )
+        _event(
+            connection,
+            scope["publisher_code"],
+            scope["scope_code"],
+            "DUPLICATE_RESOURCE",
+            duplicate,
+            before=status,
+            after="MAPPING_REQUIRED",
+            details={"holder": holder, "url": scope["url"]},
+        )
+        return "MAPPING_REQUIRED", "DUPLICATE_RESOURCE", duplicate
     if not evidence:
         return status, "EVIDENCE_REQUIRED", reason + " Add official ownership or resource evidence."
     interval = scope["schedule_interval_hours"] or AUTO_SCHEDULE_HOURS
@@ -1549,6 +1573,74 @@ def _auto_admit(
     return "ENABLED", "AUTO_ADMITTED", reason + " " + note
 
 
+def _feed_holder(
+    connection: Connection[Any], scope: Mapping[str, Any], *, admitted_before: bool = False
+) -> str | None:
+    """Another runnable scope of the publisher that reads this resource for this competition.
+
+    A page that links its sibling competition's feed can make a scope's fixtures
+    identify that competition (the League Cup scope reading the Championship
+    feed, #486); the second scope would only repeat the first one's evidence under
+    another name. With ``admitted_before`` only a scope admitted earlier counts,
+    so of two such scopes the first keeps the feed.
+    """
+    if scope.get("competition_id") is None:
+        return None
+    rows = connection.execute(
+        """SELECT o.scope_code, o.url,
+                  (SELECT min(e.recorded_at) FROM football.official_source_events e
+                    WHERE (e.publisher_code, e.scope_code) = (o.publisher_code, o.scope_code)
+                      AND e.to_status IN ('ADMITTED','ENABLED')) AS admitted_at,
+                  (SELECT min(e.recorded_at) FROM football.official_source_events e
+                    WHERE (e.publisher_code, e.scope_code) = (%(p)s, %(s)s)
+                      AND e.to_status IN ('ADMITTED','ENABLED')) AS own_admitted_at
+             FROM football.official_source_scopes o
+            WHERE o.publisher_code=%(p)s AND o.scope_code<>%(s)s AND o.competition_id=%(c)s
+              AND o.status IN ('ADMITTED','ENABLED','PAUSED')
+            ORDER BY 3 NULLS LAST, 1""",
+        {"p": scope["publisher_code"], "s": scope["scope_code"], "c": scope["competition_id"]},
+    ).fetchall()
+    own = repair.resource_identity(scope["url"])
+    for code, url, admitted_at, own_admitted_at in rows:
+        if repair.resource_identity(url) != own:
+            continue
+        if admitted_before and not (
+            admitted_at is not None and (own_admitted_at is None or admitted_at < own_admitted_at)
+        ):
+            continue
+        return f"{scope['publisher_code']}/{code}"
+    return None
+
+
+def _demote_duplicate(connection: Connection[Any], scope: Mapping[str, Any]) -> str | None:
+    """Return an admitted scope that only repeats an earlier scope's feed to mapping."""
+    holder = _feed_holder(connection, scope, admitted_before=True)
+    if holder is None:
+        return None
+    reason = (
+        f"{holder} already acquires this resource for the same competition; this scope "
+        "needs a resource of its own."
+    )
+    connection.execute(
+        """UPDATE football.official_source_scopes
+           SET status='MAPPING_REQUIRED', reason_code='DUPLICATE_RESOURCE', reason=%s,
+               revision=revision+1, updated_at=statement_timestamp()
+           WHERE publisher_code=%s AND scope_code=%s""",
+        (reason, scope["publisher_code"], scope["scope_code"]),
+    )
+    _event(
+        connection,
+        scope["publisher_code"],
+        scope["scope_code"],
+        "DUPLICATE_RESOURCE",
+        reason,
+        before=scope["status"],
+        after="MAPPING_REQUIRED",
+        details={"holder": holder, "url": scope["url"]},
+    )
+    return holder
+
+
 def sync_scope(
     connection: Connection[Any],
     publisher: str,
@@ -1569,6 +1661,15 @@ def sync_scope(
     """
     with connection.transaction():
         scope = _scope(connection, publisher, scope_code)
+        holder = _demote_duplicate(connection, scope) if scope["status"] in _RUNNABLE else None
+    if holder is not None:
+        return {
+            "operation": "sync",
+            "publisher": publisher,
+            "scope": scope_code,
+            "status": "FAILED",
+            "issue": f"DUPLICATE_RESOURCE: {holder} already acquires this resource",
+        }
     window = None
     if scope.get("acquisition_method") != "BROWSER":
         window = repair.date_window(repair.recenter(scope["url"], datetime.now(UTC).date()))

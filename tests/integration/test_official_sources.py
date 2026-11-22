@@ -1166,3 +1166,56 @@ def test_history_windows_skip_an_off_season_and_repeat_as_replays(
         "SELECT count(*) FROM football.official_result_decisions WHERE scope_code='premier'"
     ).fetchone()
     assert replay == (len(matches),)
+
+
+def _copy_scope(connection: psycopg.Connection[Any], code: str, name: str) -> None:
+    connection.execute(
+        """INSERT INTO football.official_source_scopes
+           (publisher_code,scope_code,name,url,status,reason_code,reason,evidence_urls,origin,
+            adapter,source_competition_code,score_basis,competition_id,schedule_interval_hours)
+           SELECT publisher_code,%s,%s,url,status,reason_code,reason,evidence_urls,origin,
+                  adapter,source_competition_code,score_basis,competition_id,
+                  schedule_interval_hours
+             FROM football.official_source_scopes WHERE scope_code='premier'""",
+        (code, name),
+    )
+
+
+def test_a_scope_repeating_an_earlier_scopes_feed_is_returned_to_mapping(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from datetime import timedelta
+
+    today = date.today()
+    reader, _requested = _paged_api([today - timedelta(days=2)])
+    _windowed_scope(connection, today - timedelta(days=7), today + timedelta(days=7))
+    for code, minutes in (("premier", 10), ("cup", 1)):
+        if code == "cup":
+            # The cup page linked the league's feed, so its fixtures identified the league.
+            _copy_scope(connection, "cup", "Example Cup")
+        connection.execute(
+            """INSERT INTO football.official_source_events
+               (publisher_code,scope_code,action,from_status,to_status,actor,reason,recorded_at)
+               VALUES ('example_fa',%s,'AUTO_ADMITTED','EXTRACTABLE','ENABLED','system:test',
+                       'Admitted', clock_timestamp() - make_interval(mins => %s))""",
+            (code, minutes),
+        )
+    league = registry.sync_scope(
+        connection, "example_fa", "premier", tmp_path, run_id=None, scheduled=True, reader=reader
+    )
+    assert league.get("status") != "FAILED" and league["fixtures"] == 1
+    cup = registry.sync_scope(
+        connection, "example_fa", "cup", tmp_path, run_id=None, scheduled=True, reader=reader
+    )
+    assert cup["status"] == "FAILED" and cup["issue"].startswith("DUPLICATE_RESOURCE")
+    rows = connection.execute(
+        """SELECT scope_code, status, reason_code FROM football.official_source_scopes
+           WHERE publisher_code='example_fa' ORDER BY 1"""
+    ).fetchall()
+    assert rows == [
+        ("cup", "MAPPING_REQUIRED", "DUPLICATE_RESOURCE"),
+        ("premier", "ENABLED", "ADMIN_PROPOSAL"),
+    ]
+    assert connection.execute(
+        "SELECT count(*) FROM football.official_source_snapshots WHERE scope_code='cup'"
+    ).fetchone() == (0,)
