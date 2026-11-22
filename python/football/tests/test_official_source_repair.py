@@ -12,6 +12,7 @@ from football.contracts.observations_v2 import FixtureObservationV2, ResultObser
 from football.product import official_source_repair as repair
 from football.product.external_source_http import Page
 from football.product.official_sources import ADAPTERS, ParseOptions
+from football.providers.normalization.common import NormalizationResult
 
 
 def _page(url: str, raw: bytes, content_type: str = "text/html") -> Page:
@@ -84,7 +85,7 @@ RESULTS_HTML = """<html><body>
 </table></body></html>""".encode()
 
 
-def _parse(code: str, raw: bytes, settings: object = None):  # type: ignore[no-untyped-def]
+def _parse(code: str, raw: bytes, settings: object = None) -> NormalizationResult:
     return ADAPTERS[code].parse(
         raw,
         publisher="example",
@@ -95,7 +96,7 @@ def _parse(code: str, raw: bytes, settings: object = None):  # type: ignore[no-u
     )
 
 
-def _of(result, kind):  # type: ignore[no-untyped-def]
+def _of[T](result: NormalizationResult, kind: type[T]) -> list[T]:
     return [item for item in result.observations if isinstance(item, kind)]
 
 
