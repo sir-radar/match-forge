@@ -271,3 +271,26 @@ def test_ledger_check_completes_only_verification_work(
         assert progress["migrations_verified_at"]
         assert "stays open" in progress["reason"]
         assert "completed_at" not in progress
+
+
+def test_timeouts_retry_with_backoff_and_old_timeout_failures_recover(tmp_path: Path) -> None:
+    import subprocess
+
+    from scripts.release_agent import Config
+
+    operation = ledger_operation(id="cases")
+    worker = stub_worker(tmp_path, serving_state(operation, releases=[]))
+    worker.agent.config.max_attempts = Config.max_attempts  # type: ignore[attr-defined]
+    worker.agent.config.retry_seconds = 300  # type: ignore[attr-defined]
+    progress: dict[str, Any] = {"status": "PENDING"}
+    worker.record_failure("cases", progress, subprocess.TimeoutExpired(["git"], 120))
+    assert progress["status"] == "RETRY_SCHEDULED" and progress["retry_attempts"] == 1
+    # A checkpoint an earlier worker left as a final timeout failure is retried.
+    stuck = {"status": "FAILED", "reason": "TimeoutExpired", "cutoff": NOW.isoformat()}
+    worker.accept_retry("cases", stuck)
+    assert stuck["status"] == "RETRY_SCHEDULED" and stuck["next_attempt_at"]
+    assert operations.read_status(worker.directory, "cases")["status"] == "RETRY_SCHEDULED"
+    # Other final failures are left for review.
+    integrity = {"status": "FAILED", "reason": "UniqueViolation (23505)"}
+    worker.accept_retry("cases", integrity)
+    assert integrity["status"] == "FAILED"

@@ -234,6 +234,17 @@ class Worker:
         return True
 
     def accept_retry(self, key: str, progress: dict[str, Any]) -> None:
+        if (
+            progress["status"] == "FAILED"
+            and progress.get("reason") == "TimeoutExpired"
+            and "retry_token" not in progress
+            and "retry_attempts" not in progress
+        ):
+            # Earlier workers recorded a timeout as a final failure without a
+            # retry token (#465), which left the operation stuck. Retry it.
+            self.schedule_retry(progress, "TimeoutExpired")
+            self.save(key, progress)
+            return
         token = progress.get("retry_token")
         if progress["status"] != "FAILED" or not isinstance(token, str):
             return
@@ -279,7 +290,11 @@ class Worker:
             progress.update(status="WAITING_FOR_PREREQUISITES", reason=reason)
         elif isinstance(error, Block):
             progress.update(status="BLOCKED", reason=reason)
-        elif isinstance(error, Retry) or (isinstance(error, psycopg.Error) and retryable(error)):
+        elif (
+            isinstance(error, (Retry, subprocess.TimeoutExpired))
+            or (isinstance(error, psycopg.Error) and retryable(error))
+        ):
+            # A timeout under host load is transient: retry with bounded backoff.
             self.schedule_retry(progress, reason)
         else:
             progress.update(status="FAILED", reason=reason)
