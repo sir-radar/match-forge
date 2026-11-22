@@ -21,6 +21,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+from scripts import host_resources, worktree_services
 from scripts.pr_controller_ops import ControllerJobs, OpsError, inspect_job, run_launchctl
 
 AGENT = "com.matchforge.release-agent"
@@ -233,6 +234,16 @@ def stage_detail(record: dict[str, Any]) -> list[str]:
     return lines
 
 
+def host_lines(config_path: Path) -> list[str]:
+    """Memory, swap, heavy-job slots and worktree stacks (Issue #468). Informational:
+    an unreadable host never fails the status command."""
+    try:
+        workspace = worktree_services.workspace_from(config_path)
+        return host_resources.status_lines() + worktree_services.summary_lines(workspace)
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
+        return [f"  host resources unavailable: {error}"]
+
+
 def status(launch_agents: Path, config_path: Path = DEFAULT_CONFIG) -> int:
     """Read launchd without touching the release config or lifecycle locks."""
     controller = ControllerJobs(os.getuid(), launch_agents)
@@ -251,6 +262,8 @@ def status(launch_agents: Path, config_path: Path = DEFAULT_CONFIG) -> int:
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"  release state unavailable: {error}")
         failed = True
+    print("Host resources:")
+    print("\n".join(host_lines(config_path)))
     try:
         controller.status(controller.installation())
     except (OpsError, OSError, subprocess.SubprocessError):

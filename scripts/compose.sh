@@ -35,4 +35,8 @@ if [ "$MATCHFORGE_COMPOSE_PROJECT" = "$MATCHFORGE_OPERATING_COMPOSE_PROJECT" ]; 
 	fi
 fi
 
+if [ "$matchforge_kind" = worktree ]; then
+	# Slower idle healthchecks for disposable stacks (compose.worktree.yaml).
+	set -- --file "$root/compose.worktree.yaml" "$@"
+fi
 exec docker compose --project-directory "$root" --file "$root/compose.yaml" --project-name "$MATCHFORGE_COMPOSE_PROJECT" "$@"
