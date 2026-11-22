@@ -2,7 +2,7 @@
 
 Both adapters bind the same `ReviewScope` (repository, policy, risk, PR, exact
 head, live main, assessment digest and displayed scope digest). The controller,
-Admin and `make owner-approve` all resolve decisions through `OwnerAuthority`.
+retired Admin page and approval command resolved decisions through `OwnerAuthority`.
 A valid rejection from either source wins; anything unverifiable is ignored,
 so the gate fails closed.
 """

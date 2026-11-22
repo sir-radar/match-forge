@@ -47,6 +47,7 @@ SOURCE_FILES = (
     "scripts/release_operations.py",
     "scripts/release_risk.py",
     "scripts/release_sql.py",
+    "infrastructure/release/undeclared-merges.json",
     "schemas/contracts/pr-self-review.schema.json",
 )
 

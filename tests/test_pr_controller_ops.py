@@ -172,6 +172,24 @@ def test_status_distinguishes_stale_process_and_sync(
     assert "no running PID" in capsys.readouterr().out
 
 
+def test_intentionally_stopped_controller_is_not_reported_as_a_repair(
+    installed: tuple[ControllerJobs, Launchctl, Installation], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Issue #463: a stopped and disabled controller is the current policy, not a fault.
+    jobs, launchctl, install = installed
+    launchctl.disabled = True
+    write_state(
+        install.state / "controller-status.json",
+        {"pid": 7, "pin": PIN, "heartbeat_at": 1, "last_error": "Blocked: OWNER_APPROVAL_REQUIRED"},
+    )
+    write_state(install.state / "main-sync.json", {"outcome": "BLOCKED", "reason": "stale"})
+    jobs.status(install)
+    output = capsys.readouterr().out
+    assert "intentionally stopped" in output and "Merge pull request" in output
+    for stale in ("Restore process health", "OWNER_APPROVAL_REQUIRED", "owner-approve", "BLOCKED"):
+        assert stale not in output
+
+
 def test_missing_plist_and_operating_status_only_read_launchd(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

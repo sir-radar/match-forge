@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts import pr_delivery, pr_review_checks
+from scripts.delivery_policy import MERGE_ON_GITHUB
 from scripts.pr_assessment import (
     MAIN,
     OWNER_ID,
@@ -211,7 +212,7 @@ def refresh(number: int, root: Path, *, status: bool = False) -> None:
         next_step(packet)
         return
     if status:
-        raise Blocked("REVIEW_REFRESH_REQUIRED: run make pr-review-refresh to prepare the packet.")
+        raise Blocked(f"REVIEW_REFRESH_REQUIRED: material change. {MERGE_ON_GITHUB}")
     location = root / str(number) / f"{packet['head']}-{base}-{note['id']}"
     location.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_state(location / "packet.json", packet)
@@ -280,10 +281,7 @@ def publish_review(
 
 def next_step(packet: dict[str, Any]) -> None:
     if packet["risk"] == "HIGH":
-        print(
-            f"READY_FOR_OWNER_APPROVAL: make owner-approve PR={packet['pr']} "
-            "or use Admin Approvals."
-        )
+        print(f"Review evidence is ready. {MERGE_ON_GITHUB}")
     else:
         print("Review evidence is ready. The controller still checks all required merge gates.")
 
