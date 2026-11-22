@@ -27,8 +27,8 @@ const POSTS = new Map<string, string>([
 const APPROVALS = new Set(["resolution/apply", "resolution/batch-apply", "rivalry-bindings", "rivalries/bulk"]);
 const RIVALRY_ACTION = /^rivalries\/[a-z0-9][a-z0-9-]{0,159}\/actions$/;
 const SOURCE_ACTION = /^external-sources\/(?:[a-z][a-z0-9_]{0,62}\/)?actions$/;
-// Official source lifecycle and discovery actions carry owner approval like source actions.
-const OFFICIAL_ACTION = /^official-sources\/(?:discovery|[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}\/actions)$/;
+// Official source lifecycle, edit and discovery actions carry owner approval like source actions.
+const OFFICIAL_ACTION = /^official-sources\/(?:discovery|[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}\/(?:actions|edit))$/;
 const SOURCE_CONTROL = new RegExp(`^external-sources/runs/${UUID}/(stop|retry)$`);
 const MAX_BODY = 128 * 1024;
 

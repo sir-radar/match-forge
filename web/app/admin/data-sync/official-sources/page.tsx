@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { Suspense } from "react";
 import { OwnerSessionProvider, OwnerSessionStatus } from "@/components/external-sources/owner-actions";
 import { OfficialSources, type OfficialQuery } from "@/components/official-sources/registry";
+import { WORKSPACE_TABS } from "@/components/official-sources/shared";
 import { SectionLoading } from "@/components/resolution/section-state";
 import { OFFICIAL_STATUSES } from "@/lib/official-sources";
 import { OWNER_SESSION_COOKIE, ownerSessionExpiry } from "@/lib/owner-session";
@@ -23,6 +24,13 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     page: /^[1-9]\d{0,4}$/.test(value("page")) ? value("page") : "",
     open: CODE.test(value("open")) ? value("open") : "",
   };
+  if (query.open) {
+    query.tab = WORKSPACE_TABS.some(([key]) => key === value("tab")) ? value("tab") : "";
+    query.edit = value("edit") === "1" ? "1" : "";
+    // A suggested resource to prefill into the editor; the API validates it on preview.
+    query.prefill = /^https:\/\/\S{1,1000}$/.test(value("prefill")) ? value("prefill") : "";
+    query.prefill_role = /^[A-Z_]{1,40}$/.test(value("prefill_role")) ? value("prefill_role") : "";
+  }
   const expiry = ownerSessionExpiry((await cookies()).get(OWNER_SESSION_COOKIE)?.value);
   return <OwnerSessionProvider initialExpiry={expiry}>
     <div className="page sync-admin">
