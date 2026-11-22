@@ -14,7 +14,7 @@ const CONFIRM: Record<string, string> = {
   reject: "Reject this candidate? Discovery will not nominate it again.",
   retire: "Retire this scope? Scheduled acquisition stops.",
 };
-const FORM_ACTIONS = new Set(["map", "enable", "schedule", "backfill"]);
+const FORM_ACTIONS = new Set(["map", "timezone", "enable", "schedule", "backfill"]);
 const SCORE_BASES = ["REGULATION_90", "EXTRA_TIME", "PENALTY_SHOOTOUT"];
 
 type Competition = { competition_id: string; name: string; country: string; season_label: string };
@@ -36,6 +36,7 @@ export function ScopeActions({ scope }: { scope: OfficialScope }) {
     </div>
     {open === "map" && <MapForm scope={scope} action={forms.find((item) => item.action === "map")!} send={send} />}
     {(open === "enable" || open === "schedule") && <ScheduleForm scope={scope} action={forms.find((item) => item.action === open)!} send={send} />}
+    {open === "timezone" && <TimezoneForm scope={scope} action={forms.find((item) => item.action === "timezone")!} send={send} />}
     {open === "backfill" && <BackfillForm action={forms.find((item) => item.action === "backfill")!} send={send} />}
     <Unavailable actions={scope.actions} />
   </div>;
@@ -58,6 +59,9 @@ function MapForm({ scope, action, send }: { scope: OfficialScope; action: Offici
   const [basis, setBasis] = useState(scope.score_basis ?? "REGULATION_90");
   const [season, setSeason] = useState(scope.season_label ?? "");
   const [evidence, setEvidence] = useState("");
+  const initialMapping = scope.extraction ? JSON.stringify(scope.extraction, null, 1) : "";
+  const [mapping, setMapping] = useState(initialMapping);
+  const mappingError = mappingProblem(mapping);
   async function search() {
     setSearchError("");
     const response = await fetch(`/admin/api/official-sources/competitions?${new URLSearchParams({ q: query })}`, { cache: "no-store" });
@@ -87,11 +91,28 @@ function MapForm({ scope, action, send }: { scope: OfficialScope; action: Offici
     <label className="grid gap-1 text-sm">Season (optional)<Input value={season} onChange={(event) => setSeason(event.target.value)} maxLength={40} /></label>
     <label className="grid gap-1 text-sm">Additional official evidence links, one per line
       <textarea rows={2} value={evidence} onChange={(event) => setEvidence(event.target.value)} /></label>
-    <ActionButton label={action.label} owner={action.requires_owner_approval} primary perform={() => send("map", {
+    <label className="grid gap-1 text-sm">Results table mapping for HTML or PDF table adapters (JSON, optional)
+      <textarea rows={4} value={mapping} onChange={(event) => setMapping(event.target.value)} spellCheck={false}
+        placeholder='{"version":1,"columns":{"date":"Date","time":"Kick-off","home":"Home","away":"Away","score":"Score"},"date_formats":["%d/%m/%Y"]}' />
+      {mappingError && <span role="alert" className="text-[var(--error)]">{mappingError}</span>}</label>
+    <ActionButton label={action.label} owner={action.requires_owner_approval} primary disabled={Boolean(mappingError)} perform={() => send("map", {
       competition_id: competition, source_competition_code: code, score_basis: basis, season_label: season,
       evidence_urls: evidence.split(/\s+/).filter(Boolean),
+      // Omitted keeps the stored mapping; an emptied field clears it.
+      ...(mapping === initialMapping ? {} : { extraction: mapping.trim() ? JSON.parse(mapping) : null }),
     })} />
   </fieldset>;
+}
+
+// Shape only; the API validates fields, headers and date formats.
+function mappingProblem(text: string): string {
+  if (!text.trim()) return "";
+  try {
+    const value = JSON.parse(text);
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? "" : "The mapping must be a JSON object";
+  } catch {
+    return "The mapping is not valid JSON";
+  }
 }
 
 function ScheduleForm({ scope, action, send }: { scope: OfficialScope; action: OfficialAction; send: Send }) {
@@ -103,6 +124,35 @@ function ScheduleForm({ scope, action, send }: { scope: OfficialScope; action: O
     <ActionButton label={action.label} owner={action.requires_owner_approval} primary disabled={!valid}
       perform={() => send(action.action, { interval_hours: Number(hours) })} />
     <p className="mf-muted w-full text-sm">The API schedules runs itself; no browser needs to stay open.</p>
+  </fieldset>;
+}
+
+// IANA names only; the API re-validates against its timezone database.
+const IANA = /^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+){1,2}$/;
+
+function TimezoneForm({ scope, action, send }: { scope: OfficialScope; action: OfficialAction; send: Send }) {
+  const [zone, setZone] = useState(scope.kickoff_timezone ?? "");
+  const [authority, setAuthority] = useState(scope.kickoff_timezone_evidence?.authority ?? "");
+  const [evidence, setEvidence] = useState(scope.kickoff_timezone_evidence?.evidence_url ?? "");
+  const [note, setNote] = useState("");
+  const clearing = zone.trim() === "";
+  const valid = clearing ? note.trim().length > 0 && scope.kickoff_timezone !== null
+    : IANA.test(zone.trim()) && authority.trim().length > 0 && evidence.startsWith("https://");
+  return <fieldset className="grid max-w-xl gap-2 border p-3">
+    <legend>Kickoff timezone</legend>
+    <p className="mf-muted text-sm">Local kickoff times in this resource stay date-only until an official authority establishes their timezone.
+      Saving re-extracts the retained snapshots; earlier extractions are kept.</p>
+    <label className="grid gap-1 text-sm">IANA timezone (for example Europe/Madrid; leave empty to remove)
+      <Input value={zone} onChange={(event) => setZone(event.target.value)} maxLength={64} /></label>
+    <label className="grid gap-1 text-sm">Authority that establishes it
+      <Input value={authority} onChange={(event) => setAuthority(event.target.value)} maxLength={200} disabled={clearing} /></label>
+    <label className="grid gap-1 text-sm">Official evidence link (HTTPS)
+      <Input value={evidence} onChange={(event) => setEvidence(event.target.value)} disabled={clearing} /></label>
+    <label className="grid gap-1 text-sm">Note{clearing && " (required to remove)"}
+      <Input value={note} onChange={(event) => setNote(event.target.value)} maxLength={1000} /></label>
+    <ActionButton label={action.label} owner={action.requires_owner_approval} primary disabled={!valid}
+      progressLabel={`Re-extract · ${scope.publisher_code}/${scope.scope_code}`}
+      perform={() => send("timezone", clearing ? { note } : { kickoff_timezone: zone.trim(), timezone_authority: authority.trim(), timezone_evidence_url: evidence.trim(), note })} />
   </fieldset>;
 }
 

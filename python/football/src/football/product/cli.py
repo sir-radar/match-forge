@@ -364,7 +364,7 @@ def build_parser() -> argparse.ArgumentParser:
     official = commands.add_parser("official-sources")
     official.add_argument(
         "--source-operation",
-        choices=("reconcile", "inspect", "sync", "discover"),
+        choices=("reconcile", "inspect", "sync", "reparse", "discover"),
         required=True,
     )
     official.add_argument("--source")

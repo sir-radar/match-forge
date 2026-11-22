@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -59,12 +60,15 @@ var officialTransitions = map[string]officialTransition{
 	"reject":   {from: states("DISCOVERED", "INSPECTION_REQUIRED", "ACCESS_RESTRICTED", "EXTRACTABLE", "MAPPING_REQUIRED", "ADAPTER_REQUIRED", "BLOCKED"), to: "REJECTED", approval: true, confirm: true},
 	"retire":   {from: states("*"), to: "RETIRED", approval: true, confirm: true},
 	"reopen":   {from: states("REJECTED", "RETIRED", "BLOCKED", "ACCESS_RESTRICTED", "ADAPTER_REQUIRED"), to: "INSPECTION_REQUIRED", approval: true},
+	// Records the verified kickoff timezone and re-extracts retained snapshots.
+	"timezone": {from: states("*"), approval: true},
 }
 
 var officialActionLabels = map[string]string{
 	"inspect": "Inspect", "map": "Map competition", "admit": "Admit", "enable": "Enable schedule",
 	"schedule": "Change schedule", "pause": "Pause", "resume": "Resume", "run": "Run now",
 	"backfill": "Historical backfill", "reject": "Reject", "retire": "Retire", "reopen": "Reopen",
+	"timezone": "Set kickoff timezone",
 }
 
 func states(values ...string) map[string]bool {
@@ -105,7 +109,7 @@ type officialScopeState struct {
 // officialActions explains, for each action, whether the backend would accept
 // it now. The browser renders this guidance and never infers eligibility.
 func officialActions(state officialScopeState) []officialActionGuidance {
-	order := []string{"inspect", "map", "admit", "enable", "schedule", "pause", "resume", "run", "backfill", "reopen", "reject", "retire"}
+	order := []string{"inspect", "map", "timezone", "admit", "enable", "schedule", "pause", "resume", "run", "backfill", "reopen", "reject", "retire"}
 	result := make([]officialActionGuidance, 0, len(order))
 	for _, action := range order {
 		transition := officialTransitions[action]
@@ -121,7 +125,7 @@ func officialActions(state officialScopeState) []officialActionGuidance {
 			guidance.Reason = "Record the score basis the publisher reports first"
 		case action == "admit" && len(state.Evidence) == 0:
 			guidance.Reason = "Add official ownership or resource evidence first"
-		case (action == "inspect" || action == "run" || action == "backfill") && state.Active:
+		case (action == "inspect" || action == "map" || action == "run" || action == "backfill" || action == "timezone") && state.Active:
 			guidance.Reason = "A job for this scope is already queued or running"
 		default:
 			guidance.Enabled = true
@@ -353,6 +357,7 @@ const officialScopeColumns = `jsonb_build_object(
 		'score_basis', s.score_basis, 'schedule_interval_hours', s.schedule_interval_hours,
 		'inspected_at', s.inspected_at, 'updated_at', s.updated_at, 'revision', s.revision,
 		'discovery', s.discovery,
+		'extraction', s.extraction, 'kickoff_timezone', s.kickoff_timezone, 'kickoff_timezone_evidence', s.kickoff_timezone_evidence,
 		'last_run', CASE WHEN last_run.run_id IS NULL THEN NULL ELSE jsonb_build_object(
 			'run_id', last_run.run_id, 'status', last_run.status, 'requested_at', last_run.requested_at,
 			'finished_at', last_run.finished_at, 'error_message', last_run.error_message) END,
@@ -425,6 +430,14 @@ func (application *App) officialSourceDetail(response http.ResponseWriter, reque
 			       records_seen, fixtures, results, findings, acquired_at
 			FROM football.official_source_snapshots WHERE publisher_code=$1 AND scope_code=$2
 			ORDER BY acquired_at DESC LIMIT 20) o), '[]'),
+		'extractions', COALESCE((SELECT jsonb_agg(x ORDER BY extracted_at DESC) FROM (
+			SELECT x.extraction_id, x.snapshot_id, x.adapter, x.extraction_version, x.kickoff_timezone,
+			       x.run_id, x.records_seen, x.fixtures, x.results, x.exact_kickoffs,
+			       x.date_only_kickoffs, x.finding_counts, x.extracted_at
+			FROM football.official_source_extractions x
+			JOIN football.official_source_snapshots o USING (snapshot_id)
+			WHERE o.publisher_code=$1 AND o.scope_code=$2
+			ORDER BY x.extracted_at DESC LIMIT 20) x), '[]'),
 		'runs', COALESCE((SELECT jsonb_agg(r ORDER BY requested_at DESC) FROM (
 			SELECT run_id, status, requested_at, started_at, finished_at, parameters, summary, error_message
 			FROM football.product_sync_runs WHERE sync_type='OFFICIAL_SOURCES'
@@ -855,6 +868,86 @@ type officialActionInput struct {
 	IntervalHours         int      `json:"interval_hours"`
 	FromDate              string   `json:"from_date"`
 	Date                  string   `json:"date"`
+	KickoffTimezone       string   `json:"kickoff_timezone"`
+	// Declarative results-table mapping for HTML/PDF table adapters; JSON null clears it.
+	Extraction          json.RawMessage `json:"extraction"`
+	TimezoneAuthority   string          `json:"timezone_authority"`
+	TimezoneEvidenceURL string          `json:"timezone_evidence_url"`
+}
+
+var (
+	officialExtractionFields = map[string]bool{"date": true, "time": true, "home": true, "away": true,
+		"score": true, "home_goals": true, "away_goals": true, "match_id": true, "round": true}
+	officialDateDirective  = regexp.MustCompile(`%.`)
+	officialDateDirectives = map[string]bool{"%d": true, "%m": true, "%y": true, "%Y": true, "%b": true, "%B": true, "%j": true}
+)
+
+type officialExtraction struct {
+	Version     int               `json:"version"`
+	Columns     map[string]string `json:"columns"`
+	DateFormats []string          `json:"date_formats"`
+	TableIndex  *int              `json:"table_index,omitempty"`
+}
+
+// validOfficialExtraction mirrors football.product.official_formats.TableMapping:
+// header names and date formats only, never expressions or code.
+func validOfficialExtraction(raw json.RawMessage) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	if len(raw) > 4096 {
+		return errors.New("Keep the extraction mapping under 4 KB")
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder.DisallowUnknownFields()
+	var mapping officialExtraction
+	if err := decoder.Decode(&mapping); err != nil || mapping.Version != 1 {
+		return errors.New("Extraction mapping must be version 1 with columns, date_formats and an optional table_index")
+	}
+	for field, header := range mapping.Columns {
+		if !officialExtractionFields[field] || strings.TrimSpace(header) == "" || len([]rune(header)) > 80 {
+			return errors.New("Map only date, time, home, away, score, home_goals, away_goals, match_id or round to a header of up to 80 characters")
+		}
+	}
+	columns := mapping.Columns
+	_, score := columns["score"]
+	_, home := columns["home_goals"]
+	_, away := columns["away_goals"]
+	if columns["date"] == "" || columns["home"] == "" || columns["away"] == "" || score == (home && away) {
+		return errors.New("Map date, home and away, and either a score column or both goal columns")
+	}
+	if len(mapping.DateFormats) == 0 || len(mapping.DateFormats) > 5 {
+		return errors.New("Give one to five date formats")
+	}
+	for _, format := range mapping.DateFormats {
+		directives := officialDateDirective.FindAllString(format, -1)
+		if len(directives) == 0 || len(format) > 30 {
+			return errors.New("Date format " + format + " needs strftime directives")
+		}
+		for _, directive := range directives {
+			if !officialDateDirectives[directive] {
+				return errors.New("Date format " + format + " may use only %d %m %y %Y %b %B %j")
+			}
+		}
+	}
+	if mapping.TableIndex != nil && (*mapping.TableIndex < 0 || *mapping.TableIndex > 49) {
+		return errors.New("table_index must be between 0 and 49")
+	}
+	return nil
+}
+
+var officialTimezoneName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}$`)
+
+// validOfficialTimezone accepts only IANA zone names the server's database knows.
+// Fixed offsets and abbreviations such as CET are refused: they ignore historical
+// daylight-saving rules.
+func validOfficialTimezone(name string) bool {
+	if !officialTimezoneName.MatchString(name) || name == "Local" || strings.HasPrefix(name, "Etc/") ||
+		!strings.Contains(name, "/") && name != "UTC" {
+		return false
+	}
+	_, err := time.LoadLocation(name)
+	return err == nil
 }
 
 func (input *officialActionInput) validate() error {
@@ -886,6 +979,26 @@ func (input *officialActionInput) validate() error {
 			if _, err := officialHTTPS(link); err != nil {
 				return errors.New("Evidence link " + link + ": " + err.Error())
 			}
+		}
+		if err := validOfficialExtraction(input.Extraction); err != nil {
+			return err
+		}
+	case "timezone":
+		if input.KickoffTimezone == "" {
+			if strings.TrimSpace(input.Note) == "" {
+				return errors.New("Explain why the verified timezone is being removed")
+			}
+			return nil
+		}
+		if !validOfficialTimezone(input.KickoffTimezone) {
+			return errors.New("Use an IANA timezone such as Europe/Madrid")
+		}
+		authority := strings.TrimSpace(input.TimezoneAuthority)
+		if authority == "" || len(authority) > 200 {
+			return errors.New("Name the authority that establishes the kickoff timezone")
+		}
+		if _, err := officialHTTPS(input.TimezoneEvidenceURL); err != nil {
+			return errors.New("Timezone evidence link: " + err.Error())
 		}
 	case "backfill":
 		if input.FromDate == "" || input.Date == "" {
@@ -954,7 +1067,7 @@ func (application *App) officialSourceAction(response http.ResponseWriter, reque
 		return
 	}
 	body := map[string]any{"status": status}
-	if operation := map[string]string{"inspect": "inspect", "run": "sync", "backfill": "sync"}[input.Action]; operation != "" {
+	if operation := map[string]string{"inspect": "inspect", "map": "inspect", "run": "sync", "backfill": "sync", "timezone": "reparse"}[input.Action]; operation != "" {
 		run, startErr := runner.Start(request.Context(), SyncRequest{
 			Type: SyncOfficialSources, ExternalOperation: operation, ExternalSource: publisher, OfficialScope: scope,
 			Initiator: actor, FromDate: input.FromDate, Date: input.Date,
@@ -999,7 +1112,8 @@ func (store *PostgresProductStore) applyOfficialAction(
 	reason := strings.TrimSpace(officialActionLabels[input.Action] + ". " + input.Note)
 	switch input.Action {
 	case "map":
-		// A changed mapping on an admitted scope needs a fresh admission decision.
+		// A changed mapping is re-verified: the scope returns to EXTRACTABLE and the
+		// inspection started below admits it again when its evidence is complete.
 		if officialRunnable[status] || status == "MAPPING_REQUIRED" {
 			next = "EXTRACTABLE"
 		}
@@ -1008,21 +1122,49 @@ func (store *PostgresProductStore) applyOfficialAction(
 		}
 		details["competition_id"], details["score_basis"] = input.CompetitionID, input.ScoreBasis
 		details["source_competition_code"], details["season_label"] = input.SourceCompetitionCode, input.SeasonLabel
+		var extraction any
+		if len(input.Extraction) > 0 && string(input.Extraction) != "null" {
+			extraction = input.Extraction
+			details["extraction"] = input.Extraction
+		}
 		_, err = transaction.Exec(ctx, `UPDATE football.official_source_scopes SET
 			competition_id=$3::uuid, source_competition_code=$4, score_basis=$5, season_label=$6,
+			extraction=CASE WHEN $11 THEN $10::jsonb ELSE extraction END,
 			evidence_urls=ARRAY(SELECT DISTINCT unnest(evidence_urls || $7::text[])),
 			status=$8, schedule_interval_hours=CASE WHEN $8 IN ('ENABLED','PAUSED') THEN schedule_interval_hours END,
 			reason_code='ADMIN_MAPPING', reason=$9, revision=revision+1, updated_at=statement_timestamp()
 			WHERE publisher_code=$1 AND scope_code=$2`,
 			publisher, scope, nullable(input.CompetitionID), nullable(input.SourceCompetitionCode),
 			nullable(input.ScoreBasis), nullable(input.SeasonLabel), nonNil(input.EvidenceURLs), next,
-			"Admin mapped the scope. "+officialMappingNext(next))
+			"Admin mapped the scope. "+officialMappingNext(next), extraction, len(input.Extraction) > 0)
 	case "enable", "schedule":
 		details["interval_hours"] = input.IntervalHours
 		_, err = transaction.Exec(ctx, `UPDATE football.official_source_scopes SET status=$3,
 			schedule_interval_hours=$4, reason_code=$5, reason=$6, revision=revision+1, updated_at=statement_timestamp()
 			WHERE publisher_code=$1 AND scope_code=$2`, publisher, scope, next, input.IntervalHours,
 			officialReasonCode(next), officialStatusReason(next, input.IntervalHours))
+	case "timezone":
+		var previous *string
+		if err = transaction.QueryRow(ctx, `SELECT kickoff_timezone FROM football.official_source_scopes
+			WHERE publisher_code=$1 AND scope_code=$2`, publisher, scope).Scan(&previous); err != nil {
+			return "", err
+		}
+		details["kickoff_timezone"], details["previous_timezone"] = nullable(input.KickoffTimezone), previous
+		details["authority"], details["evidence_url"] = nullable(strings.TrimSpace(input.TimezoneAuthority)), nullable(input.TimezoneEvidenceURL)
+		var evidence any
+		if input.KickoffTimezone != "" {
+			evidence = map[string]any{
+				"authority": strings.TrimSpace(input.TimezoneAuthority), "evidence_url": input.TimezoneEvidenceURL,
+				"recorded_by": actor, "note": strings.TrimSpace(input.Note),
+			}
+		}
+		_, err = transaction.Exec(ctx, `UPDATE football.official_source_scopes SET
+			kickoff_timezone=$3,
+			kickoff_timezone_evidence=CASE WHEN $4::jsonb IS NULL THEN NULL
+			  ELSE $4::jsonb || jsonb_build_object('recorded_at', statement_timestamp()) END,
+			revision=revision+1, updated_at=statement_timestamp()
+			WHERE publisher_code=$1 AND scope_code=$2`,
+			publisher, scope, nullable(input.KickoffTimezone), evidence)
 	case "inspect", "run", "backfill":
 		details["from_date"], details["date"] = input.FromDate, input.Date
 	default:
@@ -1041,6 +1183,9 @@ func (store *PostgresProductStore) applyOfficialAction(
 	if action == "RUN" || action == "BACKFILL" || action == "INSPECT" {
 		action += "_REQUESTED"
 	}
+	if action == "TIMEZONE" {
+		action = "KICKOFF_TIMEZONE_SET"
+	}
 	if err = recordOfficialEvent(ctx, transaction, publisher, scope, action, status, next, actor, reason, details); err != nil {
 		return "", err
 	}
@@ -1049,7 +1194,7 @@ func (store *PostgresProductStore) applyOfficialAction(
 
 func officialMappingNext(status string) string {
 	if status == "EXTRACTABLE" {
-		return "Ready for an admission decision."
+		return "Inspection runs next and admits it when its evidence is complete."
 	}
 	return "Inspect the resource to confirm a supported adapter."
 }

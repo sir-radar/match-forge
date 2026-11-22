@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import io
-import re
 import zipfile
 from collections.abc import Mapping
-from datetime import UTC
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from football.contracts.observations_v2 import (
     CompetitionObservationV2,
@@ -19,8 +16,8 @@ from football.contracts.observations_v2 import (
     TeamObservationV2,
 )
 from football.contracts.observations_v3 import PeriodScoreObservationV3, RefereeObservationV3
+from football.product import kickoff_time
 from football.product.football_data_uk import _DIVISIONS, _TIMEZONES, _parse_date, csv_members
-from football.product.historical_backfill import date_only_timestamp
 from football.product.openfootball import _COUNTRIES, _kickoff, _team_name
 from football.product.openfootball import _TIMEZONES as OPENFOOTBALL_TIMEZONES
 from football.providers.football_data_uk_csv import _read_csv
@@ -35,6 +32,14 @@ from football.providers.normalization.common import (
     required_text,
     text,
 )
+
+_KICKOFF_ISSUES = {
+    kickoff_time.TIMEZONE_REQUIRED: "no verified timezone is recorded for this competition",
+    kickoff_time.LOCAL_TIME_AMBIGUOUS: "a daylight-saving change makes the local time ambiguous",
+    kickoff_time.LOCAL_TIME_NONEXISTENT: "a daylight-saving change skips this local time",
+    kickoff_time.LOCAL_TIME_INVALID: "the time is not a valid HH:MM wall-clock time",
+    kickoff_time.OFFSET_CONFLICT: "the stated UTC offset disagrees with the verified timezone",
+}
 
 
 def openfootball(output: ObservationCollector, payload: object) -> None:
@@ -162,17 +167,22 @@ def _csv_fixture(
 ) -> None:
     day = _parse_date(required_text(row.get("Date")))
     name, country, _ = _DIVISIONS.get(division, (division, None, None))
-    raw_time = row.get("Time", "")
-    precision = "DATE_ONLY"
-    kickoff = date_only_timestamp(day.replace(tzinfo=UTC))
-    if raw_time:
-        if not re.fullmatch(r"\d{1,2}:\d{2}", raw_time) or country not in _TIMEZONES:
-            raise ValueError("CSV kickoff time or timezone is not supported")
-        hour, minute = (int(value) for value in raw_time.split(":"))
-        kickoff = day.replace(
-            hour=hour, minute=minute, tzinfo=ZoneInfo(_TIMEZONES[country])
-        ).astimezone(UTC)
-        precision = "EXACT"
+    context = output.context
+    zone = context.kickoff_timezone
+    if zone is None and not context.verified_timezone_only:
+        zone = _TIMEZONES.get(country or "")
+    resolved = kickoff_time.resolve(day.date(), row.get("Time"), zone)
+    kickoff, precision = resolved.kickoff_at, resolved.precision
+    if resolved.issue is not None:
+        # The fixture is kept with its date; only the time is withheld.
+        output.finding(
+            resolved.issue,
+            path + "/Time",
+            f"Kickoff {resolved.local_time!r} on {resolved.local_date} kept as DATE_ONLY: "
+            + _KICKOFF_ISSUES[resolved.issue],
+            severity="WARNING",
+            evidence=resolved.as_dict(),
+        )
     goals = _csv_score(row, "FT", "result")
     for i, key in enumerate(("HomeTeam", "AwayTeam")):
         output.emit(

@@ -24,7 +24,11 @@ export type OfficialScope = {
   updated_at: string; revision: number; discovery: Record<string, unknown> | null;
   last_run: OfficialRun | null; last_success_at: string | null; consecutive_failures: number;
   next_due_at: string | null; active: boolean; snapshots: number; actions: OfficialAction[];
+  kickoff_timezone: string | null; kickoff_timezone_evidence: OfficialTimezoneEvidence | null;
+  extraction: Record<string, unknown> | null;
 };
+
+export type OfficialTimezoneEvidence = { authority: string; evidence_url: string; recorded_by: string; recorded_at: string | null; note: string };
 
 export type OfficialGate = { programme: string; gate_g1: string; gate_g2: string; canonical_writes: "GATED" | "ALLOWED"; reason: string };
 
@@ -42,9 +46,14 @@ export type OfficialOverview = {
 
 export type OfficialEvent = { event_id: number; action: string; from_status: string | null; to_status: string | null; actor: string; reason: string; details: Record<string, unknown>; recorded_at: string };
 export type OfficialSnapshot = { snapshot_id: string; run_id: string | null; url: string; sha256: string; size_bytes: number; content_type: string; raw_path: string; adapter: string; records_seen: number; fixtures: number; results: number; findings: unknown[]; acquired_at: string };
+export type OfficialExtraction = {
+  extraction_id: string; snapshot_id: string; adapter: string; extraction_version: string; kickoff_timezone: string | null;
+  run_id: string | null; fixtures: number; results: number; exact_kickoffs: number; date_only_kickoffs: number;
+  finding_counts: Record<string, number>; extracted_at: string;
+};
 export type OfficialDetail = {
   scope: OfficialScope;
-  history: { inspection: Record<string, unknown> | null; events: OfficialEvent[]; snapshots: OfficialSnapshot[]; runs: Array<OfficialRun & { parameters: Record<string, unknown>; summary: Record<string, unknown> }> };
+  history: { inspection: Record<string, unknown> | null; events: OfficialEvent[]; snapshots: OfficialSnapshot[]; extractions: OfficialExtraction[]; runs: Array<OfficialRun & { parameters: Record<string, unknown>; summary: Record<string, unknown> }> };
 };
 
 function object(value: unknown, field: string): Record<string, unknown> {
@@ -119,6 +128,33 @@ export function parseOfficialScope(value: unknown): OfficialScope {
     last_run: item.last_run === null ? null : parseRun(item.last_run), last_success_at: nullableText(item.last_success_at, "last_success_at"),
     consecutive_failures: integer(item.consecutive_failures, "consecutive_failures"), next_due_at: nullableText(item.next_due_at, "next_due_at"),
     active: boolean(item.active, "active"), snapshots: integer(item.snapshots, "snapshots"), actions: list(item.actions, "actions", parseAction),
+    kickoff_timezone: nullableText(item.kickoff_timezone, "kickoff_timezone"),
+    kickoff_timezone_evidence: parseTimezoneEvidence(item.kickoff_timezone_evidence),
+    extraction: item.extraction === null || item.extraction === undefined ? null : object(item.extraction, "extraction"),
+  };
+}
+
+function parseTimezoneEvidence(value: unknown): OfficialTimezoneEvidence | null {
+  if (value === null || value === undefined) return null;
+  const item = object(value, "kickoff_timezone_evidence");
+  return {
+    authority: text(item.authority, "timezone authority"), evidence_url: text(item.evidence_url, "timezone evidence_url"),
+    recorded_by: typeof item.recorded_by === "string" ? item.recorded_by : "", recorded_at: nullableText(item.recorded_at, "recorded_at"),
+    note: typeof item.note === "string" ? item.note : "",
+  };
+}
+
+function parseExtraction(value: unknown): OfficialExtraction {
+  const item = object(value, "extraction");
+  const counts = object(item.finding_counts ?? {}, "finding_counts");
+  return {
+    extraction_id: text(item.extraction_id, "extraction_id"), snapshot_id: text(item.snapshot_id, "snapshot_id"),
+    adapter: text(item.adapter, "adapter"), extraction_version: text(item.extraction_version, "extraction_version"),
+    kickoff_timezone: nullableText(item.kickoff_timezone, "kickoff_timezone"), run_id: nullableText(item.run_id, "run_id"),
+    fixtures: integer(item.fixtures, "fixtures"), results: integer(item.results, "results"),
+    exact_kickoffs: integer(item.exact_kickoffs, "exact_kickoffs"), date_only_kickoffs: integer(item.date_only_kickoffs, "date_only_kickoffs"),
+    finding_counts: Object.fromEntries(Object.entries(counts).map(([key, count]) => [key, integer(count, `finding_counts.${key}`)])),
+    extracted_at: text(item.extracted_at, "extracted_at"),
   };
 }
 
@@ -181,6 +217,8 @@ export function parseOfficialDetail(value: unknown): OfficialDetail {
           findings: Array.isArray(snapshot.findings) ? snapshot.findings : [], acquired_at: text(snapshot.acquired_at, "acquired_at"),
         };
       }),
+      // Older API builds have no extractions; treat a missing list as empty.
+      extractions: history.extractions === undefined ? [] : list(history.extractions, "extractions", parseExtraction),
       runs: list(history.runs, "runs", (item) => {
         const run = object(item, "run");
         return { ...parseRun(run), parameters: object(run.parameters, "parameters"), summary: object(run.summary ?? {}, "summary") };

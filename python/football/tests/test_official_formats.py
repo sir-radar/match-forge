@@ -1,0 +1,202 @@
+"""Declarative HTML/PDF result tables and the WE League scoresheet adapter.
+
+Fixtures are synthetic: layout-faithful tables with fictional teams, and PDFs
+generated here, so no publisher's bytes are copied into the repository.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from datetime import UTC, datetime
+
+import pytest
+from football.contracts.observations_v2 import FixtureObservationV2, ResultObservationV2
+from football.contracts.observations_v3 import PeriodScoreObservationV3
+from football.product import official_formats
+from football.product.official_sources import ADAPTERS, ParseOptions
+
+from tests.support.official_pdf import text_pdf
+
+JL_MAPPING = {
+    "version": 1,
+    "columns": {
+        "date": "試合日",
+        "time": "K/O時刻",
+        "home": "ホーム",
+        "away": "アウェイ",
+        "score": "スコア",
+        "round": "節",
+    },
+    "date_formats": ["%y/%m/%d"],
+}
+# The column order and Japanese headers of a J.League-style results search page.
+JL_HTML = """<html><body>
+<table><tr><th>シーズン</th><td>2030</td></tr></table>
+<table>
+<tr><th>シーズン</th><th>大会</th><th>節</th><th>試合日</th><th>K/O時刻</th><th>ホーム</th>
+    <th>スコア</th><th>アウェイ</th><th>スタジアム</th></tr>
+<tr><td>2030</td><td>Ｊ１</td><td>第１節第１日</td><td>30/03/01(金・祝)</td><td>14:03</td>
+    <td>アルファ</td><td>２－０</td><td>ベータ</td><td>A</td></tr>
+<tr><td>2030</td><td>Ｊ１</td><td>第１節第２日</td><td>30/03/02(土)</td><td>19:00</td>
+    <td>ガンマ</td><td></td><td>デルタ</td><td>B</td></tr>
+<tr><td>2030</td><td>Ｊ１</td><td>第２節</td><td>30/03/09(土)</td><td>15:00</td>
+    <td>デルタ</td><td>1-1(PK4-3)</td><td>アルファ</td><td>C</td></tr>
+</table></body></html>""".encode()
+
+
+def _parse(code: str, raw: bytes, mapping: object = None, url: str | None = None):  # type: ignore[no-untyped-def]
+    return ADAPTERS[code].parse(
+        raw,
+        publisher="example",
+        competition=None,
+        season="2030",
+        kickoff_timezone="Asia/Tokyo",
+        options=ParseOptions(mapping, url, "REGULATION_90"),  # type: ignore[arg-type]
+    )
+
+
+def _of(result, kind):  # type: ignore[no-untyped-def]
+    return [item for item in result.observations if isinstance(item, kind)]
+
+
+def test_html_table_maps_declared_columns_and_refuses_unplain_scores() -> None:
+    result = _parse("HTML_RESULTS_TABLE", JL_HTML, JL_MAPPING)
+    fixtures = _of(result, FixtureObservationV2)
+    results = _of(result, ResultObservationV2)
+    assert [f.fixture.source_record_key for f in fixtures] == ["table:1/row/2", "table:1/row/3"]
+    assert fixtures[0].kickoff_at == datetime(2030, 3, 1, 5, 3, tzinfo=UTC)
+    assert fixtures[0].round == "第1節第1日"
+    assert [f.status for f in fixtures] == ["FINISHED", "SCHEDULED"]
+    assert [(r.home_goals, r.away_goals, r.score_basis) for r in results] == [
+        (2, 0, "REGULATION_90")
+    ]
+    # A penalty note is not a plain final score; the row is refused, not guessed.
+    assert [f.field_path for f in result.findings] == ["table:1/row/4"]
+    assert "not a plain final score" in result.findings[0].message
+
+
+def test_html_table_without_its_timezone_keeps_dates_only() -> None:
+    result = ADAPTERS["HTML_RESULTS_TABLE"].parse(
+        JL_HTML,
+        publisher="example",
+        competition=None,
+        season=None,
+        options=ParseOptions(JL_MAPPING, None, "REGULATION_90"),
+    )
+    assert {f.kickoff_precision for f in _of(result, FixtureObservationV2)} == {"DATE_ONLY"}
+    assert Counter(f.rule_code for f in result.findings)["MF_NORM_TIMEZONE_REQUIRED"] == 2
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"columns": {"date": "Date", "home": "Home", "away": "Away"}}, "score column"),
+        ({"columns": JL_MAPPING["columns"] | {"code": "x"}}, "Columns may map only"),
+        ({"date_formats": ["%H:%M"]}, "may use only"),
+        ({"version": 2}, "version 1"),
+        ({"script": "import os"}, "known keys only"),
+    ],
+)
+def test_mapping_accepts_only_declarative_settings(change: dict[str, object], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        official_formats.TableMapping.parse(JL_MAPPING | change)
+
+
+def test_layout_change_is_reported_not_misread() -> None:
+    renamed = JL_HTML.replace("スコア".encode(), "結果".encode())
+    result = _parse("HTML_RESULTS_TABLE", renamed, JL_MAPPING)
+    assert _of(result, FixtureObservationV2) == []
+    assert "No table has every mapped column header" in result.findings[0].message
+
+
+def test_pdf_table_reads_a_text_layer_table() -> None:
+    raw = text_pdf(
+        [
+            [(40, "Match"), (90, "Date"), (170, "Home"), (300, "Score"), (360, "Away")],
+            [(40, "101"), (90, "05/10/2030"), (170, "Alpha FC"), (300, "3-1"), (360, "Beta")],
+            [(40, "102"), (90, "06/10/2030"), (170, "Gamma"), (300, "-"), (360, "Delta")],
+        ]
+    )
+    mapping = {
+        "version": 1,
+        "columns": {
+            "match_id": "Match",
+            "date": "Date",
+            "home": "Home",
+            "away": "Away",
+            "score": "Score",
+        },
+        "date_formats": ["%d/%m/%Y"],
+    }
+    result = _parse("PDF_RESULTS_TABLE", raw, mapping)
+    fixtures = _of(result, FixtureObservationV2)
+    assert [f.fixture.provider_native_id for f in fixtures] == ["101", "102"]
+    assert [(r.home_goals, r.away_goals) for r in _of(result, ResultObservationV2)] == [(3, 1)]
+    assert {f.kickoff_precision for f in fixtures} == {"DATE_ONLY"}
+
+
+def test_scanned_pdf_is_extraction_unavailable() -> None:
+    result = _parse("WELEAGUE_SCORESHEET_PDF", text_pdf([], scanned=True))
+    assert [f.rule_code for f in result.findings] == ["MF_NORM_EXTRACTION_UNAVAILABLE"]
+    assert _of(result, FixtureObservationV2) == []
+    garbage = _parse("WELEAGUE_SCORESHEET_PDF", b"%PDF-1.4 not really")
+    assert garbage.observations == ()
+
+
+def _scoresheet(
+    first: tuple[int, int], second: tuple[int, int], total: tuple[int, int], duration: str = "90min"
+) -> bytes:
+    return text_pdf(
+        [
+            [(40, "Japan Women's Empowerment Professional Football League")],
+            [(300, "Scoresheet")],
+            [(40, "2030/31 WE LEAGUE"), (160, "3rd Day 5th Sec")],
+            [(40, "on 12 October 2030"), (150, "13:00 Kick-Off"), (260, "Example Stadium")],
+            [(40, f"[Duration of match] {duration}")],
+            [
+                (40, "(Home Team)"),
+                (250, str(first[0])),
+                (270, "1st Half"),
+                (330, str(first[1])),
+                (450, "(Visiting Team)"),
+            ],
+            [
+                (90, "Alpha Ladies"),
+                (250, str(second[0])),
+                (270, "2nd Half"),
+                (330, str(second[1])),
+                (400, "Beta Women"),
+            ],
+            [(200, "KICK OFF"), (250, str(total[0])), (400, str(total[1]))],
+        ]
+    )
+
+
+def test_scoresheet_reads_halves_final_score_and_document_id() -> None:
+    result = _parse(
+        "WELEAGUE_SCORESHEET_PDF",
+        _scoresheet((0, 2), (3, 2), (3, 4)),
+        url="https://weleague.jp/files/2030/match_pdf/2030101201.pdf",
+    )
+    (fixture,) = _of(result, FixtureObservationV2)
+    (final,) = _of(result, ResultObservationV2)
+    assert fixture.fixture.provider_native_id == "2030101201"
+    assert fixture.kickoff_at == datetime(2030, 10, 12, 4, tzinfo=UTC)
+    assert fixture.round == "3rd Day 5th Sec"
+    assert (final.home_goals, final.away_goals) == (3, 4)
+    halves = [(p.period, p.home_goals, p.away_goals) for p in _of(result, PeriodScoreObservationV3)]
+    assert halves == [("FIRST_HALF", 0, 2), ("SECOND_HALF", 3, 2)]
+    assert result.findings == ()
+
+
+@pytest.mark.parametrize(
+    ("sheet", "message"),
+    [
+        (_scoresheet((0, 2), (3, 2), (3, 5)), "do not add up"),
+        (_scoresheet((1, 1), (0, 0), (1, 1), duration="120min"), "score-basis review"),
+    ],
+)
+def test_scoresheet_refuses_inconsistent_or_extra_time_scores(sheet: bytes, message: str) -> None:
+    result = _parse("WELEAGUE_SCORESHEET_PDF", sheet)
+    assert _of(result, ResultObservationV2) == []
+    assert message in result.findings[0].message

@@ -14,7 +14,27 @@ const (
 	// officialScheduleConcurrency bounds scheduled official acquisitions running at
 	// once. Each scope still holds its own lane, so one scope never runs twice.
 	officialScheduleConcurrency = 3
+	// officialInspectionsPerTick bounds automatic inspections started per tick.
+	// New candidates are inspected without a click; unresolved ones are re-inspected
+	// weekly so a new adapter, mapping or recovered endpoint is picked up.
+	officialInspectionsPerTick = 2
 )
+
+// officialDueInspection selects scopes inspection could move forward, oldest
+// first. Scopes an Admin rejected or retired are never inspected automatically.
+const officialDueInspection = `SELECT s.publisher_code, s.scope_code
+	FROM football.official_source_scopes s
+	WHERE s.status IN ('DISCOVERED','INSPECTION_REQUIRED','ACCESS_RESTRICTED','ADAPTER_REQUIRED',
+		'MAPPING_REQUIRED','EXTRACTABLE')
+	  AND (s.inspected_at IS NULL OR s.inspected_at < statement_timestamp() - interval '7 days')
+	  AND NOT EXISTS (SELECT 1 FROM football.product_sync_run_lane_claims c
+		WHERE c.lane = 'OFFICIAL_SOURCE:' || s.publisher_code || '/' || s.scope_code)
+	  AND NOT EXISTS (SELECT 1 FROM football.product_sync_runs r
+		WHERE r.sync_type='OFFICIAL_SOURCES' AND r.parameters->>'source_operation'='inspect'
+		  AND r.parameters->>'source'=s.publisher_code AND r.parameters->>'official_scope'=s.scope_code
+		  AND r.requested_at > statement_timestamp() - interval '1 day')
+	ORDER BY s.inspected_at NULLS FIRST, s.publisher_code, s.scope_code
+	LIMIT $1`
 
 // officialCatalogDigest identifies the seed catalog this build carries.
 func officialCatalogDigest(repoRoot string) string {
@@ -89,6 +109,25 @@ func (runner *CommandSyncRunner) dueOfficialSources(ctx context.Context, catalog
 	defer rows.Close()
 	for rows.Next() {
 		request := SyncRequest{Type: SyncOfficialSources, ExternalOperation: "sync", Initiator: officialSourceScheduleInitiator}
+		if err = rows.Scan(&request.ExternalSource, &request.OfficialScope); err != nil {
+			return nil, err
+		}
+		requests = append(requests, request)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	return runner.dueOfficialInspections(ctx, requests)
+}
+
+func (runner *CommandSyncRunner) dueOfficialInspections(ctx context.Context, requests []SyncRequest) ([]SyncRequest, error) {
+	rows, err := runner.pool.Query(ctx, officialDueInspection, officialInspectionsPerTick)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		request := SyncRequest{Type: SyncOfficialSources, ExternalOperation: "inspect", Initiator: officialSourceScheduleInitiator}
 		if err = rows.Scan(&request.ExternalSource, &request.OfficialScope); err != nil {
 			return nil, err
 		}

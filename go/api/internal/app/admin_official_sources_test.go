@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,13 +41,13 @@ func TestOfficialActionsExplainAdmissionRequirements(t *testing.T) {
 
 func TestOfficialActionsFollowLifecycle(t *testing.T) {
 	cases := map[string][]string{
-		"DISCOVERED": {"inspect", "map", "reject", "retire"},
-		"ADMITTED":   {"inspect", "map", "enable", "schedule", "run", "backfill", "retire"},
-		"ENABLED":    {"inspect", "schedule", "pause", "run", "backfill", "retire"},
-		"PAUSED":     {"inspect", "map", "schedule", "resume", "run", "backfill", "retire"},
-		"REJECTED":   {"reopen", "retire"},
+		"DISCOVERED": {"inspect", "map", "timezone", "reject", "retire"},
+		"ADMITTED":   {"inspect", "map", "timezone", "enable", "schedule", "run", "backfill", "retire"},
+		"ENABLED":    {"inspect", "timezone", "schedule", "pause", "run", "backfill", "retire"},
+		"PAUSED":     {"inspect", "map", "timezone", "schedule", "resume", "run", "backfill", "retire"},
+		"REJECTED":   {"reopen", "retire", "timezone"},
 		"RETIRED":    {"reopen"},
-		"BLOCKED":    {"reopen", "reject", "retire"},
+		"BLOCKED":    {"reopen", "timezone", "reject", "retire"},
 	}
 	for status, want := range cases {
 		var enabled []string
@@ -173,5 +174,66 @@ func TestReadOfficialGate(t *testing.T) {
 	}
 	if gate := readOfficialGate(t.TempDir()); gate.CanonicalWrite != "GATED" {
 		t.Fatalf("missing status must stay gated: %+v", gate)
+	}
+}
+
+func TestOfficialTimezoneActionNeedsAVerifiedIANAZone(t *testing.T) {
+	valid := officialActionInput{Action: "timezone", KickoffTimezone: "Europe/Madrid",
+		TimezoneAuthority: "RFEF competition regulations", TimezoneEvidenceURL: "https://rfef.es/es/competiciones"}
+	if err := valid.validate(); err != nil {
+		t.Fatalf("valid timezone refused: %v", err)
+	}
+	for _, zone := range []string{"CET", "Etc/GMT+1", "Local", "Mars/Olympus", "../zoneinfo", "+02:00"} {
+		input := valid
+		input.KickoffTimezone = zone
+		if input.validate() == nil {
+			t.Errorf("accepted timezone %q", zone)
+		}
+	}
+	missing := valid
+	missing.TimezoneAuthority = " "
+	if missing.validate() == nil {
+		t.Error("accepted a timezone without its authority")
+	}
+	unsafe := valid
+	unsafe.TimezoneEvidenceURL = "http://rfef.es/"
+	if unsafe.validate() == nil {
+		t.Error("accepted non-HTTPS timezone evidence")
+	}
+	clear := officialActionInput{Action: "timezone"}
+	if clear.validate() == nil {
+		t.Error("removing a verified timezone needs a reason")
+	}
+	clear.Note = "Authority withdrew the regulation"
+	if err := clear.validate(); err != nil {
+		t.Fatalf("clearing with a reason refused: %v", err)
+	}
+	if transition := officialTransitions["timezone"]; !transition.approval || transition.allows("RETIRED") {
+		t.Fatalf("timezone action must need owner approval and skip retired scopes: %+v", transition)
+	}
+}
+
+func TestOfficialExtractionMappingIsDeclarativeOnly(t *testing.T) {
+	valid := `{"version":1,"columns":{"date":"試合日","time":"K/O時刻","home":"ホーム","away":"アウェイ","score":"スコア"},"date_formats":["%y/%m/%d"]}`
+	if err := validOfficialExtraction(json.RawMessage(valid)); err != nil {
+		t.Fatalf("valid mapping refused: %v", err)
+	}
+	if err := validOfficialExtraction(json.RawMessage(`null`)); err != nil {
+		t.Fatalf("null clears the mapping: %v", err)
+	}
+	for _, raw := range []string{
+		`{"version":2,"columns":{"date":"D","home":"H","away":"A","score":"S"},"date_formats":["%d"]}`,
+		`{"version":1,"columns":{"date":"D","home":"H","away":"A","score":"S"},"date_formats":["%d"],"script":"x"}`,
+		`{"version":1,"columns":{"date":"D","home":"H","away":"A","score":"S","eval":"x"},"date_formats":["%d"]}`,
+		`{"version":1,"columns":{"date":"D","home":"H","away":"A"},"date_formats":["%d"]}`,
+		`{"version":1,"columns":{"date":"D","home":"H","away":"A","score":"S","home_goals":"G","away_goals":"g"},"date_formats":["%d"]}`,
+		`{"version":1,"columns":{"date":"D","home":"H","away":"A","score":"S"},"date_formats":["%H:%M"]}`,
+		`{"version":1,"columns":{"date":"D","home":"H","away":"A","score":"S"},"date_formats":[]}`,
+		`{"version":1,"columns":{"date":"D","home":"H","away":"A","score":"S"},"date_formats":["%d"],"table_index":99}`,
+		`[1,2]`,
+	} {
+		if validOfficialExtraction(json.RawMessage(raw)) == nil {
+			t.Errorf("accepted %s", raw)
+		}
 	}
 }
