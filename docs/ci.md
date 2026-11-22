@@ -339,7 +339,7 @@ targets run through `scripts/host_resources.py gate`. That gives them host-wide
 slots, one per 8 GiB of RAM, so two on the 16 GB Mac; `MATCHFORGE_HEAVY_SLOTS`
 overrides the count. A job in a linked worktree waits while every slot is taken
 or memory pressure is critical. It also waits while pressure is elevated and the
-host is paging. A running `pg_dump`, `pg_restore` or `restic` takes one slot. Under
+host is writing pages to swap. Reading old swap back in does not count. A running `pg_dump`, `pg_restore` or `restic` takes one slot. Under
 elevated pressure the job runs with half the compiler parallelism. Nothing
 blocks for good: after `MATCHFORGE_HEAVY_MAX_WAIT` seconds (default 1800) the job
 runs anyway. Release copies and the operating checkout never wait. Nested

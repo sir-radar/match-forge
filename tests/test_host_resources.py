@@ -46,6 +46,7 @@ def test_reads_macos_memory_and_swap() -> None:
         (1, [(0, 0), (9_000, 9_000)], False),  # normal pressure never waits
         (2, [(0, 0), (1, 1)], False),  # elevated but not paging
         (2, [(0, 0), (500, 500)], True),  # elevated and paging
+        (2, [(0, 0), (50_000, 0)], False),  # reading back old swap only
         (4, [(0, 0), (0, 0)], True),  # critical
     ],
 )
@@ -181,3 +182,15 @@ def test_a_release_backup_reserves_a_slot(gate_env: Path, monkeypatch) -> None:
             priority=False,
         )
     assert clock.now >= 10
+
+
+def test_status_host_section_never_fails_the_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import operating_services
+
+    def broken() -> list[str]:
+        raise OSError("docker unavailable")
+
+    monkeypatch.setattr(hr, "status_lines", broken)
+    assert operating_services.host_lines(Path("/missing.json")) == [
+        "  host resources unavailable: docker unavailable"
+    ]

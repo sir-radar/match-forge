@@ -96,6 +96,12 @@ class Swapping:
     seconds: float
 
     @property
+    def evicting(self) -> bool:
+        """Pages written to swap now: new pressure. Swap-ins alone only read back
+        pages evicted earlier, which a host with full swap does all day."""
+        return (self.pages_out or 0) > 64 * self.seconds
+
+    @property
     def active(self) -> bool:
         # A trickle is normal; sustained paging is what stalls builds.
         return (self.pages_out or 0) + (self.pages_in or 0) > 64 * self.seconds
@@ -123,8 +129,8 @@ def under_pressure(memory: Memory, swapping: Swapping) -> str | None:
     """Why a new heavy job must wait, or None."""
     if memory.pressure_level is not None and memory.pressure_level >= 4:
         return "memory pressure is critical"
-    if memory.pressure_level == 2 and swapping.active:
-        return "memory pressure is elevated and the host is swapping"
+    if memory.pressure_level == 2 and swapping.evicting:
+        return "memory pressure is elevated and the host is swapping out"
     return None
 
 
