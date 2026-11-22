@@ -240,7 +240,12 @@ def development_task(
 
 # --- Engine identity --------------------------------------------------------
 
-_ENGINE_FILES = ("official_source_repair.py", "official_formats.py", "official_sources.py")
+_ENGINE_FILES = (
+    "official_source_repair.py",
+    "official_formats.py",
+    "official_sources.py",
+    "external_source_http.py",
+)
 
 
 def engine_digest() -> str:

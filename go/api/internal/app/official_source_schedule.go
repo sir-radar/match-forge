@@ -47,7 +47,7 @@ const officialDueInspection = `SELECT s.publisher_code, s.scope_code
 // repair engine; football.product.official_source_repair.engine_digest hashes the
 // same files in the same order.
 var officialRepairEngineFiles = []string{
-	"official_source_repair.py", "official_formats.py", "official_sources.py",
+	"official_source_repair.py", "official_formats.py", "official_sources.py", "external_source_http.py",
 }
 
 // officialRepairEngineDigest identifies the repair engine this build carries, or
