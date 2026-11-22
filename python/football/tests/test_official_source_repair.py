@@ -390,3 +390,17 @@ def test_date_windows_are_read_and_rewritten_with_their_time_suffix() -> None:
     season = "https://api.example/matches?competition=8&season=2026&_limit=200"
     assert repair.date_window(season) is None
     assert repair.rewindow(season, date(2026, 1, 1), date(2026, 1, 31)) == season
+
+
+def test_resource_identity_ignores_window_season_and_page_size() -> None:
+    league = (
+        "https://multi-club-matches.example/v2/matches/?from=2026-03-27"
+        "&to=2027-07-20+23:59:59Z&page.size=200&competitionID=10"
+    )
+    trophy = (
+        "https://multi-club-matches.example/v2/matches?from=2026-11-01+00:00:00Z"
+        "&to=2026-11-30+23:59:59Z&competitionID=10&seasonID=2026&page.size=100"
+    )
+    cup = league.replace("competitionID=10", "competitionID=12")
+    assert repair.resource_identity(league) == repair.resource_identity(trophy)
+    assert repair.resource_identity(league) != repair.resource_identity(cup)
