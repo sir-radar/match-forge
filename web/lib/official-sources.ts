@@ -25,6 +25,7 @@ export type OfficialScope = {
   last_run: OfficialRun | null; last_success_at: string | null; consecutive_failures: number;
   next_due_at: string | null; active: boolean; snapshots: number; actions: OfficialAction[];
   kickoff_timezone: string | null; kickoff_timezone_evidence: OfficialTimezoneEvidence | null;
+  extraction: Record<string, unknown> | null;
 };
 
 export type OfficialTimezoneEvidence = { authority: string; evidence_url: string; recorded_by: string; recorded_at: string | null; note: string };
@@ -129,6 +130,7 @@ export function parseOfficialScope(value: unknown): OfficialScope {
     active: boolean(item.active, "active"), snapshots: integer(item.snapshots, "snapshots"), actions: list(item.actions, "actions", parseAction),
     kickoff_timezone: nullableText(item.kickoff_timezone, "kickoff_timezone"),
     kickoff_timezone_evidence: parseTimezoneEvidence(item.kickoff_timezone_evidence),
+    extraction: item.extraction === null || item.extraction === undefined ? null : object(item.extraction, "extraction"),
   };
 }
 

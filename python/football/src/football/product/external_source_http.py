@@ -103,7 +103,9 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
             self.sock = context.wrap_socket(connection, server_hostname=self.host)
 
 
-def _request(url: SplitResult) -> tuple[int, str, str, bytes]:
+def _request(
+    url: SplitResult, extra_types: frozenset[str] = frozenset()
+) -> tuple[int, str, str, bytes]:
     host = url.hostname
     assert host is not None
     addresses = _addresses(host)
@@ -121,7 +123,7 @@ def _request(url: SplitResult) -> tuple[int, str, str, bytes]:
         content_type = response.headers.get_content_type()
         if response.status != 200:
             return response.status, response.getheader("Location", ""), content_type, b""
-        if content_type not in _ALLOWED_TYPES:
+        if content_type not in _ALLOWED_TYPES | extra_types:
             raise SourceAccessError(
                 "UNSUPPORTED_CONTENT", "Source returned an unsupported content type"
             )
@@ -139,6 +141,7 @@ def _read(
     robots: bool = False,
     policy: RobotFileParser | None = None,
     request_limit: int = _MAX_REQUESTS,
+    extra_types: frozenset[str] = frozenset(),
 ) -> Page:
     origin = source_url(value)
     url = origin
@@ -147,7 +150,7 @@ def _read(
             raise SourceAccessError("REQUEST_LIMIT", "The source exceeded the request budget")
         if policy and not policy.can_fetch(USER_AGENT, url.geturl()):
             raise SourceAccessError("ROBOTS_DENIED", "Source robots policy excludes this page")
-        status, location, content_type, body = _request(url)
+        status, location, content_type, body = _request(url, extra_types)
         if status in _REDIRECTS and location:
             redirected = source_url(urljoin(url.geturl(), location))
             if redirected.hostname != origin.hostname:
@@ -178,8 +181,11 @@ def _status_error(status: int) -> SourceAccessError:
 class SourceReader:
     """Reuse the robots review within a bounded inspection or collection run."""
 
-    def __init__(self, base: str) -> None:
+    def __init__(self, base: str, extra_types: frozenset[str] = frozenset()) -> None:
+        # extra_types admits binary formats (such as PDF) for callers that parse them;
+        # robots.txt is always read with the default text types.
         self.origin = source_url(base)
+        self.extra_types = extra_types
         self.requests = 0
         self.bytes_read = 0
         self.policy: RobotFileParser | None = None
@@ -193,7 +199,12 @@ class SourceReader:
         try:
             policy = self._robots()
             return self._record(
-                _read(value, policy=policy, request_limit=_MAX_REQUESTS - self.requests)
+                _read(
+                    value,
+                    policy=policy,
+                    request_limit=_MAX_REQUESTS - self.requests,
+                    extra_types=self.extra_types,
+                )
             )
         except (ssl.SSLError, socket.gaierror, http.client.HTTPException, TimeoutError) as error:
             raise SourceAccessError(
@@ -204,11 +215,11 @@ class SourceReader:
         if self.policy is None:
             url = self.origin._replace(path="/robots.txt", query="").geturl()
             response = self._record(_read(url, robots=True))
-            if response.body and response.content_type != "text/plain":
-                raise SourceAccessError(
-                    "ROBOTS_UNAVAILABLE", "Source robots policy could not be read"
-                )
             policy = RobotFileParser()
+            # RFC 9309: a 4xx means no policy, and a served file is parsed as is.
+            # A page that is not a robots file (such as an HTML "not found" page
+            # returned with 200) has no records, so nothing is disallowed; a real
+            # Disallow is still honoured whatever the content type.
             policy.parse(response.body.splitlines())
             self.policy = policy
         return self.policy

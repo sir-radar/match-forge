@@ -125,7 +125,7 @@ func officialActions(state officialScopeState) []officialActionGuidance {
 			guidance.Reason = "Record the score basis the publisher reports first"
 		case action == "admit" && len(state.Evidence) == 0:
 			guidance.Reason = "Add official ownership or resource evidence first"
-		case (action == "inspect" || action == "run" || action == "backfill" || action == "timezone") && state.Active:
+		case (action == "inspect" || action == "map" || action == "run" || action == "backfill" || action == "timezone") && state.Active:
 			guidance.Reason = "A job for this scope is already queued or running"
 		default:
 			guidance.Enabled = true
@@ -357,7 +357,7 @@ const officialScopeColumns = `jsonb_build_object(
 		'score_basis', s.score_basis, 'schedule_interval_hours', s.schedule_interval_hours,
 		'inspected_at', s.inspected_at, 'updated_at', s.updated_at, 'revision', s.revision,
 		'discovery', s.discovery,
-		'kickoff_timezone', s.kickoff_timezone, 'kickoff_timezone_evidence', s.kickoff_timezone_evidence,
+		'extraction', s.extraction, 'kickoff_timezone', s.kickoff_timezone, 'kickoff_timezone_evidence', s.kickoff_timezone_evidence,
 		'last_run', CASE WHEN last_run.run_id IS NULL THEN NULL ELSE jsonb_build_object(
 			'run_id', last_run.run_id, 'status', last_run.status, 'requested_at', last_run.requested_at,
 			'finished_at', last_run.finished_at, 'error_message', last_run.error_message) END,
@@ -869,8 +869,71 @@ type officialActionInput struct {
 	FromDate              string   `json:"from_date"`
 	Date                  string   `json:"date"`
 	KickoffTimezone       string   `json:"kickoff_timezone"`
-	TimezoneAuthority     string   `json:"timezone_authority"`
-	TimezoneEvidenceURL   string   `json:"timezone_evidence_url"`
+	// Declarative results-table mapping for HTML/PDF table adapters; JSON null clears it.
+	Extraction          json.RawMessage `json:"extraction"`
+	TimezoneAuthority   string          `json:"timezone_authority"`
+	TimezoneEvidenceURL string          `json:"timezone_evidence_url"`
+}
+
+var (
+	officialExtractionFields = map[string]bool{"date": true, "time": true, "home": true, "away": true,
+		"score": true, "home_goals": true, "away_goals": true, "match_id": true, "round": true}
+	officialDateDirective  = regexp.MustCompile(`%.`)
+	officialDateDirectives = map[string]bool{"%d": true, "%m": true, "%y": true, "%Y": true, "%b": true, "%B": true, "%j": true}
+)
+
+type officialExtraction struct {
+	Version     int               `json:"version"`
+	Columns     map[string]string `json:"columns"`
+	DateFormats []string          `json:"date_formats"`
+	TableIndex  *int              `json:"table_index,omitempty"`
+}
+
+// validOfficialExtraction mirrors football.product.official_formats.TableMapping:
+// header names and date formats only, never expressions or code.
+func validOfficialExtraction(raw json.RawMessage) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	if len(raw) > 4096 {
+		return errors.New("Keep the extraction mapping under 4 KB")
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder.DisallowUnknownFields()
+	var mapping officialExtraction
+	if err := decoder.Decode(&mapping); err != nil || mapping.Version != 1 {
+		return errors.New("Extraction mapping must be version 1 with columns, date_formats and an optional table_index")
+	}
+	for field, header := range mapping.Columns {
+		if !officialExtractionFields[field] || strings.TrimSpace(header) == "" || len([]rune(header)) > 80 {
+			return errors.New("Map only date, time, home, away, score, home_goals, away_goals, match_id or round to a header of up to 80 characters")
+		}
+	}
+	columns := mapping.Columns
+	_, score := columns["score"]
+	_, home := columns["home_goals"]
+	_, away := columns["away_goals"]
+	if columns["date"] == "" || columns["home"] == "" || columns["away"] == "" || score == (home && away) {
+		return errors.New("Map date, home and away, and either a score column or both goal columns")
+	}
+	if len(mapping.DateFormats) == 0 || len(mapping.DateFormats) > 5 {
+		return errors.New("Give one to five date formats")
+	}
+	for _, format := range mapping.DateFormats {
+		directives := officialDateDirective.FindAllString(format, -1)
+		if len(directives) == 0 || len(format) > 30 {
+			return errors.New("Date format " + format + " needs strftime directives")
+		}
+		for _, directive := range directives {
+			if !officialDateDirectives[directive] {
+				return errors.New("Date format " + format + " may use only %d %m %y %Y %b %B %j")
+			}
+		}
+	}
+	if mapping.TableIndex != nil && (*mapping.TableIndex < 0 || *mapping.TableIndex > 49) {
+		return errors.New("table_index must be between 0 and 49")
+	}
+	return nil
 }
 
 var officialTimezoneName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}$`)
@@ -916,6 +979,9 @@ func (input *officialActionInput) validate() error {
 			if _, err := officialHTTPS(link); err != nil {
 				return errors.New("Evidence link " + link + ": " + err.Error())
 			}
+		}
+		if err := validOfficialExtraction(input.Extraction); err != nil {
+			return err
 		}
 	case "timezone":
 		if input.KickoffTimezone == "" {
@@ -1001,7 +1067,7 @@ func (application *App) officialSourceAction(response http.ResponseWriter, reque
 		return
 	}
 	body := map[string]any{"status": status}
-	if operation := map[string]string{"inspect": "inspect", "run": "sync", "backfill": "sync", "timezone": "reparse"}[input.Action]; operation != "" {
+	if operation := map[string]string{"inspect": "inspect", "map": "inspect", "run": "sync", "backfill": "sync", "timezone": "reparse"}[input.Action]; operation != "" {
 		run, startErr := runner.Start(request.Context(), SyncRequest{
 			Type: SyncOfficialSources, ExternalOperation: operation, ExternalSource: publisher, OfficialScope: scope,
 			Initiator: actor, FromDate: input.FromDate, Date: input.Date,
@@ -1046,7 +1112,8 @@ func (store *PostgresProductStore) applyOfficialAction(
 	reason := strings.TrimSpace(officialActionLabels[input.Action] + ". " + input.Note)
 	switch input.Action {
 	case "map":
-		// A changed mapping on an admitted scope needs a fresh admission decision.
+		// A changed mapping is re-verified: the scope returns to EXTRACTABLE and the
+		// inspection started below admits it again when its evidence is complete.
 		if officialRunnable[status] || status == "MAPPING_REQUIRED" {
 			next = "EXTRACTABLE"
 		}
@@ -1055,15 +1122,21 @@ func (store *PostgresProductStore) applyOfficialAction(
 		}
 		details["competition_id"], details["score_basis"] = input.CompetitionID, input.ScoreBasis
 		details["source_competition_code"], details["season_label"] = input.SourceCompetitionCode, input.SeasonLabel
+		var extraction any
+		if len(input.Extraction) > 0 && string(input.Extraction) != "null" {
+			extraction = input.Extraction
+			details["extraction"] = input.Extraction
+		}
 		_, err = transaction.Exec(ctx, `UPDATE football.official_source_scopes SET
 			competition_id=$3::uuid, source_competition_code=$4, score_basis=$5, season_label=$6,
+			extraction=CASE WHEN $11 THEN $10::jsonb ELSE extraction END,
 			evidence_urls=ARRAY(SELECT DISTINCT unnest(evidence_urls || $7::text[])),
 			status=$8, schedule_interval_hours=CASE WHEN $8 IN ('ENABLED','PAUSED') THEN schedule_interval_hours END,
 			reason_code='ADMIN_MAPPING', reason=$9, revision=revision+1, updated_at=statement_timestamp()
 			WHERE publisher_code=$1 AND scope_code=$2`,
 			publisher, scope, nullable(input.CompetitionID), nullable(input.SourceCompetitionCode),
 			nullable(input.ScoreBasis), nullable(input.SeasonLabel), nonNil(input.EvidenceURLs), next,
-			"Admin mapped the scope. "+officialMappingNext(next))
+			"Admin mapped the scope. "+officialMappingNext(next), extraction, len(input.Extraction) > 0)
 	case "enable", "schedule":
 		details["interval_hours"] = input.IntervalHours
 		_, err = transaction.Exec(ctx, `UPDATE football.official_source_scopes SET status=$3,
@@ -1121,7 +1194,7 @@ func (store *PostgresProductStore) applyOfficialAction(
 
 func officialMappingNext(status string) string {
 	if status == "EXTRACTABLE" {
-		return "Ready for an admission decision."
+		return "Inspection runs next and admits it when its evidence is complete."
 	}
 	return "Inspect the resource to confirm a supported adapter."
 }

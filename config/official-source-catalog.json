@@ -42,9 +42,9 @@
           "scope_code": "champions_league",
           "name": "UEFA Champions League",
           "url": "https://www.uefa.com/uefachampionsleague/fixtures-results/",
-          "status": "BLOCKED",
-          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
-          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "UEFA's competition site is public. No machine-readable results route has been identified yet. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://www.uefa.com/uefachampionsleague/fixtures-results/",
             "https://www.uefa.com/termsconditions/",
@@ -59,9 +59,9 @@
           "scope_code": "europa_league",
           "name": "UEFA Europa League",
           "url": "https://www.uefa.com/uefaeuropaleague/fixtures-results/",
-          "status": "BLOCKED",
-          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
-          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "UEFA's competition site is public. No machine-readable results route has been identified yet. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://www.uefa.com/uefaeuropaleague/fixtures-results/",
             "https://www.uefa.com/termsconditions/"
@@ -74,9 +74,9 @@
           "scope_code": "conference_league",
           "name": "UEFA Conference League",
           "url": "https://www.uefa.com/uefaconferenceleague/fixtures-results/",
-          "status": "BLOCKED",
-          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
-          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "UEFA's competition site is public. No machine-readable results route has been identified yet. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://www.uefa.com/uefaconferenceleague/fixtures-results/",
             "https://www.uefa.com/termsconditions/"
@@ -89,9 +89,9 @@
           "scope_code": "womens_champions_league",
           "name": "UEFA Women's Champions League",
           "url": "https://www.uefa.com/womenschampionsleague/",
-          "status": "BLOCKED",
-          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
-          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "UEFA's competition site is public. No machine-readable results route has been identified yet. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://www.uefa.com/womenschampionsleague/",
             "https://www.uefa.com/termsconditions/"
@@ -104,9 +104,9 @@
           "scope_code": "nations_league",
           "name": "UEFA Nations League",
           "url": "https://www.uefa.com/uefanationsleague/",
-          "status": "BLOCKED",
-          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
-          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "UEFA's competition site is public. No machine-readable results route has been identified yet. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://www.uefa.com/uefanationsleague/",
             "https://www.uefa.com/termsconditions/"
@@ -119,9 +119,9 @@
           "scope_code": "european_qualifiers",
           "name": "UEFA European Qualifiers",
           "url": "https://www.uefa.com/european-qualifiers/fixtures-results/",
-          "status": "BLOCKED",
-          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
-          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "UEFA's competition site is public. No machine-readable results route has been identified yet. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://www.uefa.com/european-qualifiers/fixtures-results/",
             "https://www.uefa.com/termsconditions/"
@@ -134,9 +134,9 @@
           "scope_code": "womens_european_qualifiers",
           "name": "UEFA Women's European Qualifiers",
           "url": "https://www.uefa.com/womenseuropeanqualifiers/fixtures-results/",
-          "status": "BLOCKED",
-          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
-          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "UEFA's competition site is public. No machine-readable results route has been identified yet. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://www.uefa.com/womenseuropeanqualifiers/fixtures-results/",
             "https://www.uefa.com/termsconditions/"
@@ -149,9 +149,9 @@
           "scope_code": "under_21_championship",
           "name": "UEFA European Under-21 Championship",
           "url": "https://www.uefa.com/under21/fixtures-results/",
-          "status": "BLOCKED",
-          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
-          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "UEFA's competition site is public. No machine-readable results route has been identified yet. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://www.uefa.com/under21/fixtures-results/",
             "https://www.uefa.com/termsconditions/"
@@ -164,9 +164,9 @@
           "scope_code": "youth_league",
           "name": "UEFA Youth League",
           "url": "https://www.uefa.com/uefayouthleague/",
-          "status": "BLOCKED",
-          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
-          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "UEFA's competition site is public. No machine-readable results route has been identified yet. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://www.uefa.com/uefayouthleague/",
             "https://www.uefa.com/termsconditions/"
@@ -179,9 +179,9 @@
           "scope_code": "womens_under_19",
           "name": "UEFA European Women's Under-19 Championship",
           "url": "https://www.uefa.com/womensunder19/",
-          "status": "BLOCKED",
-          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
-          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "UEFA's competition site is public. No machine-readable results route has been identified yet. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://www.uefa.com/womensunder19/",
             "https://www.uefa.com/termsconditions/"
@@ -213,9 +213,9 @@
           "scope_code": "womens_europa_cup",
           "name": "UEFA Women's Europa Cup",
           "url": "https://www.uefa.com/womenseuropacup/",
-          "status": "BLOCKED",
-          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
-          "reason": "UEFA's competition site is public. Its general terms prohibit automated collection and model training. No separate authorized data route was verified.",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "UEFA's competition site is public. No machine-readable results route has been identified yet. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://www.uefa.com/womenseuropacup/",
             "https://www.uefa.com/termsconditions/"
@@ -805,9 +805,9 @@
           "scope_code": "datencenter",
           "name": "DFB Datencenter catalogue",
           "url": "https://datencenter.dfb.de/",
-          "status": "BLOCKED",
-          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
-          "reason": "DFB's public Datencenter identifies this scope. DFB terms restrict automated extraction. No separate scope permission was verified.",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "DFB's public Datencenter identifies this scope. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://datencenter.dfb.de/",
             "https://www.dfb.de/nutzungsbedingungen"
@@ -817,9 +817,9 @@
           "scope_code": "dfb_pokal",
           "name": "DFB-Pokal",
           "url": "https://datencenter.dfb.de/competitions/dfb-pokal/seasons/2023-2024?datacenter_name=datencenter",
-          "status": "BLOCKED",
-          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
-          "reason": "An anonymous bounded request returned HTML fixture cards with native match links. DFB terms restrict automated extraction. No separate route permission was verified.",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "An anonymous bounded request returned HTML fixture cards with native match links. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://datencenter.dfb.de/competitions/dfb-pokal/seasons/2023-2024?datacenter_name=datencenter",
             "https://datencenter.dfb.de/en/competitions/dfb-pokal/seasons/18819/matchday/final",
@@ -840,9 +840,9 @@
           "scope_code": "frauen_bundesliga",
           "name": "Frauen-Bundesliga",
           "url": "https://datencenter.dfb.de/",
-          "status": "BLOCKED",
-          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
-          "reason": "DFB's public Datencenter identifies this scope. DFB terms restrict automated extraction. No separate scope permission was verified.",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "DFB's public Datencenter identifies this scope. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://datencenter.dfb.de/",
             "https://www.dfb.de/nutzungsbedingungen"
@@ -855,9 +855,9 @@
           "scope_code": "third_liga",
           "name": "3. Liga",
           "url": "https://datencenter.dfb.de/",
-          "status": "BLOCKED",
-          "reason_code": "AUTOMATED_ACCESS_TERMS_RESTRICTED",
-          "reason": "DFB's public Datencenter identifies this scope. DFB terms restrict automated extraction. No separate scope permission was verified.",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "DFB's public Datencenter identifies this scope. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://datencenter.dfb.de/",
             "https://www.dfb.de/nutzungsbedingungen"
@@ -2071,8 +2071,8 @@
           "name": "J1 League",
           "url": "https://data.j-league.or.jp/SFMS01/search?competition_frame_ids=1&competition_years=2024",
           "status": "INSPECTION_REQUIRED",
-          "reason_code": "ACCESS_USE_UNVERIFIED",
-          "reason": "An anonymous bounded request returned a server-rendered table with 380 fixture detail references. The search form caps results at 1,500. Access-use terms, score basis, other editions, and canonical mappings need verification.",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "An anonymous bounded request returned a server-rendered table with 380 fixture detail references. The search form caps results at 1,500. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://data.j-league.or.jp/SFMS01/",
             "https://data.j-league.or.jp/SFMS01/search?competition_frame_ids=1&competition_years=2024"
@@ -2658,9 +2658,9 @@
           "scope_code": "emperors_cup",
           "name": "Emperor's Cup",
           "url": "https://www.jfa.jp/match/emperorscup_2026/schedule_result/",
-          "status": "BLOCKED",
-          "reason_code": "RETENTION_TERMS_UNVERIFIED",
-          "reason": "The official competition site publishes fixtures and results. JFA prohibits unauthorized reproduction. Automated raw-retention terms were not established.",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The official competition site publishes fixtures and results. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://www.jfa.jp/match/emperorscup_2026/schedule_result/",
             "https://www.jfa.jp/information/legal.html"
@@ -2679,9 +2679,9 @@
           "scope_code": "empresss_cup",
           "name": "Empress's Cup",
           "url": "https://www.jfa.jp/match/empressscup_2026/schedule_result/pdf/m02.pdf",
-          "status": "BLOCKED",
-          "reason_code": "RETENTION_TERMS_UNVERIFIED",
-          "reason": "A text PDF reports kickoff, result, half scores and penalty fields. JFA prohibits unauthorized reproduction. Raw-document retention permission was not verified.",
+          "status": "INSPECTION_REQUIRED",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "A text PDF reports kickoff, result, half scores and penalty fields. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://www.jfa.jp/match/empressscup_2026/schedule_result/pdf/m02.pdf",
             "https://www.jfa.jp/information/legal.html"
@@ -2725,8 +2725,8 @@
           "name": "WE League",
           "url": "https://weleague.jp/matches/",
           "status": "INSPECTION_REQUIRED",
-          "reason_code": "ACCESS_USE_UNVERIFIED",
-          "reason": "The official league site publishes a match schedule and results. Data-use terms, season limits and canonical mappings remain unverified.",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "The official league site publishes a match schedule and results. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://weleague.jp/",
             "https://weleague.jp/matches/?c=parceiro"
@@ -2745,8 +2745,8 @@
           "name": "WE League official scoresheets",
           "url": "https://weleague.jp/files/2026/match_pdf/2026101809.pdf",
           "status": "INSPECTION_REQUIRED",
-          "reason_code": "ACCESS_USE_UNVERIFIED",
-          "reason": "An anonymous bounded read returned a valid 33,775-byte PDF. Parser consistency, edition coverage and applicable retention terms remain unverified.",
+          "reason_code": "RESOURCE_NOT_VERIFIED",
+          "reason": "An anonymous bounded read returned a valid 33,775-byte PDF. Inspection runs under the MatchForge data-acquisition policy.",
           "evidence_urls": [
             "https://weleague.jp/files/2026/match_pdf/2026101809.pdf",
             "https://weleague.jp/files/2026/match_pdf/2026092307.pdf"

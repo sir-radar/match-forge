@@ -1064,7 +1064,7 @@ paths:
         - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
         - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
       responses:
-        '200': { description: '{gate {gate_g1, gate_g2, canonical_writes GATED|ALLOWED, reason}, catalog_file_sha256, counts, publishers, publisher_options, settings, scopes [{publisher and scope fields, status, reason, adapter, competition, schedule_interval_hours, last_run, last_success_at, consecutive_failures, next_due_at, active, snapshots, kickoff_timezone, kickoff_timezone_evidence {authority, evidence_url, recorded_by, recorded_at, note}, revision, actions [{action, label, enabled, reason, requires_owner_approval, requires_confirmation}]}], total, page, page_size}' }
+        '200': { description: '{gate {gate_g1, gate_g2, canonical_writes GATED|ALLOWED, reason}, catalog_file_sha256, counts, publishers, publisher_options, settings, scopes [{publisher and scope fields, status, reason, adapter, competition, schedule_interval_hours, last_run, last_success_at, consecutive_failures, next_due_at, active, snapshots, extraction, kickoff_timezone, kickoff_timezone_evidence {authority, evidence_url, recorded_by, recorded_at, note}, revision, actions [{action, label, enabled, reason, requires_owner_approval, requires_confirmation}]}], total, page, page_size}' }
         '400': { $ref: '#/components/responses/BadRequest' }
   /v1/admin/official-sources/competitions:
     get:
@@ -1126,7 +1126,7 @@ paths:
   /v1/admin/official-sources/{publisher}/{scope}/actions:
     post:
       operationId: changeAdminOfficialSource
-      description: 'inspect, map, timezone, admit, enable, schedule, pause, resume, run, backfill, reject, retire or reopen. revision must match the current scope. All but inspect need an unlocked owner session or the owner credential; admit, reject and retire also need confirmed=true. timezone records a verified IANA kickoff timezone (kickoff_timezone, timezone_authority, timezone_evidence_url) or, with an empty kickoff_timezone and a note, removes it; it then re-extracts retained snapshots. inspect, run, backfill and timezone start an OFFICIAL_SOURCES run and return 202 with it.'
+      description: 'inspect, map, timezone, admit, enable, schedule, pause, resume, run, backfill, reject, retire or reopen. revision must match the current scope. All but inspect need an unlocked owner session or the owner credential; admit, reject and retire also need confirmed=true. timezone records a verified IANA kickoff timezone (kickoff_timezone, timezone_authority, timezone_evidence_url) or, with an empty kickoff_timezone and a note, removes it; it then re-extracts retained snapshots. inspect, map, run, backfill and timezone start an OFFICIAL_SOURCES run and return 202 with it; the inspection after map admits and schedules the scope when its adapter, competition, score basis and evidence are complete. admit stays available but is not required.'
       security: [ { AdminCLI: [] } ]
       requestBody:
         required: true
@@ -1152,6 +1152,9 @@ paths:
                 kickoff_timezone: { type: string, description: 'IANA zone name such as Europe/Madrid; fixed offsets, abbreviations and Etc/ zones are refused' }
                 timezone_authority: { type: string, maxLength: 200 }
                 timezone_evidence_url: { type: string, format: uri }
+                extraction:
+                  description: 'map only. Declarative results-table mapping for HTML_RESULTS_TABLE and PDF_RESULTS_TABLE: {version: 1, columns {date, home, away, score | home_goals and away_goals, optional time, match_id, round: header text}, date_formats [1-5 strftime formats using %d %m %y %Y %b %B %j], table_index 0-49}. Omit to keep the stored mapping; null clears it.'
+                  oneOf: [ { type: object }, { type: 'null' } ]
       responses:
         '200': { description: '{status} after the change' }
         '202': { description: '{status, run}' }
