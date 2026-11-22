@@ -1202,6 +1202,25 @@ def rewindow(url: str, begin: date, end: date) -> str:
     return parts._replace(query=urlencode(query, safe=":[]")).geturl()
 
 
+def resource_identity(url: str) -> tuple[str, str, tuple[tuple[str, str], ...]]:
+    """What a resource reads, apart from its date window and page size.
+
+    Two scopes whose URLs share it read the same feed, whatever days they ask for.
+    """
+    from urllib.parse import parse_qsl
+
+    parts = urlsplit(url)
+    query = tuple(
+        sorted(
+            (key, value)
+            for key, value in parse_qsl(parts.query, keep_blank_values=True)
+            if not (_DATE_VALUE.match(value) and (_from_key(key) or _to_key(key)))
+            and not _size_key(key)
+        )
+    )
+    return (parts.hostname or "").casefold(), parts.path.rstrip("/"), query
+
+
 def page_size(url: str) -> int | None:
     """The page size an API call asks for, when its query names one."""
     from urllib.parse import parse_qsl
