@@ -205,11 +205,69 @@ sync runner, audit log and stop/retry controls.
 | Discover | Owner or schedule | Nominates organizers of covered MatchForge competitions without an official scope, from Wikidata (organizer P664 with official website P856, same country, exact label or alias). Bounded by the configured candidate limit. Existing and rejected candidates are skipped. When Wikidata has no answer, a gap whose country has exactly one admitted official publisher is nominated under it (`REGISTRY_COUNTRY_PUBLISHER`). Off by default. |
 | Inspect | Schedule, Admin or automatic | Reads the resource through the bounded external-source reader (public addresses only, robots policy, request, size and redirect limits) and keeps the bytes immutably. If the resource is unreadable, up to three same-domain evidence pages are tried and every attempt is recorded. Sets `ACCESS_RESTRICTED`, `ADAPTER_REQUIRED`, `MAPPING_REQUIRED` or `EXTRACTABLE`. The API schedule inspects new scopes and re-inspects unresolved ones weekly, two per tick. |
 | Map | Owner | Binds the scope to a MatchForge competition, the competition code inside the resource, the score basis and extra evidence. |
+| Edit source | Owner (preview needs no session) | Corrects an existing scope instead of adding a duplicate: resource URLs with a purpose and one primary resource, metadata, publisher details, mapping, kickoff timezone and extraction mapping. See [Editing a source](#editing-a-source). |
 | Set kickoff timezone | Owner | Records the IANA timezone of the resource's local kickoff times with the authority and HTTPS evidence that establish it, then re-extracts the retained snapshots. Removing it needs a note. |
 | Admit | Automatic (or owner) | An inspected scope whose adapter parses fixtures, whose competition is mapped and which has a score basis and official evidence is admitted and scheduled every 24 hours (`AUTO_ADMITTED`). A discovered scope is mapped automatically when at least four, and half, of its parsed teams are teams of the discovered competition in MatchForge (`AUTO_MAPPED`); a league defaults to `REGULATION_90`. The database refuses admission without evidence, an adapter, a mapped competition and a score basis. |
 | Enable / pause / resume | Automatic, owner can change | Scheduled acquisition every N hours. The API scheduler runs due scopes without a browser, at most three at a time; failures back off from 15 minutes, doubling, up to the interval. |
 | Run now / backfill | Owner | Same acquisition job; backfill reports fixtures and results within the date range. |
 | Reject / retire / reopen | Owner | Immutable audit event; rejected candidates are kept and never renominated. |
+
+#### Editing a source
+
+Open a scope (Manage, or a `?open=<publisher>/<scope>` link) and choose
+**Edit source**. The workspace shows the selected source first, with tabs for
+Overview (readiness and the next recommended step), Configuration, Extraction
+(what inspection read, tables found and sample rows), Acquisition and Evidence &
+history. Every tab and the open editor are plain links, so they can be shared.
+
+- **Resources.** A scope has up to ten resource URLs, each with a purpose
+  (fixtures and results, fixture schedule, match results, results archive,
+  standings, match reports, correction notices, announcement or news page).
+  Exactly one is primary: it is the scope URL that inspection and acquisition
+  read. Inspection then tries secondary fixtures, results or archive pages on the
+  same domain before plain evidence pages, and never tries an announcement,
+  standings or report page as a feed.
+- **Preview.** Preview validates and canonicalizes every URL (HTTPS, default
+  port, public DNS name), resolves new hosts and refuses private or reserved
+  addresses, and checks duplicates: another scope with the same name and season
+  or a publisher domain already owned elsewhere blocks the save; a shared primary
+  resource, a resource outside the publisher domain, a non-feed primary purpose,
+  or a URL that does not match the scope's gender (a men's feed for a women's
+  scope) is a warning. It shows the old and new values, the status and schedule
+  effect, and the snapshots and decisions that stay attributed to their original
+  resource. It writes nothing.
+- **Save.** Saving needs the owner session and the revision the form was opened
+  at; a newer revision or a running job for the scope is refused with a
+  reason. A changed resource, mapping, score basis or season returns the scope to
+  `INSPECTION_REQUIRED` (a changed primary resource also clears the adapter) and
+  starts an inspection. Inspection admits it again only through the normal
+  integrity checks; when the scope is mapped and MatchForge knows enough of the
+  competition's teams, the parsed teams must also be that competition's
+  (`COMPETITION_MISMATCH` otherwise). A timezone-only change re-extracts retained
+  snapshots, and descriptive edits start nothing.
+- **History and rollback.** Each save records an immutable `SOURCE_REVISED`
+  event with the full before and after configuration, so earlier URLs are never
+  lost. Any recorded revision can be previewed and restored; the restore is a new
+  revision. Snapshots, extractions, runs and result decisions are never
+  rewritten, and acquisition refuses bytes fetched under a configuration that
+  changed mid-run (`SOURCE_REVISED`).
+- **Reseeds.** An edited scope has a revision above 1 and an edited publisher a
+  `PUBLISHER_EDITED` event, so catalog reconciliation at startup or release
+  never restores the seeded values.
+- **Repair guidance.** For an HTML or PDF resource, inspection records its
+  tables (kind, headers, three sample rows, and a suggested mapping for a results
+  table) and links on the publisher's own pages that name the competition and
+  match the scope's gender. The workspace lists these as unverified suggestions
+  with a one-click prefill into the editor; nothing is admitted from a suggestion
+  until it is saved and inspected. A resource no adapter reads gets a specific
+  task: declare or correct a results-table mapping, choose a fixtures or results
+  page instead of a standings or news page, or add an adapter.
+
+Example: the seed catalog pointed Bhutan Women's National League
+(`bhutan_ff/womens_national_league`) at the men's BPL news category. Its
+inspection now suggests the federation's women's pages; the competition page
+holds a standings table only, so the scope stays `ADAPTER_REQUIRED` with that
+explanation until a results resource or an adapter exists.
 
 #### Acquisition policy
 
