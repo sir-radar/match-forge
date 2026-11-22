@@ -1421,7 +1421,13 @@ paths:
   /v1/admin/resolution/batch-preview:
     post:
       operationId: previewResolutionBatch
-      description: Read-only retained-evidence gathering for up to 20 cases. Overlapping identity/fixture effects are blocked individually.
+      description: >-
+        Read-only retained-evidence gathering for up to 20 cases, or up to 100 when every
+        request approves an external prediction association. Overlapping identity/fixture
+        effects are blocked individually. A bulk external approval must name the case's
+        exact proposed fixture; records needing an identity, ambiguity, schedule or result
+        decision are BLOCKED with `outcome` NEEDS_INDIVIDUAL_REVIEW, and already
+        associated records with ALREADY_RESOLVED.
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ResolutionBatch' } } } }
       responses:
@@ -1434,13 +1440,14 @@ paths:
       operationId: applyResolutionBatch
       description: >-
         Requires private-local access and the owner Bearer credential. Each of up
-        to 20 independent approvals commits its domain result and audit atomically.
+        to 20 independent approvals (100 external association approvals) commits its
+        domain result and audit atomically and is revalidated at submission.
         Stale/conflicting cases remain blocked without rolling back other cases.
         Unknown HTTP outcomes can retry the same per-case request UUIDs.
       security: [ { AdminCLI: [] } ]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ResolutionBatch' } } } }
       responses:
-        '200': { description: Per-case SUCCEEDED or BLOCKED results and matching totals. }
+        '200': { description: "Per-case SUCCEEDED or BLOCKED results and matching totals. Each item's `outcome` is APPROVED, ALREADY_RESOLVED, NEEDS_INDIVIDUAL_REVIEW or FAILED." }
         '403': { $ref: '#/components/responses/AdminDenied' }
         '409': { description: Invalid batch or approval inputs. }
         '503': { $ref: '#/components/responses/Unavailable' }
@@ -1731,7 +1738,7 @@ components:
       additionalProperties: false
       required: [requests]
       properties:
-        requests: { type: array, minItems: 1, maxItems: 20, items: { $ref: '#/components/schemas/ResolutionDecision' } }
+        requests: { type: array, minItems: 1, maxItems: 100, description: 'At most 20 unless every request approves an external prediction association.', items: { $ref: '#/components/schemas/ResolutionDecision' } }
     ResolutionDecision:
       type: object
       additionalProperties: false

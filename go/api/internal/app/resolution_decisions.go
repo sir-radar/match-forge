@@ -48,8 +48,21 @@ func resolutionDigest(value string) bool {
 	return err == nil && len(decoded) == sha256.Size && hex.EncodeToString(decoded) == value
 }
 
+// Single decisions stay within 128 KiB; a batch of up to 100 external approvals,
+// each with its own reason, may need more.
+const (
+	resolutionBodyLimit      = 128 * 1024
+	resolutionBatchBodyLimit = 512 * 1024
+	// Python bounds each batch by kind: 20 cases, or 100 external association approvals.
+	resolutionBatchLimit = 100
+)
+
 func (application *App) decodeResolution(response http.ResponseWriter, request *http.Request, body any) bool {
-	decoder := json.NewDecoder(http.MaxBytesReader(response, request.Body, 128*1024))
+	return application.decodeResolutionWithin(response, request, body, resolutionBodyLimit)
+}
+
+func (application *App) decodeResolutionWithin(response http.ResponseWriter, request *http.Request, body any, limit int64) bool {
+	decoder := json.NewDecoder(http.MaxBytesReader(response, request.Body, limit))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(body) != nil {
 		application.resolutionError(response, http.StatusBadRequest, "invalid_request", "invalid resolution request", false, "")
@@ -76,11 +89,11 @@ func (application *App) resolutionBatch(response http.ResponseWriter, request *h
 	var body struct {
 		Requests []resolutionDecision `json:"requests"`
 	}
-	if !application.decodeResolution(response, request, &body) {
+	if !application.decodeResolutionWithin(response, request, &body, resolutionBatchBodyLimit) {
 		return
 	}
-	if len(body.Requests) < 1 || len(body.Requests) > 20 {
-		application.resolutionError(response, http.StatusBadRequest, "invalid_request", "review between 1 and 20 cases", false, "")
+	if len(body.Requests) < 1 || len(body.Requests) > resolutionBatchLimit {
+		application.resolutionError(response, http.StatusBadRequest, "invalid_request", "review between 1 and 100 cases", false, "")
 		return
 	}
 	operation, actor := "batch_preview", ""

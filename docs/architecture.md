@@ -1819,6 +1819,23 @@ survive partial failures; a retry never substitutes a new approval. Queue groupi
 uses known current competition/season memberships only and never grants identity
 trust. Distinct case totals remain separate from overlapping group counts.
 
+External prediction associations have a bulk approval path in the External
+Predictions tab for two categories: Contextual Matches (policy suggestions not yet
+confirmed by an owner) and Needs Review. A batch may hold up to 100 external
+`APPROVE` requests because they verify no retained bytes and each changes one
+external record. Each request names the case and its exact proposed fixture; it
+uses the same preview, apply, request-UUID replay and audit event as a single
+approval, so the data change is identical. `resolution_external_bulk.py` gates
+both the listing and every batch preview and apply: only one existing proposal is
+confirmed, never a choice among candidates. Needs Review qualifies only for
+`COMPETITION_UNCONFIRMED`, `WEAK_CORROBORATION` or `DATE_OFFSET` with a single
+retained candidate. Ambiguous candidates, other review reasons, quarantined or
+unresolved fixture identities, reversed orientation, disputed results and stale
+suggestions (old policy version or queued refresh) stay single-case decisions.
+Each record reports `APPROVED`, `ALREADY_RESOLVED`, `NEEDS_INDIVIDUAL_REVIEW` or
+`FAILED`. A confirmed policy match is listed as `REVIEWED_MATCH`, so it leaves the
+pending Contextual Matches list.
+
 
 Resolution recovery freezes target IDs and source hashes in the approval transaction.
 The existing Work Orchestrator owns its `CANONICAL_RECONCILIATION` leases, fencing,

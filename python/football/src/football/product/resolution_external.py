@@ -18,6 +18,7 @@ from football.product.external_prediction_association import (
     review_contextual_association,
 )
 from football.product.resolution_errors import case_not_found
+from football.product.resolution_external_bulk import candidate_ids, disputed_fixtures
 
 KIND = "external_prediction"
 ACTIONS = frozenset({"APPROVE", "REJECT", "REVALIDATE"})
@@ -27,7 +28,10 @@ WITH cases AS (
     SELECT 'external_prediction:'||c.prediction_id AS case_key,'external_prediction' AS kind,
            ep.source_code AS provider,
            ep.home_team_text||' vs '||ep.away_team_text||' · '||ep.prediction_date AS name,
-           c.classification AS status,c.reason,c.basis,ep.competition_text AS country,
+           -- A confirmed policy match is closed; unconfirmed ones remain CONTEXTUAL_MATCH.
+           CASE WHEN c.classification='CONTEXTUAL_MATCH' AND c.basis='REVIEW'
+                THEN 'REVIEWED_MATCH' ELSE c.classification END AS status,
+           c.reason,c.basis,ep.competition_text AS country,
            cardinality(c.candidate_fixture_ids) AS candidates,c.decided_at AS recorded_at
     FROM football.external_prediction_context_current c
     JOIN football.external_prediction_effective ep USING (prediction_id)
@@ -78,6 +82,7 @@ def external_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
             (prediction,),
         ).fetchone()
     evidence = current["evidence"] if current else None
+    disputed = sorted(disputed_fixtures(connection, candidate_ids(evidence)))
     # Evidence versions hash this detail, so keep it JSON-native like the other cases.
     return _json_native(
         {
@@ -89,6 +94,7 @@ def external_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
             "decision_history": history,
             "last_evaluated_at": history[-1]["decided_at"].isoformat() if history else None,
             "settlement": settlement,
+            "disputed_fixture_ids": disputed,
             "verified_association": source["effective_match_status"] == "MATCHED",
             "proposed_action": (
                 "APPROVE one retained candidate, REJECT the association, or REVALIDATE to rerun "

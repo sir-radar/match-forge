@@ -14,6 +14,7 @@ from football.product.identity_admission import RetainedIdentityVerifier
 from football.product.resolution_data import data_detail
 from football.product.resolution_errors import case_not_found, invalid_request
 from football.product.resolution_external import EXTERNAL_CASES, external_detail
+from football.product.resolution_external_bulk import attach_proposals
 from football.product.resolution_guidance import case_guidance
 from football.product.resolution_identity import mapping_detail
 from football.product.result_review import detail as result_review_detail
@@ -275,6 +276,8 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
     items, counts, groups = row
     if view == "fixtures":
         name_native_fixtures(connection, items)
+    if view == "external":
+        attach_proposals(connection, items)
     return {
         "items": items,
         "page": page,
