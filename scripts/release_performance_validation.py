@@ -34,7 +34,8 @@ MAX_WAIT_SECONDS = 7 * 24 * 3600
 # Below the supervisor's one-hour limit for a worker run.
 RUN_BUDGET_SECONDS = 40 * 60
 POLL_SECONDS = 10
-COMMITS = 3
+SCAN = 40
+KINDS = ("web", "api", "mixed")
 RELEASE_IDLE = {"SUCCEEDED", "FAILED", "ROLLED_BACK", "SUPERSEDED", "PENDING", "BLOCKED"}
 
 
@@ -106,12 +107,22 @@ def change_kind(paths: list[str]) -> str:
 
 
 def benchmark_commits(git: Callable[..., str], sha: str) -> list[dict[str, str]]:
-    """The serving commit and its first-parent predecessors, oldest first."""
-    shas = git("rev-list", "--first-parent", f"--max-count={COMMITS}", sha).split()[::-1]
+    """Parent-then-commit pairs for the latest web, API and mixed merge.
+
+    A warm build's cost depends on what changed since the previous build, so
+    each measured commit is built right after its first parent. The first
+    build of the run is cold.
+    """
+    latest: dict[str, str] = {}
+    for commit in git("rev-list", "--first-parent", f"--max-count={SCAN}", sha).split():
+        kind = change_kind(git("diff", "--name-only", f"{commit}^1", commit).splitlines())
+        if kind in KINDS:
+            latest.setdefault(kind, commit)
     commits = []
-    for commit in shas:
-        paths = git("diff", "--name-only", f"{commit}^1", commit).splitlines()
-        commits.append({"sha": commit, "change": change_kind(paths)})
+    for kind in KINDS:
+        if measured := latest.get(kind):
+            parent = git("rev-parse", f"{measured}^1").strip()
+            commits += [{"sha": parent, "change": "baseline"}, {"sha": measured, "change": kind}]
     return commits
 
 

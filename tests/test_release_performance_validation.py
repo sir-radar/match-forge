@@ -59,18 +59,29 @@ def test_busy_reason(state: dict[str, Any], host: dict[str, Any], reason: str | 
     assert found is None if reason is None else reason in (found or "")
 
 
-def test_benchmark_commits_are_oldest_first_and_classified() -> None:
-    paths = {"a": "web/app/page.tsx", "b": "go/api/main.go", "c": "web/x.ts\npython/y.py"}
+def test_benchmark_commits_pair_each_change_kind_with_its_parent() -> None:
+    paths = {
+        "e": "infrastructure/x.json",
+        "d": "web/app/page.tsx",
+        "c": "web/old.tsx",
+        "b": "go/api/main.go",
+        "a": "web/x.ts\npython/y.py",
+    }
 
     def git(*args: str) -> str:
         if args[0] == "rev-list":
-            return "c\nb\na"
+            return "e\nd\nc\nb\na"
+        if args[0] == "rev-parse":
+            return f"{args[1][0]}0\n"
         return paths[args[-1]]
 
-    assert performance.benchmark_commits(git, "c") == [
-        {"sha": "a", "change": "web"},
+    assert performance.benchmark_commits(git, "e") == [
+        {"sha": "d0", "change": "baseline"},
+        {"sha": "d", "change": "web"},
+        {"sha": "b0", "change": "baseline"},
         {"sha": "b", "change": "api"},
-        {"sha": "c", "change": "mixed"},
+        {"sha": "a0", "change": "baseline"},
+        {"sha": "a", "change": "mixed"},
     ]
 
 

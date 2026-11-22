@@ -816,9 +816,10 @@ work was done.
 
 The `release-performance-validation@1` handler (#465) is `AUTOMATIC`, takes no
 migrations, declares database `none` and never connects to the operating
-database. It runs `scripts/benchmark_release_build.py` on the serving commit
-and its two first-parent predecessors (oldest first, so cold then warm, each
-labelled web, API or mixed), then `scripts/benchmark_release_rehearsal.py
+database. It finds the latest web-only, API-only and mixed merge among the
+last 40 first-parent commits and runs `scripts/benchmark_release_build.py` on
+each one right after its first parent, so each warm build measures that change
+alone (the first build of the run is cold). It then runs `scripts/benchmark_release_rehearsal.py
 --server-settings` on a disposable container, all in a scratch directory under
 the agent state directory. It starts only when the release agent is idle, at
 least 6,144 MB of memory is available and the 1-minute load average is at most
