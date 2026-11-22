@@ -251,6 +251,15 @@ SQL migrations are the sole schema authority.
 
 Use the repository's approved migration mechanism. Do not introduce a competing ORM migration system.
 
+Migration release safety is mandatory for every change that adds or changes a migration or any `.sql` file, whether or not GitHub Actions runs:
+
+1. Create migrations with `make migration-new NAME=<name>`. Its declaration is `UNCLASSIFIED` and fails until you replace it.
+2. Classify by what the SQL does, not by whether it adds a table or column. A CHECK, NOT NULL, FOREIGN KEY or UNIQUE constraint, a unique index on an existing table, a trigger, function or default, or anything else that restricts or changes writes is at least `BEHAVIOR_CHANGE`. Updates, inserts, deletes and backfills are at least `DATA_MUTATION`. Set `previous_build_compatible` to `true` only after checking the running build's writes against the new schema, and give a concrete `reason`.
+3. A `BEHAVIOR_CHANGE` migration needs `tests/integration/test_migration_<version>.py`, registered once as `storage` or `critical` in `scripts/storage-integration-tests.txt`, proving the previous build's writes and the new constraints or triggers on a disposable database.
+4. After committing and integrating `origin/main`, and before opening or updating the PR, run `make migration-safety-check` and fix every failure. Record its base and head SHAs, its result and the behavior-change test in the PR's Verification Performed section.
+
+Never edit an applied migration, weaken `scripts/release_risk.py` or `scripts/release_sql.py`, or declare a lower effect to make the check pass. Details: [backend engineering, section 4](docs/backend-engineering.md#4-data-identity-and-persistence).
+
 For detailed boundaries and storage ownership, read `docs/architecture.md`.
 
 ---
@@ -552,7 +561,8 @@ evidence, operational requirements and actionable follow-ups. Fix blocking
 defects first. After committing, fetch and integrate the latest `origin/main`
 once in the task worktree, rerun affected checks, and persist the final
 assessment for the exact integrated head. Publish it after opening the PR.
-The delivery controller owns subsequent branch freshness and merging.
+The owner merges PRs in GitHub ([Merging](docs/git-delivery.md#merging));
+agents never merge.
 
 Use targeted reads and focused checks. Reserve roughly 15–20% of available
 context for verification, final review and delivery where practical. Reuse

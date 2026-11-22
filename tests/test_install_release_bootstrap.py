@@ -15,18 +15,19 @@ def test_authorization_binds_commit_and_serving_release() -> None:
     assert message != bootstrap.message("a" * 40, "c" * 40)
 
 
-def release(root: Path, name: str, *, nonblocking: bool) -> Path:
+def release(root: Path, name: str, *, owner_merge: bool) -> Path:
     path = root / name
     (path / "scripts").mkdir(parents=True)
-    marker = "CI_NONBLOCKING = 1\n" if nonblocking else ""
-    (path / "scripts/pr_ci_window.py").write_text(marker)
+    (path / "scripts/pr_ci_window.py").write_text("CI_NONBLOCKING = 1\n")
+    marker = 'OWNER_MERGE = "OWNER_MANUAL_MERGE"\n' if owner_merge else ""
+    (path / "scripts/release_agent.py").write_text(marker)
     (path / "scripts/run_release_agent.sh").write_text('echo "supervisor $1 $2"\n')
     return path
 
 
-def test_wrapper_runs_pinned_cycle_until_a_nonblocking_release_serves(tmp_path: Path) -> None:
+def test_wrapper_runs_pinned_cycle_until_an_owner_merge_release_serves(tmp_path: Path) -> None:
     releases = tmp_path / "releases"
-    old = release(releases, "old", nonblocking=False)
+    old = release(releases, "old", owner_merge=False)
     source = tmp_path / "pinned"
     (source / ".venv/bin").mkdir(parents=True)
     python = source / ".venv/bin/python"
@@ -40,7 +41,7 @@ def test_wrapper_runs_pinned_cycle_until_a_nonblocking_release_serves(tmp_path: 
         return subprocess.run(["/bin/sh", str(script)], capture_output=True, text=True).stdout
 
     assert run().startswith("pinned -m scripts.release_agent --config")
-    new = release(releases, "new", nonblocking=True)
+    new = release(releases, "new", owner_merge=True)
     (releases / "current").unlink()
     (releases / "current").symlink_to(new)
     assert run().startswith("supervisor")
@@ -50,7 +51,7 @@ def test_repin_reads_the_saved_original_job(tmp_path: Path, monkeypatch: Any) ->
     import plistlib
 
     releases = tmp_path / "releases"
-    serving = release(releases, "a" * 40, nonblocking=False)
+    serving = release(releases, "a" * 40, owner_merge=False)
     (releases / "current").symlink_to(serving)
     state = tmp_path / "state"
     (state / "agent-bootstrap").mkdir(parents=True)

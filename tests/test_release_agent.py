@@ -67,24 +67,34 @@ class Origin:
         git(root, "init", "--quiet", "--initial-branch=main")
         git(root, "config", "user.name", "Release Test")
         git(root, "config", "user.email", "release@example.invalid")
-        self.baseline = self.merge({"README.md": "baseline\n"})
+        self.baseline = self.commit({"README.md": "baseline\n"})
 
-    def merge(self, files: dict[str, str]) -> str:
+    def commit(self, files: dict[str, str]) -> str:
         for path, contents in files.items():
             target = self.root / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(contents)
         git(self.root, "add", "-A")
-        git(self.root, "commit", "--quiet", "--allow-empty", "-m", "merge")
+        git(self.root, "commit", "--quiet", "--allow-empty", "-m", "change")
+        return git(self.root, "rev-parse", "HEAD")
+
+    def merge(self, files: dict[str, str]) -> str:
+        """GitHub's merge commit of a PR branch, as the owner's manual merge creates."""
+        git(self.root, "switch", "--quiet", "-C", "topic")
+        self.commit(files)
+        git(self.root, "switch", "--quiet", "main")
+        git(self.root, "merge", "--quiet", "--no-ff", "-m", "Merge pull request", "topic")
         return git(self.root, "rev-parse", "HEAD")
 
 
 class FakeGitHub:
-    def __init__(self) -> None:
-        self.status: dict[str, str] = {}
+    def __init__(self, origin: Origin) -> None:
+        self.origin = origin
+        self.status: dict[str, str] = {}  # Advisory CI; never consulted for release (#448).
         self.available = True
         self.attempts: dict[str, int] = {}
         self.pulls_unavailable: set[str] = set()
+        self.unmerged: set[str] = set()  # GitHub does not yet report the merged PR.
 
     def checks(self, sha: str) -> CIResult:
         if not self.available:
@@ -97,11 +107,14 @@ class FakeGitHub:
     def pull_request(self, sha: str) -> dict[str, Any] | None:
         if not self.available or sha in self.pulls_unavailable:
             raise Retry("GitHub is unavailable; CI status will be checked again.")
+        if sha in self.unmerged:
+            return None
         return {
             "number": 300,
+            "merged_at": "2026-11-17T10:00:00Z",
             "url": f"https://github.com/example/repo/pull/{sha[:4]}",
             "head_ref": f"ft/{sha[:8]}",
-            "head_sha": sha[::-1],
+            "head_sha": git(self.origin.root, "rev-parse", f"{sha}^2"),
         }
 
 
@@ -251,7 +264,7 @@ class Harness:
         )
         mirror = self.config.state_dir / "mirror.git"
         self.now = datetime(2026, 11, 17, 10, 0, tzinfo=UTC)
-        self.github = FakeGitHub()
+        self.github = FakeGitHub(self.origin)
         self.builder = FakeBuilder(releases, mirror)
         self.database = FakeDatabase()
         self.services = FakeServices(releases)
@@ -289,9 +302,13 @@ class Harness:
     def record(self, sha: str) -> dict[str, Any]:
         return next(r for r in self.state()["releases"] if r["sha"] == sha)
 
-    def merge(self, files: dict[str, str] | None = None, ci: str = "SUCCESS") -> str:
+    def merge(
+        self, files: dict[str, str] | None = None, ci: str = "SUCCESS", *, merged: bool = True
+    ) -> str:
         sha = self.origin.merge(files or {f"go/{len(self.state()['releases'])}.go": "package x\n"})
         self.github.status[sha] = ci
+        if not merged:
+            self.github.unmerged.add(sha)
         return sha
 
 
@@ -355,49 +372,50 @@ def test_merge_releases_automatically_and_reports_the_running_commit(
     assert harness.builder.calls.count(sha) == 1
 
 
-def test_waits_for_ci_and_never_releases_a_failed_commit(harness: Harness) -> None:
-    sha = harness.merge(ci="PENDING")
+@pytest.mark.parametrize("ci", ["FAILURE", "PENDING", "SUCCESS"])
+def test_manual_merge_deploys_whatever_the_optional_ci_reports(harness: Harness, ci: str) -> None:
+    """Issue #448: the verified manual merge authorizes release; CI is advisory."""
+    sha = harness.merge(ci=ci)
+    assert harness.cycle()["running"]["sha"] == sha
+    record = harness.record(sha)
+    assert record["state"] == "SUCCEEDED" and record["gates"]["ci"] == "PASS"
+    assert record["ci_workflow"]["run_id"] is None
+    assert "no test result is claimed" in record["ci_detail"]
+    authorization = json.loads(
+        (harness.config.releases_root / sha / ".build/authorization.json").read_text()
+    )
+    assert authorization["ci"] == "NOT_REQUIRED"
+    assert authorization["ci_source"] == "owner_manual_merge"
+    assert authorization["ci_policy"] == "OWNER_MANUAL_MERGE issue-448/v1"
+    assert authorization["tree"] == git(harness.origin.root, "rev-parse", f"{sha}^{{tree}}")
+
+
+def test_waits_for_the_merged_pr_and_never_releases_an_unverified_merge(harness: Harness) -> None:
+    sha = harness.merge(merged=False)
     assert harness.cycle()["running"]["sha"] == harness.origin.baseline
     assert harness.record(sha)["state"] == "CI_PENDING"
-    harness.github.status[sha] = "FAILURE"
-    harness.cycle()
-    assert (
-        harness.record(sha)["state"] == "CI_FAILED" and harness.record(sha)["gates"]["ci"] == "FAIL"
-    )
     assert harness.builder.calls == [harness.origin.baseline]
-
-
-@pytest.mark.parametrize("legacy", [False, True])
-def test_failed_ci_recovers_same_record_after_pending_rerun(harness: Harness, legacy: bool) -> None:
-    sha = harness.merge(ci="FAILURE")
-    harness.cycle()
-    failed = harness.record(sha)
-    if legacy:
-        agent = harness.agent()
-        state = agent.load()
-        state["schema_version"] = 1
-        record = next(r for r in state["releases"] if r["sha"] == sha)
-        record.update(state="FAILED", finished_at=failed["updated_at"])
-        write_private(agent.state_path, state)
-
-    harness.github.status[sha] = "PENDING"
-    harness.github.attempts[sha] = 2
-    harness.cycle()
-    pending = harness.record(sha)
-    assert pending["state"] == "CI_PENDING"
-    assert pending["ci_workflow"]["attempt"] == 2
-    assert harness.builder.calls == [harness.origin.baseline]
-
-    # A stale API replica must not authorize the previous attempt.
-    harness.github.attempts[sha] = 1
-    harness.github.status[sha] = "SUCCESS"
-    harness.cycle()
-    assert harness.record(sha)["state"] == "CI_PENDING"
-    harness.github.attempts[sha] = 2
+    harness.github.unmerged.clear()
     assert harness.cycle()["running"]["sha"] == sha
-    deployed = harness.record(sha)
-    assert deployed["release_id"] == failed["release_id"]
-    assert deployed["retry"]["trigger"] == "CI_RERUN"
+
+
+@pytest.mark.parametrize("state", ["CI_FAILED", "CI_PENDING"])
+def test_commit_held_by_the_retired_ci_gate_releases_as_the_same_record(
+    harness: Harness, state: str
+) -> None:
+    sha = harness.merge(merged=False)
+    harness.cycle()
+    agent = harness.agent()
+    saved = agent.load()
+    record = next(r for r in saved["releases"] if r["sha"] == sha)
+    record["state"] = state
+    if state == "CI_FAILED":
+        record["gates"]["ci"] = "FAIL"
+        record["ci_failed_at"] = record["updated_at"]
+    write_private(agent.state_path, saved)
+    harness.github.unmerged.clear()
+    assert harness.cycle()["running"]["sha"] == sha
+    assert harness.record(sha)["release_id"] == record["release_id"]
     assert [r["sha"] for r in harness.state()["releases"]].count(sha) == 1
     harness.cycle()
     assert harness.builder.calls.count(sha) == 1
@@ -405,28 +423,24 @@ def test_failed_ci_recovers_same_record_after_pending_rerun(harness: Harness, le
 
 
 @pytest.mark.parametrize("pending_rerun", [False, True])
-def test_newer_merge_waits_for_intermediate_ci_before_coalescing(
+def test_newer_merge_waits_for_intermediate_merge_identity_before_coalescing(
     harness: Harness, pending_rerun: bool
 ) -> None:
-    first = harness.merge(ci="FAILURE")
+    first = harness.merge(merged=False)
     harness.cycle()
     if pending_rerun:
-        harness.github.status[first] = "PENDING"
-        harness.github.attempts[first] = 2
         harness.cycle()
     second = harness.merge()
     assert harness.cycle()["running"]["sha"] == harness.origin.baseline
     assert harness.builder.calls == [harness.origin.baseline]
 
-    harness.github.status[first] = "SUCCESS"
-    harness.github.attempts[first] = 2
+    harness.github.unmerged.clear()
     assert harness.cycle()["running"]["sha"] == second
     assert harness.record(first)["state"] == "SUPERSEDED"
     assert first not in harness.builder.calls
     assert [p["merge_sha"] for p in released_pulls(harness)] == [second, first]
     included = harness.record(second)["included_merges"]
     assert [entry["sha"] for entry in included] == [first, second]
-    assert [entry["ci_workflow"]["attempt"] for entry in included] == [2, 1]
     ledger = (harness.config.state_dir / "ledger.jsonl").read_text().splitlines()
     recorded = [
         event for line in ledger if (event := json.loads(line))["event"] == "MERGES_VERIFIED"
@@ -464,19 +478,19 @@ def test_reselects_after_prepare_and_backs_up_only_the_combined_target(
     ]
 
 
-def test_reselects_before_backup_when_known_head_ci_finishes_during_prepare(
+def test_reselects_before_backup_when_known_head_is_verified_during_prepare(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first = harness.merge({"infrastructure/migrations/202611200100_example.sql": ADDITIVE})
-    target = harness.merge({"README.md": "Already queued\n"}, ci="PENDING")
+    target = harness.merge({"README.md": "Already queued\n"}, merged=False)
     original = harness.builder.prepare
 
-    def finish_ci_during_prepare(sha: str, log: Path, env: dict[str, str]) -> Path:
+    def verify_during_prepare(sha: str, log: Path, env: dict[str, str]) -> Path:
         if sha == first:
-            harness.github.status[target] = "SUCCESS"
+            harness.github.unmerged.discard(target)
         return original(sha, log, env)
 
-    monkeypatch.setattr(harness.builder, "prepare", finish_ci_during_prepare)
+    monkeypatch.setattr(harness.builder, "prepare", verify_during_prepare)
     assert harness.cycle()["running"]["sha"] == target
     assert harness.backups.created == [(target, "VERIFIED_CHECKSUM")]
     assert harness.database.migrations == [target]
@@ -496,7 +510,7 @@ def queue_admin_retry(harness: Harness, sha: str, token: str) -> None:
     )
 
 
-def test_admin_retry_survives_restart_and_revalidates_ci(harness: Harness) -> None:
+def test_admin_retry_survives_restart_and_revalidates_the_merge(harness: Harness) -> None:
     sha = harness.merge()
     harness.builder.failures[sha] = harness.config.max_attempts
     for _ in range(harness.config.max_attempts):
@@ -512,11 +526,10 @@ def test_admin_retry_survives_restart_and_revalidates_ci(harness: Harness) -> No
     assert harness.record(sha)["state"] == "RETRYING"
     queue_admin_retry(harness, sha, token)  # Replay after the write and before acknowledgement.
     harness.github.available = True
-    harness.github.status[sha] = "PENDING"
-    harness.github.attempts[sha] = 2
+    harness.github.unmerged.add(sha)
     harness.cycle()
     assert harness.record(sha)["state"] == "CI_PENDING"
-    harness.github.status[sha] = "SUCCESS"
+    harness.github.unmerged.clear()
     assert harness.cycle()["running"]["sha"] == sha
     deployed = harness.record(sha)
     assert deployed["release_id"] == failed["release_id"]
@@ -537,13 +550,10 @@ def test_admin_retry_after_verified_code_only_rollback(harness: Harness) -> None
     assert harness.database.migrations == []
 
 
-def test_ci_rerun_does_not_bypass_backup_or_restore(harness: Harness) -> None:
+def test_optional_ci_never_bypasses_backup_or_restore(harness: Harness) -> None:
     sha = harness.merge(
         {"infrastructure/migrations/202611200100_example.sql": INCOMPATIBLE}, ci="FAILURE"
     )
-    harness.cycle()
-    harness.github.status[sha] = "SUCCESS"
-    harness.github.attempts[sha] = 2
     harness.backups.available = False
     harness.cycle()
     record = harness.record(sha)
@@ -556,22 +566,21 @@ def test_ci_rerun_does_not_bypass_backup_or_restore(harness: Harness) -> None:
     assert harness.database.migrations == []
 
 
-def test_ci_is_rechecked_after_build_before_any_deployment(
+def test_merge_is_rechecked_after_build_before_any_deployment(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sha = harness.merge()
     prepare = harness.builder.prepare
 
-    def start_rerun(*args: Any) -> Path:
+    def lose_identity(*args: Any) -> Path:
         release = prepare(*args)
-        harness.github.status[sha] = "PENDING"
-        harness.github.attempts[sha] = 2
+        harness.github.unmerged.add(sha)
         return release
 
-    monkeypatch.setattr(harness.builder, "prepare", start_rerun)
+    monkeypatch.setattr(harness.builder, "prepare", lose_identity)
     assert harness.cycle()["running"]["sha"] == harness.origin.baseline
     assert harness.record(sha)["state"] == "CI_PENDING"
-    harness.github.status[sha] = "SUCCESS"
+    harness.github.unmerged.clear()
     assert harness.cycle()["running"]["sha"] == sha
     assert harness.builder.calls.count(sha) == 1
 
@@ -624,17 +633,19 @@ def released_pulls(harness: Harness) -> list[dict[str, Any]]:
 
 def test_released_pulls_list_every_merge_in_a_verified_release(harness: Harness) -> None:
     first, second = harness.merge(), harness.merge()
-    failed = harness.merge(ci="FAILURE")
+    failed = harness.merge(merged=False)
     harness.cycle()
     assert harness.record(first)["state"] == "SUPERSEDED"
     release_id = harness.record(second)["release_id"]
     pulls = released_pulls(harness)
-    # The superseded merge ships with the later one; the failed merge never ran.
+    # The superseded merge ships with the later one; the unverified merge never ran.
     assert [(p["merge_sha"], p["release_id"]) for p in pulls] == [
         (second, release_id),
         (first, release_id),
     ]
-    assert pulls[0]["head_ref"] == f"ft/{second[:8]}" and pulls[0]["head_sha"] == second[::-1]
+    assert pulls[0]["head_ref"] == f"ft/{second[:8]}" and pulls[0]["head_sha"] == git(
+        harness.origin.root, "rev-parse", f"{second}^2"
+    )
     assert failed not in {p["merge_sha"] for p in pulls}
     harness.cycle()
     assert len(released_pulls(harness)) == 2, "a published pull request is listed once"
@@ -665,12 +676,12 @@ def test_concurrent_merges_release_latest_validated_commit_and_keep_history(
     harness: Harness,
 ) -> None:
     first, second = harness.merge(), harness.merge()
-    third = harness.merge(ci="PENDING")
+    third = harness.merge(merged=False)
     state = harness.cycle()
     assert state["running"]["sha"] == second
     assert harness.record(first)["state"] == "SUPERSEDED"
     assert harness.record(third)["state"] == "CI_PENDING"
-    harness.github.status[third] = "SUCCESS"
+    harness.github.unmerged.clear()
     assert harness.cycle()["running"]["sha"] == third
     assert [r["sha"] for r in harness.state()["releases"]] == [
         harness.origin.baseline,
@@ -1054,10 +1065,10 @@ def test_schema_guard_rejects_pending_and_unknown_migrations() -> None:
 
 
 def test_backup_maintenance_runs_only_between_releases(harness: Harness) -> None:
-    sha = harness.merge(ci="PENDING")
+    sha = harness.merge(merged=False)
     harness.cycle()
     assert harness.record(sha)["state"] == "CI_PENDING" and harness.backups.maintained == [False]
-    harness.github.status[sha] = "SUCCESS"
+    harness.github.unmerged.clear()
     harness.cycle()
     harness.cycle()
     assert harness.record(sha)["state"] == "SUCCEEDED"
@@ -1118,12 +1129,12 @@ def test_build_cache_prune_waits_for_releases_and_clears_only_requested_caches(
     (cache / "uv-cache" / "wheel").write_bytes(b"x" * 4096)
     request = write_cache_request(harness, ["go-modules"])
 
-    sha = harness.merge(ci="PENDING")
+    sha = harness.merge(merged=False)
     state = harness.cycle()
     assert state["build_cache"]["pending"]["waiting_for"] == "the release in progress"
     assert modules.exists() and request.exists()
 
-    harness.github.status[sha] = "SUCCESS"
+    harness.github.unmerged.discard(sha)
     harness.cycle()
     state = harness.cycle()
     result = state["build_cache"]["last_prune"]
@@ -1180,6 +1191,41 @@ def test_failed_migration_after_pausing_restarts_the_previous_api(harness: Harne
     record = harness.record(sha)
     assert record["state"] == "FAILED" and record["gates"]["recovery"] == "PREVIOUS_RELEASE_SERVING"
     assert harness.services.serving["api"] == harness.origin.baseline
+
+
+def test_undeclared_merge_blocks_after_pausing_and_restarts_the_previous_api(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #448: a block before migrating never leaves the API stopped."""
+    from scripts import release_operations
+
+    harness.database.services = harness.services
+    harness.database.api_writes = True
+    sha = harness.merge(
+        {
+            "scripts/release_operations.py": "# enables operations\n",
+            "infrastructure/migrations/202611200100_example.sql": ADDITIVE,
+        }
+    )
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED" and "operation declaration" in record["blocked_reason"]
+    assert "WRITERS_PAUSED" in [e["event"] for e in record["events"]]
+    assert harness.database.versions == [] and record["api_stopped"] is False
+    assert harness.services.serving["api"] == harness.origin.baseline
+
+    # A reviewed exemption releases the same record without a declaration.
+    monkeypatch.setitem(release_operations.UNDECLARED_MERGES, sha, 451)
+    harness.cycle()
+    assert harness.record(sha)["state"] == "SUCCEEDED"
+    assert harness.database.versions == [202611200100]
+    assert harness.services.serving["api"] == sha
+
+
+def test_reviewed_undeclared_merge_is_the_only_exemption() -> None:
+    from scripts.release_operations import UNDECLARED_MERGES
+
+    assert UNDECLARED_MERGES == {"8dc1d3542d03b3ae903c8747d4d379cc3b95cc8a": 451}
 
 
 # -- environment validation ---------------------------------------------------------
