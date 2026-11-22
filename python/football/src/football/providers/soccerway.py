@@ -1,0 +1,378 @@
+"""Soccerway public result listings for operational result recovery.
+
+Soccerway is a Livesport service: its pages and list feeds share Flashscore's
+format and native IDs, so the two never corroborate each other. Each HTTP
+response is kept byte for byte; this module only reads them.
+
+Stage IDs and score keys are the client's own: ``eventStageTranslations`` on
+every match page names each stage, and the client constants name ``AT``/``AU``
+the full-time (90-minute) result, ``REA``/``REB`` the result after extra time,
+``RPA``/``RPB`` the shootout and ``AG``/``AH`` the current result.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from typing import Any
+
+from football.providers.base import ProviderFetchError
+from football.providers.native.flashscore import feed_cells as _feed_cells
+from football.providers.pitchapi import PitchApiFixture
+from football.providers.sources.contracts import ProviderPayload
+from football.providers.sources.soccerway import SoccerwaySource
+
+# The daily listing serves the seven days before the current UTC date and the
+# current date; older dates come from competition result pages.
+DAY_WINDOW = 7
+# Stage ID -> (MatchForge status, score basis, label). Labels are the client's.
+STAGES: Mapping[str, tuple[str, str, str]] = {
+    "1": ("SCHEDULED", "UNKNOWN", "Not started"),
+    "43": ("SCHEDULED", "UNKNOWN", "Delayed"),
+    "2": ("LIVE", "UNKNOWN", "Live"),
+    "12": ("LIVE", "UNKNOWN", "1st Half"),
+    "13": ("LIVE", "UNKNOWN", "2nd Half"),
+    "6": ("LIVE", "UNKNOWN", "Extra Time"),
+    "7": ("LIVE", "UNKNOWN", "Penalties"),
+    "46": ("LIVE", "UNKNOWN", "Break Time"),
+    "38": ("HALF_TIME", "UNKNOWN", "Half Time"),
+    "3": ("FINISHED", "REGULATION_90", "Full-time"),
+    "10": ("FINISHED", "EXTRA_TIME", "After Extra Time"),
+    "11": ("FINISHED", "PENALTY_SHOOTOUT", "After Penalties"),
+    "4": ("POSTPONED", "UNKNOWN", "Postponed"),
+    "5": ("CANCELLED", "UNKNOWN", "Cancelled"),
+    "36": ("INTERRUPTED", "UNKNOWN", "Interrupted"),
+    "45": ("INTERRUPTED", "UNKNOWN", "To finish"),
+    "37": ("ABANDONED", "UNKNOWN", "Abandoned"),
+    "54": ("AWARDED", "UNKNOWN", "Awarded"),
+    "9": ("AWARDED", "UNKNOWN", "Walkover"),
+}
+# "Awaiting updates": the source has not settled the state; nothing is observed.
+HELD_STAGES = frozenset({"42"})
+PAGE_SIZE = 100
+_ID = re.compile(r"[A-Za-z0-9]+")
+
+
+class SoccerwayIncomplete(ProviderFetchError):
+    """A competition's result pages did not add up to the count the source states."""
+
+
+@dataclass(frozen=True, slots=True)
+class SoccerwayResponse:
+    resource_url: str
+    fetched_at: datetime
+    sha256: str
+    raw: bytes
+    content_type: str
+    # The feed text this response carries: the raw feed, or a page's embedded feeds.
+    feeds: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SoccerwayCompetition:
+    """A competition as the listing names it; ``route`` locates its result pages."""
+
+    provider_competition_id: str
+    name: str
+    country: str | None
+    route: str | None
+
+
+class SoccerwayClient:
+    """Bounded reads of the daily listing and complete competition result pages."""
+
+    def __init__(
+        self,
+        source: SoccerwaySource | None = None,
+        *,
+        today: Callable[[], date] = lambda: datetime.now(UTC).date(),
+    ) -> None:
+        self._source = source or SoccerwaySource()
+        self._today = today
+        self._signed: ProviderPayload | None = None
+
+    def requestable(self, day: date) -> bool:
+        return 0 <= (self._today() - day).days <= DAY_WINDOW
+
+    def matches_by_date(self, day: date) -> SoccerwayResponse:
+        offset = (day - self._today()).days
+        if not -DAY_WINDOW <= offset <= 0:
+            raise ValueError("Soccerway daily listing serves only the last seven UTC dates")
+        key = f"f_1_{offset}_0_en_1"
+        payload = self._source.feed(key, self._signature_page())
+        return _response(_feed_url(key), payload, (payload.raw.decode("utf-8"),))
+
+    def competition_results(self, route: str) -> list[SoccerwayResponse]:
+        """Every result of one competition season, or ``SoccerwayIncomplete``.
+
+        The page embeds the newest results and states how many exist; older ones
+        come from the source's own paging feed. Coverage is complete only when the
+        distinct results reach the stated count; one page is never a season.
+        """
+        page = self._source.results_page(route)
+        self._signed = page
+        text = page.raw.decode("utf-8")
+        embedded = _embedded_feed(text, "results")
+        expected = _stated_count(text)
+        responses = [_response(f"{self._source.BASE_URL}{page.resource_key}/", page, (embedded,))]
+        seen = set(_match_ids(embedded))
+        if expected is None:
+            raise SoccerwayIncomplete(f"Soccerway results page {route} states no result count")
+        header = _header(embedded)
+        season = _season_id(text)
+        for number in range(1, expected // PAGE_SIZE + 3):
+            if len(seen) >= expected:
+                break
+            key = f"tr_1_{header['ZB']}_{header['ZEE']}_{season}_{number}_0_en_1"
+            payload = self._source.feed(key, page)
+            feed = payload.raw.decode("utf-8")
+            added = set(_match_ids(feed)) - seen
+            if not added:
+                break
+            seen |= added
+            responses.append(_response(_feed_url(key), payload, (feed,)))
+        if len(seen) != expected:
+            raise SoccerwayIncomplete(
+                f"Soccerway {route} returned {len(seen)} of {expected} stated results"
+            )
+        return responses
+
+    def archive_routes(self, route: str) -> dict[str, str]:
+        """Season label -> archived results route, from the competition's own page."""
+        if self._signed is None or not self._signed.resource_key.startswith(route + "-"):
+            page = self._source.results_page(route)
+            self._signed = page
+        text = self._signed.raw.decode("utf-8")
+        archives = list(re.finditer(r"var\s+league_archive_data\s*=\s*", text))
+        if len(archives) != 1:
+            return {}
+        value, _ = json.JSONDecoder().raw_decode(text, archives[0].end())
+        routes: dict[str, str] = {}
+        for season in value.get("seasons", []) if isinstance(value, dict) else []:
+            url = str(season.get("url") or "").strip("/")
+            label = re.search(r"(\d{4}(?:/\d{4})?)$", str(season.get("name") or ""))
+            if label and re.fullmatch(r"[a-z0-9-]+/[a-z0-9-]+", url):
+                routes[label[1]] = url
+        return routes
+
+    def _signature_page(self) -> ProviderPayload:
+        if self._signed is None:
+            self._signed = self._source.home_page()
+        return self._signed
+
+
+def _response(url: str, payload: ProviderPayload, feeds: tuple[str, ...]) -> SoccerwayResponse:
+    return SoccerwayResponse(
+        resource_url=url,
+        fetched_at=payload.acquired_at,
+        sha256=hashlib.sha256(payload.raw).hexdigest(),
+        raw=payload.raw,
+        content_type=payload.media_type or "text/plain",
+        feeds=feeds,
+    )
+
+
+def _feed_url(key: str) -> str:
+    return f"https://global.flashscore.ninja/{SoccerwaySource.PROJECT_ID}/x/feed/{key}"
+
+
+def _embedded_feed(page: str, name: str) -> str:
+    pattern = r"cjs\.initialFeeds\[(['\"])" + name + r"\1\]\s*=\s*\{\s*data:\s*`([^`]*)`"
+    matches = re.findall(pattern, page)
+    if len(matches) != 1 or "${" in matches[0][1]:
+        raise ValueError("Soccerway page feed is absent, ambiguous or interpolated")
+    return str(matches[0][1])
+
+
+def _cells(feed: str) -> list[list[tuple[str, str]]]:
+    # A results page's embedded feed closes with an empty record ("¬~~").
+    return _feed_cells(feed.removesuffix("~"))
+
+
+def _stated_count(page: str) -> int | None:
+    """The result count stated beside the page's own embedded results feed."""
+    pattern = r"cjs\.initialFeeds\[(['\"])results\1\]\s*=\s*\{\s*data:\s*`[^`]*`\s*,"
+    pattern += r"\s*allEventsCount:\s*(\d+)\s*,"
+    counts = re.findall(pattern, page)
+    return int(counts[0][1]) if len(counts) == 1 else None
+
+
+def _season_id(page: str) -> str:
+    seasons = set(re.findall(r"\bseasonId:\s*(\d+)\s*,", page))
+    if len(seasons) != 1:
+        raise ValueError("Soccerway results page has no single season ID")
+    return str(seasons.pop())
+
+
+def _header(feed: str) -> dict[str, str]:
+    headers = [dict(block) for block in _cells(feed) if block[0][0] == "ZA"]
+    if len({(h.get("ZEE"), h.get("ZB")) for h in headers}) != 1:
+        raise ValueError("Soccerway results feed must name exactly one competition")
+    header = headers[0]
+    if _ID.fullmatch(header.get("ZEE", "")) is None or not header.get("ZB", "").isdigit():
+        raise ValueError("Soccerway competition header lacks native IDs")
+    return header
+
+
+def _match_ids(feed: str) -> Iterable[str]:
+    for block in _cells(feed):
+        if block[0][0] == "AA":
+            yield block[0][1]
+
+
+def response_competitions(response: SoccerwayResponse) -> list[SoccerwayCompetition]:
+    """Competitions named by the response's league headers, with their routes."""
+    found: dict[str, SoccerwayCompetition] = {}
+    for feed in response.feeds:
+        for block in _cells(feed):
+            cells = dict(block)
+            if block[0][0] != "ZA" or _ID.fullmatch(cells.get("ZEE", "")) is None:
+                continue
+            route = cells.get("ZL", "").strip("/")
+            found[cells["ZEE"]] = SoccerwayCompetition(
+                cells["ZEE"],
+                cells["ZA"],
+                cells.get("ZY") or None,
+                route if re.fullmatch(r"[a-z0-9-]+/[a-z0-9-]+", route) else None,
+            )
+    return list(found.values())
+
+
+def normalize_soccerway_matches(
+    response: SoccerwayResponse, rejected: dict[str, str] | None = None
+) -> list[PitchApiFixture]:
+    """One observation per listed match; unsettled stages are not observed.
+
+    A match whose facts are malformed or contradictory is left out and named in
+    ``rejected`` with the reason; it never becomes an observation or a guess.
+    """
+    rows: dict[str, PitchApiFixture] = {}
+    for feed in response.feeds:
+        competition: Mapping[str, str] | None = None
+        for block in _cells(feed):
+            key = block[0][0]
+            if key == "ZA":
+                competition = dict(block)
+                continue
+            if key != "AA":
+                continue
+            if competition is None or _ID.fullmatch(competition.get("ZEE", "")) is None:
+                raise ValueError("Soccerway match precedes its competition header")
+            try:
+                row = _match(dict(_first_cells(block)), competition, response.fetched_at)
+            except ValueError as error:
+                if rejected is None:
+                    raise
+                rejected[block[0][1]] = str(error)
+                continue
+            if row is not None:
+                previous = rows.get(row.provider_match_id)
+                if previous is not None and previous != row:
+                    raise ValueError("Soccerway lists one match with conflicting facts")
+                rows[row.provider_match_id] = row
+    return list(rows.values())
+
+
+def _first_cells(block: list[tuple[str, str]]) -> Iterable[tuple[str, str]]:
+    # A few presentation keys repeat per side (winner flags); facts never do.
+    seen: set[str] = set()
+    for key, value in block:
+        if key in seen:
+            if key in _FACTS:
+                raise ValueError(f"Soccerway match repeats fact {key}")
+            continue
+        seen.add(key)
+        yield key, value
+
+
+_FACTS = frozenset(
+    {"AA", "AD", "AB", "AC", "AE", "AF", "PX", "PY", "AG", "AH", "AT", "AU"}
+    | {"REA", "REB", "RPA", "RPB"}
+)
+
+
+def _match(
+    cells: Mapping[str, str], competition: Mapping[str, str], observed_at: datetime
+) -> PitchApiFixture | None:
+    stage = cells.get("AC", "")
+    if stage in HELD_STAGES:
+        return None
+    if stage not in STAGES:
+        raise ValueError(f"Soccerway stage {stage!r} is not in the verified stage table")
+    status, basis, label = STAGES[stage]
+    native = (cells.get("AA", ""), cells.get("PX", ""), cells.get("PY", ""))
+    if any(_ID.fullmatch(value) is None for value in native) or native[1] == native[2]:
+        raise ValueError("Soccerway match requires distinct native match and team IDs")
+    if not cells.get("AD", "").isdigit() or not cells.get("AE") or not cells.get("AF"):
+        raise ValueError("Soccerway match requires a start epoch and both team names")
+    home, away = _score(cells, stage) if status == "FINISHED" else (None, None)
+    return PitchApiFixture(
+        provider_match_id=native[0],
+        provider_competition_id=competition["ZEE"],
+        provider_home_team_id=native[1],
+        provider_away_team_id=native[2],
+        home_team_name=cells["AE"],
+        away_team_name=cells["AF"],
+        kickoff_at=datetime.fromtimestamp(int(cells["AD"]), UTC),
+        status=status,
+        provider_status=label,
+        home_score=home,
+        away_score=away,
+        minute=None,
+        added_time=None,
+        period=None,
+        source_updated_at=None,
+        observed_at=observed_at,
+        provider_competition_name=competition["ZA"],
+        result_score_basis=basis,
+    )
+
+
+def _score(cells: Mapping[str, str], stage: str) -> tuple[int, int]:
+    def pair(home: str, away: str) -> tuple[int, int] | None:
+        values = (cells.get(home), cells.get(away))
+        if values == (None, None):
+            return None
+        if not all(value is not None and value.isdigit() for value in values):
+            raise ValueError(f"Soccerway score {home}/{away} is incomplete")
+        return int(values[0] or 0), int(values[1] or 0)
+
+    full_time, extra_time = pair("AT", "AU"), pair("REA", "REB")
+    current, shootout = pair("AG", "AH"), pair("RPA", "RPB")
+    if stage == "3":
+        if full_time is None or current != full_time:
+            raise ValueError("Soccerway full-time result is absent or contradicts the current")
+        return full_time
+    if stage == "10":
+        if extra_time is None or current != extra_time:
+            raise ValueError("Soccerway extra-time result is absent or contradicts the current")
+        return extra_time
+    played = extra_time or full_time
+    if played is None or shootout is None or shootout[0] == shootout[1]:
+        raise ValueError("Soccerway shootout result requires played and shootout scores")
+    return played
+
+
+def payload_identifiers(payload: bytes) -> dict[str, set[str]]:
+    """Native competition and team IDs present in a retained Soccerway response."""
+    text = payload.decode("utf-8")
+    feeds = (
+        [_embedded_feed(text, name) for name in ("results",)]
+        if "cjs.initialFeeds" in text
+        else [text]
+    )
+    identifiers: dict[str, set[str]] = {"competition": set(), "team": set()}
+    for feed in feeds:
+        for block in _cells(feed):
+            cells: dict[str, Any] = dict(block)
+            if block[0][0] == "ZA" and _ID.fullmatch(cells.get("ZEE", "")):
+                identifiers["competition"].add(cells["ZEE"])
+            if block[0][0] == "AA":
+                identifiers["team"].update(
+                    value for value in (cells.get("PX"), cells.get("PY")) if value
+                )
+    return identifiers
