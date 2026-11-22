@@ -58,6 +58,11 @@ git switch -c <type>/<short-name>   # before the first commit
 
 ## Local main synchronization
 
+> The GitHub controller that performs this sync is stopped (Issue #446) and
+> the release agent deploys from its own mirror, so this sync is optional and
+> never blocks a merge or a release. The notes below apply only if the owner
+> chooses to run the controller again.
+
 Use `make github-controller-status` to see the last observed GitHub SHA,
 local SHA, attempt time, last successful sync and pending reason. The
 [controller commands and timing](ci.md#operate-the-github-controller) explain
@@ -83,24 +88,20 @@ locks and refuses conflicting work. If Git refuses during a fast-forward,
 inspect `git status` before retrying. Keep release verification separate using
 the release agent's deployed state and operating service version endpoints.
 
-A merge by `make owner-merge` uses this same governed sync. GitHub main
-having the merge and the primary checkout matching it are separate facts:
-a `BLOCKED` sync never hides or undoes a successful merge.
+GitHub main having a merge and the primary checkout matching it are separate
+facts: a `BLOCKED` sync never hides or undoes a successful merge.
 
 ## Owner manual merge fallback
 
-When autonomous delivery is delayed, paused or broken, the owner merges an
-eligible PR from their own terminal with `make owner-merge PR=<number>`.
-Check it with `make owner-merge-status PR=<number>`. Both use the
-controller's gates and do not depend on its loop. Agents must not run
-`owner-merge`, which refuses coding-agent environments. They may run the
-read-only status command. Outcomes, GitHub outages, protected or blocked
-PRs, `CI_NONBLOCKING` and divergent local main are covered in
-[Owner manual merge](ci.md#owner-manual-merge).
+Retired by [Issue #446](https://github.com/sir-radar/match-forge/issues/446).
+The owner merges with GitHub's **Merge pull request** button ([Merging](#merging)).
+`make owner-merge` now only prints that policy; `make owner-merge-status PR=<number>`
+still reads the record of a merge made earlier through the fallback.
 
 ## Pinned controller refresh
 
-After the release agent verifies the merged change, refresh the controller from
+Not needed while the controller is stopped (Issue #446); no merge or release
+waits for it. If the owner runs the controller again, refresh it from
 a protected clone at merged main with the existing service account,
 credentials and locked Python. The installer reads the GitHub main SHA,
 stages its exact files, holds the lifecycle lock during launchd changes and
@@ -236,8 +237,8 @@ This fetches `origin/main` once and merges its fetched SHA only when necessary.
 If integration conflicts, resolve both sides deliberately, commit the
 resolution, and rerun the affected tests. The saved synchronization record
 allows resumption from the same fetched base. Retry a failed fetch or an actual
-integration problem. Subsequent unrelated advances in `main` are the delivery
-controller's responsibility.
+integration problem. Do not keep re-syncing after the PR is open; GitHub shows
+a real conflict, which the author resolves by pushing a fix.
 
 Review the resulting commit, including the integrated diff and changed behavior.
 If the change adds or changes any migration or `.sql` file, run
@@ -266,18 +267,17 @@ additional model participates. Follow-up automation uses GitHub Issues.
 If interrupted before prepare, leave the worktree, commits, reviewed evidence
 and a short local handoff. If interrupted after prepare, confirm the same HEAD
 and run deliver again. It resumes an existing open PR for the same branch.
-A PR without a valid assessment remains blocked with
-`SELF_REVIEW_NOT_SUBMITTED`. Re-publish a new assessment comment after an actual
+The assessment records the agent's own review; it does not gate merging.
+Re-publish a new assessment comment after an actual
 manual conflict resolution or other material head change:
 
 ```sh
 uv run --locked python -m scripts.pr_delivery publish "$pr_number" .local/pr-delivery/review.json
 ```
 
-The owner can prepare and publish a genuine review of a revised owner-authored
-PR with [the review-refresh command](ci.md#refresh-a-pr-review).
-Review and verify the affected behavior again before publishing. Avoid
-continual tracking or repeated main synchronization after PR creation.
+After a material revision, verify the affected behavior again and update the
+PR description with the tests that ran. Avoid continual tracking or repeated
+main synchronization after PR creation.
 
 ## Required completion state after a fresh push
 
@@ -360,7 +360,10 @@ The owner merges PRs with GitHub's native **Merge pull request** button
 decision of 21 November 2026). The agent opens the PR and reports its local
 test results; it never merges. No owner signature, passkey, review packet,
 `make owner-approve`, `make pr-review-refresh`, `make ci-window` or running
-GitHub controller is needed to merge.
+GitHub controller is needed to merge. Those Make targets are retired and only
+print this policy ([Issue #463](https://github.com/sir-radar/match-forge/issues/463));
+AGENTS.md [Pull request delivery](../AGENTS.md#pull-request-delivery) is the
+canonical statement for agents.
 
 The `Protect main` ruleset keeps only native protections: no deletion, no
 force push, changes through a PR (zero approvals, merge commits). GitHub's own
