@@ -2,11 +2,17 @@ package storage
 
 import (
 	"context"
+	"football-forecasting/go/api/internal/testdb"
+	"net/url"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestMaintenanceSlotsAndPolicy(t *testing.T) {
@@ -72,8 +78,30 @@ func TestBackupFindingSeverity(t *testing.T) {
 	expect(t, backupFinding([]backupRun{unverified}, now, interval).Severity == SeverityCritical, "an unverified capture is not a backup")
 }
 
+func maintenanceDatabase(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	admin := databasePool(t)
+	name, _ := disposableDatabase(t, admin)
+	dsn, err := url.Parse(admin.Config().ConnString())
+	must(t, err)
+	dsn.Path = "/" + name
+	must(t, testdb.Verify(t.Context(), dsn.String(), os.Getenv))
+
+	migrations := filepath.Join("..", "..", "..", "..", "infrastructure", "migrations")
+	command := exec.CommandContext(t.Context(), "goose", "-dir", migrations, "postgres", dsn.String(), "up")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("migrating disposable maintenance database: %v\n%s", err, output)
+	}
+	pool, err := pgxpool.New(t.Context(), dsn.String())
+	must(t, err)
+	t.Cleanup(pool.Close)
+	return pool
+}
+
 func TestDatabaseMaintenanceReportsOncePerSlotAndRetriesInterrupted(t *testing.T) {
-	pool := databasePool(t)
+	// Final maintenance rows cannot be rewritten, and a fixed daily, weekly and
+	// monthly slot must be fresh on every invocation (including go test -count).
+	pool := maintenanceDatabase(t)
 	ctx := context.Background()
 	// Advancing one day must leave the ISO week and month unchanged.
 	now := time.Date(2400, time.January, 11, 12, 0, 0, 0, time.UTC)
@@ -87,17 +115,19 @@ func TestDatabaseMaintenanceReportsOncePerSlotAndRetriesInterrupted(t *testing.T
 	}
 	var wg sync.WaitGroup
 	counts := make([]int, 3)
+	errors := make([]error, len(counts))
 	for i := range counts {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			reports, err := manager().RunMaintenance(ctx)
-			if err == nil {
-				counts[i] = len(reports)
-			}
+			counts[i], errors[i] = len(reports), err
 		}()
 	}
 	wg.Wait()
+	for _, err := range errors {
+		must(t, err)
+	}
 	expect(t, counts[0]+counts[1]+counts[2] == 3, "each cadence must report exactly once: %v", counts)
 	reports, err := manager().MaintenanceHistory(ctx, 10)
 	must(t, err)

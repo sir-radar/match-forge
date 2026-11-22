@@ -167,9 +167,45 @@ jobs:
       - name: Run isolated database integration shard
         env:
           INTEGRATION_SHARD: ${{ inputs.shard }}
-          PYTEST_ADDOPTS: --durations=0 --durations-min=1.0 -rs
+          PYTEST_ADDOPTS: --durations=0 --durations-min=1.0 -rs --junitxml=${{ runner.temp }}/integration-results.xml
           MATCHFORGE_COMPOSE_PROJECT: matchforge-ci-${{ github.run_id }}-${{ inputs.shard }}
         run: make integration-check
+
+      - name: Strip payloads from disposable integration test results
+        if: failure()
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+
+          reports = Path(os.environ["RUNNER_TEMP"])
+          source = reports / "integration-results.xml"
+          if source.exists():
+              clean = ET.Element("testsuite")
+              for case in ET.parse(source).iter("testcase"):
+                  entry = ET.SubElement(clean, "testcase", {
+                      key: case.attrib[key] for key in ("classname", "name", "time")
+                      if key in case.attrib
+                  })
+                  for outcome in case:
+                      if outcome.tag in {"failure", "error", "skipped"}:
+                          ET.SubElement(entry, outcome.tag)
+              ET.ElementTree(clean).write(reports / "integration-outcomes.xml", encoding="utf-8")
+          PY
+
+      - name: Retain disposable integration failure diagnostics
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: integration-${{ inputs.shard }}-failures-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/integration-outcomes.xml
+            web/test-results/**/trace.zip
+            web/test-results/**/*.png
+          retention-days: 3
 
       - name: Tear down Playwright browser server
         if: always() && inputs.shard == 'live'

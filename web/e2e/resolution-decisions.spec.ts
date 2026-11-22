@@ -1,8 +1,9 @@
 import { approveResolutionDecision, backendRequired } from "./resolution-backend";
 import { expect, test } from "@playwright/test";
 
+test.skip(backendRequired() || !process.env.MATCHFORGE_RESOLUTION_TARGET, "disposable decision database required");
+
 test("owner corrects a contradicted team mapping through real Go and Python", async ({ page }) => {
-  test.skip(backendRequired() || !process.env.MATCHFORGE_RESOLUTION_TARGET, "disposable decision database required");
   test.setTimeout(120_000);
   await page.goto(`/admin/resolution?open=team:${process.env.MATCHFORGE_RESOLUTION_SOURCE}`);
   const review = page.getByRole("article");

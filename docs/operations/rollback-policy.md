@@ -220,6 +220,12 @@ recovery or blocked safety check displays the reason Retry is unavailable.
 Fix missing prerequisites through their existing procedures. Normal releases
 and CI reruns continue without an Admin action.
 
+For `CI_BUDGET_BLOCKED`, confirm the GitHub job's startup annotation and the
+owner's account allowance before starting another attempt. The release agent
+does not wait for CI, so a budget refusal does not hold a merged release. For a CI configuration regression, land the correction
+or revert through the ordinary PR and release workflow. Existing backup,
+migration, authorization and deployment gates apply to that rollout.
+
 #### Preparation benchmark and artifact reuse
 
 A same-host warm-cache pair on commit `0548e4a6` timed the previous preparation

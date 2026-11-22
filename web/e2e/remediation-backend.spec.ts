@@ -1,11 +1,12 @@
 import { expect, test } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
+const backend = process.env.MATCHFORGE_REMEDIATION_BACKEND;
+test.skip(!backend, "started by the disposable database integration harness");
+
 // Forward the browser's configured origin to the disposable real API. No response
 // data is synthesized here; ordinary production routers, workers and SQL run.
 test("normal scheduler publishes reports consumed by all public routes", async ({ page, request }) => {
-  const backend = process.env.MATCHFORGE_REMEDIATION_BACKEND;
-  test.skip(!backend, "started by the disposable database integration harness");
   test.setTimeout(90_000);
   await page.route("http://127.0.0.1:8080/**", async (route) => {
     const response = await route.fetch({ url: route.request().url().replace("http://127.0.0.1:8080", backend!) });
@@ -38,8 +39,12 @@ test("normal scheduler publishes reports consumed by all public routes", async (
   const emptyDay = new Date(`${selections.predictions[0].prediction_date}T00:00:00Z`);
   emptyDay.setUTCDate(emptyDay.getUTCDate() - 1);
   await page.goto("/predictions");
-  await page.getByLabel("Prediction day").fill(emptyDay.toISOString().slice(0, 10));
+  // The first client-side load proves that the date input's React handler is attached.
+  await expect(page.getByText("Records: Loaded")).toBeVisible();
+  const emptyDate = emptyDay.toISOString().slice(0, 10);
+  await page.getByLabel("Prediction day").fill(emptyDate);
   await expect(page.getByRole("heading", { name: "No approved external selections" })).toBeVisible();
+  await expect(page.getByText(`No external selections match the filters for ${emptyDate}.`)).toBeVisible();
   // PostgreSQL CURRENT_DATE and the display timezone can cross midnight on
   // different days. Select retained fixture data rather than the host's today.
   await page.getByLabel("Prediction day").fill(selections.predictions[0].prediction_date);
