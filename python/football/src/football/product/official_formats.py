@@ -19,6 +19,7 @@ no text layer reports EXTRACTION_UNAVAILABLE instead of being OCRed.
 from __future__ import annotations
 
 import io
+import json
 import re
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping
@@ -58,6 +59,12 @@ class ExtractionUnavailable(ValueError):
 def clean(value: str) -> str:
     """NFKC (full-width digits and letters to ASCII) and collapsed whitespace."""
     return " ".join(unicodedata.normalize("NFKC", value).split())
+
+
+def strip_weekday(value: str) -> str:
+    """Drop a weekday around a date: "(Sat)", "(金・祝)" after it or "ons." before it."""
+    text = re.sub(r"\s*[(（][^)）]*[)）]\s*$", "", clean(value))
+    return re.sub(r"^[^\W\d_]{2,9}\.?,?\s+(?=\d)", "", text)
 
 
 def _columns(columns: object) -> dict[str, str]:
@@ -114,8 +121,7 @@ class TableMapping:
         return positions
 
     def day(self, value: str) -> date:
-        # Drop a trailing weekday such as "(Sat)" or "(金・祝)".
-        text = re.sub(r"\s*[(（][^)）]*[)）]\s*$", "", clean(value))
+        text = strip_weekday(value)
         for pattern in self.date_formats:
             try:
                 return datetime.strptime(text, pattern).date()
@@ -274,7 +280,9 @@ def _table_matches(
             if positions is None:
                 continue
             for number, row in enumerate(rows[start + 1 :], start=start + 2):
-                if len(row) != len(header):
+                # Section rows ("Round 2") are shorter; some layouts append a
+                # hidden summary cell after the mapped columns.
+                if len(row) < len(header):
                     continue
                 yield f"table:{index}/row/{number}", {f: row[i] for f, i in positions.items()}
             return
@@ -394,5 +402,232 @@ def weleague_scoresheet(
                 ),
                 score_basis,
             )
+
+    return normalize
+
+
+# --- Structured match data --------------------------------------------------
+#
+# Many publisher sites render fixtures from data embedded in the page: schema.org
+# SportsEvent JSON-LD, a framework's JSON state (__NEXT_DATA__) or a public JSON
+# endpoint. One reader covers them: an object is a match when it names two
+# different teams and a date. A result is emitted only when the object says the
+# match finished and gives both goals as whole numbers; a live or unknown state
+# is kept as a fixture. A stated UTC offset makes the kickoff exact.
+
+MAX_JSON_NODES = 200_000
+MAX_JSON_DEPTH = 40
+_HOME_KEYS = ("homeTeam", "home_team", "homeClub", "teamHome", "localTeam", "home", "team1")
+_AWAY_KEYS = (
+    "awayTeam",
+    "away_team",
+    "awayClub",
+    "teamAway",
+    "visitorTeam",
+    "visitingTeam",
+    "away",
+    "team2",
+)
+_DATE_KEYS = (
+    "startDate",
+    "kickoff",
+    "kickOff",
+    "kickoffTime",
+    "kickOffTime",
+    "kickoff_at",
+    "matchDateTime",
+    "matchDate",
+    "match_date",
+    "dateTime",
+    "datetime",
+    "utcDate",
+    "startTime",
+    "start_time",
+    "date",
+)
+_NAME_KEYS = (
+    "name",
+    "officialName",
+    "displayName",
+    "teamName",
+    "team_name",
+    "clubName",
+    "shortName",
+)
+_ID_KEYS = ("matchId", "match_id", "fixtureId", "fixture_id", "gameId", "eventId", "id", "@id")
+_ROUND_KEYS = ("round", "roundName", "matchday", "matchDay", "gameweek", "week")
+_SCORE_PAIRS = (
+    ("homeScore", "awayScore"),
+    ("home_score", "away_score"),
+    ("homeGoals", "awayGoals"),
+    ("home_goals", "away_goals"),
+    ("scoreHome", "scoreAway"),
+    ("goalsHome", "goalsAway"),
+)
+_STATUS_KEYS = ("status", "matchStatus", "eventStatus", "state", "statusCode")
+_FINISHED = {
+    "finished",
+    "ft",
+    "fulltime",
+    "full_time",
+    "full-time",
+    "played",
+    "complete",
+    "completed",
+    "final",
+    "post",
+    "result",
+    "closed",
+    "ended",
+}
+_NOT_HELD = ("cancel", "postpon", "abandon", "suspend", "annul", "void")
+_ISO = re.compile(
+    r"(?P<day>\d{4}-\d{2}-\d{2})(?:[T ](?P<time>\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?"
+    r"(?P<offset>Z|[+-]\d{2}:?\d{2})?)?"
+)
+
+
+def _scripts(raw: bytes) -> Iterator[object]:
+    """JSON-LD and framework JSON embedded in an HTML page."""
+    soup = BeautifulSoup(raw, "html.parser")
+    for script in soup.find_all("script"):
+        kind = str(script.get("type") or "").lower()
+        if kind not in {"application/ld+json", "application/json"} and script.get("id") != (
+            "__NEXT_DATA__"
+        ):
+            continue
+        try:
+            yield json.loads(script.string or "")
+        except (json.JSONDecodeError, RecursionError):
+            continue
+
+
+def json_documents(raw: bytes) -> Iterator[object]:
+    """The JSON a resource carries: the whole body, or the documents embedded in HTML."""
+    text = raw.lstrip()[:1]
+    if text in {b"{", b"["}:
+        try:
+            yield json.loads(raw)
+            return
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+            pass
+    yield from _scripts(raw)
+
+
+def _walk(document: object) -> Iterator[dict[str, Any]]:
+    stack: list[tuple[object, int]] = [(document, 0)]
+    seen = 0
+    while stack and seen < MAX_JSON_NODES:
+        node, depth = stack.pop()
+        seen += 1
+        if depth > MAX_JSON_DEPTH:
+            continue
+        if isinstance(node, dict):
+            yield node
+            stack.extend((value, depth + 1) for value in reversed(list(node.values())))
+        elif isinstance(node, list):
+            stack.extend((value, depth + 1) for value in reversed(node))
+
+
+def _first(node: Mapping[str, Any], keys: tuple[str, ...]) -> Any:
+    for key in keys:
+        if node.get(key) not in (None, "", [], {}):
+            return node[key]
+    return None
+
+
+def _team_name(value: object) -> str | None:
+    if isinstance(value, dict):
+        value = _first(value, _NAME_KEYS)
+        if isinstance(value, dict):
+            value = _first(value, _NAME_KEYS)
+    if not isinstance(value, str):
+        return None
+    name = clean(value)[:MAX_CELL_CHARS]
+    # Placeholders such as "#fff", "TBD" or "Winner of match 3" are not teams.
+    if len(name) < 2 or not re.search(r"[^\W\d_]{2}", name) or name.casefold() in {"tbd", "tba"}:
+        return None
+    return name
+
+
+def _status(node: Mapping[str, Any]) -> str:
+    value = _first(node, _STATUS_KEYS)
+    if isinstance(value, dict):
+        value = _first(value, ("type", "name", "code", "short", "long", "description"))
+    return str(value or "").rsplit("/", 1)[-1].casefold()
+
+
+def _whole(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and 0 <= value < 100:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"\d{1,2}", value.strip()):
+        return int(value)
+    return None
+
+
+def _goals(node: Mapping[str, Any], home: object, away: object) -> tuple[int, int] | None:
+    for home_key, away_key in _SCORE_PAIRS:
+        pair = _whole(node.get(home_key)), _whole(node.get(away_key))
+        if pair[0] is not None and pair[1] is not None:
+            return pair[0], pair[1]
+    score = node.get("score")
+    if isinstance(score, dict):
+        score = score.get("fullTime") or score.get("ft") or score
+        if isinstance(score, dict):
+            pair = _whole(score.get("home")), _whole(score.get("away"))
+            if pair[0] is not None and pair[1] is not None:
+                return pair[0], pair[1]
+    if isinstance(home, dict) and isinstance(away, dict):
+        for key in ("score", "goals"):
+            pair = _whole(home.get(key)), _whole(away.get(key))
+            if pair[0] is not None and pair[1] is not None:
+                return pair[0], pair[1]
+    return None
+
+
+def _structured_match(node: Mapping[str, Any]) -> Match | None:
+    home_value, away_value = _first(node, _HOME_KEYS), _first(node, _AWAY_KEYS)
+    home, away = _team_name(home_value), _team_name(away_value)
+    moment = _first(node, _DATE_KEYS)
+    found = _ISO.match(moment.strip()) if isinstance(moment, str) else None
+    if home is None or away is None or found is None or home.casefold() == away.casefold():
+        return None
+    status = _status(node)
+    if any(marker in status for marker in _NOT_HELD):
+        return None
+    native = _first(node, _ID_KEYS)
+    native_id = clean(str(native))[:120] if isinstance(native, str | int) else None
+    goals = _goals(node, home_value, away_value)
+    finished = status.replace(" ", "") in _FINISHED or node.get("isFinished") is True
+    time_text = found["time"] and found["time"] + (found["offset"] or "")
+    round_value = _first(node, _ROUND_KEYS)
+    day = date.fromisoformat(found["day"])
+    return Match(
+        key=f"match:{native_id}" if native_id else f"match:{day}/{home}/{away}",
+        day=day,
+        local_time=time_text or None,
+        home=home,
+        away=away,
+        goals=goals if finished else None,
+        native_id=native_id,
+        round=clean(str(round_value))[:80] if isinstance(round_value, str | int) else None,
+    )
+
+
+def structured_matches(score_basis: ScoreBasis) -> Callable[[ObservationCollector, object], None]:
+    def normalize(output: ObservationCollector, payload: object) -> None:
+        if not isinstance(payload, bytes):
+            raise ValueError("Structured extraction requires source bytes")
+        emitted: set[str] = set()
+        for document in json_documents(payload):
+            for node in _walk(document):
+                match = _structured_match(node)
+                if match is None or match.key in emitted or len(emitted) >= MAX_ROWS:
+                    continue
+                emitted.add(match.key)
+                with output.record(match.key):
+                    emit(output, match, score_basis)
 
     return normalize

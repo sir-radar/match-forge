@@ -1,9 +1,17 @@
-"""Repair guidance derived from an inspected official-source page."""
+"""Repair guidance and automatic repair derived from inspected official-source pages.
+
+Pages are synthetic and layout-faithful; no publisher bytes are copied here.
+"""
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime, timedelta
+
+from football.contracts.observations_v2 import FixtureObservationV2, ResultObservationV2
 from football.product import official_source_repair as repair
 from football.product.external_source_http import Page
+from football.product.official_sources import ADAPTERS, ParseOptions
 
 
 def _page(url: str, raw: bytes, content_type: str = "text/html") -> Page:
@@ -57,3 +65,209 @@ def test_a_news_page_gets_a_specific_task_with_candidates() -> None:
     task = repair.development_task(page, repair.tables_summary(page), candidates, "b" * 64, False)
     assert "announcement" in task["body"] and "https://fa.org/wnl/" in task["body"]
     assert repair.tables_summary(_page("https://fa.org/x.json", b"{}", "application/json")) == []
+
+
+# A Danish association results page: weekday-prefixed dates, a section row and a
+# hidden summary cell after the mapped columns.
+RESULTS_HTML = """<html><body>
+<table><tr><th>Pos</th><th>Hold</th><th>K</th><th>Point</th></tr>
+<tr><td>1</td><td>Alfa IF</td><td>3</td><td>9</td></tr></table>
+<table>
+<tr><th></th><th>Kampnr</th><th>Dato</th><th>Tid</th><th>Hjemme</th><th>Ude</th><th>Resultat</th></tr>
+<tr><td>Runde 2</td></tr>
+<tr><td></td><td>101</td><td>ons. 09-09 2030</td><td>17:00</td><td>Alfa IF</td><td>Beta BK</td>
+    <td>0 - 7</td><td>09. sep. Alfa IF 0 Beta BK 7</td></tr>
+<tr><td></td><td>102</td><td>tor. 10-09 2030</td><td>18:00</td><td>Gamma FC</td><td>Delta</td>
+    <td>2 - 2</td><td>10. sep. Gamma FC 2 Delta 2</td></tr>
+<tr><td></td><td>103</td><td>lør. 20-02 2031</td><td>15:00</td><td>Delta</td><td>Alfa IF</td>
+    <td></td><td>20. feb. Delta Alfa IF</td></tr>
+</table></body></html>""".encode()
+
+
+def _parse(code: str, raw: bytes, settings: object = None):  # type: ignore[no-untyped-def]
+    return ADAPTERS[code].parse(
+        raw,
+        publisher="example",
+        competition=None,
+        season=None,
+        kickoff_timezone=None,
+        options=ParseOptions(settings, "https://example.org/x", "REGULATION_90"),  # type: ignore[arg-type]
+    )
+
+
+def _of(result, kind):  # type: ignore[no-untyped-def]
+    return [item for item in result.observations if isinstance(item, kind)]
+
+
+def test_results_table_mapping_is_inferred_from_headers_and_dates() -> None:
+    [settings] = repair.infer_table_settings(RESULTS_HTML, pdf=False)
+    assert settings == {
+        "version": 1,
+        "columns": {
+            "match_id": "Kampnr",
+            "date": "Dato",
+            "time": "Tid",
+            "home": "Hjemme",
+            "away": "Ude",
+            "score": "Resultat",
+        },
+        "date_formats": ["%d-%m %Y"],
+        "table_index": 1,
+    }
+    result = _parse("HTML_RESULTS_TABLE", RESULTS_HTML, settings)
+    fixtures = _of(result, FixtureObservationV2)
+    assert [(item.kickoff_at.date().isoformat(), item.status) for item in fixtures] == [
+        ("2030-09-09", "FINISHED"),
+        ("2030-09-10", "FINISHED"),
+        ("2031-02-20", "SCHEDULED"),
+    ]
+    assert [(r.home_goals, r.away_goals) for r in _of(result, ResultObservationV2)] == [
+        (0, 7),
+        (2, 2),
+    ]
+
+
+def test_ambiguous_or_standings_tables_get_no_mapping() -> None:
+    # Every day is 12 or less: day/month and month/day read the cells differently.
+    ambiguous = (
+        b"<table><tr><th>Date</th><th>Home</th><th>Away</th><th>Score</th></tr>"
+        b"<tr><td>03/04/2030</td><td>A1</td><td>B1</td><td>1-0</td></tr>"
+        b"<tr><td>05/06/2030</td><td>B1</td><td>A1</td><td>1-1</td></tr></table>"
+    )
+    assert repair.infer_table_settings(ambiguous, pdf=False) == []
+    standings = b"<table><tr><th>Team</th><th>P</th><th>W</th><th>Pts</th></tr></table>"
+    assert repair.infer_table_settings(standings, pdf=False) == []
+
+
+def _ld(event: dict[str, object]) -> bytes:
+    return b'<html><script type="application/ld+json">' + json.dumps(event).encode() + b"</script>"
+
+
+def test_structured_events_keep_exact_offsets_and_only_finished_scores() -> None:
+    page = _ld(
+        {
+            "@context": "https://schema.org",
+            "@type": "SportsEvent",
+            "url": "https://example.org/m/1",
+            "startDate": "2030-11-20T19:30:00+0000",
+            "homeTeam": {"@type": "SportsTeam", "name": "Alpha FC"},
+            "awayTeam": {"@type": "SportsTeam", "name": "Beta FC"},
+            "eventStatus": "https://schema.org/EventScheduled",
+        }
+    )
+    result = _parse("STRUCTURED_MATCH_DATA", page)
+    [fixture] = _of(result, FixtureObservationV2)
+    assert fixture.kickoff_precision == "EXACT"
+    assert fixture.kickoff_at == datetime(2030, 11, 20, 19, 30, tzinfo=UTC)
+    assert _of(result, ResultObservationV2) == []
+
+    feed = json.dumps(
+        {
+            "kit": {"home": "#ffffff", "away": "#000000"},
+            "matches": [
+                {
+                    "id": 1,
+                    "date": "2030-08-01",
+                    "homeTeam": "Alpha",
+                    "awayTeam": "Beta",
+                    "status": "FINISHED",
+                    "score": {"fullTime": {"home": 2, "away": 1}},
+                },
+                {
+                    "id": 2,
+                    "date": "2030-08-02",
+                    "homeTeam": "Gamma",
+                    "awayTeam": "Delta",
+                    "status": "IN_PLAY",
+                    "homeScore": 1,
+                    "awayScore": 0,
+                },
+                {
+                    "id": 3,
+                    "date": "2030-08-03",
+                    "homeTeam": "Beta",
+                    "awayTeam": "Alpha",
+                    "status": "POSTPONED",
+                },
+            ],
+        }
+    ).encode()
+    result = _parse("STRUCTURED_MATCH_DATA", feed)
+    assert sorted(item.status for item in _of(result, FixtureObservationV2)) == [
+        "FINISHED",
+        "SCHEDULED",
+    ]
+    [final] = _of(result, ResultObservationV2)
+    assert (final.home_goals, final.away_goals) == (2, 1)
+
+
+def test_followed_links_rank_fixture_lists_and_reject_other_genders_and_hosts() -> None:
+    scope = {"name": "Example Premier League", "scope_code": "premier", "gender": "MEN"}
+    page = b"""<html>
+      <a href="/news/2030/preview-of-matchday-3">Preview</a>
+      <a href="/premier-league/fixtures-results">Fixtures &amp; results</a>
+      <a href="/womens-league/fixtures">Women's fixtures</a>
+      <a href="https://other.example.com/fixtures">Elsewhere</a>
+      <a href="/shop">Shop</a>
+      <script>fetch("https://api.example.org/v1/schedule?season=2030")</script>
+    </html>"""
+    links = repair.follow_links(scope, "https://example.org/", page, "example.org", 6)
+    assert [link.url for link in links] == [
+        "https://example.org/premier-league/fixtures-results",
+        "https://api.example.org/v1/schedule?season=2030",
+    ]
+
+
+def test_competition_gender_and_age_must_agree_with_the_scope() -> None:
+    women = {"name": "Women's National League", "gender": "WOMEN", "age_category": "SENIOR"}
+    men = {"name": "Premier League", "gender": "MEN", "age_category": "SENIOR"}
+    under20 = {"name": "Paraense Under-20", "gender": "MEN", "age_category": "U20"}
+    assert repair.compatible(women, "Frauen Bundesliga")
+    assert repair.compatible(women, "Liga F")
+    assert not repair.compatible(women, "Bundesliga")
+    assert not repair.compatible(men, "FA WSL")
+    assert not repair.compatible(men, "Primera División U19")
+    assert repair.compatible(under20, "Campeonato Paraense U20")
+    assert not repair.compatible(under20, "Campeonato Paraense")
+    # Links are only penalised when they name another group explicitly.
+    assert repair.conflicts(men, "/a-league-women/fixtures")
+    assert not repair.conflicts(under20, "/paraense/tabela")
+
+
+def test_team_keys_ignore_club_affixes() -> None:
+    assert repair.same_team(repair.team_key("FC Midtjylland"), repair.team_key("Midtjylland"))
+    assert not repair.same_team(repair.team_key("Real Madrid"), repair.team_key("Atlético Madrid"))
+
+
+def test_unchanged_failures_back_off_to_a_week() -> None:
+    now = datetime(2030, 1, 1, tzinfo=UTC)
+    assert repair.next_attempt(1, now) - now == timedelta(hours=6)
+    assert repair.next_attempt(3, now) - now == timedelta(hours=24)
+    assert repair.next_attempt(20, now) - now == timedelta(days=7)
+    assert len(repair.engine_digest()) == 64
+
+
+def test_competition_division_must_agree_with_the_scope() -> None:
+    second = {"name": "2. Bundesliga", "scope_code": "second_bundesliga", "gender": "MEN"}
+    top = {"name": "Bundesliga", "scope_code": "bundesliga", "gender": "MEN"}
+    segunda = {"name": "LaLiga Hypermotion", "scope_code": "segunda", "gender": "MEN"}
+    assert repair.compatible(second, "2. Bundesliga")
+    assert not repair.compatible(second, "Bundesliga")
+    assert not repair.compatible(top, "2. Bundesliga")
+    assert repair.compatible(top, "Bundesliga")
+    assert not repair.compatible(segunda, "La Liga")
+    assert repair.compatible(segunda, "Segunda División")
+
+
+def test_scheduler_hashes_the_same_engine_files() -> None:
+    import re
+    from pathlib import Path
+
+    schedule = Path(repair.__file__).resolve().parents[5] / (
+        "go/api/internal/app/official_source_schedule.go"
+    )
+    block = re.search(
+        r"officialRepairEngineFiles = \[\]string\{(.*?)\}", schedule.read_text(), re.S
+    )
+    assert block is not None
+    assert tuple(re.findall(r'"([^"]+)"', block[1])) == repair._ENGINE_FILES
