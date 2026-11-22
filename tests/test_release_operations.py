@@ -181,3 +181,93 @@ def test_retained_backup_requires_isolated_restore_and_identity() -> None:
             },
             {"name": "football"},
         )
+
+
+class StubAgent:
+    """Just what Worker.run_next and execute read from the agent."""
+
+    def __init__(self, tmp_path: Path, state: dict[str, Any]) -> None:
+        self.state = state
+        releases = tmp_path / "releases"
+        (releases / ("a" * 40)).mkdir(parents=True)
+        (releases / "current").symlink_to(releases / ("a" * 40))
+        self.config = type(
+            "Config",
+            (),
+            {
+                "releases_root": releases,
+                "runtime_env": tmp_path / "config/runtime.env",
+                "state_dir": tmp_path / "state",
+            },
+        )()
+        self.clock = lambda: NOW
+
+    def release_dir(self, sha: str) -> Path:
+        return Path(self.config.releases_root / sha).resolve()
+
+    def load(self) -> dict[str, Any]:
+        return self.state
+
+    def probe_all(self, sha: str, release_id: str) -> dict[str, Any]:
+        return {"api": {}, "web": {}}
+
+
+def stub_worker(tmp_path: Path, state: dict[str, Any]) -> Worker:
+    return Worker(StubAgent(tmp_path, state), {})  # type: ignore[arg-type]
+
+
+def serving_state(*operations_: dict[str, Any], releases: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "running": {"sha": "a" * 40, "release_id": "r1", "verified": True},
+        "releases": releases,
+        "operations": {op["id"]: op for op in operations_},
+        "operation_activation": {
+            op["id"]: {"serving_sha": "a" * 40, "cutoff": NOW.isoformat()} for op in operations_
+        },
+        "operation_progress": {},
+    }
+
+
+def test_conflicting_cutover_reports_waiting_instead_of_a_silent_pending(
+    tmp_path: Path,
+) -> None:
+    started = ledger_operation(id="started")
+    fresh = ledger_operation(id="fresh")
+    cutover = {"state": "DEPLOYING", "step": "DEPLOY", "operation_conflict": True}
+    worker = stub_worker(tmp_path, serving_state(started, fresh, releases=[cutover]))
+    worker.save("started", {"status": "RETRY_SCHEDULED", "retry_attempts": 1})
+    worker.run_next(worker.agent.load())
+    assert operations.read_status(worker.directory, "fresh")["status"] == "WAITING_FOR_CUTOVER"
+    # Work already under way keeps its own checkpoint.
+    assert operations.read_status(worker.directory, "started")["status"] == "RETRY_SCHEDULED"
+
+
+class FakeConnection:
+    def __enter__(self) -> FakeConnection:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+
+@pytest.mark.parametrize(
+    ("classification", "status"), [("AUTOMATIC", "COMPLETED"), ("MANUAL", "BLOCKED")]
+)
+def test_ledger_check_completes_only_verification_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, classification: str, status: str
+) -> None:
+    """A verified migration never marks declared manual data work (#396) as done."""
+    from scripts import release_operation_worker as module
+
+    operation = ledger_operation(id="cases", classification=classification)
+    worker = stub_worker(tmp_path, serving_state(operation, releases=[]))
+    monkeypatch.setattr(worker, "check_migrations", lambda running, op: None)
+    monkeypatch.setattr(worker, "connect", lambda **_: FakeConnection())
+    monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
+    worker.run_next(worker.agent.load())
+    progress = operations.read_status(worker.directory, "cases")
+    assert progress["status"] == status
+    if classification == "MANUAL":
+        assert progress["migrations_verified_at"]
+        assert "stays open" in progress["reason"]
+        assert "completed_at" not in progress

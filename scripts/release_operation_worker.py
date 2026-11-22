@@ -118,10 +118,25 @@ class Worker:
         ):
             return
         self.agent.state = state
-        if self.defer_to_cutover(state):
-            return
         definitions = state.get("operations", {})
         previous = state.get("operation_progress", {})
+        if self.defer_to_cutover(state):
+            # Say why activated work has not started instead of a silent PENDING.
+            # Started operations keep their own checkpoint status.
+            for key in definitions:
+                if (
+                    key in state.get("operation_activation", {})
+                    and not (self.directory / "operation-status" / f"{key}.json").exists()
+                ):
+                    self.save(
+                        key,
+                        {
+                            "status": "WAITING_FOR_CUTOVER",
+                            "reason": "A release that conflicts with post-deployment"
+                            " operations is cutting over; the worker resumes after it.",
+                        },
+                    )
+            return
         candidates = sorted(
             definitions, key=lambda key: previous.get(key, {}).get("updated_at", "")
         )
@@ -360,7 +375,14 @@ class Worker:
                 running,
                 "Manual verification confirmed against the operating ledger.",
             )
-        progress.update(status="BLOCKED", reason="Waiting for the operator's verification receipt.")
+        # The ledger check is all this handler can prove. The declared manual
+        # work (the operation's purpose) is not done by it, so it stays open.
+        progress.update(
+            status="BLOCKED",
+            migrations_verified_at=iso(self.now()),
+            reason="Migrations verified. The declared manual work is not done by this"
+            " handler and stays open until it is carried out and confirmed.",
+        )
         self.save(key, progress)
         return False
 
