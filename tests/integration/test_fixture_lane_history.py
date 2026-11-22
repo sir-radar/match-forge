@@ -321,9 +321,11 @@ def test_requalification_reconciles_overdue_fixtures_only_from_later_terminal_ev
     assert outcome["STORED_ROW_NEWER_THAN_RETAINED_EVIDENCE"] == 1
     assert state["reconciliation"]["applied_by_snapshot_kind"] == {"recovery": 2}
     assert state["qualified_by_snapshot_kind"].get("recovery") == 1
-    # The dry run is one rolled-back transaction, so its counts match the real run.
-    assert dry["qualified"] == state["qualified"]
+    # Each dry-run step is rolled back on its own (it must not hold the identity
+    # lock for the whole run), so a step does not see what earlier ones would
+    # have written: the fixture the reconciliation finishes is not yet qualified.
     assert dry["reconciliation"]["outcome"] == outcome
+    assert dry["qualified"] == state["qualified"] - 1
     with psycopg.connect(database) as connection:
         assert _states(connection, league) == [
             (str(league + 10), "FINISHED", 2, 0, True),
