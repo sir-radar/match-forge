@@ -101,4 +101,5 @@ critical tests/integration/test_migration_20261121221522.py
 critical tests/integration/test_migration_20261122004939.py
 critical tests/integration/test_migration_20261122010141.py
 critical tests/integration/test_migration_20261122024430.py
+critical tests/integration/test_migration_20261122184926.py
 feature tests/integration/test_official_sources.py
