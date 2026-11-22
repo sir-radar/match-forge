@@ -26,3 +26,20 @@ it("shows a disputed result's claims and offers only the decisions the backend a
   expect(screen.getByText("Approve verified official result", { selector: "strong" }).closest("li")).toHaveTextContent("checksummed citation");
   expect(screen.getByText(/Automatic correction is paused/, { selector: "li" })).toBeInTheDocument();
 });
+
+it("shows which fixture serves a duplicated match and why the others are held", () => {
+  const key = "fixture_record:ec672aa9-6909-5c39-bee3-eec7641dc09d";
+  const guidance = { problem: "Provisional fixture identity.", owner: "Fixture identity", recommended: null, actions: [], missing_evidence: [], blockers: [], auto_recoverable: true, approval_required: false, expected_impact: "", downstream: "" };
+  const same_event = {
+    status: "AUTO_RESOLVED", representative_fixture_id: "766e331f", reasons: [],
+    members: [
+      { fixture_id: "766e331f", home: "Parma", away: "AS Roma", providers: ["fotmob"] },
+      { fixture_id: "ec672aa9", home: "Parma", away: "Roma", providers: ["pitchapi"] },
+    ],
+  };
+  render(<CaseReview caseKey={key} go={() => undefined} onApplied={() => undefined} detail={{ ok: true, fetchedAt: "", data: { case_key: key, status: "PROVISIONAL", evidence_version: "b".repeat(64), guidance, same_event } }} />);
+  expect(screen.getByText("Same match")).toBeInTheDocument();
+  expect(screen.getByText(/Auto resolved · 2 fixtures/)).toBeInTheDocument();
+  expect(screen.getByText(/Parma vs AS Roma · fotmob · served/)).toBeInTheDocument();
+  expect(screen.getByText(/Parma vs Roma · pitchapi/)).not.toHaveTextContent("served");
+});
