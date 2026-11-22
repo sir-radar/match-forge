@@ -139,7 +139,7 @@ func TestResolutionBatchRequiresOwnerAndBoundedRequests(t *testing.T) {
 func TestResolutionBatchRejectsOverflow(t *testing.T) {
 	runner := &resolutionStub{}
 	application := newAdminTestApp(runner)
-	request := localAdminTestRequest("POST", "/v1/admin/resolution/batch-preview", strings.NewReader(`{"requests":[`+strings.Repeat(`{},`, 20)+`{}]}`))
+	request := localAdminTestRequest("POST", "/v1/admin/resolution/batch-preview", strings.NewReader(`{"requests":[`+strings.Repeat(`{},`, 100)+`{}]}`))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	application.Handler().ServeHTTP(response, request)

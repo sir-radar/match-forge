@@ -183,6 +183,7 @@ def item_summary(view: str, item: dict[str, Any]) -> dict[str, str]:
         step = {
             "NEEDS_REVIEW": "Review prediction fixture",
             "UNMATCHED": "Re-run fixture matching",
+            "CONTEXTUAL_MATCH": "Confirm suggested fixture",
         }.get(str(status), "Check association")
         return {"problem": humanize(reason), "next_step": step}
     if kind == "fixture":

@@ -8,6 +8,12 @@ export type RecordValue = Record<string, unknown>;
 export type Decision = { case_key: string; action: string; reason: string; candidate?: Record<string, string>; evidence_version?: string; request_id?: string; approved?: boolean };
 export type Preview = { case_key: string; action: string; detail: RecordValue; candidate: Record<string, string>; reason: string; allowed: boolean; evidence_version: string; qualification: RecordValue };
 export type CaseItem = RecordValue & { case_key: string; status: string; problem: string; next_step: string };
+export type BulkCategory = "CONTEXTUAL_MATCH" | "NEEDS_REVIEW";
+export type BulkOutcome = "READY" | "APPROVED" | "ALREADY_RESOLVED" | "NEEDS_INDIVIDUAL_REVIEW" | "FAILED";
+export type BulkCandidate = { home_team: string; away_team: string; competition: string; kickoff_at: string; identity_status: string; date_relation: string | null; competition_relation: string | null; orientation: string | null };
+// The one association a bulk approval may confirm for an external case, from the backend.
+export type BulkProposal = { category: BulkCategory | null; eligible: boolean; outcome: BulkOutcome; blocker: string | null; explanation: string | null; fixture_id: string | null; review_reason: string | null; candidate: BulkCandidate | null; candidate_count: number };
+export type BatchOutcome = { case_key: string; status: "SUCCEEDED" | "BLOCKED"; outcome: BulkOutcome; error?: string };
 export type ResolutionPage = { items: CaseItem[]; page: number; page_size: number; total: number; counts: Record<string, number>; groups: RecordValue[]; scope?: string; blockers?: string[] };
 export type ActionOption = { value: Record<string, string>; label: string; basis: string };
 export type GuidedAction = { action: string; label: string; effect: string; eligible: boolean; blocked_reason: string | null; approval_required: boolean; options?: ActionOption[]; fields?: string[] };
@@ -41,6 +47,40 @@ function integer(value: unknown): number {
 function digest(value: unknown): string {
   if (typeof value !== "string" || !/^[a-f0-9]{64}$/.test(value)) fail("invalid evidence version");
   return value;
+}
+
+const OUTCOMES: readonly BulkOutcome[] = ["READY", "APPROVED", "ALREADY_RESOLVED", "NEEDS_INDIVIDUAL_REVIEW", "FAILED"];
+function nullableText(value: unknown, name: string): string | null {
+  if (value === null || value === undefined) return null;
+  return string(value, name);
+}
+
+/** The listed case's bulk proposal, or null when the case has none. */
+export function bulkProposal(item: CaseItem): BulkProposal | null {
+  if (item.bulk === undefined) return null;
+  const data = record(item.bulk);
+  const category = data.category === null ? null : string(data.category, "bulk category");
+  if (category !== null && category !== "CONTEXTUAL_MATCH" && category !== "NEEDS_REVIEW") fail("invalid bulk category");
+  if (typeof data.eligible !== "boolean" || !OUTCOMES.includes(data.outcome as BulkOutcome)) fail("invalid bulk proposal");
+  const candidate = data.candidate === null ? null : record(data.candidate);
+  const fixture = nullableText(data.fixture_id, "proposed fixture");
+  if (data.eligible && (!fixture || !candidate || category === null)) fail("eligible proposal without a fixture");
+  return {
+    category: category as BulkCategory | null, eligible: data.eligible, outcome: data.outcome as BulkOutcome,
+    blocker: nullableText(data.blocker, "blocker"), explanation: nullableText(data.explanation, "explanation"),
+    fixture_id: fixture, review_reason: nullableText(data.review_reason, "review reason"), candidate_count: integer(data.candidate_count),
+    candidate: candidate && {
+      home_team: text(candidate.home_team), away_team: text(candidate.away_team), competition: text(candidate.competition),
+      kickoff_at: string(candidate.kickoff_at, "candidate kickoff"), identity_status: text(candidate.identity_status),
+      date_relation: nullableText(candidate.date_relation, "date relation"), competition_relation: nullableText(candidate.competition_relation, "competition relation"),
+      orientation: nullableText(candidate.orientation, "orientation"),
+    },
+  };
+}
+function outcome(value: unknown, fallback: BulkOutcome): BulkOutcome {
+  if (value === undefined) return fallback;
+  if (!OUTCOMES.includes(value as BulkOutcome)) fail("invalid batch outcome");
+  return value as BulkOutcome;
 }
 
 export function parseResolutionPage(value: unknown): ResolutionPage {
@@ -122,10 +162,10 @@ function batchItems(value: unknown, decisions: Decision[]): RecordValue[] {
   return items;
 }
 function parseBatchPreview(value: unknown, decisions: Decision[]) {
-  const previews: Preview[] = [], errors: { case_key: string; error: string }[] = [];
+  const previews: Preview[] = [], errors: { case_key: string; error: string; outcome: BulkOutcome }[] = [];
   for (const item of batchItems(value, decisions)) {
     if (item.status === "PREVIEWED") previews.push(bindPreview(item.preview, decisions.find((decision) => decision.case_key === item.case_key)!));
-    else if (item.status === "BLOCKED" && typeof item.error === "string") errors.push({ case_key: String(item.case_key), error: item.error });
+    else if (item.status === "BLOCKED" && typeof item.error === "string") errors.push({ case_key: String(item.case_key), error: item.error, outcome: outcome(item.outcome, "FAILED") });
     else fail("invalid batch preview result");
   }
   return { previews, errors };
@@ -143,7 +183,15 @@ function parseBatchResult(value: unknown, decisions: Decision[]) {
     if (item.status === "SUCCEEDED") parseDecisionEvent(item.event, decisions.find((decision) => decision.case_key === item.case_key)!);
     else if (typeof item.error !== "string") fail("invalid blocked result");
   }
-  return { items };
+  const outcomes: BatchOutcome[] = items.map((item) => {
+    const succeeded = item.status === "SUCCEEDED";
+    const result = outcome(item.outcome, succeeded ? "APPROVED" : "FAILED");
+    // An already-associated record is reported, not failed, whether or not it was rechecked.
+    const valid = succeeded ? result === "APPROVED" || result === "ALREADY_RESOLVED" : result !== "APPROVED" && result !== "READY";
+    if (!valid) fail("batch outcome contradicts its status");
+    return { case_key: String(item.case_key), status: succeeded ? "SUCCEEDED" : "BLOCKED", outcome: result, error: typeof item.error === "string" ? item.error : undefined };
+  });
+  return { items, outcomes };
 }
 const BRIDGE = "/admin/api";
 

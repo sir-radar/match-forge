@@ -237,6 +237,11 @@ def test_intact_files_and_parity_rechecks():
         (
             "external",
             {"kind": "external_prediction", "status": "CONTEXTUAL_MATCH"},
+            "Confirm suggested fixture",
+        ),
+        (
+            "external",
+            {"kind": "external_prediction", "status": "REVIEWED_MATCH"},
             "Check association",
         ),
         ("fixtures", {"kind": "fixture", "status": "BLOCKED"}, "Inspect history qualification"),
