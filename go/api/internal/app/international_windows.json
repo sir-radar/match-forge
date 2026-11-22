@@ -1,0 +1,34 @@
+{
+  "calendar_version": "2026-11-22",
+  "scope": "SENIOR_MEN",
+  "source": {
+    "publisher": "FIFA",
+    "title": "Men's International Match Calendar 2023-2030",
+    "url": "https://inside.fifa.com/tournament-organisation/international-match-calendars?tab=Men%27s",
+    "published_updated_on": "2026-04-29",
+    "checked_on": "2026-11-22"
+  },
+  "horizon_end": "2030-12-31",
+  "windows": [
+    {"id": "fifa-men-imw-2026-03", "starts_on": "2026-03-23", "ends_on": "2026-03-31"},
+    {"id": "fifa-men-imw-2026-06", "starts_on": "2026-06-01", "ends_on": "2026-06-09"},
+    {"id": "fifa-men-imw-2026-09", "starts_on": "2026-09-21", "ends_on": "2026-10-06"},
+    {"id": "fifa-men-imw-2026-11", "starts_on": "2026-11-09", "ends_on": "2026-11-17"},
+    {"id": "fifa-men-imw-2027-03", "starts_on": "2027-03-22", "ends_on": "2027-03-30"},
+    {"id": "fifa-men-imw-2027-06", "starts_on": "2027-06-07", "ends_on": "2027-06-15"},
+    {"id": "fifa-men-imw-2027-09", "starts_on": "2027-09-20", "ends_on": "2027-10-05"},
+    {"id": "fifa-men-imw-2027-11", "starts_on": "2027-11-08", "ends_on": "2027-11-16"},
+    {"id": "fifa-men-imw-2028-03", "starts_on": "2028-03-20", "ends_on": "2028-03-28"},
+    {"id": "fifa-men-imw-2028-05", "starts_on": "2028-05-29", "ends_on": "2028-06-06"},
+    {"id": "fifa-men-imw-2028-09", "starts_on": "2028-09-18", "ends_on": "2028-10-03"},
+    {"id": "fifa-men-imw-2028-11", "starts_on": "2028-11-13", "ends_on": "2028-11-21"},
+    {"id": "fifa-men-imw-2029-03", "starts_on": "2029-03-19", "ends_on": "2029-03-27"},
+    {"id": "fifa-men-imw-2029-06", "starts_on": "2029-06-04", "ends_on": "2029-06-12"},
+    {"id": "fifa-men-imw-2029-09", "starts_on": "2029-09-24", "ends_on": "2029-10-09"},
+    {"id": "fifa-men-imw-2029-11", "starts_on": "2029-11-12", "ends_on": "2029-11-20"},
+    {"id": "fifa-men-imw-2030-03", "starts_on": "2030-03-18", "ends_on": "2030-03-26"},
+    {"id": "fifa-men-imw-2030-06", "starts_on": "2030-06-03", "ends_on": "2030-06-11"},
+    {"id": "fifa-men-imw-2030-09", "starts_on": "2030-09-23", "ends_on": "2030-10-08"},
+    {"id": "fifa-men-imw-2030-11", "starts_on": "2030-11-11", "ends_on": "2030-11-19"}
+  ]
+}

@@ -64,6 +64,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("GET /version", application.version)
 	mux.HandleFunc("GET /v1/competitions", application.listCompetitions)
 	mux.HandleFunc("GET /v1/fixtures", application.listFixtures)
+	mux.HandleFunc("GET /v1/international-break", application.internationalBreak)
 	mux.HandleFunc("GET /v1/fixtures/{fixture_id}/live", application.liveFixture)
 	mux.HandleFunc("GET /v1/fixtures/{fixture_id}/context", application.fixtureContext)
 	mux.HandleFunc("GET /v1/fixtures/{fixture_id}/forecasts", application.forecastHistory)
