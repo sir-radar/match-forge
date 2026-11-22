@@ -384,7 +384,11 @@ const officialScopeColumns = `jsonb_build_object(
 		'last_success_at', last_success.requested_at, 'consecutive_failures', failed.failures,
 		'next_due_at', due.next_due_at, 'active', lane.active,
 		'snapshots', (SELECT count(*) FROM football.official_source_snapshots o
-			WHERE o.publisher_code=s.publisher_code AND o.scope_code=s.scope_code)),
+			WHERE o.publisher_code=s.publisher_code AND o.scope_code=s.scope_code),
+		'latest_acquisition', (SELECT jsonb_build_object('fixtures', o.fixtures, 'results', o.results,
+			'acquired_at', o.acquired_at) FROM football.official_source_snapshots o
+			WHERE o.publisher_code=s.publisher_code AND o.scope_code=s.scope_code
+			ORDER BY o.acquired_at DESC LIMIT 1)),
 	s.status, s.adapter, s.competition_id::text, s.score_basis, s.evidence_urls,
 	s.schedule_interval_hours, s.revision, lane.active`
 
@@ -1361,9 +1365,21 @@ func (store *PostgresProductStore) officialAutomation(ctx context.Context, engin
 		       coalesce(s.inspection->'diagnosis'->>'code', s.reason_code) AS diagnosis
 		FROM football.official_source_scopes s),
 	latest AS (
-		SELECT DISTINCT ON (publisher_code, scope_code) fixtures, results, acquired_at
+		SELECT DISTINCT ON (publisher_code, scope_code) publisher_code, scope_code, fixtures, results, acquired_at
 		FROM football.official_source_snapshots
-		ORDER BY publisher_code, scope_code, acquired_at DESC)
+		ORDER BY publisher_code, scope_code, acquired_at DESC),
+	-- A working scope is verified once it has a snapshot and its latest acquisition succeeded.
+	working AS (
+		SELECT w.publisher_code, w.scope_code, l.fixtures, l.results,
+		       l.publisher_code IS NOT NULL AND coalesce(r.status, 'SUCCEEDED') = 'SUCCEEDED' AS verified
+		FROM scoped w
+		LEFT JOIN latest l USING (publisher_code, scope_code)
+		LEFT JOIN LATERAL (SELECT status FROM football.product_sync_runs r
+			WHERE r.sync_type='OFFICIAL_SOURCES' AND r.parameters->>'source_operation'='sync'
+			  AND r.parameters->>'source'=w.publisher_code AND r.parameters->>'official_scope'=w.scope_code
+			  AND r.status IN ('SUCCEEDED','FAILED','CANCELLED')
+			ORDER BY r.requested_at DESC LIMIT 1) r ON true
+		WHERE w.outcome='WORKING')
 	SELECT jsonb_build_object(
 		'engine', $1::text,
 		'outcomes', coalesce((SELECT jsonb_object_agg(outcome, n) FROM (
@@ -1381,6 +1397,13 @@ func (store *PostgresProductStore) officialAutomation(ctx context.Context, engin
 		'scopes_with_snapshots', (SELECT count(*) FROM latest),
 		'fixtures', (SELECT coalesce(sum(fixtures), 0) FROM latest),
 		'results', (SELECT coalesce(sum(results), 0) FROM latest),
-		'last_acquired_at', (SELECT max(acquired_at) FROM latest))`, engine).Scan(&summary)
+		'last_acquired_at', (SELECT max(acquired_at) FROM latest),
+		'working', jsonb_build_object(
+			'verified', (SELECT count(*) FROM working WHERE verified),
+			'awaiting_acquisition', (SELECT count(*) FROM working WHERE NOT verified),
+			'with_results', (SELECT count(*) FROM working WHERE verified AND results > 0),
+			'fixtures_only', (SELECT count(*) FROM working WHERE verified AND coalesce(results, 0) = 0)),
+		'scheduled_retries', (SELECT count(*) FROM scoped WHERE outcome='EXCEPTION'
+			AND (inspection->>'next_attempt_at')::timestamptz > statement_timestamp()))`, engine).Scan(&summary)
 	return summary, err
 }

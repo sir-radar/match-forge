@@ -20,7 +20,10 @@ describe("official source contract", () => {
         next_attempt_at: "2026-11-22T18:00:00Z", repair_failures: 2, candidate_resource: null }],
       automation: { engine: "e", outcomes: { WORKING: 3, EXCEPTION: 1, LATER: 9 }, exceptions: [{ diagnosis: "ACCESS_DENIED", scopes: 1 }],
         inspected_by_engine: 4, unresolved: 1, next_attempt_at: null, repaired: 3, scopes_with_snapshots: 3,
-        fixtures: 120, results: 80, last_acquired_at: "2026-11-22T12:00:00Z" } });
+        fixtures: 120, results: 80, last_acquired_at: "2026-11-22T12:00:00Z",
+        working: { verified: 2, awaiting_acquisition: 1, with_results: 1, fixtures_only: 1 }, scheduled_retries: 4 } });
+    expect(parsed.automation?.working).toEqual({ verified: 2, awaiting_acquisition: 1, with_results: 1, fixtures_only: 1 });
+    expect(parsed.automation?.scheduled_retries).toBe(4);
     expect(parsed.automation).toMatchObject({ outcomes: { WORKING: 3, EXCEPTION: 1 }, fixtures: 120, results: 80 });
     expect(parsed.scopes[0]).toMatchObject({ outcome: "EXCEPTION", repair_failures: 2, diagnosis: { code: "FIXTURE_ROUTE_CLIENT_RENDERED" } });
     expect(diagnosisText("ACCESS_DENIED")).toMatch(/403/);
