@@ -5,19 +5,29 @@ writer of its own:
 
 1. ``INVENTORY_BEFORE``: count and classify historical gaps (read-only).
 2. ``PLAN``: the owners' own dry runs: history re-qualification in a rolled-back
-   transaction, external settlement in audit-only mode, and the due recovery
-   work per provider. The run proceeds only when every dry run completes.
-3. ``OFFICIAL_REPARSE``: re-extract and reconcile every runnable official
+   transaction, external settlement in audit-only mode, the due recovery work
+   per provider, the same-event identity census (read-only) and the official
+   history windows. The run proceeds only when every dry run completes. A plan
+   made by an earlier dry run is made again when execution starts, so the run
+   acts on, and compares against, the state it finds.
+3. ``IDENTITY_SAME_EVENT``: resolve the fixtures split by an unlinked team that
+   ``fixture_same_event`` classifies AUTO_ELIGIBLE; every other cluster stays
+   for review or a team-merge decision.
+4. ``OFFICIAL_HISTORY``: read every runnable date-windowed official scope back
+   over ``OFFICIAL_HISTORY_DAYS`` in page-safe windows and reconcile each window
+   (``official_sources.acquire_windows``). Scheduled acquisition reads only the
+   window around today, so earlier matches were never reconciled.
+5. ``OFFICIAL_REPARSE``: re-extract and reconcile every runnable official
    scope's retained snapshots. Decisions are recorded; canonical writes stay
    behind the G1/G2 gates in ``official_sources.canonical_writes``.
-4. ``REQUALIFY``: replay retained API-Football responses through reconciliation
+6. ``REQUALIFY``: replay retained API-Football responses through reconciliation
    and qualification (``history_requalification``; checkpointed per snapshot).
-5. ``RESULT_RECOVERY``: run result recovery pass after pass until no provider
+7. ``RESULT_RECOVERY``: run result recovery pass after pass until no provider
    selects a date. Provider windows, quotas and per-fixture backoff stay with
    ``result_recovery``, so dates a provider cannot serve are not requested.
-6. ``EXTERNAL_SETTLEMENT``: re-settle external predictions against recovered
+8. ``EXTERNAL_SETTLEMENT``: re-settle external predictions against recovered
    results (append-only settlement revisions).
-7. ``INVENTORY_AFTER``: the same inventory, for the before/after comparison.
+9. ``INVENTORY_AFTER``: the same inventory, for the before/after comparison.
 
 Each stage's summary is checkpointed in ``football.historical_recovery_runs``;
 an interrupted run resumes at its first unfinished stage. An advisory lock keeps
@@ -29,8 +39,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +53,8 @@ KIND = "COMPREHENSIVE_HISTORY_471"
 STAGES = (
     "INVENTORY_BEFORE",
     "PLAN",
+    "IDENTITY_SAME_EVENT",
+    "OFFICIAL_HISTORY",
     "OFFICIAL_REPARSE",
     "REQUALIFY",
     "RESULT_RECOVERY",
@@ -54,6 +67,9 @@ MAX_RECOVERY_PASSES = 400
 RECOVERY_DATES_PER_PASS = 8
 OVERDUE_GRACE = "6 hours"
 TOP_GROUPS = 25
+# The current and the previous season of a league.
+OFFICIAL_HISTORY_DAYS = 400
+_FIRST_EXECUTED = "IDENTITY_SAME_EVENT"
 
 _GAPS = {
     # Past fixtures that never reached a terminal status.
@@ -81,15 +97,23 @@ def gap_inventory(connection: Connection[Any]) -> dict[str, Any]:
                     FROM football.product_fixtures f WHERE {predicate}"""
             ).fetchone()
             groups = cursor.execute(
-                f"""SELECT c.name AS competition, c.season_label AS season, count(*) AS fixtures,
+                # Competition rows carry one season label for every year, so the
+                # kickoff year stands for the season.
+                f"""SELECT c.name AS competition, c.country,
+                           extract(year FROM f.kickoff_at)::int AS year, count(*) AS fixtures,
                            min(f.kickoff_at)::date AS first, max(f.kickoff_at)::date AS last
                     FROM football.product_fixtures f
                     JOIN football.product_competitions c USING (competition_id)
                     WHERE {predicate}
-                    GROUP BY 1, 2 ORDER BY 3 DESC, 1 LIMIT {TOP_GROUPS}"""
+                    GROUP BY 1, 2, 3 ORDER BY 4 DESC, 1, 3 LIMIT {TOP_GROUPS}"""
             ).fetchall()
             assert totals is not None
+            by_year = cursor.execute(
+                f"""SELECT extract(year FROM kickoff_at)::int AS year, count(*) AS fixtures
+                    FROM football.product_fixtures f WHERE {predicate} GROUP BY 1 ORDER BY 1"""
+            ).fetchall()
             inventory["gaps"][name] = {
+                "by_year": {str(row["year"]): row["fixtures"] for row in by_year},
                 "fixtures": totals["fixtures"],
                 "first": _iso(totals["first"]),
                 "last": _iso(totals["last"]),
@@ -125,6 +149,28 @@ def gap_inventory(connection: Connection[Any]) -> dict[str, Any]:
             """SELECT outcome, count(*) AS decisions FROM football.official_result_decisions
                GROUP BY 1 ORDER BY 2 DESC"""
         ).fetchall()
+        # Official finals that name no MatchForge fixture: matches MatchForge lacks
+        # (or names differently). Distinct official matches, latest decision each.
+        inventory["official_unmatched_matches"] = _scalar(
+            cursor,
+            """SELECT count(*) AS n FROM (
+                 SELECT DISTINCT ON (publisher_code, scope_code, official_match_key) outcome
+                   FROM football.official_result_decisions
+                  ORDER BY publisher_code, scope_code, official_match_key, decided_at DESC) d
+               WHERE outcome IN ('UNMATCHED','AMBIGUOUS')""",
+        )
+        inventory["official_sources"] = cursor.execute(
+            """SELECT s.status, count(*) AS scopes,
+                      count(*) FILTER (WHERE EXISTS (
+                          SELECT 1 FROM football.official_source_snapshots n
+                           WHERE (n.publisher_code, n.scope_code) = (s.publisher_code, s.scope_code)
+                             AND n.results > 0)) AS with_results,
+                      count(*) FILTER (WHERE EXISTS (
+                          SELECT 1 FROM football.official_source_snapshots n
+                           WHERE (n.publisher_code, n.scope_code)
+                                 = (s.publisher_code, s.scope_code))) AS with_snapshots
+                 FROM football.official_source_scopes s GROUP BY 1 ORDER BY 2 DESC"""
+        ).fetchall()
     return inventory
 
 
@@ -150,6 +196,14 @@ class Owners:
     official_reparse: Callable[[Connection[Any]], dict[str, Any]]
     due_recovery: Callable[[Connection[Any]], dict[str, Any]] = field(
         default=lambda connection: _due_recovery(connection)
+    )
+    # (connection, apply) -> same-event census summary
+    same_event: Callable[[Connection[Any], bool], dict[str, Any]] = field(
+        default=lambda _connection, _apply: {"skipped": "not configured"}
+    )
+    # (connection, execute) -> the official history windows planned or read
+    official_history: Callable[[Connection[Any], bool], dict[str, Any]] = field(
+        default=lambda _connection, _execute: {"scopes": 0}
     )
 
 
@@ -225,7 +279,106 @@ def default_owners(database_url: str, data_root: Path) -> Owners:
             }
         return summary
 
-    return Owners(requalify, settle, recover_pass, official_reparse)
+    return Owners(
+        requalify,
+        settle,
+        recover_pass,
+        official_reparse,
+        same_event=lambda connection, apply: same_event(connection, data_root, apply=apply),
+        official_history=lambda connection, execute: official_history_windows(
+            connection, data_root, execute=execute
+        ),
+    )
+
+
+def same_event(connection: Connection[Any], data_root: Path, *, apply: bool) -> dict[str, Any]:
+    """The same-event census (rolled back), or with ``apply`` its AUTO_ELIGIBLE resolutions."""
+    from football.product import fixture_same_event
+
+    report_dir = data_root / "history-recovery"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f")
+    path = report_dir / f"same-event-{'apply' if apply else 'dry-run'}-{stamp}.jsonl"
+    # Applying commits batch by batch (each under the identity locks); the dry run
+    # is rolled back as a whole.
+    with (
+        path.open("x", encoding="utf-8") as output,
+        nullcontext() if apply else connection.transaction(force_rollback=True),
+    ):
+        summary = fixture_same_event.census(
+            connection, output, start=None, end=None, apply=apply, batch_size=200
+        )
+    return {
+        key: summary.get(key)
+        for key in ("classifications", "clusters", "member_rows_written", "mode")
+    } | {"report": str(path.relative_to(data_root))}
+
+
+def official_history_windows(
+    connection: Connection[Any],
+    data_root: Path,
+    *,
+    execute: bool,
+    today: date | None = None,
+    reader: Callable[[str], Any] | None = None,
+) -> dict[str, Any]:
+    """Plan, or read and reconcile, the history of every runnable date-windowed scope."""
+    from football.product import official_source_repair, official_sources
+
+    today = today or datetime.now(UTC).date()
+    begin = today - timedelta(days=OFFICIAL_HISTORY_DAYS)
+    with connection.transaction():
+        rows = connection.execute(
+            """SELECT publisher_code, scope_code, url FROM football.official_source_scopes
+               WHERE status IN ('ADMITTED','ENABLED','PAUSED')
+                 AND coalesce(acquisition_method, '') <> 'BROWSER' ORDER BY 1, 2"""
+        ).fetchall()
+    summary: dict[str, Any] = {
+        "from": begin.isoformat(),
+        "to": today.isoformat(),
+        "scopes": 0,
+        "not_windowed": [],
+        "results": {},
+    }
+    for publisher, scope, url in rows:
+        key = f"{publisher}/{scope}"
+        if official_source_repair.date_window(url) is None:
+            summary["not_windowed"].append(key)
+            continue
+        summary["scopes"] += 1
+        if not execute:
+            days = (today - begin).days + 1
+            summary["results"][key] = {"windows": -(-days // official_sources.MAX_WINDOW_DAYS)}
+            continue
+        try:
+            result = official_sources.acquire_windows(
+                connection,
+                publisher,
+                scope,
+                data_root,
+                begin=begin,
+                end=today,
+                run_id=None,
+                scheduled=False,
+                history=True,
+                **({"reader": reader} if reader else {}),
+            )
+        except (ValueError, OSError) as error:
+            # Each window is its own transaction; a failed scope leaves the others to run.
+            result = {"status": "FAILED", "issue": str(error)[:300]}
+        windows = result.get("windows") or []
+        summary["results"][key] = {
+            "status": result.get("status", "COMPLETED"),
+            "issue": result.get("issue"),
+            "windows": len(windows),
+            "stored": sum(1 for item in windows if "snapshot_id" in item),
+            "new_snapshots": sum(1 for item in windows if item.get("snapshot") == "NEW"),
+            "fixtures": result.get("fixtures"),
+            "results": result.get("results"),
+            "outcomes": (result.get("official_results") or {}).get("outcomes"),
+            "unread_windows": result.get("unread_windows"),
+        }
+    return summary
 
 
 # --- Run ----------------------------------------------------------------------
@@ -286,12 +439,18 @@ def _recover(
         run = _run(connection)
         assert run is not None
     run_id, stages = run["run_id"], dict(run["stages"] or {})
+    if execute and run["status"] == "PLANNED":
+        # The dry run's inventory and plan describe the state when it ran; the
+        # executed run measures and plans again so its before/after compare
+        # against the state it acts on.
+        stages = {}
+        _save(connection, run_id, stages=stages)
     for stage in STAGES:
         if (stages.get(stage) or {}).get("status") == "COMPLETED":
             continue
-        if stage == "OFFICIAL_REPARSE" and not execute:
+        if stage == _FIRST_EXECUTED and not execute:
             return {"status": "PLANNED", "run_id": str(run_id), "plan": _run(connection)["plan"]}  # type: ignore[index]
-        executing = execute and STAGES.index(stage) >= STAGES.index("OFFICIAL_REPARSE")
+        executing = execute and STAGES.index(stage) >= STAGES.index(_FIRST_EXECUTED)
         if executing and run["status"] != "RUNNING":
             _save(
                 connection,
@@ -340,14 +499,27 @@ def _stage(
             "requalification": owners.requalify(True, checkpoint),
             "external_settlement": owners.settle(connection, True),
             "due_recovery": owners.due_recovery(connection),
+            "same_event": owners.same_event(connection, False),
+            "official_history": owners.official_history(connection, False),
         }
         connection.commit()
         if not plan["requalification"].get("complete"):
             raise PlanRefused("The re-qualification dry run did not complete")
         _save(connection, run_id, plan=_json(plan))
-        return {"due_recovery": plan["due_recovery"]}
-    if stage == "OFFICIAL_REPARSE":
-        return owners.official_reparse(connection)
+        return {
+            "due_recovery": plan["due_recovery"],
+            "same_event": plan["same_event"].get("classifications"),
+            "official_history_scopes": plan["official_history"].get("scopes"),
+        }
+    executed = {
+        "IDENTITY_SAME_EVENT": lambda: owners.same_event(connection, True),
+        "OFFICIAL_HISTORY": lambda: owners.official_history(connection, True),
+        "OFFICIAL_REPARSE": lambda: owners.official_reparse(connection),
+    }
+    if stage in executed:
+        result = executed[stage]()
+        connection.commit()
+        return result
     if stage == "REQUALIFY":
         state = owners.requalify(False, checkpoint)
         if not state.get("complete"):

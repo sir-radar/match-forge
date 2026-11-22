@@ -51,9 +51,23 @@ class _Owners:
         self.calls.append("official")
         return {"scopes": 0, "results": {}}
 
+    def same_event(self, _connection: Any, apply: bool) -> dict[str, Any]:
+        self.calls.append("same_event" if apply else "same_event:dry")
+        return {"classifications": {"AUTO_ELIGIBLE": 1}}
+
+    def official_history(self, _connection: Any, execute: bool) -> dict[str, Any]:
+        self.calls.append("history" if execute else "history:plan")
+        return {"scopes": 1}
+
     def bind(self) -> recovery.Owners:
         return recovery.Owners(
-            self.requalify, self.settle, self.recover_pass, self.official_reparse, lambda _c: {}
+            self.requalify,
+            self.settle,
+            self.recover_pass,
+            self.official_reparse,
+            lambda _c: {},
+            self.same_event,
+            self.official_history,
         )
 
 
@@ -63,11 +77,29 @@ def test_planning_runs_only_dry_runs_and_changes_nothing(
     owners = _Owners()
     result = recovery.recover(connection, owners.bind(), tmp_path, execute=False)
     assert result["status"] == "PLANNED"
-    assert owners.calls == ["requalify:dry", "settle:audit"]
+    assert owners.calls == ["requalify:dry", "settle:audit", "same_event:dry", "history:plan"]
     run = recovery._run(connection)
     assert run is not None and run["status"] == "PLANNED"
     assert set(run["stages"]) == {"INVENTORY_BEFORE", "PLAN"}
     assert set(run["inventory_before"]["gaps"]) == set(recovery._GAPS)
+    planned_at = run["stages"]["INVENTORY_BEFORE"]["started_at"]
+
+    # Executing measures and plans again: the before inventory is the state it acts on.
+    owners.calls.clear()
+    done = recovery.recover(connection, owners.bind(), tmp_path, execute=True)
+    assert done["status"] == "COMPLETED"
+    assert owners.calls[:6] == [
+        "requalify:dry",
+        "settle:audit",
+        "same_event:dry",
+        "history:plan",
+        "same_event",
+        "history",
+    ]
+    final = recovery._run(connection)
+    assert final is not None
+    assert final["stages"]["INVENTORY_BEFORE"]["started_at"] != planned_at
+    assert set(final["stages"]) == set(recovery.STAGES)
 
 
 def test_an_interrupted_run_resumes_at_its_unfinished_stage_and_never_repeats(
