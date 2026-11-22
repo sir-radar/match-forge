@@ -1203,9 +1203,11 @@ def rewindow(url: str, begin: date, end: date) -> str:
 
 
 def resource_identity(url: str) -> tuple[str, str, tuple[tuple[str, str], ...]]:
-    """What a resource reads, apart from its date window and page size.
+    """What a resource reads, apart from its date window, season and page size.
 
-    Two scopes whose URLs share it read the same feed, whatever days they ask for.
+    Two scopes whose URLs share it read the same feed, whatever days or season
+    they ask for (the EFL Trophy scope read the Championship feed with an added
+    seasonID, #486).
     """
     from urllib.parse import parse_qsl
 
@@ -1216,6 +1218,7 @@ def resource_identity(url: str) -> tuple[str, str, tuple[tuple[str, str], ...]]:
             for key, value in parse_qsl(parts.query, keep_blank_values=True)
             if not (_DATE_VALUE.match(value) and (_from_key(key) or _to_key(key)))
             and not _size_key(key)
+            and "season" not in _key_words(key)
         )
     )
     return (parts.hostname or "").casefold(), parts.path.rstrip("/"), query
