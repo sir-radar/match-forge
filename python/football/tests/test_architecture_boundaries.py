@@ -165,3 +165,13 @@ def test_unregistered_python_workers_and_go_schedules_fail(tmp_path: Path) -> No
     assert any("worker class RosterSyncWorker" in item for item in violations)
     assert any("test-only worker ProviderSyncWorkerV1" in item for item in violations)
     assert any("Go background schedule" in item for item in violations)
+
+
+def test_the_stale_run_sweep_must_keep_settling_through_the_work_trigger() -> None:
+    from scripts.check_architecture_boundaries import worker_source_contract_violations
+
+    relative = "go/api/internal/app/sync_run_reaper.go"
+    source = (ROOT / relative).read_text(encoding="utf-8")
+    assert worker_source_contract_violations(relative, source) == []
+    detached = source.replace("z_drive_sync_run_work", "a private status update")
+    assert worker_source_contract_violations(relative, detached)

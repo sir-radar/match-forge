@@ -16,6 +16,13 @@ from football.providers.normalization.pipeline import normalize_resource
 
 NOW = datetime(2026, 10, 16, 12, tzinfo=UTC)
 SOURCE = UUID("794637be-a42e-4f7b-a06c-869bf010a4bf")
+_SCOPE_FIELDS = (
+    "provider_schema_version",
+    "fixture_native_id",
+    "competition_native_id",
+    "season_label",
+    "kickoff_timezone",
+)
 
 
 def normalize(
@@ -27,6 +34,10 @@ def normalize(
     **scope: str,
 ) -> NormalizationResult:
     raw = json.dumps(payload).encode()
+    # Only the optional text fields of the context come from a test's scope.
+    assert set(scope) <= set(_SCOPE_FIELDS), (
+        f"Unknown scope fields {set(scope) - set(_SCOPE_FIELDS)}"
+    )
     context = NormalizationContext(
         provenance=ObservationProvenance(
             provider, None, SOURCE, SOURCE, hashlib.sha256(raw).hexdigest()
@@ -41,7 +52,11 @@ def normalize(
             if provider == "pitchapi"
             else "test-resource"
         ),
-        **scope,
+        provider_schema_version=scope.get("provider_schema_version"),
+        fixture_native_id=scope.get("fixture_native_id"),
+        competition_native_id=scope.get("competition_native_id"),
+        season_label=scope.get("season_label"),
+        kickoff_timezone=scope.get("kickoff_timezone"),
     )
     result = normalize_resource(context, resource, raw)
     assert result == normalize_resource(context, resource, raw)
