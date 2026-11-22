@@ -13,6 +13,7 @@ from uuid import UUID
 import psycopg
 import pytest
 from football.product import official_source_discovery as discovery
+from football.product import official_source_lookup as lookup
 from football.product import official_sources as registry
 from football.product.external_source_http import Page, SourceAccessError
 from football.product.official_source_catalog import CATALOG_PATH
@@ -299,7 +300,9 @@ def test_discovery_nominates_grounded_gaps_once(
         "UPDATE football.official_source_scopes SET competition_id=%s WHERE scope_code='premier'",
         (LEAGUE,),
     )
-    summary = discovery.discover(connection, tmp_path, lambda _names: payload)
+    summary = discovery.discover(
+        connection, tmp_path, lambda _names: payload, fetch_action=_no_action, clock=_Clock()
+    )
     assert summary["nominated"] == ["Q900001:Example Cup"]
     row = connection.execute(
         """SELECT p.origin, s.status, s.discovery->>'competition_id', s.evidence_urls
@@ -315,7 +318,9 @@ def test_discovery_nominates_grounded_gaps_once(
         "UPDATE football.official_source_scopes SET status='REJECTED' "
         "WHERE discovery->>'wikidata_competition'='Q900001'"
     )
-    again = discovery.discover(connection, tmp_path, lambda _names: payload)
+    again = discovery.discover(
+        connection, tmp_path, lambda _names: payload, fetch_action=_no_action, clock=_Clock()
+    )
     assert again["nominated"] == []
     assert connection.execute(
         "SELECT count(*) FROM football.official_source_scopes WHERE origin='DISCOVERY'"
@@ -335,35 +340,190 @@ def test_discovery_respects_candidate_limit(
             "orgSite": "https://premier.example.com/",
         },
     )
-    summary = discovery.discover(connection, tmp_path, lambda _names: payload)
+    summary = discovery.discover(
+        connection, tmp_path, lambda _names: payload, fetch_action=_no_action, clock=_Clock()
+    )
     assert len(summary["nominated"]) == 1 and summary["limit_reached"]
 
 
-def test_discovery_keeps_partial_results_when_wikidata_refuses(
-    connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+class _Clock(lookup.Clock):
+    """No waiting: records sleeps and advances a fake monotonic clock."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.slept: list[float] = []
+        self.elapsed = 0.0
+        self.jitter = lambda: 0.0
+        self.monotonic = lambda: self.elapsed
+        self.sleep = self._sleep
+
+    def _sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.elapsed += seconds
+
+
+def _no_action(_params: dict[str, str]) -> bytes:
+    raise AssertionError("the Action API must not be called")
+
+
+def test_discovery_retries_then_defers_failed_names_without_hot_looping(
+    connection: psycopg.Connection[Any], tmp_path: Path
 ) -> None:
     connection.execute(
         "UPDATE football.official_source_scopes SET competition_id=%s WHERE scope_code='premier'",
         (LEAGUE,),
     )
+    calls: list[str] = []
 
-    def refused(_names: list[str]) -> bytes:
-        raise OSError("HTTP Error 429: rate limited")
+    def refused(names: list[str]) -> bytes:
+        calls.append("sparql")
+        raise OSError("connection reset")
 
-    summary = discovery.discover(connection, tmp_path, refused)
-    assert summary["status"] == "FAILED" and "429" in summary["issue"]
-    assert summary["batches_skipped"] == 1 and summary["nominated"] == []
+    def action_refused(_params: dict[str, str]) -> bytes:
+        calls.append("action")
+        raise lookup.LookupRequestError(
+            "RATE_LIMITED", "HTTP 429", http_status=429, retry_after=600
+        )
 
+    clock = _Clock()
+    summary = discovery.discover(
+        connection, tmp_path, refused, fetch_action=action_refused, clock=clock
+    )
+    assert summary["status"] == "FAILED" and "RATE_LIMITED" in summary["issue"]
+    assert calls == ["sparql"] * lookup.MAX_ATTEMPTS + ["action"]
+    assert len(clock.slept) == lookup.MAX_ATTEMPTS - 1
+    assert summary["lookup"]["reasons"] == {"NETWORK_ERROR": 3, "RATE_LIMITED": 1}
+    assert summary["resume_at"] is not None
+    row = connection.execute(
+        """SELECT status, attempts, reason_code, next_attempt_at > now() + interval '9 minutes'
+           FROM football.official_source_discovery_lookups WHERE name_key='example cup'"""
+    ).fetchone()
+    assert row == ("FAILED", 1, "RATE_LIMITED", True)
+
+    calls.clear()
+    deferred = discovery.discover(
+        connection, tmp_path, refused, fetch_action=action_refused, clock=_Clock()
+    )
+    assert calls == [] and deferred["lookup"]["deferred"] == 1
+    assert deferred.get("status") != "FAILED"
+
+
+def test_discovery_splits_timed_out_batches_and_honours_retry_after(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
     calls: list[list[str]] = []
 
-    def second_refused(names: list[str]) -> bytes:
+    def fetch(names: list[str]) -> bytes:
         calls.append(names)
-        if len(calls) > 1:
-            raise OSError("HTTP Error 429: rate limited")
-        return _wikidata(CUP_ROW)
+        if len(names) > 1:
+            raise lookup.LookupRequestError("QUERY_TIMEOUT", "HTTP 504", http_status=504)
+        if names == ["Example Cup"] and calls.count(["Example Cup"]) == 1:
+            raise lookup.LookupRequestError("RATE_LIMITED", "HTTP 429", retry_after=5)
+        return _wikidata(CUP_ROW) if names == ["Example Cup"] else _wikidata()
 
-    monkeypatch.setattr(discovery, "BATCH_SIZE", 1)
-    connection.execute("UPDATE football.official_source_scopes SET competition_id=NULL")
-    partial = discovery.discover(connection, tmp_path, second_refused)
-    assert partial["status"] == "COMPLETED_WITH_ERRORS"
-    assert partial["batches_skipped"] == 1
+    clock = _Clock()
+    summary = discovery.discover(connection, tmp_path, fetch, fetch_action=_no_action, clock=clock)
+    assert summary["nominated"] == ["Q900001:Example Cup"]
+    assert clock.slept == [5.0]
+    assert summary["lookup"]["batch_size_final"] == 1
+    assert summary["status"] == "COMPLETED_WITH_ERRORS"
+    keys = connection.execute(
+        """SELECT name_key, status, evidence_form FROM football.official_source_discovery_lookups
+           ORDER BY name_key"""
+    ).fetchall()
+    assert keys == [
+        ("example cup", "FOUND", "WIKIDATA_SPARQL"),
+        ("example premier division", "NO_MATCH", "WIKIDATA_SPARQL"),
+    ]
+    calls.clear()
+    again = discovery.discover(connection, tmp_path, fetch, fetch_action=_no_action, clock=_Clock())
+    # The nominated cup is no longer a gap; the remaining name is answered from cache.
+    assert calls == [] and again["lookup"]["cache_hits"] == 1
+
+
+def _entity(qid: str, label: str, claims: dict[str, list[Any]]) -> dict[str, Any]:
+    def snak(value: Any) -> dict[str, Any]:
+        data = {"id": value} if isinstance(value, str) and value.startswith("Q") else value
+        return {"rank": "normal", "mainsnak": {"datavalue": {"value": data}}}
+
+    return {
+        "id": qid,
+        "labels": {"en": {"value": label}},
+        "claims": {prop: [snak(value) for value in values] for prop, values in claims.items()},
+    }
+
+
+def _action_api(params: dict[str, str]) -> bytes:
+    if params["action"] == "wbsearchentities":
+        hits = (
+            [{"id": "Q900001", "label": "Example Cup"}] if params["search"] == "Example Cup" else []
+        )
+        return json.dumps({"search": hits}).encode()
+    entities = {
+        "Q900001": _entity(
+            "Q900001", "Example Cup", {"P641": ["Q2736"], "P664": ["Q900002"], "P17": ["Q900009"]}
+        ),
+        "Q900002": _entity(
+            "Q900002", "Example Cup Organisers", {"P856": ["https://cup-organisers.example.com/"]}
+        ),
+        "Q900009": _entity("Q900009", "Exampleland", {"P297": ["XE"]}),
+    }
+    return json.dumps(
+        {"entities": {qid: entities[qid] for qid in params["ids"].split("|")}}
+    ).encode()
+
+
+def test_discovery_falls_back_to_the_action_api_and_resumes_from_its_evidence(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    def outage(_names: list[str]) -> bytes:
+        raise lookup.LookupRequestError(
+            "RATE_LIMITED", "HTTP 429", http_status=429, retry_after=3600
+        )
+
+    clock = _Clock()
+    summary = discovery.discover(
+        connection, tmp_path, outage, fetch_action=_action_api, clock=clock
+    )
+    assert summary["nominated"] == ["Q900001:Example Cup"]
+    assert clock.slept == [], "a Retry-After beyond the cap stops the service instead of waiting"
+    assert summary["lookup"]["stopped_reason"] == "SPARQL_RATE_LIMITED"
+    assert summary["lookup"]["action_api_names"] == 2
+    row = connection.execute(
+        """SELECT s.evidence_urls, l.evidence_form, l.evidence_path
+           FROM football.official_source_scopes s
+           JOIN football.official_source_discovery_lookups l ON l.name_key='example cup'
+           WHERE s.discovery->>'wikidata_competition'='Q900001'"""
+    ).fetchone()
+    assert row is not None and row[1] == "WIKIDATA_ACTION_API"
+    assert "https://www.wikidata.org/wiki/Q900002" in row[0]
+    assert json.loads((tmp_path / row[2]).read_bytes())["name"] == "Example Cup"
+
+    def unused(_names: list[str]) -> bytes:
+        raise AssertionError("cached names must not be queried")
+
+    again = discovery.discover(
+        connection, tmp_path, unused, fetch_action=_no_action, clock=_Clock()
+    )
+    assert again["lookup"]["cache_hits"] == 1 and again["nominated"] == []
+
+
+def test_discovery_uses_the_one_admitted_publisher_of_a_country_when_wikidata_has_nothing(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    _admit(connection)
+    summary = discovery.discover(
+        connection, tmp_path, lambda _names: _wikidata(), fetch_action=_no_action, clock=_Clock()
+    )
+    assert summary["nominated"] == ["example_fa:Example Cup"]
+    assert summary["registry_nominated"] == 1
+    row = connection.execute(
+        """SELECT publisher_code, status, reason_code, discovery->>'admitted_scope'
+           FROM football.official_source_scopes WHERE discovery->>'competition_id'=%s""",
+        (str(CUP),),
+    ).fetchone()
+    assert row == ("example_fa", "DISCOVERED", "REGISTRY_COUNTRY_PUBLISHER", "example_fa/premier")
+    again = discovery.discover(
+        connection, tmp_path, lambda _names: _wikidata(), fetch_action=_no_action, clock=_Clock()
+    )
+    assert again["nominated"] == []

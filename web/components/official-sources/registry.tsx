@@ -73,7 +73,25 @@ function DiscoveryStatus({ data }: { data: OfficialOverview }) {
     <div><dt className="font-semibold">Schedule</dt><dd>{data.settings.discovery_enabled ? `Every ${data.settings.discovery_interval_hours} h, up to ${data.settings.discovery_max_candidates} candidates` : "Off (manual only)"}</dd></div>
     <div><dt className="font-semibold">Last run</dt><dd>{last ? <>{last.status.toLowerCase()} · {when(last.finished_at ?? last.requested_at)}{typeof nominated === "number" && ` · ${nominated} nominated`}{last.error_message && ` · ${last.error_message}`}</> : "Never"}</dd></div>
     <div><dt className="font-semibold">Next run</dt><dd>{data.settings.discovery_enabled ? when(data.settings.discovery_next_due_at) : "—"}</dd></div>
+    {last && <DiscoveryLookup summary={last.summary} />}
   </dl>;
+}
+
+// Lookup diagnostics a discovery run reports: requests, cache, deferrals and why it stopped.
+export function DiscoveryLookup({ summary }: { summary: Record<string, unknown> }) {
+  const lookup = typeof summary.lookup === "object" && summary.lookup !== null ? summary.lookup as Record<string, unknown> : null;
+  if (!lookup) return null;
+  const count = (key: string) => typeof lookup[key] === "number" ? lookup[key] as number : 0;
+  const registry = typeof summary.registry_nominated === "number" ? summary.registry_nominated : 0;
+  const stopped = typeof lookup.stopped_reason === "string" ? lookup.stopped_reason : null;
+  const resume = typeof summary.resume_at === "string" ? summary.resume_at : null;
+  return <div className="sm:col-span-3"><dt className="font-semibold">Last lookup</dt><dd>
+    {count("requests")} requests · {count("cache_hits")} from cache · {count("found")} found, {count("no_match")} not on Wikidata
+    {count("action_api_names") > 0 && ` · ${count("action_api_names")} via the Wikidata API`}
+    {registry > 0 && ` · ${registry} nominated from admitted publishers`}
+    {(count("deferred") + count("failed")) > 0 && ` · ${count("deferred") + count("failed")} waiting to retry${resume ? ` from ${when(resume)}` : ""}`}
+    {stopped && ` · stopped: ${stopped.replaceAll("_", " ").toLowerCase()}`}
+  </dd></div>;
 }
 
 function ScopeList({ data, query }: { data: OfficialOverview; query: OfficialQuery }) {

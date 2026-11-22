@@ -173,7 +173,7 @@ sync runner, audit log and stop/retry controls.
 | Step | Who | What happens |
 | --- | --- | --- |
 | Add source | Admin | Validates HTTPS URLs, resolves the publisher by code or canonical domain (never a second publisher for a known domain), warns on duplicate names, resources and competitions, blocks a duplicate competition-season scope, then starts an inspection. |
-| Discover | Owner or schedule | Nominates organizers of covered MatchForge competitions without an official scope, from Wikidata (organizer P664 with official website P856, same country, exact label or alias). Bounded by the configured candidate limit. Existing and rejected candidates are skipped. Off by default. |
+| Discover | Owner or schedule | Nominates organizers of covered MatchForge competitions without an official scope, from Wikidata (organizer P664 with official website P856, same country, exact label or alias). Bounded by the configured candidate limit. Existing and rejected candidates are skipped. When Wikidata has no answer, a gap whose country has exactly one admitted official publisher is nominated under it (`REGISTRY_COUNTRY_PUBLISHER`). Off by default. |
 | Inspect | Admin or automatic | Reads the resource through the bounded external-source reader (public addresses only, robots policy, request, size and redirect limits) and keeps the bytes immutably. Sets `ACCESS_RESTRICTED`, `ADAPTER_REQUIRED`, `MAPPING_REQUIRED` or `EXTRACTABLE`. |
 | Map | Owner | Binds the scope to a MatchForge competition, the competition code inside the resource, the score basis and extra evidence. |
 | Admit | Owner, confirmed | `EXTRACTABLE` → `ADMITTED`. The database refuses admission without evidence, an adapter, a mapped competition and a score basis. |
@@ -193,6 +193,28 @@ Acquisition stores each distinct resource once
 writes no canonical football data: official precedence and corrections stay
 gated until `gate_g1` and `gate_g2` in `docs/project-status.json` are `PASS`
 (G2 also needs its explicit canary authorization). The page shows that gate.
+
+#### Discovery reliability
+
+Discovery reads Wikidata in two permitted ways
+(`football.product.official_source_lookup`). The SPARQL query service is tried
+first in batches of 25 names; a timed-out batch is split in half and later
+batches shrink with it. Names the service cannot answer are looked up through
+the Wikidata Action API (`wbsearchentities`, `wbgetentities`), at most 20 per
+run. Each request is retried at most three times with jittered exponential
+backoff (up to 60 seconds); `Retry-After` is honoured up to 90 seconds, and a
+longer one stops that path for the run. A run makes at most 60 requests in 15
+minutes.
+
+Every response is kept under `raw/official-sources/discovery/`, and each name's
+outcome is checkpointed in `football.official_source_discovery_lookups`. A name
+found or confirmed absent is answered from its kept evidence for 30 days; a
+failed name waits from 15 minutes, doubling up to 7 days. A rerun therefore
+resumes where the last one stopped and never retries in a loop. The run summary
+(`lookup`) reports requests, cache hits, deferrals, per-query attempts, HTTP
+status, latency and reason codes, and the Official Sources page shows them.
+One unavailable provider never blocks inspection, acquisition or other scopes:
+discovery has its own lane.
 
 Diagnostics: run history and failures for a scope are on its Manage panel and
 in the Data Sync audit log (type Official sources). Run a step by hand with
