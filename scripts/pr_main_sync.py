@@ -233,10 +233,20 @@ class MainSync:
             state["local_sha"] = self.local_ref()
             if self.pause.exists():
                 raise UnsafeCheckout("Sync paused. Resume after primary checkout maintenance.")
-            with exclusive(self.lock) as acquired:
-                if not acquired:
-                    raise UnsafeCheckout("Release agent is busy. Retry after its cycle finishes.")
-                outcome = self.fast_forward(remote, state)
+            # Equality needs no lock and no mutation: the same read-only checks
+            # as the locked path prove the primary checkout is already current.
+            if self.current(remote, state):
+                outcome = "UP_TO_DATE"
+            else:
+                with exclusive(self.lock) as acquired:
+                    if not acquired:
+                        state.update(
+                            outcome="RETRY",
+                            reason="Release agent holds agent.lock. "
+                            "Local main fast-forwards after its cycle.",
+                        )
+                        return
+                    outcome = self.fast_forward(remote, state)
         except UnsafeCheckout as error:
             state.update(outcome="BLOCKED", reason=str(error))
         except (OSError, subprocess.SubprocessError):
@@ -247,6 +257,16 @@ class MainSync:
             state.update(
                 outcome=outcome, synced_sha=remote, last_success_at=datetime.now(UTC).isoformat()
             )
+
+    def current(self, remote: str, state: dict[str, Any]) -> bool:
+        """Whether a validated, idle and clean primary main already equals remote."""
+        common = validate_primary(self.primary)
+        state["local_sha"] = head = check_main(self.primary)
+        if head != remote:
+            return False
+        check_idle(common)
+        check_clean(self.primary)
+        return check_main(self.primary) == remote
 
     def fast_forward(self, remote: str, state: dict[str, Any]) -> str:
         root = self.primary

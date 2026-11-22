@@ -11,6 +11,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,15 @@ LABEL = "com.matchforge.pr-delivery"
 LAUNCH_AGENTS = Path.home() / "Library" / "LaunchAgents"
 HEARTBEAT_LIMIT = 420
 UNLOAD_TIMEOUT = 15
+# Every bounded operation finishes well inside this: GitHub reads retry within
+# about 75 s and a Git fetch has a 180 s budget. Longer means a real stall.
+STALL_LIMIT = 600
+# A reconciliation runs at least every 300 s; three missed cycles is degraded.
+RECONCILE_LIMIT = 900
+# A release build and verified cutover take minutes; hours means it is stuck.
+RELEASE_STALL_LIMIT = 7200
+SAFE_TEXT = re.compile(r"[A-Za-z0-9 _.,:;'()/#{}+-]{1,300}")
+REASON = r"[A-Za-z0-9 _.,:;'()/#{}+-]{1,200}"
 Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 LOG_LINE = re.compile(
     r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} (?:INFO|WARNING|ERROR) "
@@ -29,7 +39,7 @@ LOG_LINE = re.compile(
     r"Validated without merging \(paused or shadow mode\)\.|"
     r"No eligible merge or branch update\.|"
     r"Controller (?:started|reconciled) \(pid \d+, pin [0-9a-f]{40}\)\.|"
-    r"Delivery reconciliation failed: [A-Za-z0-9_ ]+\.|"
+    rf"Delivery reconciliation failed: {REASON}\.|"
     r"Local main sync (?:BLOCKED|RETRY|UP_TO_DATE|FAST_FORWARDED) for GitHub main [0-9a-f]{40}\.|"
     r"Local main sync state could not be saved\.)$"
 )
@@ -59,6 +69,7 @@ class Installation:
     state: Path
     pin: str
     primary: Path | None
+    release_state: Path | None = None
 
 
 def load_installation(plist: Path, uid: int) -> Installation | None:
@@ -79,7 +90,7 @@ def load_installation(plist: Path, uid: int) -> Installation | None:
         raise OpsError(
             "Unexpected delivery LaunchAgent configuration. Inspect the trusted installation."
         )
-    return Installation(state, directory.name, primary)
+    return Installation(state, directory.name, primary, Path(args[6]))
 
 
 def trusted_job(
@@ -279,13 +290,11 @@ class ControllerJobs:
         )
         if job.last_exit is not None:
             print(f"  launchd last exit code: {job.last_exit}.")
-        reason = heartbeat.get("last_error")
-        if isinstance(reason, str) and re.fullmatch(
-            r"(?:GitHub HTTP \d{1,3}|[A-Za-z]+Error|Blocked)", reason
-        ):
-            print(f"  last error: {reason}. Inspect controller logs.")
+        print_reconciliation(installation, heartbeat, health)
         print_sync(installation.state)
         print_branches(installation.state)
+        if installation.release_state is not None:
+            print_release(installation.release_state)
 
 
 def delivery_mode(state: Path) -> str:
@@ -312,6 +321,179 @@ def process_health(installation: Installation, job: Job) -> tuple[str, dict[str,
     if not isinstance(at, (int, float)) or not 0 <= time.time() - at < HEARTBEAT_LIMIT:
         return "stale heartbeat", heartbeat
     return "healthy", heartbeat
+
+
+def elapsed(seconds: float) -> str:
+    minutes, second = divmod(int(max(seconds, 0)), 60)
+    hours, minute = divmod(minutes, 60)
+    return f"{hours}h{minute:02d}m" if hours else f"{minute}m{second:02d}s"
+
+
+def safe(value: Any) -> str | None:
+    return value if isinstance(value, str) and SAFE_TEXT.fullmatch(value) else None
+
+
+def lock_holders(path: Path, run: Callable[..., Any] = subprocess.run) -> list[str]:
+    """Processes with a lock file open, from lsof; an open file is not proof of flock."""
+    if not path.is_file():
+        return []
+    try:
+        found = run(
+            ["/usr/sbin/lsof", "-t", "--", str(path)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ["lsof unavailable"]
+    holders = []
+    for pid in sorted({line for line in found.stdout.split() if line.isdecimal()}, key=int):
+        try:
+            info = run(
+                ["/bin/ps", "-o", "etime=,command=", "-p", pid],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            info = ""
+        etime, _, command = info.partition(" ")
+        module = re.search(r"-m (scripts\.[a-z_]+)(?: --config \S+)?(?: (cycle|run))?", command)
+        label = (
+            " ".join(filter(None, module.groups()))
+            if module
+            else Path(command.split(" ")[0] or "?").name
+        )
+        holders.append(f"PID {pid} ({label}, running {etime.strip() or '?'})")
+    return holders
+
+
+def print_reconciliation(
+    installation: Installation, heartbeat: dict[str, Any], health: str, now: float | None = None
+) -> None:
+    """Reconciliation progress, independent of process liveness."""
+    now = time.time() if now is None else now
+
+    def number(key: str) -> float | None:
+        value = heartbeat.get(key)
+        return float(value) if isinstance(value, (int, float)) and type(value) is not bool else None
+
+    success, failure = number("last_success_at"), number("last_failure_at")
+    progress, started = number("progress_at"), number("phase_started_at")
+    phase = safe(heartbeat.get("phase")) or "unknown"
+    pr = heartbeat.get("pr") if type(heartbeat.get("pr")) is int else None
+    target = f" for PR #{pr}" if pr else ""
+    raw = heartbeat.get("last_error")
+    reason = raw if isinstance(raw, str) and re.fullmatch(REASON, raw) else None
+    count = heartbeat.get("consecutive_failures")
+    failures = count if type(count) is int and count > 0 else int(reason is not None)
+    failing = reason is not None and (success is None or (failure or 0) >= success)
+    if health != "healthy":
+        label = "UNKNOWN"
+        action = "Restore process health first." + (f" Last error: {reason}." if reason else "")
+    elif phase != "idle" and progress is not None and now - progress > STALL_LIMIT:
+        holders = ", ".join(lock_holders(installation.state / "reconcile.lock")) or "none found"
+        label = "STALLED"
+        action = (
+            f"'{phase}'{target} made no progress for {elapsed(now - progress)} "
+            f"(phase began {timestamp(started)}); reconcile.lock open by {holders}. "
+            + (f"Check PR #{pr} on GitHub for a completed merge or update, then " if pr else "")
+            + "run make github-controller-restart; it refuses while reconciliation holds the lock."
+        )
+    elif failing and reason is not None and reason.startswith("Blocked"):
+        label = "BLOCKED"
+        action = f"{reason}. Inspect make github-controller-logs for the gate and resolve it."
+    elif failing:
+        label = "DEGRADED"
+        action = (
+            f"{failures} consecutive failure{'s' * (failures != 1)}; last: {reason}. "
+            f"Retrying automatically at {timestamp(heartbeat.get('next_attempt_at'))}."
+        )
+    elif success is not None and now - success <= RECONCILE_LIMIT:
+        label, action = "HEALTHY", ""
+    elif success is not None:
+        label = "DEGRADED"
+        action = (
+            f"No completed reconciliation for {elapsed(now - success)}. "
+            "Check logs and GitHub access."
+        )
+    else:
+        label, action = "UNKNOWN", "No completed reconciliation recorded yet."
+    if "phase" not in heartbeat:
+        current = ""  # A pin from before #437 records no phase.
+    elif phase != "idle" and started is not None:
+        current = f" Current: {phase}{target} for {elapsed(now - started)}."
+    else:
+        current = f" Current: {phase}{target}."
+    print(f"  reconciliation: {label}.{current}" + (f" {action}" if action else ""))
+
+
+def mapping(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def release_age(record: dict[str, Any], now: float) -> float | None:
+    try:
+        found = datetime.strptime(str(record.get("discovered_at")), "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+    return float(now - found.replace(tzinfo=UTC).timestamp())
+
+
+def print_release(path: Path, now: float | None = None) -> None:
+    """Release-agent health from its own state: deployed, in-flight and failed releases."""
+    now = time.time() if now is None else now
+    state = read_state(path)
+    if not state:
+        print("  release: UNKNOWN. Release agent state is unavailable.")
+        return
+    running, agent = mapping(state.get("running")), mapping(state.get("agent"))
+    listed = state.get("releases")
+    releases = [mapping(r) for r in listed] if isinstance(listed, list) else []
+    deployed = display_sha(running.get("sha"))
+    verified = " (verified)." if running.get("verified") is True else " (unverified)."
+    print(
+        f"  release agent: {safe(agent.get('activity')) or 'unknown'}, "
+        f"target {display_sha(agent.get('target_sha'))}. Deployed {deployed}{verified}"
+    )
+    if holders := lock_holders(path.parent / "agent.lock"):
+        print(f"  agent.lock open by: {', '.join(holders)}.")
+    latest = releases[-1] if releases else {}
+    sha, phase = display_sha(latest.get("sha")), safe(latest.get("state")) or "unknown"
+    action = safe(mapping(latest.get("retry_action")).get("reason")) or ""
+    if phase == "SUCCEEDED" and latest.get("sha") == running.get("sha"):
+        print(f"  release: HEALTHY. {sha} deployed.")
+    elif phase == "FAILED":
+        raw = latest.get("outcome")
+        outcome = re.sub(r"[^\x20-\x7e]", " ", raw)[:300] if isinstance(raw, str) else ""
+        failed = 0
+        for record in reversed(releases):
+            if record.get("state") != "FAILED":
+                break
+            failed += 1
+        print(
+            f"  release: BLOCKED (Admin: Intervention required). {sha} FAILED: "
+            f"{outcome or 'no outcome recorded.'} "
+            f"Action: {action or 'follow the release recovery procedure.'}"
+            + (
+                f" {failed} consecutive releases failed; deployed stays {deployed}."
+                if failed > 1
+                else ""
+            )
+        )
+    elif phase in {"SUPERSEDED", "SUCCEEDED"}:
+        print(f"  release: {phase} {sha}. Deployed {deployed}.")
+    else:
+        age = release_age(latest, now)
+        stalled = age is not None and age > RELEASE_STALL_LIMIT
+        print(
+            f"  release: {'STALLED' if stalled else 'WORKING'}. {sha} {phase}"
+            + (f" for {elapsed(age)}." if age is not None else ".")
+            + (f" {action}" if action else "")
+            + (" Exceeds the release bound; inspect the release agent log." if stalled else "")
+        )
 
 
 def print_sync(state: Path) -> None:

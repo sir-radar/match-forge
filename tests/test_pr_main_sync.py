@@ -161,8 +161,10 @@ def test_release_lock_and_git_contention_retry_without_interrupting_deployment(
     fetch(sync, remote)
     with exclusive(sync.lock) as release_runs:
         assert release_runs
-        assert sync.observe(next_sha) == "BLOCKED"
-        assert "Release agent is busy" in read_state(sync.status_path)["reason"]
+        assert sync.observe(next_sha) == "RETRY"
+        status = read_state(sync.status_path)
+        assert "Release agent holds agent.lock" in status["reason"]
+        assert status["local_sha"] == base and status.get("synced_sha") is None
 
     def race(root: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         result = git(root, *args, **kwargs)
@@ -177,6 +179,63 @@ def test_release_lock_and_git_contention_retry_without_interrupting_deployment(
     assert git(sync.primary, "rev-parse", "HEAD").stdout.strip() == base
     (sync.primary / ".git/index.lock").unlink()
     assert sync.observe(next_sha) == "FAST_FORWARDED"
+
+
+def test_equal_heads_are_up_to_date_while_the_release_agent_holds_its_lock(
+    repos: tuple[MainSync, Path, str],
+) -> None:
+    """Issue #437: a held agent.lock never turns an already-current main into BLOCKED."""
+    sync, _, base = repos
+    before = (sync.primary / ".git/index").read_bytes()
+    with exclusive(sync.lock) as release_runs:
+        assert release_runs
+        assert sync.observe(base) == "UP_TO_DATE"
+        status = read_state(sync.status_path)
+        assert (status["local_sha"], status["synced_sha"]) == (base, base)
+        assert status["reason"] is None and status["last_success_at"]
+        # Already recorded and still equal: no new attempt while the lock is held.
+        assert sync.observe(base) is None
+    assert (sync.primary / ".git/index").read_bytes() == before
+    assert git(sync.primary, "rev-parse", "HEAD").stdout.strip() == base
+
+
+@pytest.mark.parametrize("guard", ["dirty", "git-activity", "detached"])
+def test_equal_heads_still_need_a_safe_checkout_under_the_release_lock(
+    repos: tuple[MainSync, Path, str], guard: str
+) -> None:
+    sync, _, base = repos
+    if guard == "dirty":
+        (sync.primary / "initial").write_text("my local work")
+    elif guard == "git-activity":
+        (sync.primary / ".git/index.lock").touch()
+    else:
+        git(sync.primary, "switch", "--detach")
+    with exclusive(sync.lock) as release_runs:
+        assert release_runs
+        assert sync.observe(base) == "BLOCKED"
+    assert "agent.lock" not in read_state(sync.status_path)["reason"]
+    if guard == "dirty":
+        assert (sync.primary / "initial").read_text() == "my local work"
+
+
+def test_concurrent_main_update_during_the_equality_check_is_not_up_to_date(
+    repos: tuple[MainSync, Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sync, _, base = repos
+    calls = {"main": 0}
+    original = pr_main_sync.check_main
+
+    def moving(root: Path) -> str:
+        calls["main"] += 1
+        if calls["main"] == 3:  # the re-read after idle/clean checks
+            commit(root, "concurrent")
+        return original(root)
+
+    monkeypatch.setattr(pr_main_sync, "check_main", moving)
+    with exclusive(sync.lock) as release_runs:
+        assert release_runs
+        assert sync.observe(base) == "RETRY"
+    assert read_state(sync.status_path).get("synced_sha") is None
 
 
 class GitHub:

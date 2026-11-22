@@ -175,6 +175,7 @@ class Controller:
         local_ci: LocalVerification | None = None,
         observe_main: Callable[[str, bool], None] | None = None,
         freshness: Freshness | None = None,
+        progress: Callable[[str, int | None], None] | None = None,
     ) -> None:
         self.read, self.writer = read, writer
         self.checks, self.registry, self.tree, self.owner = checks, registry, tree, owner
@@ -182,6 +183,7 @@ class Controller:
         self.local_mode: bool | None = None
         self.observe_main, self.freshness = observe_main, freshness
         self.authority = authority
+        self.progress = progress or (lambda phase, number: None)
         if authority is not None and authority.app_id == checks.app_id:
             raise ValueError("Owner authorization and delivery checks need distinct GitHub Apps")
 
@@ -204,6 +206,7 @@ class Controller:
         # The live ref and reviewed Git ancestry already establish freshness.
         if pull["mergeable"] is not True:
             raise Blocked("GITHUB_PENDING: waiting for GitHub's mergeability calculation")
+        self.release_safety(base, head)
         ci = self.verification(pull, base, head)
         authorization = (
             self.authorization(review, base) if risk == "HIGH" and branch_base == base else ""
@@ -211,6 +214,21 @@ class Controller:
         return Candidate(
             number, head, base, branch_base, review.comment_id, ci, risk, authorization
         )
+
+    def release_safety(self, base: str, head: str) -> None:
+        """Refuse a merge the release agent would refuse to deploy.
+
+        The migration release rules need only local Git objects, so they apply in
+        every CI mode, including an owner-signed CI_NONBLOCKING window (#410).
+        """
+        problems = self.tree.release_problems(base, head)
+        if problems:
+            first = problems[0]
+            more = f" (+{len(problems) - 1} more)" if len(problems) > 1 else ""
+            raise Blocked(
+                f"MIGRATION_RELEASE_UNSAFE: {first['path']}:{first['line']} {first['message']}"
+                f"{more} Fix the migration so the release agent can deploy it."
+            )
 
     def verification(
         self, pull: dict[str, Any], base: str, head: str
@@ -285,7 +303,9 @@ class Controller:
         return self.active() and self.writer.get("")["allow_auto_merge"] is True
 
     def cycle(self) -> str:
+        self.progress("reading GitHub main", None)
         base = self.base()
+        self.progress("fetching GitHub main", None)
         try:
             self.read.git_fetch(self.tree.path, f"refs/heads/{MAIN}")
         except (OSError, subprocess.SubprocessError):
@@ -294,6 +314,7 @@ class Controller:
             raise
         if self.observe_main:
             self.observe_main(base, True)
+        self.progress("listing open PRs", None)
         pulls = list(
             self.read.pages("/pulls", state="open", base=MAIN, sort="created", direction="asc")
         )
@@ -319,6 +340,7 @@ class Controller:
         if self.freshness:
             self.freshness.prune({str(pull["number"]) for pull in listed_pulls})
         for listed in listed_pulls:
+            self.progress("checking branch freshness", listed["number"])
             pull = self.read.get(f"/pulls/{listed['number']}")
             if not self.freshness:
                 current.append(pull)
@@ -334,6 +356,7 @@ class Controller:
                 rule["type"] for rule in rules
             ):
                 raise Blocked("RULESET_NOT_ACTIVE: restore main branch protections before updating")
+            self.progress("requesting branch update", queued[0]["number"])
             return current, self.freshness.update(queued[0], base, self.read, self.writer)
         return current, ""
 
@@ -354,6 +377,7 @@ class Controller:
 
     def discover(self, pull: dict[str, Any], base: str, live: bool) -> Candidate | None:
         head = pull["head"]["sha"]
+        self.progress("evaluating merge gates", pull["number"])
         try:
             candidate = self.evaluate(pull, base)
             if not candidate.current:
@@ -419,7 +443,13 @@ class Controller:
 
     def merge(self, candidate: Candidate) -> str:
         self.ready(candidate)
-        sha = self.submit(candidate)
+        self.progress("merging", candidate.number)
+        try:
+            sha = self.submit(candidate)
+        except GitHubError as error:
+            if not error.uncertain:
+                raise
+            sha = str(self.confirm_merge(candidate)["sha"])
         if self.observe_main:
             try:
                 self.read.git_fetch(self.tree.path, f"refs/heads/{MAIN}", timeout=15)
@@ -462,6 +492,18 @@ class Controller:
         if not result.get("merged"):
             raise Blocked("MERGE_REJECTED: GitHub did not merge; rechecking the rules and head")
         return str(result["sha"])
+
+    def confirm_merge(self, candidate: Candidate) -> dict[str, Any]:
+        """Read GitHub's truth after an unconfirmed merge instead of sending it again."""
+        self.progress("confirming unconfirmed merge", candidate.number)
+        pull = self.read.get(f"/pulls/{candidate.number}")
+        merged = pull.get("merged") and pull["head"]["sha"] == candidate.head
+        if merged and pull.get("merge_commit_sha"):
+            return {"merged": True, "sha": pull["merge_commit_sha"]}
+        raise Blocked(
+            f"MERGE_UNCONFIRMED: GitHub did not confirm PR #{candidate.number} at "
+            f"{candidate.head}; it is not merged there, so the next cycle re-evaluates every gate"
+        )
 
 
 def event_cursor(read: GitHub, *, window: bool = False) -> int | str:

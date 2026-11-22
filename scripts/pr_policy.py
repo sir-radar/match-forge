@@ -103,6 +103,10 @@ class GitTree:
         if previous != old_head:
             raise Blocked("REVIEW_REFRESH_REQUIRED: reviewed head is outside first-parent history")
 
+    def release_problems(self, base: str, head: str) -> list[dict[str, Any]]:
+        """The release agent's migration rules for this exact diff, from Git objects only."""
+        return list(release_risk.check_migrations(self.path, base, head)["problems"])
+
     def risk(self, base: str, head: str) -> str:
         try:
             manifest = release_operations.changed_manifest(self.git, base, head)

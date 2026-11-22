@@ -379,12 +379,40 @@ GitHub controller. Its release section lists the deployed SHA and release ID,
 the latest merge the agent has seen on GitHub `main`, the local checkout's
 SHA (releases never use it) and each newer merge with its state and blocked
 or failure reason. A stopped controller is expected since #446.
-`services-start` and `services-stop` manage only the application and release
-jobs. Controller status shows the installed pin,
-launchd state and PID, heartbeat, last successful reconciliation, last
-reconciliation error, and local delivery mode. A fresh heartbeat confirms
-process activity. Use the reconciliation result and PR checks to verify merge
-health. A pause can coexist with a healthy, loaded process.
+`services-start` and `services-stop` manage only the
+application and release jobs. Controller status shows the installed pin,
+launchd state and PID, heartbeat and local delivery mode, then labels each
+concern separately. A fresh heartbeat confirms only process liveness. A pause
+can coexist with a healthy, loaded process.
+
+- `reconciliation:` is `HEALTHY` after a completed cycle within 15 minutes.
+  `DEGRADED` names the consecutive failures, the sanitized cause (GitHub route,
+  status, cause, attempts and elapsed time, or the Git fetch failure class) and
+  the next automatic retry. `BLOCKED` names the controller gate code.
+  `STALLED` means the current phase made no progress for 10 minutes; it names
+  the phase, PR, elapsed time, the processes with `reconcile.lock` open and the
+  recovery action. Every bounded operation ends well inside that limit.
+- `local main:` reports primary checkout sync (see
+  [Local main synchronization](git-delivery.md#local-main-synchronization)).
+- `release agent:` and `release:` report the deployed SHA, the agent's target,
+  processes with `agent.lock` open and the latest release. `BLOCKED (Admin:
+  Intervention required)` prints the failed release's recorded outcome and
+  recovery action. `WORKING` becomes `STALLED` after two hours.
+
+An open lock file reported by `lsof` is not proof that its holder owns the
+`flock`. Status never takes the release lock.
+
+GitHub reads retry up to four times with jittered backoff for timeouts,
+connection failures, 429 and 5xx. Mutations are sent once. After an
+unconfirmed merge the controller reads the PR back from GitHub and reports
+`MERGE_UNCONFIRMED` rather than sending it again. Mirror fetches run within one
+180-second budget, retry only transient transport failures and abort a stalled
+transfer after 30 seconds below 1 KB/s. Before any controller merge, the PR is
+also checked against the release agent's migration rules in every CI mode. A
+change the release agent would refuse is held as `MIGRATION_RELEASE_UNSAFE`.
+That gate does not apply to the owner's native GitHub merges
+([Merging](git-delivery.md#merging)). For those, the release agent's assessment
+is still the fail-closed check, and `release:` status reports its cause.
 
 Stop, restart and pinned refresh take the controller's reconciliation lock
 before unloading. If a cycle is in flight, let it finish and retry. If a crash
@@ -489,7 +517,8 @@ backoff. Sleep, network problems and checkout blocks extend those intervals.
 Sync uses the configured physical primary checkout. It updates the checked-out
 `main` through a verified fast-forward when the index and working tree are
 clean and local history is an ancestor of GitHub main. It checks Git metadata
-and worktree placement, skips while a release cycle holds its lock and never
+and worktree placement, defers a fast-forward while a release cycle holds its
+lock, reports an already-current checkout without that lock, and never
 forces an overwrite. A blocked or failed sync does not block PR reconciliation.
 The release agent still controls releases, migrations, backups and service
 cutovers. GitHub main observed, primary checkout updated and operating release
