@@ -92,6 +92,10 @@ _REPLAYABLE_FINAL = """snapshot.acquired_at<=statement_timestamp()
           AND o.home_score IS NOT NULL AND o.away_score IS NOT NULL
           AND o.provider_home_team_id IS NOT NULL AND o.provider_away_team_id IS NOT NULL
           AND o.provider_home_team_name IS NOT NULL AND o.provider_away_team_name IS NOT NULL"""
+# Providers that keep retained fixture observations. New final evidence for one of
+# them wakes a fixture whose recovery horizon has passed; Soccerway's archived
+# season pages deliver exactly such evidence long after kickoff.
+_OBSERVING_PROVIDERS = "'fotmob','pitchapi','soccerway'"
 _RETAINED_EVIDENCE_WAKE = f"""EXISTS (
     SELECT 1 FROM football.product_provider_fixture_observations o
     JOIN football.source_snapshots snapshot
@@ -274,7 +278,7 @@ def due_fixtures(
                OR s.purpose<>t.purpose OR m.created_at>s.last_checked_at
                OR (s.outcome IN ('IDENTITY_UNRESOLVED','RESULT_UNAVAILABLE')
                    AND ({_IDENTITY_WAKE}))
-               OR (t.purpose='RECOVERY' AND p.code IN ('fotmob','pitchapi')
+               OR (t.purpose='RECOVERY' AND p.code IN ({_OBSERVING_PROVIDERS})
                    AND {_RETAINED_EVIDENCE_WAKE}))
         ORDER BY f.kickoff_at,f.fixture_id""",
         {
