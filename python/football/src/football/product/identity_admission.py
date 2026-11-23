@@ -26,6 +26,10 @@ from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 from football.storage.raw import ImmutableFileStore
 from football.storage.transactions import require_idle_connection
 
+# Rule recorded on an automatic fixture decision whose aligned schedule admits
+# a provider's team and competition crosswalks (see ``schedule_corroboration``).
+SCHEDULE_CORROBORATION = "schedule_corroborated_crosswalk_v1"
+
 TABLES = {
     "competition": (
         "competition_provider_mappings",
@@ -168,7 +172,17 @@ def classify_mapping(
     target = explicit_target(entity_type, provider, identifier)
     target_id = origin_id(entity_type, *target, country) if target else None
     context_verified = False
-    if target_id is not None:
+    corroboration = (
+        _manual_review(connection, entity_type, row, corroborated=True)
+        if method == "explicit_crosswalk" and target is None
+        else None
+    )
+    if corroboration is not None:
+        # The recorded schedule corroboration names the canonical entity of the
+        # fixtures it aligned; it is the crosswalk target and its context.
+        corroboration.pop("provider_competition_id", None)
+        target_id, context_verified = canonical_id, True
+    elif target_id is not None:
         _, canonical_column, _, product_table = TABLES[entity_type]
         context = connection.execute(
             f"SELECT country FROM football.{product_table} WHERE {canonical_column} = %s",
@@ -183,6 +197,8 @@ def classify_mapping(
             proof["crosswalk_target"] = {"provider": target[0], "provider_entity_id": target[1]}
         if manual_review is not None:
             proof["operator_review"] = manual_review
+        if corroboration is not None:
+            proof["schedule_corroboration"] = corroboration
     disposition, reason = qualify_mapping(
         MappingEvidence(
             entity_type,
@@ -374,7 +390,15 @@ def _manual_review(
     connection: Connection[Any],
     entity_type: str,
     row: tuple[Any, ...],
+    *,
+    corroborated: bool = False,
 ) -> dict[str, str] | None:
+    """The fixture decision that names this mapping's canonical entity.
+
+    An operator's ``MANUAL_ACCEPTED`` review, or with ``corroborated`` the
+    automatic schedule corroboration (``SCHEDULE_CORROBORATION``) recorded for
+    the same retained snapshot.
+    """
     _, canonical_id, provider, identifier, _, _, _, snapshot_id = row[:8]
     context = (
         "f.competition_id = %s AND o.provider_competition_id = %s"
@@ -395,11 +419,18 @@ def _manual_review(
               ON o.provider_code = d.provider_code AND o.provider_match_id = d.provider_match_id
              AND o.source_snapshot_id = d.source_snapshot_id
             WHERE d.provider_code = %s AND d.source_snapshot_id = %s
-              AND d.disposition = 'MANUAL_ACCEPTED'
+              AND d.disposition = %s AND (%s OR d.evidence->>'rule' = %s)
               AND d.evidence->>'reviewed_fixture_id' = f.fixture_id::text AND {context}
             ORDER BY d.created_at DESC, d.decision_id DESC
             LIMIT 1""",
-        (provider, snapshot_id, *values),
+        (
+            provider,
+            snapshot_id,
+            "AUTO_ACCEPTED" if corroborated else "MANUAL_ACCEPTED",
+            not corroborated,
+            SCHEDULE_CORROBORATION,
+            *values,
+        ),
     ).fetchone()
     if review is None:
         return None
@@ -523,6 +554,7 @@ def verify_source_identifier(
         "pitchapi",
         "statsbomb_open_data",
         "espn",
+        "soccerway",
     }:
         return None
     verifier = verifier or RetainedIdentityVerifier(root)
@@ -606,6 +638,10 @@ def _identity_index(
         from football.product.retained_identities import statsbomb_identifiers
 
         return statsbomb_identifiers(payload, path)
+    if provider == "soccerway":
+        from football.providers.soccerway import payload_identifiers
+
+        return {(kind, None): ids for kind, ids in payload_identifiers(payload).items()}
     if provider == "football_data_uk":
         from football.product.football_data_uk import csv_members, parse_csv_resource
 

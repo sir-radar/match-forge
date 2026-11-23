@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
@@ -67,6 +68,60 @@ class FlashscoreSource:
             self.BASE_URL + key + "/", timeout_seconds=30, max_bytes=8 * 1024 * 1024
         )
         return _payload(self.PROVIDER, key, response)
+
+    def results_page(self, route: str) -> ProviderPayload:
+        """A competition's (or archived season's) public results page, e.g.
+        ``england/premier-league`` or ``england/premier-league-2015-2016``."""
+        if re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*", route) is None:
+            raise ValueError(f"{self.PROVIDER} results page requires a native country/league route")
+        key = f"{self.LEAGUE_PREFIX}{route}/results"
+        if self._guard is not None:
+            self._guard()
+        response = self._transport.get_response(
+            self.BASE_URL + key + "/", timeout_seconds=30, max_bytes=8 * 1024 * 1024
+        )
+        return _payload(self.PROVIDER, key, response)
+
+    def feed(self, key: str, page: ProviderPayload) -> ProviderPayload:
+        """A public list feed (``f_`` daily or ``tr_`` result pages) signed by ``page``.
+
+        Only the daily-listing and tournament-results families are requested; the
+        feed origin and project are verified from the retained page first.
+        """
+        if re.fullmatch(r"f_1_-?\d_0_en_1|tr_1_\d+_[A-Za-z0-9]+_\d+_\d+_0_en_1", key) is None:
+            raise ValueError(f"{self.PROVIDER} list feed key is not a supported family")
+        signature = self.feed_signature(page)
+        if self._request_guard is not None:
+            self._request_guard()
+        response = self._feed_transport(
+            f"https://global.flashscore.ninja/{self.PROJECT_ID}/x/feed/{key}",
+            {"x-fsign": signature, "Accept": "text/plain", "Referer": self.BASE_URL},
+        )
+        return _payload(self.PROVIDER, key, response)
+
+    def feed_signature(self, page: ProviderPayload) -> str:
+        """The page's own public feed header, after verifying its origin and project."""
+        if page.provider != self.PROVIDER:
+            raise ValueError(f"{self.PROVIDER} feed requires its own retained page")
+        app = json.loads(environment_bytes(page.raw))["config"]["app"]
+        if (
+            app["feed_resolver"]["default_url"] != "https://global.flashscore.ninja"
+            or app["project"]["id"] != self.PROJECT_ID
+        ):
+            raise ValueError(f"{self.PROVIDER} page has an unverified feed origin/project")
+        signature = app["feed_sign"]
+        if not isinstance(signature, str) or not signature or any(c in signature for c in "\r\n"):
+            raise ValueError(f"{self.PROVIDER} page has an invalid public feed header")
+        return signature
+
+    def home_page(self) -> ProviderPayload:
+        """The public home page; it carries the feed header for daily listings."""
+        if self._guard is not None:
+            self._guard()
+        response = self._transport.get_response(
+            self.BASE_URL, timeout_seconds=30, max_bytes=8 * 1024 * 1024
+        )
+        return _payload(self.PROVIDER, "home", response)
 
     def statistics(self, match_page: ProviderPayload) -> ProviderPayload:
         return self._match_feed(match_page, "st")

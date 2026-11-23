@@ -1,0 +1,286 @@
+"""Soccerway recovery end to end: retained bytes, schedule corroboration, settlement path."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from collections.abc import Iterator
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+import psycopg
+import pytest
+from football.product.historical_backfill import HistoricalBackfillStore, HistoricalMatch
+from football.product.identity_admission import admit_provider_mappings
+from football.product.operational_provider_sync import OperationalProviderSync
+from football.product.soccerway_recovery import recover_soccerway_results
+from football.providers.soccerway import SoccerwayResponse
+from psycopg.conninfo import make_conninfo
+from psycopg.sql import SQL, Identifier
+
+from tests.integration.historical_source_fixture import test_snapshot as _test_snapshot
+from tests.integration.test_product_identity_upgrade import _migrate
+
+TEAMS = ("Alpha Town", "Bravo City", "Charlie United", "Delta Rovers", "Echo Athletic")
+# Soccerway's own spelling: one club is named differently and must be proven by
+# its schedule, never by its name.
+SOCCERWAY_NAMES = {"Alpha Town": "Alpha", **{name: name for name in TEAMS[1:]}}
+ROUTE = "testland/test-league"
+
+
+@pytest.fixture
+def connection() -> Iterator[psycopg.Connection[Any]]:
+    name = "football_soccerway_" + uuid4().hex
+    url = make_conninfo(os.environ["TEST_DATABASE_URL"], dbname=name)
+    with psycopg.connect(make_conninfo(url, dbname="postgres"), autocommit=True) as admin:
+        admin.execute(SQL("CREATE DATABASE {}").format(Identifier(name)))
+        try:
+            _migrate(url, "up")
+            with psycopg.connect(url) as connection:
+                yield connection
+        finally:
+            admin.execute(SQL("DROP DATABASE {} WITH (FORCE)").format(Identifier(name)))
+
+
+def _schedule(now: datetime) -> list[tuple[str, str, datetime, int, int]]:
+    """A double round robin of five teams, two matches a week, newest three days ago."""
+    pairs = [(h, a) for h in TEAMS for a in TEAMS if h != a]
+    start = (now - timedelta(days=3 + 4 * (len(pairs) - 1))).replace(
+        hour=15, minute=0, second=0, microsecond=0
+    )
+    return [
+        (home, away, start + timedelta(days=4 * index), index % 3, (index + 1) % 2)
+        for index, (home, away) in enumerate(pairs)
+    ]
+
+
+def _seed(connection: psycopg.Connection[Any], root: Path, now: datetime) -> list[UUID]:
+    schedule = _schedule(now)
+    store = HistoricalBackfillStore(connection, "openfootball", "OpenFootball", "soccerway-test-v1")
+    payload = json.dumps(
+        {
+            "matches": [
+                {"date": k.date().isoformat(), "team1": h, "team2": a, "score": {"ft": [x, y]}}
+                for h, a, k, x, y in schedule
+            ]
+        }
+    ).encode()
+    snapshot = _test_snapshot(
+        store,
+        root,
+        source_identity="test/soccerway",
+        source_revision="e" * 40,
+        acquired_at=now - timedelta(days=200),
+        manifest_path="2026/test.soccerway.json",
+        payload=payload,
+    )
+    fixtures = []
+    for index, (home, away, kickoff, home_goals, away_goals) in enumerate(schedule):
+        match = HistoricalMatch(
+            provider_match_id=f"2026/test.soccerway#{index}",
+            provider_competition_id="test.soccerway",
+            competition_name="Test League",
+            country="Testland",
+            division=1,
+            season="2026",
+            home_team_id=home,
+            home_team_name=home,
+            away_team_id=away,
+            away_team_name=away,
+            kickoff_at=kickoff,
+            kickoff_precision="EXACT",
+            home_goals=home_goals,
+            away_goals=away_goals,
+            source_path="2026/test.soccerway.json",
+        )
+        assert store.import_match(match, snapshot, now - timedelta(days=200)) == "inserted"
+    admit_provider_mappings(connection, root, "openfootball")
+    for index in range(len(schedule)):
+        fixture = connection.execute(
+            """SELECT m.match_id FROM football.match_provider_mappings m
+               JOIN football.providers p ON p.id=m.provider_id AND p.code='openfootball'
+               WHERE m.provider_match_id=%s""",
+            (f"2026/test.soccerway#{index}",),
+        ).fetchone()[0]
+        connection.execute(
+            """INSERT INTO football.product_fixtures (
+                   fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,status,
+                   home_score,away_score,forecast_availability,updated_at,result_score_basis)
+               SELECT fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,
+                      'FINISHED',home_goals,away_goals,'NOT_ENOUGH_HISTORY',%s,'UNKNOWN'
+               FROM football.product_team_match_history WHERE fixture_id=%s
+               ON CONFLICT (fixture_id) DO NOTHING""",
+            (now - timedelta(days=199), fixture),
+        )
+        fixtures.append(fixture)
+    # The newest fixture never received a final.
+    connection.execute(
+        """DELETE FROM football.product_team_match_history WHERE fixture_id=%s""",
+        (fixtures[-1],),
+    )
+    connection.execute(
+        """UPDATE football.product_fixtures
+           SET status='SCHEDULED',home_score=NULL,away_score=NULL WHERE fixture_id=%s""",
+        (fixtures[-1],),
+    )
+    # Another was played two days after the kickoff MatchForge still holds.
+    connection.execute(
+        "DELETE FROM football.product_team_match_history WHERE fixture_id=%s", (fixtures[2],)
+    )
+    connection.execute(
+        """UPDATE football.product_fixtures
+           SET status='POSTPONED',home_score=NULL,away_score=NULL,
+               kickoff_at=kickoff_at-interval '2 days' WHERE fixture_id=%s""",
+        (fixtures[2],),
+    )
+    connection.commit()
+    return fixtures
+
+
+def _feed(rows: list[tuple[str, str, str, datetime, int, int]], *, other: bool = False) -> str:
+    header = "SA÷1¬~ZA÷TESTLAND: Test League¬ZEE÷TstLg001¬ZB÷999¬ZY÷Testland"
+    header += f"¬ZL÷/{ROUTE}/¬~"
+    body = "".join(
+        f"AA÷{match}¬AD÷{int(kickoff.timestamp())}¬AB÷3¬CR÷3¬AC÷3¬AE÷{SOCCERWAY_NAMES[h]}"
+        f"¬AF÷{SOCCERWAY_NAMES[a]}¬PX÷t{TEAMS.index(h)}¬PY÷t{TEAMS.index(a)}¬AG÷{x}¬AH÷{y}"
+        f"¬AT÷{x}¬AU÷{y}¬~"
+        for match, h, a, kickoff, x, y in rows
+    )
+    if other:
+        # A competition MatchForge does not hold: it must never become a review case.
+        body += "ZA÷ELSEWHERE: Other Cup¬ZEE÷OthCup01¬ZB÷998¬ZL÷/elsewhere/other-cup/¬~"
+        body += "AA÷Other001¬AD÷1795273200¬AB÷3¬AC÷3¬AE÷Unknown One¬AF÷Unknown Two"
+        body += "¬PX÷u1¬PY÷u2¬AG÷1¬AH÷1¬AT÷1¬AU÷1¬~"
+    return header + body
+
+
+class FakeClient:
+    def __init__(self, now: datetime, rows: list[tuple[str, str, str, datetime, int, int]]):
+        self.today = now.date()
+        self.rows = rows
+        self.listing_requests: list[date] = []
+        self.competition_requests: list[str] = []
+
+    def requestable(self, day: date) -> bool:
+        return 0 <= (self.today - day).days <= 7
+
+    def matches_by_date(self, day: date) -> SoccerwayResponse:
+        self.listing_requests.append(day)
+        listed = [row for row in self.rows if row[3].date() == day]
+        return _response(f"listing/{day}", _feed(listed, other=True))
+
+    def competition_results(self, route: str) -> list[SoccerwayResponse]:
+        self.competition_requests.append(route)
+        assert route == ROUTE
+        return [_response(route, _feed(self.rows))]
+
+    def archive_routes(self, route: str) -> dict[str, str]:
+        return {}
+
+
+def _response(url: str, text: str) -> SoccerwayResponse:
+    raw = text.encode()
+    return SoccerwayResponse(
+        url, datetime.now(UTC), hashlib.sha256(raw).hexdigest(), raw, "text/plain", (text,)
+    )
+
+
+def test_schedule_corroborated_soccerway_final_settles_missing_fixture_once(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    now = datetime.now(UTC)
+    fixtures = _seed(connection, tmp_path, now)
+    schedule = _schedule(now)
+    rows = [
+        (f"Sw{index:05d}", home, away, kickoff, x, y)
+        for index, (home, away, kickoff, x, y) in enumerate(schedule)
+    ]
+    # Soccerway supplies the missing final, and disagrees on one settled score.
+    rows[-1] = (*rows[-1][:4], 4, 2)
+    disputed = rows[5]
+    rows[5] = (*disputed[:4], disputed[4] + 5, disputed[5])
+    client = FakeClient(now, rows)
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
+    )
+
+    first = recover_soccerway_results(sync, client, limit=8)
+
+    assert client.competition_requests == [ROUTE]
+    assert first["corroboration"]["TstLg001"]["reason"] == "ALIGNED"
+    assert first["corroboration"]["TstLg001"]["accepted_teams"] == len(TEAMS)
+    assert connection.execute(
+        """SELECT status,home_score,away_score,result_score_basis
+           FROM football.product_fixtures WHERE fixture_id=%s""",
+        (fixtures[-1],),
+    ).fetchone() == ("FINISHED", 4, 2, "REGULATION_90")
+    assert connection.execute(
+        "SELECT count(*) FROM football.product_team_match_history WHERE fixture_id=%s",
+        (fixtures[-1],),
+    ).fetchone() == (1,)
+    # The postponed fixture moves to the date Soccerway shows it played, and settles.
+    assert connection.execute(
+        """SELECT status,home_score,away_score,kickoff_at
+           FROM football.product_fixtures WHERE fixture_id=%s""",
+        (fixtures[2],),
+    ).fetchone() == ("FINISHED", schedule[2][3], schedule[2][4], schedule[2][2])
+    assert first["corroboration"]["TstLg001"]["rescheduled"] == 1
+    assert connection.execute(
+        """SELECT count(*) FROM football.product_provider_mapping_decisions
+           WHERE candidate_fixture_id=%s AND reason='trusted native fixture schedule revised'""",
+        (fixtures[2],),
+    ).fetchone() == (1,)
+    # The settled score Soccerway contradicts is kept and recorded as a conflict.
+    assert connection.execute(
+        "SELECT home_score,away_score FROM football.product_fixtures WHERE fixture_id=%s",
+        (fixtures[5],),
+    ).fetchone() == (disputed[4], disputed[5])
+    assert connection.execute(
+        """SELECT count(*) FROM football.product_source_result_conflicts
+           WHERE canonical_match_id=%s AND incoming_provider_code='soccerway'""",
+        (fixtures[5],),
+    ).fetchone() == (1,)
+    # Every Soccerway team is admitted through its verified retained bytes.
+    assert connection.execute(
+        """SELECT count(*) FILTER (WHERE football.product_mapping_trusted(
+                      'team',m.id,m.team_id)),count(*)
+           FROM football.team_provider_mappings m
+           JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
+           WHERE m.valid_to IS NULL AND m.mapping_method='explicit_crosswalk'"""
+    ).fetchone() == (len(TEAMS), len(TEAMS))
+    # Matches MatchForge does not hold are retained, never review cases.
+    assert connection.execute(
+        """SELECT count(*) FROM football.product_provider_mapping_decisions
+           WHERE provider_code='soccerway' AND disposition<>'AUTO_ACCEPTED'"""
+    ).fetchone() == (0,)
+    assert connection.execute(
+        """SELECT count(*) FROM football.product_provider_fixture_observations
+           WHERE provider_code='soccerway' AND provider_match_id='Other001'"""
+    ).fetchone() == (1,)
+
+    state = connection.execute(
+        """SELECT (SELECT count(*) FROM football.match_provider_mappings),
+                  (SELECT count(*) FROM football.product_identity_admissions),
+                  (SELECT count(*) FROM football.product_provider_mapping_decisions),
+                  (SELECT count(*) FROM football.product_team_match_history)"""
+    ).fetchone()
+    connection.commit()
+    connection.execute(
+        """UPDATE football.product_provider_refresh_state SET next_attempt_at=clock_timestamp()
+           WHERE provider_code='soccerway'"""
+    )
+    connection.commit()
+    recover_soccerway_results(sync, client, limit=8)
+    # A repeated acquisition of identical evidence converges: nothing new is written.
+    assert (
+        connection.execute(
+            """SELECT (SELECT count(*) FROM football.match_provider_mappings),
+                      (SELECT count(*) FROM football.product_identity_admissions),
+                      (SELECT count(*) FROM football.product_provider_mapping_decisions),
+                      (SELECT count(*) FROM football.product_team_match_history)"""
+        ).fetchone()
+        == state
+    )

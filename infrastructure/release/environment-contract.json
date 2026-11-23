@@ -315,6 +315,14 @@
         "workers"
       ]
     },
+    "MATCHFORGE_SOCCERWAY_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
     "MATCHFORGE_FOTMOB_ENABLED": {
       "scope": "runtime",
       "requirement": "optional",

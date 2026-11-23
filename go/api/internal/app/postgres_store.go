@@ -33,7 +33,7 @@ const recoverySignalSQL = `
 	SELECT pf.fixture_id,
 	       EXISTS (SELECT 1 FROM football.match_provider_mappings m
 	               JOIN football.providers p ON p.id = m.provider_id
-	               WHERE m.match_id = pf.fixture_id AND p.code IN ('fotmob','pitchapi','api_football')
+	               WHERE m.match_id = pf.fixture_id AND p.code IN ('fotmob','pitchapi','soccerway','api_football')
 	                 AND m.valid_to IS NULL AND m.mapping_confidence = 1
 	                 AND (m.valid_from IS NULL OR m.valid_from <= statement_timestamp())
 	                 AND m.mapping_method IN ('deterministic','explicit_crosswalk','manual')) AS routed,
