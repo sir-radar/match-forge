@@ -122,6 +122,8 @@ function ProviderCard({ provider, enabled: on, livePolling }: { provider: LivePr
       <Metric term="Requests today" value={quota(provider)} />
       {livePolling !== null && <Metric term="Live snapshot polling" value={livePolling ? "On" : "Off"} />}
       {livePolling !== null && <Metric term="Live snapshots accepted · refused" value={liveSnapshots(provider)} />}
+      {provider.provider === "soccerway" && <Metric term="Live sessions" value={liveSessions(provider)} />}
+      {provider.discrepancies && <Metric term="Live states held for review" value={discrepancies(provider)} />}
     </dl>
     {recovery.length > 0 && <details className="p-3"><summary className="cursor-pointer">Open result recovery · {plural(recovery.reduce((sum, [, count]) => sum + count, 0), "fixture")}</summary>
       <ul className="mt-2 text-sm">{recovery.map(([outcome, count]) => <li key={outcome}>{RECOVERY_OUTCOME_LABELS[outcome] ?? outcome}: {count.toLocaleString("en-GB")}</li>)}</ul>
@@ -146,9 +148,30 @@ function liveSnapshots(provider: LiveProvider): string {
     live.stale_snapshots > 0 ? `${live.stale_snapshots} stale` : "",
     live.max_snapshot_age_seconds === null ? "" : `oldest ${live.max_snapshot_age_seconds}s`,
     live.fallback_polls > 0 ? `${live.fallback_polls} fallback polls` : "",
-    live.skipped_fotmob_fresh > 0 ? `${live.skipped_fotmob_fresh} left to FotMob` : "",
+    live.skipped_fotmob_fresh > 0 ? `${live.skipped_fotmob_fresh} left to FotMob or Soccerway` : "",
   ].filter(Boolean).join(" · ");
   return `${live.accepted.toLocaleString("en-GB")} · ${live.refused.toLocaleString("en-GB")} of ${live.requests.toLocaleString("en-GB")} requests${extra ? ` · ${extra}` : ""}`;
+}
+
+function liveSessions(provider: LiveProvider): string {
+  const live = provider.live_sessions;
+  if (!live) return "None in this window";
+  const uptime = live.change_requests + live.failed_requests > 0 ? Math.round((100 * live.change_requests) / (live.change_requests + live.failed_requests)) : null;
+  return [
+    `${plural(live.sessions, "session")} · ${Math.round(live.session_seconds / 60).toLocaleString("en-GB")} min`,
+    uptime === null ? "" : `${uptime}% of feed polls answered`,
+    live.max_covered_fixtures === null ? "" : `up to ${plural(live.max_covered_fixtures, "fixture")} covered`,
+    live.change_lag_p95_seconds === null ? "" : `update lag p50 ${live.change_lag_p50_seconds ?? "?"}s · p95 ${live.change_lag_p95_seconds}s`,
+    `${live.canonical_updates.toLocaleString("en-GB")} score updates`,
+    live.listing_rereads > 0 ? `${live.listing_rereads} feed gaps reread` : "",
+  ].filter(Boolean).join(" · ");
+}
+
+function discrepancies(provider: LiveProvider): string {
+  const held = provider.discrepancies;
+  if (!held) return "Not recorded";
+  const recent = [held.score_conflicts > 0 ? `${held.score_conflicts} score conflicts` : "", held.contradicted_finals > 0 ? `${held.contradicted_finals} contradicted finals` : ""].filter(Boolean).join(" · ");
+  return `${held.open.toLocaleString("en-GB")} open${recent ? ` · ${recent}` : ""}${held.last_detected_at ? ` · last ${formatTime(held.last_detected_at)}` : ""}`;
 }
 
 function quota(provider: LiveProvider): string {

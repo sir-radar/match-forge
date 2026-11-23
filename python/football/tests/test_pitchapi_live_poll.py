@@ -103,7 +103,7 @@ def test_cli_switch_defaults_off(monkeypatch: pytest.MonkeyPatch) -> None:
         "live_enabled": False,
         "live_max_matches": 20,
         "live_mode": "fallback",
-        "live_fallback_after": timedelta(seconds=240),
+        "live_fallback_after": timedelta(seconds=150),
     }
     monkeypatch.setenv("MATCHFORGE_PITCHAPI_LIVE_MODE", "both")
     with pytest.raises(ValueError, match="fallback or all"):

@@ -67,6 +67,26 @@ SELECT COALESCE(jsonb_agg(jsonb_build_object(
       FROM football.product_sync_runs s CROSS JOIN LATERAL (SELECT s.summary->'live_snapshots' AS l) live
       WHERE s.sync_type = 'PITCHAPI_SYNC' AND s.requested_at >= since.at
         AND jsonb_typeof(live.l) = 'object' AND (live.l->>'enabled')::boolean) END,
+  'live_sessions', CASE WHEN p.provider_code = 'soccerway' THEN (SELECT CASE WHEN count(*) = 0 THEN NULL ELSE jsonb_build_object(
+        'sessions', count(*), 'session_seconds', round(sum(COALESCE((s.summary->>'session_seconds')::numeric, 0))),
+        'change_requests', sum((s.summary->>'change_requests')::int),
+        'failed_requests', sum(COALESCE((s.summary->>'failed_requests')::int, 0)),
+        'listing_rereads', sum(COALESCE((s.summary->>'listing_rereads')::int, 0)),
+        'canonical_updates', sum(COALESCE((s.summary->>'canonical_updates')::int, 0)),
+        'max_covered_fixtures', max((s.summary->>'covered_fixtures')::int),
+        'change_lag_p50_seconds', percentile_cont(0.5) WITHIN GROUP (ORDER BY (s.summary->>'change_lag_p50_seconds')::numeric),
+        'change_lag_p95_seconds', max((s.summary->>'change_lag_p95_seconds')::int)) END
+      FROM football.product_sync_runs s
+      WHERE s.sync_type = 'SOCCERWAY_LIVE' AND s.requested_at >= since.at
+        AND jsonb_typeof(s.summary) = 'object' AND s.summary ? 'change_requests') END,
+  'discrepancies', CASE WHEN p.observes THEN (SELECT jsonb_build_object(
+        'open', count(*) FILTER (WHERE d.resolved_at IS NULL),
+        'score_conflicts', count(*) FILTER (WHERE d.kind = 'SCORE_CONFLICT' AND d.detected_at >= since.at),
+        'contradicted_finals', count(*) FILTER (WHERE d.kind = 'FINAL_CONTRADICTED' AND d.detected_at >= since.at),
+        'last_detected_at', max(d.detected_at))
+      FROM football.product_live_score_discrepancies d
+      WHERE d.incoming_provider_code = p.provider_code
+        AND (d.resolved_at IS NULL OR d.detected_at >= since.at)) END,
   'quota', (SELECT jsonb_build_object('window_date', b.window_date, 'requests_used', b.requests_used,
         'remaining_requests', b.remaining_requests, 'exhausted', b.exhausted,
         'deferred_until', CASE WHEN b.deferred_until > clock_timestamp() THEN b.deferred_until END)

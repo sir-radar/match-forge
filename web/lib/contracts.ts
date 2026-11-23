@@ -1112,11 +1112,19 @@ export type LiveProvider = {
   recovery: Record<string, number>;
   // PitchAPI live snapshot polling (gate 4); null when no enabled run fell in the window.
   live_snapshots: LiveSnapshotMetrics | null;
+  // Soccerway live sessions (#505); null for other providers or with no session in the window.
+  live_sessions: LiveSessionMetrics | null;
+  // Live states the cross-provider resolver held from this provider (#505); null when it observes nothing.
+  discrepancies: { open: number; score_conflicts: number; contradicted_finals: number; last_detected_at: string | null } | null;
+};
+export type LiveSessionMetrics = {
+  sessions: number; session_seconds: number; change_requests: number; failed_requests: number; listing_rereads: number;
+  canonical_updates: number; max_covered_fixtures: number | null; change_lag_p50_seconds: number | null; change_lag_p95_seconds: number | null;
 };
 export type LiveSnapshotMetrics = {
   runs: number; requests: number; successful: number; accepted: number; refused: number; canonical_updates: number;
   rate_limited: number; failed: number; stale_snapshots: number; max_snapshot_age_seconds: number | null;
-  // Fallback mode: matches left to fresh FotMob, and matches polled because FotMob was not.
+  // Fallback mode: matches left to a fresh primary (FotMob or Soccerway), and matches polled because neither was.
   skipped_fotmob_fresh: number; fallback_polls: number;
 };
 export type LiveSyncProviders = { window: string; observed_at: string; checkpoint?: string; configuration: { fotmob_enabled: boolean; pitchapi_enabled: boolean; pitchapi_live_enabled: boolean; soccerway_live_enabled: boolean; operational_sync_interval: string }; providers: LiveProvider[] };
@@ -1165,7 +1173,25 @@ function parseLiveProvider(value: unknown): LiveProvider {
       skipped_fotmob_fresh: live.skipped_fotmob_fresh === undefined ? 0 : integer(live.skipped_fotmob_fresh, "live.skipped_fotmob_fresh", 0),
       fallback_polls: live.fallback_polls === undefined ? 0 : integer(live.fallback_polls, "live.fallback_polls", 0),
     }), "live_snapshots"),
+    live_sessions: nullableObject(item.live_sessions, (live) => ({
+      sessions: integer(live.sessions, "sessions.sessions", 0), session_seconds: integer(live.session_seconds, "sessions.session_seconds", 0),
+      change_requests: integer(live.change_requests, "sessions.change_requests", 0), failed_requests: integer(live.failed_requests, "sessions.failed_requests", 0),
+      listing_rereads: integer(live.listing_rereads, "sessions.listing_rereads", 0), canonical_updates: integer(live.canonical_updates, "sessions.canonical_updates", 0),
+      max_covered_fixtures: optionalCount(live.max_covered_fixtures, "sessions.max_covered_fixtures"),
+      change_lag_p50_seconds: optionalCount(live.change_lag_p50_seconds, "sessions.change_lag_p50_seconds"),
+      change_lag_p95_seconds: optionalCount(live.change_lag_p95_seconds, "sessions.change_lag_p95_seconds"),
+    }), "live_sessions"),
+    discrepancies: nullableObject(item.discrepancies, (held) => ({
+      open: integer(held.open, "discrepancies.open", 0), score_conflicts: integer(held.score_conflicts, "discrepancies.score_conflicts", 0),
+      contradicted_finals: integer(held.contradicted_finals, "discrepancies.contradicted_finals", 0),
+      last_detected_at: nullableText(held.last_detected_at, "discrepancies.last_detected_at"),
+    }), "discrepancies"),
   };
+}
+
+// A whole-number metric that the provider may not have recorded (null), rounded from SQL numerics.
+function optionalCount(value: unknown, field: string): number | null {
+  return value === null || value === undefined ? null : integer(typeof value === "number" ? Math.round(value) : value, field, 0);
 }
 
 export function parseLiveSyncProviders(value: unknown): LiveSyncProviders {

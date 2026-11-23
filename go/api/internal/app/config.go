@@ -53,12 +53,16 @@ type Config struct {
 	// PitchAPILiveEnabled mirrors MATCHFORGE_PITCHAPI_LIVE_ENABLED, the gate-4
 	// switch the Python PitchAPI sync reads; the API only reports it.
 	PitchAPILiveEnabled bool
-	// SoccerwayLiveEnabled schedules SOCCERWAY_LIVE, the third live provider after
-	// FotMob and PitchAPI. It is on unless MATCHFORGE_SOCCERWAY_ENABLED or
-	// MATCHFORGE_SOCCERWAY_LIVE_ENABLED is "false" (#492).
+	// SoccerwayLiveEnabled schedules SOCCERWAY_LIVE, a primary live provider
+	// beside FotMob, with PitchAPI as failover (#505). Each run is a supervised
+	// session; the operational schedule starts the next one when it ends. It is on
+	// unless MATCHFORGE_SOCCERWAY_ENABLED or MATCHFORGE_SOCCERWAY_LIVE_ENABLED is
+	// "false".
 	SoccerwayLiveEnabled bool
-	// SoccerwayBackfillInterval schedules SOCCERWAY_BACKFILL (default one hour);
-	// zero turns it off. Disabling Soccerway turns it off too.
+	// SoccerwayBackfillInterval schedules SOCCERWAY_BACKFILL (default ten
+	// minutes). A run continues until its backlog or time budget is exhausted, and
+	// a start while one runs is skipped. Zero turns it off, as does disabling
+	// Soccerway.
 	SoccerwayBackfillInterval time.Duration
 	// EventStreamsEnabled serves committed product events over SSE. Turning it
 	// off stops browser delivery only; publication and syncs continue.
@@ -208,6 +212,9 @@ func optionalScheduleIntervals() (time.Duration, time.Duration, time.Duration, e
 	return resultRecovery, rivalry, liveDeadline, err
 }
 
+// soccerwayBackfillInterval is the default SOCCERWAY_BACKFILL schedule (#505).
+const soccerwayBackfillInterval = 10 * time.Minute
+
 // soccerwayScheduleFromEnv reads Soccerway's live and backfill schedules (#492).
 // Both are on by default; MATCHFORGE_SOCCERWAY_ENABLED=false turns off both.
 func soccerwayScheduleFromEnv() (bool, time.Duration, error) {
@@ -215,7 +222,7 @@ func soccerwayScheduleFromEnv() (bool, time.Duration, error) {
 		return false, 0, nil
 	}
 	live := strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERWAY_LIVE_ENABLED")) != "false"
-	backfill, err := durationFromEnv("MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL", time.Hour)
+	backfill, err := durationFromEnv("MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL", soccerwayBackfillInterval)
 	return live, backfill, err
 }
 

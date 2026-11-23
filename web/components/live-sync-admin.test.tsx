@@ -81,7 +81,25 @@ describe("LiveSyncAdmin", () => {
     render(<LiveSyncAdmin initial={live} initialDate="2026-11-16" />);
     const pitch = within(screen.getByRole("heading", { name: "PitchAPI" }).closest("section")!);
     expect(pitch.getByText("Live snapshot polling").nextElementSibling).toHaveTextContent("On");
-    expect(pitch.getByText("Live snapshots accepted · refused").nextElementSibling).toHaveTextContent("9 · 2 of 12 requests · 1 rate limited · 2 stale · oldest 41s · 12 fallback polls · 30 left to FotMob");
+    expect(pitch.getByText("Live snapshots accepted · refused").nextElementSibling).toHaveTextContent("9 · 2 of 12 requests · 1 rate limited · 2 stale · oldest 41s · 12 fallback polls · 30 left to FotMob or Soccerway");
+  });
+
+  it("shows Soccerway live sessions and the live states held for review", () => {
+    serve();
+    const pitchapi = providers.providers.find((item) => item.provider === "pitchapi")!;
+    const live = parseLiveSyncProviders({
+      ...providers,
+      configuration: { ...providers.configuration, soccerway_live_enabled: true },
+      providers: [{
+        ...pitchapi, provider: "soccerway", runs: { ...pitchapi.runs, sync_type: "SOCCERWAY_LIVE", active: 1 },
+        live_sessions: { sessions: 2, session_seconds: 6600, change_requests: 380, failed_requests: 20, listing_rereads: 1, canonical_updates: 41, max_covered_fixtures: 12, change_lag_p50_seconds: 9.4, change_lag_p95_seconds: 15 },
+        discrepancies: { open: 1, score_conflicts: 2, contradicted_finals: 1, last_detected_at: "2026-11-16T07:10:00Z" },
+      }],
+    });
+    render(<LiveSyncAdmin initial={live} initialDate="2026-11-16" />);
+    const soccerway = within(screen.getByRole("heading", { name: "Soccerway" }).closest("section")!);
+    expect(soccerway.getByText("Live sessions").nextElementSibling).toHaveTextContent("2 sessions · 110 min · 95% of feed polls answered · up to 12 fixtures covered · update lag p50 9s · p95 15s · 41 score updates · 1 feed gaps reread");
+    expect(soccerway.getByText("Live states held for review").nextElementSibling).toHaveTextContent(/^1 open · 2 score conflicts · 1 contradicted finals · last /);
   });
 
   it("reports PitchAPI live polling as off when an older API omits the switch", () => {
