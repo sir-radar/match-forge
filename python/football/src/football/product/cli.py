@@ -376,6 +376,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     historical.add_argument("--execute", action="store_true")
     historical.add_argument(
+        "--programme",
+        choices=("comprehensive", "result-recovery-drain"),
+        default="comprehensive",
+        help="the one-time #471 recovery, or a post-deployment result recovery drain",
+    )
+    historical.add_argument(
+        "--kind", help="ledger kind of a result-recovery-drain run, e.g. OPERATION_SOCCERWAY_492"
+    )
+    historical.add_argument(
         "--data-root",
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
@@ -727,11 +736,21 @@ def _run_historical_recovery(args: argparse.Namespace) -> int:
 
     owners = historical_recovery.default_owners(args.database_url, args.data_root)
     try:
+        programme = historical_recovery.COMPREHENSIVE
+        if args.programme != "comprehensive":
+            programme = historical_recovery.PROGRAMMES[args.programme](args.kind or "")
+        elif args.kind:
+            raise ValueError("--kind applies only to a result-recovery-drain programme")
         with psycopg.connect(args.database_url) as connection:
             result = historical_recovery.recover(
-                connection, owners, args.data_root, execute=args.execute
+                connection, owners, args.data_root, execute=args.execute, programme=programme
             )
-    except (*_DATA_OPERATION_ERRORS, psycopg.Error, historical_recovery.PlanRefused) as error:
+    except (
+        *_DATA_OPERATION_ERRORS,
+        psycopg.Error,
+        historical_recovery.PlanRefused,
+        ValueError,
+    ) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True, default=str))
