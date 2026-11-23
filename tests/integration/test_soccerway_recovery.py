@@ -284,3 +284,63 @@ def test_schedule_corroborated_soccerway_final_settles_missing_fixture_once(
         ).fetchone()
         == state
     )
+
+
+def test_new_soccerway_final_wakes_a_fixture_past_its_recovery_horizon(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.result_recovery import RecoveryRequest, due_fixtures
+
+    now = datetime.now(UTC)
+    fixtures = _seed(connection, tmp_path, now)
+    schedule = _schedule(now)
+    rows = [
+        (f"Sw{index:05d}", home, away, kickoff, x, y)
+        for index, (home, away, kickoff, x, y) in enumerate(schedule)
+    ]
+    client = FakeClient(now, rows)
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
+    )
+    recover_soccerway_results(sync, client, limit=8)
+    # Reopen a settled, Soccerway-mapped fixture as one whose horizon has passed.
+    target = fixtures[1]
+    connection.execute(
+        "DELETE FROM football.product_team_match_history WHERE fixture_id=%s", (target,)
+    )
+    connection.execute(
+        """UPDATE football.product_fixtures
+           SET status='SCHEDULED',home_score=NULL,away_score=NULL WHERE fixture_id=%s""",
+        (target,),
+    )
+    connection.execute(
+        """INSERT INTO football.product_result_recovery_state (
+               fixture_id,provider_code,purpose,outcome,attempts,first_checked_at,
+               last_checked_at,next_check_at)
+           VALUES (%s,'soccerway','RECOVERY','RESULT_UNAVAILABLE',3,
+                   clock_timestamp()-interval '15 days',clock_timestamp()-interval '1 day',
+                   'infinity')
+           ON CONFLICT (fixture_id,provider_code) DO UPDATE
+           SET purpose='RECOVERY',outcome='RESULT_UNAVAILABLE',
+               last_checked_at=clock_timestamp()-interval '1 day',next_check_at='infinity'""",
+        (target,),
+    )
+    connection.execute(
+        """UPDATE football.product_provider_fixture_observations
+           SET observed_at=clock_timestamp()-interval '2 days'
+           WHERE provider_code='soccerway' AND canonical_fixture_id=%s""",
+        (target,),
+    )
+    connection.commit()
+    due = {f.fixture_id for f in due_fixtures(connection, "soccerway", RecoveryRequest(8))}
+    assert target not in due
+    # A newer retained final, as an archived season page would bring, wakes it.
+    connection.execute(
+        """UPDATE football.product_provider_fixture_observations SET observed_at=clock_timestamp()
+           WHERE provider_code='soccerway' AND canonical_fixture_id=%s""",
+        (target,),
+    )
+    connection.commit()
+    due = {f.fixture_id for f in due_fixtures(connection, "soccerway", RecoveryRequest(8))}
+    assert target in due
+
