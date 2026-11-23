@@ -32,6 +32,7 @@ from uuid import UUID
 from psycopg import Error
 
 from football.product.domain import normalize_team_name
+from football.product.fixture_reconciliation import reconcile_product_fixtures
 from football.product.operational_support import SyncCounts
 from football.product.result_recovery import (
     RecoveryRequest,
@@ -64,7 +65,6 @@ FAILURE_BACKOFF = (timedelta(minutes=30), timedelta(hours=6))
 # Historical backfill (SOCCERWAY_BACKFILL) has its own schedule and request budget.
 # An archived season rarely changes, so a complete read stays fresh for a month.
 BACKFILL_REQUESTS = 40
-BACKFILL_RECOVERY_DATES = 60
 ARCHIVE_REFRESH = timedelta(days=30)
 # A competition is proposed for backfill when this many of its distinct listed team
 # names are names or aliases of one MatchForge competition with missing finals.
@@ -157,7 +157,6 @@ def backfill_soccerway_history(
     client: SoccerwayClient,
     *,
     max_requests: int = BACKFILL_REQUESTS,
-    recovery_dates: int = BACKFILL_RECOVERY_DATES,
 ) -> dict[str, object]:
     """One budgeted pass of Soccerway historical backfill, independent of recovery.
 
@@ -166,36 +165,11 @@ def backfill_soccerway_history(
     covers a missing final, and is bounded by its own request budget. It shares
     the per-route checkpoints with recovery, so neither reads a page the other has
     just read; an interrupted pass resumes at the pages still due. Finals reach
-    MatchForge through the same corroboration and recovery owners as recovery's.
+    MatchForge through the same retention and corroboration owners as recovery's.
     """
     run = _Run(sync, client, SyncCounts(), {}, set(), {}, {})
-    # Recovery's targets first; backfill adds the oldest missing final to reach
-    # archived seasons, and the competitions no recent listing touches.
-    history = {target.route: target for target in _history_targets(sync)}
-    targets = [
-        replace(
-            target, oldest_missing=target.oldest_missing or history[target.route].oldest_missing
-        )
-        if target.route in history
-        else target
-        for target in _targets(sync, None)
-    ]
-    targets += [
-        target for route, target in history.items() if route not in {t.route for t in targets}
-    ]
-    competitions: dict[str, str] = {}
-    for target in targets:
-        if run.counts.attempted_requests >= max_requests:
-            break
-        read = _read_competition(run, target.route, forced=False)
-        if read is None:
-            continue
-        competitions[target.route] = read
-        for season in _archived_seasons(run, target, read, cap=None):
-            if run.counts.attempted_requests >= max_requests:
-                break
-            if _read_competition(run, season, forced=False, fresh_for=ARCHIVE_REFRESH):
-                competitions[season] = read
+    targets = _backfill_targets(sync)
+    competitions = _read_within_budget(run, targets, max_requests)
     admitted = {competition: _admitted(sync, competition) for competition in run.read}
     corroborated = {
         competition: corroborate_competition(sync, competition, run.counts)
@@ -204,18 +178,16 @@ def backfill_soccerway_history(
     for route, competition in competitions.items():
         if not admitted[competition] and corroborated[competition]["reason"] != "ALIGNED":
             _defer(sync, f"competition-results:{route}", UNALIGNED_REFRESH)
-    # Historical dates are never requested here: retained evidence is replayed.
-    recovery = run_recovery(
-        replace(
-            operational_route(sync, lambda listed: _listing(run, listed), _normalize(run)),
-            requestable=lambda _day: False,
-        ),
-        RecoveryRequest(recovery_dates),
-    )
+    # Retention and corroboration apply every proven final as pages are read.
+    # Backfill writes no per-fixture recovery state, so it never delays
+    # recurring recovery's own schedule for a recent fixture.
+    counts = run.counts
+    if counts.updated or counts.history_inserted or counts.stored_observations_reconciled:
+        with sync.connection.transaction():
+            reconcile_product_fixtures(sync.connection)
     if run.rejected:
         run.counts.failure_reasons["SOCCERWAY_MATCH_REJECTED"] = len(run.rejected)
     return {
-        **recovery,
         "mode": "HISTORICAL_BACKFILL",
         "request_budget": max_requests,
         "targets": len(targets),
@@ -563,6 +535,42 @@ def _targets(sync: OperationalProviderSync, fixture_id: UUID | None) -> list[_Ta
         for c in ordered
         if c in routes and (fixture_id is not None or f"competition-results:{routes[c]}" not in due)
     ]
+
+
+def _read_within_budget(run: _Run, targets: list[_Target], max_requests: int) -> dict[str, str]:
+    """Read current and archived seasons, most missing finals first, within budget."""
+    competitions: dict[str, str] = {}
+    for target in targets:
+        if run.counts.attempted_requests >= max_requests:
+            break
+        read = _read_competition(run, target.route, forced=False)
+        if read is None:
+            continue
+        competitions[target.route] = read
+        for season in _archived_seasons(run, target, read, cap=None):
+            if run.counts.attempted_requests >= max_requests:
+                break
+            if _read_competition(run, season, forced=False, fresh_for=ARCHIVE_REFRESH):
+                competitions[season] = read
+    return competitions
+
+
+def _backfill_targets(sync: OperationalProviderSync) -> list[_Target]:
+    """Recovery's targets first, then competitions no recent listing touches.
+
+    History supplies the oldest missing final, which reaches archived seasons.
+    """
+    history = {target.route: target for target in _history_targets(sync)}
+    targets = [
+        replace(
+            target, oldest_missing=target.oldest_missing or history[target.route].oldest_missing
+        )
+        if target.route in history
+        else target
+        for target in _targets(sync, None)
+    ]
+    known = {target.route for target in targets}
+    return targets + [target for route, target in history.items() if route not in known]
 
 
 def _history_targets(sync: OperationalProviderSync) -> list[_Target]:
