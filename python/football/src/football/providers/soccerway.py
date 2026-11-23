@@ -145,7 +145,8 @@ class SoccerwayClient:
 
     def archive_routes(self, route: str) -> dict[str, str]:
         """Season label -> archived results route, from the competition's own page."""
-        if self._signed is None or not self._signed.resource_key.startswith(route + "-"):
+        # The page competition_results just read carries the archive; reuse it.
+        if self._signed is None or self._signed.resource_key != f"{route}/results":
             page = self._source.results_page(route)
             self._signed = page
         text = self._signed.raw.decode("utf-8")
