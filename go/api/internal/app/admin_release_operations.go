@@ -96,6 +96,8 @@ type ReleaseOperationProgress struct {
 	Measurements     map[string]ReleaseOperationMeasurement `json:"measurements,omitempty"`
 	IssueReports     map[string]ReleaseOperationIssueReport `json:"issue_reports,omitempty"`
 	IssueReportError string                                 `json:"issue_report_error,omitempty"`
+	// ObservationError is the last failed read while following a live job.
+	ObservationError string `json:"observation_error,omitempty"`
 	Backup           *struct {
 		SnapshotID string `json:"snapshot_id"`
 		SHA256     string `json:"sha256"`

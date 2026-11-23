@@ -71,6 +71,7 @@ function CommandEvidence({ operation }: { operation: ReleaseOperation }) {
   return <>
     {operation.ledger_kind && <><dt>Run ledger</dt><dd><code>{operation.ledger_kind}</code>{operation.launches !== undefined && ` · ${operation.launches} launch(es)`}</dd></>}
     {job && <><dt>Job</dt><dd>PID {job.pid} since {date(job.started_at)} on <code>{shortSha(job.release_sha)}</code></dd></>}
+    {job && operation.observation_error && <><dt>Last progress read</dt><dd>Failed ({operation.observation_error}); the job keeps running</dd></>}
     {!job && last && <><dt>Last job</dt><dd>Ended {date(last.finished_at)} with {last.exit_code === null || last.exit_code === undefined ? "no exit record" : `exit ${last.exit_code}`}</dd></>}
     {executor && <><dt>Other executor</dt><dd>Database backend {executor.backend_pid} since {date(executor.since)}</dd></>}
     {stages && Object.keys(stages).length > 0 && <><dt>Stages</dt><dd>{Object.entries(stages).map(([name, stage]) =>
