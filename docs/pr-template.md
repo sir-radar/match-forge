@@ -184,6 +184,13 @@ Link the new [operation declaration](operations/rollback-policy.md#post-deployme
 For `REQUIRED`, explain each handler, expected verification, separate owner
 authorization, prerequisites, recovery point and compatibility with later
 releases. Record `NONE` for a rollout that needs only service deployment.
+A change that lets existing data be repaired, recovered, settled, re-qualified
+or rebuilt declares that work with a registered handler (for example
+`result-recovery-drain@1`) and names the issue that receives the evidence in
+`issues`. If no deployed handler can do it yet, add the handler in this PR and
+list the operation in `infrastructure/release/adopted-operations.json`, which
+the agent reads from the serving release once this PR deploys; never leave it
+to a manual command.
 
 ## Documentation
 

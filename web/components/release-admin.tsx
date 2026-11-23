@@ -65,6 +65,25 @@ function ActiveOperations({ operations, worker }: { operations?: ReleaseOperatio
   </section>;
 }
 
+// A command handler's detached job, run-ledger stages, measurements and issue evidence.
+function CommandEvidence({ operation }: { operation: ReleaseOperation }) {
+  const { job, last_job: last, executor, stages, measurements, issue_reports: posted } = operation;
+  return <>
+    {operation.ledger_kind && <><dt>Run ledger</dt><dd><code>{operation.ledger_kind}</code>{operation.launches !== undefined && ` · ${operation.launches} launch(es)`}</dd></>}
+    {job && <><dt>Job</dt><dd>PID {job.pid} since {date(job.started_at)} on <code>{shortSha(job.release_sha)}</code></dd></>}
+    {!job && last && <><dt>Last job</dt><dd>Ended {date(last.finished_at)} with {last.exit_code === null || last.exit_code === undefined ? "no exit record" : `exit ${last.exit_code}`}</dd></>}
+    {executor && <><dt>Other executor</dt><dd>Database backend {executor.backend_pid} since {date(executor.since)}</dd></>}
+    {stages && Object.keys(stages).length > 0 && <><dt>Stages</dt><dd>{Object.entries(stages).map(([name, stage]) =>
+      `${name} ${stage.status}`).join(" · ")}</dd></>}
+    {measurements && <><dt>Before → after</dt><dd><ul>{Object.entries(measurements).map(([name, value]) =>
+      <li key={name}><code>{name}</code>: {value.before ?? "–"} → {value.after ?? "–"}</li>)}</ul></dd></>}
+    {operation.issues && <><dt>Evidence</dt><dd>{operation.issues.map((issue) => {
+      const url = posted?.[String(issue)]?.url;
+      return <span key={issue}>{url ? <a href={url}>#{issue}</a> : `#${issue} (not posted yet)`} </span>;
+    })}{operation.issue_report_error && ` · last post failed: ${operation.issue_report_error}`}</dd></>}
+  </>;
+}
+
 function OperationDetails({ operation, allowRetry = false }: { operation: ReleaseOperation; allowRetry?: boolean }) {
   const { backup_evidence: backup, retry_token: token } = operation;
   return <details>
@@ -92,6 +111,7 @@ function OperationDetails({ operation, allowRetry = false }: { operation: Releas
       {operation.verified_decisions !== undefined && <><dt>Current decisions verified</dt><dd>{operation.verified_decisions}</dd></>}
       {!operation.verification && operation.verification_requirement && <><dt>Required verification</dt><dd>{operation.verification_requirement}</dd></>}
       {operation.verification && <><dt>Verification</dt><dd>{operation.verification} {operation.verified_sha && <code>{shortSha(operation.verified_sha)}</code>}</dd></>}
+      <CommandEvidence operation={operation} />
     </dl>
     {allowRetry && token && <RetryAction key={token} target={`operation ${operation.id}`}
       request={(signal) => requestOperationRetry(operation.id, token, signal)} />}

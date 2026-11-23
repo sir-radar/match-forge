@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "operations": [
+    {
+      "merge_sha": "71c56115691697623d9694f37c2769a22693fad8",
+      "pull_request": 488,
+      "reason": "PR #485 shipped the one-time comprehensive historical recovery and PR #488 completed its #486 stages, both as a command with no registered handler, so they declared NONE. The run was started by hand on 2026-11-22 and must be finished and verified by the worker.",
+      "operation": {
+        "id": "historical-recovery-486",
+        "handler": "historical-recovery@1",
+        "classification": "AUTOMATIC",
+        "purpose": "Finish and verify the one-time comprehensive historical recovery (COMPREHENSIVE_HISTORY_471), adopting the run already in progress.",
+        "environment": "operating",
+        "database": "football",
+        "migrations": ["20261122160000"],
+        "depends_on": [],
+        "issues": [486, 471]
+      }
+    },
+    {
+      "merge_sha": "a8dc52f294f97969cc8aa78eaefc4f491807a938",
+      "pull_request": 498,
+      "reason": "PR #498 added Soccerway to result recovery. Its backlog of missing finals is otherwise reached only six competition pages per scheduled run, and the comprehensive run started before Soccerway shipped.",
+      "operation": {
+        "id": "soccerway-recovery-492",
+        "handler": "result-recovery-drain@1",
+        "classification": "AUTOMATIC",
+        "purpose": "Drain result recovery with Soccerway enabled, re-settle external predictions and measure the gaps before and after.",
+        "environment": "operating",
+        "database": "football",
+        "migrations": ["20261122160000"],
+        "depends_on": ["historical-recovery-486"],
+        "issues": [492]
+      }
+    }
+  ]
+}

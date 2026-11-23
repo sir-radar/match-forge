@@ -1114,6 +1114,16 @@ comprehensive run (`COMPREHENSIVE_HISTORY_471`) complete; asking again returns
 `ALREADY_COMPLETED` and changes nothing. Ongoing acquisition, result recovery
 and settlement keep running on their own schedules.
 
+The same ledger runs post-deployment drains:
+`historical-recovery --execute --programme result-recovery-drain --kind KIND`
+runs `INVENTORY_BEFORE`, `RESULT_RECOVERY` (until no provider selects a date;
+reaching the pass limit fails the stage, and the next attempt resumes it),
+`EXTERNAL_SETTLEMENT` and `INVENTORY_AFTER`, once per kind. All programmes share
+the advisory lock. Release operations drive both programmes and verify them from
+the ledger ([command handlers](operations/rollback-policy.md#command-handlers)):
+`historical-recovery-486` finishes the comprehensive run and
+`soccerway-recovery-492` drains result recovery with Soccerway once it has.
+
 ## Storage evolution
 
 `ImmutableRawStore` currently provides the local filesystem implementation used for development and deterministic tests. A later object-store implementation must preserve the same exclusive publication, checksum, path, manifest, retry, and attribution contracts.

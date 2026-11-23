@@ -782,17 +782,30 @@ verification. An earlier release can finish its operations while a newer release
 serves. Admin keeps unfinished operations visible even after those releases
 leave the recent history page.
 
-The existing launchd job (`scripts/run_release_agent.sh`) supervises the
-short-lived batch worker beside the deployment cycles. Since #465 the cycle runs
-in the background and the supervisor checks the worker every 15 s, so a long
-PREPARE or backup no longer delays activated operations: before, the worker
-started only after a whole cycle returned. Each run does one bounded step. The
+#### The operations service
+
+The release agent deploys, verifies readiness and registers operations; it
+never executes them. A separate launchd job, `com.matchforge.operations`
+(`scripts/run_operation_worker.sh`, `KeepAlive`), supervises the short-lived
+batch worker on its own, so operations keep running while a cycle builds,
+backs up or cuts over, when a cycle fails and when the agent job is stopped.
+Each agent cycle makes sure the service is installed in `~/Library/LaunchAgents`
+and loaded: the first cycle after this change installs it, with no setup
+command. A disabled job (`make services-stop`) is reported in the agent state
+as `operation_service.status` `UNAVAILABLE` and is never a reason to stop
+releasing. Until #465 the worker started only after a whole cycle returned, and
+until this change it ran inside the agent's own launchd job.
+
+The service checks the worker every 15 s. Each run does one bounded step. The
 next run starts 60 s after a clean exit; after a failed run the delay doubles
 up to 30 minutes, and a run longer than an hour is stopped and counted as a
-failure. The supervisor starts workers only from the release it was loaded
-from; after a cutover it exits when the worker is idle and launchd starts the
-new release's supervisor. It writes `.local/release-agent/operation-worker.json`
-(state, last exit, failures, next start). Admin → Releases and
+failure. When the agent activates or adopts an operation it touches
+`.local/release-agent/operation-wake`, and the next check starts a worker at once
+instead of waiting for the interval (never during a failure backoff). The
+service starts workers only from the release it was loaded from; after a
+cutover it exits when the worker is idle and launchd starts the new release's
+copy. It writes `.local/release-agent/operation-worker.json` (state, last exit,
+failures, next start). Admin → Releases and
 `make services-status` show it with each open operation's live checkpoint. An
 activated operation without a checkpoint shows `AWAITING_WORKER` when no worker
 has reported for three minutes, and `WAITING_FOR_CUTOVER` while a conflicting
@@ -813,6 +826,78 @@ registered `verify-migration-ledger@1` handler is read-only. It completes an
 verified. For a `MANUAL` operation it records `migrations_verified_at` and stays
 `BLOCKED`: a verified migration does not show that the declared manual data
 work was done.
+
+#### Command handlers
+
+A command handler names a fixed `football.product.cli` argument list in its
+registry entry. The worker starts it from the serving release as a detached job
+(`scripts/release_operation_job.py`, its own session), records the job in
+`.local/release-agent/operation-jobs/<operation>/job.json` and returns, so the
+job may run for hours across worker runs, cutovers and service restarts.
+Completion comes only from the command's run ledger
+(`football.historical_recovery_runs`), never from an exit code or a queued job:
+
+| Situation | Worker response |
+| --- | --- |
+| Job alive (PID and exit-file path match) | `RUNNING` with the ledger's stage statuses; nothing new starts |
+| Another process holds the ledger's advisory lock | `WAITING_FOR_EXECUTOR`, rechecked every 5 minutes; that executor is followed, never doubled |
+| Job gone without an exit record (crash, kill, reboot) or with a nonzero exit | Retry with backoff, then relaunch; the ledger resumes at its first unfinished stage |
+| Job older than the handler's limit | Stopped and retried |
+| Ledger run `COMPLETED` | Verified: every stage of the programme `COMPLETED`, an after-inventory, and for a drain a final recovery pass that selected no date; else `BLOCKED` |
+
+Verification writes `operation-evidence/<operation>/ledger-report.json` and the
+before/after gap counts (`measurements`) into the checkpoint. The jobs run
+beside scheduled acquisition and recovery, which use the same owners and locks;
+they are not fenced by a cutover, because each runs from its own immutable
+release directory, and a cutover's migrations must stay previous-build
+compatible. `make services-stop` stops running jobs (SIGTERM to their process
+group); they resume from the ledger when the services start again. Registered
+command handlers:
+
+| Handler | Command | Completes |
+| --- | --- | --- |
+| `historical-recovery@1` | `historical-recovery --execute` | `COMPREHENSIVE_HISTORY_471`, the one-time run ([One-time historical recovery](../source-acquisition.md#one-time-historical-recovery)) |
+| `result-recovery-drain@1` | `historical-recovery --execute --programme result-recovery-drain --kind OPERATION_<ID>` | One drain per operation: result recovery with the deployed providers until none selects a date, external settlement, before/after inventory |
+
+Any declaration may add `issues` (one to five GitHub issue numbers). After each
+reportable outcome (`COMPLETED`, `FAILED`, `BLOCKED`, `CANCELLED`, `SUPERSEDED`)
+the worker posts one comment to each issue with the verification, the
+before/after table and the stage statuses. A hidden marker makes the post
+idempotent, a failed post is retried on the next run, and at most five posts
+are made per run. Admin shows the links.
+
+#### Adopted operations and unfinished work
+
+A merge cannot gain a declaration afterwards, and a declaration may name only a
+handler that is already deployed. Work an earlier merge needed before its
+handler existed is listed in
+[`infrastructure/release/adopted-operations.json`](../../infrastructure/release/adopted-operations.json)
+([schema](../../infrastructure/release/adopted-operations.schema.json)): the merge
+SHA, its PR, the reviewed reason and the operation, which must name its issues.
+The agent reads the list from the serving release, checks that the release
+contains the merge and that the merge's recorded PR matches, binds the operation
+to that merge and PR, adds it to that release's rollout (which returns to
+`SERVICE_DEPLOYED` until the operation is verified) and activates it. An
+operation already registered is never re-registered or reset. A dependency may
+name an operation declared by another PR.
+
+A release whose `scripts/release_operations.py` no longer registers the handler
+of an unfinished operation (anything not `COMPLETED`, `CANCELLED` or
+`SUPERSEDED`) is `BLOCKED` at assessment until the operation finishes or an owner
+disposition settles it, so a newer release cannot silently abandon earlier
+work. A worker on a release without the handler (a manual rollback) reports
+`BLOCKED` instead of skipping it.
+
+Audit on 23 November 2026, at the change that added these handlers:
+
+| Operation | State then | Integration |
+| --- | --- | --- |
+| `external-contextual-v4` (#369) | `COMPLETED` 19 Nov | none needed |
+| `verify-external-collection-publication-migration` | `COMPLETED` 22 Nov | none needed |
+| `release-performance-validation-465` | `WAITING_FOR_RESOURCES` since 22 Nov (host below 6,144 MB free) | unchanged; it runs in the next idle window |
+| `result-review-cases` | `FAILED` after three `TimeoutExpired` attempts, retry token issued | `MANUAL` by its declaration: the owner-authorized `result-review --apply` stays an owner step; a retry from Admin re-runs its ledger check |
+| One-time historical recovery (#471, #486) | Declared `NONE`; started by hand on 22 Nov and still `RUNNING` | adopted as `historical-recovery-486`; the running executor is followed |
+| Soccerway backlog (#492, PR #498) | Declared `NONE`; reached only six competition pages per scheduled run, and the comprehensive run predates Soccerway | adopted as `soccerway-recovery-492`, after `historical-recovery-486` |
 
 The `release-performance-validation@1` handler (#465) is `AUTOMATIC`, takes no
 migrations, declares database `none` and never connects to the operating
@@ -901,9 +986,11 @@ retained verification establish the remaining work.
 3. Run `python -m scripts.release_agent --config CONFIG install --baseline SHA`
    from a trusted checkout with a merged, CI-passing `main` commit. It prepares
    that release and points `current` at it.
-4. Run `render-launchd --output DIR`, copy the three property lists to
-   `~/Library/LaunchAgents`, stop the development watchers that serve the
-   operating ports, and bootstrap the jobs once with `launchctl bootstrap`.
+4. Run `render-launchd --output DIR`, copy the API, web and agent property lists
+   to `~/Library/LaunchAgents`, stop the development watchers that serve the
+   operating ports, and bootstrap the jobs once with `launchctl bootstrap`. It
+   also renders `com.matchforge.operations`; the agent installs and loads that
+   one itself ([The operations service](#the-operations-service)).
 5. The first cycle verifies that both services report the baseline SHA. Later
    releases need no further action.
 
@@ -916,16 +1003,19 @@ The operating Mac was set up this way on 17 November 2026
 | Releases root | `~/.local/share/matchforge/releases` |
 | Agent config, runtime environment, backup password | `~/.config/matchforge/` (owner-only) |
 | Local backup repository | `~/Library/Application Support/MatchForge/release-backups/restic` |
-| launchd jobs | `com.matchforge.api`, `com.matchforge.web`, `com.matchforge.release-agent` |
+| launchd jobs | `com.matchforge.api`, `com.matchforge.web`, `com.matchforge.release-agent`, and `com.matchforge.operations` (installed by the agent since the universal operations change) |
 
 To stop automated releases, run `launchctl bootout gui/$(id -u)/com.matchforge.release-agent`;
-the services keep serving the current release.
+the services keep serving the current release and the operations service keeps
+executing activated operations.
 
 To turn everything off, run `make services-stop`. It waits up to 15 minutes for a
 running release cycle to finish and stops nothing if the cycle is still going.
-It then unloads and disables the release agent, API and web jobs, so they stay
-off after login and reboot. `make services-start` enables and loads them again
-(services first, agent last) and waits until both services report their release.
+It then unloads and disables the release agent, the operations service (stopping
+its detached jobs, which resume from their ledgers later), API and web jobs, so
+they stay off after login and reboot. `make services-start` enables and loads
+them again (services first, then the agent and the operations service) and waits
+until both services report their release.
 Both commands leave the property lists, releases, backups and database unchanged.
 Stopping the services does not lift the `make dev` refusal below.
 

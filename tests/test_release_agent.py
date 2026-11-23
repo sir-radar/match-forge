@@ -1806,7 +1806,8 @@ def test_active_operation_checkpoint_does_not_delay_compatible_deployment(harnes
 
     first = harness.merge(
         {
-            "scripts/release_operations.py": "# enables operations\n",
+            # Later releases keep registering the open operation's handler.
+            "scripts/release_operations.py": '# enables operations "verify-migration-ledger@1"\n',
             "infrastructure/migrations/20261117000100_example.sql": ADDITIVE,
         }
         | declaration("first", [operation])

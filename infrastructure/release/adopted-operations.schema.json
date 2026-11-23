@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MatchForge adopted post-deployment operations",
+  "description": "Reviewed operations an earlier merge needed but could not declare because its handler did not exist yet. The release agent reads this file from the serving release and binds each operation to its own merge and pull request.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "operations"],
+  "properties": {
+    "version": {"const": 1},
+    "operations": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["merge_sha", "pull_request", "reason", "operation"],
+        "properties": {
+          "merge_sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+          "pull_request": {"type": "integer", "minimum": 1},
+          "reason": {"type": "string", "minLength": 1, "maxLength": 500, "pattern": "\\S"},
+          "operation": {
+            "allOf": [
+              {"$ref": "post-deployment-manifest.schema.json#/$defs/operation"},
+              {"required": ["issues"]}
+            ]
+          }
+        }
+      }
+    }
+  }
+}

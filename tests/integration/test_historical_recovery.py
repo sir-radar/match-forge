@@ -122,6 +122,7 @@ def test_an_interrupted_run_resumes_at_its_unfinished_stage_and_never_repeats(
     stages = done["report"]["stages"]
     assert stages["RESULT_RECOVERY"]["summary"] == {
         "passes": 3,
+        "drained": True,
         "recovered": 2,
         "corrected": 0,
         "verified_unchanged": 0,
@@ -194,3 +195,38 @@ def test_provider_history_offers_only_dates_no_successful_sync_covered(
         assert [(date.today() - day).days for day in dates["fotmob"]] in ([20], [21])
         planned = recovery.provider_history(conn, "", tmp_path, execute=False)
         assert list(planned["providers"]) == ["fotmob"] and "results" not in planned
+
+
+def test_a_result_recovery_drain_runs_once_per_kind_and_resumes_until_drained(
+    connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A post-deployment drain (#492) uses the ledger, not a second runner."""
+    programme = recovery.result_recovery_drain("OPERATION_SOCCERWAY_RECOVERY_492")
+    owners = _Owners()
+    # Two passes are not enough to drain: the run fails at recovery and resumes there.
+    monkeypatch.setattr(recovery, "MAX_RECOVERY_PASSES", 2)
+    with pytest.raises(RuntimeError, match="pass limit"):
+        recovery.recover(connection, owners.bind(), tmp_path, execute=True, programme=programme)
+    failed = recovery._run(connection, programme.kind)
+    assert failed is not None and failed["status"] == "FAILED"
+    assert failed["stages"]["INVENTORY_BEFORE"]["status"] == "COMPLETED"
+    # Only the drain's stages run: no dry runs, identity, official or requalification work.
+    assert owners.calls == ["recover", "recover"]
+
+    monkeypatch.setattr(recovery, "MAX_RECOVERY_PASSES", 400)
+    owners.calls.clear()
+    done = recovery.recover(connection, owners.bind(), tmp_path, execute=True, programme=programme)
+    assert done["status"] == "COMPLETED"
+    assert owners.calls == ["recover", "settle"]
+    assert set(done["report"]["stages"]) == set(recovery.DRAIN_STAGES)
+    assert done["report"]["stages"]["RESULT_RECOVERY"]["summary"]["drained"] is True
+    again = recovery.recover(connection, owners.bind(), tmp_path, execute=True, programme=programme)
+    assert again["status"] == "ALREADY_COMPLETED"
+    # The comprehensive run is a different kind and is unaffected.
+    assert recovery._run(connection) is None
+
+
+@pytest.mark.parametrize("kind", ["", "lower", recovery.KIND, "A" * 101])
+def test_a_drain_needs_its_own_valid_kind(kind: str) -> None:
+    with pytest.raises(ValueError, match="kind"):
+        recovery.result_recovery_drain(kind)

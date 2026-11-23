@@ -37,11 +37,18 @@ Each stage's summary is checkpointed in ``football.historical_recovery_runs``;
 an interrupted run resumes at its first unfinished stage. An advisory lock keeps
 one executor at a time, and a unique index lets exactly one run of a kind
 complete: asking again reports that run and changes nothing.
+
+The same ledger runs other programmes (``PROGRAMMES``). ``result-recovery-drain``
+is the post-deployment programme a release operation declares when a change
+lets result recovery reach fixtures it could not reach before (#492): it
+measures, drains result recovery with the deployed providers, re-settles
+external predictions and measures again, once per ``--kind``.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -75,6 +82,7 @@ TOP_GROUPS = 25
 # The current and the previous season of a league.
 OFFICIAL_HISTORY_DAYS = 400
 _FIRST_EXECUTED = "PROVIDER_HISTORY"
+KIND_PATTERN = r"[A-Z][A-Z0-9_]{0,99}"
 # How far back an unresolved fixture's date is offered to a daily-match provider.
 PROVIDER_HISTORY_DAYS = 90
 PROVIDER_SYNCS = {"fotmob": "FOTMOB_SYNC", "pitchapi": "PITCHAPI_SYNC"}
@@ -481,12 +489,40 @@ def official_history_windows(
 # --- Run ----------------------------------------------------------------------
 
 
-def _run(connection: Connection[Any]) -> dict[str, Any] | None:
+@dataclass(frozen=True)
+class Programme:
+    """A staged run in the ledger: its kind, stages and first writing stage."""
+
+    kind: str
+    stages: tuple[str, ...]
+    first_executed: str
+    # A programme that must leave no provider with a selectable date fails
+    # its recovery stage (and resumes there) when the pass limit is reached.
+    require_drained: bool = False
+
+
+COMPREHENSIVE = Programme(KIND, STAGES, _FIRST_EXECUTED)
+DRAIN_STAGES = ("INVENTORY_BEFORE", "RESULT_RECOVERY", "EXTERNAL_SETTLEMENT", "INVENTORY_AFTER")
+
+
+def result_recovery_drain(kind: str) -> Programme:
+    """Post-deployment result recovery with the deployed providers (#492)."""
+    if not re.fullmatch(KIND_PATTERN, kind) or kind == KIND:
+        raise ValueError(f"invalid recovery programme kind {kind!r}")
+    return Programme(kind, DRAIN_STAGES, "RESULT_RECOVERY", require_drained=True)
+
+
+PROGRAMMES: dict[str, Callable[[str], Programme]] = {
+    "result-recovery-drain": result_recovery_drain,
+}
+
+
+def _run(connection: Connection[Any], kind: str = KIND) -> dict[str, Any] | None:
     with connection.cursor(row_factory=dict_row) as cursor:
         return cursor.execute(
             """SELECT * FROM football.historical_recovery_runs WHERE kind=%s
                ORDER BY (status='COMPLETED') DESC, created_at DESC LIMIT 1""",
-            (KIND,),
+            (kind,),
         ).fetchone()
 
 
@@ -501,24 +537,39 @@ def _save(connection: Connection[Any], run_id: Any, **values: Any) -> None:
 
 
 def recover(
-    connection: Connection[Any], owners: Owners, data_root: Path, *, execute: bool
+    connection: Connection[Any],
+    owners: Owners,
+    data_root: Path,
+    *,
+    execute: bool,
+    programme: Programme = COMPREHENSIVE,
 ) -> dict[str, Any]:
-    """Plan (and with ``execute``, run or resume) the one-time historical recovery."""
+    """Plan (and with ``execute``, run or resume) one run of ``programme``.
+
+    Every programme shares one advisory lock: their recovery stages drive the
+    same providers, so one executor at a time.
+    """
     if not connection.execute("SELECT pg_try_advisory_lock(%s)", (LOCK_KEY,)).fetchone()[0]:  # type: ignore[index]
         connection.commit()
         return {"status": "ALREADY_RUNNING"}
     connection.commit()
     try:
-        return _recover(connection, owners, data_root, execute=execute)
+        return _recover(connection, owners, data_root, execute=execute, programme=programme)
     finally:
         connection.execute("SELECT pg_advisory_unlock(%s)", (LOCK_KEY,))
         connection.commit()
 
 
 def _recover(
-    connection: Connection[Any], owners: Owners, data_root: Path, *, execute: bool
+    connection: Connection[Any],
+    owners: Owners,
+    data_root: Path,
+    *,
+    execute: bool,
+    programme: Programme,
 ) -> dict[str, Any]:
-    run = _run(connection)
+    kind, stages_order, first = programme.kind, programme.stages, programme.first_executed
+    run = _run(connection, kind)
     if run is not None and run["status"] == "COMPLETED":
         return {
             "status": "ALREADY_COMPLETED",
@@ -529,11 +580,11 @@ def _recover(
         created = connection.execute(
             "INSERT INTO football.historical_recovery_runs (kind, status) VALUES (%s,'PLANNED') "
             "RETURNING run_id",
-            (KIND,),
+            (kind,),
         ).fetchone()
         assert created is not None
         connection.commit()
-        run = _run(connection)
+        run = _run(connection, kind)
         assert run is not None
     run_id, stages = run["run_id"], dict(run["stages"] or {})
     if execute and run["status"] == "PLANNED":
@@ -542,12 +593,14 @@ def _recover(
         # against the state it acts on.
         stages = {}
         _save(connection, run_id, stages=stages)
-    for stage in STAGES:
+    for stage in stages_order:
         if (stages.get(stage) or {}).get("status") == "COMPLETED":
             continue
-        if stage == _FIRST_EXECUTED and not execute:
-            return {"status": "PLANNED", "run_id": str(run_id), "plan": _run(connection)["plan"]}  # type: ignore[index]
-        executing = execute and STAGES.index(stage) >= STAGES.index(_FIRST_EXECUTED)
+        if stage == first and not execute:
+            planned = _run(connection, kind)
+            assert planned is not None
+            return {"status": "PLANNED", "run_id": str(run_id), "plan": planned["plan"]}
+        executing = execute and stages_order.index(stage) >= stages_order.index(first)
         if executing and run["status"] != "RUNNING":
             _save(
                 connection,
@@ -561,6 +614,8 @@ def _recover(
         _save(connection, run_id, stages=stages)
         try:
             summary = _stage(stage, connection, owners, data_root, run_id)
+            if programme.require_drained and stage == "RESULT_RECOVERY" and not summary["drained"]:
+                raise RuntimeError("Result recovery reached its pass limit; resume continues it")
         except Exception as error:
             connection.rollback()
             stages[stage] |= {"status": "FAILED", "error": repr(error)[:500]}
@@ -573,7 +628,7 @@ def _recover(
         }
         _save(connection, run_id, stages=stages)
     _save(connection, run_id, status="COMPLETED", finished_at=datetime.now(UTC))
-    final = _run(connection)
+    final = _run(connection, kind)
     assert final is not None
     return {"status": "COMPLETED", "run_id": str(run_id), "report": report(final)}
 
@@ -642,7 +697,7 @@ def _stage(
 def _recovery_passes(connection: Connection[Any], owners: Owners) -> dict[str, Any]:
     """Result recovery until no provider selects a date (or every one defers)."""
     totals: dict[str, int] = {}
-    passes = 0
+    passes, drained = 0, False
     for passes in range(1, MAX_RECOVERY_PASSES + 1):  # noqa: B007
         summary = owners.recover_pass(connection)
         connection.commit()
@@ -655,8 +710,9 @@ def _recovery_passes(connection: Connection[Any], owners: Owners) -> dict[str, A
         for key in ("recovered", "corrected", "verified_unchanged", "unresolved"):
             totals[key] = totals.get(key, 0) + int(summary.get(key) or 0)
         if selected == 0:
+            drained = True
             break
-    return {"passes": passes, **totals}
+    return {"passes": passes, "drained": drained, **totals}
 
 
 def _json(value: Any) -> dict[str, Any]:
