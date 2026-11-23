@@ -44,6 +44,10 @@ func requireOperationalProviderSyncSchema(ctx context.Context, pool *pgxpool.Poo
 	return nil
 }
 
+// soccerwaySyncProbe: migration 20261123022000 admits the Soccerway sync types.
+const soccerwaySyncProbe = "SELECT EXISTS(SELECT 1 FROM public.goose_db_version " +
+	"WHERE version_id=20261123022000 AND is_applied)"
+
 // syncSchemaProbes names the schema object each sync type needs before it can start.
 var syncSchemaProbes = map[SyncType]string{
 	SyncExternalPredictions: `SELECT to_regclass('football.external_prediction_capture_evidence') IS NOT NULL`,
@@ -52,6 +56,8 @@ var syncSchemaProbes = map[SyncType]string{
 	SyncResultRecovery:      "SELECT to_regclass('football.product_result_recovery_candidates') IS NOT NULL",
 	SyncRivalryMaintenance:  "SELECT to_regclass('football.rivalry_definitions') IS NOT NULL",
 	SyncOfficialSources:     "SELECT to_regclass('football.official_source_scopes') IS NOT NULL",
+	SyncSoccerwayLive:       soccerwaySyncProbe,
+	SyncSoccerwayBackfill:   soccerwaySyncProbe,
 }
 
 func requireProviderSyncSchema(

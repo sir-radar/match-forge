@@ -67,6 +67,10 @@ const (
 	SyncStorageLifecycle    SyncType = "STORAGE_LIFECYCLE"
 	SyncRivalryMaintenance  SyncType = "RIVALRY_MAINTENANCE"
 	SyncOfficialSources     SyncType = "OFFICIAL_SOURCES"
+	// Soccerway's tertiary live polling and its historical backfill (#492) each
+	// run on their own lane, independent of RESULT_RECOVERY.
+	SyncSoccerwayLive     SyncType = "SOCCERWAY_LIVE"
+	SyncSoccerwayBackfill SyncType = "SOCCERWAY_BACKFILL"
 )
 
 type SyncRequest struct {
@@ -266,7 +270,7 @@ func syncRunInterruptionStatus(cause error) string {
 }
 
 func liveSyncLane(syncType SyncType) bool {
-	return syncType == SyncFotMob || syncType == SyncPitchAPI
+	return syncType == SyncFotMob || syncType == SyncPitchAPI || syncType == SyncSoccerwayLive
 }
 
 const (
@@ -1462,6 +1466,8 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		SyncPitchAPI:            "pitchapi-sync",
 		SyncAllData:             "sync-all",
 		SyncOfficialSources:     "official-sources",
+		SyncSoccerwayLive:       "soccerway-live",
+		SyncSoccerwayBackfill:   "soccerway-backfill",
 	}[request.Type]
 	if command == "" {
 		return nil, fmt.Errorf("unsupported sync type %q", request.Type)

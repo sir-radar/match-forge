@@ -155,6 +155,8 @@ func NewWithSyncRunner(
 	mux.HandleFunc("GET /v1/admin/external-settlement/preview", application.externalSettlementPreview)
 	mux.HandleFunc("POST /v1/admin/sync/fotmob", application.startSync(SyncFotMob))
 	mux.HandleFunc("POST /v1/admin/sync/pitchapi", application.startSync(SyncPitchAPI))
+	mux.HandleFunc("POST /v1/admin/sync/soccerway-live", application.startSync(SyncSoccerwayLive))
+	mux.HandleFunc("POST /v1/admin/sync/soccerway-backfill", application.startSync(SyncSoccerwayBackfill))
 	mux.HandleFunc("POST /v1/admin/sync/all", application.startSync(SyncAllData))
 	// CORS wraps the deadline so a timed-out response stays readable by the browser;
 	// otherwise the timeout body lacks CORS headers and fetch reports "Failed to fetch".
@@ -191,6 +193,9 @@ func (application *App) Run(ctx context.Context) error {
 	}
 	if application.config.RivalryMaintenanceInterval > 0 {
 		go application.runRivalryMaintenanceSchedule(ctx)
+	}
+	if application.config.SoccerwayBackfillInterval > 0 {
+		go application.runSoccerwayBackfillSchedule(ctx)
 	}
 	if _, ok := application.syncRunner.(pendingForecastRefreshRunner); ok {
 		go application.runForecastRefreshSchedule(ctx)
@@ -244,6 +249,10 @@ func (application *App) runOperationalSyncSchedule(ctx context.Context) {
 	}
 	if application.config.FotMobEnabled {
 		types = append(types, SyncFotMob)
+	}
+	if application.config.SoccerwayLiveEnabled {
+		// Tertiary: it polls only matches the preferred providers do not cover.
+		types = append(types, SyncSoccerwayLive)
 	}
 	if _, hasRegistry := application.syncRunner.(*CommandSyncRunner); len(types) == 0 && !hasRegistry {
 		return
@@ -333,6 +342,25 @@ func (application *App) runResultRecoverySchedule(ctx context.Context) {
 			return
 		case <-ticker.C:
 		case <-retry:
+		}
+	}
+}
+
+// runSoccerwayBackfillSchedule starts Soccerway historical backfill at startup and
+// on every interval. Its lane is its own, so result recovery never waits for it;
+// a busy lane waits for the next tick.
+func (application *App) runSoccerwayBackfillSchedule(ctx context.Context) {
+	ticker := time.NewTicker(application.config.SoccerwayBackfillInterval)
+	defer ticker.Stop()
+	for {
+		_, err := application.syncRunner.Start(ctx, SyncRequest{Type: SyncSoccerwayBackfill})
+		if err != nil && !errors.Is(err, errSyncAlreadyRunning) && ctx.Err() == nil {
+			application.logger.Warn("scheduled Soccerway backfill failed to start", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
 }

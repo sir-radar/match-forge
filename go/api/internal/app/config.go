@@ -53,6 +53,13 @@ type Config struct {
 	// PitchAPILiveEnabled mirrors MATCHFORGE_PITCHAPI_LIVE_ENABLED, the gate-4
 	// switch the Python PitchAPI sync reads; the API only reports it.
 	PitchAPILiveEnabled bool
+	// SoccerwayLiveEnabled schedules SOCCERWAY_LIVE, the third live provider after
+	// FotMob and PitchAPI. It is on unless MATCHFORGE_SOCCERWAY_ENABLED or
+	// MATCHFORGE_SOCCERWAY_LIVE_ENABLED is "false" (#492).
+	SoccerwayLiveEnabled bool
+	// SoccerwayBackfillInterval schedules SOCCERWAY_BACKFILL (default one hour);
+	// zero turns it off. Disabling Soccerway turns it off too.
+	SoccerwayBackfillInterval time.Duration
 	// EventStreamsEnabled serves committed product events over SSE. Turning it
 	// off stops browser delivery only; publication and syncs continue.
 	EventStreamsEnabled bool
@@ -93,6 +100,10 @@ func ConfigFromEnv(version string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	soccerwayLive, soccerwayBackfill, err := soccerwayScheduleFromEnv()
+	if err != nil {
+		return Config{}, err
+	}
 	repoRoot, err := resolveRepoRoot(os.Getenv("MATCHFORGE_REPO_ROOT"))
 	if err != nil {
 		return Config{}, err
@@ -121,6 +132,8 @@ func ConfigFromEnv(version string) (Config, error) {
 		FotMobEnabled:              fotMobEnabled,
 		PitchAPIEnabled:            pitchAPIEnabled,
 		PitchAPILiveEnabled:        strings.TrimSpace(os.Getenv("MATCHFORGE_PITCHAPI_LIVE_ENABLED")) == "true",
+		SoccerwayLiveEnabled:       soccerwayLive,
+		SoccerwayBackfillInterval:  soccerwayBackfill,
 		EventStreamsEnabled:        os.Getenv("MATCHFORGE_EVENT_STREAMS") != "off",
 	}
 	if err := validateRuntimeConfig(&config); err != nil {
@@ -193,6 +206,17 @@ func optionalScheduleIntervals() (time.Duration, time.Duration, time.Duration, e
 	// The live sync run deadline is zero (off) unless configured.
 	liveDeadline, err := optionalDurationFromEnv("MATCHFORGE_LIVE_SYNC_MAX_RUNTIME")
 	return resultRecovery, rivalry, liveDeadline, err
+}
+
+// soccerwayScheduleFromEnv reads Soccerway's live and backfill schedules (#492).
+// Both are on by default; MATCHFORGE_SOCCERWAY_ENABLED=false turns off both.
+func soccerwayScheduleFromEnv() (bool, time.Duration, error) {
+	if strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERWAY_ENABLED")) == "false" {
+		return false, 0, nil
+	}
+	live := strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERWAY_LIVE_ENABLED")) != "false"
+	backfill, err := durationFromEnv("MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL", time.Hour)
+	return live, backfill, err
 }
 
 // databaseMaxConnsFromEnv reads MATCHFORGE_API_DB_MAX_CONNS, a positive pool size
