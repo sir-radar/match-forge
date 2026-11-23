@@ -48,7 +48,7 @@ export type ReleaseOperation = {
   reason?: string; retry_attempts?: number; retry_token?: string; next_attempt_at?: string;
   approval_reference?: string; declaration_sha256?: string; verification?: string;
   backup_evidence?: { snapshot_id: string; sha256: string; verified_at: string; restore: string };
-  issues?: number[]; ledger_kind?: string; launches?: number; issue_report_error?: string;
+  issues?: number[]; ledger_kind?: string; launches?: number; issue_report_error?: string; observation_error?: string;
   job?: OperationJob; last_job?: OperationJob;
   executor?: { backend_pid: number; application: string; since: string };
   stages?: Record<string, { status: string; started_at?: string; finished_at?: string; error?: string }>;
@@ -254,6 +254,7 @@ function validCommandEvidence(value: Record<string, unknown>): boolean {
   const { executor, issues } = value;
   return (issues === undefined || Array.isArray(issues) && issues.every(positiveNumber)) &&
     isOptionalString(value.ledger_kind) && isOptionalString(value.issue_report_error) &&
+    isOptionalString(value.observation_error) &&
     (value.launches === undefined || nullableCount(value.launches)) &&
     validJob(value.job) && validJob(value.last_job) &&
     (executor === undefined || isObject(executor) && typeof executor.backend_pid === "number" &&

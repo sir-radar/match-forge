@@ -218,6 +218,7 @@ class Worker:
             if self.reconcile_disposition(operation, activation, progress):
                 return True
             self.accept_retry(key, progress)
+            self.resume_live_job(operation, progress)
             if progress["status"] in operations.TERMINAL:
                 return False
             if (
@@ -279,6 +280,24 @@ class Worker:
         progress.pop("retry_token", None)
         self.save(operation["id"], progress)
         return True
+
+    def resume_live_job(self, operation: dict[str, Any], progress: dict[str, Any]) -> None:
+        """A FAILED command operation whose job is still alive is followed again.
+
+        Failures recorded while only observing the job (a ledger read timing
+        out) never stopped it, so the worker resumes following it instead of
+        waiting for a retry request; verification still decides completion.
+        """
+        if (
+            progress["status"] == "FAILED"
+            and operations.HANDLERS[operation["handler"]].command
+            and (job := self.current_job(operation["id"])) is not None
+            and self.job_alive(job)
+        ):
+            progress.update(status="RUNNING", reason=None, next_attempt_at=None)
+            progress.pop("retry_token", None)
+            progress.pop("retry_attempts", None)
+            self.save(operation["id"], progress)
 
     def accept_retry(self, key: str, progress: dict[str, Any]) -> None:
         if (
@@ -640,6 +659,35 @@ class Worker:
             for name, item in (run.get("stages") or {}).items()
         }
 
+    def follow_job(
+        self,
+        key: str,
+        handler: operations.Handler,
+        kind: str,
+        job: dict[str, Any],
+        progress: dict[str, Any],
+    ) -> None:
+        """Observe a live job; only its time limit can turn observation into a retry."""
+        elapsed = (self.now() - parse_time(job["started_at"])).total_seconds()
+        if handler.job_timeout_seconds and elapsed > handler.job_timeout_seconds:
+            self.stop_job(job)
+            raise Retry(f"The job ran longer than {handler.job_timeout_seconds} s and was stopped.")
+        progress.update(status="RUNNING", reason=None, job=job, executing_sha=job["release_sha"])
+        try:
+            run, _ = self.read_ledger(kind)
+        except psycopg.Error as error:
+            # Following a live job is observation only: a busy or briefly
+            # unreachable database must not spend its retries or report it
+            # FAILED while the job itself keeps working.
+            progress["observation_error"] = f"{type(error).__name__} at {iso(self.now())}"
+        else:
+            progress.pop("observation_error", None)
+            if run is not None:
+                progress["stages"] = self.stage_summary(run)
+        progress.pop("retry_attempts", None)
+        progress.pop("retry_token", None)
+        self.save(key, progress)
+
     def run_command(
         self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]
     ) -> bool:
@@ -655,19 +703,7 @@ class Worker:
         progress["ledger_kind"] = kind
         job = self.current_job(key)
         if job is not None and self.job_alive(job):
-            elapsed = (self.now() - parse_time(job["started_at"])).total_seconds()
-            if handler.job_timeout_seconds and elapsed > handler.job_timeout_seconds:
-                self.stop_job(job)
-                raise Retry(
-                    f"The job ran longer than {handler.job_timeout_seconds} s and was stopped."
-                )
-            run, _ = self.read_ledger(kind)
-            progress.update(
-                status="RUNNING", reason=None, job=job, executing_sha=job["release_sha"]
-            )
-            if run is not None:
-                progress["stages"] = self.stage_summary(run)
-            self.save(key, progress)
+            self.follow_job(key, handler, kind, job, progress)
             return False
         ended = None
         if job is not None:

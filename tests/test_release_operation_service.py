@@ -521,3 +521,42 @@ def test_the_worker_publishes_reports_after_its_step(
     worker.publish_reports(worker.agent.load())
     status = operations.read_status(worker.directory, operation["id"])
     assert status["issue_reports"]["492"]["url"] == "https://x/492#0"
+
+
+def test_a_ledger_read_failure_never_fails_a_live_job(
+    jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Operating evidence (23 Nov): ConnectionTimeout while following the drain marked it FAILED."""
+    import psycopg
+
+    run(jobs)
+
+    def unreachable(kind: str) -> Any:
+        raise psycopg.errors.ConnectionTimeout("connection timeout expired")
+
+    monkeypatch.setattr(jobs.worker, "read_ledger", unreachable)
+    for _ in range(5):
+        run(jobs)
+    status = jobs.status()
+    assert status["status"] == "RUNNING" and "retry_attempts" not in status
+    assert status["observation_error"].startswith("ConnectionTimeout")
+    assert jobs.launched == ["soccerway-recovery-492"]
+    # A FAILED checkpoint left by such reads is followed again while the job lives.
+    jobs.worker.save(
+        "soccerway-recovery-492",
+        status | {"status": "FAILED", "reason": "ConnectionTimeout", "retry_token": "t"},
+    )
+    monkeypatch.setattr(
+        jobs.worker, "read_ledger", lambda kind: ({"status": "RUNNING", "stages": {}}, None)
+    )
+    run(jobs)
+    status = jobs.status()
+    assert status["status"] == "RUNNING" and "retry_token" not in status
+    assert jobs.launched == ["soccerway-recovery-492"]
+    # A FAILED operation whose job is gone stays failed until a retry, as before.
+    jobs.alive = False
+    jobs.worker.save(
+        "soccerway-recovery-492", {"status": "FAILED", "reason": "x", "retry_token": "t"}
+    )
+    run(jobs)
+    assert jobs.status()["status"] == "FAILED"

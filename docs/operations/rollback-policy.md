@@ -839,7 +839,7 @@ Completion comes only from the command's run ledger
 
 | Situation | Worker response |
 | --- | --- |
-| Job alive (PID and exit-file path match) | `RUNNING` with the ledger's stage statuses; nothing new starts |
+| Job alive (PID and exit-file path match) | `RUNNING` with the ledger's stage statuses; nothing new starts. A failed ledger read is recorded as `observation_error` and never spends a retry; a `FAILED` operation whose job is still alive is followed again |
 | Another process holds the ledger's advisory lock | `WAITING_FOR_EXECUTOR`, rechecked every 5 minutes; that executor is followed, never doubled |
 | Job gone without an exit record (crash, kill, reboot) or with a nonzero exit | Retry with backoff, then relaunch; the ledger resumes at its first unfinished stage |
 | Job older than the handler's limit | Stopped and retried |
