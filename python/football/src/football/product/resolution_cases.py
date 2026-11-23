@@ -68,18 +68,6 @@ WITH mappings AS (
         ORDER BY decided_at DESC,decision_id DESC LIMIT 1
     ) a ON true WHERE (m.valid_from IS NULL OR m.valid_from<=transaction_timestamp())
                    AND (m.valid_to IS NULL OR m.valid_to>transaction_timestamp())
-    UNION ALL
-    -- A provider competition that names teams of a competition with missing finals
-    -- but whose schedule did not prove one identity (#505). It has no mapping yet.
-    SELECT 'provider_competition',NULL::uuid,a.candidate_competition_id,a.provider_code,
-           a.provider_competition_id,a.provider_competition_name,c.country,NULL::uuid,
-           'schedule_corroboration',a.first_checked_at,NULL::timestamptz,
-           'provider_competition:'||a.provider_code||':'||a.provider_competition_id,
-           CASE a.status WHEN 'CONFLICTING' THEN 'CONTRADICTORY' ELSE 'UNRESOLVED' END,
-           a.reason,NULL::uuid,a.candidate_competition_id
-    FROM football.product_provider_competition_alignments a
-    LEFT JOIN football.product_competitions c ON c.competition_id=a.candidate_competition_id
-    WHERE a.status<>'ALIGNED' AND a.checked_at<=transaction_timestamp()
 ), filtered AS (
     SELECT * FROM current_cases WHERE (%(provider)s='' OR provider=%(provider)s)
       AND (%(status)s='' OR status=%(status)s) AND (%(kind)s='' OR kind=%(kind)s)
@@ -92,6 +80,33 @@ WITH mappings AS (
 )
 """
 )
+
+# Unproven provider competitions (#505), added once their migration exists.
+ALIGNMENT_CASES = """
+    UNION ALL
+    -- A provider competition that names teams of a competition with missing finals
+    -- but whose schedule did not prove one identity (#505). It has no mapping yet.
+    SELECT 'provider_competition',NULL::uuid,a.candidate_competition_id,a.provider_code,
+           a.provider_competition_id,a.provider_competition_name,c.country,NULL::uuid,
+           'schedule_corroboration',a.first_checked_at,NULL::timestamptz,
+           'provider_competition:'||a.provider_code||':'||a.provider_competition_id,
+           CASE a.status WHEN 'CONFLICTING' THEN 'CONTRADICTORY' ELSE 'UNRESOLVED' END,
+           a.reason,NULL::uuid,a.candidate_competition_id
+    FROM football.product_provider_competition_alignments a
+    LEFT JOIN football.product_competitions c ON c.competition_id=a.candidate_competition_id
+    WHERE a.status<>'ALIGNED' AND a.checked_at<=transaction_timestamp()
+"""
+
+
+def identity_cases(connection: Connection[Any]) -> str:
+    """The identity view's cases, with provider-competition alignments when stored."""
+    row = connection.execute(
+        "SELECT to_regclass('football.product_provider_competition_alignments')"
+    ).fetchone()
+    if not (row and row[0]):
+        return MAPPING_CASES
+    return MAPPING_CASES.replace("), filtered AS (", ALIGNMENT_CASES + "), filtered AS (", 1)
+
 
 # Advance by native key using the match index and return its latest decision in
 # that same probe. The status filter must still run after finding the latest row.
@@ -233,7 +248,7 @@ HISTORY_DETAIL = """CASE p.source
 
 def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> dict[str, Any]:
     cte = {
-        "identity": MAPPING_CASES,
+        "identity": identity_cases(connection),
         "fixtures": FIXTURE_CASES,
         "external": EXTERNAL_CASES,
         "history": HISTORY_CASES,
