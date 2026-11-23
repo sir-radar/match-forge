@@ -54,6 +54,8 @@ STAGES: Mapping[str, tuple[str, str, str]] = {
 # "Awaiting updates": the source has not settled the state; nothing is observed.
 HELD_STAGES = frozenset({"42"})
 PAGE_SIZE = 100
+# A long-lived results page that embeds the feed header when the home page does not.
+SIGNING_ROUTE = "england/premier-league"
 _ID = re.compile(r"[A-Za-z0-9]+")
 
 
@@ -160,8 +162,19 @@ class SoccerwayClient:
         return routes
 
     def _signature_page(self) -> ProviderPayload:
+        """A retained page that carries the public feed header.
+
+        Since 23 November 2026 the home page loads its configuration from a
+        script instead of embedding it, so a page without the header gives way to
+        a competition results page, which still embeds it.
+        """
         if self._signed is None:
-            self._signed = self._source.home_page()
+            home = self._source.home_page()
+            try:
+                self._source.feed_signature(home)
+            except ValueError:
+                home = self._source.results_page(SIGNING_ROUTE)
+            self._signed = home
         return self._signed
 
 

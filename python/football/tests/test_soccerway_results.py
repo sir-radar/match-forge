@@ -186,3 +186,26 @@ def test_daily_listing_window_and_signed_feed_request() -> None:
     assert feeds == ["https://global.flashscore.ninja/2020/x/feed/f_1_-1_0_en_1"]
     with pytest.raises(ValueError, match="seven"):
         client.matches_by_date(date(2026, 11, 14))
+
+
+class RoutedTransport(Transport):
+    """The home page carries no feed header; results pages do (23 November 2026)."""
+
+    def get_response(self, url: str, *, timeout_seconds: float, max_bytes: int) -> HttpResponseV1:
+        self.urls.append(url)
+        page = self.page if "/results/" in url else b"<script>window.cjs={};</script>"
+        return HttpResponseV1(page, 200, "text/html", None, None)
+
+
+def test_listing_signs_with_a_results_page_when_the_home_page_has_no_header() -> None:
+    client, feeds = _client(_page(1, 1), {})
+    transport = RoutedTransport(_page(1, 1))
+    client._source._transport = transport
+    client.matches_by_date(date(2026, 11, 22))
+    assert transport.urls == [
+        "https://www.soccerway.com/",
+        "https://www.soccerway.com/england/premier-league/results/",
+    ]
+    assert feeds == ["https://global.flashscore.ninja/2020/x/feed/f_1_0_0_en_1"]
+    client.matches_by_date(date(2026, 11, 21))
+    assert len(transport.urls) == 2
