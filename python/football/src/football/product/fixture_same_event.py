@@ -44,8 +44,9 @@ import argparse
 import json
 import os
 import re
+import time
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import batched, combinations, groupby
@@ -55,6 +56,7 @@ from uuid import UUID
 
 import psycopg
 from psycopg import Connection
+from psycopg.errors import DeadlockDetected
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
@@ -69,6 +71,9 @@ POLICY_VERSIONS = ("ProductFixtureSameEventV1", RESOLUTION_VERSION)
 RESOLUTION_REASON = "Same competition and exact kickoff, both teams matched"
 MAX_MEMBERS = 8
 MIN_CORROBORATING_KICKOFFS = 3
+# A resolution row fires history and forecast-refresh triggers that lock rows the
+# forecast publisher also locks, so either side can be chosen as a deadlock victim.
+DEADLOCK_ATTEMPTS = 5
 # Their team IDs are names, so two IDs from them never prove two clubs.
 NAME_KEYED_PROVIDERS = frozenset({"football_data_uk", "openfootball"})
 # The sync's own pass looks at recent and upcoming fixtures; the backfill covers history.
@@ -879,7 +884,26 @@ def resolve_new_fixtures(connection: Connection[Any], fixture_ids: Iterable[UUID
     if not scoped:
         return 0
     acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
-    return resolve_same_event_fixtures(connection, fixture_ids=scoped)
+    return retry_deadlocks(
+        connection, lambda: resolve_same_event_fixtures(connection, fixture_ids=scoped)
+    )
+
+
+def retry_deadlocks[T](connection: Connection[Any], work: Callable[[], T]) -> T:
+    """Run ``work`` in its own transaction or savepoint, again when it is a deadlock victim.
+
+    Only the aborted attempt rolls back; locks taken before the call are kept. The last
+    attempt's error is raised.
+    """
+    for attempt in range(1, DEADLOCK_ATTEMPTS + 1):
+        try:
+            with connection.transaction():
+                return work()
+        except DeadlockDetected:
+            if attempt == DEADLOCK_ATTEMPTS:
+                raise
+            time.sleep(0.1 * 2**attempt)
+    raise AssertionError("unreachable")
 
 
 # How the Resolution Center names each classification of a fixture's same-match cluster.
@@ -944,19 +968,28 @@ def census(
     sizes: Counter[int] = Counter()
     written = 0
     for page in batched(groups, batch_size, strict=False):
-        with connection.transaction():
+
+        def classify_page(page: Sequence[Sequence[UUID]] = page) -> tuple[list[Any], int]:
             if apply:
                 acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+            decided, rows = [], 0
             for decision, members in classify_clusters(connection, page):
                 if apply and decision["classification"] == AUTO_ELIGIBLE:
-                    written += _write(connection, decision, members)
+                    rows += _write(connection, decision, members)
                     decision["applied"] = True
-                counts[decision["classification"]] += 1
-                reasons.update(decision["reasons"])
-                sizes[len(members)] += 1
-                providers["/".join(sorted({p for m in members for p in m.providers}))] += 1
-                record = {**decision, "members": member_records(members)}
-                print(json.dumps(record, default=str, sort_keys=True), file=output)
+                decided.append((decision, members))
+            return decided, rows
+
+        # A deadlock victim batch rolls back whole and is classified again.
+        decided, rows = retry_deadlocks(connection, classify_page)
+        written += rows
+        for decision, members in decided:
+            counts[decision["classification"]] += 1
+            reasons.update(decision["reasons"])
+            sizes[len(members)] += 1
+            providers["/".join(sorted({p for m in members for p in m.providers}))] += 1
+            record = {**decision, "members": member_records(members)}
+            print(json.dumps(record, default=str, sort_keys=True), file=output)
     summary = {
         "kind": "summary",
         "policy_version": RESOLUTION_VERSION,
