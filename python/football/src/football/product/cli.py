@@ -184,8 +184,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=float(os.environ.get("MATCHFORGE_SOCCERWAY_LIVE_SECONDS", "90")),
     )
-    for parser in (soccerway_backfill, soccerway_live):
-        parser.add_argument(
+    for soccerway_parser in (soccerway_backfill, soccerway_live):
+        soccerway_parser.add_argument(
             "--data-root",
             type=Path,
             default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),

@@ -26,7 +26,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from psycopg import Error
@@ -180,17 +180,21 @@ def run_soccerway_live(
         if response is not None:
             counts.listing_requests += 1
             matches.update(listing_matches(response))
-            _observe(sync, counts, response, matches, polled, None)
     if not any(match in matches for match in polled):
         counts.errors["listing"] = "SOCCERWAY_LIVE_TARGETS_NOT_LISTED"
         return counts.to_dict()
+    # The listing is observed only after the first change poll: a match the
+    # change feed touched carries the source's clock, and a cached listing row
+    # observed first would otherwise stand as newer evidence than that change.
+    first = True
     while True:
         response = _request(counts, "changes", client.live_changes)
         if response is not None:
             counts.change_requests += 1
             changed = apply_live_changes(matches, response)
             counts.changes_seen += len(changed)
-            _observe(sync, counts, response, matches, polled, changed)
+            _observe(sync, counts, response, matches, polled, changed, include_unchanged=first)
+            first = False
         if (clock() - start).total_seconds() + poll_interval > seconds:
             break
         sleep(poll_interval)
@@ -230,15 +234,21 @@ def _observe(
     response: SoccerwayResponse,
     matches: dict[str, LiveMatch],
     polled: dict[str, LiveTarget],
-    changed: dict[str, dict[str, str]] | None,
+    changed: dict[str, dict[str, str]],
+    *,
+    include_unchanged: bool,
 ) -> None:
-    """Retain the response, then offer each polled match's current state."""
+    """Retain the response, then offer each polled match's current state.
+
+    A match the change feed did not touch is offered once a run, from its listing
+    row, without a source clock.
+    """
     rows = []
     for match_id in polled:
         match = matches.get(match_id)
-        if match is None or (changed is not None and match_id not in changed):
+        if match is None or (match_id not in changed and not include_unchanged):
             continue
-        change = None if changed is None else changed[match_id]
+        change = changed.get(match_id)
         try:
             row = live_observation(match, response.fetched_at, change)
         except ValueError as failure:
@@ -254,7 +264,7 @@ def _observe(
     if not rows:
         return
     try:
-        resource = "live-changes" if changed is not None else f"live-listing-{_day(rows)}"
+        resource = "live-changes"
         snapshot = sync._record_response(resource, response)
         sync.connection.commit()
         offered = SyncCounts()
@@ -266,7 +276,3 @@ def _observe(
         return
     counts.observations += offered.inserted
     counts.canonical_updates += offered.updated
-
-
-def _day(rows: list[Any]) -> date:
-    return min(row.kickoff_at for row in rows).date()

@@ -589,9 +589,13 @@ def _history_targets(sync: OperationalProviderSync) -> list[_Target]:
                JOIN football.product_fixtures f ON f.fixture_id=c.fixture_id
                WHERE c.identity_status='VERIFIED'
                  AND c.kickoff_at<statement_timestamp()-interval '2 hours'),
+           -- Every verified team of the competition, not only the missing fixtures'.
            teams AS (
-               SELECT DISTINCT competition_id,team_id FROM missing,
-                   LATERAL (VALUES (home_team_id),(away_team_id)) side(team_id))
+               SELECT DISTINCT f.competition_id,side.team_id
+               FROM football.product_fixtures f,
+                   LATERAL (VALUES (f.home_team_id),(f.away_team_id)) side(team_id)
+               WHERE f.identity_status='VERIFIED'
+                 AND f.competition_id IN (SELECT competition_id FROM missing))
            SELECT m.competition_id,m.n,m.first,
                   ARRAY(SELECT p.name FROM teams x JOIN football.product_teams p USING (team_id)
                         WHERE x.competition_id=m.competition_id),

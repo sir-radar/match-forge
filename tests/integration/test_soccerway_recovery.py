@@ -318,11 +318,10 @@ def test_new_soccerway_final_wakes_a_fixture_past_its_recovery_horizon(
                fixture_id,provider_code,purpose,outcome,attempts,first_checked_at,
                last_checked_at,next_check_at)
            VALUES (%s,'soccerway','RECOVERY','RESULT_UNAVAILABLE',3,
-                   clock_timestamp()-interval '15 days',clock_timestamp()-interval '1 day',
-                   'infinity')
+                   clock_timestamp()-interval '15 days',clock_timestamp(),'infinity')
            ON CONFLICT (fixture_id,provider_code) DO UPDATE
            SET purpose='RECOVERY',outcome='RESULT_UNAVAILABLE',
-               last_checked_at=clock_timestamp()-interval '1 day',next_check_at='infinity'""",
+               last_checked_at=clock_timestamp(),next_check_at='infinity'""",
         (target,),
     )
     connection.execute(

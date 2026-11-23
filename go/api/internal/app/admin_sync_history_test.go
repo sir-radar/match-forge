@@ -165,7 +165,8 @@ func TestDatabaseLiveSyncProvidersReportUnknownAsNull(t *testing.T) {
 		t.Fatal(err)
 	}
 	var providers []map[string]json.RawMessage
-	if err = json.Unmarshal(raw, &providers); err != nil || len(providers) != 3 {
+	// FotMob, PitchAPI and Soccerway observe; API-Football does not.
+	if err = json.Unmarshal(raw, &providers); err != nil || len(providers) != 4 {
 		t.Fatalf("providers = %s, %v", raw, err)
 	}
 	for _, provider := range providers {
