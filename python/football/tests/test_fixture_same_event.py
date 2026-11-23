@@ -1,5 +1,6 @@
-"""ProductFixtureSameEventV1 classification: the 19 November 2026 UEFA Women's
-Champions League splits and the cases that must never merge."""
+"""ProductFixtureSameEventV2 classification: the 19 November 2026 UEFA Women's
+Champions League splits, the six 21 November homepage duplicates (Issue #496) and the
+cases that must never merge."""
 
 from __future__ import annotations
 
@@ -11,12 +12,16 @@ import pytest
 from football.product.fixture_same_event import (
     AUTO_ELIGIBLE,
     CONFLICT,
+    MIN_CORROBORATING_KICKOFFS,
     RESOLVED,
     REVIEW_REQUIRED,
     Facts,
     Member,
+    TeamEvidence,
     classify,
     clusters,
+    round_number,
+    schedule_matches,
     scores_agree,
     slot_edges,
 )
@@ -240,7 +245,11 @@ def test_score_rules() -> None:
             "UNSETTLED_FIXTURE_STATUS",
         ),
         ({"reversed": True}, "PREVIOUSLY_REVERSED"),
-        ({"resolution_status": "UNIQUE"}, "MEMBER_HAS_ACTIVE_RESOLUTION"),
+        ({"resolution_status": "AMBIGUOUS_QUARANTINED"}, "EXISTING_QUARANTINE"),
+        (
+            {"resolution_status": "DUPLICATE_RESOLVED", "representative_fixture_id": UUID(int=7)},
+            "EXISTING_RESOLUTION",
+        ),
         ({"resolution_status": "IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED"}, "EXISTING_QUARANTINE"),
         ({"identity_status": "VERIFIED"}, "TEAM_MERGE_REQUIRED"),
     ],
@@ -305,3 +314,427 @@ def test_slot_edges_pair_only_one_shared_side() -> None:
     assert clusters([(UUID(int=2), UUID(int=1)), (UUID(int=3), UUID(int=2))]) == [
         [UUID(int=1), UUID(int=2), UUID(int=3)]
     ]
+
+
+# -- 21 November 2026 homepage duplicates (Issue #496) --------------------------------------
+
+SATURDAY = datetime(2026, 11, 21, 15, tzinfo=UTC)
+PREMIER_LEAGUE, SERIE_A, SERIE_B = UUID(int=2), UUID(int=3), UUID(int=4)
+
+
+def team(value: int) -> UUID:
+    return UUID(int=5000 + value)
+
+
+def fixture(
+    number: int,
+    home: tuple[UUID, str],
+    away: tuple[UUID, str],
+    *,
+    competition: tuple[UUID, str],
+    verified: bool,
+    providers: tuple[str, ...],
+    status: str = "FINISHED",
+    score: tuple[int, int] | None = None,
+    round_name: str | None = None,
+) -> Member:
+    base = member(
+        number, home, away, verified=verified, providers=providers, status=status, score=score
+    )
+    return replace(
+        base,
+        competition_id=competition[0],
+        competition=competition[1],
+        kickoff_at=SATURDAY,
+        round_name=round_name,
+        has_history=verified and status == "FINISHED",
+    )
+
+
+def shared_schedule(*pairs: tuple[UUID, UUID]) -> dict[frozenset[UUID], TeamEvidence]:
+    """Teams with the same side and final score at three other kickoffs, never apart."""
+    kickoffs = frozenset(
+        SATURDAY - timedelta(days=7 * week) for week in range(MIN_CORROBORATING_KICKOFFS + 1)
+    )
+    return {frozenset(pair): TeamEvidence(kickoffs, 0, False) for pair in pairs}
+
+
+PL = (PREMIER_LEAGUE, "Premier League")
+ARSENAL_PL = (team(1), "Arsenal")
+NEWCASTLE, NEWCASTLE_UNITED_FC = (team(2), "Newcastle"), (team(3), "Newcastle United FC")
+
+
+def newcastle_arsenal() -> tuple[Member, Member]:
+    api = fixture(
+        10,
+        NEWCASTLE,
+        ARSENAL_PL,
+        competition=PL,
+        verified=True,
+        providers=("api_football",),
+        score=(2, 2),
+        round_name="Regular Season - 11",
+    )
+    fotmob = fixture(
+        11,
+        NEWCASTLE_UNITED_FC,
+        ARSENAL_PL,
+        competition=PL,
+        verified=True,
+        providers=("fotmob",),
+        score=(2, 2),
+    )
+    return api, fotmob
+
+
+def premier_league_facts(**teams: dict[frozenset[UUID], TeamEvidence]) -> Facts:
+    trusted = {"api_football": True, "fotmob": True}
+    return Facts({ARSENAL_PL[0]: trusted}, {}, set(), dict(teams.get("teams", {})))
+
+
+def test_newcastle_pair_of_verified_fixtures_resolves_once_the_teams_share_a_schedule() -> None:
+    api, fotmob = newcastle_arsenal()
+    unproven = premier_league_facts()
+    assert classify([api, fotmob], unproven)["reasons"] == ["TEAM_MERGE_REQUIRED"]
+    proven = premier_league_facts(teams=shared_schedule((NEWCASTLE[0], NEWCASTLE_UNITED_FC[0])))
+    decision = classify([fotmob, api], proven)
+    assert decision["classification"] == AUTO_ELIGIBLE
+    # Both are VERIFIED and final; the lower fixture ID wins the tie deterministically.
+    assert decision["representative_fixture_id"] == str(api.fixture_id)
+
+
+def test_coventry_pair_needs_more_than_this_kickoff_as_schedule_evidence() -> None:
+    coventry, coventry_city = (team(4), "Coventry"), (team(5), "Coventry City FC")
+    palace = (team(6), "Crystal Palace")
+    api = fixture(
+        12,
+        coventry,
+        palace,
+        competition=PL,
+        verified=True,
+        providers=("api_football",),
+        score=(3, 2),
+    )
+    fotmob = fixture(
+        13,
+        coventry_city,
+        palace,
+        competition=PL,
+        verified=True,
+        providers=("fotmob",),
+        score=(3, 2),
+    )
+    trusted = {"api_football": True, "fotmob": True}
+    only_here = Facts(
+        {palace[0]: trusted},
+        {},
+        set(),
+        {frozenset((coventry[0], coventry_city[0])): TeamEvidence(frozenset({SATURDAY}), 0, False)},
+    )
+    assert classify([api, fotmob], only_here)["reasons"] == ["TEAM_MERGE_REQUIRED"]
+    proven = replace(only_here, teams=shared_schedule((coventry[0], coventry_city[0])))
+    assert classify([api, fotmob], proven)["classification"] == AUTO_ELIGIBLE
+
+
+def tottenham_ipswich() -> tuple[Member, Member, tuple[UUID, UUID], tuple[UUID, UUID]]:
+    spurs, spurs_full = (team(7), "Tottenham"), (team(8), "Tottenham Hotspur")
+    ipswich, ipswich_town = (team(9), "Ipswich"), (team(10), "Ipswich Town")
+    fotmob = fixture(
+        14, spurs, ipswich, competition=PL, verified=True, providers=("fotmob",), score=(2, 0)
+    )
+    pitch = fixture(
+        15,
+        spurs_full,
+        ipswich_town,
+        competition=PL,
+        verified=False,
+        providers=("pitchapi",),
+        score=(2, 0),
+    )
+    return fotmob, pitch, (spurs[0], spurs_full[0]), (ipswich[0], ipswich_town[0])
+
+
+def test_tottenham_split_on_both_sides_needs_both_teams_corroborated() -> None:
+    fotmob, pitch, spurs, ipswich = tottenham_ipswich()
+    both = Facts({}, {}, set(), shared_schedule(spurs, ipswich))
+    decision = classify([fotmob, pitch], both)
+    assert decision["classification"] == AUTO_ELIGIBLE
+    assert decision["representative_fixture_id"] == str(fotmob.fixture_id)
+    one = Facts({}, {}, set(), shared_schedule(spurs))
+    assert classify([fotmob, pitch], one)["reasons"] == ["MEMBERS_NOT_PAIRWISE_LINKED"]
+
+
+def test_both_sides_split_edges_need_both_team_pairs_schedule_matched() -> None:
+    fotmob, pitch, spurs, ipswich = tottenham_ipswich()
+    rows = [
+        (PREMIER_LEAGUE, SATURDAY, fotmob.fixture_id, fotmob.home_team_id, fotmob.away_team_id),
+        (PREMIER_LEAGUE, SATURDAY, pitch.fixture_id, pitch.home_team_id, pitch.away_team_id),
+    ]
+    matched = schedule_matches(shared_schedule(spurs, ipswich))
+    assert slot_edges(rows, matched) == [(fotmob.fixture_id, pitch.fixture_id)]
+    assert slot_edges(rows, schedule_matches(shared_schedule(spurs))) == []
+    assert slot_edges(rows) == []
+
+
+def test_schedule_matches_exclude_contradicted_or_provider_distinct_pairs() -> None:
+    _, _, spurs, ipswich = tottenham_ipswich()
+    agreeing = next(iter(shared_schedule(spurs).values())).agreeing
+    assert (
+        schedule_matches(
+            {
+                frozenset(spurs): TeamEvidence(agreeing, 1, False),  # played apart once
+                frozenset(ipswich): TeamEvidence(agreeing, 0, True),  # one provider, two IDs
+            }
+        )
+        == set()
+    )
+
+
+SA = (SERIE_A, "Serie A")
+CAGLIARI = (team(11), "Cagliari")
+COMO_API, COMO_FOTMOB = (team(12), "Como"), (team(13), "Como")
+
+
+def como_cagliari() -> list[Member]:
+    pitch = fixture(
+        16,
+        COMO_FOTMOB,
+        CAGLIARI,
+        competition=SA,
+        verified=True,
+        providers=("pitchapi",),
+        status="SCHEDULED",
+    )
+    fotmob = fixture(
+        17,
+        COMO_FOTMOB,
+        CAGLIARI,
+        competition=SA,
+        verified=False,
+        providers=("fotmob",),
+        score=(2, 0),
+    )
+    api = fixture(
+        18,
+        COMO_API,
+        CAGLIARI,
+        competition=SA,
+        verified=True,
+        providers=("api_football",),
+        score=(2, 0),
+        round_name="Regular Season - 12",
+    )
+    return [pitch, fotmob, api]
+
+
+def test_como_same_name_triplicate_resolves_to_the_verified_final_fixture() -> None:
+    members = como_cagliari()
+    facts = Facts(
+        {CAGLIARI[0]: {"api_football": True, "fotmob": True, "pitchapi": False}},
+        {},
+        set(),
+        shared_schedule((COMO_API[0], COMO_FOTMOB[0])),
+    )
+    decision = classify(members, facts)
+    assert decision["classification"] == AUTO_ELIGIBLE
+    # The VERIFIED pitchapi copy never got its result; the final API-Football one serves.
+    assert decision["representative_fixture_id"] == str(members[2].fixture_id)
+    rows = [(SERIE_A, SATURDAY, m.fixture_id, m.home_team_id, m.away_team_id) for m in members]
+    assert len(slot_edges(rows)) == 3
+    assert clusters(slot_edges(rows)) == [sorted((m.fixture_id for m in members), key=str)]
+
+
+def test_como_identical_copies_alone_need_no_schedule_evidence() -> None:
+    pitch, fotmob, _ = como_cagliari()
+    decision = classify(
+        [pitch, replace(fotmob, status="SCHEDULED", home_score=None, away_score=None)],
+        Facts({}, {}, set()),
+    )
+    assert decision["classification"] == AUTO_ELIGIBLE
+    assert decision["representative_fixture_id"] == str(pitch.fixture_id)
+
+
+def test_parma_roma_mixed_alias_triplicate_resolves_with_every_pair_linked() -> None:
+    parma, parma_pitch = (team(14), "Parma"), (team(15), "Parma")
+    roma_fotmob, roma_api, roma_pitch = (
+        (team(16), "AS Roma"),
+        (team(17), "AS Roma"),
+        (
+            team(18),
+            "Roma",
+        ),
+    )
+    fotmob = fixture(
+        19,
+        parma,
+        roma_fotmob,
+        competition=SA,
+        verified=True,
+        providers=("fotmob",),
+        score=(1, 5),
+        round_name="12",
+    )
+    api = fixture(
+        20,
+        parma,
+        roma_api,
+        competition=SA,
+        verified=True,
+        providers=("api_football",),
+        score=(1, 5),
+        round_name="Regular Season - 12",
+    )
+    pitch = fixture(
+        21,
+        parma_pitch,
+        roma_pitch,
+        competition=SA,
+        verified=False,
+        providers=("pitchapi",),
+        score=(1, 5),
+    )
+    every_pair = shared_schedule(
+        (parma[0], parma_pitch[0]),
+        (roma_fotmob[0], roma_api[0]),
+        (roma_fotmob[0], roma_pitch[0]),
+        (roma_api[0], roma_pitch[0]),
+    )
+    facts = Facts({}, {}, set(), every_pair)
+    decision = classify([fotmob, api, pitch], facts)
+    assert decision["classification"] == AUTO_ELIGIBLE
+    # No chain merging: without the two API-Football Roma links the pitchapi copy is held.
+    del every_pair[frozenset((roma_api[0], roma_pitch[0]))]
+    held = classify([fotmob, api, pitch], replace(facts, teams=every_pair))
+    assert held["reasons"] == ["MEMBERS_NOT_PAIRWISE_LINKED"]
+
+
+def ascoli_vicenza() -> tuple[list[Member], Facts]:
+    ascoli = (team(19), "Ascoli")
+    virtus, lr_vicenza, vicenza = (
+        (team(20), "Vicenza Virtus"),
+        (team(21), "LR Vicenza"),
+        (
+            team(22),
+            "Vicenza",
+        ),
+    )
+    sb = (SERIE_B, "Serie B")
+    api = fixture(
+        22,
+        ascoli,
+        virtus,
+        competition=sb,
+        verified=True,
+        providers=("api_football",),
+        score=(2, 2),
+        round_name="Regular Season - 12",
+    )
+    stale = fixture(
+        23,
+        ascoli,
+        lr_vicenza,
+        competition=sb,
+        verified=False,
+        providers=("pitchapi",),
+        status="SCHEDULED",
+    )
+    pitch = fixture(
+        24, ascoli, vicenza, competition=sb, verified=False, providers=("pitchapi",), score=(2, 2)
+    )
+    facts = Facts(
+        {
+            ascoli[0]: {"api_football": True, "fotmob": True, "pitchapi": True},
+            virtus[0]: {"api_football": True},
+            lr_vicenza[0]: {"pitchapi": False},
+            vicenza[0]: {"pitchapi": False},
+        },
+        {},
+        set(),
+    )
+    return [api, stale, pitch], facts
+
+
+def test_ascoli_three_aliases_resolve_although_pitchapi_lists_vicenza_twice() -> None:
+    members, facts = ascoli_vicenza()
+    decision = classify(members, facts)
+    assert decision["classification"] == AUTO_ELIGIBLE
+    assert decision["representative_fixture_id"] == str(members[0].fixture_id)
+
+
+def test_a_provider_listing_both_teams_without_contradicting_itself_still_blocks() -> None:
+    members, facts = ascoli_vicenza()
+    api, stale, _ = members
+    # The pitchapi LR Vicenza team is also known to API-Football under another ID.
+    known = replace(
+        facts,
+        providers={
+            **facts.providers,
+            stale.away_team_id: {"pitchapi": False, "api_football": True},
+        },
+    )
+    decision = classify([api, stale], known)
+    assert decision["classification"] == CONFLICT
+    assert "ONE_PROVIDER_LISTS_BOTH_TEAMS" in decision["reasons"]
+
+
+def test_name_keyed_archives_listing_two_names_prove_nothing() -> None:
+    verified, provisional, known = arsenal_lyon()
+    archive = {"football_data_uk": False, "openfootball": False}
+    providers = {
+        **known.providers,
+        LYON: {**known.providers[LYON], **archive},
+        OL_LYONNES: {**known.providers[OL_LYONNES], **archive},
+    }
+    assert (
+        classify([verified, provisional], replace(known, providers=providers))["classification"]
+        == AUTO_ELIGIBLE
+    )
+
+
+def test_differing_rounds_and_schedules_that_part_are_conflicts() -> None:
+    api, fotmob = newcastle_arsenal()
+    proven = premier_league_facts(teams=shared_schedule((NEWCASTLE[0], NEWCASTLE_UNITED_FC[0])))
+    other_round = replace(fotmob, round_name="Regular Season - 12")
+    assert classify([api, other_round], proven)["reasons"] == ["ROUND_CONFLICT"]
+    pair = frozenset((NEWCASTLE[0], NEWCASTLE_UNITED_FC[0]))
+    apart = replace(proven, teams={pair: replace(proven.teams[pair], contradictions=2)})
+    decision = classify([api, fotmob], apart)
+    assert decision["classification"] == CONFLICT
+    assert "DIFFERING_TEAMS_PLAY_APART" in decision["reasons"]
+
+
+def test_cluster_size_limit_and_existing_representative_is_kept() -> None:
+    members, facts = ascoli_vicenza()
+    api, stale, pitch = members
+    attached = replace(
+        stale,
+        resolution_status="DUPLICATE_RESOLVED",
+        resolution_version="ProductFixtureSameEventV1",
+        representative_fixture_id=api.fixture_id,
+    )
+    decision = classify([api, attached, pitch], facts)
+    assert decision["classification"] == AUTO_ELIGIBLE
+    assert decision["representative_fixture_id"] == str(api.fixture_id)
+    many = [
+        replace(pitch, fixture_id=UUID(int=9000 + n), away_team_id=UUID(int=9100 + n))
+        for n in range(8)
+    ]
+    assert "TOO_MANY_MEMBERS" in classify([api, *many], facts)["reasons"]
+
+
+def test_round_numbers() -> None:
+    assert round_number("Regular Season - 12") == round_number("12") == "12"
+    assert round_number("Matchday 07") == "7"
+    assert round_number("Final") is None
+    assert round_number(None) is None
+
+
+def test_slot_edges_link_identical_copies_but_not_flipped_or_later_meetings() -> None:
+    later = SATURDAY + timedelta(days=140)
+    rows = [
+        (SERIE_A, SATURDAY, UUID(int=1), COMO_FOTMOB[0], CAGLIARI[0]),
+        (SERIE_A, SATURDAY, UUID(int=2), COMO_FOTMOB[0], CAGLIARI[0]),  # identical copy
+        (SERIE_A, SATURDAY, UUID(int=3), CAGLIARI[0], COMO_FOTMOB[0]),  # reversed fixture
+        (SERIE_A, later, UUID(int=4), COMO_FOTMOB[0], CAGLIARI[0]),  # second meeting
+    ]
+    assert slot_edges(rows) == [(UUID(int=1), UUID(int=2))]

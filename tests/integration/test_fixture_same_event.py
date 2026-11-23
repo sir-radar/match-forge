@@ -1,0 +1,348 @@
+"""ProductFixtureSameEventV2 on a disposable database (Issue #496).
+
+The schedule evidence, edges, resolution writes, UNIQUE supersession, reversal and
+downstream exclusion run in SQL, so they are checked here against real tables.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import psycopg
+import pytest
+from football.product.fixture_same_event import (
+    MIN_CORROBORATING_KICKOFFS,
+    RESOLUTION_VERSION,
+    census,
+    resolve_new_fixtures,
+    resolve_same_event_fixtures,
+    reverse,
+    team_evidence,
+)
+from football.product.resolution_cases import case_detail
+from psycopg import Connection
+from psycopg.types.json import Jsonb
+
+from tests.integration.test_team_identity_correction import isolated_database
+
+LEAGUE = UUID(int=49600)
+SEASON = UUID(int=49601)
+PROVIDER_A, PROVIDER_B = UUID(int=49602), UUID(int=49603)
+SNAPSHOT, SNAPSHOT_B = UUID(int=49604), UUID(int=49605)
+SNAPSHOTS = {PROVIDER_A: SNAPSHOT, PROVIDER_B: SNAPSHOT_B}
+SATURDAY = datetime(2026, 11, 21, 15, tzinfo=UTC)
+# One club under each provider's ID: Tottenham / Tottenham Hotspur, Ipswich / Ipswich Town.
+SPURS_A, SPURS_B = UUID(int=49610), UUID(int=49611)
+IPSWICH_A, IPSWICH_B = UUID(int=49612), UUID(int=49613)
+# Earlier opponents, split the same way, and two clubs that only coincide.
+OPPONENTS_A = [UUID(int=49620 + n) for n in range(4)]
+OPPONENTS_B = [UUID(int=49630 + n) for n in range(4)]
+BODO, LUDOGORETS = UUID(int=49640), UUID(int=49641)
+UNION_SG, PLZEN = UUID(int=49642), UUID(int=49643)
+
+_SERVED = """SELECT count(*) FROM football.product_serving_fixtures
+             WHERE competition_id=%s AND kickoff_at=%s"""
+
+
+@pytest.fixture
+def connection() -> Iterator[Connection[Any]]:
+    with isolated_database() as url, psycopg.connect(url) as c:
+        _seed(c)
+        c.commit()
+        yield c
+
+
+def _seed(c: Connection[Any]) -> None:
+    c.execute(
+        """INSERT INTO football.providers (id,code,name,source_type)
+           VALUES (%s,'same_event_a','Provider A','http_api'),
+                  (%s,'same_event_b','Provider B','http_api')""",
+        (PROVIDER_A, PROVIDER_B),
+    )
+    c.execute(
+        """INSERT INTO football.source_snapshots (id,provider_id,source_identity,source_revision,
+               acquired_at,manifest_path,manifest_sha256,status)
+           VALUES (%s,%s,'same-event-test','v1',%s,'tests/same-event.json',%s,'validated'),
+                  (%s,%s,'same-event-test','v1',%s,'tests/same-event.json',%s,'validated')""",
+        (
+            SNAPSHOT, PROVIDER_A, SATURDAY - timedelta(days=60), "e" * 64,
+            SNAPSHOT_B, PROVIDER_B, SATURDAY - timedelta(days=60), "f" * 64,
+        ),
+    )  # fmt: skip
+    c.execute("INSERT INTO football.competitions (id) VALUES (%s)", (LEAGUE,))
+    c.execute("INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s)", (SEASON, LEAGUE))
+    c.execute(
+        """INSERT INTO football.product_competitions (competition_id,name,country,continent,
+               competition_type,season_label,availability_status,source_roles,updated_at)
+           VALUES (%s,'Premier League','England','Europe','LEAGUE','2026','NOT_ENOUGH_HISTORY',
+                   '{}'::jsonb,%s)""",
+        (LEAGUE, SATURDAY),
+    )
+    teams = [
+        SPURS_A, SPURS_B, IPSWICH_A, IPSWICH_B, BODO, LUDOGORETS, UNION_SG, PLZEN,
+        *OPPONENTS_A, *OPPONENTS_B,
+    ]  # fmt: skip
+    for team in teams:
+        c.execute("INSERT INTO football.teams (id) VALUES (%s)", (team,))
+        c.execute(
+            "INSERT INTO football.product_teams (team_id,name,updated_at) VALUES (%s,%s,%s)",
+            (team, f"Team {team.int}", SATURDAY),
+        )
+
+
+def _fixture(
+    c: Connection[Any],
+    number: int,
+    home: UUID,
+    away: UUID,
+    kickoff: datetime,
+    *,
+    score: tuple[int, int] | None,
+    verified: bool,
+    provider: UUID | None = None,
+) -> UUID:
+    fixture = UUID(int=49700 + number)
+    c.execute(
+        "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+        (fixture, LEAGUE, SEASON),
+    )
+    c.execute(
+        """INSERT INTO football.product_fixtures (fixture_id,competition_id,home_team_id,
+               away_team_id,kickoff_at,status,home_score,away_score,result_score_basis,
+               forecast_availability,updated_at,identity_status)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'NOT_ENOUGH_HISTORY',%s,%s)""",
+        (
+            fixture,
+            LEAGUE,
+            home,
+            away,
+            kickoff,
+            "FINISHED" if score else "SCHEDULED",
+            *(score or (None, None)),
+            "REGULATION_90" if score else "UNKNOWN",
+            kickoff + timedelta(hours=3),
+            "VERIFIED" if verified else "PROVISIONAL",
+        ),
+    )
+    if provider is not None:
+        c.execute(
+            """INSERT INTO football.match_provider_mappings (match_id,provider_id,
+                   provider_match_id,first_seen_at,last_seen_at,mapping_method,
+                   mapping_confidence,source_snapshot_id)
+               VALUES (%s,%s,%s,%s,%s,'deterministic',1,%s)""",
+            (fixture, provider, str(number), kickoff, kickoff, SNAPSHOTS[provider]),
+        )
+    return fixture
+
+
+def _earlier_schedule(c: Connection[Any], weeks: int) -> None:
+    """Both providers record Tottenham's and Ipswich's earlier matches, opponents split too."""
+    for week in range(1, weeks + 1):
+        kickoff = SATURDAY - timedelta(days=7 * week)
+        opponent = week - 1
+        _fixture(c, 10 * week, SPURS_A, OPPONENTS_A[opponent], kickoff, score=(week, 0),
+                 verified=True)  # fmt: skip
+        _fixture(c, 10 * week + 1, SPURS_B, OPPONENTS_B[opponent], kickoff, score=(week, 0),
+                 verified=False)  # fmt: skip
+        later = kickoff + timedelta(hours=2)
+        _fixture(c, 10 * week + 2, OPPONENTS_A[opponent], IPSWICH_A, later, score=(0, week),
+                 verified=True)  # fmt: skip
+        _fixture(c, 10 * week + 3, OPPONENTS_B[opponent], IPSWICH_B, later, score=(0, week),
+                 verified=False)  # fmt: skip
+
+
+def _tottenham_ipswich(c: Connection[Any]) -> tuple[UUID, UUID]:
+    verified = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0), verified=True,
+                        provider=PROVIDER_A)  # fmt: skip
+    split = _fixture(c, 2, SPURS_B, IPSWICH_B, SATURDAY, score=(2, 0), verified=False,
+                     provider=PROVIDER_B)  # fmt: skip
+    return verified, split
+
+
+def _served(c: Connection[Any]) -> int:
+    row = c.execute(_SERVED, (LEAGUE, SATURDAY)).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def _census(c: Connection[Any], *, apply: bool) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    output = io.StringIO()
+    summary = census(c, output, start=None, end=None, apply=apply, batch_size=50)
+    records = [json.loads(line) for line in output.getvalue().splitlines()]
+    return summary, [record for record in records if record.get("kind") != "summary"]
+
+
+def test_schedule_evidence_counts_agreements_and_contradictions(
+    connection: Connection[Any],
+) -> None:
+    _earlier_schedule(connection, MIN_CORROBORATING_KICKOFFS)
+    evidence = team_evidence(connection, [(SPURS_A, SPURS_B), (IPSWICH_B, IPSWICH_A)])
+    spurs = evidence[frozenset((SPURS_A, SPURS_B))]
+    assert len(spurs.agreeing) == MIN_CORROBORATING_KICKOFFS
+    assert (spurs.contradictions, spurs.different) == (0, False)
+    assert len(evidence[frozenset((IPSWICH_A, IPSWICH_B))].agreeing) == 3
+    # The full-history scan finds the same pairs.
+    assert team_evidence(connection, None)[frozenset((SPURS_A, SPURS_B))] == spurs
+
+
+def test_both_sides_split_resolves_once_supersedes_unique_and_reverses(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    _earlier_schedule(connection, MIN_CORROBORATING_KICKOFFS)
+    verified, split = _tottenham_ipswich(connection)
+    connection.execute(
+        """INSERT INTO football.fixture_identity_resolutions (canonical_real_fixture_id,
+               member_fixture_id,representative_fixture_id,resolution_status,resolution_reason,
+               evidence_json,evidence_sha256,resolution_version,active,created_at)
+           VALUES (%s,%s,%s,'UNIQUE','one real match',%s,%s,'RealFixtureIdentityV1',true,%s)""",
+        (split, split, split, Jsonb({}), "0" * 64, SATURDAY),
+    )
+    connection.commit()
+    assert _served(connection) == 2
+
+    summary, records = _census(connection, apply=False)
+    (cluster,) = [r for r in records if set(r["fixtures"]) == {str(verified), str(split)}]
+    assert cluster["classification"] == "AUTO_ELIGIBLE"
+    assert cluster["links"][0]["home"] == cluster["links"][0]["away"] == "CORROBORATED"
+    assert summary["member_rows_written"] == 0 and _served(connection) == 2
+
+    held = case_detail(connection, tmp_path, f"fixture_record:{split}")["same_event"]
+    assert (held["status"], held["representative_fixture_id"]) == ("AUTO_ELIGIBLE", str(verified))
+
+    with connection.transaction():
+        assert resolve_new_fixtures(connection, [split]) == 1
+    assert _served(connection) == 1
+    resolved = case_detail(connection, tmp_path, f"fixture_record:{split}")["same_event"]
+    assert resolved["status"] == "AUTO_RESOLVED" and "--reverse" in resolved["reversal"]
+    assert connection.execute(
+        """SELECT representative_fixture_id,resolution_version FROM
+           football.fixture_identity_resolutions WHERE member_fixture_id=%s AND active""",
+        (split,),
+    ).fetchone() == (verified, RESOLUTION_VERSION)
+
+    # Replays, the scoped pass and the full census write nothing more.
+    with connection.transaction():
+        assert resolve_new_fixtures(connection, [split, verified]) == 0
+        assert resolve_same_event_fixtures(connection) == 0
+    assert _census(connection, apply=True)[0]["member_rows_written"] == 0
+    assert _served(connection) == 1
+
+    # Reversal restores the UNIQUE row and is never re-applied automatically.
+    assert reverse(connection, [split]) == 1
+    assert connection.execute(
+        """SELECT resolution_status,resolution_version FROM football.fixture_identity_resolutions
+           WHERE member_fixture_id=%s AND active""",
+        (split,),
+    ).fetchone() == ("UNIQUE", "RealFixtureIdentityV1")
+    with connection.transaction():
+        assert resolve_new_fixtures(connection, [split]) == 0
+    assert _served(connection) == 2
+
+
+def test_resolved_member_leaves_eligible_history_once(connection: Connection[Any]) -> None:
+    _earlier_schedule(connection, MIN_CORROBORATING_KICKOFFS)
+    verified, split = _tottenham_ipswich(connection)
+    for fixture, home, away in ((verified, SPURS_A, IPSWICH_A), (split, SPURS_B, IPSWICH_B)):
+        connection.execute(
+            """INSERT INTO football.product_team_match_history (fixture_id,competition_id,
+                   home_team_id,away_team_id,kickoff_at,home_goals,away_goals,
+                   source_provider_code,source_snapshot_id,source_kickoff_precision)
+               VALUES (%s,%s,%s,%s,%s,2,0,'same_event_a',%s,'EXACT')""",
+            (fixture, LEAGUE, home, away, SATURDAY, SNAPSHOT),
+        )
+    with connection.transaction():
+        assert resolve_new_fixtures(connection, [split]) == 1
+    duplicate = connection.execute(
+        "SELECT football.product_fixture_is_duplicate_member(%s),"
+        " football.product_fixture_is_duplicate_member(%s)",
+        (split, verified),
+    ).fetchone()
+    assert duplicate == (True, False)
+
+
+def test_one_corroborated_side_is_not_enough(connection: Connection[Any]) -> None:
+    _earlier_schedule(connection, MIN_CORROBORATING_KICKOFFS)
+    verified, _ = _tottenham_ipswich(connection)
+    # Another Ipswich ID with no shared schedule.
+    stranger = UUID(int=49699)
+    connection.execute("INSERT INTO football.teams (id) VALUES (%s)", (stranger,))
+    connection.execute(
+        "INSERT INTO football.product_teams (team_id,name,updated_at) VALUES (%s,'X',%s)",
+        (stranger, SATURDAY),
+    )
+    other = _fixture(connection, 3, SPURS_B, stranger, SATURDAY, score=(2, 0), verified=False,
+                     provider=PROVIDER_B)  # fmt: skip
+    with connection.transaction():
+        resolve_new_fixtures(connection, [other])
+    assert connection.execute(
+        "SELECT count(*) FROM football.fixture_identity_resolutions WHERE member_fixture_id=%s",
+        (other,),
+    ).fetchone() == (0,)
+    _, records = _census(connection, apply=False)
+    assert not [r for r in records if str(other) in r["fixtures"] and str(verified) in r["fixtures"]
+                and r["classification"] == "AUTO_ELIGIBLE"]  # fmt: skip
+
+
+def test_two_clubs_whose_results_coincide_are_never_linked(connection: Connection[Any]) -> None:
+    """Bodø/Glimt and Ludogorets drew away at the same European kickoffs three times."""
+    for week in range(1, MIN_CORROBORATING_KICKOFFS + 2):
+        kickoff = SATURDAY - timedelta(days=7 * week)
+        _fixture(connection, 100 + week, UNION_SG, BODO, kickoff, score=(1, 1), verified=True)
+        _fixture(connection, 110 + week, PLZEN, LUDOGORETS, kickoff, score=(1, 1), verified=True)
+    # Their opponents are one provider's two different teams.
+    for team, native in ((UNION_SG, "1393"), (PLZEN, "559")):
+        connection.execute(
+            """INSERT INTO football.team_provider_mappings (team_id,provider_id,provider_team_id,
+                   first_seen_at,last_seen_at,mapping_method,mapping_confidence,
+                   source_snapshot_id)
+               VALUES (%s,%s,%s,%s,%s,'deterministic',1,%s)""",
+            (team, PROVIDER_A, native, SATURDAY, SATURDAY, SNAPSHOT),
+        )
+    evidence = team_evidence(connection, [(BODO, LUDOGORETS)])[frozenset((BODO, LUDOGORETS))]
+    assert evidence.agreeing == frozenset()
+    assert evidence.contradictions == MIN_CORROBORATING_KICKOFFS + 1
+
+
+def test_identical_copies_and_a_split_copy_resolve_as_one_triplicate(
+    connection: Connection[Any],
+) -> None:
+    """Como-Cagliari: two copies with both IDs equal, a third with Como under another ID."""
+    _earlier_schedule(connection, MIN_CORROBORATING_KICKOFFS)
+    scheduled = _fixture(connection, 4, SPURS_B, IPSWICH_A, SATURDAY, score=None, verified=True,
+                         provider=PROVIDER_B)  # fmt: skip
+    provisional = _fixture(connection, 5, SPURS_B, IPSWICH_A, SATURDAY, score=(2, 0),
+                           verified=False, provider=PROVIDER_B)  # fmt: skip
+    final = _fixture(connection, 6, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0), verified=True,
+                     provider=PROVIDER_A)  # fmt: skip
+    assert _served(connection) == 3
+    with connection.transaction():
+        assert resolve_new_fixtures(connection, [provisional]) == 2
+    rows = connection.execute(
+        """SELECT member_fixture_id,representative_fixture_id
+           FROM football.fixture_identity_resolutions
+           WHERE active AND resolution_version=%s ORDER BY member_fixture_id""",
+        (RESOLUTION_VERSION,),
+    ).fetchall()
+    assert rows == [(scheduled, final), (provisional, final)]
+    assert _served(connection) == 1
+
+
+def test_contradictory_final_scores_are_held(connection: Connection[Any]) -> None:
+    _earlier_schedule(connection, MIN_CORROBORATING_KICKOFFS)
+    _fixture(connection, 7, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0), verified=True,
+             provider=PROVIDER_A)  # fmt: skip
+    disputed = _fixture(connection, 8, SPURS_A, IPSWICH_B, SATURDAY, score=(2, 1),
+                        verified=False, provider=PROVIDER_B)  # fmt: skip
+    with connection.transaction():
+        assert resolve_new_fixtures(connection, [disputed]) == 0
+    _, records = _census(connection, apply=False)
+    (cluster,) = [r for r in records if str(disputed) in r["fixtures"]]
+    assert cluster["classification"] == "CONFLICT"
+    assert "SCORE_CONFLICT" in cluster["reasons"]
+    assert _served(connection) == 2

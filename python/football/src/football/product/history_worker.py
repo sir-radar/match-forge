@@ -30,7 +30,7 @@ from football.product.sync import (
     PROVIDER_CODE,
     ProductSync,
 )
-from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
+from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 from football.storage.raw import ImmutableFileStore
 from football.work.contracts import RetryClassification, WorkClaim, WorkContractError, WorkState
 from football.work.storage import WorkConflict, WorkLeaseLost, WorkRegistry
@@ -148,7 +148,9 @@ class HistorySyncWorker(ProductSync):
             return
         self._before_io()
         with self.connection.transaction():
-            acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
+            # Stored fixtures resolve their duplicates in this step, which needs the
+            # crosswalk lock; identity locks precede the work lock.
+            acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
             with WorkRegistry(self.connection).progress(self._owned()):
                 self._inside_step = True
                 try:

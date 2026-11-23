@@ -22,6 +22,7 @@ from football.product.domain import (
     fixture_identity,
     stable_id,
 )
+from football.product.fixture_same_event import resolve_new_fixtures
 from football.product.fixture_schedule import (
     SCHEDULE_REVISION,
     fixture_schedule_candidates,
@@ -166,6 +167,7 @@ class ProductStorageMixin(ProductIdentityMixin):
     ) -> list[Mapping[str, Any]]:
         acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
         stored: list[Mapping[str, Any]] = []
+        fixture_ids: list[UUID] = []
         for row in rows:
             league = _mapping(row, "league")
             fixture = _mapping(row, "fixture")
@@ -249,6 +251,9 @@ class ProductStorageMixin(ProductIdentityMixin):
                     ),
                 )
             stored.append(row)
+            fixture_ids.append(match_id)
+        # The caller commits the chunk; duplicates it created are resolved with it.
+        resolve_new_fixtures(self.connection, fixture_ids)
         return stored
 
     def _store_fallback_fixtures(
@@ -261,6 +266,7 @@ class ProductStorageMixin(ProductIdentityMixin):
         reverse_codes = {code: league_id for league_id, code in FOOTBALL_DATA_COMPETITIONS.items()}
         count = 0
         league_seasons: set[tuple[int, int]] = set()
+        fixture_ids: list[UUID] = []
         for row in rows:
             competition = _mapping(row, "competition")
             league_id = reverse_codes.get(str(competition.get("code")))
@@ -361,6 +367,8 @@ class ProductStorageMixin(ProductIdentityMixin):
                 )
             count += 1
             league_seasons.add((league_id, season))
+            fixture_ids.append(match_id)
+        resolve_new_fixtures(self.connection, fixture_ids)
         return count, sorted(league_seasons)
 
     def _product_fixture_id(

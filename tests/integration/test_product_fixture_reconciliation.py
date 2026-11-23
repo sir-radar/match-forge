@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -664,9 +664,14 @@ def _serving(connection: Connection[Any], competition: UUID) -> list[UUID]:
 
 
 def _split_fixture(
-    connection: Connection[Any], tmp_path: Path
+    connection: Connection[Any],
+    tmp_path: Path,
+    before_verified: Callable[[UUID], None] | None = None,
 ) -> tuple[OperationalProviderSync, list[Any], UUID, UUID, UUID, UUID]:
-    """FotMob lists the match a day before API-Football does, as on 17 and 18 November."""
+    """FotMob lists the match a day before API-Football does, as on 17 and 18 November.
+
+    ``before_verified`` runs with the FotMob fixture just before API-Football lists it.
+    """
     competition, _, _, _ = api_football_verified_fixture(
         connection, tmp_path, UWCL, (BARCELONA, ROMA), 1638001, SPLIT_KICKOFF - timedelta(days=7)
     )
@@ -698,6 +703,8 @@ def _split_fixture(
            WHERE p.code='fotmob' AND m.provider_match_id='6148589' AND m.valid_to IS NULL"""
     ).fetchone()
     assert provisional is not None
+    if before_verified is not None:
+        before_verified(provisional[0])
     _, _, _, verified = api_football_verified_fixture(
         connection, tmp_path, UWCL, (ARSENAL, LYON), 1638286, SPLIT_KICKOFF
     )
@@ -717,26 +724,35 @@ def _split_fixture(
 def test_split_team_fixture_resolves_once_and_stays_resolved(
     connection: Connection[Any], tmp_path: Path
 ) -> None:
+    served_before_verified: list[list[UUID]] = []
+
+    def record_served(fixture: UUID) -> None:
+        row = connection.execute(
+            "SELECT competition_id FROM football.product_fixtures WHERE fixture_id=%s",
+            (fixture,),
+        ).fetchone()
+        assert row is not None
+        served_before_verified.append(_serving(connection, row[0]))
+
     fotmob, rows, snapshot, competition, verified, provisional = _split_fixture(
-        connection, tmp_path
+        connection, tmp_path, record_served
     )
-    # Before: both fixtures are served and the FotMob native is an open review case.
-    assert _serving(connection, competition) == sorted([verified, provisional])
     native = "fixture:fotmob:6148589"
-    open_cases = {item["case_key"] for item in case_page(connection, "fixtures", {})["items"]}
-    assert native in open_cases and f"fixture_record:{provisional}" in open_cases
-
-    # The sync's own reconciliation pass covers recent and upcoming kickoffs.
-    with connection.transaction():
-        assert reconcile_product_fixtures(connection) >= 1
-
+    # FotMob's fixture was served alone; API-Football's fixture resolved it in its own
+    # commit, so no reader ever saw the match twice (Issue #496).
+    assert served_before_verified == [[provisional]]
     assert _serving(connection, competition) == [verified]
     assert connection.execute(
         """SELECT representative_fixture_id,resolution_status,resolution_version,
-                  evidence_json->>'shared_side'
+                  evidence_json->'links'->0->>'home',evidence_json->'links'->0->>'away'
            FROM football.fixture_identity_resolutions WHERE member_fixture_id=%s AND active""",
         (provisional,),
-    ).fetchone() == (verified, "DUPLICATE_RESOLVED", RESOLUTION_VERSION, "HOME")
+    ).fetchone() == (verified, "DUPLICATE_RESOLVED", RESOLUTION_VERSION, "IDENTICAL", "SLOT_ONLY")
+
+    # The sync's own reconciliation pass finds nothing left to resolve.
+    with connection.transaction():
+        reconcile_product_fixtures(connection)
+    assert _serving(connection, competition) == [verified]
     # Source rows stay: the provisional fixture, its native mapping and observations.
     assert connection.execute(
         "SELECT identity_status FROM football.product_fixtures WHERE fixture_id=%s",
@@ -786,26 +802,36 @@ def test_reversed_decision_is_not_reapplied(connection: Connection[Any], tmp_pat
 def test_differing_teams_that_have_met_are_never_merged(
     connection: Connection[Any], tmp_path: Path
 ) -> None:
-    _, _, _, competition, verified, provisional = _split_fixture(connection, tmp_path)
-    lyon, ol_lyonnes, season = connection.execute(
-        """SELECT v.away_team_id,p.away_team_id,m.season_id FROM football.product_fixtures v
-           JOIN football.product_fixtures p ON p.fixture_id=%s
-           JOIN football.matches m ON m.id=v.fixture_id WHERE v.fixture_id=%s""",
-        (provisional, verified),
-    ).fetchone()
-    earlier = UUID(int=372)
-    connection.execute(
-        "INSERT INTO football.matches(id,competition_id,season_id) VALUES (%s,%s,%s)",
-        (earlier, competition, season),
+    def earlier_meeting(provisional: UUID) -> None:
+        """Lyon W, already known to API-Football, once played OL Lyonnes (W)."""
+        _, lyon, _, _ = api_football_verified_fixture(
+            connection, tmp_path, UWCL, (LYON, ROMA), 1638003, SPLIT_KICKOFF - timedelta(days=21)
+        )
+        row = connection.execute(
+            """SELECT f.competition_id,f.away_team_id,m.season_id FROM football.product_fixtures f
+               JOIN football.matches m ON m.id=f.fixture_id WHERE f.fixture_id=%s""",
+            (provisional,),
+        ).fetchone()
+        assert row is not None
+        competition, ol_lyonnes, season = row
+        earlier = UUID(int=372)
+        connection.execute(
+            "INSERT INTO football.matches(id,competition_id,season_id) VALUES (%s,%s,%s)",
+            (earlier, competition, season),
+        )
+        connection.execute(
+            """INSERT INTO football.product_fixtures
+                   (fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,status,
+                    forecast_availability,updated_at,identity_status)
+               VALUES (%s,%s,%s,%s,%s,'SCHEDULED','NOT_ENOUGH_HISTORY',clock_timestamp(),
+                       'VERIFIED')""",
+            (earlier, competition, lyon, ol_lyonnes, SPLIT_KICKOFF - timedelta(days=30)),
+        )
+
+    _, _, _, competition, verified, provisional = _split_fixture(
+        connection, tmp_path, earlier_meeting
     )
-    connection.execute(
-        """INSERT INTO football.product_fixtures
-               (fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,status,
-                forecast_availability,updated_at,identity_status)
-           VALUES (%s,%s,%s,%s,%s,'SCHEDULED','NOT_ENOUGH_HISTORY',clock_timestamp(),
-                   'VERIFIED')""",
-        (earlier, competition, lyon, ol_lyonnes, SPLIT_KICKOFF - timedelta(days=30)),
-    )
+    assert _serving(connection, competition) == sorted([verified, provisional])
     with connection.transaction():
         reconcile_product_fixtures(connection, fixture_ids=(verified,))
     assert _serving(connection, competition) == sorted([verified, provisional])

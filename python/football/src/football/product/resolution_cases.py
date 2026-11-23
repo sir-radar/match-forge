@@ -10,6 +10,7 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 from football.product.domain import sha256_json
+from football.product.fixture_same_event import same_event_case
 from football.product.identity_admission import RetainedIdentityVerifier
 from football.product.resolution_data import data_detail
 from football.product.resolution_errors import case_not_found, invalid_request
@@ -387,6 +388,14 @@ def fixture_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
     }
 
 
+def _team_merges_ready(connection: Connection[Any]) -> bool:
+    """Same-match clusters read effective teams, which need the team-merge schema."""
+    row = connection.execute(
+        "SELECT to_regclass('football.product_team_merge_decisions') IS NOT NULL"
+    ).fetchone()
+    return bool(row and row[0])
+
+
 def fixture_record_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
     identifier = UUID(key.split(":", 1)[1])
     fixture = connection.execute(
@@ -421,6 +430,9 @@ def fixture_record_detail(connection: Connection[Any], key: str) -> dict[str, An
         "source_mappings": [row[0] for row in sources],
         "resolutions": [row[0] for row in resolutions],
         "published_forecasts": dependencies[0] if dependencies else 0,
+        "same_event": same_event_case(connection, identifier)
+        if _team_merges_ready(connection)
+        else None,
         "proposed_action": "Review teams, competition, season and source before merging.",
     }
 

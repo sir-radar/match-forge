@@ -1,28 +1,41 @@
-"""Same-event reconciliation for fixtures split by an unlinked team identity.
+"""Same-event reconciliation: one served fixture for each real match, whatever the provider.
 
-Two providers can describe one match while naming one of its teams differently
-(OL Lyonnes / Lyon, SL Benfica / Benfica). When that team has no admitted mapping,
-the second provider creates its own team and therefore its own fixture, and the
-exact-identity matchers never pair them: they compare both team IDs.
+Providers name teams differently (Newcastle / Newcastle United FC, Parma / AS Roma /
+Roma), so a provider whose team has no admitted mapping creates its own team and
+therefore its own fixture. A provider-scoped fixture can also repeat both canonical
+teams of an existing one. The exact-identity matchers compare both team IDs and never
+pair these fixtures.
 
-This module pairs those fixtures by the team they do share. One team cannot play two
-matches at once, so two fixtures of the same canonical competition at the same exact
-kickoff, with the same effective team on the same side, describe one event unless
-something contradicts it. A cluster is resolved automatically only when nothing does:
+One team cannot play two matches at once, so fixtures of the same canonical
+competition at the same exact kickoff describe one event when each side holds the same
+team. A side matches in one of three ways:
 
-* every member has an exact kickoff, the cluster has one shared side and at most four
-  members, and exactly one member is VERIFIED (the representative);
-* the shared team is trusted for every provider registered on the members;
-* the differing teams are not both mapped by one provider, have never met, and do not
-  play anywhere else at that kickoff;
-* their women's and youth markers agree, with the competition's markers included;
-* a score both sides finished agrees, and a non-final score never exceeds the final one.
+* ``IDENTICAL``: the same effective team ID;
+* ``CORROBORATED``: the two team IDs have fixtures at ``MIN_CORROBORATING_KICKOFFS``
+  other kickoffs of one competition, on the same side, with the same final score and an
+  opponent not proven different, and never at a kickoff where they disagree on side,
+  score or opponent. Names play no part: two clubs cannot share a schedule;
+* ``SLOT_ONLY``: different IDs, linked only because the other side is identical here.
 
-Names never admit a cluster; their markers can only block one. A cluster with more
-than one VERIFIED member is left for a ProductTeamMergeV1 decision, because both teams
-are independently trusted. Resolving writes DUPLICATE_RESOLVED rows for the other
-members under ``ProductFixtureSameEventV1``. Source rows, provider mappings, forecasts
-and history stay as they are; deactivating the rows reverses the decision.
+Every pair of members must match on both sides, either both ``IDENTICAL`` or
+``CORROBORATED``, or one ``IDENTICAL`` with the other ``SLOT_ONLY``. Links are never
+chained. A ``SLOT_ONLY`` side is the ProductFixtureSameEventV1 rule and keeps its
+guards: the shared team trusted for every provider, exactly one VERIFIED member.
+
+A cluster is resolved automatically only when nothing contradicts it:
+
+* every member has an exact kickoff and the cluster has at most ``MAX_MEMBERS``;
+* differing teams have never met, do not play elsewhere at that kickoff and are not
+  listed by one provider under two IDs (a provider that lists the shared team twice at
+  this kickoff contradicts itself and is no evidence; name-keyed archives never are);
+* women's and youth markers agree on each side, the competition's markers included;
+* final scores agree, a non-final score never exceeds the final one, and rounds agree.
+
+Names never admit a cluster; their markers can only block one. Resolving writes
+DUPLICATE_RESOLVED rows for the other members under ``ProductFixtureSameEventV2``,
+superseding a member's active UNIQUE row. Source rows, provider mappings, forecasts and
+history stay as they are; ``reverse`` deactivates the rows and restores what they
+superseded.
 """
 
 from __future__ import annotations
@@ -30,11 +43,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Iterable, Iterator, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from itertools import batched, groupby
+from itertools import batched, combinations, groupby
 from pathlib import Path
 from typing import Any, TextIO
 from uuid import UUID
@@ -49,9 +63,14 @@ from football.product.domain import sha256_json
 from football.product.external_match_context import name_form
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
-RESOLUTION_VERSION = "ProductFixtureSameEventV1"
-RESOLUTION_REASON = "Shared trusted team at the same competition and exact kickoff"
-MAX_MEMBERS = 4
+RESOLUTION_VERSION = "ProductFixtureSameEventV2"
+# Versions this module writes; reversal and the reversed check cover all of them.
+POLICY_VERSIONS = ("ProductFixtureSameEventV1", RESOLUTION_VERSION)
+RESOLUTION_REASON = "Same competition and exact kickoff, both teams matched"
+MAX_MEMBERS = 8
+MIN_CORROBORATING_KICKOFFS = 3
+# Their team IDs are names, so two IDs from them never prove two clubs.
+NAME_KEYED_PROVIDERS = frozenset({"football_data_uk", "openfootball"})
 # The sync's own pass looks at recent and upcoming fixtures; the backfill covers history.
 SYNC_WINDOW_BEFORE = timedelta(days=21)
 SYNC_WINDOW_AFTER = timedelta(days=60)
@@ -64,8 +83,12 @@ REVIEW_REQUIRED = "REVIEW_REQUIRED"
 CONFLICT = "CONFLICT"
 RESOLVED = "RESOLVED"
 
+IDENTICAL = "IDENTICAL"
+CORROBORATED = "CORROBORATED"
+SLOT_ONLY = "SLOT_ONLY"
+
 # Fixtures in competition kickoff slots holding more than one fixture. Members already
-# resolved as duplicates of another fixture are not candidates.
+# resolved as duplicates of a fixture outside their slot are not candidates.
 _EDGES = """
 WITH scope AS MATERIALIZED (
     SELECT DISTINCT f.competition_id,f.kickoff_at FROM football.product_fixtures f
@@ -95,12 +118,19 @@ WITH scope AS MATERIALIZED (
     FROM slots s JOIN football.product_fixtures f USING (competition_id,kickoff_at)
     WHERE NOT EXISTS (
         SELECT 1 FROM football.fixture_identity_resolutions r
+        JOIN football.product_fixtures rep ON rep.fixture_id=r.representative_fixture_id
         WHERE r.member_fixture_id=f.fixture_id AND r.active
           AND r.resolution_status='DUPLICATE_RESOLVED'
-          AND r.representative_fixture_id<>f.fixture_id)
+          AND r.representative_fixture_id<>f.fixture_id
+          AND (rep.competition_id,rep.kickoff_at)<>(f.competition_id,f.kickoff_at))
 )
-SELECT competition_id,kickoff_at,fixture_id,home_team_id,away_team_id FROM members
-ORDER BY competition_id,kickoff_at,fixture_id
+SELECT m.competition_id,m.kickoff_at,m.fixture_id,m.home_team_id,m.away_team_id,
+       coalesce((SELECT array_agg(DISTINCT mm.provider_id) FROM football.match_provider_mappings mm
+                 WHERE mm.match_id=m.fixture_id AND mm.valid_to IS NULL),'{}') AS providers,
+       CASE WHEN f.status IN ('FINISHED','AWARDED') THEN f.home_score END,
+       CASE WHEN f.status IN ('FINISHED','AWARDED') THEN f.away_score END
+FROM members m JOIN football.product_fixtures f USING (fixture_id)
+ORDER BY m.competition_id,m.kickoff_at,m.fixture_id
 """
 
 _MEMBERS = """
@@ -111,12 +141,13 @@ SELECT e.fixture_id,e.competition_id,c.name AS competition,e.kickoff_at,
        h.fixture_id IS NOT NULL AS has_history,
        EXISTS (SELECT 1 FROM football.fixture_identity_resolutions old
                WHERE old.member_fixture_id=e.fixture_id AND NOT old.active
-                 AND old.resolution_version=%s) AS reversed,
+                 AND old.resolution_version=ANY(%s)) AS reversed,
        coalesce(h.source_kickoff_precision,'EXACT') AS kickoff_precision,
        coalesce((SELECT array_agg(DISTINCT p.code ORDER BY p.code)
                  FROM football.match_provider_mappings mm
                  JOIN football.providers p ON p.id=mm.provider_id
-                 WHERE mm.match_id=e.fixture_id AND mm.valid_to IS NULL),'{}') AS providers
+                 WHERE mm.match_id=e.fixture_id AND mm.valid_to IS NULL),'{}') AS providers,
+       e.round_name
 FROM football.product_effective_fixtures e
 JOIN football.product_competitions c ON c.competition_id=e.competition_id
 JOIN football.product_teams home ON home.team_id=e.home_team_id
@@ -132,7 +163,13 @@ SELECT m.effective_team_id,p.code,
        bool_or(m.mapping_confidence=1 AND
                football.product_mapping_trusted('team',m.id,m.effective_team_id))
 FROM football.product_effective_team_mappings m JOIN football.providers p ON p.id=m.provider_id
-WHERE m.effective_team_id=ANY(%s::uuid[]) AND m.valid_to IS NULL
+WHERE m.effective_team_id=ANY(%(teams)s::uuid[]) AND m.valid_to IS NULL
+  -- Read only mappings that can stand for these teams (see _INVOLVED_KEYS).
+  AND (m.team_id=ANY(%(teams)s::uuid[])
+       OR m.id IN (SELECT a.mapping_id FROM football.product_identity_admissions a
+                   JOIN football.team_provider_mappings tm ON tm.id=a.mapping_id
+                   WHERE a.entity_type='team' AND a.canonical_id<>tm.team_id)
+       OR m.team_id IN (SELECT absorbed_team_id FROM football.product_team_merge_decisions))
 GROUP BY 1,2
 """
 
@@ -155,6 +192,86 @@ WHERE EXISTS (SELECT 1 FROM football.product_fixtures f
               WHERE (f.home_team_id,f.away_team_id) IN ((k.left_id,k.right_id),
                                                        (k.right_id,k.left_id)))
 """
+
+# Provider team IDs of each team; name-keyed archives are left out.
+_KEYS = """keys AS MATERIALIZED (
+    SELECT m.effective_team_id AS team,array_agg(DISTINCT m.provider_id) AS providers,
+           array_agg(DISTINCT m.provider_id::text||':'||m.provider_team_id) AS ids
+    FROM football.product_effective_team_mappings m
+    JOIN football.providers p ON p.id=m.provider_id
+    WHERE m.valid_to IS NULL AND p.code<>ALL(%(name_keyed)s::text[]) /*TEAMS*/
+    GROUP BY 1
+)"""
+# Only the mappings of the compared teams and their opponents, plus every mapping an
+# admitted correction or a team merge moves to another team.
+_INVOLVED_KEYS = _KEYS.replace(
+    "/*TEAMS*/",
+    """AND (m.team_id IN (SELECT team FROM played UNION SELECT opponent FROM played)
+         OR m.id IN (SELECT a.mapping_id FROM football.product_identity_admissions a
+                     JOIN football.team_provider_mappings tm ON tm.id=a.mapping_id
+                     WHERE a.entity_type='team' AND a.canonical_id<>tm.team_id)
+         OR m.team_id IN (SELECT absorbed_team_id FROM football.product_team_merge_decisions))""",
+)
+
+# Each kickoff two teams both play in one competition, compared on side, final score
+# and opponent: an opponent listed by one provider under another ID is another team.
+# ``played`` holds (fixture, competition, kickoff, side, team, opponent, final score).
+_COMPARE = """compared AS MATERIALIZED (
+    SELECT least(a.team,b.team) AS x,greatest(a.team,b.team) AS y,a.kickoff_at,
+           a.side=b.side AND a.home IS NOT NULL AND b.home IS NOT NULL
+               AND (a.home,a.away)=(b.home,b.away) AS agree,
+           a.side<>b.side OR (a.home IS NOT NULL AND b.home IS NOT NULL
+               AND (a.home,a.away)<>(b.home,b.away))
+           OR (a.opponent<>b.opponent AND coalesce(
+               ox.providers && oy.providers AND NOT ox.ids && oy.ids, false)) AS disagree
+    FROM played a
+    JOIN played b ON b.competition_id=a.competition_id AND b.kickoff_at=a.kickoff_at
+     AND b.fixture_id<>a.fixture_id AND a.team<b.team AND b.team<>a.opponent
+    LEFT JOIN keys ox ON ox.team=a.opponent
+    LEFT JOIN keys oy ON oy.team=b.opponent
+    /*PAIRS*/
+)
+SELECT c.x,c.y,
+       coalesce(array_agg(DISTINCT c.kickoff_at) FILTER (WHERE c.agree AND NOT c.disagree),
+                '{}'),
+       count(DISTINCT c.kickoff_at) FILTER (WHERE c.disagree),
+       coalesce(kx.providers && ky.providers AND NOT kx.ids && ky.ids, false)
+FROM compared c LEFT JOIN keys kx ON kx.team=c.x LEFT JOIN keys ky ON ky.team=c.y
+GROUP BY c.x,c.y,kx.providers,kx.ids,ky.providers,ky.ids
+"""
+
+_SCORES = """CASE WHEN f.status IN ('FINISHED','AWARDED') THEN f.home_score END AS home,
+           CASE WHEN f.status IN ('FINISHED','AWARDED') THEN f.away_score END AS away"""
+
+_NAMED_PAIRS = "WHERE (least(a.team,b.team),greatest(a.team,b.team)) IN (SELECT x,y FROM pairs)"
+
+# Team evidence for named pairs, from every fixture either team ever played.
+_PAIR_EVIDENCE = f"""
+WITH pairs AS MATERIALIZED (
+    SELECT DISTINCT least(x,y) AS x,greatest(x,y) AS y
+    FROM unnest(%(left)s::uuid[],%(right)s::uuid[]) p(x,y) WHERE x<>y
+), teams AS MATERIALIZED (SELECT x AS team FROM pairs UNION SELECT y FROM pairs),
+played AS MATERIALIZED (
+    SELECT f.fixture_id,f.competition_id,f.kickoff_at,'HOME' AS side,f.home_team_id AS team,
+           f.away_team_id AS opponent,{_SCORES}
+    FROM teams t JOIN football.product_fixtures f ON f.home_team_id=t.team
+    UNION ALL
+    SELECT f.fixture_id,f.competition_id,f.kickoff_at,'AWAY',f.away_team_id,f.home_team_id,
+           {_SCORES}
+    FROM teams t JOIN football.product_fixtures f ON f.away_team_id=t.team
+), {_INVOLVED_KEYS}, {_COMPARE.replace("/*PAIRS*/", _NAMED_PAIRS)}"""
+
+# Team pairs sharing any competition kickoff slot, over all history (the census).
+_CANDIDATE_PAIRS = f"""
+WITH slots AS MATERIALIZED (
+    SELECT competition_id,kickoff_at FROM football.product_fixtures GROUP BY 1,2
+    HAVING count(*)>1
+), {_KEYS}, played AS MATERIALIZED (
+    SELECT f.fixture_id,f.competition_id,f.kickoff_at,s.side,s.team,s.opponent,{_SCORES}
+    FROM slots JOIN football.product_fixtures f USING (competition_id,kickoff_at)
+    CROSS JOIN LATERAL (VALUES ('HOME',f.home_team_id,f.away_team_id),
+                               ('AWAY',f.away_team_id,f.home_team_id)) s(side,team,opponent)
+), {_COMPARE.replace("/*PAIRS*/", "")}"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,6 +296,16 @@ class Member:
     reversed: bool
     kickoff_precision: str
     providers: tuple[str, ...]
+    round_name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TeamEvidence:
+    """How two team IDs' schedules compare across every kickoff they both play."""
+
+    agreeing: frozenset[datetime]
+    contradictions: int
+    different: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,27 +315,49 @@ class Facts:
     providers: dict[UUID, dict[str, bool]]
     elsewhere: dict[tuple[UUID, datetime], set[UUID]]
     met: set[frozenset[UUID]]
+    teams: dict[frozenset[UUID], TeamEvidence] = field(default_factory=dict)
 
 
-def shared_side(members: Sequence[Member]) -> str | None:
-    """The side every member has the same team on, while the other side differs."""
-    for side, other in (("home", "away"), ("away", "home")):
-        shared = {getattr(member, side + "_team_id") for member in members}
-        differing = {getattr(member, other + "_team_id") for member in members}
-        if len(shared) == 1 and len(differing) == len(members):
-            return side
-    return None
+def corroborated(facts: Facts, left: UUID, right: UUID, kickoff: datetime) -> bool:
+    """The two IDs share a schedule at enough other kickoffs and never contradict it."""
+    pair = frozenset((left, right))
+    evidence = facts.teams.get(pair)
+    return (
+        evidence is not None
+        and not evidence.different
+        and evidence.contradictions == 0
+        and pair not in facts.met
+        and len(evidence.agreeing - {kickoff}) >= MIN_CORROBORATING_KICKOFFS
+    )
 
 
-def differing_team(member: Member, side: str) -> tuple[UUID, str]:
-    other = "away" if side == "home" else "home"
-    return getattr(member, other + "_team_id"), getattr(member, other)
+def side_link(facts: Facts, left: Member, right: Member, side: str) -> str:
+    left_team, right_team = getattr(left, side + "_team_id"), getattr(right, side + "_team_id")
+    if left_team == right_team:
+        return IDENTICAL
+    if corroborated(facts, left_team, right_team, left.kickoff_at):
+        return CORROBORATED
+    return SLOT_ONLY
+
+
+def links(facts: Facts, left: Member, right: Member) -> tuple[str, str]:
+    return side_link(facts, left, right, "home"), side_link(facts, left, right, "away")
+
+
+def linked(pair: tuple[str, str]) -> bool:
+    """Both sides matched, or one identical side carrying the other."""
+    return SLOT_ONLY not in pair or IDENTICAL in pair
 
 
 def markers(member: Member, side: str) -> frozenset[str]:
-    """Women's, youth and reserve markers of the differing team, competition included."""
-    _, name = differing_team(member, side)
-    return name_form(name).markers | competition_markers(member.competition)
+    """Women's, youth and reserve markers of a side's team, competition included."""
+    return name_form(getattr(member, side)).markers | competition_markers(member.competition)
+
+
+def round_number(value: str | None) -> str | None:
+    """The trailing number of a round name: "Regular Season - 12" and "12" agree."""
+    match = re.search(r"(\d+)\s*$", value or "")
+    return match[1].lstrip("0") or "0" if match else None
 
 
 def scores_agree(left: Member, right: Member) -> bool:
@@ -237,11 +386,13 @@ def classify(members: Sequence[Member], facts: Facts) -> dict[str, Any]:
         "representative_fixture_id": None,
         "reasons": [],
     }
+    ids = {member.fixture_id for member in ordered}
     resolved = [
         member
         for member in ordered
         if member.resolution_status == "DUPLICATE_RESOLVED"
-        and member.representative_fixture_id in {m.fixture_id for m in ordered}
+        and member.representative_fixture_id in ids
+        and member.representative_fixture_id != member.fixture_id
     ]
     if resolved and len(resolved) == len(ordered) - 1:
         result["classification"] = RESOLVED
@@ -254,90 +405,162 @@ def classify(members: Sequence[Member], facts: Facts) -> dict[str, Any]:
     if reviews:
         result["classification"], result["reasons"] = REVIEW_REQUIRED, reviews
         return result
-    representative = next(member for member in ordered if member.identity_status == "VERIFIED")
     result["classification"] = AUTO_ELIGIBLE
-    result["representative_fixture_id"] = str(representative.fixture_id)
+    result["representative_fixture_id"] = str(representative(ordered).fixture_id)
     return result
 
 
+def representative(members: Sequence[Member]) -> Member:
+    """The fixture already chosen for the cluster, else the best-evidenced VERIFIED one."""
+    ids = {member.fixture_id for member in members}
+    for member in members:
+        if member.resolution_status == "DUPLICATE_RESOLVED" and (
+            member.representative_fixture_id in ids - {member.fixture_id}
+        ):
+            return next(m for m in members if m.fixture_id == member.representative_fixture_id)
+    verified = [member for member in members if member.identity_status == "VERIFIED"]
+    return min(
+        verified,
+        key=lambda m: (
+            m.status not in FINAL_STATUSES,
+            not m.has_history,
+            -len(m.providers),
+            str(m.fixture_id),
+        ),
+    )
+
+
+def _side_teams(members: Sequence[Member], side: str) -> dict[UUID, list[Member]]:
+    teams: dict[UUID, list[Member]] = defaultdict(list)
+    for member in members:
+        teams[getattr(member, side + "_team_id")].append(member)
+    return teams
+
+
+def _self_contradicting(
+    providers: set[str], side: str, left: list[Member], right: list[Member]
+) -> set[str]:
+    """Providers listing the other side's same team in both fixtures at this kickoff."""
+    other = "away" if side == "home" else "home"
+    return {
+        provider
+        for provider in providers
+        for a in left
+        for b in right
+        if provider in a.providers
+        and provider in b.providers
+        and getattr(a, other + "_team_id") == getattr(b, other + "_team_id")
+    }
+
+
 def _conflicts(members: Sequence[Member], facts: Facts) -> list[str]:
-    side = shared_side(members)
-    if side is None:
-        return []
-    reasons = []
-    differing = [differing_team(member, side)[0] for member in members]
-    if len({markers(member, side) for member in members}) > 1:
-        reasons.append("TEAM_CATEGORY_MARKERS_DISAGREE")
-    if any(
-        not scores_agree(left, right)
-        for index, left in enumerate(members)
-        for right in members[index + 1 :]
-    ):
+    reasons: list[str] = []
+    for side in ("home", "away"):
+        if len({markers(member, side) for member in members}) > 1:
+            reasons.append("TEAM_CATEGORY_MARKERS_DISAGREE")
+        teams = _side_teams(members, side)
+        for left, right in combinations(sorted(teams, key=str), 2):
+            reasons.extend(
+                _team_pair_conflicts(facts, side, (left, teams[left]), (right, teams[right]))
+            )
+    if any(not scores_agree(left, right) for left, right in combinations(members, 2)):
         reasons.append("SCORE_CONFLICT")
-    for index, left in enumerate(differing):
-        for right in differing[index + 1 :]:
-            shared = set(facts.providers.get(left, {})) & set(facts.providers.get(right, {}))
-            if shared:
-                reasons.append("ONE_PROVIDER_LISTS_BOTH_TEAMS")
-            if frozenset((left, right)) in facts.met:
-                reasons.append("DIFFERING_TEAMS_HAVE_MET")
+    if len({round_number(member.round_name) for member in members} - {None}) > 1:
+        reasons.append("ROUND_CONFLICT")
     cluster = {member.fixture_id for member in members}
-    if any(
-        facts.elsewhere.get((team, member.kickoff_at), set()) - cluster
-        for team, member in zip(differing, members, strict=True)
-    ):
+    kickoff = members[0].kickoff_at
+    teams_in_cluster = {m.home_team_id for m in members} | {m.away_team_id for m in members}
+    if any(facts.elsewhere.get((team, kickoff), set()) - cluster for team in teams_in_cluster):
         reasons.append("DIFFERING_TEAM_PLAYS_ELSEWHERE_AT_KICKOFF")
     return sorted(set(reasons))
 
 
+def _team_pair_conflicts(
+    facts: Facts, side: str, left: tuple[UUID, list[Member]], right: tuple[UUID, list[Member]]
+) -> list[str]:
+    reasons = []
+    pair = frozenset((left[0], right[0]))
+    if pair in facts.met:
+        reasons.append("DIFFERING_TEAMS_HAVE_MET")
+    evidence = facts.teams.get(pair)
+    if evidence is not None and evidence.contradictions:
+        reasons.append("DIFFERING_TEAMS_PLAY_APART")
+    shared = {
+        provider
+        for provider in set(facts.providers.get(left[0], {}))
+        & set(facts.providers.get(right[0], {}))
+        if provider not in NAME_KEYED_PROVIDERS
+    }
+    if shared - _self_contradicting(shared, side, left[1], right[1]):
+        reasons.append("ONE_PROVIDER_LISTS_BOTH_TEAMS")
+    return reasons
+
+
 def _reviews(members: Sequence[Member], facts: Facts) -> list[str]:
     return sorted(
-        set(_state_reviews(members) + _representative_reviews(members) + _trust(members, facts))
+        set(_state_reviews(members) + _link_reviews(members, facts) + _member_reviews(members))
     )
 
 
 def _state_reviews(members: Sequence[Member]) -> list[str]:
+    ids = {member.fixture_id for member in members}
     checks = {
-        "NO_SINGLE_SHARED_SIDE": shared_side(members) is None,
         "TOO_MANY_MEMBERS": len(members) > MAX_MEMBERS,
         "DATE_ONLY_KICKOFF": any(m.kickoff_precision != "EXACT" for m in members),
         "PREVIOUSLY_REVERSED": any(m.reversed for m in members),
         "UNSETTLED_FIXTURE_STATUS": any(m.status in UNSETTLED_STATUSES for m in members),
         "EXISTING_QUARANTINE": any(m.resolution_status in QUARANTINES for m in members),
         "EXISTING_RESOLUTION": any(
-            m.resolution_status not in QUARANTINES | {None, "UNIQUE"} for m in members
+            m.resolution_status == "DUPLICATE_RESOLVED" and m.representative_fixture_id not in ids
+            for m in members
         ),
     }
     return [reason for reason, failed in checks.items() if failed]
 
 
-def _representative_reviews(members: Sequence[Member]) -> list[str]:
+def _link_reviews(members: Sequence[Member], facts: Facts) -> list[str]:
+    """Pairwise links; a SLOT_ONLY side needs a trusted shared team and one VERIFIED end."""
+    reasons = []
+    for left, right in combinations(members, 2):
+        pair = links(facts, left, right)
+        if not linked(pair):
+            reasons.append("MEMBERS_NOT_PAIRWISE_LINKED")
+            continue
+        if SLOT_ONLY not in pair:
+            continue
+        shared = "home" if pair[0] == IDENTICAL else "away"
+        trusted = facts.providers.get(getattr(left, shared + "_team_id"), {})
+        registered = set(left.providers) | set(right.providers)
+        if not registered or any(not trusted.get(provider) for provider in registered):
+            reasons.append("SHARED_TEAM_NOT_TRUSTED_FOR_EVERY_PROVIDER")
+        if left.identity_status == right.identity_status == "VERIFIED":
+            reasons.append("TEAM_MERGE_REQUIRED")
+    return reasons
+
+
+def _member_reviews(members: Sequence[Member]) -> list[str]:
     verified = [member for member in members if member.identity_status == "VERIFIED"]
     if not verified:
         return ["NO_VERIFIED_MEMBER"]
-    if len(verified) > 1:
-        return ["TEAM_MERGE_REQUIRED"]
+    chosen = representative(members)
     reasons = []
-    others = [member for member in members if member is not verified[0]]
-    if any(member.resolution_status is not None for member in others):
+    others = [member for member in members if member is not chosen]
+    # Earlier decisions that serve another member are never chained or overridden.
+    if any(
+        member.resolution_status not in {None, "UNIQUE", "DUPLICATE_RESOLVED"}
+        or (
+            member.resolution_status == "DUPLICATE_RESOLVED"
+            and member.representative_fixture_id != chosen.fixture_id
+        )
+        for member in others
+    ):
         reasons.append("MEMBER_HAS_ACTIVE_RESOLUTION")
     # Serving the representative must not hide the only final result.
-    if verified[0].status not in FINAL_STATUSES and any(
+    if chosen.status not in FINAL_STATUSES and any(
         member.status in FINAL_STATUSES for member in others
     ):
         reasons.append("REPRESENTATIVE_RESULT_NOT_FINAL")
     return reasons
-
-
-def _trust(members: Sequence[Member], facts: Facts) -> list[str]:
-    side = shared_side(members)
-    if side is None:
-        return []
-    trusted = facts.providers.get(getattr(members[0], side + "_team_id"), {})
-    registered = {provider for member in members for provider in member.providers}
-    if not registered or any(not trusted.get(provider) for provider in registered):
-        return ["SHARED_TEAM_NOT_TRUSTED_FOR_EVERY_PROVIDER"]
-    return []
 
 
 def clusters(edges: Iterable[tuple[UUID, UUID]]) -> list[list[UUID]]:
@@ -364,8 +587,13 @@ def same_event_edges(
     fixture_ids: Sequence[UUID] | None = None,
     start: datetime | None = None,
     end: datetime | None = None,
+    candidates: set[frozenset[UUID]] | None = None,
 ) -> list[tuple[UUID, UUID]]:
-    """Fixture pairs with one team the same on the same side and the other different."""
+    """Fixture pairs of one slot holding a same team, or two schedule-matched teams.
+
+    ``candidates`` are the team pairs whose schedules agree; without them they are
+    looked up for the teams in scope.
+    """
     rows = connection.execute(
         _EDGES,
         {
@@ -374,22 +602,86 @@ def same_event_edges(
             "end": end,
         },
     ).fetchall()
-    return slot_edges(rows)
+    if candidates is None:
+        candidates = schedule_matches(team_evidence(connection, _same_side_pairs(rows)))
+    return slot_edges(rows, candidates)
 
 
-def slot_edges(rows: Iterable[Sequence[Any]]) -> list[tuple[UUID, UUID]]:
-    """Pairs within one (competition, kickoff) slot that share exactly one side's team.
+def _same_side_pairs(rows: Iterable[Sequence[Any]]) -> list[tuple[UUID, UUID]]:
+    """Team pairs of slot fixtures that might be one match with both teams split.
 
-    Rows are (competition, kickoff, fixture, home, away), ordered by slot.
+    Fixtures sharing a team are linked anyway. Two fixtures one provider lists, or
+    with different final scores, are two matches and need no schedule lookup.
+    """
+    pairs = set()
+    for _, slot in groupby(rows, key=lambda row: (row[0], row[1])):
+        for left, right in combinations(list(slot), 2):
+            if left[3] == right[3] or left[4] == right[4] or set(left[5]) & set(right[5]):
+                continue
+            if None not in (left[6], right[6]) and (left[6], left[7]) != (right[6], right[7]):
+                continue
+            pairs.add((left[3], right[3]))
+            pairs.add((left[4], right[4]))
+    return sorted(pairs, key=str)
+
+
+def slot_edges(
+    rows: Iterable[Sequence[Any]], candidates: Collection[frozenset[UUID]] = frozenset()
+) -> list[tuple[UUID, UUID]]:
+    """Pairs within one (competition, kickoff) slot holding a same team on a same side,
+    or whose teams on both sides are schedule-matched ``candidates``.
+
+    Rows start (competition, kickoff, fixture, home, away) and are ordered by slot.
     """
     edges = []
     for _, slot in groupby(rows, key=lambda row: (row[0], row[1])):
-        fixtures = list(slot)
-        for index, (_, _, left, left_home, left_away) in enumerate(fixtures):
-            for _, _, right, right_home, right_away in fixtures[index + 1 :]:
-                if (left_home == right_home) != (left_away == right_away):
-                    edges.append((left, right))
+        for left, right in combinations(list(slot), 2):
+            if (
+                left[3] == right[3]
+                or left[4] == right[4]
+                or (
+                    frozenset((left[3], right[3])) in candidates
+                    and frozenset((left[4], right[4])) in candidates
+                )
+            ):
+                edges.append((left[2], right[2]))
     return edges
+
+
+def schedule_matches(teams: dict[frozenset[UUID], TeamEvidence]) -> set[frozenset[UUID]]:
+    """Team pairs agreeing at more kickoffs than corroboration needs, never contradicted."""
+    return {
+        pair
+        for pair, evidence in teams.items()
+        if not evidence.different
+        and not evidence.contradictions
+        and len(evidence.agreeing) > MIN_CORROBORATING_KICKOFFS
+    }
+
+
+def team_evidence(
+    connection: Connection[Any], pairs: Sequence[tuple[UUID, UUID]] | None
+) -> dict[frozenset[UUID], TeamEvidence]:
+    """Schedule comparison for the named team pairs, or with ``None`` for every pair
+    that shares a competition kickoff slot (the full-history census)."""
+    if pairs is not None and not pairs:
+        return {}
+    name_keyed = sorted(NAME_KEYED_PROVIDERS)
+    if pairs is None:
+        rows = connection.execute(_CANDIDATE_PAIRS, {"name_keyed": name_keyed})
+    else:
+        rows = connection.execute(
+            _PAIR_EVIDENCE,
+            {
+                "left": [pair[0] for pair in pairs],
+                "right": [pair[1] for pair in pairs],
+                "name_keyed": name_keyed,
+            },
+        )
+    return {
+        frozenset((x, y)): TeamEvidence(frozenset(agreeing), int(contradictions), bool(different))
+        for x, y, agreeing, contradictions, different in rows
+    }
 
 
 def _facts(connection: Connection[Any], groups: Sequence[Sequence[Member]]) -> Facts:
@@ -397,38 +689,37 @@ def _facts(connection: Connection[Any], groups: Sequence[Sequence[Member]]) -> F
         member.away_team_id for group in groups for member in group
     }
     providers: dict[UUID, dict[str, bool]] = defaultdict(dict)
-    for team, provider, trusted in connection.execute(_TEAM_PROVIDERS, (list(teams),)):
+    for team, provider, trusted in connection.execute(_TEAM_PROVIDERS, {"teams": list(teams)}):
         providers[team][provider] = bool(trusted)
-    keys: list[tuple[UUID, datetime]] = []
-    pairs: list[tuple[UUID, UUID]] = []
+    keys: set[tuple[UUID, datetime]] = set()
+    pairs: set[tuple[UUID, UUID]] = set()
     for group in groups:
-        side = shared_side(group)
-        if side is None:
-            continue
-        differing = [differing_team(member, side)[0] for member in group]
-        keys.extend(
-            (team, member.kickoff_at) for team, member in zip(differing, group, strict=True)
-        )
-        pairs.extend(
-            (left, right) for i, left in enumerate(differing) for right in differing[i + 1 :]
-        )
+        for member in group:
+            keys.update(
+                ((member.home_team_id, member.kickoff_at), (member.away_team_id, member.kickoff_at))
+            )
+        for side in ("home", "away"):
+            ids = sorted({getattr(member, side + "_team_id") for member in group}, key=str)
+            pairs.update(combinations(ids, 2))
     elsewhere: dict[tuple[UUID, datetime], set[UUID]] = defaultdict(set)
     if keys:
+        ordered = sorted(keys, key=str)
         for team, kickoff, fixture in connection.execute(
-            _ELSEWHERE, ([key[0] for key in keys], [key[1] for key in keys])
+            _ELSEWHERE, ([key[0] for key in ordered], [key[1] for key in ordered])
         ):
             elsewhere[(team, kickoff)].add(fixture)
+    ordered_pairs = sorted(pairs, key=str)
     met = (
         {
             frozenset(row)
             for row in connection.execute(
-                _MET, ([pair[0] for pair in pairs], [pair[1] for pair in pairs])
+                _MET, ([pair[0] for pair in ordered_pairs], [pair[1] for pair in ordered_pairs])
             )
         }
         if pairs
         else set()
     )
-    return Facts(dict(providers), dict(elsewhere), met)
+    return Facts(dict(providers), dict(elsewhere), met, team_evidence(connection, ordered_pairs))
 
 
 def classify_clusters(
@@ -436,7 +727,7 @@ def classify_clusters(
 ) -> Iterator[tuple[dict[str, Any], list[Member]]]:
     fixtures = [fixture for group in groups for fixture in group]
     with connection.cursor(row_factory=dict_row) as cursor:
-        rows = cursor.execute(_MEMBERS, (RESOLUTION_VERSION, fixtures)).fetchall()
+        rows = cursor.execute(_MEMBERS, (list(POLICY_VERSIONS), fixtures)).fetchall()
     by_id = {
         row["fixture_id"]: Member(**{**row, "providers": tuple(row["providers"])}) for row in rows
     }
@@ -444,19 +735,47 @@ def classify_clusters(
     facts = _facts(connection, members)
     for group in members:
         if len(group) > 1:
-            yield classify(group, facts), group
+            yield _with_links(classify(group, facts), group, facts), group
+
+
+def _with_links(
+    decision: dict[str, Any], members: Sequence[Member], facts: Facts
+) -> dict[str, Any]:
+    """Record, for each member pair, how each side matched and the schedule evidence."""
+    proof = []
+    for left, right in combinations(sorted(members, key=lambda m: str(m.fixture_id)), 2):
+        home, away = links(facts, left, right)
+        entry: dict[str, Any] = {
+            "fixtures": [str(left.fixture_id), str(right.fixture_id)],
+            "home": home,
+            "away": away,
+        }
+        for side, link in (("home", home), ("away", away)):
+            if link != IDENTICAL:
+                pair = frozenset(
+                    (getattr(left, side + "_team_id"), getattr(right, side + "_team_id"))
+                )
+                evidence = facts.teams.get(pair)
+                entry[side + "_evidence"] = (
+                    None
+                    if evidence is None
+                    else {
+                        "agreeing_kickoffs": len(evidence.agreeing - {left.kickoff_at}),
+                        "contradictions": evidence.contradictions,
+                        "different_provider_ids": evidence.different,
+                    }
+                )
+        proof.append(entry)
+    return {**decision, "links": proof}
 
 
 def _evidence(decision: dict[str, Any], members: Sequence[Member]) -> dict[str, Any]:
-    side = shared_side(members)
-    assert side is not None
     return {
         "policy_version": RESOLUTION_VERSION,
         "representative_fixture_id": decision["representative_fixture_id"],
         "competition_id": str(members[0].competition_id),
         "kickoff_at": members[0].kickoff_at.isoformat(),
-        "shared_side": side.upper(),
-        "shared_team_id": str(getattr(members[0], side + "_team_id")),
+        "links": decision["links"],
         "members": member_records(members),
     }
 
@@ -472,8 +791,14 @@ def member_records(members: Sequence[Member]) -> list[dict[str, Any]]:
             "away_team_id": str(member.away_team_id),
             "away": member.away,
             "status": member.status,
+            "round": member.round_name,
             "score": (
                 None if member.home_score is None else [member.home_score, member.away_score]
+            ),
+            "superseded": (
+                {"status": member.resolution_status, "version": member.resolution_version}
+                if member.resolution_status == "UNIQUE"
+                else None
             ),
         }
         for member in members
@@ -482,11 +807,20 @@ def member_records(members: Sequence[Member]) -> list[dict[str, Any]]:
 
 def _write(connection: Connection[Any], decision: dict[str, Any], members: list[Member]) -> int:
     evidence = _evidence(decision, members)
-    representative = UUID(decision["representative_fixture_id"])
+    representative_id = UUID(decision["representative_fixture_id"])
     written = 0
     for member in members:
-        if member.fixture_id == representative:
+        if member.fixture_id == representative_id or (
+            member.resolution_status == "DUPLICATE_RESOLVED"
+            and member.representative_fixture_id == representative_id
+        ):
             continue
+        # A UNIQUE row said the member was its own real match; this decision replaces it.
+        connection.execute(
+            """UPDATE football.fixture_identity_resolutions SET active=false
+               WHERE member_fixture_id=%s AND active AND resolution_status='UNIQUE'""",
+            (member.fixture_id,),
+        )
         row = connection.execute(
             """INSERT INTO football.fixture_identity_resolutions (
                    canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
@@ -497,9 +831,9 @@ def _write(connection: Connection[Any], decision: dict[str, Any], members: list[
                                  WHERE member_fixture_id=%s AND active)
                ON CONFLICT DO NOTHING RETURNING 1""",
             (
-                representative,
+                representative_id,
                 member.fixture_id,
-                representative,
+                representative_id,
                 member.competition_id,
                 RESOLUTION_REASON,
                 Jsonb(evidence),
@@ -526,11 +860,57 @@ def resolve_same_event_fixtures(
     caller's locks, so concurrent mapping changes cannot slip between check and write.
     """
     groups = clusters(same_event_edges(connection, fixture_ids=fixture_ids, start=start, end=end))
+    if not groups:
+        return 0
     written = 0
     for decision, members in classify_clusters(connection, groups):
         if decision["classification"] == AUTO_ELIGIBLE:
             written += _write(connection, decision, members)
     return written
+
+
+def resolve_new_fixtures(connection: Connection[Any], fixture_ids: Iterable[UUID]) -> int:
+    """Resolve the slots of fixtures just stored, inside the storing transaction.
+
+    A provider's fixture and the decision about the real match it duplicates commit
+    together, so no other reader sees the duplicate served.
+    """
+    scoped = sorted(set(fixture_ids), key=str)
+    if not scoped:
+        return 0
+    acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+    return resolve_same_event_fixtures(connection, fixture_ids=scoped)
+
+
+# How the Resolution Center names each classification of a fixture's same-match cluster.
+REVIEW_STATUSES = {
+    AUTO_ELIGIBLE: "AUTO_ELIGIBLE",
+    REVIEW_REQUIRED: "NEEDS_EVIDENCE",
+    CONFLICT: "CONFLICT",
+}
+
+
+def same_event_case(connection: Connection[Any], fixture_id: UUID) -> dict[str, Any] | None:
+    """The same-match cluster holding a fixture, as the Resolution Center shows it."""
+    groups = clusters(same_event_edges(connection, fixture_ids=[fixture_id]))
+    for decision, members in classify_clusters(connection, groups):
+        if str(fixture_id) not in decision["fixtures"]:
+            continue
+        status = REVIEW_STATUSES.get(decision["classification"])
+        if status is None:
+            automatic = any(member.resolution_version in POLICY_VERSIONS for member in members)
+            status = "AUTO_RESOLVED" if automatic else "RESOLVED"
+        return {
+            "status": status,
+            "policy_version": RESOLUTION_VERSION,
+            "representative_fixture_id": decision["representative_fixture_id"],
+            "reasons": decision["reasons"],
+            "links": decision["links"],
+            "members": member_records(members),
+            "reversal": "python -m football.product.cli fixture-same-event --output <report>"
+            " --reverse <file of member fixture IDs>",
+        }
+    return None
 
 
 def sync_window(now: datetime) -> tuple[datetime, datetime]:
@@ -556,10 +936,12 @@ def census(
     candidate pairs and are not written twice.
     """
     with connection.transaction():
-        groups = clusters(same_event_edges(connection, start=start, end=end))
+        candidates = schedule_matches(team_evidence(connection, None))
+        groups = clusters(same_event_edges(connection, start=start, end=end, candidates=candidates))
     counts: Counter[str] = Counter()
     reasons: Counter[str] = Counter()
     providers: Counter[str] = Counter()
+    sizes: Counter[int] = Counter()
     written = 0
     for page in batched(groups, batch_size, strict=False):
         with connection.transaction():
@@ -571,6 +953,7 @@ def census(
                     decision["applied"] = True
                 counts[decision["classification"]] += 1
                 reasons.update(decision["reasons"])
+                sizes[len(members)] += 1
                 providers["/".join(sorted({p for m in members for p in m.providers}))] += 1
                 record = {**decision, "members": member_records(members)}
                 print(json.dumps(record, default=str, sort_keys=True), file=output)
@@ -581,6 +964,7 @@ def census(
         "clusters": len(groups),
         "classifications": dict(counts),
         "reasons": dict(reasons),
+        "cluster_sizes": {str(size): count for size, count in sorted(sizes.items())},
         "providers": dict(providers.most_common(20)),
         "member_rows_written": written,
         "range": [start.isoformat() if start else None, end.isoformat() if end else None],
@@ -590,16 +974,40 @@ def census(
 
 
 def reverse(connection: Connection[Any], fixture_ids: Sequence[UUID]) -> int:
-    """Deactivate this policy's rows for the named members (at most 500 per call)."""
+    """Deactivate this policy's rows for the named members (at most 500 per call).
+
+    A UNIQUE row a V2 decision superseded becomes active again.
+    """
     if not 1 <= len(fixture_ids) <= 500:
         raise ValueError("reversal names 1 to 500 member fixtures")
     with connection.transaction():
         acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
-        return connection.execute(
-            """UPDATE football.fixture_identity_resolutions SET active=false
-               WHERE active AND resolution_version=%s AND member_fixture_id=ANY(%s::uuid[])""",
-            (RESOLUTION_VERSION, list(fixture_ids)),
-        ).rowcount
+        reversed_members = [
+            row[0]
+            for row in connection.execute(
+                """UPDATE football.fixture_identity_resolutions SET active=false
+                   WHERE active AND resolution_version=ANY(%s)
+                     AND member_fixture_id=ANY(%s::uuid[])
+                   RETURNING member_fixture_id""",
+                (list(POLICY_VERSIONS), list(fixture_ids)),
+            )
+        ]
+        connection.execute(
+            """UPDATE football.fixture_identity_resolutions r SET active=true
+               FROM (SELECT DISTINCT ON (member_fixture_id) member_fixture_id,
+                            canonical_real_fixture_id,resolution_version
+                     FROM football.fixture_identity_resolutions
+                     WHERE member_fixture_id=ANY(%s::uuid[]) AND NOT active
+                       AND resolution_status='UNIQUE'
+                     ORDER BY member_fixture_id,created_at DESC) latest
+               WHERE (r.member_fixture_id,r.canonical_real_fixture_id,r.resolution_version)=
+                     (latest.member_fixture_id,latest.canonical_real_fixture_id,
+                      latest.resolution_version)
+                 AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions a
+                                 WHERE a.member_fixture_id=r.member_fixture_id AND a.active)""",
+            (reversed_members,),
+        )
+        return len(reversed_members)
 
 
 def add_same_event_arguments(parser: argparse.ArgumentParser) -> None:
@@ -611,7 +1019,7 @@ def add_same_event_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--reverse",
         type=Path,
-        help="file of member fixture UUIDs whose ProductFixtureSameEventV1 rows to deactivate",
+        help="file of member fixture UUIDs whose same-event rows to deactivate",
     )
 
 

@@ -348,40 +348,69 @@ view.
 
 ### Fixtures split by an unlinked team
 
-When one provider knows a team under another name (OL Lyonnes and Lyon, SL
-Benfica and Benfica) and that team has no admitted mapping, the provider gets its
-own team and therefore its own fixture next to the verified one. The exact
-matchers compare both team IDs, so they never pair the two.
-`ProductFixtureSameEventV1` pairs them by the team they share. A team cannot play
-twice at once, so two fixtures of one canonical competition at the same exact
-kickoff with the same effective team on the same side describe one match, unless
-something contradicts it. A cluster resolves automatically only when:
+When one provider knows a team under another name (OL Lyonnes and Lyon,
+Newcastle and Newcastle United FC) and that team has no admitted mapping, the
+provider gets its own team and therefore its own fixture next to the verified
+one. A provider-scoped fixture can also repeat both canonical teams of a
+verified one (Como-Cagliari, 21 November 2026). The exact matchers compare both
+team IDs, so they never pair these fixtures.
 
-- every kickoff is exact, one side is shared, there are at most four members
-  and exactly one is VERIFIED; that one is the representative;
-- the shared team is trusted for every provider registered on the members;
-- the differing teams are not both mapped by one provider, have never met and
-  play nowhere else at that kickoff;
-- their women's, youth and reserve markers agree, competition markers included;
-- final scores agree, a non-final score never exceeds the final one, and the
-  representative is final whenever another member is.
+`ProductFixtureSameEventV2` (Issue #496) resolves them. One team cannot play
+twice at once, so fixtures of one canonical competition at the same exact
+kickoff describe one match when each side holds the same team. A side matches
+when its two team IDs are:
 
-Names never admit a cluster; their markers can only block one. Clusters with
-more than one VERIFIED member need a ProductTeamMergeV1 decision and stay
-`REVIEW_REQUIRED`, as do quarantined, date-only, unsettled and previously
-reversed clusters. Evidence that the teams are distinct is a `CONFLICT`.
-Resolving writes `DUPLICATE_RESOLVED` rows for the other members only. Fixtures,
-provider mappings, observations, forecasts and history stay as they are.
+- `IDENTICAL`: the same effective team;
+- `CORROBORATED`: both IDs have fixtures at three other kickoffs of one
+  competition with the same side and final score, against an opponent no
+  provider lists under a different ID, and never a kickoff where they disagree
+  on side, score or opponent. Names play no part; two clubs cannot share a
+  schedule;
+- `SLOT_ONLY`: different, and linked only because the other side is
+  identical at this kickoff.
 
-Every provider sync runs the pass over kickoffs from 21 days ago to 60 days
-ahead, after the explicit crosswalk pass and under the same locks. The
-`fixture-same-event` command classifies the whole inventory, or a `--start` and
-`--end` kickoff range, into JSON lines with a summary. It reads only, unless
-`--apply` is given; then it resolves `AUTO_ELIGIBLE` clusters in transactions
-of `--batch-size` clusters, classifying each batch again under the locks.
-Rerunning resumes: resolved members leave the candidates. `--reverse FILE`
-deactivates the rows of the listed member fixtures. A reversed cluster is held
-for review and never resolved again automatically.
+Every pair of members must match on both sides, both `IDENTICAL` or
+`CORROBORATED`, or one `IDENTICAL` with the other `SLOT_ONLY`. Links are never
+chained, so a triplicate resolves only when all three pairs are linked. A
+`SLOT_ONLY` side keeps the V1 guards: the shared team trusted for every provider
+registered on the two members, and at most one of them VERIFIED. A cluster
+resolves automatically only when, in addition:
+
+- every kickoff is exact and there are at most eight members;
+- the differing teams have never met, play nowhere else at that kickoff and are
+  not listed by one provider under two IDs. A provider that lists the shared
+  team in both fixtures contradicts itself and proves nothing; neither do the
+  name-keyed archives (Football-Data.co.uk, OpenFootball);
+- women's, youth and reserve markers agree on each side, competition markers
+  included;
+- final scores agree, a non-final score never exceeds the final one, round
+  numbers agree, and the representative is final whenever another member is.
+
+The representative is the member an earlier decision already serves, otherwise
+the VERIFIED member with a final result, then history, then most providers,
+then the lowest fixture ID. Quarantined, date-only, unsettled and previously
+reversed clusters stay `REVIEW_REQUIRED`; evidence that the teams are distinct
+is a `CONFLICT`. Resolving writes `DUPLICATE_RESOLVED` rows for the other
+members and supersedes a member's active `UNIQUE` row. Fixtures, provider
+mappings, observations, forecasts and history rows stay as they are; history,
+form, H2H, settlement and serving already exclude duplicate members.
+
+API-Football and football-data.org resolve each stored chunk, and FotMob,
+PitchAPI and official sources each created fixture, in the transaction that
+stores it, so a duplicate is never served. Every provider sync also runs the
+pass over kickoffs from 21 days ago to 60 days ahead, after the explicit
+crosswalk pass and under the same locks. The canonical history audit keeps
+decisions other policies made. The `fixture-same-event` command classifies the
+whole inventory, or a `--start` and `--end` kickoff range, into JSON lines with
+a summary and the link proof of each cluster. It reads only, unless `--apply`
+is given; then it resolves `AUTO_ELIGIBLE` clusters in transactions of
+`--batch-size` clusters, classifying each batch again under the locks.
+Rerunning resumes: resolved members are reported `RESOLVED` and not written
+again. `--reverse FILE` deactivates the V1 and V2 rows of the listed member
+fixtures and restores the `UNIQUE` rows they superseded. A reversed cluster is
+held for review and never resolved again automatically. Resolution Center shows
+each fixture record's cluster (`AUTO_RESOLVED`, `AUTO_ELIGIBLE`,
+`NEEDS_EVIDENCE` or `CONFLICT`), its members, link proof and the reversal.
 
 ```sh
 uv run --locked python -m football.product.cli fixture-same-event \

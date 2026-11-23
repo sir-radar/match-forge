@@ -62,6 +62,7 @@ function Facts({ detail }: { detail: CaseDetail }) {
   const external = detail.case_key.startsWith("external_prediction:");
   const source = external ? detail.source as Record<string, unknown> | undefined : undefined;
   const decision = external ? detail.decision as Record<string, unknown> | undefined : undefined;
+  const sameEvent = detail.same_event as Record<string, unknown> | null | undefined;
   return <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[max-content_1fr]">
     <dt className="mf-muted">Status</dt><dd>{plainLabel(detail.status)}</dd>
     {source && <>
@@ -74,11 +75,26 @@ function Facts({ detail }: { detail: CaseDetail }) {
     {!!candidates.length && <><dt className="mf-muted">Candidates</dt><dd><ul className="space-y-2">{(external ? candidates : candidates.slice(0, 10)).map((item, index) => <li key={index}>{external ? <ExternalCaseCandidate item={item} /> : candidateLabel(item)}</li>)}</ul></dd></>}
     {!!work.length && <><dt className="mf-muted">Recovery work</dt><dd>{work.slice(0, 5).map((item) => plainLabel(String(item.state))).join(", ")}</dd></>}
     {downstream.status !== undefined && <><dt className="mf-muted">Downstream</dt><dd>{plainLabel(String(downstream.status))}</dd></>}
+    {sameEvent && <><dt className="mf-muted">Same match</dt><dd><SameEvent cluster={sameEvent} /></dd></>}
     {Array.isArray(detail.claims) && <><dt className="mf-muted">Claims</dt><dd><ResultClaims claims={detail.claims as Record<string, unknown>[]} /></dd></>}
     {typeof detail.current_route === "string" && <><dt className="mf-muted">Production route</dt><dd>{plainLabel(detail.current_route)}</dd></>}
     {typeof detail.rehearsal_status === "string" && <><dt className="mf-muted">Latest rehearsal</dt><dd>{plainLabel(detail.rehearsal_status)}</dd></>}
     {Array.isArray(detail.verification_history) && !!detail.verification_history.length && <><dt className="mf-muted">Rechecks</dt><dd><ul>{(detail.verification_history as Record<string, unknown>[]).slice(0, 5).map((item, index) => <li key={index}>{plainLabel(String(item.state))}{item.verified_at ? ` · ${new Date(String(item.verified_at)).toLocaleString("en-GB")}` : ""}</li>)}</ul></dd></>}
   </dl>;
+}
+
+// The fixtures recording this real match, which one is served and why (Issue #496).
+function SameEvent({ cluster }: { cluster: Record<string, unknown> }) {
+  const members = Array.isArray(cluster.members) ? cluster.members as Record<string, unknown>[] : [];
+  const reasons = Array.isArray(cluster.reasons) ? cluster.reasons as string[] : [];
+  return <>
+    {plainLabel(String(cluster.status))} · {members.length} fixtures
+    {!!reasons.length && <span className="mf-muted"> · {reasons.map(plainLabel).join(", ")}</span>}
+    <ul className="pl-5 text-sm">{members.map((member) => <li key={String(member.fixture_id)}>
+      {String(member.home)} vs {String(member.away)} · {(member.providers as string[] | undefined)?.join(", ") || "no provider"}
+      {member.fixture_id === cluster.representative_fixture_id ? " · served" : ""}
+    </li>)}</ul>
+  </>;
 }
 
 // A disputed result lists the served value beside each source's claim and citations.

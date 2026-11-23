@@ -15,6 +15,7 @@ from psycopg.errors import RaiseException
 from football.product.competition_geography import (
     refresh_competition_geography,
 )
+from football.product.fixture_same_event import resolve_new_fixtures
 from football.product.operational_identity import OperationalIdentityMixin
 from football.product.operational_support import (
     IDENTITY_CONFLICT,
@@ -72,6 +73,9 @@ class OperationalObservationMixin(OperationalIdentityMixin):
                         history_inserted = self._insert_qualified_history(
                             row, fixture_id, snapshot_id
                         )
+                        if created:
+                            # A new fixture meets the real match it repeats in this commit.
+                            resolve_new_fixtures(self.connection, (fixture_id,))
                 resolved.append((row, fixture_id))
                 counts.canonical_fixtures_created += created
                 counts.inserted += inserted
