@@ -1,8 +1,11 @@
-"""The release agent supervisor runs the operation worker beside long cycles (#465).
+"""The release agent and the operations service run as separate launchd jobs.
 
+The agent's script runs release cycles only. The operations service
+(run_operation_worker.sh) supervises the operation worker on its own, so a long
+PREPARE (#465), a failed cycle or a stopped agent never holds operations back.
 A fake release stands in for the agent and worker: its ``python`` sleeps for
-the agent cycle (a long PREPARE) and logs each worker run, so these tests time
-the real supervisor script with short intervals.
+the agent cycle and logs each worker run, so these tests time the real scripts
+with short intervals.
 """
 
 from __future__ import annotations
@@ -37,7 +40,8 @@ esac
 
 
 class Supervisor:
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, script: str) -> None:
+        self.script = script
         self.releases = tmp_path / "releases"
         self.release = self.make_release("a" * 40)
         (self.releases / "current").symlink_to(self.release)
@@ -59,15 +63,15 @@ class Supervisor:
         python.write_text(FAKE_PYTHON)
         python.chmod(0o755)
         (release / "scripts/release_operation_worker.py").write_text("")
-        script = release / "scripts/run_release_agent.sh"
-        script.write_text((ROOT / "scripts/run_release_agent.sh").read_text())
+        for name in ("run_release_agent.sh", "run_operation_worker.sh"):
+            (release / "scripts" / name).write_text((ROOT / "scripts" / name).read_text())
         return release
 
     def start(self, **env: str) -> None:
         self.process = subprocess.Popen(
             [
                 "/bin/sh",
-                str(self.release / "scripts/run_release_agent.sh"),
+                str(self.release / "scripts" / self.script),
                 str(self.config),
                 str(self.releases),
             ],  # fmt: skip
@@ -100,33 +104,59 @@ class Supervisor:
         value: dict[str, object] = json.loads(self.heartbeat.read_text())
         return value
 
+    def cut_over(self) -> None:
+        newer = self.make_release("b" * 40)
+        (self.releases / "current").unlink()
+        (self.releases / "current").symlink_to(newer)
+
 
 @pytest.fixture
 def supervisor(tmp_path: Path) -> Supervisor:
-    return Supervisor(tmp_path)
+    """The operations service."""
+    return Supervisor(tmp_path, "run_operation_worker.sh")
 
 
-def test_worker_runs_repeatedly_while_one_long_cycle_is_still_preparing(
-    supervisor: Supervisor,
-) -> None:
-    """The defect: the worker only started after a cycle, so a 40-minute PREPARE starved it."""
-    supervisor.start(FAKE_CYCLE_SECONDS="6")
-    time.sleep(5)
-    assert supervisor.lines("cycle end") == []
+@pytest.fixture
+def agent(tmp_path: Path) -> Supervisor:
+    return Supervisor(tmp_path, "run_release_agent.sh")
+
+
+def test_the_agent_runs_cycles_and_never_an_operation_worker(agent: Supervisor) -> None:
+    """The deployment agent deploys and registers; it does not execute operations."""
+    agent.start(FAKE_CYCLE_SECONDS="0.3")
+    time.sleep(2)
+    status, _ = agent.stop()
+    assert status == 0
+    assert len(agent.lines("cycle end")) >= 2
+    assert agent.lines("worker") == []
+
+
+def test_the_agent_exits_for_launchd_after_a_cutover(agent: Supervisor) -> None:
+    agent.start(FAKE_CYCLE_SECONDS="1")
+    time.sleep(0.3)
+    agent.cut_over()
+    assert agent.process is not None
+    assert agent.process.wait(timeout=20) == 0
+
+
+def test_workers_run_repeatedly_with_no_release_agent_at_all(supervisor: Supervisor) -> None:
+    """The defect (#465 and since): operations depended on the agent's job being up."""
+    supervisor.start()
+    time.sleep(3.5)
     workers = supervisor.lines("worker")
     assert len(workers) >= 2, supervisor.log.read_text()
-    assert supervisor.lines("cycle start")[0] <= workers[0] < workers[-1]
+    assert supervisor.lines("cycle start") == []
     state = supervisor.state()
     assert state["worker"] in {"RUNNING", "WAITING"}
+    assert state["service"] == "com.matchforge.operations"
     assert state["consecutive_failures"] == 0 and state["last_exit_status"] == 0
     status, _ = supervisor.stop()
     assert status == 0
-    # TERM reaches the cycle (the agent stops its own build group) and the worker.
     assert supervisor.state()["worker"] == "STOPPED"
 
 
 def test_failed_worker_runs_back_off_and_are_reported(supervisor: Supervisor) -> None:
-    supervisor.start(FAKE_CYCLE_SECONDS="30", FAKE_WORKER_STATUS="3")
+    supervisor.start(FAKE_WORKER_STATUS="3")
     time.sleep(6)
     runs = supervisor.lines("worker")
     status, stderr = supervisor.stop()
@@ -142,7 +172,6 @@ def test_failed_worker_runs_back_off_and_are_reported(supervisor: Supervisor) ->
 
 def test_overdue_worker_is_stopped_and_recorded(supervisor: Supervisor) -> None:
     supervisor.start(
-        FAKE_CYCLE_SECONDS="30",
         FAKE_WORKER_SECONDS="30",
         MATCHFORGE_WORKER_TIMEOUT="2",
         MATCHFORGE_WORKER_BACKOFF_LIMIT="60",
@@ -155,24 +184,35 @@ def test_overdue_worker_is_stopped_and_recorded(supervisor: Supervisor) -> None:
     assert len(supervisor.lines("worker")) == 1
 
 
-def test_worker_waits_for_the_serving_release_supervisor(supervisor: Supervisor) -> None:
-    newer = supervisor.make_release("b" * 40)
-    (supervisor.releases / "current").unlink()
-    (supervisor.releases / "current").symlink_to(newer)
-    supervisor.start(FAKE_CYCLE_SECONDS="3")
-    time.sleep(2)
-    state = supervisor.state()
-    supervisor.stop()
-    assert supervisor.lines("worker") == []
-    assert state["worker"] == "WAITING"
-    assert "new release's supervisor" in str(state["reason"])
-
-
-def test_supervisor_exits_for_launchd_after_a_cutover(supervisor: Supervisor) -> None:
-    newer = supervisor.make_release("b" * 40)
-    supervisor.start(FAKE_CYCLE_SECONDS="2")
-    time.sleep(0.5)
-    (supervisor.releases / "current").unlink()
-    (supervisor.releases / "current").symlink_to(newer)
+def test_the_service_hands_over_to_the_serving_release_copy(supervisor: Supervisor) -> None:
+    """After a cutover it exits once the worker is idle; launchd's KeepAlive restarts it."""
+    supervisor.cut_over()
+    supervisor.start()
     assert supervisor.process is not None
     assert supervisor.process.wait(timeout=20) == 0
+    assert supervisor.lines("worker") == []
+    assert "new release's operations service" in str(supervisor.state()["reason"])
+
+
+def test_a_running_worker_finishes_before_the_service_hands_over(supervisor: Supervisor) -> None:
+    supervisor.start(FAKE_WORKER_SECONDS="2")
+    time.sleep(0.6)
+    supervisor.cut_over()
+    assert supervisor.process is not None
+    assert supervisor.process.wait(timeout=20) == 0
+    assert supervisor.state()["last_exit_status"] == 0
+
+
+def test_a_wake_request_starts_the_worker_before_its_interval(supervisor: Supervisor) -> None:
+    """An activated or adopted operation starts at the next check, not the next interval."""
+    supervisor.start(MATCHFORGE_WORKER_INTERVAL="600")
+    time.sleep(1.5)
+    assert len(supervisor.lines("worker")) == 1
+    wake = supervisor.heartbeat.parent / "operation-wake"
+    wake.touch()
+    time.sleep(1.5)
+    runs = supervisor.lines("worker")
+    status, _ = supervisor.stop()
+    assert status == 0
+    assert len(runs) == 2, supervisor.log.read_text()
+    assert not wake.exists()

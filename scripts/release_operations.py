@@ -20,10 +20,16 @@ V4_OPERATION = "external-contextual-v4"
 # candidate it deploys, so a correction ships with the next merge instead of
 # needing new agent code (#441). infrastructure/ changes need owner approval.
 UNDECLARED_PATH = "infrastructure/release/undeclared-merges.json"
+# Operations that earlier merges needed but could not declare, because their
+# handler did not exist yet. Reviewed data like the list above; the agent
+# reads it from the serving release and binds each entry to its own merge.
+ADOPTED_PATH = "infrastructure/release/adopted-operations.json"
 IDENTIFIER = re.compile(r"[a-z][a-z0-9-]{0,79}")
 MIGRATION = re.compile(r"infrastructure/migrations/(\d{12,14})_[^/]+\.sql")
 SUCCESS = {"COMPLETED"}
 TERMINAL = SUCCESS | {"FAILED", "CANCELLED", "SUPERSEDED"}
+# Finished for good: a FAILED operation can still be retried, so it stays open.
+SETTLED = SUCCESS | {"CANCELLED", "SUPERSEDED"}
 
 
 @dataclass(frozen=True)
@@ -37,6 +43,18 @@ class Handler:
     recovery: str
     # Handlers that verify or change the database are bound to declared migrations.
     needs_migrations: bool = True
+    # A command handler runs this fixed ``football.product.cli`` argument list
+    # from the serving release as a detached job, so it may outlive one worker
+    # run, a cutover or the worker itself. ``{kind}`` is the operation's ledger
+    # kind. Completion is read from the run ledger, never from an exit code.
+    command: tuple[str, ...] = ()
+    ledger_kind: str | None = None
+    # Seconds a detached job may run before it is stopped and retried.
+    job_timeout_seconds: int = 0
+
+
+# pg_advisory_lock key of the historical recovery ledger (historical_recovery.LOCK_KEY).
+LEDGER_LOCK = 471_000_471
 
 
 HANDLERS = {
@@ -77,7 +95,57 @@ HANDLERS = {
         " idle window; retry a failed run from Admin.",
         needs_migrations=False,
     ),
+    # Drives the one comprehensive historical recovery (#471, #486) to
+    # completion. An executor already running it is adopted, not duplicated.
+    "historical-recovery@1": Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261122160000",),
+        "football",
+        (),
+        1,
+        "The comprehensive recovery run is COMPLETED in football.historical_recovery_runs"
+        " with its after-inventory; the before/after gaps are retained as evidence.",
+        "The run resumes at its first unfinished stage. A failed stage is retried with"
+        " backoff; after the last attempt investigate its recorded error, then retry from Admin.",
+        command=("historical-recovery", "--execute"),
+        ledger_kind="COMPREHENSIVE_HISTORY_471",
+        job_timeout_seconds=48 * 3600,
+    ),
+    # Result recovery with the deployed providers until none selects a date,
+    # then external settlement, measured before and after (#492). Once per operation.
+    "result-recovery-drain@1": Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261122160000",),
+        "football",
+        (),
+        1,
+        "The operation's drain run is COMPLETED: no provider selected a date in its last"
+        " recovery pass, settlement ran, and the before/after gaps are retained as evidence.",
+        "The run resumes at its first unfinished stage; a drain that reaches its pass limit"
+        " resumes recovery on the next attempt.",
+        command=(
+            "historical-recovery",
+            "--execute",
+            "--programme",
+            "result-recovery-drain",
+            "--kind",
+            "{kind}",
+        ),
+        job_timeout_seconds=24 * 3600,
+    ),
 }
+
+
+def ledger_kind(operation: dict[str, Any]) -> str:
+    """The run-ledger kind a command operation completes."""
+    handler = HANDLERS[operation["handler"]]
+    return handler.ledger_kind or "OPERATION_" + operation["id"].upper().replace("-", "_")
+
+
+def command(operation: dict[str, Any]) -> list[str]:
+    kind = ledger_kind(operation)
+    return [part.replace("{kind}", kind) for part in HANDLERS[operation["handler"]].command]
+
 
 V4_DECLARATION = {
     "id": V4_OPERATION,
@@ -148,9 +216,22 @@ def check_migrations(handler: Handler, versions: set[str], migrations: set[str])
         raise ValueError("Operation requires migrations present in the release.")
 
 
+def validate_issues(value: Any) -> None:
+    if (
+        not isinstance(value, list)
+        or not 1 <= len(value) <= 5
+        or any(type(number) is not int or number <= 0 for number in value)
+        or len(value) != len(set(value))
+    ):
+        raise ValueError("Expected one to five unique GitHub issue numbers.")
+
+
 def validate_operation(value: Any, migrations: set[str]) -> dict[str, Any]:
-    if not isinstance(value, dict) or value.keys() != V4_DECLARATION.keys():
+    # ``issues`` (optional) names the GitHub issues that receive the evidence.
+    if not isinstance(value, dict) or value.keys() - {"issues"} != V4_DECLARATION.keys():
         raise ValueError("Operation fields must match the version 1 contract.")
+    if "issues" in value:
+        validate_issues(value["issues"])
     for field in ("id", "handler", "classification", "purpose", "environment", "database"):
         if not isinstance(value[field], str) or not value[field].strip():
             raise ValueError(f"Operation {field} must be a nonempty string.")
@@ -189,6 +270,51 @@ def parse_manifest(raw: str, migrations: set[str]) -> list[dict[str, Any]]:
     return [validate_operation(operation, migrations) for operation in operations]
 
 
+def parse_adopted(raw: str, migrations: set[str]) -> list[dict[str, Any]]:
+    """Reviewed adoptions: {"version": 1, "operations": [{"merge_sha", "pull_request",
+    "reason", "operation": <declaration>}]}. Each operation needs an issue."""
+    value = json.loads(raw, object_pairs_hook=unique_object)
+    if (
+        not isinstance(value, dict)
+        or value.keys() != {"version", "operations"}
+        or value["version"] != 1
+        or not isinstance(value["operations"], list)
+        or len(value["operations"]) > 50
+    ):
+        raise ValueError("Expected version 1 and at most 50 adopted operations.")
+    adopted = []
+    for entry in value["operations"]:
+        if not isinstance(entry, dict) or entry.keys() != {
+            "merge_sha",
+            "pull_request",
+            "reason",
+            "operation",
+        }:
+            raise ValueError("Each adoption needs merge_sha, pull_request, reason and operation.")
+        sha, pull, reason = entry["merge_sha"], entry["pull_request"], entry["reason"]
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise ValueError("Each adoption needs the full merge SHA.")
+        if type(pull) is not int or pull <= 0:
+            raise ValueError(f"Adoption for {sha[:12]} needs its pull request number.")
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
+            raise ValueError(f"Adoption for {sha[:12]} needs the reviewed reason.")
+        operation = validate_operation(entry["operation"], migrations)
+        if "issues" not in operation:
+            raise ValueError(f"Adopted operation {operation['id']} needs its GitHub issues.")
+        adopted.append(bind_origin(operation, sha, pull) | {"adopted_reason": reason.strip()})
+    validate_graph(adopted, partial=True)
+    return adopted
+
+
+def unregistered(operations: list[dict[str, Any]], source: str) -> list[str]:
+    """Open operations whose handler a candidate's registry source no longer names.
+
+    A release that drops a handler would strand that work; the agent blocks it
+    until the operation completes or the owner records a disposition.
+    """
+    return sorted(op["id"] for op in operations if f'"{op["handler"]}"' not in source)
+
+
 def bind_origin(operation: dict[str, Any], sha: str, pull: int) -> dict[str, Any]:
     handler = HANDLERS[operation["handler"]]
     return operation | {
@@ -213,13 +339,16 @@ def changed_manifest(run: Callable[..., str], base: str, head: str) -> str:
     return path
 
 
-def validate_graph(operations: list[dict[str, Any]]) -> None:
+def validate_graph(operations: list[dict[str, Any]], *, partial: bool = False) -> None:
+    """``partial`` allows dependencies on operations registered elsewhere."""
     from graphlib import CycleError, TopologicalSorter
 
     graph = {op["id"]: op["depends_on"] for op in operations}
     if len(graph) != len(operations):
         raise ValueError("Duplicate operation ID.")
-    if missing := {dep for deps in graph.values() for dep in deps} - graph.keys():
+    if partial:
+        graph = {key: [dep for dep in deps if dep in graph] for key, deps in graph.items()}
+    elif missing := {dep for deps in graph.values() for dep in deps} - graph.keys():
         raise ValueError(f"Unknown operation dependencies {', '.join(sorted(missing))}.")
     try:
         tuple(TopologicalSorter(graph).static_order())
@@ -252,6 +381,11 @@ def check_pr(run: Callable[..., str], base: str, head: str) -> None:
     for path in paths:
         if path.endswith(".json"):
             operations.extend(parse_manifest(run("show", f"{head}:{path}"), migrations))
+    if ADOPTED_PATH in run("ls-tree", "--name-only", head, "--", ADOPTED_PATH).splitlines():
+        operations.extend(
+            {key: value for key, value in op.items() if key in V4_DECLARATION or key == "issues"}
+            for op in parse_adopted(run("show", f"{head}:{ADOPTED_PATH}"), migrations)
+        )
     validate_graph(operations)
 
 

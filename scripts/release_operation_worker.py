@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -22,6 +23,7 @@ from football.product.external_prediction_recovery import (
     process_contextual_backfill_batch,
 )
 
+from scripts import release_operation_reports as reports
 from scripts import release_operations as operations
 from scripts import release_performance_validation as performance
 from scripts.backup_recovery import _SELF_AUTHORITATIVE_SQL, require_compose_database
@@ -45,6 +47,22 @@ from scripts.release_risk import migration_blobs
 
 TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03", "57014", "57P01", "57P03"}
 V4_POLICY = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
+# How often an operation waiting for another executor of its ledger rechecks.
+EXECUTOR_RECHECK_SECONDS = 300
+LEDGER_SQL = """
+    SELECT run_id::text, status, stages, inventory_before, inventory_after, error,
+           started_at, finished_at, updated_at
+    FROM football.historical_recovery_runs WHERE kind=%s
+    ORDER BY (status='COMPLETED') DESC, created_at DESC LIMIT 1
+"""
+# The advisory lock every ledger programme takes (historical_recovery.LOCK_KEY).
+LOCK_HOLDER_SQL = """
+    SELECT activity.pid, activity.application_name,
+           to_char(activity.backend_start AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+    FROM pg_locks locks JOIN pg_stat_activity activity USING (pid)
+    WHERE locks.locktype='advisory' AND locks.granted AND locks.classid=0
+      AND locks.objid=%s AND locks.objsubid=1
+"""
 
 
 class Prerequisite(Block):
@@ -108,7 +126,28 @@ class Worker:
     def cycle(self) -> None:
         with resource_lock(self.directory, "operating-operation") as acquired:
             if acquired:
-                self.run_next(self.agent.load())
+                state = self.agent.load()
+                self.run_next(state)
+                self.publish_reports(state)
+
+    def publish_reports(self, state: dict[str, Any]) -> None:
+        """Post each linked issue's evidence once; a failed post retries next run."""
+        repository = getattr(self.agent.config, "repository", None)
+        if not repository:
+            return
+        budget = [reports.MAX_POSTS]
+        for key, operation in state.get("operations", {}).items():
+            if not operation.get("issues"):
+                continue
+            progress = operations.read_status(self.directory, key)
+            if progress.get("invalid_checkpoint"):
+                continue
+            if reports.publish(self.github_api, repository, operation, progress, budget):
+                self.save(key, progress)
+
+    @staticmethod
+    def github_api(method: str, path: str, payload: dict[str, Any] | None) -> Any:
+        return reports.gh_api(method, path, payload)
 
     def run_next(self, state: dict[str, Any]) -> None:
         running = state.get("running")
@@ -170,6 +209,12 @@ class Worker:
         if progress.get("invalid_checkpoint"):
             return False
         try:
+            if operation["handler"] not in operations.HANDLERS:
+                # The agent refuses such a release; this covers a manual rollback.
+                raise Block(
+                    f"The serving release does not register {operation['handler']};"
+                    " the operation stays open until a release that does is serving."
+                )
             if self.reconcile_disposition(operation, activation, progress):
                 return True
             self.accept_retry(key, progress)
@@ -374,6 +419,22 @@ class Worker:
         if expected - applied:
             raise Block("The serving commit and applied schema disagree.")
 
+    def verify_migration_ledger(
+        self,
+        operation: dict[str, Any],
+        activation: dict[str, Any],
+        identity: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> bool:
+        if operation["classification"] == "MANUAL":
+            return self.await_manual_verification(
+                operation, activation, identity, progress, running
+            )
+        return self.complete(
+            operation["id"], progress, running, "Operating identity and migrations verified."
+        )
+
     def await_manual_verification(
         self,
         operation: dict[str, Any],
@@ -415,18 +476,16 @@ class Worker:
         self.check_migrations(running, operation)
         if self.agent.probe_all(running["sha"], running["release_id"]) is None:
             raise Prerequisite("Waiting for verified API and frontend readiness.")
+        if operations.HANDLERS[operation["handler"]].command:
+            return self.run_command(operation, progress, running)
         reference = declaration_digest(operation, activation)
         progress["declaration_sha256"] = reference
         progress["cutoff"] = activation["cutoff"]
         with self.connect() as db:
             identity = operating_identity(db)
             if operation["handler"] == "verify-migration-ledger@1":
-                if operation["classification"] == "MANUAL":
-                    return self.await_manual_verification(
-                        operation, activation, identity, progress, running
-                    )
-                return self.complete(
-                    key, progress, running, "Operating identity and migrations verified."
+                return self.verify_migration_ledger(
+                    operation, activation, identity, progress, running
                 )
             if POLICY_VERSION != V4_POLICY:
                 raise Block("This build does not run the registered V4 policy.")
@@ -454,6 +513,251 @@ class Worker:
             )
         self.save(key, progress)
         return False
+
+    # -- detached command jobs ------------------------------------------------
+
+    def job_directory(self, key: str) -> Path:
+        return self.directory / "operation-jobs" / key
+
+    def current_job(self, key: str) -> dict[str, Any] | None:
+        try:
+            return dict(json.loads(owner_only(self.job_directory(key) / "job.json").read_text()))
+        except FileNotFoundError:
+            return None
+
+    @staticmethod
+    def job_alive(job: dict[str, Any]) -> bool:
+        """The recorded process is alive and is this job (its command names the exit file)."""
+        try:
+            os.kill(job["pid"], 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass
+        found = subprocess.run(
+            ["ps", "-o", "command=", "-p", str(job["pid"])],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        return job["exit_file"] in found.stdout
+
+    def job_outcome(self, job: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return dict(json.loads(Path(job["exit_file"]).read_text()))
+        except (FileNotFoundError, ValueError):
+            # Gone without an exit record: killed, crashed or the host restarted.
+            return {"exit_code": None, "finished_at": iso(self.now())}
+
+    def stop_job(self, job: dict[str, Any]) -> None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(job["pid"], signal.SIGTERM)
+
+    def launch_job(
+        self, key: str, operation: dict[str, Any], running: dict[str, Any]
+    ) -> dict[str, Any]:
+        release = self.agent.release_dir(running["sha"])
+        directory = self.job_directory(key)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        job_id = f"{self.now():%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"
+        exit_file = directory / f"{job_id}.exit.json"
+        log = directory / f"{job_id}.log"
+        python = str(release / ".venv/bin/python")
+        argv = operations.command(operation)
+        environment = {
+            **os.environ,
+            **self.environment,
+            "PYTHONPATH": str(release / "python/football/src"),
+        }
+        with log.open("ab") as output:
+            os.chmod(log, 0o600)
+            process = subprocess.Popen(
+                [
+                    python,
+                    "-m",
+                    "scripts.release_operation_job",
+                    "--exit-file",
+                    str(exit_file),
+                    "--",
+                    python,
+                    "-m",
+                    "football.product.cli",
+                    *argv,
+                ],
+                cwd=release,
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        job = {
+            "job_id": job_id,
+            "pid": process.pid,
+            "started_at": iso(self.now()),
+            "release_sha": running["sha"],
+            "command": argv,
+            "exit_file": str(exit_file),
+            "log": str(log.relative_to(self.directory)),
+        }
+        write_private(directory / "job.json", job)
+        return job
+
+    def read_ledger(self, kind: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """The ledger run for ``kind`` and who holds the ledger lock (read-only)."""
+        with self.connect() as db:
+            operating_identity(db)
+            row = db.execute(LEDGER_SQL, (kind,)).fetchone()
+            holder = db.execute(LOCK_HOLDER_SQL, (operations.LEDGER_LOCK,)).fetchone()
+        run = None
+        if row is not None:
+            fields = (
+                "run_id",
+                "status",
+                "stages",
+                "inventory_before",
+                "inventory_after",
+                "error",
+                "started_at",
+                "finished_at",
+                "updated_at",
+            )
+            run = dict(zip(fields, row, strict=True))
+        lock = None
+        if holder is not None:
+            lock = {"backend_pid": holder[0], "application": holder[1], "since": holder[2]}
+        return run, lock
+
+    @staticmethod
+    def stage_summary(run: dict[str, Any]) -> dict[str, Any]:
+        return {
+            name: {
+                key: value
+                for key, value in (item or {}).items()
+                if key in {"status", "started_at", "finished_at", "summary", "error"}
+            }
+            for name, item in (run.get("stages") or {}).items()
+        }
+
+    def run_command(
+        self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        """Start, follow, resume and verify a detached ledger-backed command.
+
+        The ledger's advisory lock admits one executor, so a job started by an
+        earlier worker, another release or a person is adopted, never doubled.
+        Completion comes only from the ledger, never from an exit code.
+        """
+        key = operation["id"]
+        handler = operations.HANDLERS[operation["handler"]]
+        kind = operations.ledger_kind(operation)
+        progress["ledger_kind"] = kind
+        job = self.current_job(key)
+        if job is not None and self.job_alive(job):
+            elapsed = (self.now() - parse_time(job["started_at"])).total_seconds()
+            if handler.job_timeout_seconds and elapsed > handler.job_timeout_seconds:
+                self.stop_job(job)
+                raise Retry(
+                    f"The job ran longer than {handler.job_timeout_seconds} s and was stopped."
+                )
+            run, _ = self.read_ledger(kind)
+            progress.update(
+                status="RUNNING", reason=None, job=job, executing_sha=job["release_sha"]
+            )
+            if run is not None:
+                progress["stages"] = self.stage_summary(run)
+            self.save(key, progress)
+            return False
+        ended = None
+        if job is not None:
+            ended = job | self.job_outcome(job)
+            progress["last_job"] = ended
+            progress.pop("job", None)
+            (self.job_directory(key) / "job.json").unlink(missing_ok=True)
+        run, lock = self.read_ledger(kind)
+        if run is not None:
+            progress["stages"] = self.stage_summary(run)
+        if run is not None and run["status"] == "COMPLETED":
+            return self.verify_ledger(operation, progress, running, run)
+        if lock is not None:
+            # Another executor (an orphaned job, an earlier release or a person)
+            # holds the ledger: follow its progress and take over when it ends.
+            later = self.now() + timedelta(seconds=EXECUTOR_RECHECK_SECONDS)
+            progress.update(
+                status="WAITING_FOR_EXECUTOR",
+                executor=lock,
+                reason="Another executor holds the run ledger; following its progress.",
+                next_attempt_at=iso(later),
+            )
+            self.save(key, progress)
+            return False
+        progress.pop("executor", None)
+        if ended is not None and ended["exit_code"] != 0:
+            error = (run or {}).get("error") or "no ledger error recorded"
+            code = "no exit record" if ended["exit_code"] is None else f"exit {ended['exit_code']}"
+            raise Retry(f"The job ended ({code}): {error}"[:500])
+        progress.setdefault("started_at", iso(self.now()))
+        job = self.launch_job(key, operation, running)
+        progress.update(
+            status="RUNNING",
+            reason=None,
+            job=job,
+            executing_sha=running["sha"],
+            launches=progress.get("launches", 0) + 1,
+        )
+        self.save(key, progress)
+        return True
+
+    def verify_ledger(
+        self,
+        operation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+        run: dict[str, Any],
+    ) -> bool:
+        """Complete only on a ledger run whose every stage verifiably finished."""
+        from football.product import historical_recovery
+
+        key = operation["id"]
+        handler = operations.HANDLERS[operation["handler"]]
+        programme = (
+            historical_recovery.COMPREHENSIVE
+            if handler.ledger_kind
+            else historical_recovery.result_recovery_drain(operations.ledger_kind(operation))
+        )
+        stages = run.get("stages") or {}
+        unfinished = [
+            stage
+            for stage in programme.stages
+            if (stages.get(stage) or {}).get("status") != "COMPLETED"
+        ]
+        if unfinished or not run.get("finished_at") or run.get("inventory_after") is None:
+            raise Block(
+                "The ledger says COMPLETED but stages "
+                f"{', '.join(unfinished) or 'after-inventory'} did not verifiably finish."
+            )
+        recovery = (stages.get("RESULT_RECOVERY") or {}).get("summary") or {}
+        if programme.require_drained and recovery.get("drained") is not True:
+            raise Block("The drain completed without a recovery pass that selected no date.")
+        report = historical_recovery.report(run)
+        evidence = self.directory / "operation-evidence" / key
+        evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(
+            evidence / "ledger-report.json",
+            report | {"kind": programme.kind, "verified_at": iso(self.now())},
+        )
+        progress["checkpoint"] = f"{key}/ledger-report.json"
+        progress["measurements"] = report["gaps"]
+        before = sum(value["before"] or 0 for value in report["gaps"].values())
+        after = sum(value["after"] or 0 for value in report["gaps"].values())
+        return self.complete(
+            key,
+            progress,
+            running,
+            f"Ledger run {run['run_id']} ({programme.kind}) completed every stage; gap fixtures"
+            f" {before} before, {after} after.",
+        )
 
     def validate_performance(
         self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]

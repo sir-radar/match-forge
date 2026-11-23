@@ -13,6 +13,7 @@ import contextlib
 import fcntl
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -25,6 +26,8 @@ from scripts import host_resources, worktree_services
 from scripts.pr_controller_ops import ControllerJobs, OpsError, inspect_job, run_launchctl
 
 AGENT = "com.matchforge.release-agent"
+# The post-deployment operations service; the agent installs it on its first cycle.
+OPERATIONS = "com.matchforge.operations"
 SERVICES = ("com.matchforge.api", "com.matchforge.web")
 DEFAULT_CONFIG = Path.home() / ".config" / "matchforge" / "release-agent.json"
 DEFAULT_LAUNCH_AGENTS = Path.home() / "Library" / "LaunchAgents"
@@ -107,6 +110,9 @@ class Jobs:
     def stop(self, timeout: float) -> None:
         with self.cycle_lock(timeout):
             self.turn_off(AGENT)
+        if self.plist(OPERATIONS).is_file():
+            self.turn_off(OPERATIONS)
+            stop_operation_jobs(self.lock_path.parent)
         for label in SERVICES:
             self.turn_off(label)
         print("The operating services are off and stay off until `make services-start`.")
@@ -118,6 +124,11 @@ class Jobs:
             raise ServiceError("Missing launchd property lists: " + ", ".join(missing))
         for label in labels:
             self.turn_on(label)
+        if self.plist(OPERATIONS).is_file():
+            # Otherwise the agent installs and loads it on its next cycle.
+            self.turn_on(OPERATIONS)
+        else:
+            self.must(["enable", f"{self.domain}/{OPERATIONS}"])
         for name, service in self.config["services"].items():
             body = wait_for(service["version_url"], timeout, fetch or fetch_json)
             print(f"{name} is serving {body.get('release_id', 'an unknown release')}.")
@@ -187,6 +198,25 @@ def release_summary(config_path: Path) -> list[str]:
     return lines
 
 
+def stop_operation_jobs(directory: Path) -> None:
+    """Stop detached operation jobs; each resumes from its run ledger when restarted."""
+    for path in sorted((directory / "operation-jobs").glob("*/job.json")):
+        try:
+            job = json.loads(path.read_text())
+            command = subprocess.run(
+                ["ps", "-o", "command=", "-p", str(job["pid"])],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            ).stdout
+            if job["exit_file"] in command:
+                os.killpg(job["pid"], signal.SIGTERM)
+                print(f"Stopped operation job {path.parent.name} (PID {job['pid']}).")
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            continue
+
+
 def operation_summary(state: dict[str, Any], directory: Path) -> list[str]:
     """Issue #465: the operation worker's lifecycle and each open operation's live status."""
     activated = state.get("operation_activation") or {}
@@ -214,6 +244,8 @@ def operation_summary(state: dict[str, Any], directory: Path) -> list[str]:
         lines.append(
             f"  operation {key}: {status.get('status')}" + (f" — {reason}" if reason else "")
         )
+        if job := status.get("job"):
+            lines.append(f"    job PID {job.get('pid')} since {job.get('started_at')}")
     return lines
 
 
@@ -249,7 +281,7 @@ def status(launch_agents: Path, config_path: Path = DEFAULT_CONFIG) -> int:
     controller = ControllerJobs(os.getuid(), launch_agents)
     failed = False
     print("Operating application and release jobs:")
-    for label in (*SERVICES, AGENT):
+    for label in (*SERVICES, AGENT, OPERATIONS):
         try:
             job = inspect_job(run_launchctl, f"{controller.domain}/{label}")
             print(f"  {label}: {'loaded' if job.loaded else 'unloaded'}, PID {job.pid or '-'}")

@@ -1969,6 +1969,10 @@ class Agent:
     sleep: Callable[[float], None] = time.sleep
     state: dict[str, Any] = field(default_factory=dict)
     read_environment: Callable[[], dict[str, str]] | None = None
+    # The agent's own config file; the operations service is started with it.
+    config_path: Path | None = None
+    launch_agents: Path = field(default_factory=lambda: Path.home() / "Library/LaunchAgents")
+    launchctl: Callable[[list[str]], int] | None = None
 
     @property
     def state_path(self) -> Path:
@@ -2074,11 +2078,17 @@ class Agent:
                 agent["message"] = "Install the release agent with a baseline commit first."
                 self.save()
                 return "NOT_INSTALLED"
+            self.ensure_operation_service()
+            adoption = None
             try:
                 self.adopt_operations()
+                self.adopt_declared()
             except Block as reason:
-                agent["message"] = str(reason)
+                adoption = str(reason)
             worked = self.process_releases()
+            if adoption and not agent.get("message"):
+                # process_releases resets the message; keep the adoption blocker visible.
+                agent["message"] = adoption
             operations.update_milestones(self.state, self.config.state_dir)
             self.observe_recovery()
             self.publish_released_pulls()
@@ -2146,6 +2156,132 @@ class Agent:
                 origin["operation_ids"] = [entry["id"] for entry in by_sha[origin["sha"]]]
         target["operation_ids"] = [entry["id"] for entry in entries]
 
+    def check_open_handlers(self, sha: str) -> None:
+        """A release may not silently strand an earlier release's unfinished work."""
+        progress = self.state.get("operation_progress", {})
+        open_operations = [
+            operation
+            for key, operation in self.state.get("operations", {}).items()
+            if progress.get(key, {}).get("status") not in operations.SETTLED
+        ]
+        source = self.git.show(sha, "scripts/release_operations.py") or ""
+        if stranded := operations.unregistered(open_operations, source):
+            raise Block(
+                f"{sha[:12]} no longer registers the handler of unfinished operation"
+                f" {', '.join(stranded)}. Finish it, or record an owner disposition first."
+            )
+
+    def adopt_declared(self) -> None:
+        """Register reviewed adoptions from the serving release (adopted-operations.json).
+
+        Earlier merges that needed work their handler did not yet exist for are
+        bound to their own merge and pull request, then activated on the
+        serving release. An operation already registered is never reset.
+        """
+        running = self.state["running"]
+        definitions = self.state.setdefault("operations", {})
+        fresh = [entry for entry in self.adoptable(running) if entry["id"] not in definitions]
+        if not fresh:
+            return
+        records = {record["sha"]: record for record in self.state["releases"]}
+        for entry in fresh:
+            pull = (records.get(entry["merge_sha"], {}).get("pull_request") or {}).get("number")
+            if pull not in (None, entry["source_pr"]):
+                raise Block(
+                    f"Adopted operation {entry['id']} names PR #{entry['source_pr']},"
+                    f" but {entry['merge_sha'][:12]} merged PR #{pull}."
+                )
+        try:
+            definitions.update(operations.merge_definitions(definitions, fresh))
+        except ValueError as error:
+            raise Block(str(error)) from error
+        activated = self.state.setdefault("operation_activation", {})
+        for entry in fresh:
+            origin = records.get(entry["merge_sha"])
+            if origin is not None:
+                ids = origin.setdefault("operation_ids", [])
+                if entry["id"] not in ids:
+                    ids.append(entry["id"])
+                origin.pop("operations_completed_at", None)
+            activated[entry["id"]] = {
+                "serving_sha": running["sha"],
+                "cutoff": running.get("deployed_at") or iso(self.clock()),
+                "adopted": True,
+            }
+            self.event(
+                origin,
+                "OPERATION_ADOPTED",
+                f"Adopted {entry['id']} from PR #{entry['source_pr']} and activated it.",
+            )
+        self.wake_worker()
+        self.save()
+
+    def adoptable(self, running: dict[str, Any]) -> list[dict[str, Any]]:
+        """The serving release's reviewed adoptions, each shipped by that release."""
+        if not running.get("verified"):
+            return []
+        raw = self.git.show(running["sha"], operations.ADOPTED_PATH)
+        if raw is None:
+            return []
+        try:
+            adopted = operations.parse_adopted(
+                raw, operations.git_migrations(self.git.run, running["sha"])
+            )
+            for entry in adopted:
+                self.git.run("merge-base", "--is-ancestor", entry["merge_sha"], running["sha"])
+        except subprocess.CalledProcessError as error:
+            raise Block(
+                f"An adopted operation in {running['sha'][:12]} names a merge the serving"
+                " release does not contain."
+            ) from error
+        except ValueError as error:
+            raise Block(f"Invalid adopted operations in {running['sha'][:12]}: {error}") from error
+        return adopted
+
+    def ensure_operation_service(self) -> None:
+        """Install and load the operations service (com.matchforge.operations) once.
+
+        The agent never runs operations; this keeps their executor present. A
+        changed property list is rewritten and the job reloaded (an interrupted
+        worker step resumes from its checkpoint; detached jobs are unaffected).
+        A disabled job (``make services-stop``) fails to load and is reported,
+        never a reason to stop releasing.
+        """
+        import plistlib
+
+        if self.config_path is None or self.launchctl is None:
+            return
+        job = launchd_jobs(self.config, self.config_path)["operations"]
+        label, path = job["Label"], self.launch_agents / f"{job['Label']}.plist"
+        domain = f"gui/{os.getuid()}"
+        record = self.state.setdefault("agent", {}).setdefault("operation_service", {})
+        rendered = plistlib.dumps(job)
+        try:
+            changed = not path.is_file() or path.read_bytes() != rendered
+            loaded = self.launchctl(["print", f"{domain}/{label}"]) == 0
+            if changed:
+                if loaded and self.launchctl(["bootout", f"{domain}/{label}"]) != 0:
+                    raise OSError("launchctl bootout failed")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+                temporary.write_bytes(rendered)
+                temporary.chmod(0o600)
+                os.replace(temporary, path)
+                loaded = False
+            if not loaded:
+                (self.config.state_dir / "logs").mkdir(mode=0o700, parents=True, exist_ok=True)
+                if self.launchctl(["bootstrap", domain, str(path)]) != 0:
+                    raise OSError("launchctl bootstrap failed (the job may be disabled)")
+                record["loaded_at"] = iso(self.clock())
+        except OSError as error:
+            record.update(status="UNAVAILABLE", reason=str(error), checked_at=iso(self.clock()))
+            return
+        record.update(status="LOADED", reason=None, label=label, checked_at=iso(self.clock()))
+
+    def wake_worker(self) -> None:
+        """Ask the operation supervisor to start a worker now, not at its next interval."""
+        (self.config.state_dir / "operation-wake").touch()
+
     def adopt_operations(self) -> None:
         """Reconcile the cutover that first activated this agent and historical V4."""
         if self.state.get("operation_registry_active"):
@@ -2189,6 +2325,7 @@ class Agent:
                         "serving_sha": record["sha"],
                         "cutoff": origin["service_deployed_at"],
                     }
+                    self.wake_worker()
         operations.update_milestones(self.state, self.config.state_dir)
 
     def process_releases(self) -> bool:
@@ -3119,6 +3256,7 @@ class Agent:
             )
         self.check_runtime(record)
         self.check_ledger(sha)
+        self.check_open_handlers(sha)
         record["added_migrations"] = added
         record["operation_conflict"] = operations.conflicts(paths, added)
         record["migration_analysis"] = {
@@ -3472,6 +3610,7 @@ def wal_rate(samples: list[dict[str, Any]]) -> int | None:
 
 LAUNCHD_LABELS = {
     "agent": "com.matchforge.release-agent",
+    "operations": "com.matchforge.operations",
     "api": "com.matchforge.api",
     "web": "com.matchforge.web",
 }
@@ -3505,6 +3644,16 @@ def launchd_jobs(config: Config, config_path: Path) -> dict[str, dict[str, Any]]
                 str(config.releases_root),
             ],
             StartInterval=60,
+        ),
+        # Executes post-deployment operations independently of the agent.
+        "operations": job(
+            "operations",
+            [
+                str(current / "scripts/run_operation_worker.sh"),
+                str(config_path),
+                str(config.releases_root),
+            ],
+            **service,
         ),
         **{
             name: job(
@@ -3558,6 +3707,15 @@ def render_launchd(config: Config, config_path: Path, output: Path) -> None:
         print(path)
 
 
+def launchctl_run(arguments: list[str]) -> int:
+    try:
+        return subprocess.run(
+            ["launchctl", *arguments], capture_output=True, timeout=30, check=False
+        ).returncode
+    except (OSError, subprocess.SubprocessError):
+        return 1
+
+
 def build_agent(config: Config) -> Agent:
     environment = load_environment(config.runtime_env)
     mirror = config.state_dir / "mirror.git"
@@ -3603,6 +3761,8 @@ def main() -> None:
     # containers removed, and the agent lock released.
     signal.signal(signal.SIGTERM, terminate)
     agent = build_agent(config)
+    agent.config_path = args.config.resolve()
+    agent.launchctl = launchctl_run
     if args.command == "install":
         agent.install(args.baseline)
         print(f"Installed baseline {args.baseline}.")
