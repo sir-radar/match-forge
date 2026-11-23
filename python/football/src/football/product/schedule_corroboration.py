@@ -24,6 +24,7 @@ qualification, precedence and settlement path.
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
@@ -33,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from psycopg import Error
+from psycopg.types.json import Jsonb
 
 from football.product.domain import normalize_team_name
 from football.product.fixture_schedule import SCHEDULE_REVISION
@@ -586,3 +588,65 @@ def _canonical(sync: OperationalProviderSync, observed: Sequence[Observed]) -> l
         )
         for record in records
     ]
+
+
+# Reasons that mean the evidence points at more than one identity, not too little.
+_CONFLICTING_REASONS = frozenset(
+    {
+        "CONFLICTING_SCHEDULE_EVIDENCE",
+        "AMBIGUOUS_COMPETITION",
+        "COMPETITION_ALREADY_MAPPED_ELSEWHERE",
+    }
+)
+
+
+def record_alignment(
+    sync: OperationalProviderSync, provider_competition_id: str, outcome: Mapping[str, Any]
+) -> None:
+    """Keep the latest corroboration outcome of a proposed provider competition (#505).
+
+    ``ALIGNED`` records what corroboration admitted; any other reason is an open
+    Resolution Center case naming the best candidate and the evidence counts, so
+    an operator sees why it was not admitted. Nothing here admits or maps.
+    """
+    reason = str(outcome.get("reason") or "")
+    if not reason or reason == "NO_RETAINED_OBSERVATIONS":
+        return
+    status = (
+        "ALIGNED"
+        if reason == "ALIGNED"
+        else "CONFLICTING"
+        if reason in _CONFLICTING_REASONS
+        else "UNRESOLVED"
+    )
+    candidate = outcome.get("competition_id") or outcome.get("canonical_competition_id")
+    evidence = {k: v for k, v in outcome.items() if k not in {"reason", "competition_id"}}
+    sync.connection.execute(
+        """INSERT INTO football.product_provider_competition_alignments AS a (
+               provider_code,provider_competition_id,provider_competition_name,
+               candidate_competition_id,status,reason,evidence)
+           SELECT %(provider)s,%(competition)s,(
+                      SELECT o.provider_competition_name
+                      FROM football.product_provider_fixture_observations o
+                      WHERE o.provider_code=%(provider)s
+                        AND o.provider_competition_id=%(competition)s
+                      ORDER BY o.observed_at DESC LIMIT 1),
+                  c.competition_id,%(status)s,%(reason)s,%(evidence)s
+           FROM (SELECT NULL) seed
+           LEFT JOIN football.product_competitions c ON c.competition_id=%(candidate)s::uuid
+           ON CONFLICT (provider_code,provider_competition_id) DO UPDATE
+           SET provider_competition_name=coalesce(EXCLUDED.provider_competition_name,
+                                                  a.provider_competition_name),
+               candidate_competition_id=EXCLUDED.candidate_competition_id,
+               status=EXCLUDED.status,reason=EXCLUDED.reason,evidence=EXCLUDED.evidence,
+               checked_at=clock_timestamp()""",
+        {
+            "provider": sync.provider_code,
+            "competition": provider_competition_id,
+            "candidate": candidate,
+            "status": status,
+            "reason": reason,
+            "evidence": Jsonb(json.loads(json.dumps(evidence, default=str))),
+        },
+    )
+    sync.connection.commit()

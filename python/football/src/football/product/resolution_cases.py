@@ -68,11 +68,23 @@ WITH mappings AS (
         ORDER BY decided_at DESC,decision_id DESC LIMIT 1
     ) a ON true WHERE (m.valid_from IS NULL OR m.valid_from<=transaction_timestamp())
                    AND (m.valid_to IS NULL OR m.valid_to>transaction_timestamp())
+    UNION ALL
+    -- A provider competition that names teams of a competition with missing finals
+    -- but whose schedule did not prove one identity (#505). It has no mapping yet.
+    SELECT 'provider_competition',NULL::uuid,a.candidate_competition_id,a.provider_code,
+           a.provider_competition_id,a.provider_competition_name,c.country,NULL::uuid,
+           'schedule_corroboration',a.first_checked_at,NULL::timestamptz,
+           'provider_competition:'||a.provider_code||':'||a.provider_competition_id,
+           CASE a.status WHEN 'CONFLICTING' THEN 'CONTRADICTORY' ELSE 'UNRESOLVED' END,
+           a.reason,NULL::uuid,a.candidate_competition_id
+    FROM football.product_provider_competition_alignments a
+    LEFT JOIN football.product_competitions c ON c.competition_id=a.candidate_competition_id
+    WHERE a.status<>'ALIGNED' AND a.checked_at<=transaction_timestamp()
 ), filtered AS (
     SELECT * FROM current_cases WHERE (%(provider)s='' OR provider=%(provider)s)
       AND (%(status)s='' OR status=%(status)s) AND (%(kind)s='' OR kind=%(kind)s)
       AND (%(q)s='' OR position(lower(%(q)s) IN lower(
-          coalesce(name,'')||' '||provider_entity_id||' '||canonical_id::text||' '||
+          coalesce(name,'')||' '||provider_entity_id||' '||coalesce(canonical_id::text,'')||' '||
           coalesce(country,'')||' '||reason))>0)
       AND """
     + requires_attention("identity")
@@ -363,6 +375,49 @@ def case_groups_cte(view: str) -> str:
             ORDER BY ord LIMIT 101)"""
 
 
+def alignment_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
+    """A provider competition's latest schedule-corroboration outcome (#505)."""
+    parts = key.split(":", 2)
+    if len(parts) != 3 or not parts[1] or not parts[2]:
+        raise invalid_request("case key does not name a provider competition")
+    row = connection.execute(
+        """SELECT to_jsonb(a),c.name,c.country,(
+                   SELECT count(*) FROM football.product_provider_fixture_observations o
+                   WHERE o.provider_code=a.provider_code
+                     AND o.provider_competition_id=a.provider_competition_id
+                     AND o.canonical_fixture_id IS NULL)
+           FROM football.product_provider_competition_alignments a
+           LEFT JOIN football.product_competitions c ON c.competition_id=a.candidate_competition_id
+           WHERE a.provider_code=%s AND a.provider_competition_id=%s""",
+        (parts[1], parts[2]),
+    ).fetchone()
+    if row is None:
+        raise case_not_found("provider competition alignment not found")
+    record = dict(row[0])
+    return {
+        "case_key": key,
+        "kind": "provider_competition",
+        "status": "CONTRADICTORY"
+        if record["status"] == "CONFLICTING"
+        else ("VERIFIED" if record["status"] == "ALIGNED" else "UNRESOLVED"),
+        "reason": record["reason"],
+        "provider": record["provider_code"],
+        "provider_competition_id": record["provider_competition_id"],
+        "name": record.get("provider_competition_name"),
+        "candidate_competition": None
+        if record.get("candidate_competition_id") is None
+        else {
+            "competition_id": record["candidate_competition_id"],
+            "name": row[1],
+            "country": row[2],
+        },
+        "unbound_observations": int(row[3]),
+        "evidence": record.get("evidence") or {},
+        "first_checked_at": record.get("first_checked_at"),
+        "checked_at": record.get("checked_at"),
+    }
+
+
 def fixture_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
     _, provider, identifier = key.split(":", 2)
     row = connection.execute(
@@ -450,6 +505,7 @@ def case_detail(
         except (IndexError, ValueError) as error:
             raise invalid_request("case key does not name a recorded identifier") from error
     readers = {
+        "provider_competition": alignment_detail,
         "fixture": fixture_detail,
         "fixture_record": fixture_record_detail,
         "external_prediction": external_detail,

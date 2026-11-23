@@ -23,15 +23,17 @@ work that is still due, and failures back off per resource.
 
 from __future__ import annotations
 
+import re
+import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING
 from uuid import UUID
 
 from psycopg import Error
 
-from football.product.domain import normalize_team_name
+from football.product.domain import normalize_team_name, stable_id
 from football.product.fixture_reconciliation import reconcile_product_fixtures
 from football.product.operational_support import SyncCounts
 from football.product.result_recovery import (
@@ -39,7 +41,11 @@ from football.product.result_recovery import (
     operational_route,
     run_recovery,
 )
-from football.product.schedule_corroboration import PAIR_WINDOW, corroborate_competition
+from football.product.schedule_corroboration import (
+    PAIR_WINDOW,
+    corroborate_competition,
+    record_alignment,
+)
 from football.providers.base import ProviderFetchError
 from football.providers.pitchapi import PitchApiFixture
 from football.providers.soccerway import (
@@ -62,14 +68,30 @@ COMPETITIONS_PER_RUN = 6
 COMPETITION_REFRESH = timedelta(hours=12)
 UNALIGNED_REFRESH = timedelta(days=3)
 FAILURE_BACKOFF = (timedelta(minutes=30), timedelta(hours=6))
-# Historical backfill (SOCCERWAY_BACKFILL) has its own schedule and request budget.
-# An archived season rarely changes, so a complete read stays fresh for a month.
-BACKFILL_REQUESTS = 40
-ARCHIVE_REFRESH = timedelta(days=30)
+# Historical backfill (SOCCERWAY_BACKFILL, #505) works through its backlog
+# continuously: a run keeps reading until no target is due, its time budget ends
+# or the source pushes back, within an hourly request ceiling. One request every
+# four seconds on average, never closer than the shared two-second pacer.
+BACKFILL_REQUESTS_PER_HOUR = 900
+BACKFILL_SECONDS = 3000
+# Spacing grows on throttling, server errors or slow pages and recovers on success.
+BACKFILL_MAX_SPACING = 60.0
+BACKFILL_SLOW_REQUEST_SECONDS = 8.0
+BACKFILL_RATE_LIMIT_PAUSE = (60.0, 900.0)
+BACKFILL_MAX_RATE_LIMITS = 3
+# An archived season is read again on an adaptive schedule: soon after a read
+# that found changes, then ever less often while reads return the same bytes.
+# A new result dispute in its competition makes it due at once.
+ARCHIVE_REFRESH_CHANGED = timedelta(days=1)
+ARCHIVE_REFRESH_MIN = timedelta(days=7)
+ARCHIVE_REFRESH_MAX = timedelta(days=90)
+_HTTP_STATUS = re.compile(r"(?:HTTP |http_status=)(\d{3})")
 # A competition is proposed for backfill when this many of its distinct listed team
 # names are names or aliases of one MatchForge competition with missing finals.
 # Names only propose; schedule corroboration decides.
 BACKFILL_NAME_OVERLAP = 3
+# Competitions the mapping repair rechecks per run, least recently checked first.
+MAPPING_REPAIR_LIMIT = 40
 
 
 def listing_refresh(age_days: int) -> timedelta:
@@ -89,6 +111,62 @@ class _Run:
     read: set[str]
     rejected: dict[str, str]
     errors: dict[str, str]
+    # Backfill only: adaptive pacing, and each route's archive list for this run.
+    pace: _Pace | None = None
+    archives: dict[str, dict[str, str]] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class _Pace:
+    """Adaptive request spacing for one backfill run.
+
+    It starts at the hourly ceiling's average spacing, doubles after a throttled,
+    failed or slow read and eases back by a fifth after each clean one. Throttling
+    also pauses the run; repeated throttling ends it as a blocker.
+    """
+
+    base: float
+    spacing: float
+    rate_limited: int = 0
+    server_errors: int = 0
+    slow_reads: int = 0
+    paused_seconds: float = 0.0
+    blocker: str | None = None
+
+    def read(self, requests: int, seconds: float) -> None:
+        if requests and seconds / requests > BACKFILL_SLOW_REQUEST_SECONDS:
+            self.slow_reads += 1
+            self.spacing = min(BACKFILL_MAX_SPACING, self.spacing * 2)
+        else:
+            self.spacing = max(self.base, self.spacing * 0.8)
+
+    def failed(self, error: str, sleep: Callable[[float], None]) -> None:
+        status = _HTTP_STATUS.search(error)
+        code = int(status[1]) if status else None
+        if code == 429 or code == 403:
+            self.rate_limited += 1
+            if self.rate_limited >= BACKFILL_MAX_RATE_LIMITS:
+                self.blocker = f"SOCCERWAY_HTTP_{code}"
+                return
+            pause = min(
+                BACKFILL_RATE_LIMIT_PAUSE[1],
+                BACKFILL_RATE_LIMIT_PAUSE[0] * 4 ** (self.rate_limited - 1),
+            )
+            self.paused_seconds += pause
+            sleep(pause)
+        elif code is not None and code >= 500:
+            self.server_errors += 1
+        self.spacing = min(BACKFILL_MAX_SPACING, self.spacing * 2)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "spacing_seconds": round(self.spacing, 2),
+            "rate_limited": self.rate_limited,
+            "server_errors": self.server_errors,
+            "slow_reads": self.slow_reads,
+            "paused_seconds": round(self.paused_seconds),
+            "blocker": self.blocker,
+        }
 
 
 def recover_soccerway_results(
@@ -156,48 +234,154 @@ def backfill_soccerway_history(
     sync: OperationalProviderSync,
     client: SoccerwayClient,
     *,
-    max_requests: int = BACKFILL_REQUESTS,
+    requests_per_hour: int = BACKFILL_REQUESTS_PER_HOUR,
+    seconds: float = BACKFILL_SECONDS,
+    max_requests: int | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, object]:
-    """One budgeted pass of Soccerway historical backfill, independent of recovery.
+    """Soccerway historical backfill until its backlog is read, independent of recovery.
 
     Unlike recurring recovery it reads no daily listing, is not limited to
-    competitions listed in the last fortnight, reads every archived season that
-    covers a missing final, and is bounded by its own request budget. It shares
-    the per-route checkpoints with recovery, so neither reads a page the other has
-    just read; an interrupted pass resumes at the pages still due. Finals reach
-    MatchForge through the same retention and corroboration owners as recovery's.
+    competitions listed in the last fortnight and reads every archived season
+    that covers a missing final, most missing finals first and newest season
+    first. A run makes passes until a pass finds nothing due, its time budget
+    (``seconds``) ends, its request budget (the hourly ceiling over that time, or
+    ``max_requests``) is spent, or the source keeps throttling it. Every read is
+    checkpointed per route and shared with recovery, so neither reads a page the
+    other just read and an interrupted run resumes at the pages still due.
+    Finals reach MatchForge through the same retention and corroboration owners
+    as recovery's, and the mapping repair rechecks every proposed competition.
     """
-    run = _Run(sync, client, SyncCounts(), {}, set(), {}, {})
-    targets = _backfill_targets(sync)
-    competitions = _read_within_budget(run, targets, max_requests)
-    admitted = {competition: _admitted(sync, competition) for competition in run.read}
-    corroborated = {
-        competition: corroborate_competition(sync, competition, run.counts)
-        for competition in sorted(run.read)
-    }
-    for route, competition in competitions.items():
-        if not admitted[competition] and corroborated[competition]["reason"] != "ALIGNED":
-            _defer(sync, f"competition-results:{route}", UNALIGNED_REFRESH)
-    # Retention and corroboration apply every proven final as pages are read.
-    # Backfill writes no per-fixture recovery state, so it never delays
-    # recurring recovery's own schedule for a recent fixture.
+    started = clock()
+    budget = max_requests or max(1, int(requests_per_hour * seconds / 3600))
+    base = max(sync.pacer.interval, 3600 / max(1, requests_per_hour))
+    run = _Run(sync, client, SyncCounts(), {}, set(), {}, {}, pace=_Pace(base, base))
+    competitions: dict[str, str] = {}
+    corroborated: dict[str, dict[str, object]] = {}
+    passes, ended, targets = 0, "BACKLOG_EXHAUSTED", 0
+    while True:
+        before = run.counts.attempted_requests
+        pending = _backfill_targets(sync)
+        targets = max(targets, len(pending))
+        passes += 1
+        read = _read_within_budget(
+            run, pending, budget, deadline=started + seconds, clock=clock, sleep=sleep
+        )
+        competitions.update(read)
+        corroborated.update(_corroborate(run, read))
+        pace = run.pace
+        if pace is not None and pace.blocker is not None:
+            ended = pace.blocker
+            break
+        if run.counts.attempted_requests >= budget:
+            ended = "REQUEST_BUDGET"
+            break
+        if clock() - started >= seconds:
+            ended = "TIME_BUDGET"
+            break
+        if run.counts.attempted_requests == before:
+            break
     counts = run.counts
     if counts.updated or counts.history_inserted or counts.stored_observations_reconciled:
         with sync.connection.transaction():
             reconcile_product_fixtures(sync.connection)
     if run.rejected:
         run.counts.failure_reasons["SOCCERWAY_MATCH_REJECTED"] = len(run.rejected)
+    elapsed = max(clock() - started, 1e-9)
     return {
         "mode": "HISTORICAL_BACKFILL",
-        "request_budget": max_requests,
-        "targets": len(targets),
-        "acquisition": run.counts.to_dict(),
+        "request_budget": budget,
+        "requests_per_hour_ceiling": requests_per_hour,
+        "requests_per_hour": round(counts.attempted_requests * 3600 / elapsed, 1),
+        "passes": passes,
+        "targets": targets,
+        "ended": ended,
+        "pacing": run.pace.to_dict() if run.pace else None,
+        "acquisition": counts.to_dict(),
         "competitions_read": competitions,
         "corroboration": corroborated,
+        "mapping_repair": repair_soccerway_mappings(sync, counts, skip=set(corroborated)),
         "rejected_matches": dict(sorted(run.rejected.items())[:50]),
         "errors": run.errors,
-        "exhausted_budget": run.counts.attempted_requests >= max_requests,
+        "exhausted_budget": ended == "REQUEST_BUDGET",
     }
+
+
+def repair_soccerway_mappings(
+    sync: OperationalProviderSync,
+    counts: SyncCounts,
+    *,
+    skip: set[str] | None = None,
+    limit: int = MAPPING_REPAIR_LIMIT,
+) -> dict[str, object]:
+    """Recheck Soccerway competitions against retained evidence; request nothing (#505).
+
+    Candidates hold retained matches not yet bound to a fixture: an admitted
+    competition (a repaired team or fixture identity lets them bind now), one that
+    names teams of a competition with missing finals, or one with an open
+    alignment case. Least recently checked come first. Corroboration admits only
+    what the schedules prove, applies each proven final through the usual owners
+    and records every other outcome as a Resolution Center case.
+    """
+    proposed = sorted(
+        {
+            t.provider_competition_id
+            for t in _history_targets(sync, include_fresh=True)
+            if t.provider_competition_id
+        }
+    )
+    rows = sync.connection.execute(
+        """WITH unbound AS (
+               SELECT provider_competition_id,count(*) AS n
+               FROM football.product_provider_fixture_observations
+               WHERE provider_code=%(provider)s AND canonical_fixture_id IS NULL
+               GROUP BY 1)
+           SELECT u.provider_competition_id FROM unbound u
+           LEFT JOIN football.product_provider_competition_alignments a
+             ON a.provider_code=%(provider)s AND a.provider_competition_id=u.provider_competition_id
+           WHERE u.provider_competition_id<>ALL(%(skip)s)
+             AND (a.status IN ('UNRESOLVED','CONFLICTING')
+                  OR u.provider_competition_id=ANY(%(proposed)s)
+                  OR EXISTS (
+                      SELECT 1 FROM football.competition_provider_mappings m
+                      JOIN football.providers p ON p.id=m.provider_id AND p.code=%(provider)s
+                      WHERE m.provider_competition_id=u.provider_competition_id
+                        AND m.valid_to IS NULL
+                        AND football.product_mapping_trusted('competition',m.id,m.competition_id)))
+           ORDER BY a.checked_at NULLS FIRST,u.n DESC,u.provider_competition_id
+           LIMIT %(limit)s""",
+        {"provider": PROVIDER, "skip": sorted(skip or ()), "proposed": proposed, "limit": limit},
+    ).fetchall()
+    sync.connection.commit()
+    outcomes: dict[str, int] = {}
+    applied = 0
+    for (competition,) in rows:
+        outcome = corroborate_competition(sync, competition, counts)
+        record_alignment(sync, competition, outcome)
+        reason = str(outcome.get("reason"))
+        outcomes[reason] = outcomes.get(reason, 0) + 1
+        applied += int(outcome.get("applied") or 0)
+    return {"checked": len(rows), "applied": applied, "outcomes": dict(sorted(outcomes.items()))}
+
+
+def _corroborate(run: _Run, competitions: dict[str, str]) -> dict[str, dict[str, object]]:
+    """Align every competition read this pass; defer a season that is still unproven."""
+    sync = run.sync
+    read = set(run.read)
+    admitted = {competition: _admitted(sync, competition) for competition in read}
+    corroborated = {
+        competition: corroborate_competition(sync, competition, run.counts)
+        for competition in sorted(read)
+    }
+    run.read.clear()
+    for competition, outcome in corroborated.items():
+        record_alignment(sync, competition, outcome)
+    for route, competition in competitions.items():
+        found = corroborated.get(competition)
+        if found and not admitted[competition] and found["reason"] != "ALIGNED":
+            _defer(sync, f"competition-results:{route}", UNALIGNED_REFRESH)
+    return corroborated
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,13 +410,15 @@ def _archived_seasons(
     run.sync.connection.commit()
     if earliest is None or earliest[0] is None or target.oldest_missing >= earliest[0]:
         return []
-    try:
-        seasons = run.client.archive_routes(target.route)
-    except (ProviderFetchError, OSError, ValueError) as failure:
-        reason = "SOCCERWAY_ARCHIVE_UNAVAILABLE"
-        run.counts.failure_reasons[reason] = run.counts.failure_reasons.get(reason, 0) + 1
-        del failure
-        return []
+    if target.route not in run.archives:
+        try:
+            run.archives[target.route] = run.client.archive_routes(target.route)
+        except (ProviderFetchError, OSError, ValueError) as failure:
+            reason = "SOCCERWAY_ARCHIVE_UNAVAILABLE"
+            run.counts.failure_reasons[reason] = run.counts.failure_reasons.get(reason, 0) + 1
+            del failure
+            return []
+    seasons = run.archives[target.route]
     years = range(target.oldest_missing.year, earliest[0].year + 1)
     return sorted(
         {
@@ -330,10 +516,20 @@ def _listing(run: _Run, listed: date) -> SoccerwayResponse:
 
 
 def _read_competition(
-    run: _Run, route: str, *, forced: bool, fresh_for: timedelta = COMPETITION_REFRESH
+    run: _Run,
+    route: str,
+    *,
+    forced: bool,
+    fresh_for: timedelta = COMPETITION_REFRESH,
+    adaptive: bool = False,
 ) -> str | None:
-    """Read and retain one complete competition season; return its native ID."""
+    """Read and retain one complete competition season; return its native ID.
+
+    With ``adaptive`` (archived seasons) the season stays fresh for longer each
+    time its pages come back unchanged, and only a day after they changed.
+    """
     resource = f"competition-results:{route}"
+    previous = _previous_freshness(run.sync, resource) if adaptive else None
     claimed = _claim(run.sync, resource, forced=forced)
     if claimed is None:
         return None
@@ -343,21 +539,66 @@ def _read_competition(
         responses = run.client.competition_results(route)
         run.counts.attempted_requests += len(responses)
         run.counts.successful_requests += len(responses)
+        unchanged = adaptive and _unchanged(run.sync, resource, responses)
         for index, response in enumerate(responses):
             _retain(run, f"{resource}:{index}", response)
         named = {c.provider_competition_id for c in response_competitions(responses[0])}
         run.read |= named
         competition = min(named) if len(named) == 1 else None
+        if adaptive:
+            fresh_for = archive_refresh(previous, unchanged=unchanged)
     except (ProviderFetchError, OSError, ValueError, Error) as failure:
         run.sync.connection.rollback()
         error = (str(failure).splitlines() or [type(failure).__name__])[0][:300]
         run.errors[resource] = f"{type(failure).__name__}: {error}"
         run.counts.failed += 1
+        if isinstance(failure, (ProviderFetchError, OSError)):
+            run.counts.attempted_requests += 1
         incomplete = isinstance(failure, SoccerwayIncomplete)
         key = f"SOCCERWAY_COMPETITION_{'INCOMPLETE' if incomplete else 'FAILED'}"
         run.counts.failure_reasons[key] = run.counts.failure_reasons.get(key, 0) + 1
     _release(run.sync, resource, claimed, fresh_for, error)
     return competition if error is None else None
+
+
+def archive_refresh(previous: timedelta | None, *, unchanged: bool) -> timedelta:
+    """How long an archived season stays fresh after a complete read."""
+    if previous is None:
+        return ARCHIVE_REFRESH_MIN
+    if not unchanged:
+        return ARCHIVE_REFRESH_CHANGED
+    return min(ARCHIVE_REFRESH_MAX, max(ARCHIVE_REFRESH_MIN, previous * 2))
+
+
+def _previous_freshness(sync: OperationalProviderSync, resource: str) -> timedelta | None:
+    """The freshness the last complete read of ``resource`` was given, if any."""
+    row = sync.connection.execute(
+        """SELECT next_attempt_at-last_success_at FROM football.product_provider_refresh_state
+           WHERE provider_code=%s AND resource_name=%s AND last_success_at IS NOT NULL
+             AND last_error IS NULL AND next_attempt_at<'infinity'""",
+        (PROVIDER, resource),
+    ).fetchone()
+    sync.connection.commit()
+    return row[0] if row is not None else None
+
+
+def _unchanged(
+    sync: OperationalProviderSync, resource: str, responses: Sequence[SoccerwayResponse]
+) -> bool:
+    """Whether every page of this read was already retained byte for byte."""
+    provider_id = stable_id("provider", PROVIDER)
+    row = sync.connection.execute(
+        """SELECT count(*) FROM football.source_snapshots
+           WHERE provider_id=%s AND (source_identity,source_revision) IN (
+               SELECT * FROM unnest(%s::text[],%s::text[]))""",
+        (
+            provider_id,
+            [f"{resource}:{index}" for index in range(len(responses))],
+            [response.sha256 for response in responses],
+        ),
+    ).fetchone()
+    sync.connection.commit()
+    return bool(row and row[0] == len(responses))
 
 
 def _defer(sync: OperationalProviderSync, resource: str, delay: timedelta) -> None:
@@ -452,7 +693,9 @@ def _identities(
 # ------------------------------------------------------------------------ targeting
 
 
-def _targets(sync: OperationalProviderSync, fixture_id: UUID | None) -> list[_Target]:
+def _targets(
+    sync: OperationalProviderSync, fixture_id: UUID | None, *, include_fresh: bool = False
+) -> list[_Target]:
     """Competition routes to read, most missing finals first.
 
     Admitted competitions come first; an unadmitted competition qualifies when
@@ -533,47 +776,130 @@ def _targets(sync: OperationalProviderSync, fixture_id: UUID | None) -> list[_Ta
     return [
         _Target(routes[c], c, oldest.get(c))
         for c in ordered
-        if c in routes and (fixture_id is not None or f"competition-results:{routes[c]}" not in due)
+        if c in routes
+        and (
+            include_fresh or fixture_id is not None or f"competition-results:{routes[c]}" not in due
+        )
     ]
 
 
-def _read_within_budget(run: _Run, targets: list[_Target], max_requests: int) -> dict[str, str]:
-    """Read current and archived seasons, most missing finals first, within budget."""
+def _read_within_budget(
+    run: _Run,
+    targets: list[_Target],
+    max_requests: int,
+    *,
+    deadline: float,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+) -> dict[str, str]:
+    """Read current and archived seasons, most missing finals first, within budget.
+
+    A current season that is still fresh is not read again, but its archived
+    seasons are still due on their own schedule.
+    """
     competitions: dict[str, str] = {}
+
+    def spent() -> bool:
+        pace = run.pace
+        return (
+            run.counts.attempted_requests >= max_requests
+            or clock() >= deadline
+            or (pace is not None and pace.blocker is not None)
+        )
+
     for target in targets:
-        if run.counts.attempted_requests >= max_requests:
+        if spent():
             break
-        read = _read_competition(run, target.route, forced=False)
-        if read is None:
+        read = _paced_read(run, target.route, clock, sleep)
+        if read is not None:
+            competitions[target.route] = read
+        # A fresh current season still names the competition its archives belong to.
+        native = read or target.provider_competition_id
+        if native is None:
             continue
-        competitions[target.route] = read
-        for season in _archived_seasons(run, target, read, cap=None):
-            if run.counts.attempted_requests >= max_requests:
+        for season in _archived_seasons(run, target, native, cap=None):
+            if spent():
                 break
-            if _read_competition(run, season, forced=False, fresh_for=ARCHIVE_REFRESH):
-                competitions[season] = read
+            if _paced_read(run, season, clock, sleep, archive=True):
+                competitions[season] = native
     return competitions
+
+
+def _paced_read(
+    run: _Run,
+    route: str,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    *,
+    archive: bool = False,
+) -> str | None:
+    """One checkpointed season read with the run's adaptive spacing applied."""
+    pace = run.pace
+    if pace is not None:
+        run.sync.pacer.interval = pace.spacing
+    before, failed, started = run.counts.attempted_requests, run.counts.failed, clock()
+    resource = f"competition-results:{route}"
+    if archive and _invalidated(run.sync, resource):
+        run.counts.failure_reasons["SOCCERWAY_ARCHIVE_INVALIDATED"] = (
+            run.counts.failure_reasons.get("SOCCERWAY_ARCHIVE_INVALIDATED", 0) + 1
+        )
+        read = _read_competition(run, route, forced=True, adaptive=True)
+    else:
+        read = _read_competition(run, route, forced=False, adaptive=archive)
+    if pace is not None and run.counts.attempted_requests > before:
+        if run.counts.failed > failed:
+            pace.failed(run.errors.get(resource, ""), sleep)
+        else:
+            pace.read(run.counts.attempted_requests - before, clock() - started)
+    return read
+
+
+def _invalidated(sync: OperationalProviderSync, resource: str) -> bool:
+    """Whether a result dispute on a fixture this season holds postdates its last read.
+
+    Disputes are few, so the check starts from those recorded since the read and
+    follows each to the Soccerway observations of this season's pages.
+    """
+    row = sync.connection.execute(
+        """SELECT EXISTS (
+               SELECT 1 FROM football.product_provider_refresh_state r
+               JOIN football.product_source_result_conflicts c
+                 ON c.detected_at>r.last_success_at
+               JOIN football.product_provider_fixture_observations o
+                 ON o.canonical_fixture_id=c.canonical_match_id AND o.provider_code=r.provider_code
+               JOIN football.source_snapshots s ON s.id=o.source_snapshot_id
+               WHERE r.provider_code=%s AND r.resource_name=%s
+                 AND r.next_attempt_at>clock_timestamp()
+                 AND s.source_identity LIKE r.resource_name || ':%%')""",
+        (PROVIDER, resource),
+    ).fetchone()
+    sync.connection.commit()
+    return bool(row and row[0])
 
 
 def _backfill_targets(sync: OperationalProviderSync) -> list[_Target]:
     """Recovery's targets first, then competitions no recent listing touches.
 
     History supplies the oldest missing final, which reaches archived seasons.
+    A target whose current season is fresh stays, so its archives are reached;
+    each season's own checkpoint decides whether it is read.
     """
-    history = {target.route: target for target in _history_targets(sync)}
+    history = {target.route: target for target in _history_targets(sync, include_fresh=True)}
     targets = [
         replace(
             target, oldest_missing=target.oldest_missing or history[target.route].oldest_missing
         )
         if target.route in history
         else target
-        for target in _targets(sync, None)
+        for target in _targets(sync, None, include_fresh=True)
     ]
     known = {target.route for target in targets}
     return targets + [target for route, target in history.items() if route not in known]
 
 
-def _history_targets(sync: OperationalProviderSync) -> list[_Target]:
+def _history_targets(
+    sync: OperationalProviderSync, *, include_fresh: bool = False
+) -> list[_Target]:
     """Every known competition route that names teams of a competition with missing finals.
 
     Recurring recovery needs a recent listed match at a missing fixture's kickoff;
@@ -655,5 +981,5 @@ def _history_targets(sync: OperationalProviderSync) -> list[_Target]:
     return [
         _Target(routes[competition], competition, first)
         for _, competition, first in ranked
-        if f"competition-results:{routes[competition]}" not in due
+        if include_fresh or f"competition-results:{routes[competition]}" not in due
     ]

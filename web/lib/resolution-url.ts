@@ -32,7 +32,7 @@ export const STATUS_OPTIONS: Record<ResolutionView, string[]> = {
 export const CLOSED_STATUSES: ReadonlySet<string> = new Set(["VERIFIED", "RESOLVED", "AUTO_ACCEPTED", "MANUAL_ACCEPTED", "REVIEWED_MATCH"]);
 
 export const KIND_OPTIONS: Partial<Record<ResolutionView, { value: string; label: string }[]>> = {
-  identity: [{ value: "team", label: "Teams" }, { value: "competition", label: "Competitions" }],
+  identity: [{ value: "team", label: "Teams" }, { value: "competition", label: "Competitions" }, { value: "provider_competition", label: "Unmapped provider competitions" }],
   missing: [{ value: "resource", label: "Source files" }, { value: "dataset", label: "Datasets" }],
   history: [{ value: "team", label: "Teams" }, { value: "competition", label: "Competitions" }, { value: "fixture", label: "Fixtures" }, { value: "result_review", label: "Disputed results" }],
 };
