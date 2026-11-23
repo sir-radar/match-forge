@@ -53,10 +53,12 @@ var (
 	historyWindows   = map[string]time.Duration{"1h": time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour, "30d": 30 * 24 * time.Hour}
 	historyStatuses  = []string{"QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"}
 	// Live Sync filters by provider; each provider owns one acquisition sync type.
-	providerSyncTypes = map[string]SyncType{"fotmob": SyncFotMob, "pitchapi": SyncPitchAPI, "api_football": SyncMVP}
-	historySyncTypes  = []SyncType{SyncMVP, SyncOpenFootball, SyncFootballDataUK, SyncHistoryBackfill, SyncForecastRefresh,
+	providerSyncTypes = map[string]SyncType{"fotmob": SyncFotMob, "pitchapi": SyncPitchAPI,
+		"soccerway": SyncSoccerwayLive, "api_football": SyncMVP}
+	historySyncTypes = []SyncType{SyncMVP, SyncOpenFootball, SyncFootballDataUK, SyncHistoryBackfill, SyncForecastRefresh,
 		SyncContextReports, SyncPublicReports, SyncExternalPredictions, SyncExternalSettlement, SyncFotMob, SyncPitchAPI,
-		SyncAllData, SyncStorageLifecycle, SyncResultRecovery, SyncRivalryMaintenance}
+		SyncAllData, SyncStorageLifecycle, SyncResultRecovery, SyncRivalryMaintenance,
+		SyncSoccerwayLive, SyncSoccerwayBackfill}
 )
 
 func parseSyncRunHistoryFilters(request *http.Request) (SyncRunHistoryFilters, error) {

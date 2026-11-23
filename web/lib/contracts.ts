@@ -390,7 +390,7 @@ export type ExternalSource = {
   matchforge_agreement_rate: number | null;
 };
 
-export type SyncType = "MVP_SYNC" | "OPENFOOTBALL" | "FOOTBALL_DATA_UK" | "HISTORY_BACKFILL" | "FORECAST_REFRESH" | "CONTEXT_REPORTS" | "PUBLIC_REPORTS" | "EXTERNAL_PREDICTIONS" | "EXTERNAL_PREDICTION_SETTLEMENT" | "FOTMOB_SYNC" | "PITCHAPI_SYNC" | "ALL_DATA" | "MANUAL_BACKUP" | "STORAGE_LIFECYCLE" | "RESULT_RECOVERY" | "RIVALRY_MAINTENANCE" | "OFFICIAL_SOURCES";
+export type SyncType = "MVP_SYNC" | "OPENFOOTBALL" | "FOOTBALL_DATA_UK" | "HISTORY_BACKFILL" | "FORECAST_REFRESH" | "CONTEXT_REPORTS" | "PUBLIC_REPORTS" | "EXTERNAL_PREDICTIONS" | "EXTERNAL_PREDICTION_SETTLEMENT" | "FOTMOB_SYNC" | "PITCHAPI_SYNC" | "ALL_DATA" | "MANUAL_BACKUP" | "STORAGE_LIFECYCLE" | "RESULT_RECOVERY" | "RIVALRY_MAINTENANCE" | "OFFICIAL_SOURCES" | "SOCCERWAY_LIVE" | "SOCCERWAY_BACKFILL";
 export type SyncStatus = "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED";
 export type HistoryQueueProgress = {
   total: number;
@@ -990,7 +990,7 @@ export function parseSyncRun(value: unknown): SyncRun {
   const item = object(value, "sync run");
   const syncType = text(item.sync_type, "sync_type") as SyncType;
   const status = parseSyncStatus(item.status);
-  if (!["MVP_SYNC", "OPENFOOTBALL", "FOOTBALL_DATA_UK", "HISTORY_BACKFILL", "FORECAST_REFRESH", "CONTEXT_REPORTS", "PUBLIC_REPORTS", "EXTERNAL_PREDICTIONS", "EXTERNAL_PREDICTION_SETTLEMENT", "FOTMOB_SYNC", "PITCHAPI_SYNC", "ALL_DATA", "MANUAL_BACKUP", "STORAGE_LIFECYCLE", "RESULT_RECOVERY", "RIVALRY_MAINTENANCE", "OFFICIAL_SOURCES"].includes(syncType)) throw new Error("invalid sync_type");
+  if (!["MVP_SYNC", "OPENFOOTBALL", "FOOTBALL_DATA_UK", "HISTORY_BACKFILL", "FORECAST_REFRESH", "CONTEXT_REPORTS", "PUBLIC_REPORTS", "EXTERNAL_PREDICTIONS", "EXTERNAL_PREDICTION_SETTLEMENT", "FOTMOB_SYNC", "PITCHAPI_SYNC", "ALL_DATA", "MANUAL_BACKUP", "STORAGE_LIFECYCLE", "RESULT_RECOVERY", "RIVALRY_MAINTENANCE", "OFFICIAL_SOURCES", "SOCCERWAY_LIVE", "SOCCERWAY_BACKFILL"].includes(syncType)) throw new Error("invalid sync_type");
   const historyQueue = item.history_queue === undefined ? undefined : object(item.history_queue, "history_queue");
   const summary = object(item.summary, "summary");
   const requestedDate = nullableText(item.requested_date, "requested_date");
@@ -1101,7 +1101,7 @@ export function parseSyncRunHistory(value: unknown): SyncRunHistory {
 }
 
 // P05-02 provider monitoring. A null metric is unknown, never zero.
-export type LiveProviderCode = "fotmob" | "pitchapi" | "api_football";
+export type LiveProviderCode = "fotmob" | "pitchapi" | "soccerway" | "api_football";
 export type LiveProvider = {
   provider: LiveProviderCode;
   refresh: { tracked_resources: number; last_attempt_at: string | null; last_success_at: string | null; next_attempt_at: string | null; failing_resources: number; cooling_down: number } | null;
@@ -1119,7 +1119,7 @@ export type LiveSnapshotMetrics = {
   // Fallback mode: matches left to fresh FotMob, and matches polled because FotMob was not.
   skipped_fotmob_fresh: number; fallback_polls: number;
 };
-export type LiveSyncProviders = { window: string; observed_at: string; checkpoint?: string; configuration: { fotmob_enabled: boolean; pitchapi_enabled: boolean; pitchapi_live_enabled: boolean; operational_sync_interval: string }; providers: LiveProvider[] };
+export type LiveSyncProviders = { window: string; observed_at: string; checkpoint?: string; configuration: { fotmob_enabled: boolean; pitchapi_enabled: boolean; pitchapi_live_enabled: boolean; soccerway_live_enabled: boolean; operational_sync_interval: string }; providers: LiveProvider[] };
 
 function countRecord(value: unknown, field: string): Record<string, number> {
   return Object.fromEntries(Object.entries(object(value, field)).map(([key, entry]) => [key, integer(entry, `${field}.${key}`, 0)]));
@@ -1132,7 +1132,7 @@ function parseLiveProvider(value: unknown): LiveProvider {
   const item = object(value, "provider");
   const runs = object(item.runs, "runs");
   return {
-    provider: enumMember(item.provider, ["fotmob", "pitchapi", "api_football"] as const, "provider"),
+    provider: enumMember(item.provider, ["fotmob", "pitchapi", "soccerway", "api_football"] as const, "provider"),
     refresh: nullableObject(item.refresh, (refresh) => ({
       tracked_resources: integer(refresh.tracked_resources, "tracked_resources", 0), last_attempt_at: nullableText(refresh.last_attempt_at, "last_attempt_at"),
       last_success_at: nullableText(refresh.last_success_at, "last_success_at"), next_attempt_at: nullableText(refresh.next_attempt_at, "next_attempt_at"),
@@ -1174,7 +1174,7 @@ export function parseLiveSyncProviders(value: unknown): LiveSyncProviders {
   const checkpoint = parseCheckpoint(envelope.checkpoint);
   return {
     window: text(envelope.window, "window"), observed_at: text(envelope.observed_at, "observed_at"),
-    configuration: { fotmob_enabled: boolean(configuration.fotmob_enabled, "fotmob_enabled"), pitchapi_enabled: boolean(configuration.pitchapi_enabled, "pitchapi_enabled"), pitchapi_live_enabled: configuration.pitchapi_live_enabled === undefined ? false : boolean(configuration.pitchapi_live_enabled, "pitchapi_live_enabled"), operational_sync_interval: text(configuration.operational_sync_interval, "operational_sync_interval") },
+    configuration: { fotmob_enabled: boolean(configuration.fotmob_enabled, "fotmob_enabled"), pitchapi_enabled: boolean(configuration.pitchapi_enabled, "pitchapi_enabled"), pitchapi_live_enabled: configuration.pitchapi_live_enabled === undefined ? false : boolean(configuration.pitchapi_live_enabled, "pitchapi_live_enabled"), soccerway_live_enabled: configuration.soccerway_live_enabled === undefined ? false : boolean(configuration.soccerway_live_enabled, "soccerway_live_enabled"), operational_sync_interval: text(configuration.operational_sync_interval, "operational_sync_interval") },
     providers: array(envelope.providers, "providers").map(parseLiveProvider),
     ...(checkpoint ? { checkpoint } : {}),
   };

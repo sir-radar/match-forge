@@ -96,6 +96,7 @@ function HistoryQueue({ sync }: { sync: SyncState }) {
 function enabled(view: LiveSyncProviders, provider: LiveProvider["provider"]): boolean | null {
   if (provider === "fotmob") return view.configuration.fotmob_enabled;
   if (provider === "pitchapi") return view.configuration.pitchapi_enabled;
+  if (provider === "soccerway") return view.configuration.soccerway_live_enabled;
   return null;
 }
 

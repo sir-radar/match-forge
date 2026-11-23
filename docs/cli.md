@@ -195,6 +195,11 @@ go to the newest due dates and half to the longest-waiting ones.
 `--soccerway-route country/league-YYYY-YYYY` reads that Soccerway results page
 now, for an archived season (repeatable;
 [Soccerway result recovery](source-acquisition.md#soccerway-result-recovery)).
+`soccerway-backfill [--max-requests N]` runs one budgeted Soccerway historical
+backfill pass, and `soccerway-live [--mode fallback|all] [--seconds S]` one
+tertiary live pass. Both are scheduled as `SOCCERWAY_BACKFILL` and
+`SOCCERWAY_LIVE` on their own lanes
+([Soccerway result recovery](source-acquisition.md#soccerway-result-recovery)).
 `MATCHFORGE_RESULT_RECOVERY_INTERVAL` controls unattended submission. A zero
 interval disables scheduling. Start at `30m` after rollout: recent fixtures are
 retried no sooner than every 15 minutes, and API-Football's daily quota, not

@@ -64,7 +64,11 @@ from football.product.result_recovery import (
     summarize_recovery,
 )
 from football.product.result_recovery_audit import add_audit_arguments, run_audit
-from football.product.soccerway_recovery import recover_soccerway_results
+from football.product.soccerway_live import run_soccerway_live
+from football.product.soccerway_recovery import (
+    backfill_soccerway_history,
+    recover_soccerway_results,
+)
 from football.product.sync import HistoryWorkerFactory, ProductSync
 from football.product.sync_progress import sync_run_progress
 from football.product.team_merge import (
@@ -158,6 +162,34 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
     )
+    soccerway_backfill = commands.add_parser(
+        "soccerway-backfill",
+        help="budgeted Soccerway historical backfill, independent of result recovery",
+    )
+    soccerway_backfill.add_argument(
+        "--max-requests",
+        type=int,
+        default=int(os.environ.get("MATCHFORGE_SOCCERWAY_BACKFILL_REQUESTS", "40")),
+    )
+    soccerway_live = commands.add_parser(
+        "soccerway-live", help="tertiary live scores from Soccerway after FotMob and PitchAPI"
+    )
+    soccerway_live.add_argument(
+        "--mode",
+        choices=("fallback", "all"),
+        default=os.environ.get("MATCHFORGE_SOCCERWAY_LIVE_MODE", "fallback"),
+    )
+    soccerway_live.add_argument(
+        "--seconds",
+        type=float,
+        default=float(os.environ.get("MATCHFORGE_SOCCERWAY_LIVE_SECONDS", "90")),
+    )
+    for soccerway_parser in (soccerway_backfill, soccerway_live):
+        soccerway_parser.add_argument(
+            "--data-root",
+            type=Path,
+            default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+        )
     rivalries = commands.add_parser(
         "rivalry-maintenance",
         help="import the rivalry registry, refresh team bindings and discover candidates",
@@ -488,6 +520,8 @@ def main(argv: list[str] | None = None) -> int:
         "backfill-football-data-uk",
         "backfill-history",
         "recover-results",
+        "soccerway-backfill",
+        "soccerway-live",
         "refresh-forecasts",
         "refresh-context-reports",
         "refresh-public-reports",
@@ -698,20 +732,12 @@ def _run_data_operation(args: argparse.Namespace) -> int:
                 else:
                     result = {"forecasts_created": product.refresh_forecasts(commit_batches=True)}
                 connection.commit()
-            elif args.command == "backfill-openfootball":
-                result = _openfootball(connection, args)
-            elif args.command == "backfill-football-data-uk":
-                result = _football_data_uk(connection, args)
-            elif args.command == "history-coverage":
-                result = history_coverage(connection)
             elif args.command in ("refresh-context-reports", "refresh-public-reports"):
                 result = _run_reports(connection, args)
-            elif args.command == "backfill-history":
-                result = _history_backfill(connection, args)
-            elif args.command == "recover-results":
-                result = _recover_results(connection, args)
+            elif args.command == "history-coverage":
+                result = history_coverage(connection)
             else:
-                result = _sync_all(connection, args)
+                result = _DATA_OPERATIONS.get(args.command, _sync_all)(connection, args)
     except _DATA_OPERATION_ERRORS as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
@@ -959,8 +985,55 @@ def _recover_results(
     return summary
 
 
+_DATA_OPERATIONS: dict[
+    str, Callable[[psycopg.Connection[Any], argparse.Namespace], dict[str, object]]
+] = {
+    "backfill-openfootball": lambda connection, args: _openfootball(connection, args),
+    "backfill-football-data-uk": lambda connection, args: _football_data_uk(connection, args),
+    "backfill-history": lambda connection, args: _history_backfill(connection, args),
+    "recover-results": lambda connection, args: _recover_results(connection, args),
+    "soccerway-backfill": lambda connection, args: _soccerway_backfill(connection, args),
+    "soccerway-live": lambda connection, args: _soccerway_live(connection, args),
+}
+
+
 # Soccerway pages are fetched politely: at most one request every two seconds.
 SOCCERWAY_MIN_INTERVAL_SECONDS = 2.0
+
+
+def _soccerway_sync(connection: psycopg.Connection[Any], data_root: Path) -> tuple[Any, Any]:
+    if not _soccerway_enabled():
+        raise ValueError("Soccerway is disabled (MATCHFORGE_SOCCERWAY_ENABLED=false)")
+    sync = OperationalProviderSync(
+        connection,
+        data_root,
+        provider_code="soccerway",
+        minimum_interval_seconds=SOCCERWAY_MIN_INTERVAL_SECONDS,
+    )
+    return sync, SoccerwayClient(SoccerwaySource(request_guard=sync.pacer.wait))
+
+
+def _soccerway_backfill(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    """SOCCERWAY_BACKFILL: its own schedule, checkpoints and request budget (#492)."""
+    sync, client = _soccerway_sync(connection, args.data_root)
+    return backfill_soccerway_history(sync, client, max_requests=max(1, args.max_requests))
+
+
+def _soccerway_live(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    """SOCCERWAY_LIVE: the third live provider, after FotMob and PitchAPI (#492)."""
+    sync, client = _soccerway_sync(connection, args.data_root)
+    fallback = os.environ.get("MATCHFORGE_SOCCERWAY_LIVE_FALLBACK_AFTER_SECONDS", "240")
+    return run_soccerway_live(
+        sync,
+        client,
+        mode=args.mode,
+        fallback_after=timedelta(seconds=int(fallback)),
+        seconds=max(0.0, min(args.seconds, 100.0)),
+    )
 
 
 def _soccerway_enabled() -> bool:

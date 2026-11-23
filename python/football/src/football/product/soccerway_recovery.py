@@ -32,6 +32,7 @@ from uuid import UUID
 from psycopg import Error
 
 from football.product.domain import normalize_team_name
+from football.product.fixture_reconciliation import reconcile_product_fixtures
 from football.product.operational_support import SyncCounts
 from football.product.result_recovery import (
     RecoveryRequest,
@@ -61,6 +62,14 @@ COMPETITIONS_PER_RUN = 6
 COMPETITION_REFRESH = timedelta(hours=12)
 UNALIGNED_REFRESH = timedelta(days=3)
 FAILURE_BACKOFF = (timedelta(minutes=30), timedelta(hours=6))
+# Historical backfill (SOCCERWAY_BACKFILL) has its own schedule and request budget.
+# An archived season rarely changes, so a complete read stays fresh for a month.
+BACKFILL_REQUESTS = 40
+ARCHIVE_REFRESH = timedelta(days=30)
+# A competition is proposed for backfill when this many of its distinct listed team
+# names are names or aliases of one MatchForge competition with missing finals.
+# Names only propose; schedule corroboration decides.
+BACKFILL_NAME_OVERLAP = 3
 
 
 def listing_refresh(age_days: int) -> timedelta:
@@ -143,6 +152,54 @@ def recover_soccerway_results(
     }
 
 
+def backfill_soccerway_history(
+    sync: OperationalProviderSync,
+    client: SoccerwayClient,
+    *,
+    max_requests: int = BACKFILL_REQUESTS,
+) -> dict[str, object]:
+    """One budgeted pass of Soccerway historical backfill, independent of recovery.
+
+    Unlike recurring recovery it reads no daily listing, is not limited to
+    competitions listed in the last fortnight, reads every archived season that
+    covers a missing final, and is bounded by its own request budget. It shares
+    the per-route checkpoints with recovery, so neither reads a page the other has
+    just read; an interrupted pass resumes at the pages still due. Finals reach
+    MatchForge through the same retention and corroboration owners as recovery's.
+    """
+    run = _Run(sync, client, SyncCounts(), {}, set(), {}, {})
+    targets = _backfill_targets(sync)
+    competitions = _read_within_budget(run, targets, max_requests)
+    admitted = {competition: _admitted(sync, competition) for competition in run.read}
+    corroborated = {
+        competition: corroborate_competition(sync, competition, run.counts)
+        for competition in sorted(run.read)
+    }
+    for route, competition in competitions.items():
+        if not admitted[competition] and corroborated[competition]["reason"] != "ALIGNED":
+            _defer(sync, f"competition-results:{route}", UNALIGNED_REFRESH)
+    # Retention and corroboration apply every proven final as pages are read.
+    # Backfill writes no per-fixture recovery state, so it never delays
+    # recurring recovery's own schedule for a recent fixture.
+    counts = run.counts
+    if counts.updated or counts.history_inserted or counts.stored_observations_reconciled:
+        with sync.connection.transaction():
+            reconcile_product_fixtures(sync.connection)
+    if run.rejected:
+        run.counts.failure_reasons["SOCCERWAY_MATCH_REJECTED"] = len(run.rejected)
+    return {
+        "mode": "HISTORICAL_BACKFILL",
+        "request_budget": max_requests,
+        "targets": len(targets),
+        "acquisition": run.counts.to_dict(),
+        "competitions_read": competitions,
+        "corroboration": corroborated,
+        "rejected_matches": dict(sorted(run.rejected.items())[:50]),
+        "errors": run.errors,
+        "exhausted_budget": run.counts.attempted_requests >= max_requests,
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class _Target:
     route: str
@@ -151,8 +208,14 @@ class _Target:
     oldest_missing: datetime | None
 
 
-def _archived_seasons(run: _Run, target: _Target, competition: str) -> list[str]:
-    """Archived season routes covering missing finals older than the current season."""
+def _archived_seasons(
+    run: _Run, target: _Target, competition: str, *, cap: int | None = 2
+) -> list[str]:
+    """Archived season routes covering missing finals older than the current season.
+
+    Recurring recovery reads at most ``cap`` of them a run; historical backfill
+    passes ``None`` and is bounded by its request budget instead.
+    """
     if target.oldest_missing is None:
         return []
     earliest = run.sync.connection.execute(
@@ -176,8 +239,9 @@ def _archived_seasons(run: _Run, target: _Target, competition: str) -> list[str]
             route
             for label, route in seasons.items()
             if route != target.route and any(str(year) in label for year in years)
-        }
-    )[:2]
+        },
+        reverse=True,
+    )[:cap]
 
 
 def _normalize(run: _Run) -> Callable[[SoccerwayResponse], list[PitchApiFixture]]:
@@ -265,7 +329,9 @@ def _listing(run: _Run, listed: date) -> SoccerwayResponse:
     return run.listings[listed]
 
 
-def _read_competition(run: _Run, route: str, *, forced: bool) -> str | None:
+def _read_competition(
+    run: _Run, route: str, *, forced: bool, fresh_for: timedelta = COMPETITION_REFRESH
+) -> str | None:
     """Read and retain one complete competition season; return its native ID."""
     resource = f"competition-results:{route}"
     claimed = _claim(run.sync, resource, forced=forced)
@@ -290,7 +356,7 @@ def _read_competition(run: _Run, route: str, *, forced: bool) -> str | None:
         incomplete = isinstance(failure, SoccerwayIncomplete)
         key = f"SOCCERWAY_COMPETITION_{'INCOMPLETE' if incomplete else 'FAILED'}"
         run.counts.failure_reasons[key] = run.counts.failure_reasons.get(key, 0) + 1
-    _release(run.sync, resource, claimed, COMPETITION_REFRESH, error)
+    _release(run.sync, resource, claimed, fresh_for, error)
     return competition if error is None else None
 
 
@@ -468,4 +534,126 @@ def _targets(sync: OperationalProviderSync, fixture_id: UUID | None) -> list[_Ta
         _Target(routes[c], c, oldest.get(c))
         for c in ordered
         if c in routes and (fixture_id is not None or f"competition-results:{routes[c]}" not in due)
+    ]
+
+
+def _read_within_budget(run: _Run, targets: list[_Target], max_requests: int) -> dict[str, str]:
+    """Read current and archived seasons, most missing finals first, within budget."""
+    competitions: dict[str, str] = {}
+    for target in targets:
+        if run.counts.attempted_requests >= max_requests:
+            break
+        read = _read_competition(run, target.route, forced=False)
+        if read is None:
+            continue
+        competitions[target.route] = read
+        for season in _archived_seasons(run, target, read, cap=None):
+            if run.counts.attempted_requests >= max_requests:
+                break
+            if _read_competition(run, season, forced=False, fresh_for=ARCHIVE_REFRESH):
+                competitions[season] = read
+    return competitions
+
+
+def _backfill_targets(sync: OperationalProviderSync) -> list[_Target]:
+    """Recovery's targets first, then competitions no recent listing touches.
+
+    History supplies the oldest missing final, which reaches archived seasons.
+    """
+    history = {target.route: target for target in _history_targets(sync)}
+    targets = [
+        replace(
+            target, oldest_missing=target.oldest_missing or history[target.route].oldest_missing
+        )
+        if target.route in history
+        else target
+        for target in _targets(sync, None)
+    ]
+    known = {target.route for target in targets}
+    return targets + [target for route, target in history.items() if route not in known]
+
+
+def _history_targets(sync: OperationalProviderSync) -> list[_Target]:
+    """Every known competition route that names teams of a competition with missing finals.
+
+    Recurring recovery needs a recent listed match at a missing fixture's kickoff;
+    backfill reaches seasons that ended long ago, so it proposes any retained
+    Soccerway competition sharing at least ``BACKFILL_NAME_OVERLAP`` distinct team
+    names or aliases with one MatchForge competition that holds verified missing
+    finals. Most missing finals first; corroboration alone admits anything.
+    """
+    wanted = sync.connection.execute(
+        """WITH missing AS (
+               SELECT f.competition_id,f.home_team_id,f.away_team_id,c.kickoff_at
+               FROM football.product_result_recovery_candidates c
+               JOIN football.product_fixtures f ON f.fixture_id=c.fixture_id
+               WHERE c.identity_status='VERIFIED'
+                 AND c.kickoff_at<statement_timestamp()-interval '2 hours'),
+           -- Every verified team of the competition, not only the missing fixtures'.
+           teams AS (
+               SELECT DISTINCT f.competition_id,side.team_id
+               FROM football.product_fixtures f,
+                   LATERAL (VALUES (f.home_team_id),(f.away_team_id)) side(team_id)
+               WHERE f.identity_status='VERIFIED'
+                 AND f.competition_id IN (SELECT competition_id FROM missing))
+           SELECT m.competition_id,m.n,m.first,
+                  ARRAY(SELECT p.name FROM teams x JOIN football.product_teams p USING (team_id)
+                        WHERE x.competition_id=m.competition_id),
+                  ARRAY(SELECT DISTINCT a.normalized_name FROM teams x
+                        JOIN football.product_team_aliases a USING (team_id)
+                        WHERE x.competition_id=m.competition_id)
+           FROM (SELECT competition_id,count(*) AS n,min(kickoff_at) AS first
+                 FROM missing GROUP BY 1) m"""
+    ).fetchall()
+    listed = sync.connection.execute(
+        """SELECT DISTINCT provider_competition_id,provider_home_team_name,
+                  provider_away_team_name
+           FROM football.product_provider_fixture_observations
+           WHERE provider_code=%s AND canonical_fixture_id IS NULL""",
+        (PROVIDER,),
+    ).fetchall()
+    routes = dict(
+        sync.connection.execute(
+            """SELECT split_part(resource_name,':',2),split_part(resource_name,':',3)
+               FROM football.product_provider_refresh_state
+               WHERE provider_code=%s AND resource_name LIKE 'competition-route:%%'""",
+            (PROVIDER,),
+        ).fetchall()
+    )
+    due = {
+        row[0]
+        for row in sync.connection.execute(
+            """SELECT resource_name FROM football.product_provider_refresh_state
+               WHERE provider_code=%s AND resource_name LIKE 'competition-results:%%'
+                 AND next_attempt_at>clock_timestamp()""",
+            (PROVIDER,),
+        ).fetchall()
+    }
+    sync.connection.commit()
+    names: dict[str, set[str]] = {}
+    for competition, home, away in listed:
+        names.setdefault(competition, set()).update(
+            normalize_team_name(name) for name in (home, away) if name
+        )
+    known = [
+        (count, first, {normalize_team_name(n) for n in teams} | set(aliases))
+        for _, count, first, teams, aliases in wanted
+    ]
+    ranked: list[tuple[int, str, datetime]] = []
+    for competition, teams in names.items():
+        best = max(
+            (
+                (count, first)
+                for count, first, known_names in known
+                if len(teams & known_names) >= BACKFILL_NAME_OVERLAP
+            ),
+            default=None,
+        )
+        if best is not None and competition in routes:
+            ranked.append((best[0], competition, best[1]))
+    ranked.sort(key=lambda item: (-item[0], item[1]))
+    return [
+        _Target(routes[competition], competition, first)
+        for _, competition, first in ranked
+        if f"competition-results:{routes[competition]}" not in due
     ]

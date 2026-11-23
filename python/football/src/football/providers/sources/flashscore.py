@@ -83,12 +83,13 @@ class FlashscoreSource:
         return _payload(self.PROVIDER, key, response)
 
     def feed(self, key: str, page: ProviderPayload) -> ProviderPayload:
-        """A public list feed (``f_`` daily or ``tr_`` result pages) signed by ``page``.
+        """A public list feed signed by ``page``: ``f_`` daily listings, ``tr_`` result
+        pages, or ``r_1_1``, the football changes of the last few minutes.
 
         Only the daily-listing and tournament-results families are requested; the
         feed origin and project are verified from the retained page first.
         """
-        if re.fullmatch(r"f_1_-?\d_0_en_1|tr_1_\d+_[A-Za-z0-9]+_\d+_\d+_0_en_1", key) is None:
+        if re.fullmatch(r"f_1_-?\d_0_en_1|tr_1_\d+_[A-Za-z0-9]+_\d+_\d+_0_en_1|r_1_1", key) is None:
             raise ValueError(f"{self.PROVIDER} list feed key is not a supported family")
         signature = self.feed_signature(page)
         if self._request_guard is not None:

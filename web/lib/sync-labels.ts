@@ -11,6 +11,7 @@ const SYNC_TYPE_LABELS: Record<SyncType, string> = {
   EXTERNAL_PREDICTION_SETTLEMENT: "Prediction settlement", ALL_DATA: "Full data sync", FOTMOB_SYNC: "FotMob fixtures and scores",
   PITCHAPI_SYNC: "PitchAPI fixtures and scores", MANUAL_BACKUP: "Manual backup", STORAGE_LIFECYCLE: "Storage lifecycle",
   RESULT_RECOVERY: "Result recovery", RIVALRY_MAINTENANCE: "Rivalry maintenance", OFFICIAL_SOURCES: "Official sources",
+  SOCCERWAY_LIVE: "Soccerway live scores (third)", SOCCERWAY_BACKFILL: "Soccerway historical backfill",
 };
 
 const OFFICIAL_OPERATIONS: Record<string, string> = {
@@ -37,10 +38,10 @@ export function runLabel(run: SyncRun): string {
 
 export const STATUS_LABELS: Record<SyncRun["status"], string> = { QUEUED: "Queued", RUNNING: "Running", SUCCEEDED: "Succeeded", FAILED: "Failed", CANCELLED: "Stopped" };
 
-export const PROVIDER_LABELS: Record<string, string> = { fotmob: "FotMob", pitchapi: "PitchAPI", api_football: "API-Football" };
+export const PROVIDER_LABELS: Record<string, string> = { fotmob: "FotMob", pitchapi: "PitchAPI", soccerway: "Soccerway", api_football: "API-Football" };
 
 /** Provider acquisition and recovery operations shown on Live Sync. */
-export const LIVE_HISTORY_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "MVP_SYNC", "RESULT_RECOVERY"];
+export const LIVE_HISTORY_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "SOCCERWAY_LIVE", "MVP_SYNC", "RESULT_RECOVERY", "SOCCERWAY_BACKFILL"];
 
 // Recovery outcomes recorded by product_result_recovery_state, in operator words.
 export const RECOVERY_OUTCOME_LABELS: Record<string, string> = {

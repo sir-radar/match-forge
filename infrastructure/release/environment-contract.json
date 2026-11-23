@@ -323,6 +323,48 @@
         "workers"
       ]
     },
+    "MATCHFORGE_SOCCERWAY_LIVE_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ]
+    },
+    "MATCHFORGE_SOCCERWAY_LIVE_MODE": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "workers"
+      ]
+    },
+    "MATCHFORGE_SOCCERWAY_LIVE_SECONDS": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "workers"
+      ]
+    },
+    "MATCHFORGE_SOCCERWAY_LIVE_FALLBACK_AFTER_SECONDS": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "workers"
+      ]
+    },
+    "MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ]
+    },
+    "MATCHFORGE_SOCCERWAY_BACKFILL_REQUESTS": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "workers"
+      ]
+    },
     "MATCHFORGE_FOTMOB_ENABLED": {
       "scope": "runtime",
       "requirement": "optional",

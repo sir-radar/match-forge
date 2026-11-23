@@ -655,6 +655,46 @@ is bounded:
 | Results | The ordinary path: a missing final is applied, an `UNKNOWN`-basis final with the same score gains its basis, and a different final for a settled fixture is a `product_source_result_conflicts` row, not a change. Official results keep precedence. Settlement, history, form and standings follow the existing triggers. |
 | Recovery | The shared recovery pass replays retained evidence and requests listings only inside their window; per-fixture outcomes are in `product_result_recovery_state`. Checkpoints are `product_provider_refresh_state` rows: an interrupted run resumes at the reads still due, failures back off from 30 minutes to 6 hours, and a competition that does not align is read again after three days. |
 
+Soccerway does three jobs, each with its own run type, lane, schedule and Admin
+metrics, so a failure in one never stops the others:
+
+| Job | Run type and lane | Schedule | What it does |
+| --- | --- | --- | --- |
+| Recurring result recovery | `RESULT_RECOVERY` (`RESULT_RECOVERY`) | `MATCHFORGE_RESULT_RECOVERY_INTERVAL` | The table above. Soccerway runs whatever FotMob's and PitchAPI's health, not only when they fail. |
+| Historical backfill | `SOCCERWAY_BACKFILL` (`SOCCERWAY_BACKFILL`), `soccerway-backfill` | `MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL` (default `1h`) | Reads no daily listing. It targets every known competition route: recovery's targets first, then any retained Soccerway competition that shares at least three distinct team names or aliases with a MatchForge competition holding verified missing finals, most missing finals first. It reads every archived season covering a missing final, newest first. Each pass stops at `MATCHFORGE_SOCCERWAY_BACKFILL_REQUESTS` (default 40). It shares recovery's per-route checkpoints, so neither re-reads a page the other just read. An archived season stays fresh for 30 days. Finals are applied through the same retention and corroboration owners as recovery's. Backfill writes no per-fixture recovery state, so it never delays recovery's own schedule. |
+| Tertiary live scores | `SOCCERWAY_LIVE` (`LIVE_SOCCERWAY`), `soccerway-live` | `MATCHFORGE_OPERATIONAL_SYNC_INTERVAL`, off with `MATCHFORGE_SOCCERWAY_LIVE_ENABLED=false` | See below. |
+
+#### Soccerway live fallback
+
+Live priority is FotMob, then PitchAPI, then Soccerway
+([soccerway_live.py](../python/football/src/football/product/soccerway_live.py)).
+In `fallback` mode (`MATCHFORGE_SOCCERWAY_LIVE_MODE`) a verified open fixture with
+one exact Soccerway match is polled only while neither preferred provider covers it:
+
+- neither is bound (`PREFERRED_UNBOUND`);
+- both last fetched it more than `MATCHFORGE_SOCCERWAY_LIVE_FALLBACK_AFTER_SECONDS` ago (default 240; `PREFERRED_STALE`);
+- neither reports play three minutes after kickoff (`PREFERRED_NOT_PLAYING_AFTER_KICKOFF`).
+
+A run with no such fixture makes no request. Being slower never excludes
+Soccerway; it only decides when Soccerway is asked.
+
+Measured on 23 November 2026, the daily listing is served from a CDN cache. It
+returns `Age` 57-148 s, which caused the slow updates seen earlier. The change
+feed `r_1_1` is uncached (`Age` 0): each row names a match and only the changed
+facts, with `AR` the source's update time. A change stays in it about 280 s and
+appears 6-16 s after `AR` at a 15-second poll. Because that window exceeds the
+listing's cache age, a run reads the listing once and then merges the change
+feed every 15 s for up to `MATCHFORGE_SOCCERWAY_LIVE_SECONDS` (default 90).
+
+Rows go through the shared observation owner and `live_update_order`. Their
+`source_updated_at` is `AR`, so freshness is accurate, and an unordered or stale
+row never overwrites FotMob's or PitchAPI's newer evidence. A final is observed
+only when the change that finished the match states its final score; the source
+sends the full-time stage seconds before the score.
+
+Since 23 November 2026 the home page no longer embeds the public feed header
+(`window.environment`); the client signs feeds with a competition results page.
+
 ### Operational provider transport
 
 FotMob's Python adapter uses ordinary `www.fotmob.com/api/data/` JSON endpoints.

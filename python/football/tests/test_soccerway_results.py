@@ -209,3 +209,76 @@ def test_listing_signs_with_a_results_page_when_the_home_page_has_no_header() ->
     assert feeds == ["https://global.flashscore.ninja/2020/x/feed/f_1_0_0_en_1"]
     client.matches_by_date(date(2026, 11, 21))
     assert len(transport.urls) == 2
+
+
+def _live_listing() -> SoccerwayResponse:
+    return response(
+        HEADER
+        + "AA÷Live0001¬AD÷1795273200¬AB÷2¬CR÷2¬AC÷12¬AE÷Home¬AF÷Away¬PX÷HmL1¬PY÷AwL1"
+        + "¬AG÷0¬AH÷0¬AT÷0¬AU÷0¬~"
+    )
+
+
+def _changes(row: str) -> SoccerwayResponse:
+    return response("SA÷1¬~" + row + "¬~")
+
+
+def test_live_changes_merge_into_the_listed_match_in_source_order() -> None:
+    from football.providers.soccerway import (
+        apply_live_changes,
+        listing_matches,
+        live_observation,
+    )
+
+    matches = listing_matches(_live_listing())
+    listed = live_observation(matches["Live0001"], datetime(2026, 11, 22, tzinfo=UTC), None)
+    assert listed is not None
+    assert (listed.status, listed.home_score, listed.away_score) == ("LIVE", 0, 0)
+    assert listed.source_updated_at is None
+    # Home scores: the change names only the facts that changed.
+    changed = apply_live_changes(matches, _changes("AA÷Live0001¬AG÷1¬AT÷1¬AR÷1795274000"))
+    row = live_observation(
+        matches["Live0001"], datetime(2026, 11, 22, tzinfo=UTC), changed["Live0001"]
+    )
+    assert row is not None and (row.home_score, row.away_score) == (1, 0)
+    assert row.source_updated_at == datetime.fromtimestamp(1795274000, UTC)
+    # An older change arriving later is ignored.
+    assert apply_live_changes(matches, _changes("AA÷Live0001¬AG÷0¬AR÷1795273999")) == {}
+    # Half time keeps the score.
+    changed = apply_live_changes(matches, _changes("AA÷Live0001¬AC÷38¬AR÷1795274100"))
+    row = live_observation(
+        matches["Live0001"], datetime(2026, 11, 22, tzinfo=UTC), changed["Live0001"]
+    )
+    assert row is not None and (row.status, row.home_score) == ("HALF_TIME", 1)
+
+
+def test_a_final_waits_for_the_change_that_states_its_score() -> None:
+    from football.providers.soccerway import (
+        apply_live_changes,
+        listing_matches,
+        live_observation,
+    )
+
+    matches = listing_matches(_live_listing())
+    at = datetime(2026, 11, 22, tzinfo=UTC)
+    # The source sends the full-time stage first and the score seconds later.
+    changed = apply_live_changes(matches, _changes("AA÷Live0001¬AB÷3¬AC÷3¬AR÷1795280000"))
+    assert live_observation(matches["Live0001"], at, changed["Live0001"]) is None
+    changed = apply_live_changes(
+        matches, _changes("AA÷Live0001¬AB÷3¬AC÷3¬AG÷0¬AH÷0¬AT÷0¬AU÷0¬AR÷1795280006")
+    )
+    final = live_observation(matches["Live0001"], at, changed["Live0001"])
+    assert final is not None
+    assert (final.status, final.home_score, final.away_score, final.result_score_basis) == (
+        "FINISHED",
+        0,
+        0,
+        "REGULATION_90",
+    )
+
+
+def test_live_change_feed_is_an_allowed_signed_family() -> None:
+    client, feeds = _client(_page(1, 1), {})
+    client.matches_by_date(date(2026, 11, 22))
+    client.live_changes()
+    assert feeds[-1] == "https://global.flashscore.ninja/2020/x/feed/r_1_1"

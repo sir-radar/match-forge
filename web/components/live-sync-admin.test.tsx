@@ -107,7 +107,7 @@ describe("LiveSyncAdmin", () => {
     render(<LiveSyncAdmin initial={providers} initialDate="2026-11-16" />);
     const log = within(screen.getByRole("heading", { name: "Provider operations" }).closest("section")!);
     expect(await log.findByText("No operations recorded yet.")).toBeInTheDocument();
-    expect(calls.some((call) => call.url.includes("type=FOTMOB_SYNC%2CPITCHAPI_SYNC%2CMVP_SYNC%2CRESULT_RECOVERY"))).toBe(true);
+    expect(calls.some((call) => call.url.includes("type=FOTMOB_SYNC%2CPITCHAPI_SYNC%2CSOCCERWAY_LIVE%2CMVP_SYNC%2CRESULT_RECOVERY%2CSOCCERWAY_BACKFILL"))).toBe(true);
     fireEvent.change(log.getByLabelText("Operation"), { target: { value: "FOTMOB_SYNC" } });
     await waitFor(() => expect(calls.some((call) => call.url.includes("type=FOTMOB_SYNC&") || call.url.endsWith("type=FOTMOB_SYNC"))).toBe(true));
   });

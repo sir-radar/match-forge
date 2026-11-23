@@ -318,11 +318,10 @@ def test_new_soccerway_final_wakes_a_fixture_past_its_recovery_horizon(
                fixture_id,provider_code,purpose,outcome,attempts,first_checked_at,
                last_checked_at,next_check_at)
            VALUES (%s,'soccerway','RECOVERY','RESULT_UNAVAILABLE',3,
-                   clock_timestamp()-interval '15 days',clock_timestamp()-interval '1 day',
-                   'infinity')
+                   clock_timestamp()-interval '15 days',clock_timestamp(),'infinity')
            ON CONFLICT (fixture_id,provider_code) DO UPDATE
            SET purpose='RECOVERY',outcome='RESULT_UNAVAILABLE',
-               last_checked_at=clock_timestamp()-interval '1 day',next_check_at='infinity'""",
+               last_checked_at=clock_timestamp(),next_check_at='infinity'""",
         (target,),
     )
     connection.execute(
@@ -344,3 +343,145 @@ def test_new_soccerway_final_wakes_a_fixture_past_its_recovery_horizon(
     due = {f.fixture_id for f in due_fixtures(connection, "soccerway", RecoveryRequest(8))}
     assert target in due
 
+
+def test_historical_backfill_reads_no_listing_and_settles_within_its_budget(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.soccerway_recovery import backfill_soccerway_history
+
+    now = datetime.now(UTC)
+    fixtures = _seed(connection, tmp_path, now)
+    schedule = _schedule(now)
+    rows = [
+        (f"Sw{index:05d}", home, away, kickoff, x, y)
+        for index, (home, away, kickoff, x, y) in enumerate(schedule)
+    ]
+    rows[-1] = (*rows[-1][:4], 3, 1)
+    client = FakeClient(now, rows)
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
+    )
+    # An old listing, retained long ago, named the route and these teams; the
+    # competition has listed nothing recently. No listing is read by backfill.
+    from football.product.operational_support import SyncCounts
+    from football.product.soccerway_recovery import _retain, _Run
+
+    old = now - timedelta(days=400)
+    seed = [
+        (f"Old{index:05d}", home, away, old + timedelta(days=index), 1, 0)
+        for index, (home, away) in enumerate(zip(TEAMS, TEAMS[1:] + TEAMS[:1], strict=True))
+    ]
+    _retain(
+        _Run(sync, client, SyncCounts(), {}, set(), {}, {}),
+        "fixtures-old",
+        _response("old", _feed(seed)),
+    )
+    connection.commit()
+
+    summary = backfill_soccerway_history(sync, client, max_requests=5)
+
+    assert client.listing_requests == []
+    assert client.competition_requests == [ROUTE]
+    assert summary["mode"] == "HISTORICAL_BACKFILL"
+    assert summary["corroboration"]["TstLg001"]["reason"] == "ALIGNED"
+    assert connection.execute(
+        """SELECT status,home_score,away_score,result_score_basis
+           FROM football.product_fixtures WHERE fixture_id=%s""",
+        (fixtures[-1],),
+    ).fetchone() == ("FINISHED", 3, 1, "REGULATION_90")
+    # The read is checkpointed: a second pass finds nothing due and requests nothing.
+    again = backfill_soccerway_history(sync, client, max_requests=5)
+    assert client.competition_requests == [ROUTE]
+    assert again["acquisition"]["attempted_requests"] == 0
+
+
+class LiveClient(FakeClient):
+    """A listing with one in-play match, then a change feed."""
+
+    def __init__(self, now: datetime, rows: list[tuple[str, str, str, datetime, int, int]]):
+        super().__init__(now, rows)
+        self.changes: list[str] = []
+
+    def matches_by_date(self, day: date) -> SoccerwayResponse:
+        self.listing_requests.append(day)
+        match, home, away, kickoff = self.rows[0][:4]
+        header = f"SA÷1¬~ZA÷TESTLAND: Test League¬ZEE÷TstLg001¬ZB÷999¬ZL÷/{ROUTE}/¬~"
+        body = (
+            f"AA÷{match}¬AD÷{int(kickoff.timestamp())}¬AB÷2¬CR÷2¬AC÷12"
+            f"¬AE÷{SOCCERWAY_NAMES[home]}¬AF÷{SOCCERWAY_NAMES[away]}"
+            f"¬PX÷t{TEAMS.index(home)}¬PY÷t{TEAMS.index(away)}¬AG÷0¬AH÷0¬AT÷0¬AU÷0¬~"
+        )
+        return _response(f"listing/{day}", header + body)
+
+    def live_changes(self) -> SoccerwayResponse:
+        text = "SA÷1¬~" + (self.changes.pop(0) if self.changes else "")
+        return _response("changes", text)
+
+
+def test_tertiary_live_pass_updates_an_uncovered_fixture_from_the_change_feed(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.soccerway_live import run_soccerway_live
+
+    now = datetime.now(UTC)
+    fixtures = _seed(connection, tmp_path, now)
+    schedule = _schedule(now)
+    rows = [
+        (f"Sw{index:05d}", home, away, kickoff, x, y)
+        for index, (home, away, kickoff, x, y) in enumerate(schedule)
+    ]
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
+    )
+    recover_soccerway_results(sync, FakeClient(now, rows), limit=8)
+    # The first fixture is moved into play now; neither FotMob nor PitchAPI covers it.
+    kickoff = (now - timedelta(minutes=30)).replace(microsecond=0)
+    target = fixtures[0]
+    connection.execute(
+        "DELETE FROM football.product_team_match_history WHERE fixture_id=%s", (target,)
+    )
+    connection.execute(
+        """UPDATE football.product_fixtures SET status='SCHEDULED',home_score=NULL,
+               away_score=NULL,kickoff_at=%s,updated_at=%s WHERE fixture_id=%s""",
+        (kickoff, now - timedelta(hours=1), target),
+    )
+    connection.commit()
+    client = LiveClient(now, [(rows[0][0], rows[0][1], rows[0][2], kickoff, 0, 0)])
+    stamp = int((now - timedelta(seconds=5)).timestamp())
+    client.changes = [f"AA÷{rows[0][0]}¬AG÷1¬AT÷1¬AR÷{stamp}¬~"]
+    clock = iter([now, now, now + timedelta(seconds=95)])
+
+    summary = run_soccerway_live(
+        sync, client, seconds=90, poll_interval=15, clock=lambda: next(clock), sleep=lambda _: None
+    )
+
+    assert summary["polled_targets"] == 1
+    assert summary["fallback_reasons"] == {"PREFERRED_UNBOUND": 1}
+    assert summary["listing_requests"] == 1 and summary["change_requests"] == 2
+    assert connection.execute(
+        "SELECT status,home_score,away_score FROM football.product_fixtures WHERE fixture_id=%s",
+        (target,),
+    ).fetchone() == ("LIVE", 1, 0)
+    latest = connection.execute(
+        """SELECT source_updated_at FROM football.product_provider_fixture_observations
+           WHERE provider_code='soccerway' AND canonical_fixture_id=%s
+           ORDER BY observed_at DESC LIMIT 1""",
+        (target,),
+    ).fetchone()
+    assert latest == (datetime.fromtimestamp(stamp, UTC),)
+
+
+def test_tertiary_live_pass_requests_nothing_without_a_target(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.soccerway_live import run_soccerway_live
+
+    now = datetime.now(UTC)
+    _seed(connection, tmp_path, now)
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
+    )
+    client = LiveClient(now, [])
+    summary = run_soccerway_live(sync, client, sleep=lambda _: None)
+    assert summary["targets"] == 0
+    assert client.listing_requests == [] and summary["change_requests"] == 0

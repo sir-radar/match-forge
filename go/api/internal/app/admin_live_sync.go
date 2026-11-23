@@ -26,7 +26,8 @@ type liveSyncReader interface {
 // API-Football writes no live observations or mapping decisions, so those stay null.
 const liveSyncProvidersSQL = `
 WITH providers(provider_code, sync_type, observes) AS (
-    VALUES ('fotmob','FOTMOB_SYNC',true),('pitchapi','PITCHAPI_SYNC',true),('api_football','MVP_SYNC',false)
+    VALUES ('fotmob','FOTMOB_SYNC',true),('pitchapi','PITCHAPI_SYNC',true),
+           ('soccerway','SOCCERWAY_LIVE',true),('api_football','MVP_SYNC',false)
 ), since AS (SELECT clock_timestamp() - make_interval(secs => $1) AS at)
 SELECT COALESCE(jsonb_agg(jsonb_build_object(
   'provider', p.provider_code,
@@ -109,10 +110,12 @@ func (application *App) liveSyncProviders(response http.ResponseWriter, request 
 	application.writeJSON(response, http.StatusOK, LiveSyncProviders{
 		Window: name, ObservedAt: time.Now().UTC(), Checkpoint: checkpoint, Providers: providers,
 		Configuration: map[string]interface{}{
-			"fotmob_enabled":            application.config.FotMobEnabled,
-			"pitchapi_enabled":          application.config.PitchAPIEnabled,
-			"pitchapi_live_enabled":     application.config.PitchAPILiveEnabled,
-			"operational_sync_interval": application.config.OperationalSyncInterval.String(),
+			"fotmob_enabled":              application.config.FotMobEnabled,
+			"pitchapi_enabled":            application.config.PitchAPIEnabled,
+			"pitchapi_live_enabled":       application.config.PitchAPILiveEnabled,
+			"soccerway_live_enabled":      application.config.SoccerwayLiveEnabled,
+			"soccerway_backfill_interval": application.config.SoccerwayBackfillInterval.String(),
+			"operational_sync_interval":   application.config.OperationalSyncInterval.String(),
 		},
 	})
 }
