@@ -601,7 +601,7 @@ Advertised coverage is not proof of retained coverage or this account's access.
 | Football-Data.co.uk | Existing bounded CSV/ZIP discovery, immutable manifests and bulk importer | Results/statistics columns differ by country and season; odds remain outside baseline features. [Column notes](https://www.football-data.co.uk/notes.txt) and the [fair-use policy](https://football-data.co.uk/contact.php) distinguish personal/academic use and light automated downloads (at most twice weekly) from heavy automated training projects. The catalogue returned HTTP 429 during this review; do not evade it or infer a complete current catalogue. |
 | StatsBomb Open Data | `SourceAcquirer`, pinned adapter and canonical ingestion | [Open repository](https://github.com/statsbomb/open-data) supplies selected competition/seasons, events, lineups and selected 360 files. Preserve its licence and attribution. Broader acquisition does not resume paused model research, protected evaluation, 360 normalization or automatic product-history admission. |
 | Flashscore | `FlashscoreSource` and native normalizers through the existing source pipeline; experimental retained summaries, events, statistics and lineups | [Terms](https://www.flashscore.com/terms-of-use/) restrict substantial extraction and automated requests. Public pages are research evidence, not an undocumented API contract or provider-native crosswalk. |
-| Soccerway | `SoccerwayClient` (daily listings and complete competition result pages) through `OperationalProviderSync` in scheduled result recovery ([Soccerway result recovery](#soccerway-result-recovery)); research feeds through `SoccerwaySource` and the shared native contracts | [Terms](https://www.soccerway.com/terms-of-use/) impose extraction/automation restrictions; Soccerway has granted MatchForge no permission, and the owner's standing decision is not one. Public pages and list feeds only, at most one request every two seconds, no login, CAPTCHA or protection bypass. Flashscore and Soccerway are both Livesport services: their agreement is never independent corroboration. |
+| Soccerway | `SoccerwayClient` (daily listings, the live change feed and complete competition result pages) through `OperationalProviderSync` in scheduled result recovery, historical backfill and primary live scores ([Soccerway result recovery](#soccerway-result-recovery)); research feeds through `SoccerwaySource` and the shared native contracts | [Terms](https://www.soccerway.com/terms-of-use/) impose extraction/automation restrictions; Soccerway has granted MatchForge no permission, and the owner's standing decision is not one. Public pages and list feeds only, at most one request every two seconds, no login, CAPTCHA or protection bypass. Flashscore and Soccerway are both Livesport services: their agreement is never independent corroboration. |
 | TotalCorner | Documented candidate; no configured production adapter | [Official API](https://www.totalcorner.com/page/api) requires a VIP token and account timezone/language; it advertises history from 2014 and 30 requests/minute in ten-second windows. No new subscription, token or paid boost is authorized by this task. |
 | Sportmonks | Existing external-prediction integration, not a general historical import adapter | [Football API](https://www.sportmonks.com/football-api/) offers results, player/context resources and optional xG. An existing prediction token does not establish historical data entitlements. Keep prediction collection separate from model inputs. |
 
@@ -661,36 +661,138 @@ metrics, so a failure in one never stops the others:
 | Job | Run type and lane | Schedule | What it does |
 | --- | --- | --- | --- |
 | Recurring result recovery | `RESULT_RECOVERY` (`RESULT_RECOVERY`) | `MATCHFORGE_RESULT_RECOVERY_INTERVAL` | The table above. Soccerway runs whatever FotMob's and PitchAPI's health, not only when they fail. |
-| Historical backfill | `SOCCERWAY_BACKFILL` (`SOCCERWAY_BACKFILL`), `soccerway-backfill` | `MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL` (default `1h`) | Reads no daily listing. It targets every known competition route: recovery's targets first, then any retained Soccerway competition that shares at least three distinct team names or aliases with a MatchForge competition holding verified missing finals, most missing finals first. It reads every archived season covering a missing final, newest first. Each pass stops at `MATCHFORGE_SOCCERWAY_BACKFILL_REQUESTS` (default 40). It shares recovery's per-route checkpoints, so neither re-reads a page the other just read. An archived season stays fresh for 30 days. Finals are applied through the same retention and corroboration owners as recovery's. Backfill writes no per-fixture recovery state, so it never delays recovery's own schedule. |
-| Tertiary live scores | `SOCCERWAY_LIVE` (`LIVE_SOCCERWAY`), `soccerway-live` | `MATCHFORGE_OPERATIONAL_SYNC_INTERVAL`, off with `MATCHFORGE_SOCCERWAY_LIVE_ENABLED=false` | See below. |
+| Historical backfill and mapping repair | `SOCCERWAY_BACKFILL` (`SOCCERWAY_BACKFILL`), `soccerway-backfill` | `MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL` (default `10m`; a start while a run is active is skipped) | See [Soccerway historical backfill](#soccerway-historical-backfill). |
+| Primary live scores | `SOCCERWAY_LIVE` (`LIVE_SOCCERWAY`), `soccerway-live` | `MATCHFORGE_OPERATIONAL_SYNC_INTERVAL` starts a session when none runs; off with `MATCHFORGE_SOCCERWAY_LIVE_ENABLED=false` | See below. |
 
-#### Soccerway live fallback
+#### Soccerway primary live scores
 
-Live priority is FotMob, then PitchAPI, then Soccerway
-([soccerway_live.py](../python/football/src/football/product/soccerway_live.py)).
-In `fallback` mode (`MATCHFORGE_SOCCERWAY_LIVE_MODE`) a verified open fixture with
-one exact Soccerway match is polled only while neither preferred provider covers it:
-
-- neither is bound (`PREFERRED_UNBOUND`);
-- both last fetched it more than `MATCHFORGE_SOCCERWAY_LIVE_FALLBACK_AFTER_SECONDS` ago (default 240; `PREFERRED_STALE`);
-- neither reports play three minutes after kickoff (`PREFERRED_NOT_PLAYING_AFTER_KICKOFF`).
-
-A run with no such fixture makes no request. Being slower never excludes
-Soccerway; it only decides when Soccerway is asked.
+Since #505 Soccerway is a primary live provider beside FotMob, with PitchAPI as
+failover ([soccerway_live.py](../python/football/src/football/product/soccerway_live.py)).
+In `primary` mode (`MATCHFORGE_SOCCERWAY_LIVE_MODE`, the default) Soccerway polls
+every verified open fixture with exactly one Soccerway match, whatever FotMob and
+PitchAPI report. A fixture is a target from five minutes before kickoff to 150
+minutes after, or for up to four hours while MatchForge holds it in play (extra
+time, penalties, a long interruption). `fallback` mode keeps the earlier
+behaviour and polls a fixture only while neither FotMob nor PitchAPI covers it
+(`PREFERRED_UNBOUND`, `PREFERRED_STALE` after
+`MATCHFORGE_SOCCERWAY_LIVE_FALLBACK_AFTER_SECONDS`, default 150, or
+`PREFERRED_NOT_PLAYING_AFTER_KICKOFF`).
 
 Measured on 23 November 2026, the daily listing is served from a CDN cache. It
 returns `Age` 57-148 s, which caused the slow updates seen earlier. The change
 feed `r_1_1` is uncached (`Age` 0): each row names a match and only the changed
 facts, with `AR` the source's update time. A change stays in it about 280 s and
 appears 6-16 s after `AR` at a 15-second poll. Because that window exceeds the
-listing's cache age, a run reads the listing once and then merges the change
-feed every 15 s for up to `MATCHFORGE_SOCCERWAY_LIVE_SECONDS` (default 90).
+listing's cache age, the listing of each target's day plus every later change is
+the match's current state.
 
-Rows go through the shared observation owner and `live_update_order`. Their
-`source_updated_at` is `AR`, so freshness is accurate, and an unordered or stale
-row never overwrites FotMob's or PitchAPI's newer evidence. A final is observed
-only when the change that finished the match states its final score; the source
-sends the full-time stage seconds before the score.
+A run is one supervised session of up to `MATCHFORGE_SOCCERWAY_LIVE_SECONDS`
+(default 3300, at most 3600), not a fixed 90-second window:
+
+- it re-reads its targets every 60 s, so fixtures that kick off are added and
+  finished ones dropped, and it ends when none is left (a run with no target
+  makes no request);
+- it polls the change feed every 15 s once a target has kicked off, every 60 s
+  before;
+- a failed poll doubles the interval up to 120 s; eight failures in a row end the
+  session, and the next scheduled run starts a new one;
+- if the feed could not be read for longer than 240 s it may have lost a change,
+  so the listing is read again before anything more is observed;
+- after each successful poll the latest retained observation of every unchanged
+  match is confirmed current (`last_fetched_at`), so failover and freshness see
+  Soccerway as live without storing unchanged rows. A held or rejected state is
+  never confirmed.
+
+The `LIVE_SOCCERWAY` lane and the run lease (15 s heartbeat) keep one session at
+a time; the operational schedule's next start is a no-op while one runs, and
+`MATCHFORGE_LIVE_SYNC_MAX_RUNTIME` does not apply to these sessions. A crash or
+restart loses only the in-memory merge: the next session reads the listing again.
+Each run summary records sessions' targets, requests, failures, listing re-reads,
+covered fixtures and the change lag (`AR` to fetch) p50/p95; Admin → Live Sync
+shows them with feed availability. PitchAPI failover now counts a fixture as
+covered when FotMob or Soccerway fetched it within
+`MATCHFORGE_PITCHAPI_LIVE_FALLBACK_AFTER_SECONDS` (default 150, was 240), with
+reasons `PRIMARY_UNBOUND`, `PRIMARY_STALE` and
+`PRIMARY_NOT_PLAYING_AFTER_KICKOFF`.
+
+#### Cross-provider live resolution
+
+Every provider's rows go through the same observation owner: identity
+resolution, then `live_update_order`
+([live_resources.py](../python/football/src/football/product/live_resources.py))
+and the canonical lifecycle rules in the one canonical writer
+([operational_store.py](../python/football/src/football/product/operational_store.py)).
+Each provider's observation is retained with its provenance whether or not it
+changes the displayed state. Between two providers:
+
+- A provider clock (Soccerway's `AR`; FotMob and PitchAPI record none) more than
+  30 s after the current state began proves the incoming state newer; a state
+  MatchForge already held before the current one's clock is stale.
+- A later match minute from another provider orders play, but never takes a goal
+  back on its own.
+- A score that goes back is a `SCORE_CONFLICT`: the displayed state is kept,
+  unless the incoming provider ranks higher, its clock is newer beyond the
+  margin and no independent provider holds the current score. Soccerway and
+  Flashscore are one feed and never corroborate each other.
+- A state that only advances (a goal, kickoff, a final that keeps every goal) is
+  newer.
+- Otherwise equivalent in-play evidence that carries its own clock is decided by
+  preference: Soccerway, then FotMob, then PitchAPI.
+- A final is held (`FINAL_CONTRADICTED`) while an independent provider's own
+  clock shows play after it began. A held final never reaches settlement;
+  settlement already holds any fixture whose providers' finals disagree.
+
+Refused states are kept once per disagreement in
+`football.product_live_score_discrepancies` and resolved when a later ordered
+state replaces them. Admin → Live Sync shows open and recent ones per provider.
+
+#### Soccerway historical backfill
+
+A backfill run reads no daily listing and works through its backlog
+continuously ([soccerway_recovery.py](../python/football/src/football/product/soccerway_recovery.py)).
+It targets recovery's competitions first, then any retained Soccerway competition
+that shares at least three distinct team names or aliases with a MatchForge
+competition holding verified missing finals, most missing finals first. It reads
+every archived season covering a missing final, newest first, including the
+archives of a competition whose current season is still fresh. It makes passes
+until nothing is due, `MATCHFORGE_SOCCERWAY_BACKFILL_SECONDS` (default 3000)
+pass, or the source pushes back. The 40-requests-per-pass budget is gone:
+
+- requests stay under `MATCHFORGE_SOCCERWAY_BACKFILL_REQUESTS_PER_HOUR` (default
+  900, at most 1,800, the two-second pacer's limit), spaced on average by the
+  ceiling;
+- the spacing doubles (up to 60 s) after a failed or slow page (over 8 s a
+  request) and eases back after clean reads;
+- HTTP 429 or 403 pauses the run (60 s, then 240 s), and a third ends it with
+  `SOCCERWAY_HTTP_429` or `SOCCERWAY_HTTP_403` as its blocker;
+- the run summary records requests per hour, the pacing, passes and why the run
+  ended (`BACKLOG_EXHAUSTED`, `TIME_BUDGET`, `REQUEST_BUDGET` or a blocker).
+
+It shares recovery's per-route checkpoints, so neither re-reads a page the other
+just read, an interrupted run resumes at the pages still due and pages are
+retained once by their SHA-256. Finals are applied through the same retention
+and corroboration owners as recovery's. Backfill writes no per-fixture recovery
+state, so it never delays recovery's own schedule.
+
+An archived season's freshness adapts: seven days after its first complete read,
+then double the previous freshness each time its pages return byte for byte
+unchanged (at most 90 days), and one day after a read that found changes. A
+result dispute recorded on a fixture the season holds, after its last read,
+makes it due at once (`SOCCERWAY_ARCHIVE_INVALIDATED`). The current season is
+read every 12 hours while it holds missing finals.
+
+Each run ends with a mapping repair over retained evidence, which requests
+nothing. It rechecks up to 40 Soccerway competitions with retained matches not
+yet bound to a fixture, least recently checked first: admitted competitions
+(a repaired identity lets their matches bind now), competitions names propose,
+and competitions with an open alignment case. Schedule corroboration admits only
+what the schedules prove and applies each proven final through the usual
+owners. Every other outcome is kept in
+`football.product_provider_competition_alignments` and listed in Resolution
+Center → Identity as an unmapped provider competition, with the reason
+(`TOO_FEW_ALIGNED_FIXTURES`, `CONFLICTING_SCHEDULE_EVIDENCE`,
+`AMBIGUOUS_COMPETITION`, ...), the best candidate and the evidence counts. Names
+never map anything on their own.
 
 Since 23 November 2026 the home page no longer embeds the public feed header
 (`window.environment`); the client signs feeds with a competition results page.
@@ -1162,7 +1264,9 @@ reaching the pass limit fails the stage, and the next attempt resumes it),
 the advisory lock. Release operations drive both programmes and verify them from
 the ledger ([command handlers](operations/rollback-policy.md#command-handlers)):
 `historical-recovery-486` finishes the comprehensive run and
-`soccerway-recovery-492` drains result recovery with Soccerway once it has.
+`soccerway-recovery-492` drains result recovery with Soccerway once it has, and
+`soccerway-primary-live-505` drains it again after that with Soccerway as a
+primary provider and its repaired mappings.
 
 ## Storage evolution
 
