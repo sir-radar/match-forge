@@ -4,11 +4,15 @@ cases that must never merge."""
 
 from __future__ import annotations
 
+import time
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
 import pytest
+from football.product import fixture_same_event as same_event
 from football.product.fixture_same_event import (
     AUTO_ELIGIBLE,
     CONFLICT,
@@ -25,6 +29,7 @@ from football.product.fixture_same_event import (
     scores_agree,
     slot_edges,
 )
+from psycopg.errors import DeadlockDetected
 
 KICKOFF = datetime(2026, 11, 19, 20, tzinfo=UTC)
 UWCL = UUID(int=1)
@@ -738,3 +743,45 @@ def test_slot_edges_link_identical_copies_but_not_flipped_or_later_meetings() ->
         (SERIE_A, later, UUID(int=4), COMO_FOTMOB[0], CAGLIARI[0]),  # second meeting
     ]
     assert slot_edges(rows) == [(UUID(int=1), UUID(int=2))]
+
+
+class _Transactions:
+    """A connection whose transaction() blocks count how often they open."""
+
+    def __init__(self) -> None:
+        self.opened = 0
+
+    def transaction(self) -> Any:
+        self.opened += 1
+        return nullcontext()
+
+
+def test_a_deadlock_victim_is_retried_in_a_fresh_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    connection = _Transactions()
+    outcomes: list[Exception | None] = [DeadlockDetected(), DeadlockDetected(), None]
+
+    def work() -> str:
+        outcome = outcomes.pop(0)
+        if outcome is not None:
+            raise outcome
+        return "written"
+
+    assert same_event.retry_deadlocks(connection, work) == "written"  # type: ignore[arg-type]
+    assert connection.opened == 3
+
+
+def test_a_persistent_deadlock_is_raised_after_the_last_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    connection = _Transactions()
+
+    def work() -> None:
+        raise DeadlockDetected()
+
+    with pytest.raises(DeadlockDetected):
+        same_event.retry_deadlocks(connection, work)  # type: ignore[arg-type]
+    assert connection.opened == same_event.DEADLOCK_ATTEMPTS
