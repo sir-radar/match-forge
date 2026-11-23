@@ -22,6 +22,8 @@ from football.product.domain import (
 from football.product.fixture_schedule import record_fixture_mapping_decision
 from football.product.history_corrections import correct_stale_history
 from football.product.live_resources import (
+    CROSS_PROVIDER_SKEW,
+    SAME_FEED,
     LiveUpdate,
     live_update_order,
 )
@@ -225,7 +227,12 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
             if (current[0], current[2], current[3]) == (row.status, row.home_score, row.away_score):
                 return 0
             previous, incoming = self._live_update_evidence(row, fixture_id, current)
-            if live_update_order(previous, incoming) not in {"NEWER", "SAME"}:
+            order = live_update_order(previous, incoming)
+            if order == "CONFLICT":
+                self._record_live_discrepancy(
+                    "SCORE_CONFLICT", fixture_id, previous, incoming, snapshot_id
+                )
+            if order not in {"NEWER", "SAME"}:
                 return 0
             cursor.execute(
                 """UPDATE football.product_fixtures
@@ -246,6 +253,8 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                     row.away_score,
                 ),
             )
+            if cursor.rowcount:
+                self._resolve_live_discrepancies(fixture_id)
             return cursor.rowcount
 
     def _live_update_evidence(
@@ -294,6 +303,10 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
             source_updated_at=source[6] if source else None,
             known_by=source[7] if source else current[1],
         )
+        if source:
+            previous = replace(
+                previous, corroborated=self._corroborated_elsewhere(fixture_id, source[0], current)
+            )
         # Earlier FotMob rows retained the explicit HT marker but called its status LIVE.
         # Reconcile that interpretation without claiming a newer football timestamp.
         if source and source[0] == "fotmob" and source[8] == "HT" and source[9] == "HT":
@@ -329,16 +342,10 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                 return 0
             existing_status, existing_home, existing_away, existing_updated_at = existing
             incoming_at = row.source_updated_at or row.observed_at
-            if existing_status != "FINISHED":
-                previous, incoming = self._live_update_evidence(
-                    row,
-                    fixture_id,
-                    (existing_status, existing_updated_at, existing_home, existing_away),
-                )
-                if not _valid_transition(existing_status, row.status) or live_update_order(
-                    previous, incoming
-                ) not in {"NEWER", "SAME"}:
-                    return 0
+            if existing_status != "FINISHED" and not self._final_admitted(
+                row, fixture_id, snapshot_id, existing
+            ):
+                return 0
             if (
                 existing_status == "FINISHED"
                 and existing_home is not None
@@ -429,7 +436,126 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                     row.away_score,
                 ),
             )
+            if cursor.rowcount:
+                self._resolve_live_discrepancies(fixture_id)
             return cursor.rowcount or correct_stale_history(self.connection, fixture_id)
+
+    def _final_admitted(
+        self, row: FixtureObservation, fixture_id: UUID, snapshot_id: UUID, existing: Any
+    ) -> bool:
+        """Whether a final may end a fixture that is not finished yet.
+
+        It must follow the current state, take no goal back without proof and not be
+        contradicted by an independent provider's later in-play clock; a refused
+        final is kept as a discrepancy and never reaches settlement.
+        """
+        existing_status, existing_home, existing_away, existing_updated_at = existing
+        previous, incoming = self._live_update_evidence(
+            row, fixture_id, (existing_status, existing_updated_at, existing_home, existing_away)
+        )
+        order = live_update_order(previous, incoming)
+        if order == "CONFLICT":
+            self._record_live_discrepancy(
+                "SCORE_CONFLICT", fixture_id, previous, incoming, snapshot_id
+            )
+        if not _valid_transition(existing_status, row.status) or order not in {"NEWER", "SAME"}:
+            return False
+        if self._final_contradicted(fixture_id, incoming):
+            self._record_live_discrepancy(
+                "FINAL_CONTRADICTED", fixture_id, previous, incoming, snapshot_id
+            )
+            return False
+        return True
+
+    def _corroborated_elsewhere(
+        self, fixture_id: UUID, provider: str, current: tuple[Any, ...]
+    ) -> bool:
+        """Whether an independent provider's latest observation holds the current facts."""
+        family = sorted(SAME_FEED) if provider in SAME_FEED else [provider]
+        row = self.connection.execute(
+            """SELECT EXISTS (
+                   SELECT 1 FROM (
+                       SELECT DISTINCT ON (provider_code) canonical_status,home_score,away_score
+                       FROM football.product_provider_fixture_observations
+                       WHERE canonical_fixture_id=%s AND provider_code<>ALL(%s)
+                       ORDER BY provider_code,last_fetched_at DESC,observed_at DESC,
+                                observation_id DESC) latest
+                   WHERE (canonical_status,home_score,away_score)
+                         IS NOT DISTINCT FROM (%s,%s,%s))""",
+            (fixture_id, family, current[0], current[2], current[3]),
+        ).fetchone()
+        return bool(row and row[0])
+
+    def _final_contradicted(self, fixture_id: UUID, incoming: LiveUpdate) -> bool:
+        """Whether an independent provider's own clock shows play after this final began.
+
+        Only a provider clock (never a cached listing or a receipt time) proves the
+        match was still in play; such a final is held, not settled, until the
+        contradicting provider finishes too or a later ordered state replaces it.
+        """
+        began = incoming.source_updated_at or incoming.known_by
+        if began is None:
+            return False
+        family = sorted(SAME_FEED) if self.provider_code in SAME_FEED else [self.provider_code]
+        row = self.connection.execute(
+            """SELECT EXISTS (
+                   SELECT 1 FROM (
+                       SELECT DISTINCT ON (provider_code) canonical_status,source_updated_at,
+                              observed_at
+                       FROM football.product_provider_fixture_observations
+                       WHERE canonical_fixture_id=%s AND provider_code<>ALL(%s)
+                       -- Each provider's newest state as MatchForge saw it.
+                       ORDER BY provider_code,observed_at DESC,observation_id DESC) latest
+                   WHERE canonical_status IN ('LIVE','HALF_TIME')
+                     AND source_updated_at<=observed_at
+                     AND source_updated_at>%s)""",
+            (fixture_id, family, began + CROSS_PROVIDER_SKEW),
+        ).fetchone()
+        return bool(row and row[0])
+
+    def _record_live_discrepancy(
+        self,
+        kind: str,
+        fixture_id: UUID,
+        previous: LiveUpdate,
+        incoming: LiveUpdate,
+        snapshot_id: UUID,
+    ) -> None:
+        """Keep one review record per disagreement; the canonical state is unchanged."""
+        facts = [[u.provider, u.status, u.home_score, u.away_score] for u in (previous, incoming)]
+        key = sha256_json({"fixture_id": str(fixture_id), "kind": kind, "facts": facts})
+        self.connection.execute(
+            """INSERT INTO football.product_live_score_discrepancies (
+                   fixture_id,kind,current_provider_code,current_status,current_home_score,
+                   current_away_score,incoming_provider_code,incoming_status,
+                   incoming_home_score,incoming_away_score,incoming_source_updated_at,
+                   incoming_snapshot_id,discrepancy_key)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+               ON CONFLICT (discrepancy_key) DO NOTHING""",
+            (
+                fixture_id,
+                kind,
+                previous.provider,
+                previous.status,
+                previous.home_score,
+                previous.away_score,
+                incoming.provider,
+                incoming.status,
+                incoming.home_score,
+                incoming.away_score,
+                incoming.source_updated_at,
+                snapshot_id,
+                key,
+            ),
+        )
+
+    def _resolve_live_discrepancies(self, fixture_id: UUID) -> None:
+        """A later ordered canonical state settles every disagreement it replaced."""
+        self.connection.execute(
+            """UPDATE football.product_live_score_discrepancies SET resolved_at=clock_timestamp()
+               WHERE fixture_id=%s AND resolved_at IS NULL""",
+            (fixture_id,),
+        )
 
     def _independently_corroborated(
         self, row: FixtureObservation, fixture_id: UUID, existing_home: int, existing_away: int
@@ -446,12 +572,15 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
             for home, away in self.connection.execute(
                 """SELECT DISTINCT ON (provider_code) home_score, away_score
                      FROM football.product_provider_fixture_observations
-                    WHERE canonical_fixture_id = %s AND provider_code <> %s
+                    WHERE canonical_fixture_id = %s AND provider_code <> ALL(%s)
                       AND canonical_status = 'FINISHED'
                       AND result_score_basis = 'REGULATION_90'
                     ORDER BY provider_code, last_fetched_at DESC, observed_at DESC,
                              observation_id DESC""",
-                (fixture_id, self.provider_code),
+                (
+                    fixture_id,
+                    sorted(SAME_FEED) if self.provider_code in SAME_FEED else [self.provider_code],
+                ),
             ).fetchall()
         }
         return (row.home_score, row.away_score) in finals and (

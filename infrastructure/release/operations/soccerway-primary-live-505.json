@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "soccerway-primary-live-505",
+      "handler": "result-recovery-drain@1",
+      "classification": "AUTOMATIC",
+      "purpose": "After the Soccerway backlog drain, drain result recovery again with Soccerway as a primary provider and its repaired mappings, re-settle external predictions and measure the gaps before and after.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261122160000", "20261123070013"],
+      "depends_on": ["soccerway-recovery-492"],
+      "issues": [505, 492]
+    }
+  ]
+}
