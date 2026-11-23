@@ -195,9 +195,11 @@ go to the newest due dates and half to the longest-waiting ones.
 `--soccerway-route country/league-YYYY-YYYY` reads that Soccerway results page
 now, for an archived season (repeatable;
 [Soccerway result recovery](source-acquisition.md#soccerway-result-recovery)).
-`soccerway-backfill [--max-requests N]` runs one budgeted Soccerway historical
-backfill pass, and `soccerway-live [--mode fallback|all] [--seconds S]` one
-tertiary live pass. Both are scheduled as `SOCCERWAY_BACKFILL` and
+`soccerway-backfill [--requests-per-hour N] [--seconds S] [--max-requests N]`
+works through the Soccerway historical backlog until nothing is due or the time
+budget ends, then repairs mappings from retained evidence, and
+`soccerway-live [--mode primary|fallback] [--seconds S]` runs one supervised
+primary live session. Both are scheduled as `SOCCERWAY_BACKFILL` and
 `SOCCERWAY_LIVE` on their own lanes
 ([Soccerway result recovery](source-acquisition.md#soccerway-result-recovery)).
 `MATCHFORGE_RESULT_RECOVERY_INTERVAL` controls unattended submission. A zero

@@ -418,12 +418,25 @@ class LiveClient(FakeClient):
         return _response("changes", text)
 
 
-def test_tertiary_live_pass_updates_an_uncovered_fixture_from_the_change_feed(
-    connection: psycopg.Connection[Any], tmp_path: Path
-) -> None:
-    from football.product.soccerway_live import run_soccerway_live
+class FakeClock:
+    """Session time that advances only when the session sleeps."""
 
-    now = datetime.now(UTC)
+    def __init__(self, now: datetime) -> None:
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += timedelta(seconds=seconds)
+
+
+def live_fixture(
+    connection: psycopg.Connection[Any], tmp_path: Path, now: datetime
+) -> tuple[
+    OperationalProviderSync, UUID, str, datetime, list[tuple[str, str, str, datetime, int, int]]
+]:
+    """The first seeded fixture moved into play now, mapped to Soccerway by recovery."""
     fixtures = _seed(connection, tmp_path, now)
     schedule = _schedule(now)
     rows = [
@@ -434,7 +447,6 @@ def test_tertiary_live_pass_updates_an_uncovered_fixture_from_the_change_feed(
         connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
     )
     recover_soccerway_results(sync, FakeClient(now, rows), limit=8)
-    # The first fixture is moved into play now; neither FotMob nor PitchAPI covers it.
     kickoff = (now - timedelta(minutes=30)).replace(microsecond=0)
     target = fixtures[0]
     connection.execute(
@@ -446,18 +458,30 @@ def test_tertiary_live_pass_updates_an_uncovered_fixture_from_the_change_feed(
         (kickoff, now - timedelta(hours=1), target),
     )
     connection.commit()
-    client = LiveClient(now, [(rows[0][0], rows[0][1], rows[0][2], kickoff, 0, 0)])
+    return sync, target, rows[0][0], kickoff, rows
+
+
+def test_live_session_updates_an_uncovered_fixture_from_the_change_feed(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.soccerway_live import run_soccerway_live
+
+    now = datetime.now(UTC)
+    sync, target, match, kickoff, rows = live_fixture(connection, tmp_path, now)
+    client = LiveClient(now, [(match, rows[0][1], rows[0][2], kickoff, 0, 0)])
     stamp = int((now - timedelta(seconds=5)).timestamp())
-    client.changes = [f"AA÷{rows[0][0]}¬AG÷1¬AT÷1¬AR÷{stamp}¬~"]
-    clock = iter([now, now, now + timedelta(seconds=95)])
+    client.changes = [f"AA÷{match}¬AG÷1¬AT÷1¬AR÷{stamp}¬~"]
+    clock = FakeClock(now)
 
     summary = run_soccerway_live(
-        sync, client, seconds=90, poll_interval=15, clock=lambda: next(clock), sleep=lambda _: None
+        sync, client, seconds=90, poll_interval=15, clock=clock, sleep=clock.sleep
     )
 
-    assert summary["polled_targets"] == 1
+    assert summary["mode"] == "primary" and summary["polled_targets"] == 1
     assert summary["fallback_reasons"] == {"PREFERRED_UNBOUND": 1}
-    assert summary["listing_requests"] == 1 and summary["change_requests"] == 2
+    # One listing, then a poll every 15 s for the whole session (0 s to 90 s).
+    assert summary["listing_requests"] == 1 and summary["change_requests"] == 7
+    assert summary["ended"] == "SESSION_LIMIT" and summary["covered_fixtures"] == 1
     assert connection.execute(
         "SELECT status,home_score,away_score FROM football.product_fixtures WHERE fixture_id=%s",
         (target,),
@@ -471,7 +495,7 @@ def test_tertiary_live_pass_updates_an_uncovered_fixture_from_the_change_feed(
     assert latest == (datetime.fromtimestamp(stamp, UTC),)
 
 
-def test_tertiary_live_pass_requests_nothing_without_a_target(
+def test_live_session_requests_nothing_without_a_target(
     connection: psycopg.Connection[Any], tmp_path: Path
 ) -> None:
     from football.product.soccerway_live import run_soccerway_live

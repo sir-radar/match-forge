@@ -97,13 +97,14 @@ class RequestPacer:
     def __init__(self, minimum_interval_seconds: float) -> None:
         if minimum_interval_seconds < 0:
             raise ValueError("provider minimum interval must be non-negative")
-        self._interval = minimum_interval_seconds
+        # Historical backfill widens and narrows it between reads (#505).
+        self.interval = minimum_interval_seconds
         self._last: float | None = None
 
     def wait(self) -> None:
         now = monotonic()
         if self._last is not None:
-            remaining = self._interval - (now - self._last)
+            remaining = self.interval - (now - self._last)
             if remaining > 0:
                 sleep(remaining)
         self._last = monotonic()

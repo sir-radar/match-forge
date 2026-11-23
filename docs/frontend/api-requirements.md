@@ -158,7 +158,9 @@ Data Sync and Live Sync read these Admin endpoints (fields in
   recovery outcomes. A metric the provider does not record is `null`, not zero.
   `configuration.pitchapi_live_enabled` and PitchAPI's `live_snapshots`
   report PitchAPI live snapshot polling; an older API without the switch reads
-  as off.
+  as off. Soccerway's `live_sessions` reports its live sessions (feed polls
+  answered, covered fixtures, change lag p50/p95), and each observing provider's
+  `discrepancies` the live states held for review; both are `null` when absent.
 - `POST /v1/admin/sync/external-predictions` accepts `date` alone or an inclusive
   `from_date` to `date` range. If only `from_date` is supplied, the API records the
   current Lagos date as the end date for this run and its retries. The run summary

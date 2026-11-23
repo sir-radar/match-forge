@@ -203,3 +203,89 @@ def test_status_only_half_time_change_publishes_with_unchanged_score() -> None:
     second = replace(live, minute=46, known_by=_first_seen(17))
     assert live_update_order(half_time, second) == "NEWER"
     assert live_update_order(second, replace(second, status="FINISHED", minute=None)) == "NEWER"
+
+
+def soccerway(**changes: object) -> LiveUpdate:
+    """A Soccerway change-feed state: no match minute, the source's own clock (AR)."""
+    base = replace(update(), provider="soccerway", minute=None, source_updated_at=None)
+    return replace(base, **changes)  # type: ignore[arg-type]
+
+
+def test_a_later_soccerway_clock_advances_a_score_fotmob_set_earlier() -> None:
+    current = update()  # FotMob 1-0 at 20', first seen at NOW
+    goal = soccerway(
+        home_score=2,
+        source_updated_at=NOW + timedelta(minutes=2),
+        known_by=NOW + timedelta(minutes=2, seconds=10),
+    )
+    assert live_update_order(current, goal) == "NEWER"
+
+
+def test_soccerway_preference_breaks_only_a_tie_of_equivalent_in_play_evidence() -> None:
+    current = update()
+    half_time = soccerway(
+        status="HALF_TIME",
+        source_updated_at=NOW + timedelta(seconds=10),
+        known_by=NOW + timedelta(seconds=20),
+    )
+    assert live_update_order(current, half_time) == "NEWER"
+    # A cached listing row (no source clock) is not equivalent evidence.
+    assert live_update_order(current, replace(half_time, source_updated_at=None)) == "UNORDERED"
+    # FotMob is not preferred over a Soccerway state, so its tie stays unordered.
+    fotmob_tie = replace(update(), known_by=NOW + timedelta(minutes=1))
+    assert live_update_order(half_time, fotmob_tie) == "UNORDERED"
+
+
+def test_a_lagging_provider_never_takes_a_goal_back_from_another() -> None:
+    current = soccerway(home_score=2, source_updated_at=NOW, known_by=NOW + timedelta(seconds=10))
+    # FotMob's later minute and later receipt still show the old score.
+    lagging = replace(update(), minute=33, known_by=NOW + timedelta(minutes=1))
+    assert live_update_order(current, lagging) == "CONFLICT"
+    # A FotMob body MatchForge already held before the Soccerway change is stale.
+    replay = replace(update(), known_by=NOW - timedelta(minutes=2))
+    assert live_update_order(current, replay) == "STALE"
+    # A false final that loses a goal is a conflict, not a completion.
+    false_final = replace(
+        update(), status="FINISHED", minute=None, known_by=NOW + timedelta(minutes=1)
+    )
+    assert live_update_order(current, false_final) == "CONFLICT"
+
+
+def test_a_cross_provider_correction_needs_a_newer_preferred_clock_and_no_corroboration() -> None:
+    current = replace(update(), home_score=2, known_by=NOW)  # FotMob 2-0
+    disallowed = soccerway(
+        home_score=1,
+        source_updated_at=NOW + timedelta(minutes=1),
+        known_by=NOW + timedelta(minutes=1, seconds=8),
+    )
+    assert live_update_order(current, disallowed) == "NEWER"
+    assert live_update_order(replace(current, corroborated=True), disallowed) == "CONFLICT"
+    within_skew = replace(disallowed, source_updated_at=NOW + timedelta(seconds=20))
+    assert live_update_order(current, within_skew) == "CONFLICT"
+    # A less preferred provider cannot correct Soccerway with its clock either.
+    pitch = replace(
+        update(),
+        provider="pitchapi",
+        minute=None,
+        home_score=0,
+        source_updated_at=NOW + timedelta(minutes=5),
+        known_by=NOW + timedelta(minutes=5),
+    )
+    assert live_update_order(soccerway(source_updated_at=NOW, known_by=NOW), pitch) == "CONFLICT"
+
+
+def test_completion_and_kickoff_from_another_provider_still_advance() -> None:
+    current = update()
+    final = soccerway(status="FINISHED", home_score=1, known_by=NOW + timedelta(minutes=80))
+    assert live_update_order(current, final) == "NEWER"
+    scheduled = replace(update(), status="SCHEDULED", minute=None, home_score=None, away_score=None)
+    assert live_update_order(scheduled, soccerway(home_score=0, known_by=NOW)) == "NEWER"
+
+
+def test_same_feed_providers_do_not_corroborate_each_other() -> None:
+    from football.product.live_resources import independent_providers
+
+    assert independent_providers("soccerway", "fotmob")
+    assert not independent_providers("soccerway", "flashscore")
+    assert not independent_providers("fotmob", "fotmob")
+    assert not independent_providers("", "fotmob")

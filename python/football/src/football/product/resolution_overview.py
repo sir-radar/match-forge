@@ -16,7 +16,7 @@ from typing import Any
 import psycopg
 from psycopg import Connection
 
-from football.product.resolution_cases import FIXTURE_CASES, MAPPING_CASES
+from football.product.resolution_cases import FIXTURE_CASES, identity_cases
 from football.product.resolution_errors import classify
 from football.product.resolution_external import EXTERNAL_CASES
 from football.product.resolution_migration import migration_page
@@ -124,7 +124,7 @@ def overview(connect: Callable[[], Connection[Any]], repo: Path, root: Path) -> 
     """Read each section concurrently on its own read-only connection."""
     reads: dict[str, Callable[[Connection[Any]], Any]] = {
         # Identity also counts VERIFIED mappings for the "Verified" category.
-        "identity": lambda c: status_counts(c, MAPPING_CASES, closed=True),
+        "identity": lambda c: status_counts(c, identity_cases(c), closed=True),
         "fixtures": lambda c: status_counts(c, FIXTURE_CASES),
         "external": lambda c: status_counts(c, EXTERNAL_CASES),
         "results": lambda c: status_counts(c, RESULT_CASES),

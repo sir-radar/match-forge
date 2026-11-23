@@ -6,7 +6,7 @@ import hashlib
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from football.contracts.source import canonical_json_bytes
@@ -24,6 +24,26 @@ class LiveUpdate:
     added_time: int | None
     source_updated_at: datetime | None
     known_by: datetime | None  # Conservative bound, not a substituted football timestamp.
+    # Another independent provider retains these same facts (set by the store).
+    corroborated: bool = False
+
+
+# Live providers in default preference order. Preference only breaks ties
+# between otherwise equivalent evidence from different providers; a source clock,
+# a match clock or a score that cannot go back always decides first (#505).
+LIVE_PROVIDER_PREFERENCE = ("soccerway", "fotmob", "pitchapi")
+# Soccerway and Flashscore are one Livesport feed: they never corroborate each other.
+SAME_FEED = frozenset({"soccerway", "flashscore"})
+# Provider clocks and MatchForge receipts are compared across providers only
+# beyond this margin (source clocks seen 6-16 s behind receipt, #492).
+CROSS_PROVIDER_SKEW = timedelta(seconds=30)
+_IN_PLAY = frozenset({"LIVE", "HALF_TIME"})
+_TERMINAL = frozenset({"FINISHED", "CANCELLED", "ABANDONED", "AWARDED"})
+
+
+def independent_providers(first: str, second: str) -> bool:
+    """Whether two providers' agreement is corroboration rather than one feed twice."""
+    return bool(first and second) and first != second and not {first, second} <= SAME_FEED
 
 
 def _football_clock_order(current: LiveUpdate, incoming: LiveUpdate) -> int | None:
@@ -78,17 +98,23 @@ def live_update_order(
     if source == 0:
         return "SAME" if _live_facts(current) == _live_facts(incoming) else "CONFLICT"
     # The match clock orders play; an explicit half-time phase change has no clock.
+    # Another provider's later minute never takes a goal back on its own.
     football = _football_clock_order(current, incoming) or _half_time_phase_order(current, incoming)
-    if football:
+    cross = _cross_provider(current, incoming)
+    if football and not (cross and football > 0 and _score_regresses(current, incoming)):
         return "NEWER" if football > 0 else "STALE"
     if _live_facts(current) == _live_facts(incoming):
         return "SAME"
-    if incoming.status == "FINISHED" and current.status not in {
-        "FINISHED",
-        "CANCELLED",
-        "ABANDONED",
-        "AWARDED",
-    }:
+    if cross:
+        return _cross_provider_order(current, incoming)
+    return _unclocked_order(current, incoming)
+
+
+def _unclocked_order(
+    current: LiveUpdate, incoming: LiveUpdate
+) -> Literal["NEWER", "CONFLICT", "UNORDERED"]:
+    """One provider's (or a sourceless canonical state's) facts that no clock orders."""
+    if incoming.status == "FINISHED" and current.status not in _TERMINAL:
         return "NEWER"
     if current.status == "SCHEDULED" and incoming.status in {"LIVE", "HALF_TIME"}:
         return "NEWER"
@@ -101,6 +127,76 @@ def live_update_order(
     ):
         return "CONFLICT"
     return "UNORDERED"
+
+
+def _cross_provider(current: LiveUpdate, incoming: LiveUpdate) -> bool:
+    return bool(current.provider) and current.provider != incoming.provider
+
+
+def _cross_provider_order(
+    current: LiveUpdate, incoming: LiveUpdate
+) -> Literal["NEWER", "STALE", "CONFLICT", "UNORDERED"]:
+    """Order two providers' different facts that no match clock orders.
+
+    Each state began no later than MatchForge first saw it (``known_by``) and, with
+    a valid provider clock, at that clock. A provider clock that is later than
+    everything known of the current state, beyond the skew margin, proves the
+    incoming state newer; an incoming state known before the current one began is
+    stale. A score never goes back across providers on time alone: that needs a
+    newer clock from a more preferred provider against an uncorroborated state, and
+    is otherwise a conflict held for review. Without a proof, a score that only
+    advances is newer, and preference breaks a remaining tie.
+    """
+    current_began = _valid_source_clock(current) or current.known_by
+    incoming_clock = _valid_source_clock(incoming)
+    incoming_upper = incoming_clock or incoming.known_by
+    current_clock = _valid_source_clock(current)
+    if current_clock and incoming_upper and incoming_upper < current_clock - CROSS_PROVIDER_SKEW:
+        return "STALE"
+    proven = bool(
+        incoming_clock and current_began and incoming_clock > current_began + CROSS_PROVIDER_SKEW
+    )
+    if _score_regresses(current, incoming):
+        if proven and _preferred(incoming, current) and not current.corroborated:
+            return "NEWER"
+        return "CONFLICT"
+    if proven or _advances(current, incoming):
+        return "NEWER"
+    # Equivalent evidence: both in play, the incoming one carrying its own clock.
+    tie = incoming_clock is not None and {current.status, incoming.status} <= _IN_PLAY
+    return "NEWER" if tie and _preferred(incoming, current) else "UNORDERED"
+
+
+def _score_regresses(current: LiveUpdate, incoming: LiveUpdate) -> bool:
+    if None in (current.home_score, current.away_score, incoming.home_score, incoming.away_score):
+        return False
+    return bool(
+        (incoming.home_score or 0) < (current.home_score or 0)
+        or (incoming.away_score or 0) < (current.away_score or 0)
+    )
+
+
+def _advances(current: LiveUpdate, incoming: LiveUpdate) -> bool:
+    """A strictly higher score, or a match that is now over without losing a goal."""
+    if incoming.status == "FINISHED" and current.status not in _TERMINAL:
+        return True
+    if current.status == "SCHEDULED" and incoming.status in _IN_PLAY:
+        return True
+    if current.status not in _IN_PLAY or incoming.status not in _IN_PLAY:
+        return False
+    if incoming.home_score is None or incoming.away_score is None:
+        return False
+    if current.home_score is None or current.away_score is None:
+        return True
+    # Called only when no side went back, so any difference is an advance.
+    return (incoming.home_score, incoming.away_score) != (current.home_score, current.away_score)
+
+
+def _preferred(first: LiveUpdate, second: LiveUpdate) -> bool:
+    """Whether ``first``'s provider ranks before ``second``'s in live preference."""
+    rank = {code: index for index, code in enumerate(LIVE_PROVIDER_PREFERENCE)}
+    unranked = len(LIVE_PROVIDER_PREFERENCE)
+    return rank.get(first.provider, unranked) < rank.get(second.provider, unranked)
 
 
 SECOND_HALF_START_MINUTE = 45

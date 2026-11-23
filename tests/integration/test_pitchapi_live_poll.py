@@ -236,7 +236,7 @@ def test_fallback_skips_matches_fotmob_covers_and_polls_when_it_goes_stale(
     later = now + timedelta(minutes=5)
     stale = sync.poll_pitchapi_live(client, later, enabled=True)  # type: ignore[arg-type]
     assert client.calls == ["m_Test01"]
-    assert stale["fallback_reasons"] == {"FOTMOB_STALE": 1}
+    assert stale["fallback_reasons"] == {"PRIMARY_STALE": 1}
     assert stale["accepted"] == 1
 
 
@@ -262,4 +262,4 @@ def test_fallback_polls_when_fotmob_has_not_reported_play_after_kickoff(
         ("fm_live_1",),
     )
     targets = sync.qualified_live_targets(now, 10)
-    assert [t.fallback_reason for t in targets] == ["FOTMOB_NOT_PLAYING_AFTER_KICKOFF"]
+    assert [t.fallback_reason for t in targets] == ["PRIMARY_NOT_PLAYING_AFTER_KICKOFF"]

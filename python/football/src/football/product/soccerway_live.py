@@ -1,21 +1,30 @@
-"""Soccerway as MatchForge's tertiary live-score source (``SOCCERWAY_LIVE``).
+"""Soccerway as a primary live-score provider (``SOCCERWAY_LIVE``, #505).
 
-Live priority is FotMob, then PitchAPI, then Soccerway. In ``fallback`` mode a
-Soccerway match is polled only while neither preferred provider covers its
-fixture: neither is bound to it, both last fetched it longer ago than
-``fallback_after``, or neither reports play some minutes after kickoff. Being
-slower never disqualifies Soccerway; it only decides when it is asked.
+Soccerway, FotMob and PitchAPI are independent live providers. In ``primary``
+mode (the default) Soccerway polls every verified open fixture with one exact
+Soccerway match, whatever FotMob and PitchAPI report. ``fallback`` mode keeps
+the earlier behaviour: a match is polled only while neither FotMob nor PitchAPI
+covers its fixture (unbound, not fetched within ``fallback_after``, or not
+reporting play some minutes after kickoff).
 
-Each run reads the daily listing once (a complete row per match, served from a
-CDN cache up to about 150 seconds old) and then polls the change feed
-(``r_1_1``, uncached, about 280 seconds of changes) every ``poll_interval`` for
-up to ``seconds``. Because the change window is longer than the listing's cache
-age, the listing plus every later change is the match's current state.
+A run is a supervised session, not a fixed window. It reads the daily listing of
+each target's day once (a complete row per match, served from a CDN cache up to
+about 150 seconds old), then polls the change feed (``r_1_1``, uncached, about
+280 seconds of changes). Because the change window is longer than the listing's
+cache age, the listing plus every later change is the match's current state. The
+session re-reads its targets every ``retarget_every``, so fixtures that kick off,
+reach extra time or penalties while it runs are picked up and finished ones
+dropped. It ends when no target is left, after ``seconds``, or after repeated
+failures; the next scheduled run (one lane, one session) reacquires the state.
+If the change feed could not be read for longer than it retains changes, the
+merged state may have missed one, so the listing is read again before anything
+more is observed.
 
 Observations go through the shared owner (``OperationalProviderSync``): identity
-resolution, ``live_update_order`` against FotMob's and PitchAPI's evidence, and
-the canonical lifecycle rules. A stale or unordered Soccerway row never overwrites
-newer evidence, and a final is observed only with its stated final score.
+resolution, then the cross-provider resolver (``live_update_order``) against
+FotMob's and PitchAPI's evidence and the canonical lifecycle rules. Soccerway's
+own clock (``AR``) is the source time, so a stale or unordered Soccerway row never
+overwrites newer evidence, and a final is observed only with its stated score.
 
 This lane is independent of result recovery and historical backfill: a live
 failure stops neither, and neither waits for it.
@@ -26,7 +35,9 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from functools import partial
+from statistics import quantiles
 from typing import TYPE_CHECKING, Any
 
 from psycopg import Error
@@ -46,15 +57,32 @@ if TYPE_CHECKING:
     from football.product.operational_provider_sync import OperationalProviderSync
 
 PROVIDER = "soccerway"
-LIVE_MODES = ("fallback", "all")
+LIVE_MODES = ("primary", "fallback")
 LIVE_WINDOW_BEFORE_KICKOFF = timedelta(minutes=5)
 LIVE_WINDOW_AFTER_KICKOFF = timedelta(minutes=150)
-DEFAULT_FALLBACK_AFTER = timedelta(seconds=240)
+# A fixture still in play (extra time, penalties, a long interruption) stays a
+# target this long after kickoff.
+IN_PLAY_LIMIT_AFTER_KICKOFF = timedelta(hours=4)
+# Fallback mode only: FotMob runs every operational cycle (120 s), so a state not
+# fetched for longer than one cycle plus margin is stale.
+DEFAULT_FALLBACK_AFTER = timedelta(seconds=150)
 PREFERRED_START_GRACE = timedelta(minutes=3)
-DEFAULT_RUN_SECONDS = 90
+# One session lasts at most this long; the lane lease and the next scheduled run
+# continue the coverage.
+DEFAULT_RUN_SECONDS = 3300
+MAX_RUN_SECONDS = 3600
 DEFAULT_POLL_INTERVAL = 15.0
+# Before any target has kicked off, the change feed is polled less often.
+IDLE_POLL_INTERVAL = 60.0
+RETARGET_EVERY = timedelta(seconds=60)
+# Measured on 23 November 2026: a change stays about 280 s in the feed. A gap
+# longer than this margin may have lost one, so the listing is read again.
+CHANGE_FEED_RETENTION = timedelta(seconds=240)
+MAX_CONSECUTIVE_FAILURES = 8
+MAX_FAILURE_INTERVAL = 120.0
 _OPEN = ("SCHEDULED", "LIVE", "HALF_TIME", "SUSPENDED", "INTERRUPTED")
-_PLAYING = ("LIVE", "HALF_TIME", "SUSPENDED", "INTERRUPTED", "FINISHED")
+_IN_PLAY = ("LIVE", "HALF_TIME", "SUSPENDED", "INTERRUPTED")
+_PLAYING = (*_IN_PLAY, "FINISHED")
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,38 +96,61 @@ class LiveTarget:
 
 @dataclass(slots=True)
 class LiveCounts:
-    mode: str = "fallback"
+    mode: str = "primary"
     targets: int = 0
     polled_targets: int = 0
     skipped_preferred_fresh: int = 0
     fallback_reasons: dict[str, int] = field(default_factory=dict)
+    retargets: int = 0
     listing_requests: int = 0
+    listing_rereads: int = 0
     change_requests: int = 0
     failed_requests: int = 0
     changes_seen: int = 0
     observations: int = 0
     canonical_updates: int = 0
     held_finals: int = 0
-    max_change_lag_seconds: int | None = None
+    confirmed: int = 0
+    covered_fixtures: set[str] = field(default_factory=set)
+    change_lags: list[int] = field(default_factory=list)
+    session_seconds: float = 0.0
+    ended: str = "NO_TARGETS"
     errors: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
+        lags = sorted(self.change_lags)
         return {
             "mode": self.mode,
             "targets": self.targets,
             "polled_targets": self.polled_targets,
             "skipped_preferred_fresh": self.skipped_preferred_fresh,
             "fallback_reasons": dict(sorted(self.fallback_reasons.items())),
+            "retargets": self.retargets,
             "listing_requests": self.listing_requests,
+            "listing_rereads": self.listing_rereads,
             "change_requests": self.change_requests,
             "failed_requests": self.failed_requests,
             "changes_seen": self.changes_seen,
             "observations": self.observations,
             "canonical_updates": self.canonical_updates,
             "held_finals": self.held_finals,
-            "max_change_lag_seconds": self.max_change_lag_seconds,
+            "confirmed_states": self.confirmed,
+            "covered_fixtures": len(self.covered_fixtures),
+            "max_change_lag_seconds": lags[-1] if lags else None,
+            "change_lag_p50_seconds": _percentile(lags, 50),
+            "change_lag_p95_seconds": _percentile(lags, 95),
+            "session_seconds": round(self.session_seconds, 1),
+            "ended": self.ended,
             "errors": dict(sorted(self.errors.items())),
         }
+
+
+def _percentile(values: list[int], percent: int) -> int | None:
+    if not values:
+        return None
+    if len(values) == 1:
+        return values[0]
+    return round(quantiles(values, n=100, method="inclusive")[percent - 1])
 
 
 def live_targets(
@@ -107,7 +158,9 @@ def live_targets(
 ) -> list[LiveTarget]:
     """Verified open fixtures in the live window with one exact Soccerway match.
 
-    Each carries why the preferred providers do not cover it, or None.
+    A fixture is in the window from shortly before kickoff to 150 minutes after,
+    or for up to four hours while MatchForge holds it in play. Each target carries
+    why the preferred providers do not cover it, or None.
     """
     rows = connection.execute(
         """WITH mapped AS (
@@ -118,7 +171,9 @@ def live_targets(
                JOIN football.product_effective_fixtures f ON f.fixture_id=m.match_id
                WHERE m.valid_to IS NULL AND m.mapping_confidence=1
                  AND f.identity_status='VERIFIED' AND f.status=ANY(%(open)s)
-                 AND f.kickoff_at BETWEEN %(earliest)s AND %(latest)s
+                 AND (f.kickoff_at BETWEEN %(earliest)s AND %(latest)s
+                      OR (f.status=ANY(%(in_play)s)
+                          AND f.kickoff_at BETWEEN %(in_play_earliest)s AND %(latest)s))
                  AND NOT EXISTS (
                      SELECT 1 FROM football.fixture_identity_resolutions r
                      WHERE r.member_fixture_id=f.fixture_id AND r.active
@@ -142,8 +197,10 @@ def live_targets(
            ORDER BY 4 NULLS LAST,x.kickoff_at,x.provider_match_id""",
         {
             "open": list(_OPEN),
+            "in_play": list(_IN_PLAY),
             "playing": list(_PLAYING),
             "earliest": now - LIVE_WINDOW_AFTER_KICKOFF,
+            "in_play_earliest": now - IN_PLAY_LIMIT_AFTER_KICKOFF,
             "latest": now + LIVE_WINDOW_BEFORE_KICKOFF,
             "stale_before": now - fallback_after,
             "started_before": now - PREFERRED_START_GRACE,
@@ -153,67 +210,155 @@ def live_targets(
     return [LiveTarget(*row) for row in rows]
 
 
+@dataclass(slots=True)
+class _Session:
+    """What one run knows: merged match states and when the feed last answered."""
+
+    sync: OperationalProviderSync
+    client: SoccerwayClient
+    counts: LiveCounts
+    mode: str
+    fallback_after: timedelta
+    polled: dict[str, LiveTarget] = field(default_factory=dict)
+    matches: dict[str, LiveMatch] = field(default_factory=dict)
+    listed: set[date] = field(default_factory=set)
+    # Matches whose listing row is offered with the next change poll.
+    unobserved: set[str] = field(default_factory=set)
+    # Matches whose newest state was not retained (held final, rejected, failed).
+    unretained: set[str] = field(default_factory=set)
+    last_change_at: datetime | None = None
+    failures: int = 0
+
+
 def run_soccerway_live(
     sync: OperationalProviderSync,
     client: SoccerwayClient,
     *,
-    mode: str = "fallback",
+    mode: str = "primary",
     fallback_after: timedelta = DEFAULT_FALLBACK_AFTER,
     seconds: float = DEFAULT_RUN_SECONDS,
     poll_interval: float = DEFAULT_POLL_INTERVAL,
+    idle_interval: float = IDLE_POLL_INTERVAL,
+    retarget_every: timedelta = RETARGET_EVERY,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, object]:
-    """One bounded live pass. Requests nothing when no fixture needs Soccerway."""
+    """One supervised live session. Requests nothing when no fixture needs Soccerway."""
     if mode not in LIVE_MODES:
-        raise ValueError("Soccerway live mode must be fallback or all")
+        raise ValueError("Soccerway live mode must be primary or fallback")
     counts = LiveCounts(mode=mode)
+    session = _Session(sync, client, counts, mode, fallback_after)
     start = clock()
-    polled = _select(
-        counts, live_targets(sync.connection, start, fallback_after=fallback_after), mode
-    )
-    if not polled:
-        return counts.to_dict()
-    matches: dict[str, LiveMatch] = {}
-    for day in sorted({t.kickoff_at.astimezone(UTC).date() for t in polled.values()}):
-        response = _request(counts, "listing", lambda d=day: client.matches_by_date(d))
-        if response is not None:
-            counts.listing_requests += 1
-            matches.update(listing_matches(response))
-    if not any(match in matches for match in polled):
-        counts.errors["listing"] = "SOCCERWAY_LIVE_TARGETS_NOT_LISTED"
-        return counts.to_dict()
-    # The listing is observed only after the first change poll: a match the
-    # change feed touched carries the source's clock, and a cached listing row
-    # observed first would otherwise stand as newer evidence than that change.
-    first = True
+    retarget_at = start
     while True:
-        response = _request(counts, "changes", client.live_changes)
-        if response is not None:
-            counts.change_requests += 1
-            changed = apply_live_changes(matches, response)
-            counts.changes_seen += len(changed)
-            _observe(sync, counts, response, matches, polled, changed, include_unchanged=first)
-            first = False
-        if (clock() - start).total_seconds() + poll_interval > seconds:
+        now = clock()
+        if now >= retarget_at:
+            retarget_at = now + retarget_every
+            if not _retarget(session, now):
+                break
+        if session.last_change_at and now - session.last_change_at > CHANGE_FEED_RETENTION:
+            # The feed may have dropped a change while it was unreachable.
+            counts.listing_rereads += 1
+            session.listed.clear()
+            session.last_change_at = None
+            _read_listings(session)
+        _poll_changes(session, clock())
+        if session.failures >= MAX_CONSECUTIVE_FAILURES:
+            counts.ended = "SOCCERWAY_LIVE_FAILING"
             break
-        sleep(poll_interval)
+        interval = _interval(session, clock(), poll_interval, idle_interval)
+        if (clock() - start).total_seconds() + interval > seconds:
+            counts.ended = "SESSION_LIMIT"
+            break
+        sleep(interval)
+    counts.session_seconds = (clock() - start).total_seconds()
     return counts.to_dict()
+
+
+def _retarget(session: _Session, now: datetime) -> bool:
+    """Refresh the targets and read listings for new ones; False ends the session."""
+    counts = session.counts
+    counts.retargets += 1
+    targets = live_targets(session.sync.connection, now, fallback_after=session.fallback_after)
+    polled = _select(counts, targets, session.mode)
+    if not polled:
+        counts.ended = "NO_TARGETS"
+        return False
+    new = set(polled) - set(session.polled)
+    session.polled = polled
+    for match in new - set(session.matches):
+        # A newly mapped match the earlier listing did not name: read its day again.
+        session.listed.discard(polled[match].kickoff_at.astimezone(UTC).date())
+    _read_listings(session)
+    session.unobserved |= new & set(session.matches)
+    if not any(match in session.matches for match in polled):
+        counts.errors["listing"] = "SOCCERWAY_LIVE_TARGETS_NOT_LISTED"
+        counts.ended = "TARGETS_NOT_LISTED"
+        return False
+    return True
+
+
+def _read_listings(session: _Session) -> None:
+    """Read each target day's listing not yet read; its rows wait for the next change poll."""
+    days = {t.kickoff_at.astimezone(UTC).date() for t in session.polled.values()}
+    for day in sorted(days - session.listed):
+        if not session.client.requestable(day):
+            continue
+        response = _request(session.counts, "listing", partial(session.client.matches_by_date, day))
+        if response is None:
+            continue
+        session.counts.listing_requests += 1
+        session.listed.add(day)
+        listed = listing_matches(response)
+        session.matches.update(listed)
+        session.unobserved |= set(listed) & set(session.polled)
+
+
+def _poll_changes(session: _Session, now: datetime) -> None:
+    counts = session.counts
+    response = _request(counts, "changes", session.client.live_changes)
+    if response is None:
+        session.failures += 1
+        return
+    session.failures = 0
+    counts.change_requests += 1
+    session.last_change_at = now
+    changed = apply_live_changes(session.matches, response)
+    counts.changes_seen += len(changed)
+    # The listing is observed only after a change poll: a match the change feed
+    # touched carries the source's clock, and a cached listing row observed first
+    # would otherwise stand as newer evidence than that change.
+    offered = (set(changed) | session.unobserved) & set(session.polled)
+    session.unobserved.clear()
+    if _observe(session, response, changed, offered):
+        _confirm(session, response.fetched_at, offered)
+
+
+def _interval(session: _Session, now: datetime, poll: float, idle: float) -> float:
+    if session.failures:
+        return min(MAX_FAILURE_INTERVAL, poll * float(2 ** min(session.failures, 4)))
+    started = any(t.kickoff_at <= now for t in session.polled.values())
+    return poll if started else idle
 
 
 def _select(counts: LiveCounts, targets: list[LiveTarget], mode: str) -> dict[str, LiveTarget]:
     """Count why each target needs Soccerway; keep those it should poll."""
-    counts.targets = len(targets)
+    counts.targets = max(counts.targets, len(targets))
+    counts.fallback_reasons.clear()
+    skipped = 0
     for target in targets:
         if target.fallback_reason is None:
-            counts.skipped_preferred_fresh += 1
+            skipped += 1
         else:
             reason = target.fallback_reason
             counts.fallback_reasons[reason] = counts.fallback_reasons.get(reason, 0) + 1
     polled = {
-        t.provider_match_id: t for t in targets if mode == "all" or t.fallback_reason is not None
+        t.provider_match_id: t
+        for t in targets
+        if mode == "primary" or t.fallback_reason is not None
     }
-    counts.polled_targets = len(polled)
+    counts.skipped_preferred_fresh = 0 if mode == "primary" else skipped
+    counts.polled_targets = max(counts.polled_targets, len(polled))
     return polled
 
 
@@ -229,50 +374,88 @@ def _request(
 
 
 def _observe(
-    sync: OperationalProviderSync,
-    counts: LiveCounts,
+    session: _Session,
     response: SoccerwayResponse,
-    matches: dict[str, LiveMatch],
-    polled: dict[str, LiveTarget],
     changed: dict[str, dict[str, str]],
-    *,
-    include_unchanged: bool,
-) -> None:
-    """Retain the response, then offer each polled match's current state.
+    offered: set[str],
+) -> bool:
+    """Retain the response, then offer each changed or newly listed match's state.
 
-    A match the change feed did not touch is offered once a run, from its listing
-    row, without a source clock.
+    A match the change feed did not touch is offered from its listing row,
+    without a source clock. Returns False when nothing could be retained.
     """
+    counts = session.counts
     rows = []
-    for match_id in polled:
-        match = matches.get(match_id)
-        if match is None or (match_id not in changed and not include_unchanged):
+    for match_id in sorted(offered):
+        match = session.matches.get(match_id)
+        if match is None:
             continue
-        change = changed.get(match_id)
+        session.unretained.add(match_id)
         try:
-            row = live_observation(match, response.fetched_at, change)
+            row = live_observation(match, response.fetched_at, changed.get(match_id))
         except ValueError as failure:
             counts.errors[f"match:{match_id}"] = str(failure)[:300]
             continue
         if row is None:
             counts.held_finals += 1
             continue
-        if row.source_updated_at is not None:
-            lag = int((response.fetched_at - row.source_updated_at).total_seconds())
-            counts.max_change_lag_seconds = max(counts.max_change_lag_seconds or 0, lag)
+        if row.source_updated_at is not None and match_id in changed:
+            counts.change_lags.append(
+                int((response.fetched_at - row.source_updated_at).total_seconds())
+            )
         rows.append(row)
     if not rows:
-        return
+        return True
+    sync = session.sync
     try:
-        resource = "live-changes"
-        snapshot = sync._record_response(resource, response)
+        snapshot = sync._record_response("live-changes", response)
         sync.connection.commit()
-        offered = SyncCounts()
-        sync._ingest_observations(rows, snapshot, offered, create_missing=False)
+        ingested = SyncCounts()
+        sync._ingest_observations(rows, snapshot, ingested, create_missing=False)
         sync.connection.commit()
     except (Error, ValueError) as failure:
         sync.connection.rollback()
         counts.errors["ingest"] = (str(failure).splitlines() or [""])[0][:300]
+        return False
+    session.unretained -= {row.provider_match_id for row in rows}
+    counts.observations += ingested.inserted
+    counts.canonical_updates += ingested.updated
+    return True
+
+
+def _confirm(session: _Session, fetched_at: datetime, offered: set[str]) -> None:
+    """Record that each polled match's retained state is still current.
+
+    A successful change poll that names no change for a merged match confirms its
+    latest retained observation as of the poll, so freshness and failover see
+    Soccerway as current without storing an unchanged row again. A match whose
+    newest state was not retained is never confirmed.
+    """
+    sync = session.sync
+    current = sorted(
+        m
+        for m in session.polled
+        if m in session.matches and m not in offered and m not in session.unretained
+    )
+    if not current:
         return
-    counts.observations += offered.inserted
-    counts.canonical_updates += offered.updated
+    try:
+        cursor = sync.connection.execute(
+            """UPDATE football.product_provider_fixture_observations o
+               SET last_fetched_at=%s
+               FROM (SELECT DISTINCT ON (provider_match_id) observation_id
+                     FROM football.product_provider_fixture_observations
+                     WHERE provider_code=%s AND provider_match_id=ANY(%s)
+                     ORDER BY provider_match_id,observed_at DESC,observation_id DESC) latest
+               WHERE o.observation_id=latest.observation_id AND o.last_fetched_at<%s
+               RETURNING o.canonical_fixture_id""",
+            (fetched_at, PROVIDER, current, fetched_at),
+        )
+        fixtures = {str(row[0]) for row in cursor.fetchall() if row[0] is not None}
+        sync.connection.commit()
+    except Error as failure:
+        sync.connection.rollback()
+        session.counts.errors["confirm"] = (str(failure).splitlines() or [""])[0][:300]
+        return
+    session.counts.confirmed += len(fixtures)
+    session.counts.covered_fixtures |= fixtures

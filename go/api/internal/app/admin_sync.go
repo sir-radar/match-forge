@@ -614,10 +614,11 @@ const completeSyncRun = `UPDATE football.product_sync_runs
 	WHERE run_id = $1 AND worker_id = $1::text AND status = 'RUNNING'
 	  AND heartbeat_at >= clock_timestamp() - interval '2 minutes'`
 
-// startLiveDeadline stops a live-lane run that outlives LiveRunDeadline and
-// returns the function that disarms the deadline.
+// startLiveDeadline stops a FotMob or PitchAPI run that outlives LiveRunDeadline
+// and returns the function that disarms the deadline. A Soccerway live run is a
+// supervised session that bounds itself (#505), so the deadline does not apply.
 func (runner *CommandSyncRunner) startLiveDeadline(runID string, syncType SyncType, control *syncRunControl) func() {
-	if runner.LiveRunDeadline <= 0 || !liveSyncLane(syncType) {
+	if runner.LiveRunDeadline <= 0 || !liveSyncLane(syncType) || syncType == SyncSoccerwayLive {
 		return func() {}
 	}
 	deadline := time.AfterFunc(runner.LiveRunDeadline, func() {

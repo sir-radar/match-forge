@@ -64,8 +64,12 @@ from football.product.result_recovery import (
     summarize_recovery,
 )
 from football.product.result_recovery_audit import add_audit_arguments, run_audit
-from football.product.soccerway_live import run_soccerway_live
+from football.product.soccerway_live import DEFAULT_RUN_SECONDS as DEFAULT_LIVE_SECONDS
+from football.product.soccerway_live import LIVE_MODES, run_soccerway_live
+from football.product.soccerway_live import MAX_RUN_SECONDS as MAX_LIVE_SECONDS
 from football.product.soccerway_recovery import (
+    BACKFILL_REQUESTS_PER_HOUR,
+    BACKFILL_SECONDS,
     backfill_soccerway_history,
     recover_soccerway_results,
 )
@@ -164,25 +168,45 @@ def build_parser() -> argparse.ArgumentParser:
     )
     soccerway_backfill = commands.add_parser(
         "soccerway-backfill",
-        help="budgeted Soccerway historical backfill, independent of result recovery",
+        help="continuous Soccerway historical backfill and mapping repair, apart from recovery",
     )
     soccerway_backfill.add_argument(
-        "--max-requests",
+        "--requests-per-hour",
         type=int,
-        default=int(os.environ.get("MATCHFORGE_SOCCERWAY_BACKFILL_REQUESTS", "40")),
+        default=int(
+            os.environ.get(
+                "MATCHFORGE_SOCCERWAY_BACKFILL_REQUESTS_PER_HOUR", str(BACKFILL_REQUESTS_PER_HOUR)
+            )
+        ),
+        help="request ceiling; pacing adapts below it to throttling and slow pages",
+    )
+    soccerway_backfill.add_argument(
+        "--seconds",
+        type=float,
+        default=float(
+            os.environ.get("MATCHFORGE_SOCCERWAY_BACKFILL_SECONDS", str(BACKFILL_SECONDS))
+        ),
+        help="longest run; it ends earlier once nothing is due",
+    )
+    soccerway_backfill.add_argument(
+        "--max-requests", type=int, default=None, help="stop after this many requests"
     )
     soccerway_live = commands.add_parser(
-        "soccerway-live", help="tertiary live scores from Soccerway after FotMob and PitchAPI"
+        "soccerway-live",
+        help="one supervised Soccerway live session, a primary provider beside FotMob",
     )
     soccerway_live.add_argument(
         "--mode",
-        choices=("fallback", "all"),
-        default=os.environ.get("MATCHFORGE_SOCCERWAY_LIVE_MODE", "fallback"),
+        choices=LIVE_MODES,
+        default=os.environ.get("MATCHFORGE_SOCCERWAY_LIVE_MODE", "primary"),
     )
     soccerway_live.add_argument(
         "--seconds",
         type=float,
-        default=float(os.environ.get("MATCHFORGE_SOCCERWAY_LIVE_SECONDS", "90")),
+        default=float(
+            os.environ.get("MATCHFORGE_SOCCERWAY_LIVE_SECONDS", str(DEFAULT_LIVE_SECONDS))
+        ),
+        help="longest session; it ends earlier when no fixture needs Soccerway",
     )
     for soccerway_parser in (soccerway_backfill, soccerway_live):
         soccerway_parser.add_argument(
@@ -832,7 +856,7 @@ def _pitchapi_live_settings() -> dict[str, Any]:
     mode = os.environ.get("MATCHFORGE_PITCHAPI_LIVE_MODE", "fallback").strip()
     if mode not in {"fallback", "all"}:
         raise ValueError("MATCHFORGE_PITCHAPI_LIVE_MODE must be fallback or all")
-    fallback_after = int(os.environ.get("MATCHFORGE_PITCHAPI_LIVE_FALLBACK_AFTER_SECONDS", "240"))
+    fallback_after = int(os.environ.get("MATCHFORGE_PITCHAPI_LIVE_FALLBACK_AFTER_SECONDS", "150"))
     if not 60 <= fallback_after <= 3600:
         raise ValueError(
             "MATCHFORGE_PITCHAPI_LIVE_FALLBACK_AFTER_SECONDS must be between 60 and 3600"
@@ -999,6 +1023,8 @@ _DATA_OPERATIONS: dict[
 
 # Soccerway pages are fetched politely: at most one request every two seconds.
 SOCCERWAY_MIN_INTERVAL_SECONDS = 2.0
+# The backfill ceiling can never ask for more than that spacing allows.
+MAX_BACKFILL_REQUESTS_PER_HOUR = int(3600 / SOCCERWAY_MIN_INTERVAL_SECONDS)
 
 
 def _soccerway_sync(connection: psycopg.Connection[Any], data_root: Path) -> tuple[Any, Any]:
@@ -1016,23 +1042,34 @@ def _soccerway_sync(connection: psycopg.Connection[Any], data_root: Path) -> tup
 def _soccerway_backfill(
     connection: psycopg.Connection[Any], args: argparse.Namespace
 ) -> dict[str, object]:
-    """SOCCERWAY_BACKFILL: its own schedule, checkpoints and request budget (#492)."""
+    """SOCCERWAY_BACKFILL: continuous catch-up on its own lane and checkpoints (#505)."""
+    if not 1 <= args.requests_per_hour <= MAX_BACKFILL_REQUESTS_PER_HOUR:
+        raise ValueError(
+            "MATCHFORGE_SOCCERWAY_BACKFILL_REQUESTS_PER_HOUR must be between 1 and "
+            f"{MAX_BACKFILL_REQUESTS_PER_HOUR}"
+        )
     sync, client = _soccerway_sync(connection, args.data_root)
-    return backfill_soccerway_history(sync, client, max_requests=max(1, args.max_requests))
+    return backfill_soccerway_history(
+        sync,
+        client,
+        requests_per_hour=args.requests_per_hour,
+        seconds=max(1.0, min(args.seconds, 3500.0)),
+        max_requests=None if args.max_requests is None else max(1, args.max_requests),
+    )
 
 
 def _soccerway_live(
     connection: psycopg.Connection[Any], args: argparse.Namespace
 ) -> dict[str, object]:
-    """SOCCERWAY_LIVE: the third live provider, after FotMob and PitchAPI (#492)."""
+    """SOCCERWAY_LIVE: a primary live provider with continuous sessions (#505)."""
     sync, client = _soccerway_sync(connection, args.data_root)
-    fallback = os.environ.get("MATCHFORGE_SOCCERWAY_LIVE_FALLBACK_AFTER_SECONDS", "240")
+    fallback = os.environ.get("MATCHFORGE_SOCCERWAY_LIVE_FALLBACK_AFTER_SECONDS", "150")
     return run_soccerway_live(
         sync,
         client,
         mode=args.mode,
         fallback_after=timedelta(seconds=int(fallback)),
-        seconds=max(0.0, min(args.seconds, 100.0)),
+        seconds=max(0.0, min(args.seconds, float(MAX_LIVE_SECONDS))),
     )
 
 

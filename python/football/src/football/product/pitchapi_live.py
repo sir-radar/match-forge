@@ -42,12 +42,14 @@ LIVE_WINDOW_BEFORE_KICKOFF = timedelta(minutes=5)
 LIVE_WINDOW_AFTER_KICKOFF = timedelta(minutes=150)
 DEFAULT_LIVE_MAX_MATCHES = 20
 _OPEN_STATUSES = ("SCHEDULED", "LIVE", "HALF_TIME", "SUSPENDED", "INTERRUPTED")
-# FotMob is primary. In fallback mode PitchAPI polls a match only when FotMob is not
-# bound to it, its last fetch is older than this, or it has not reported play some
-# minutes after kickoff. Measured on 16 November: FotMob's median gap between runs
-# was 111 s (p95 493 s), so the default is two 2-minute sync intervals.
+# FotMob and Soccerway are primary (#505). In fallback mode PitchAPI polls a match
+# only when neither is bound to it, the freshest one's last fetch is older than
+# this, or it has not reported play some minutes after kickoff. Measured on 16
+# November, FotMob's median gap between runs was 111 s (p95 493 s); a Soccerway
+# session confirms each match every 15 s. 150 s is more than one 2-minute FotMob
+# cycle and ten missed Soccerway polls (240 s before Soccerway was primary).
 LIVE_MODES = ("fallback", "all")
-DEFAULT_FALLBACK_AFTER = timedelta(seconds=240)
+DEFAULT_FALLBACK_AFTER = timedelta(seconds=150)
 FOTMOB_START_GRACE = timedelta(minutes=3)
 _PLAYING = ("LIVE", "HALF_TIME", "SUSPENDED", "INTERRUPTED", "FINISHED")
 
@@ -144,8 +146,8 @@ class PitchApiLivePollMixin:
         The latest observation of each PitchAPI match must carry the binding, the
         fixture must be verified and not a resolved duplicate member, and no other
         PitchAPI match may be bound to the same fixture. Each target carries the
-        reason FotMob does not cover it now (unbound, stale, or not yet reporting play
-        after kickoff), or None. Matches FotMob does not cover come first, then least
+        reason neither FotMob nor Soccerway covers it now (unbound, stale, or not yet
+        reporting play after kickoff), or None. Uncovered matches come first, then least
         recently polled.
         """
         rows = self.connection.execute(
@@ -163,20 +165,23 @@ class PitchApiLivePollMixin:
                       b.provider_competition_name, b.provider_home_team_id,
                       b.provider_home_team_name, b.provider_away_team_id,
                       b.provider_away_team_name, b.kickoff_at,
-                      CASE WHEN fotmob.last_fetched_at IS NULL THEN 'FOTMOB_UNBOUND'
-                           WHEN fotmob.last_fetched_at < %(stale_before)s THEN 'FOTMOB_STALE'
+                      CASE WHEN primary_live.last_fetched_at IS NULL THEN 'PRIMARY_UNBOUND'
+                           WHEN primary_live.last_fetched_at < %(stale_before)s
+                           THEN 'PRIMARY_STALE'
                            WHEN f.kickoff_at <= %(started_before)s
-                            AND NOT fotmob.status = ANY(%(playing)s)
-                           THEN 'FOTMOB_NOT_PLAYING_AFTER_KICKOFF'
+                            AND NOT primary_live.status = ANY(%(playing)s)
+                           THEN 'PRIMARY_NOT_PLAYING_AFTER_KICKOFF'
                       END AS fallback_reason
                FROM bound b
                JOIN football.product_effective_fixtures f ON f.fixture_id = b.canonical_fixture_id
                LEFT JOIN LATERAL (
+                   -- The freshest primary provider (FotMob or Soccerway) covers it.
                    SELECT o.last_fetched_at, o.canonical_status AS status
                    FROM football.product_provider_fixture_observations o
-                   WHERE o.provider_code = 'fotmob' AND o.canonical_fixture_id = f.fixture_id
+                   WHERE o.provider_code IN ('fotmob', 'soccerway')
+                     AND o.canonical_fixture_id = f.fixture_id
                    ORDER BY o.last_fetched_at DESC, o.observed_at DESC LIMIT 1
-               ) fotmob ON true
+               ) primary_live ON true
                LEFT JOIN football.product_provider_refresh_state r
                  ON r.provider_code = 'pitchapi'
                 AND r.resource_name = 'live-' || b.provider_match_id

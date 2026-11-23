@@ -335,35 +335,40 @@
       "requirement": "optional",
       "services": [
         "workers"
-      ]
+      ],
+      "format": "enum",
+      "values": [
+        "primary",
+        "fallback"
+      ],
+      "description": "primary (default) polls every verified mapped open fixture; fallback only those FotMob and PitchAPI do not cover (#505)."
     },
     "MATCHFORGE_SOCCERWAY_LIVE_SECONDS": {
       "scope": "runtime",
       "requirement": "optional",
       "services": [
         "workers"
-      ]
+      ],
+      "format": "integer",
+      "description": "Longest supervised live session in seconds (default 3300, at most 3600)."
     },
     "MATCHFORGE_SOCCERWAY_LIVE_FALLBACK_AFTER_SECONDS": {
       "scope": "runtime",
       "requirement": "optional",
       "services": [
         "workers"
-      ]
+      ],
+      "format": "integer",
+      "description": "Fallback mode only: FotMob/PitchAPI staleness that makes Soccerway poll a match (default 150)."
     },
     "MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL": {
       "scope": "runtime",
       "requirement": "optional",
       "services": [
         "api"
-      ]
-    },
-    "MATCHFORGE_SOCCERWAY_BACKFILL_REQUESTS": {
-      "scope": "runtime",
-      "requirement": "optional",
-      "services": [
-        "workers"
-      ]
+      ],
+      "format": "schedule",
+      "description": "How often a backfill run may start (default 10m); 0 turns it off."
     },
     "MATCHFORGE_FOTMOB_ENABLED": {
       "scope": "runtime",
@@ -789,6 +794,24 @@
       ],
       "format": "duration",
       "minimum_seconds": 1e-06
+    },
+    "MATCHFORGE_SOCCERWAY_BACKFILL_REQUESTS_PER_HOUR": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "workers"
+      ],
+      "format": "integer",
+      "description": "Backfill request ceiling per hour (default 900, at most 1800)."
+    },
+    "MATCHFORGE_SOCCERWAY_BACKFILL_SECONDS": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "workers"
+      ],
+      "format": "integer",
+      "description": "Longest backfill run in seconds (default 3000)."
     }
   },
   "provided_by_release": [

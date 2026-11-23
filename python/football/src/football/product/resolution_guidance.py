@@ -53,6 +53,15 @@ EFFECTS = {
 
 # Specific reasons first; anything else is humanized from the stable code.
 PROBLEMS = {
+    "NO_CANDIDATE_COMPETITION": "No verified fixture shares a kickoff and a team with this "
+    "provider competition yet.",
+    "TOO_FEW_ALIGNED_FIXTURES": "Too few of this provider competition's fixtures align with "
+    "verified fixtures to prove its identity.",
+    "CONFLICTING_SCHEDULE_EVIDENCE": "Too many of this provider competition's fixtures "
+    "contradict the candidate's verified schedule.",
+    "AMBIGUOUS_COMPETITION": "The schedule aligns with more than one MatchForge competition.",
+    "COMPETITION_ALREADY_MAPPED_ELSEWHERE": "The schedule aligns with a competition other than "
+    "the one this provider competition is already mapped to.",
     "RETAINED_SOURCE_EVIDENCE_REQUIRED": "The provider's retained source does not prove this "
     "mapping yet.",
     "ADMISSION_OR_REVIEW_EVIDENCE_REQUIRED": "No admission or review has verified this mapping.",
@@ -186,6 +195,13 @@ def item_summary(view: str, item: dict[str, Any]) -> dict[str, str]:
             "CONTEXTUAL_MATCH": "Confirm suggested fixture",
         }.get(str(status), "Check association")
         return {"problem": humanize(reason), "next_step": step}
+    if kind == "provider_competition":
+        step = (
+            "Review conflicting schedules"
+            if status == "CONTRADICTORY"
+            else "Wait for more fixtures"
+        )
+        return {"problem": humanize(reason), "next_step": step}
     if kind == "fixture":
         native = str(item.get("case_key", "")).startswith("fixture:")
         step = (
@@ -243,6 +259,7 @@ def review_actions() -> list[dict[str, Any]]:
 
 def case_guidance(kind: str, detail: dict[str, Any]) -> dict[str, Any]:
     builder = {
+        "provider_competition": alignment_guidance,
         "team": mapping_guidance,
         "competition": mapping_guidance,
         "fixture": native_fixture_guidance,
@@ -626,6 +643,33 @@ def file_guidance(kind: str, detail: dict[str, Any]) -> dict[str, Any]:
         "blockers": [] if passed else [humanize((detail.get("verification") or {}).get("reason"))],
         "actions": actions,
         "recommend": "VERIFY" if passed else "RECOVER" if files else "REQUEST_EVIDENCE",
+    }
+
+
+def alignment_guidance(kind: str, detail: dict[str, Any]) -> dict[str, Any]:
+    """Why a proposed provider competition is not mapped, and what would prove it."""
+    conflicting = detail.get("status") == "CONTRADICTORY"
+    evidence = detail.get("evidence") or {}
+    missing = (
+        ["One MatchForge competition whose verified schedule this competition agrees with"]
+        if conflicting
+        else [
+            f"At least {evidence.get('min_competition_fixtures', 5)} fixtures aligned on kickoff, "
+            "orientation and opponent with verified fixtures"
+        ]
+    )
+    return {
+        "problem": humanize(detail.get("reason")),
+        "owner": "Schedule corroboration",
+        "missing_evidence": missing,
+        "auto_recoverable": not conflicting,
+        "expected_impact": "Every Soccerway backfill run rechecks it against retained evidence; "
+        "a proven alignment is admitted and its retained finals are applied.",
+        "downstream": "Names only proposed this competition; nothing is mapped or settled until "
+        "schedules prove it.",
+        "blockers": [humanize(detail.get("reason"))],
+        "actions": [],
+        "recommend": None,
     }
 
 

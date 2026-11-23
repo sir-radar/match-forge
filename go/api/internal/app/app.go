@@ -251,7 +251,7 @@ func (application *App) runOperationalSyncSchedule(ctx context.Context) {
 		types = append(types, SyncFotMob)
 	}
 	if application.config.SoccerwayLiveEnabled {
-		// Tertiary: it polls only matches the preferred providers do not cover.
+		// Primary beside FotMob; a session already running makes this start a no-op.
 		types = append(types, SyncSoccerwayLive)
 	}
 	if _, hasRegistry := application.syncRunner.(*CommandSyncRunner); len(types) == 0 && !hasRegistry {

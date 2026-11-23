@@ -11,7 +11,7 @@ const SYNC_TYPE_LABELS: Record<SyncType, string> = {
   EXTERNAL_PREDICTION_SETTLEMENT: "Prediction settlement", ALL_DATA: "Full data sync", FOTMOB_SYNC: "FotMob fixtures and scores",
   PITCHAPI_SYNC: "PitchAPI fixtures and scores", MANUAL_BACKUP: "Manual backup", STORAGE_LIFECYCLE: "Storage lifecycle",
   RESULT_RECOVERY: "Result recovery", RIVALRY_MAINTENANCE: "Rivalry maintenance", OFFICIAL_SOURCES: "Official sources",
-  SOCCERWAY_LIVE: "Soccerway live scores (third)", SOCCERWAY_BACKFILL: "Soccerway historical backfill",
+  SOCCERWAY_LIVE: "Soccerway live scores (primary)", SOCCERWAY_BACKFILL: "Soccerway historical backfill",
 };
 
 const OFFICIAL_OPERATIONS: Record<string, string> = {
