@@ -322,3 +322,25 @@ it("shows activated operations awaiting the worker and the worker's lifecycle", 
   expect(screen.getByText(/Operation worker: backing off after a failure, checked .* with status 3\. Next run/)).toBeVisible();
   expect(() => parseReleaseView({ ...view(), active_operations: [operation], operation_worker: { ...worker, worker: "HUNG" } })).toThrow("Invalid operation worker status");
 });
+
+it("shows a command operation's job, ledger stages, before/after gaps and issue evidence", () => {
+  const operation = {
+    id: "historical-recovery-486", handler: "historical-recovery@1", classification: "AUTOMATIC",
+    purpose: "Finish the comprehensive historical recovery", environment: "operating", database: "football",
+    source_pr: 488, merge_sha: next, depends_on: [], status: "WAITING_FOR_EXECUTOR", issues: [486, 471],
+    ledger_kind: "COMPREHENSIVE_HISTORY_471", launches: 0,
+    executor: { backend_pid: 746601, application: "", since: "2026-11-22T16:51:49Z" },
+    stages: { PLAN: { status: "COMPLETED" }, RESULT_RECOVERY: { status: "RUNNING" } },
+    measurements: { overdue_unresolved: { before: 40, after: null } },
+    issue_reports: { "486": { report: "COMPLETED-abc", url: "https://github.com/o/r/issues/486#c1" } },
+  };
+  const { source } = fakeSource();
+  render(<ReleaseAdmin initial={parseReleaseView({ ...view(), active_operations: [operation] })} createSource={() => source} />);
+  expect(screen.getByText(/Finish the comprehensive historical recovery · Following another executor/)).toBeVisible();
+  expect(screen.getByText("PLAN COMPLETED · RESULT_RECOVERY RUNNING")).toBeInTheDocument();
+  expect(screen.getByText(/Database backend 746601/)).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "#486" })).toHaveAttribute("href", "https://github.com/o/r/issues/486#c1");
+  expect(screen.getByText(/#471 \(not posted yet\)/)).toBeInTheDocument();
+  expect(() => parseReleaseView({ ...view(), active_operations: [{ ...operation, measurements: { x: { before: "1", after: 2 } } }] }))
+    .toThrow("Invalid release operations");
+});

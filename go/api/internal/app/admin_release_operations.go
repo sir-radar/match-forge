@@ -26,6 +26,43 @@ type ReleaseOperationDefinition struct {
 	VerificationRequirement string   `json:"verification_requirement,omitempty"`
 	RecoveryInstructions    string   `json:"recovery_instructions,omitempty"`
 	DependsOn               []string `json:"depends_on"`
+	// Issues receive the operation's evidence as one comment per outcome.
+	Issues []int `json:"issues,omitempty"`
+}
+
+// ReleaseOperationJob is a detached command job a command handler started.
+type ReleaseOperationJob struct {
+	JobID      string `json:"job_id"`
+	PID        int    `json:"pid"`
+	StartedAt  string `json:"started_at"`
+	ReleaseSHA string `json:"release_sha"`
+	Log        string `json:"log,omitempty"`
+	ExitCode   *int   `json:"exit_code,omitempty"`
+	FinishedAt string `json:"finished_at,omitempty"`
+}
+
+// ReleaseOperationStage is one run-ledger stage; summaries stay in the evidence file.
+type ReleaseOperationStage struct {
+	Status     string `json:"status"`
+	StartedAt  string `json:"started_at,omitempty"`
+	FinishedAt string `json:"finished_at,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+type ReleaseOperationMeasurement struct {
+	Before *int `json:"before"`
+	After  *int `json:"after"`
+}
+
+type ReleaseOperationExecutor struct {
+	BackendPID  int    `json:"backend_pid"`
+	Application string `json:"application"`
+	Since       string `json:"since"`
+}
+
+type ReleaseOperationIssueReport struct {
+	Report string `json:"report"`
+	URL    string `json:"url,omitempty"`
 }
 
 type ReleaseOperationProgress struct {
@@ -49,7 +86,17 @@ type ReleaseOperationProgress struct {
 	Approval          string `json:"approval_reference,omitempty"`
 	DeclarationHash   string `json:"declaration_sha256,omitempty"`
 	Verification      string `json:"verification,omitempty"`
-	Backup            *struct {
+	// Command handlers: the ledger run they complete and the job that drives it.
+	LedgerKind       string                                 `json:"ledger_kind,omitempty"`
+	Job              *ReleaseOperationJob                   `json:"job,omitempty"`
+	LastJob          *ReleaseOperationJob                   `json:"last_job,omitempty"`
+	Launches         *int                                   `json:"launches,omitempty"`
+	Executor         *ReleaseOperationExecutor              `json:"executor,omitempty"`
+	Stages           map[string]ReleaseOperationStage       `json:"stages,omitempty"`
+	Measurements     map[string]ReleaseOperationMeasurement `json:"measurements,omitempty"`
+	IssueReports     map[string]ReleaseOperationIssueReport `json:"issue_reports,omitempty"`
+	IssueReportError string                                 `json:"issue_report_error,omitempty"`
+	Backup           *struct {
 		SnapshotID string `json:"snapshot_id"`
 		SHA256     string `json:"sha256"`
 		VerifiedAt string `json:"verified_at"`

@@ -34,7 +34,7 @@ type IncludedMerge = { sha: string; pull_request: ReleasePull; ci_workflow: Rele
 const OPERATION_LABELS = {
   NOT_REQUIRED: "Not required", PENDING: "Pending", WAITING_FOR_PREREQUISITES: "Waiting for prerequisites",
   AWAITING_WORKER: "Awaiting the operation worker", WAITING_FOR_CUTOVER: "Waiting for release cutover",
-  WAITING_FOR_RESOURCES: "Waiting for an idle host",
+  WAITING_FOR_RESOURCES: "Waiting for an idle host", WAITING_FOR_EXECUTOR: "Following another executor",
   WAITING_FOR_APPROVAL: "Waiting for owner approval", RUNNING: "Running", RETRY_SCHEDULED: "Retry scheduled",
   COMPLETED: "Completed", FAILED: "Failed", BLOCKED: "Blocked", CANCELLED: "Cancelled", SUPERSEDED: "Superseded",
 } as const;
@@ -48,6 +48,16 @@ export type ReleaseOperation = {
   reason?: string; retry_attempts?: number; retry_token?: string; next_attempt_at?: string;
   approval_reference?: string; declaration_sha256?: string; verification?: string;
   backup_evidence?: { snapshot_id: string; sha256: string; verified_at: string; restore: string };
+  issues?: number[]; ledger_kind?: string; launches?: number; issue_report_error?: string;
+  job?: OperationJob; last_job?: OperationJob;
+  executor?: { backend_pid: number; application: string; since: string };
+  stages?: Record<string, { status: string; started_at?: string; finished_at?: string; error?: string }>;
+  measurements?: Record<string, { before: number | null; after: number | null }>;
+  issue_reports?: Record<string, { report: string; url?: string }>;
+};
+type OperationJob = {
+  job_id: string; pid: number; started_at: string; release_sha: string; log?: string;
+  exit_code?: number | null; finished_at?: string;
 };
 export const operationLabel = (status: ReleaseOperation["status"]) => OPERATION_LABELS[status];
 
@@ -223,7 +233,35 @@ function isReleaseOperation(value: unknown): boolean {
     value.depends_on.every((dependency) => typeof dependency === "string") &&
     ["processed", "changed", "remaining", "retry_attempts", "verified_decisions"].every((field) =>
       value[field] === undefined || typeof value[field] === "number" && Number.isSafeInteger(value[field]) && value[field] >= 0) &&
-    (value.backup_evidence === undefined || validOperationBackup(value.backup_evidence));
+    (value.backup_evidence === undefined || validOperationBackup(value.backup_evidence)) &&
+    validCommandEvidence(value);
+}
+
+const nullableCount = (value: unknown) => value === null || typeof value === "number" && Number.isSafeInteger(value);
+
+function validJob(job: unknown): boolean {
+  return job === undefined || isObject(job) && ["job_id", "started_at", "release_sha"].every((field) =>
+    typeof job[field] === "string") && typeof job.pid === "number" && isOptionalString(job.log) &&
+    isOptionalString(job.finished_at) && (job.exit_code === undefined || nullableCount(job.exit_code));
+}
+
+function validRecord(value: unknown, entry: (item: Record<string, unknown>) => boolean): boolean {
+  return value === undefined || isObject(value) && Object.values(value).every((item) => isObject(item) && entry(item));
+}
+
+// Command handlers' job, ledger stages, before/after measurements and issue evidence.
+function validCommandEvidence(value: Record<string, unknown>): boolean {
+  const { executor, issues } = value;
+  return (issues === undefined || Array.isArray(issues) && issues.every(positiveNumber)) &&
+    isOptionalString(value.ledger_kind) && isOptionalString(value.issue_report_error) &&
+    (value.launches === undefined || nullableCount(value.launches)) &&
+    validJob(value.job) && validJob(value.last_job) &&
+    (executor === undefined || isObject(executor) && typeof executor.backend_pid === "number" &&
+      typeof executor.application === "string" && typeof executor.since === "string") &&
+    validRecord(value.stages, (stage) => typeof stage.status === "string" &&
+      ["started_at", "finished_at", "error"].every((field) => isOptionalString(stage[field]))) &&
+    validRecord(value.measurements, (item) => nullableCount(item.before) && nullableCount(item.after)) &&
+    validRecord(value.issue_reports, (item) => typeof item.report === "string" && isOptionalString(item.url));
 }
 
 function validOperationBackup(backup: unknown): boolean {

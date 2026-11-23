@@ -81,3 +81,32 @@ func TestReleaseOperationRetryIsCommitScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A command operation's evidence passes through; stage summaries stay in the evidence file.
+func TestReleaseOperationProjectsCommandEvidence(t *testing.T) {
+	const raw = `{"running":{"sha":"a","verified":true},"releases":[],
+	"operations":{"h":{"id":"h","handler":"historical-recovery@1","source_pr":488,"issues":[486,471]}},
+	"operation_progress":{"h":{"status":"RUNNING","ledger_kind":"COMPREHENSIVE_HISTORY_471",
+	"job":{"job_id":"j","pid":7,"started_at":"t","release_sha":"a","exit_file":"/secret/path"},
+	"stages":{"PLAN":{"status":"COMPLETED","summary":{"large":true}}},
+	"measurements":{"overdue":{"before":40,"after":null}},
+	"issue_reports":{"486":{"report":"COMPLETED-1","url":"https://x"}}}}}`
+	view := projectReleases([]byte(raw), "a", time.Now())
+	if len(view.ActiveOperations) != 1 {
+		t.Fatalf("missing operation: %+v", view.ActiveOperations)
+	}
+	encoded, err := json.Marshal(view.ActiveOperations[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(encoded)
+	for _, want := range []string{`"issues":[486,471]`, `"pid":7`, `"PLAN":{"status":"COMPLETED"}`,
+		`"overdue":{"before":40,"after":null}`, `"url":"https://x"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("projection lacks %s: %s", want, body)
+		}
+	}
+	if strings.Contains(body, "summary") || strings.Contains(body, "/secret/path") {
+		t.Errorf("projection exposes internal evidence: %s", body)
+	}
+}
