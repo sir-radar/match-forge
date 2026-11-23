@@ -38,6 +38,7 @@ from football.providers.fotmob import (
 from football.providers.pitchapi import (
     PitchApiResponse,
 )
+from football.providers.soccerway import SoccerwayResponse
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 from football.storage.raw import ImmutableFileStore
 
@@ -50,11 +51,15 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
         provider_id = stable_id("provider", self.provider_code)
         snapshot_id = stable_id("source-snapshot", self.provider_code, resource_name, digest)
         resource_id = stable_id("source-resource", snapshot_id, resource_name)
+        # Soccerway page and list-feed bytes are kept as served, under their media type.
+        text = isinstance(response, SoccerwayResponse)
+        media_type = response.content_type if text else "application/json"
+        suffix = ".txt" if text else ".json"
         relative = (
             Path("operational")
             / self.provider_code
             / response.fetched_at.strftime("%Y/%m/%d")
-            / f"{digest}.json"
+            / f"{digest}{suffix}"
         )
         ImmutableFileStore(self.data_root).publish(str(relative), response.raw)
         with self.connection.cursor() as cursor:
@@ -88,7 +93,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                 INSERT INTO football.source_resources (
                     id, source_snapshot_id, provider_path, sha256, size_bytes,
                     media_type, parse_status, validation_status, acquired_at
-                ) VALUES (%s, %s, %s, %s, %s, 'application/json', 'parsed', 'valid', %s)
+                ) VALUES (%s, %s, %s, %s, %s, %s, 'parsed', 'valid', %s)
                 ON CONFLICT (source_snapshot_id, provider_path) DO NOTHING
                 """,
                 (
@@ -97,6 +102,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                     resource_name,
                     digest,
                     len(response.raw),
+                    media_type,
                     response.fetched_at,
                 ),
             )

@@ -1,0 +1,588 @@
+"""Admit a provider's competition and teams when its schedule aligns with verified fixtures.
+
+Names only propose candidates. A provider team is accepted as a canonical team
+only when its own fixtures and the canonical team's verified fixtures agree on
+kickoff, orientation and opponent at least ``MIN_TEAM_FIXTURES`` times inside one
+canonical competition, no other team claims either side, and no aligned kickoff
+contradicts it. The competition is accepted only when at least
+``MIN_COMPETITION_FIXTURES`` fixtures align with both teams accepted, no more than
+``MAX_CONFLICT_SHARE`` of the provider fixtures that touch that competition carry
+conflicting evidence, and exactly one canonical competition qualifies. Women's,
+youth and reserve teams must carry the same marker on both sides.
+
+In an admitted competition, a final the provider shows played on another date
+than MatchForge's unfinished fixture moves that fixture's kickoff
+(``rescheduled``) when the pairing is unique on both sides within the revised
+kickoff window; the move is an ``AUTO_ACCEPTED`` schedule revision.
+
+Accepted fixtures are written through the operational sync's existing mapping
+owner as ``explicit_crosswalk`` mappings with an ``AUTO_ACCEPTED`` decision whose
+evidence names this rule; identity admission verifies the retained bytes and that
+decision before the mapping is trusted. Results then follow the ordinary
+qualification, precedence and settlement path.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter, defaultdict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+from psycopg import Error
+
+from football.product.domain import normalize_team_name
+from football.product.fixture_schedule import SCHEDULE_REVISION
+from football.product.identity_admission import SCHEDULE_CORROBORATION, admit_provider_mappings
+from football.product.operational_identity import REVISED_KICKOFF_WINDOW
+from football.providers.pitchapi import PitchApiFixture
+from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
+
+if TYPE_CHECKING:
+    from football.product.operational_provider_sync import OperationalProviderSync
+    from football.product.operational_support import SyncCounts
+
+PAIR_WINDOW = timedelta(minutes=15)
+MIN_TEAM_FIXTURES = 3
+MIN_COMPETITION_FIXTURES = 5
+MAX_CONFLICT_SHARE = 0.2
+_WOMEN = re.compile(r"\b(w|women|womens|ladies|feminin[oa]?|femenin[oa]?|frauen|damen|dames)\b")
+_YOUTH = re.compile(r"\bu ?(1[3-9]|2[0-3])\b|\b(youth|juniors?|juvenil)\b")
+_RESERVE = re.compile(r"\b(b|c|ii|iii|reserves?|jong)\b")
+
+
+@dataclass(frozen=True, slots=True)
+class Observed:
+    """The newest retained provider observation of one native match."""
+
+    match: str
+    home: str
+    home_name: str
+    away: str
+    away_name: str
+    kickoff: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Canonical:
+    fixture_id: UUID
+    competition_id: UUID
+    home: UUID
+    home_names: frozenset[str]
+    away: UUID
+    away_names: frozenset[str]
+    kickoff: datetime
+
+
+@dataclass(slots=True)
+class Alignment:
+    competition_id: UUID | None
+    teams: dict[str, UUID] = field(default_factory=dict)
+    fixtures: list[tuple[Observed, Canonical]] = field(default_factory=list)
+    reason: str = "NO_CANDIDATE_COMPETITION"
+    evidence: dict[str, Any] = field(default_factory=dict)
+
+
+def category(name: str) -> frozenset[str]:
+    """Women's, youth and reserve markers a team name carries."""
+    text = re.sub(r"[^a-z0-9]+", " ", name.casefold())
+    return frozenset(
+        marker
+        for marker, pattern in (("women", _WOMEN), ("youth", _YOUTH), ("reserve", _RESERVE))
+        if pattern.search(text)
+    )
+
+
+def align(
+    observed: Sequence[Observed],
+    canonical: Sequence[Canonical],
+    trusted: Mapping[str, UUID],
+    *,
+    names: Mapping[UUID, str],
+) -> Alignment:
+    """Align one provider competition's matches with verified canonical fixtures.
+
+    ``trusted`` holds provider teams already admitted to a canonical team; such a
+    team can only align with that team. ``names`` gives each canonical team's
+    display name for the category check.
+    """
+    by_competition: dict[UUID, list[tuple[Observed, Canonical]]] = defaultdict(list)
+    for row, fixture in _seeds(observed, canonical, trusted):
+        by_competition[fixture.competition_id].append((row, fixture))
+    results = [
+        _align_competition(competition, pairs, trusted, names)
+        for competition, pairs in sorted(by_competition.items(), key=lambda item: str(item[0]))
+    ]
+    qualified = [result for result in results if result.reason == "ALIGNED"]
+    if len(qualified) == 1:
+        return qualified[0]
+    if qualified:
+        return Alignment(
+            None,
+            reason="AMBIGUOUS_COMPETITION",
+            evidence={"competitions": sorted(str(r.competition_id) for r in qualified)},
+        )
+    best = max(results, key=lambda r: len(r.fixtures), default=None)
+    return best if best is not None else Alignment(None)
+
+
+def _seeds(
+    observed: Sequence[Observed], canonical: Sequence[Canonical], trusted: Mapping[str, UUID]
+) -> list[tuple[Observed, Canonical]]:
+    """Pairs at the same kickoff whose home or away side is named alike (or admitted)."""
+    by_minute: dict[int, list[Canonical]] = defaultdict(list)
+    for fixture in canonical:
+        by_minute[int(fixture.kickoff.timestamp()) // 60].append(fixture)
+    window = int(PAIR_WINDOW.total_seconds()) // 60
+
+    def named(provider: str, name: str, team: UUID, aliases: frozenset[str]) -> bool:
+        if provider in trusted:
+            return trusted[provider] == team
+        return normalize_team_name(name) in aliases
+
+    seeds = []
+    for row in observed:
+        minute = int(row.kickoff.timestamp()) // 60
+        for offset in range(-window, window + 1):
+            for fixture in by_minute.get(minute + offset, []):
+                if named(row.home, row.home_name, fixture.home, fixture.home_names) or named(
+                    row.away, row.away_name, fixture.away, fixture.away_names
+                ):
+                    seeds.append((row, fixture))
+    return seeds
+
+
+def _align_competition(
+    competition: UUID,
+    pairs: Sequence[tuple[Observed, Canonical]],
+    trusted: Mapping[str, UUID],
+    names: Mapping[UUID, str],
+) -> Alignment:
+    votes: dict[str, Counter[UUID]] = defaultdict(Counter)
+    claims: dict[UUID, set[str]] = defaultdict(set)
+    provider_names: dict[str, str] = {}
+    for row, fixture in pairs:
+        for provider, name, team in (
+            (row.home, row.home_name, fixture.home),
+            (row.away, row.away_name, fixture.away),
+        ):
+            votes[provider][team] += 1
+            claims[team].add(provider)
+            provider_names[provider] = name
+    teams = {
+        provider: next(iter(counter))
+        for provider, counter in votes.items()
+        if len(counter) == 1
+        and next(iter(counter.values())) >= MIN_TEAM_FIXTURES
+        and claims[next(iter(counter))] == {provider}
+        and trusted.get(provider, next(iter(counter))) == next(iter(counter))
+        and category(provider_names[provider]) == category(names.get(next(iter(counter)), ""))
+    }
+    # A kickoff where an accepted team meets anyone other than the accepted opponent
+    # (or with the sides reversed) contradicts the alignment; both teams drop out.
+    contradicted: set[str] = set()
+    for row, fixture in pairs:
+        home, away = teams.get(row.home), teams.get(row.away)
+        if (
+            home is not None
+            and away is not None
+            and (home, away) != (fixture.home, fixture.away)
+            and {home, away} & {fixture.home, fixture.away}
+        ):
+            contradicted |= {row.home, row.away}
+    for provider in contradicted:
+        teams.pop(provider, None)
+    matched = [
+        (row, fixture)
+        for row, fixture in pairs
+        if (teams.get(row.home), teams.get(row.away)) == (fixture.home, fixture.away)
+    ]
+    # A match or fixture paired more than once (a duplicate on either side) is
+    # never aligned; it stays for the existing identity review.
+    rows_seen = Counter(row.match for row, _ in matched)
+    fixtures_seen = Counter(fixture.fixture_id for _, fixture in matched)
+    aligned = [
+        (row, fixture)
+        for row, fixture in matched
+        if rows_seen[row.match] == 1 and fixtures_seen[fixture.fixture_id] == 1
+    ]
+    # A provider team whose fixtures align with several canonical teams that no
+    # other provider team claims exposes canonical duplicates (an unmerged team),
+    # not a contradiction: it is never mapped and is not held against the others.
+    split = {
+        provider
+        for provider, counter in votes.items()
+        if len(counter) > 1
+        and all(claims[team] == {provider} for team in counter)
+        and len({category(names.get(team, "")) for team in counter}) == 1
+    }
+    # Evidence against the alignment: a team voting for several canonical teams,
+    # a canonical team claimed by several provider teams, a contradicted kickoff,
+    # a disagreeing earlier admission or a women's/youth/reserve mismatch. A team
+    # with too few fixtures is merely unproven and stays neutral.
+    conflicted = contradicted | {
+        provider
+        for provider, counter in votes.items()
+        if provider not in split
+        and (
+            len(counter) > 1
+            or any(claims[team] != {provider} for team in counter)
+            or trusted.get(provider, next(iter(counter))) != next(iter(counter))
+            or category(provider_names[provider]) != category(names.get(next(iter(counter)), ""))
+        )
+    }
+    touched = {row.match for row, _ in pairs}
+    conflicts = {row.match for row, _ in pairs if {row.home, row.away} & conflicted}
+    conflict_share = len(conflicts) / len(touched) if touched else 1.0
+    evidence = {
+        "rule": SCHEDULE_CORROBORATION,
+        "canonical_competition_id": str(competition),
+        "aligned_fixtures": len(aligned),
+        "provider_fixtures_touching_competition": len(touched),
+        "conflicting_fixtures": len(conflicts),
+        "conflict_share": round(conflict_share, 4),
+        "accepted_teams": len(teams),
+        "duplicate_pairs": len(matched) - len(aligned),
+        "canonical_duplicate_teams": sorted(split),
+        "conflicting_teams": sorted(conflicted),
+        "min_team_fixtures": MIN_TEAM_FIXTURES,
+        "min_competition_fixtures": MIN_COMPETITION_FIXTURES,
+        "max_conflict_share": MAX_CONFLICT_SHARE,
+        "pair_window_seconds": int(PAIR_WINDOW.total_seconds()),
+    }
+    if len(aligned) < MIN_COMPETITION_FIXTURES:
+        reason = "TOO_FEW_ALIGNED_FIXTURES"
+    elif conflict_share > MAX_CONFLICT_SHARE:
+        reason = "CONFLICTING_SCHEDULE_EVIDENCE"
+    else:
+        reason = "ALIGNED"
+    return Alignment(
+        competition if reason == "ALIGNED" else None,
+        teams if reason == "ALIGNED" else {},
+        sorted(aligned, key=lambda pair: (pair[0].kickoff, pair[0].match)),
+        reason,
+        evidence,
+    )
+
+
+def rescheduled(
+    observed: Sequence[Observed],
+    finals: set[str],
+    canonical: Sequence[tuple[Canonical, bool]],
+    teams: Mapping[str, UUID],
+    aligned: set[str],
+) -> list[tuple[Observed, Canonical]]:
+    """Admitted teams' finals played on another date than MatchForge's fixture.
+
+    ``canonical`` holds the admitted competition's verified fixtures with whether
+    each is finished. A provider final moves an unfinished fixture's kickoff only
+    when, within ``REVISED_KICKOFF_WINDOW``, the ordered pair is unique on both
+    sides and MatchForge has no finished copy of it.
+    """
+    moves: list[tuple[Observed, Canonical]] = []
+    for row in observed:
+        home, away = teams.get(row.home), teams.get(row.away)
+        if row.match in aligned or row.match not in finals or home is None or away is None:
+            continue
+        near = [
+            (fixture, finished)
+            for fixture, finished in canonical
+            if (fixture.home, fixture.away) == (home, away)
+            and abs(fixture.kickoff - row.kickoff) <= REVISED_KICKOFF_WINDOW
+        ]
+        if len(near) != 1 or near[0][1] or abs(near[0][0].kickoff - row.kickoff) <= PAIR_WINDOW:
+            continue
+        fixture = near[0][0]
+        twins = [
+            other
+            for other in observed
+            if (other.home, other.away) == (row.home, row.away)
+            and abs(other.kickoff - fixture.kickoff) <= REVISED_KICKOFF_WINDOW
+        ]
+        if twins == [row]:
+            moves.append((row, fixture))
+    return moves
+
+
+# ------------------------------------------------------------------------ database
+
+
+def corroborate_competition(
+    sync: OperationalProviderSync, provider_competition_id: str, counts: SyncCounts
+) -> dict[str, Any]:
+    """Align one provider competition and admit what the alignment proves."""
+    connection = sync.connection
+    observed, rows = _observed(sync, provider_competition_id)
+    if not observed:
+        return {"reason": "NO_RETAINED_OBSERVATIONS", "applied": 0}
+    canonical = _canonical(sync, observed)
+    trusted = dict(
+        connection.execute(
+            """SELECT m.provider_team_id,m.effective_team_id
+               FROM football.product_effective_team_mappings m
+               JOIN football.providers p ON p.id=m.provider_id AND p.code=%s
+               WHERE m.valid_to IS NULL AND m.mapping_confidence=1
+                 AND m.provider_team_id=ANY(%s)
+                 AND football.product_mapping_trusted('team',m.id,m.effective_team_id)""",
+            (sync.provider_code, sorted({t for o in observed for t in (o.home, o.away)})),
+        ).fetchall()
+    )
+    names = dict(
+        connection.execute(
+            "SELECT team_id,name FROM football.product_teams WHERE team_id=ANY(%s)",
+            (sorted({t for c in canonical for t in (c.home, c.away)}),),
+        ).fetchall()
+    )
+    connection.commit()
+    alignment = align(observed, canonical, trusted, names=names)
+    if alignment.competition_id is None:
+        return {"reason": alignment.reason, "applied": 0, **alignment.evidence}
+    mapped = connection.execute(
+        """SELECT m.competition_id FROM football.competition_provider_mappings m
+           JOIN football.providers p ON p.id=m.provider_id AND p.code=%s
+           WHERE m.provider_competition_id=%s AND m.valid_to IS NULL
+             AND football.product_mapping_trusted('competition',m.id,m.competition_id)""",
+        (sync.provider_code, provider_competition_id),
+    ).fetchall()
+    connection.commit()
+    if any(row[0] != alignment.competition_id for row in mapped):
+        return {"reason": "COMPETITION_ALREADY_MAPPED_ELSEWHERE", "applied": 0}
+    applied = refused = 0
+    for observation, fixture in alignment.fixtures:
+        row, snapshot = rows[observation.match]
+        try:
+            with connection.transaction():
+                if _apply(sync, row, snapshot, fixture, alignment, counts):
+                    applied += 1
+        except (Error, ValueError) as error:
+            refused += 1
+            reason = "CORROBORATION_REFUSED: " + (str(error).splitlines() or [""])[0][:200]
+            counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1
+    connection.commit()
+    moved = _move_rescheduled(sync, observed, rows, alignment, trusted, counts)
+    return {
+        "reason": alignment.reason,
+        "competition_id": str(alignment.competition_id),
+        "applied": applied,
+        "refused": refused,
+        "rescheduled": moved,
+        **alignment.evidence,
+    }
+
+
+def _move_rescheduled(
+    sync: OperationalProviderSync,
+    observed: Sequence[Observed],
+    rows: Mapping[str, tuple[PitchApiFixture, UUID]],
+    alignment: Alignment,
+    trusted: Mapping[str, UUID],
+    counts: SyncCounts,
+) -> int:
+    """Move and settle unfinished fixtures the provider shows played on another date."""
+    assert alignment.competition_id is not None
+    connection = sync.connection
+    finals = {match for match, (row, _) in rows.items() if row.status == "FINISHED"}
+    if not finals:
+        return 0
+    span = [row.kickoff for row in observed if row.match in finals]
+    records = connection.execute(
+        """SELECT f.fixture_id,f.home_team_id,f.away_team_id,f.kickoff_at,f.status='FINISHED'
+           FROM football.product_fixtures f
+           WHERE f.competition_id=%s AND f.identity_status='VERIFIED'
+             AND f.kickoff_at BETWEEN %s AND %s""",
+        (
+            alignment.competition_id,
+            min(span) - REVISED_KICKOFF_WINDOW,
+            max(span) + REVISED_KICKOFF_WINDOW,
+        ),
+    ).fetchall()
+    connection.commit()
+    canonical = [
+        (
+            Canonical(r[0], alignment.competition_id, r[1], frozenset(), r[2], frozenset(), r[3]),
+            r[4],
+        )
+        for r in records
+    ]
+    teams = {**trusted, **alignment.teams}
+    aligned = {row.match for row, _ in alignment.fixtures}
+    moved = 0
+    for observation, fixture in rescheduled(observed, finals, canonical, teams, aligned):
+        row, snapshot = rows[observation.match]
+        try:
+            with connection.transaction():
+                acquire_locks(connection, (IDENTITY_ADMISSION_LOCK,))
+                changed = connection.execute(
+                    """UPDATE football.product_fixtures SET kickoff_at=%s,updated_at=%s
+                       WHERE fixture_id=%s AND kickoff_at=%s AND status<>'FINISHED'""",
+                    (row.kickoff_at, row.observed_at, fixture.fixture_id, fixture.kickoff),
+                ).rowcount
+                if changed != 1:
+                    raise ValueError("fixture schedule or result changed")
+                sync._record_mapping_decision(
+                    row,
+                    snapshot,
+                    fixture.fixture_id,
+                    "AUTO_ACCEPTED",
+                    SCHEDULE_REVISION,
+                    {
+                        "rule": SCHEDULE_CORROBORATION,
+                        "prior_kickoff_at": fixture.kickoff.isoformat(),
+                        "kickoff_at": row.kickoff_at.isoformat(),
+                        "round_name": None,
+                    },
+                )
+                _apply(
+                    sync, row, snapshot, replace(fixture, kickoff=row.kickoff_at), alignment, counts
+                )
+                moved += 1
+        except (Error, ValueError) as error:
+            reason = "RESCHEDULE_REFUSED: " + (str(error).splitlines() or [""])[0][:200]
+            counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1
+    connection.commit()
+    return moved
+
+
+def _apply(
+    sync: OperationalProviderSync,
+    row: PitchApiFixture,
+    snapshot: UUID,
+    fixture: Canonical,
+    alignment: Alignment,
+    counts: SyncCounts,
+) -> bool:
+    """Record one aligned fixture's crosswalk and process its observation."""
+    connection = sync.connection
+    acquire_locks(connection, (IDENTITY_ADMISSION_LOCK,))
+    current = connection.execute(
+        """SELECT m.match_id FROM football.match_provider_mappings m
+           JOIN football.providers p ON p.id=m.provider_id AND p.code=%s
+           WHERE m.provider_match_id=%s AND m.valid_to IS NULL""",
+        (sync.provider_code, row.provider_match_id),
+    ).fetchall()
+    if current and current != [(fixture.fixture_id,)]:
+        raise ValueError("provider match is already mapped to another fixture")
+    if not current:
+        sync._persist_deterministic_mapping(
+            row,
+            snapshot,
+            (fixture.fixture_id, fixture.competition_id, fixture.home, fixture.away),
+            mapping_method="explicit_crosswalk",
+        )
+        sync._record_mapping_decision(
+            row,
+            snapshot,
+            fixture.fixture_id,
+            "AUTO_ACCEPTED",
+            "schedule-corroborated cross-provider identity",
+            {
+                **alignment.evidence,
+                "reviewed_fixture_id": str(fixture.fixture_id),
+                "kickoff_difference_seconds": int(
+                    abs((row.kickoff_at - fixture.kickoff).total_seconds())
+                ),
+            },
+        )
+        admit_provider_mappings(connection, sync.data_root, sync.provider_code, snapshot)
+    updated = sync._update_canonical_fixture(row, fixture.fixture_id, snapshot)
+    history = sync._insert_qualified_history(row, fixture.fixture_id, snapshot)
+    counts.updated += updated
+    counts.history_inserted += history
+    return not current
+
+
+def _observed(
+    sync: OperationalProviderSync, provider_competition_id: str
+) -> tuple[list[Observed], dict[str, tuple[PitchApiFixture, UUID]]]:
+    records = sync.connection.execute(
+        """SELECT DISTINCT ON (o.provider_match_id)
+               o.provider_competition_id,o.provider_competition_name,
+               o.provider_home_team_id,o.provider_home_team_name,
+               o.provider_away_team_id,o.provider_away_team_name,
+               o.kickoff_at,o.canonical_status,o.provider_status,o.home_score,o.away_score,
+               o.match_minute,o.added_time,o.period,o.source_updated_at,o.observed_at,
+               o.source_snapshot_id,o.result_score_basis,o.provider_match_id
+           FROM football.product_provider_fixture_observations o
+           JOIN football.source_snapshots s ON s.id=o.source_snapshot_id AND s.status='validated'
+           WHERE o.provider_code=%s AND o.provider_competition_id=%s
+           ORDER BY o.provider_match_id,o.observed_at DESC,o.observation_id DESC""",
+        (sync.provider_code, provider_competition_id),
+    ).fetchall()
+    sync.connection.commit()
+    observed: list[Observed] = []
+    rows: dict[str, tuple[PitchApiFixture, UUID]] = {}
+    for record in records:
+        row = PitchApiFixture(
+            provider_match_id=record[18],
+            provider_competition_id=record[0],
+            provider_home_team_id=record[2],
+            provider_away_team_id=record[4],
+            home_team_name=record[3],
+            away_team_name=record[5],
+            kickoff_at=record[6],
+            status=record[7],
+            provider_status=record[8] or "",
+            home_score=record[9],
+            away_score=record[10],
+            minute=record[11],
+            added_time=record[12],
+            period=record[13],
+            source_updated_at=record[14],
+            observed_at=record[15],
+            provider_competition_name=record[1],
+            result_score_basis=record[17],
+        )
+        rows[row.provider_match_id] = (row, record[16])
+        observed.append(
+            Observed(
+                row.provider_match_id,
+                row.provider_home_team_id,
+                row.home_team_name,
+                row.provider_away_team_id,
+                row.away_team_name,
+                row.kickoff_at,
+            )
+        )
+    return observed, rows
+
+
+def _canonical(sync: OperationalProviderSync, observed: Sequence[Observed]) -> list[Canonical]:
+    kickoffs = sorted({row.kickoff for row in observed})
+    records = sync.connection.execute(
+        """WITH k AS (SELECT unnest(%s::timestamptz[]) AS kickoff)
+           SELECT DISTINCT f.fixture_id,f.competition_id,f.home_team_id,f.away_team_id,
+                  f.kickoff_at,h.name,a.name,
+                  ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
+                        WHERE x.team_id=f.home_team_id),
+                  ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
+                        WHERE x.team_id=f.away_team_id)
+           FROM k
+           JOIN football.product_fixtures f
+             ON f.kickoff_at BETWEEN k.kickoff-%s AND k.kickoff+%s
+           JOIN football.product_competitions c ON c.competition_id=f.competition_id
+           JOIN football.product_teams h ON h.team_id=f.home_team_id
+           JOIN football.product_teams a ON a.team_id=f.away_team_id
+           WHERE f.identity_status='VERIFIED' AND c.metadata_status='VERIFIED'
+             AND NOT EXISTS (
+                 SELECT 1 FROM football.fixture_identity_resolutions r
+                 WHERE r.member_fixture_id=f.fixture_id AND r.active
+                   AND (r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
+                        OR r.representative_fixture_id<>f.fixture_id))""",
+        (kickoffs, PAIR_WINDOW, PAIR_WINDOW),
+    ).fetchall()
+    sync.connection.commit()
+    return [
+        Canonical(
+            record[0],
+            record[1],
+            record[2],
+            frozenset({normalize_team_name(record[5]), *record[7]}),
+            record[3],
+            frozenset({normalize_team_name(record[6]), *record[8]}),
+            record[4],
+        )
+        for record in records
+    ]

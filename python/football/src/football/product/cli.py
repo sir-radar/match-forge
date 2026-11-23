@@ -64,6 +64,7 @@ from football.product.result_recovery import (
     summarize_recovery,
 )
 from football.product.result_recovery_audit import add_audit_arguments, run_audit
+from football.product.soccerway_recovery import recover_soccerway_results
 from football.product.sync import HistoryWorkerFactory, ProductSync
 from football.product.sync_progress import sync_run_progress
 from football.product.team_merge import (
@@ -89,6 +90,8 @@ from football.providers.pitchapi import (
     UrllibPitchApiTransport,
     normalize_pitchapi_matches,
 )
+from football.providers.soccerway import SoccerwayClient
+from football.providers.sources.soccerway import SoccerwaySource
 from football.rivalries.maintenance import MaintenanceRequest, run_maintenance
 from football.rivalries.registry import DEFAULT_REGISTRY_PATH, RegistryError
 from football.work.metrics import render_metrics
@@ -144,6 +147,12 @@ def build_parser() -> argparse.ArgumentParser:
     recovery.add_argument("--date", type=date.fromisoformat)
     recovery.add_argument("--fixture-id", type=UUID)
     recovery.add_argument("--limit", type=int, default=8, help="maximum UTC dates per provider")
+    recovery.add_argument(
+        "--soccerway-route",
+        action="append",
+        default=[],
+        help="read this Soccerway results route now, e.g. england/premier-league-2015-2016",
+    )
     recovery.add_argument(
         "--data-root",
         type=Path,
@@ -878,6 +887,28 @@ def _recover_results(
             )
 
         results[provider] = _run_sync_step(connection, provider, run_provider, errors)
+    if _soccerway_enabled():
+        # Before API-Football: a final Soccerway recovers spends none of its quota.
+        sync = OperationalProviderSync(
+            connection,
+            args.data_root,
+            provider_code="soccerway",
+            minimum_interval_seconds=SOCCERWAY_MIN_INTERVAL_SECONDS,
+        )
+        results["soccerway"] = _run_sync_step(
+            connection,
+            "soccerway",
+            partial(
+                recover_soccerway_results,
+                sync,
+                SoccerwayClient(SoccerwaySource(request_guard=sync.pacer.wait)),
+                limit=args.limit,
+                day=args.date,
+                fixture_id=args.fixture_id,
+                routes=tuple(getattr(args, "soccerway_route", ()) or ()),
+            ),
+            errors,
+        )
     api_key = os.environ.get("API_FOOTBALL_API_KEY", "")
     if api_key:
         product = ProductSync(
@@ -909,12 +940,22 @@ def _recover_results(
     return summary
 
 
+# Soccerway pages are fetched politely: at most one request every two seconds.
+SOCCERWAY_MIN_INTERVAL_SECONDS = 2.0
+
+
+def _soccerway_enabled() -> bool:
+    """Soccerway recovery runs unless an operator turns it off."""
+    return os.environ.get("MATCHFORGE_SOCCERWAY_ENABLED", "true") != "false"
+
+
 def _recovery_provider_configuration() -> dict[str, dict[str, object]]:
     """Effective worker configuration per recovery provider; never a secret value."""
     window = _api_football_recovery_window()
     return {
         "fotmob": {"enabled": os.environ.get("MATCHFORGE_FOTMOB_ENABLED") == "true"},
         "pitchapi": {"enabled": os.environ.get("MATCHFORGE_PITCHAPI_ENABLED") == "true"},
+        "soccerway": {"enabled": _soccerway_enabled()},
         "api_football": {
             "enabled": bool(os.environ.get("API_FOOTBALL_API_KEY")),
             "credential_present": bool(os.environ.get("API_FOOTBALL_API_KEY")),
