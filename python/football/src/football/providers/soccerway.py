@@ -16,7 +16,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -107,6 +107,16 @@ class SoccerwayClient:
         key = f"f_1_{offset}_0_en_1"
         payload = self._source.feed(key, self._signature_page())
         return _response(_feed_url(key), payload, (payload.raw.decode("utf-8"),))
+
+    def live_changes(self) -> SoccerwayResponse:
+        """Football changes of the last few minutes (``r_1_1``), served uncached.
+
+        Each row names a match and only the facts that changed, with ``AR`` the
+        source's own update time. Measured on 23 November 2026, a change stays in
+        the feed for about 280 seconds and appears 6-16 seconds after ``AR``.
+        """
+        payload = self._source.feed("r_1_1", self._signature_page())
+        return _response(_feed_url("r_1_1"), payload, (payload.raw.decode("utf-8"),))
 
     def competition_results(self, route: str) -> list[SoccerwayResponse]:
         """Every result of one competition season, or ``SoccerwayIncomplete``.
@@ -369,6 +379,84 @@ def _score(cells: Mapping[str, str], stage: str) -> tuple[int, int]:
     if played is None or shootout is None or shootout[0] == shootout[1]:
         raise ValueError("Soccerway shootout result requires played and shootout scores")
     return played
+
+
+@dataclass(slots=True)
+class LiveMatch:
+    """One match's merged facts: a daily listing's row, then every later change."""
+
+    cells: dict[str, str]
+    competition: Mapping[str, str]
+    # The newest change applied, by the source's own clock (``AR``); None while
+    # only the listing's row is known.
+    updated_at: datetime | None = None
+
+
+def listing_matches(response: SoccerwayResponse) -> dict[str, LiveMatch]:
+    """Every listed match's facts, keyed by native match ID."""
+    matches: dict[str, LiveMatch] = {}
+    for feed in response.feeds:
+        competition: Mapping[str, str] | None = None
+        for block in _cells(feed):
+            if block[0][0] == "ZA":
+                competition = dict(block)
+            elif block[0][0] == "AA" and competition is not None:
+                matches[block[0][1]] = LiveMatch(dict(_first_cells(block)), competition)
+    return matches
+
+
+def apply_live_changes(
+    matches: dict[str, LiveMatch], response: SoccerwayResponse
+) -> dict[str, dict[str, str]]:
+    """Merge the change feed into ``matches``; return each changed match's own row.
+
+    A change older than the one already applied is ignored. A match the listings
+    do not name cannot be merged and is left out.
+    """
+    changed: dict[str, dict[str, str]] = {}
+    for feed in response.feeds:
+        for block in _cells(feed):
+            if block[0][0] != "AA":
+                continue
+            row = dict(_first_cells(block))
+            match = matches.get(row["AA"])
+            stamp = row.get("AR", "")
+            if match is None or not stamp.isdigit():
+                continue
+            updated = datetime.fromtimestamp(int(stamp), UTC)
+            if match.updated_at is not None and updated <= match.updated_at:
+                continue
+            match.cells.update(row)
+            match.updated_at = updated
+            changed[row["AA"]] = row
+    return changed
+
+
+def live_observation(
+    match: LiveMatch, observed_at: datetime, change: Mapping[str, str] | None
+) -> PitchApiFixture | None:
+    """The match as an observation, or None when its facts are not yet settled.
+
+    In-play rows carry the current score (``AG``/``AH``). A final is observed only
+    when the change that finished the match itself states the final score; the
+    source sends the stage first and the score seconds later, so a merged stage
+    with an older score never declares a result. ``source_updated_at`` is the
+    source's clock only for a match the change feed has touched.
+    """
+    cells = match.cells
+    stage = cells.get("AC", "")
+    if stage in STAGES and STAGES[stage][0] == "FINISHED":
+        keys = {"3": ("AT", "AU"), "10": ("REA", "REB"), "11": ("RPA", "RPB")}[stage]
+        if change is not None and not all(key in change for key in keys):
+            return None
+    row = _match(cells, match.competition, observed_at)
+    if row is None:
+        return None
+    if row.status in {"LIVE", "HALF_TIME"}:
+        scores = (cells.get("AG"), cells.get("AH"))
+        if all(value is not None and value.isdigit() for value in scores):
+            row = replace(row, home_score=int(scores[0] or 0), away_score=int(scores[1] or 0))
+    return replace(row, source_updated_at=match.updated_at)
 
 
 def payload_identifiers(payload: bytes) -> dict[str, set[str]]:
