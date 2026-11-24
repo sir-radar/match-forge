@@ -19,6 +19,8 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Any
+from urllib.parse import urlsplit
+from xml.etree import ElementTree
 
 from football.providers.base import ProviderFetchError
 from football.providers.native.flashscore import feed_cells as _feed_cells
@@ -118,6 +120,33 @@ class SoccerwayClient:
         payload = self._source.feed("r_1_1", self._signature_page())
         return _response(_feed_url("r_1_1"), payload, (payload.raw.decode("utf-8"),))
 
+    def competition_catalog(self) -> tuple[SoccerwayResponse, set[str]]:
+        """Public competition route candidates, before learning their native IDs."""
+        page = self._source.competition_catalog()
+        if b"<!DOCTYPE" in page.raw.upper() or b"<!ENTITY" in page.raw.upper():
+            raise ValueError("Soccerway sitemap contains a document type or entity")
+        try:
+            root = ElementTree.fromstring(page.raw)
+        except ElementTree.ParseError as error:
+            raise ValueError("Soccerway sitemap cannot be parsed") from error
+        namespaces = {
+            "{http://www.sitemaps.org/schemas/sitemap/0.9}",
+            "{https://www.sitemaps.org/schemas/sitemap/0.9}",
+        }
+        namespace = root.tag.removesuffix("urlset")
+        if namespace not in namespaces or root.tag != namespace + "urlset":
+            raise ValueError("Soccerway sitemap is not a URL list")
+        routes: set[str] = set()
+        for location in root.iter(namespace + "loc"):
+            parts = urlsplit(location.text or "")
+            if (parts.scheme, parts.netloc) != ("https", "www.soccerway.com"):
+                continue
+            if re.fullmatch(r"/[a-z0-9-]+/[a-z0-9-]+/", parts.path):
+                routes.add(parts.path.strip("/"))
+        if not routes:
+            raise ValueError("Soccerway sitemap names no competition routes")
+        return _response(self._source.BASE_URL + page.resource_key, page, ()), routes
+
     def competition_results(self, route: str) -> list[SoccerwayResponse]:
         """Every result of one competition season, or ``SoccerwayIncomplete``.
 
@@ -125,21 +154,33 @@ class SoccerwayClient:
         come from the source's own paging feed. Coverage is complete only when the
         distinct results reach the stated count; one page is never a season.
         """
-        page = self._source.results_page(route)
+        return self._competition_listing(route, "results", "tr", self._source.results_page(route))
+
+    def competition_fixtures(self, route: str) -> list[SoccerwayResponse]:
+        """Every scheduled match from a competition fixture page and its advertised feed."""
+        return self._competition_listing(route, "fixtures", "tf", self._source.fixtures_page(route))
+
+    def _competition_listing(
+        self, route: str, section: str, family: str, page: ProviderPayload
+    ) -> list[SoccerwayResponse]:
         self._signed = page
         text = page.raw.decode("utf-8")
-        embedded = _embedded_feed(text, "results")
-        expected = _stated_count(text)
+        embedded = _embedded_feed(text, section)
+        expected = _stated_count(text, section)
         responses = [_response(f"{self._source.BASE_URL}{page.resource_key}/", page, (embedded,))]
         seen = set(_match_ids(embedded))
         if expected is None:
-            raise SoccerwayIncomplete(f"Soccerway results page {route} states no result count")
+            raise SoccerwayIncomplete(f"Soccerway {section} page {route} states no event count")
+        if not seen and expected == 0:
+            return responses
         header = _header(embedded)
+        if len(seen) == expected:
+            return responses
         season = _season_id(text)
         for number in range(1, expected // PAGE_SIZE + 3):
             if len(seen) >= expected:
                 break
-            key = f"tr_1_{header['ZB']}_{header['ZEE']}_{season}_{number}_0_en_1"
+            key = f"{family}_1_{header['ZB']}_{header['ZEE']}_{season}_{number}_0_en_1"
             payload = self._source.feed(key, page)
             feed = payload.raw.decode("utf-8")
             added = set(_match_ids(feed)) - seen
@@ -149,14 +190,17 @@ class SoccerwayClient:
             responses.append(_response(_feed_url(key), payload, (feed,)))
         if len(seen) != expected:
             raise SoccerwayIncomplete(
-                f"Soccerway {route} returned {len(seen)} of {expected} stated results"
+                f"Soccerway {route} returned {len(seen)} of {expected} stated {section}"
             )
         return responses
 
     def archive_routes(self, route: str) -> dict[str, str]:
         """Season label -> archived results route, from the competition's own page."""
         # The page competition_results just read carries the archive; reuse it.
-        if self._signed is None or self._signed.resource_key != f"{route}/results":
+        if self._signed is None or self._signed.resource_key not in {
+            f"{route}/results",
+            f"{route}/fixtures",
+        }:
             page = self._source.results_page(route)
             self._signed = page
         text = self._signed.raw.decode("utf-8")
@@ -217,9 +261,9 @@ def _cells(feed: str) -> list[list[tuple[str, str]]]:
     return _feed_cells(feed.removesuffix("~"))
 
 
-def _stated_count(page: str) -> int | None:
-    """The result count stated beside the page's own embedded results feed."""
-    pattern = r"cjs\.initialFeeds\[(['\"])results\1\]\s*=\s*\{\s*data:\s*`[^`]*`\s*,"
+def _stated_count(page: str, section: str) -> int | None:
+    """The event count stated beside the embedded feed."""
+    pattern = r"cjs\.initialFeeds\[(['\"])" + section + r"\1\]\s*=\s*\{\s*data:\s*`[^`]*`\s*,"
     pattern += r"\s*allEventsCount:\s*(\d+)\s*,"
     counts = re.findall(pattern, page)
     return int(counts[0][1]) if len(counts) == 1 else None
@@ -463,7 +507,11 @@ def payload_identifiers(payload: bytes) -> dict[str, set[str]]:
     """Native competition and team IDs present in a retained Soccerway response."""
     text = payload.decode("utf-8")
     feeds = (
-        [_embedded_feed(text, name) for name in ("results",)]
+        [
+            _embedded_feed(text, name)
+            for name in ("results", "fixtures")
+            if f"initialFeeds['{name}']" in text or f'initialFeeds["{name}"]' in text
+        ]
         if "cjs.initialFeeds" in text
         else [text]
     )

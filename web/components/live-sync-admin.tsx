@@ -162,6 +162,8 @@ function liveSessions(provider: LiveProvider): string {
     `${plural(live.sessions, "session")} · ${Math.round(live.session_seconds / 60).toLocaleString("en-GB")} min`,
     uptime === null ? "" : `${uptime}% of feed polls answered`,
     live.max_covered_fixtures === null ? "" : `up to ${plural(live.max_covered_fixtures, "fixture")} covered`,
+    live.max_discovery_candidates === null ? "" : `up to ${plural(live.max_discovery_candidates, "unmapped fixture")} checked`,
+    live.newly_mapped === null ? "" : `${plural(live.newly_mapped, "new mapping")}`,
     live.change_lag_p95_seconds === null ? "" : `update lag p50 ${live.change_lag_p50_seconds ?? "?"}s · p95 ${live.change_lag_p95_seconds}s`,
     `${live.canonical_updates.toLocaleString("en-GB")} score updates`,
     live.listing_rereads > 0 ? `${live.listing_rereads} feed gaps reread` : "",

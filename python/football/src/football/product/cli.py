@@ -72,6 +72,7 @@ from football.product.soccerway_recovery import (
     BACKFILL_SECONDS,
     backfill_soccerway_history,
     recover_soccerway_results,
+    refresh_soccerway_catalog,
 )
 from football.product.sync import HistoryWorkerFactory, ProductSync
 from football.product.sync_progress import sync_run_progress
@@ -1076,6 +1077,11 @@ def _soccerway_backfill(
         )
     sync, client = _soccerway_sync(connection, args.data_root)
     _with_progress(sync, args.database_url)
+    catalog = (
+        refresh_soccerway_catalog(sync, client)
+        if dates is None and args.max_requests is None
+        else None
+    )
     summary = backfill_soccerway_history(
         sync,
         client,
@@ -1086,6 +1092,8 @@ def _soccerway_backfill(
         yield_to_manual=args.yield_to_manual,
         previous_spacing=_soccerway_backfill_spacing(connection),
     )
+    if catalog is not None:
+        summary["discovery_catalog"] = catalog
     if summary["ended"] in {"SOCCERWAY_HTTP_403", "SOCCERWAY_HTTP_429"}:
         summary.update(
             status="FAILED",

@@ -91,7 +91,7 @@ _HTTP_STATUS = re.compile(r"(?:HTTP |http_status=)(\d{3})")
 # names are names or aliases of one MatchForge competition with missing finals.
 # Names only propose; schedule corroboration decides.
 BACKFILL_NAME_OVERLAP = 3
-# Competitions the mapping repair rechecks per run, least recently checked first.
+# Retained evidence is processed in bounded, least-recently-checked batches.
 MAPPING_REPAIR_LIMIT = 40
 
 
@@ -116,6 +116,7 @@ class _Run:
     pace: _Pace | None = None
     bounds: tuple[datetime, datetime] | None = None
     archives: dict[str, dict[str, str]] = field(default_factory=dict)
+    corroborated: dict[str, dict[str, object]] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -203,15 +204,7 @@ def recover_soccerway_results(
         for season in _archived_seasons(run, target, read):
             if _read_competition(run, season, forced=forced) is not None:
                 competitions[season] = read
-    admitted = {competition: _admitted(sync, competition) for competition in run.read}
-    corroborated = {
-        competition: corroborate_competition(sync, competition, run.counts)
-        for competition in sorted(run.read)
-    }
-    for route, competition in competitions.items():
-        if not admitted[competition] and corroborated[competition]["reason"] != "ALIGNED":
-            # An unproven competition is read again only after listings accrue.
-            _defer(sync, f"competition-results:{route}", UNALIGNED_REFRESH)
+    corroborated = _corroborate(run, competitions)
     recovery = run_recovery(
         replace(
             operational_route(sync, lambda listed: _listing(run, listed), _normalize(run)),
@@ -346,7 +339,9 @@ def _backfill_passes(
             yield_to_manual=yield_to_manual,
         )
         competitions.update(read)
+        corroborated.update(run.corroborated)
         corroborated.update(_corroborate(run, read))
+        run.corroborated.clear()
         pace = run.pace
         if pace is not None and pace.blocker is not None:
             ended = pace.blocker
@@ -390,11 +385,11 @@ def repair_soccerway_mappings(
     )
     rows = sync.connection.execute(
         """WITH unbound AS (
-               SELECT provider_competition_id,count(*) AS n
+               SELECT provider_competition_id,count(*) AS n,max(observed_at) AS latest
                FROM football.product_provider_fixture_observations
                WHERE provider_code=%(provider)s AND canonical_fixture_id IS NULL
                GROUP BY 1)
-           SELECT u.provider_competition_id FROM unbound u
+           SELECT u.provider_competition_id,count(*) OVER () FROM unbound u
            LEFT JOIN football.product_provider_competition_alignments a
              ON a.provider_code=%(provider)s AND a.provider_competition_id=u.provider_competition_id
            WHERE u.provider_competition_id<>ALL(%(skip)s)
@@ -406,20 +401,45 @@ def repair_soccerway_mappings(
                       WHERE m.provider_competition_id=u.provider_competition_id
                         AND m.valid_to IS NULL
                         AND football.product_mapping_trusted('competition',m.id,m.competition_id)))
+             AND (a.checked_at IS NULL OR u.latest>a.checked_at
+                  OR a.checked_at+%(retry)s<=statement_timestamp()
+                  OR EXISTS (
+                      SELECT 1 FROM football.competition_provider_mappings m
+                      JOIN football.providers p ON p.id=m.provider_id AND p.code=%(provider)s
+                      JOIN football.product_fixtures f ON f.competition_id=m.competition_id
+                      WHERE m.provider_competition_id=u.provider_competition_id
+                        AND m.valid_to IS NULL
+                        AND f.updated_at>a.checked_at
+                        AND f.identity_status='VERIFIED'
+                        AND NOT EXISTS (
+                            SELECT 1 FROM football.match_provider_mappings b
+                            WHERE b.provider_id=p.id AND b.match_id=f.fixture_id
+                              AND b.valid_to IS NULL)))
            ORDER BY a.checked_at NULLS FIRST,u.n DESC,u.provider_competition_id
            LIMIT %(limit)s""",
-        {"provider": PROVIDER, "skip": sorted(skip or ()), "proposed": proposed, "limit": limit},
+        {
+            "provider": PROVIDER,
+            "skip": sorted(skip or ()),
+            "proposed": proposed,
+            "limit": limit,
+            "retry": UNALIGNED_REFRESH,
+        },
     ).fetchall()
     sync.connection.commit()
     outcomes: dict[str, int] = {}
     applied = 0
-    for (competition,) in rows:
+    for competition, _ in rows:
         outcome = corroborate_competition(sync, competition, counts)
         record_alignment(sync, competition, outcome)
         reason = str(outcome.get("reason"))
         outcomes[reason] = outcomes.get(reason, 0) + 1
         applied += int(outcome.get("applied") or 0)
-    return {"checked": len(rows), "applied": applied, "outcomes": dict(sorted(outcomes.items()))}
+    return {
+        "checked": len(rows),
+        "applied": applied,
+        "due_after_batch": rows[0][1] - len(rows) if rows else 0,
+        "outcomes": dict(sorted(outcomes.items())),
+    }
 
 
 def _corroborate(run: _Run, competitions: dict[str, str]) -> dict[str, dict[str, object]]:
@@ -451,6 +471,7 @@ class _Target:
     provider_competition_id: str | None
     # The oldest missing final in an admitted competition, to reach archived seasons.
     oldest_missing: datetime | None
+    upcoming: bool = False
 
 
 def _archived_seasons(
@@ -464,16 +485,17 @@ def _archived_seasons(
     if target.oldest_missing is None and run.bounds is None:
         return []
     earliest = run.sync.connection.execute(
-        """SELECT min(kickoff_at) FROM football.product_provider_fixture_observations
-           WHERE provider_code=%s AND provider_competition_id=%s""",
-        (PROVIDER, competition),
+        """SELECT min(o.kickoff_at) FROM football.product_provider_fixture_observations o
+           JOIN football.source_snapshots s ON s.id=o.source_snapshot_id
+           WHERE o.provider_code=%s AND o.provider_competition_id=%s
+             AND s.source_identity LIKE %s""",
+        (PROVIDER, competition, f"competition-results:{target.route}:%"),
     ).fetchone()
     run.sync.connection.commit()
     if run.bounds is None and (
         earliest is None
-        or earliest[0] is None
         or target.oldest_missing is None
-        or target.oldest_missing >= earliest[0]
+        or (earliest[0] is not None and target.oldest_missing >= earliest[0])
     ):
         return []
     if target.route not in run.archives:
@@ -489,7 +511,8 @@ def _archived_seasons(
         first, last = (bound.year for bound in run.bounds)
     else:
         assert target.oldest_missing is not None and earliest is not None
-        first, last = target.oldest_missing.year, earliest[0].year
+        first = target.oldest_missing.year
+        last = earliest[0].year if earliest[0] else datetime.now(UTC).year
     years = range(first, last + 1)
     return sorted(
         {
@@ -593,13 +616,15 @@ def _read_competition(
     forced: bool,
     fresh_for: timedelta = COMPETITION_REFRESH,
     adaptive: bool = False,
+    fixtures: bool = False,
 ) -> str | None:
-    """Read and retain one complete competition season; return its native ID.
+    """Read and retain one complete competition list; return its native ID.
 
     With ``adaptive`` (archived seasons) the season stays fresh for longer each
     time its pages come back unchanged, and only a day after they changed.
     """
-    resource = f"competition-results:{route}"
+    section = "fixtures" if fixtures else "results"
+    resource = f"competition-{section}:{route}"
     previous = _previous_freshness(run.sync, resource) if adaptive else None
     claimed = _claim(run.sync, resource, forced=forced)
     if claimed is None:
@@ -607,7 +632,8 @@ def _read_competition(
     error = None
     competition = None
     try:
-        responses = run.client.competition_results(route)
+        fetch = run.client.competition_fixtures if fixtures else run.client.competition_results
+        responses = fetch(route)
         run.counts.attempted_requests += len(responses)
         run.counts.successful_requests += len(responses)
         unchanged = adaptive and _unchanged(run.sync, resource, responses)
@@ -694,6 +720,53 @@ def _admitted(sync: OperationalProviderSync, provider_competition_id: str) -> bo
     return bool(row and row[0])
 
 
+def refresh_soccerway_catalog(
+    sync: OperationalProviderSync, client: SoccerwayClient
+) -> dict[str, object]:
+    """Refresh and persist public competition route candidates before the scheduled sweep."""
+    resource = "competition-catalog"
+    claimed = _claim(sync, resource, forced=False)
+    if claimed is None:
+        return {"status": "NOT_DUE"}
+    try:
+        response, routes = client.competition_catalog()
+        sync._record_response(resource, response)
+        sync.connection.execute(
+            """INSERT INTO football.product_provider_refresh_state (
+                   provider_code,resource_name,last_attempt_at,next_attempt_at)
+               SELECT %s,'competition-catalog-route:'||route,clock_timestamp(),'infinity'
+               FROM unnest(%s::text[]) AS route
+               ON CONFLICT (provider_code,resource_name) DO NOTHING""",
+            (PROVIDER, sorted(routes)),
+        )
+        sync.connection.commit()
+    except (ProviderFetchError, OSError, ValueError, Error) as failure:
+        sync.connection.rollback()
+        error = (str(failure).splitlines() or [type(failure).__name__])[0][:300]
+        _release(sync, resource, claimed, UNALIGNED_REFRESH, error)
+        return {"status": "FAILED", "reason": error}
+    _release(sync, resource, claimed, UNALIGNED_REFRESH, None)
+    return {"status": "REFRESHED", "routes": len(routes)}
+
+
+def register_soccerway_routes(sync: OperationalProviderSync, response: SoccerwayResponse) -> None:
+    """Record the competition routes named by retained Soccerway evidence."""
+    resources = sorted(
+        f"competition-route:{c.provider_competition_id}:{c.route}"
+        for c in response_competitions(response)
+        if c.route is not None
+    )
+    if resources:
+        sync.connection.execute(
+            """INSERT INTO football.product_provider_refresh_state (
+                   provider_code,resource_name,last_attempt_at,next_attempt_at)
+               SELECT %s,resource,clock_timestamp(),'infinity'
+               FROM unnest(%s::text[]) AS resource
+               ON CONFLICT (provider_code,resource_name) DO NOTHING""",
+            (PROVIDER, resources),
+        )
+
+
 def _retain(run: _Run, resource: str, response: SoccerwayResponse) -> None:
     """Keep the bytes, register every listed competition's route, observe every match.
 
@@ -702,19 +775,7 @@ def _retain(run: _Run, resource: str, response: SoccerwayResponse) -> None:
     """
     sync = run.sync
     snapshot = sync._record_response(resource, response)
-    for competition in response_competitions(response):
-        if competition.route is not None:
-            sync.connection.execute(
-                # Registers the route the listing names; it is never itself read.
-                """INSERT INTO football.product_provider_refresh_state (
-                       provider_code,resource_name,last_attempt_at,next_attempt_at)
-                   VALUES (%s,%s,clock_timestamp(),'infinity')
-                   ON CONFLICT (provider_code,resource_name) DO NOTHING""",
-                (
-                    PROVIDER,
-                    f"competition-route:{competition.provider_competition_id}:{competition.route}",
-                ),
-            )
+    register_soccerway_routes(sync, response)
     sync.connection.commit()
     rows = normalize_soccerway_matches(response, run.rejected)
     run.counts.fetched += len(rows)
@@ -728,12 +789,13 @@ def _retain(run: _Run, resource: str, response: SoccerwayResponse) -> None:
     resolvable = []
     for row in rows:
         with sync.connection.transaction():
-            if (
-                row.provider_competition_id in competitions or row.provider_match_id in matches
-            ) and sync._resolve_fixture(row, None) is not None:
+            if row.provider_match_id in matches and sync._resolve_fixture(row, None) is not None:
                 resolvable.append(row)
-            elif sync._store_observation(row, snapshot, None):
+                continue
+            if sync._store_observation(row, snapshot, None):
                 run.counts.inserted += 1
+                if row.provider_competition_id in competitions:
+                    run.read.add(row.provider_competition_id)
     sync.connection.commit()
     if resolvable:
         sync._ingest_observations(resolvable, snapshot, run.counts, create_missing=False)
@@ -890,16 +952,8 @@ def _read_within_budget(
     attempted = run.counts.attempted_requests
 
     def spent() -> bool:
-        pace = run.pace
-        return (
-            run.counts.attempted_requests >= max_requests
-            or clock() >= deadline
-            or (pace is not None and pace.blocker is not None)
-            or (
-                yield_to_manual
-                and run.counts.attempted_requests > attempted
-                and _manual_backfill_waiting(run.sync)
-            )
+        return _backfill_budget_spent(
+            run, max_requests, deadline, clock(), yield_to_manual, attempted
         )
 
     for target in targets:
@@ -907,17 +961,54 @@ def _read_within_budget(
             break
         if yield_to_manual or run.bounds is not None:
             run.sync.progress(f"Reading Soccerway seasons ({run.counts.fetched} fixtures acquired)")
-        native = _read_current_season(run, target, competitions, clock, sleep)
-        if spent():
-            break
-        if native is None:
-            continue
-        for season in _archived_seasons(run, target, native, cap=None):
-            if spent():
-                break
-            if _paced_read(run, season, clock, sleep, archive=True):
-                competitions[season] = native
+        _read_target(run, target, competitions, clock, sleep, spent)
     return competitions
+
+
+def _read_target(
+    run: _Run,
+    target: _Target,
+    competitions: dict[str, str],
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    spent: Callable[[], bool],
+) -> None:
+    if target.upcoming:
+        read = _paced_read(run, target.route, clock, sleep, fixtures=True)
+        if read is not None:
+            competitions[target.route] = read
+        if spent():
+            return
+    native = _read_current_season(run, target, competitions, clock, sleep) or competitions.get(
+        target.route
+    )
+    if native is None or spent():
+        return
+    for season in _archived_seasons(run, target, native, cap=None):
+        if spent():
+            return
+        if _paced_read(run, season, clock, sleep, archive=True):
+            competitions[season] = native
+
+
+def _backfill_budget_spent(
+    run: _Run,
+    max_requests: int,
+    deadline: float,
+    now: float,
+    yield_to_manual: bool,
+    attempted: int,
+) -> bool:
+    return (
+        run.counts.attempted_requests >= max_requests
+        or now >= deadline
+        or (run.pace is not None and run.pace.blocker is not None)
+        or (
+            yield_to_manual
+            and run.counts.attempted_requests > attempted
+            and _manual_backfill_waiting(run.sync)
+        )
+    )
 
 
 def _read_current_season(
@@ -943,20 +1034,25 @@ def _paced_read(
     sleep: Callable[[float], None],
     *,
     archive: bool = False,
+    fixtures: bool = False,
 ) -> str | None:
     """One checkpointed season read with the run's adaptive spacing applied."""
     pace = run.pace
     if pace is not None:
         run.sync.pacer.interval = pace.spacing
     before, failed, started = run.counts.attempted_requests, run.counts.failed, clock()
-    resource = f"competition-results:{route}"
+    section = "fixtures" if fixtures else "results"
+    resource = f"competition-{section}:{route}"
     if archive and _invalidated(run.sync, resource):
         run.counts.failure_reasons["SOCCERWAY_ARCHIVE_INVALIDATED"] = (
             run.counts.failure_reasons.get("SOCCERWAY_ARCHIVE_INVALIDATED", 0) + 1
         )
         read = _read_competition(run, route, forced=True, adaptive=True)
     else:
-        read = _read_competition(run, route, forced=False, adaptive=archive)
+        read = _read_competition(run, route, forced=False, adaptive=archive, fixtures=fixtures)
+    if run.read and run.bounds is None:
+        # Finish replay from this route before spending another route's budget.
+        run.corroborated.update(_corroborate(run, {route: read} if read else {}))
     if pace is not None and run.counts.attempted_requests > before:
         if run.counts.failed > failed:
             pace.failed(run.errors.get(resource, ""), sleep)
@@ -1034,7 +1130,111 @@ def _backfill_targets(
         for target in _targets(sync, None, include_fresh=True, bounds=bounds)
     ]
     known = {target.route for target in targets}
-    return targets + [target for route, target in history.items() if route not in known]
+    targets.extend(target for route, target in history.items() if route not in known)
+    if bounds is not None:
+        return targets
+    # Missing finals already covered by recovery keep their route and historical
+    # depth. The same request budget also advances fixture-only work.
+    queued = {target.route: target for target in _fixture_discovery_targets(sync)}
+    for target in [*_catalog_discovery_targets(sync), *targets]:
+        if target.route in queued and target.oldest_missing is not None:
+            current = queued[target.route]
+            oldest = min(current.oldest_missing or target.oldest_missing, target.oldest_missing)
+            queued[target.route] = replace(current, oldest_missing=oldest)
+        elif target.route not in queued:
+            queued[target.route] = target
+    return list(queued.values())
+
+
+def _fixture_discovery_targets(sync: OperationalProviderSync) -> list[_Target]:
+    """Known competition routes with unmapped canonical fixtures, independent of their scores."""
+    rows = sync.connection.execute(
+        """WITH provider AS (
+               SELECT id FROM football.providers WHERE code=%(provider)s
+           ), mapped AS MATERIALIZED (
+               SELECT m.competition_id,m.provider_competition_id
+               FROM football.competition_provider_mappings m
+               JOIN provider p ON p.id=m.provider_id
+               WHERE m.valid_to IS NULL AND m.mapping_confidence=1
+                 AND football.product_mapping_trusted('competition',m.id,m.competition_id)
+           ), routes AS (
+               SELECT DISTINCT ON (native) native,route FROM (
+                   SELECT split_part(resource_name,':',2) AS native,
+                          split_part(resource_name,':',3) AS route
+                   FROM football.product_provider_refresh_state
+                   WHERE provider_code=%(provider)s AND resource_name LIKE 'competition-route:%%'
+               ) registered
+               ORDER BY native,char_length(route),route
+           ), gaps AS (
+               SELECT m.provider_competition_id,min(f.kickoff_at) AS first,
+                      bool_or(f.kickoff_at>=statement_timestamp() AND f.status='SCHEDULED')
+                          AS upcoming
+               FROM mapped m JOIN football.product_fixtures f USING (competition_id)
+               WHERE f.identity_status='VERIFIED'
+                 AND NOT EXISTS (
+                     SELECT 1 FROM football.match_provider_mappings b
+                     JOIN provider p ON p.id=b.provider_id
+                     WHERE b.match_id=f.fixture_id AND b.valid_to IS NULL)
+                 AND NOT EXISTS (
+                     SELECT 1 FROM football.fixture_identity_resolutions r
+                     WHERE r.member_fixture_id=f.fixture_id AND r.active
+                       AND (r.representative_fixture_id<>r.member_fixture_id
+                            OR r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')))
+               GROUP BY 1
+           )
+           SELECT r.route,g.provider_competition_id,g.first,g.upcoming
+           FROM gaps g JOIN routes r ON r.native=g.provider_competition_id
+           LEFT JOIN football.product_provider_refresh_state results
+             ON results.provider_code=%(provider)s
+            AND results.resource_name='competition-results:'||r.route
+           LEFT JOIN football.product_provider_refresh_state fixtures
+             ON fixtures.provider_code=%(provider)s
+            AND fixtures.resource_name='competition-fixtures:'||r.route
+           ORDER BY CASE WHEN g.upcoming
+                         THEN least(coalesce(results.last_attempt_at,'-infinity'),
+                                    coalesce(fixtures.last_attempt_at,'-infinity'))
+                         ELSE coalesce(results.last_attempt_at,'-infinity') END,
+                    g.upcoming DESC,g.first,r.route""",
+        {"provider": PROVIDER},
+    ).fetchall()
+    sync.connection.commit()
+    return [_Target(*row) for row in rows]
+
+
+def _catalog_discovery_targets(sync: OperationalProviderSync) -> list[_Target]:
+    """Find catalog routes with matching registered geography and competition names."""
+    rows = sync.connection.execute(
+        """WITH named AS (
+               SELECT c.competition_id,
+                   lower(trim(both '-' from regexp_replace(
+                       COALESCE(c.geographic_scope,c.country),'[^a-zA-Z0-9]+','-','g')))
+                   || '/' ||
+                   lower(trim(both '-' from regexp_replace(c.name,'[^a-zA-Z0-9]+','-','g')))
+                   AS route
+               FROM football.product_competitions c
+               WHERE c.metadata_status='VERIFIED'
+                 AND NOT EXISTS (
+                     SELECT 1 FROM football.competition_provider_mappings m
+                     JOIN football.providers p ON p.id=m.provider_id AND p.code=%s
+                     WHERE m.competition_id=c.competition_id AND m.valid_to IS NULL
+                       AND football.product_mapping_trusted('competition',m.id,c.competition_id))
+           )
+           SELECT n.route,min(f.kickoff_at),
+                  bool_or(f.kickoff_at>=statement_timestamp() AND f.status='SCHEDULED')
+           FROM named n JOIN football.product_provider_refresh_state catalog
+             ON catalog.provider_code=%s
+            AND catalog.resource_name='competition-catalog-route:'||n.route
+           JOIN football.product_fixtures f USING (competition_id)
+           LEFT JOIN football.product_provider_refresh_state results
+             ON results.provider_code=catalog.provider_code
+            AND results.resource_name='competition-results:'||n.route
+           WHERE f.identity_status='VERIFIED'
+           GROUP BY n.route
+           ORDER BY min(results.last_attempt_at) NULLS FIRST,min(f.kickoff_at),n.route""",
+        (PROVIDER, PROVIDER),
+    ).fetchall()
+    sync.connection.commit()
+    return [_Target(route, None, oldest, upcoming) for route, oldest, upcoming in rows]
 
 
 def _history_targets(

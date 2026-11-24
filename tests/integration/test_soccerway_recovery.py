@@ -286,6 +286,59 @@ def test_schedule_corroborated_soccerway_final_settles_missing_fixture_once(
     )
 
 
+def test_trusted_crosswalk_repairs_retained_final_with_no_fresh_acquisition(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.operational_support import SyncCounts
+    from football.product.soccerway_recovery import repair_soccerway_mappings
+    from football.providers.soccerway import normalize_soccerway_matches
+
+    now = datetime.now(UTC)
+    fixtures = _seed(connection, tmp_path, now)
+    schedule = _schedule(now)
+    source_rows = [
+        (f"Sw{index:05d}", home, away, kickoff, x, y)
+        for index, (home, away, kickoff, x, y) in enumerate(schedule)
+    ]
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
+    )
+    recover_soccerway_results(sync, FakeClient(now, source_rows[:-1]), limit=8)
+    connection.execute(
+        "DELETE FROM football.product_provider_fixture_observations WHERE provider_code='soccerway'"
+    )
+    response = _response("retained-final", _feed([source_rows[-1]]))
+    snapshot = sync._record_response("retained-final", response)
+    row = normalize_soccerway_matches(response)[0]
+    sync._store_observation(row, snapshot, None)
+    connection.commit()
+
+    assert connection.execute(
+        """SELECT status,home_score,away_score FROM football.product_fixtures
+           WHERE fixture_id=%s""",
+        (fixtures[-1],),
+    ).fetchone() == ("SCHEDULED", None, None)
+    connection.commit()
+    counts = SyncCounts()
+    result = repair_soccerway_mappings(sync, counts)
+    assert result["applied"] == 1
+    assert counts.attempted_requests == 0
+    assert connection.execute(
+        """SELECT f.status,f.home_score,f.away_score,m.provider_match_id
+           FROM football.product_fixtures f
+           JOIN football.match_provider_mappings m ON m.match_id=f.fixture_id
+           JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
+           WHERE f.fixture_id=%s AND m.valid_to IS NULL""",
+        (fixtures[-1],),
+    ).fetchall() == [("FINISHED", row.home_score, row.away_score, row.provider_match_id)]
+    assert connection.execute(
+        "SELECT count(*) FROM football.product_team_match_history WHERE fixture_id=%s",
+        (fixtures[-1],),
+    ).fetchone() == (1,)
+    connection.commit()
+    assert repair_soccerway_mappings(sync, SyncCounts())["applied"] == 0
+
+
 def test_new_soccerway_final_wakes_a_fixture_past_its_recovery_horizon(
     connection: psycopg.Connection[Any], tmp_path: Path
 ) -> None:
@@ -395,6 +448,94 @@ def test_historical_backfill_reads_no_listing_and_settles_within_its_budget(
     assert again["acquisition"]["attempted_requests"] == 0
 
 
+def test_catalog_discovers_a_competition_without_a_prior_listing(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.soccerway_recovery import (
+        backfill_soccerway_history,
+        refresh_soccerway_catalog,
+    )
+
+    now = datetime.now(UTC)
+    fixtures = _seed(connection, tmp_path, now)
+    rows = [
+        (f"Sw{index:05d}", home, away, kickoff, x, y)
+        for index, (home, away, kickoff, x, y) in enumerate(_schedule(now))
+    ]
+
+    class CatalogClient(FakeClient):
+        def competition_catalog(self) -> tuple[SoccerwayResponse, set[str]]:
+            return _response("catalog", ""), {ROUTE}
+
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
+    )
+    client = CatalogClient(now, rows)
+    assert refresh_soccerway_catalog(sync, client) == {"status": "REFRESHED", "routes": 1}
+    assert refresh_soccerway_catalog(sync, client) == {"status": "NOT_DUE"}
+    backfill_soccerway_history(
+        sync, client, max_requests=1, clock=lambda: 0.0, sleep=lambda _: None
+    )
+
+    assert client.listing_requests == [] and client.competition_requests == [ROUTE]
+    assert connection.execute(
+        """SELECT f.status,m.provider_match_id
+           FROM football.product_fixtures f
+           JOIN football.match_provider_mappings m ON m.match_id=f.fixture_id
+           JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
+           WHERE f.fixture_id=%s AND m.valid_to IS NULL""",
+        (fixtures[-1],),
+    ).fetchall() == [("FINISHED", rows[-1][0])]
+
+
+def test_backfill_discovers_a_scheduled_fixture_without_any_missing_final(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.soccerway_recovery import backfill_soccerway_history
+
+    now = datetime.now(UTC)
+    fixtures = _seed(connection, tmp_path, now)
+    rows = [
+        (f"Sw{index:05d}", home, away, kickoff, x, y)
+        for index, (home, away, kickoff, x, y) in enumerate(_schedule(now))
+    ]
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
+    )
+    recover_soccerway_results(sync, FakeClient(now, rows[1:]), limit=8)
+    kickoff = (now + timedelta(days=3)).replace(microsecond=0)
+    connection.execute(
+        """UPDATE football.product_fixtures SET status='SCHEDULED',kickoff_at=%s,
+                  home_score=NULL,away_score=NULL WHERE fixture_id=%s""",
+        (kickoff, fixtures[0]),
+    )
+    connection.commit()
+
+    class ScheduleClient(FakeClient):
+        def competition_fixtures(self, route: str) -> list[SoccerwayResponse]:
+            assert route == ROUTE
+            # Existing trusted identities use the production kickoff tolerance.
+            feed = _feed([(*rows[0][:3], kickoff + timedelta(minutes=20), 0, 0)])
+            scheduled = feed.replace("¬AB÷3¬CR÷3¬AC÷3", "¬AB÷1¬CR÷1¬AC÷1")
+            return [_response(route + "/fixtures", scheduled)]
+
+    client = ScheduleClient(now, [])
+    summary = backfill_soccerway_history(
+        sync, client, max_requests=1, clock=lambda: 0.0, sleep=lambda _: None
+    )
+
+    assert summary["ended"] == "REQUEST_BUDGET"
+    assert client.competition_requests == []
+    assert connection.execute(
+        """SELECT f.status,f.home_score,f.away_score,m.provider_match_id
+           FROM football.product_fixtures f
+           JOIN football.match_provider_mappings m ON m.match_id=f.fixture_id
+           JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
+           WHERE f.fixture_id=%s AND m.valid_to IS NULL""",
+        (fixtures[0],),
+    ).fetchall() == [("SCHEDULED", None, None, rows[0][0])]
+
+
 class LiveClient(FakeClient):
     """A listing with one in-play match, then a change feed."""
 
@@ -432,11 +573,11 @@ class FakeClock:
 
 
 def live_fixture(
-    connection: psycopg.Connection[Any], tmp_path: Path, now: datetime
+    connection: psycopg.Connection[Any], tmp_path: Path, now: datetime, *, mapped: bool = True
 ) -> tuple[
     OperationalProviderSync, UUID, str, datetime, list[tuple[str, str, str, datetime, int, int]]
 ]:
-    """The first seeded fixture moved into play now, mapped to Soccerway by recovery."""
+    """Move the first seeded fixture into the live window, with trusted team and league IDs."""
     fixtures = _seed(connection, tmp_path, now)
     schedule = _schedule(now)
     rows = [
@@ -446,7 +587,7 @@ def live_fixture(
     sync = OperationalProviderSync(
         connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
     )
-    recover_soccerway_results(sync, FakeClient(now, rows), limit=8)
+    recover_soccerway_results(sync, FakeClient(now, rows if mapped else rows[1:]), limit=8)
     kickoff = (now - timedelta(minutes=30)).replace(microsecond=0)
     target = fixtures[0]
     connection.execute(
@@ -493,6 +634,39 @@ def test_live_session_updates_an_uncovered_fixture_from_the_change_feed(
         (target,),
     ).fetchone()
     assert latest == (datetime.fromtimestamp(stamp, UTC),)
+
+
+def test_live_session_discovers_an_unmapped_fixture_and_polls_it_immediately(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.soccerway_live import run_soccerway_live
+
+    now = datetime.now(UTC)
+    sync, fixture_id, match, kickoff, rows = live_fixture(connection, tmp_path, now, mapped=False)
+    assert connection.execute(
+        """SELECT count(*) FROM football.match_provider_mappings m
+           JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
+           WHERE m.match_id=%s AND m.valid_to IS NULL""",
+        (fixture_id,),
+    ).fetchone() == (0,)
+    connection.commit()
+    client = LiveClient(now, [(match, rows[0][1], rows[0][2], kickoff, 0, 0)])
+    stamp = int((now - timedelta(seconds=5)).timestamp())
+    client.changes = [f"AA÷{match}¬AG÷1¬AT÷1¬AR÷{stamp}¬~"]
+    clock = FakeClock(now)
+
+    summary = run_soccerway_live(sync, client, seconds=0, clock=clock, sleep=clock.sleep)
+
+    assert client.listing_requests == [kickoff.date()]
+    assert summary["polled_targets"] == 1 and summary["change_requests"] == 1
+    assert connection.execute(
+        """SELECT f.status,f.home_score,f.away_score,m.provider_match_id
+           FROM football.product_fixtures f
+           JOIN football.match_provider_mappings m ON m.match_id=f.fixture_id
+           JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
+           WHERE f.fixture_id=%s AND m.valid_to IS NULL""",
+        (fixture_id,),
+    ).fetchall() == [("LIVE", 1, 0, match)]
 
 
 def test_live_session_requests_nothing_without_a_target(

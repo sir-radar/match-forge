@@ -72,9 +72,14 @@ class FlashscoreSource:
     def results_page(self, route: str) -> ProviderPayload:
         """A competition's (or archived season's) public results page, e.g.
         ``england/premier-league`` or ``england/premier-league-2015-2016``."""
+        return self._competition_page(route, "results")
+
+    def _competition_page(self, route: str, section: str) -> ProviderPayload:
         if re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*", route) is None:
-            raise ValueError(f"{self.PROVIDER} results page requires a native country/league route")
-        key = f"{self.LEAGUE_PREFIX}{route}/results"
+            raise ValueError(
+                f"{self.PROVIDER} {section} page requires a native country/league route"
+            )
+        key = f"{self.LEAGUE_PREFIX}{route}/{section}"
         if self._guard is not None:
             self._guard()
         response = self._transport.get_response(
@@ -86,10 +91,13 @@ class FlashscoreSource:
         """A public list feed signed by ``page``: ``f_`` daily listings, ``tr_`` result
         pages, or ``r_1_1``, the football changes of the last few minutes.
 
-        Only the daily-listing and tournament-results families are requested; the
+        Only the supported list and live-change families are requested; the
         feed origin and project are verified from the retained page first.
         """
-        if re.fullmatch(r"f_1_-?\d_0_en_1|tr_1_\d+_[A-Za-z0-9]+_\d+_\d+_0_en_1|r_1_1", key) is None:
+        if (
+            re.fullmatch(r"f_1_-?\d_0_en_1|t[rf]_1_\d+_[A-Za-z0-9]+_\d+_\d+_0_en_1|r_1_1", key)
+            is None
+        ):
             raise ValueError(f"{self.PROVIDER} list feed key is not a supported family")
         signature = self.feed_signature(page)
         if self._request_guard is not None:

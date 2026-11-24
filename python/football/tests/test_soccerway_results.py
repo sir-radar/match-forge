@@ -179,6 +179,55 @@ def test_partial_traversal_is_never_complete() -> None:
         client.competition_results("england/test")
 
 
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_public_catalog_only_returns_source_host_competition_route_candidates(scheme: str) -> None:
+    page = f"""<urlset xmlns="{scheme}://www.sitemaps.org/schemas/sitemap/0.9">
+        <url><loc>https://www.soccerway.com/england/test-league/</loc></url>
+        <url><loc>https://www.soccerway.com/england/test-league/results/</loc></url>
+        <url><loc>https://other.example/england/other-league/</loc></url>
+    </urlset>""".encode()
+    source = SoccerwaySource(transport=Transport(page))
+    response, routes = SoccerwayClient(source).competition_catalog()
+    assert routes == {"england/test-league"}
+    assert response.raw == page and response.feeds == ()
+    assert response.resource_url == "https://www.soccerway.com/sitemap/core.xml"
+
+
+def test_competition_schedule_pages_are_independent_of_results() -> None:
+    upcoming = HEADER + match("Future01", "1")
+    page = _page(1, 1).replace(
+        f"`{HEADER}`, allEventsCount: 999".encode(),
+        f"`{upcoming}`, allEventsCount: 3".encode(),
+    )
+    transport = Transport(page)
+    pages = {
+        "tf_1_198_League01_190_1_0_en_1": ["Future01", "Future02"],
+        "tf_1_198_League01_190_2_0_en_1": ["Future03"],
+    }
+    calls: list[str] = []
+
+    def feed(url: str, headers: Mapping[str, str]) -> HttpResponseV1:
+        assert headers["x-fsign"] == "Sign0001"
+        key = url.rsplit("/", 1)[-1]
+        calls.append(key)
+        return HttpResponseV1(
+            (HEADER + "".join(match(native, "1") for native in pages[key])).encode(),
+            200,
+            "text/plain",
+            None,
+            None,
+        )
+
+    source = SoccerwaySource(transport=transport, feed_transport=feed)
+    client = SoccerwayClient(source)
+    responses = client.competition_fixtures("england/test")
+    assert transport.urls == ["https://www.soccerway.com/england/test/fixtures/"]
+    assert calls == list(pages)
+    rows = [row for response in responses for row in normalize_soccerway_matches(response)]
+    assert {row.provider_match_id for row in rows} == {"Future01", "Future02", "Future03"}
+    assert {row.status for row in rows} == {"SCHEDULED"}
+
+
 def test_daily_listing_window_and_signed_feed_request() -> None:
     client, feeds = _client(_page(1, 1), {})
     assert client.requestable(date(2026, 11, 15)) and not client.requestable(date(2026, 11, 14))

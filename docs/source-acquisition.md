@@ -715,6 +715,14 @@ covered when FotMob or Soccerway fetched it within
 reasons `PRIMARY_UNBOUND`, `PRIMARY_STALE` and
 `PRIMARY_NOT_PLAYING_AFTER_KICKOFF`.
 
+
+When an open verified fixture lacks a Soccerway binding, the live session reads
+the listing for its UTC kickoff day. It uses trusted competition and team IDs
+and the existing fixture resolver to attach a unique native match, then polls
+that native ID in the same session. Competing native IDs stay unbound and
+appear in Resolution Center. The Live Sync session shows the number of
+unmapped fixtures checked and new mappings.
+
 #### Cross-provider live resolution
 
 Every provider's rows go through the same observation owner: identity
@@ -748,13 +756,23 @@ state replaces them. Admin → Live Sync shows open and recent ones per provider
 
 #### Soccerway historical backfill
 
+The backfill refreshes the public Soccerway competition catalog to find
+route candidates by registered geography and competition name. Fixture evidence
+governs identity admission. The backfill selects those candidates and known
+Soccerway competition routes that contain unmapped verified fixtures. Scheduled fixtures use the public competition
+fixtures page and its paging feed. Completed fixtures with scores can qualify
+for historical discovery. Schedule and result reads have separate checkpoints,
+and the route selection gives earlier attempts priority. A retained observation
+can attach using already-trusted competition and team IDs and a unique fixture
+pair inside the existing kickoff tolerance. The attachment and any retained
+final are processed in the same canonical reconciliation transaction.
+
 A backfill run reads no daily listing and works through its backlog
 continuously ([soccerway_recovery.py](../python/football/src/football/product/soccerway_recovery.py)).
-It targets recovery's competitions first, then any retained Soccerway competition
-that shares at least three distinct team names or aliases with a MatchForge
-competition holding verified missing finals, most missing finals first. It reads
-every archived season covering a missing final, newest first, including the
-archives of a competition whose current season is still fresh. It makes passes
+It also targets retained Soccerway competitions that share at least three
+distinct team names or aliases with a MatchForge competition holding verified
+missing finals. It reads archived seasons covering fixture or score gaps, newest
+first, including archives of competitions whose current season is still fresh. It makes passes
 until nothing is due, `MATCHFORGE_SOCCERWAY_BACKFILL_SECONDS` (default 3000)
 pass, or the source pushes back. The 40-requests-per-pass budget is gone:
 

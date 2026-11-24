@@ -74,6 +74,8 @@ SELECT COALESCE(jsonb_agg(jsonb_build_object(
         'listing_rereads', sum(COALESCE((s.summary->>'listing_rereads')::int, 0)),
         'canonical_updates', sum(COALESCE((s.summary->>'canonical_updates')::int, 0)),
         'max_covered_fixtures', max((s.summary->>'covered_fixtures')::int),
+        'max_discovery_candidates', max((s.summary->>'discovery_candidates')::int),
+        'newly_mapped', sum((s.summary->>'newly_mapped')::int),
         'change_lag_p50_seconds', percentile_cont(0.5) WITHIN GROUP (ORDER BY (s.summary->>'change_lag_p50_seconds')::numeric),
         'change_lag_p95_seconds', max((s.summary->>'change_lag_p95_seconds')::int)) END
       FROM football.product_sync_runs s
