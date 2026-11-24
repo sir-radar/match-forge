@@ -552,13 +552,14 @@ func (runner *CommandSyncRunner) execute(
 		close(control.done)
 		runner.mu.Unlock()
 	}()
+	leaseStartedAt := time.Now()
 	if !runner.markRunning(ctx, runID) {
 		return
 	}
 	defer runner.startLiveDeadline(runID, request.Type, control)()
 	heartbeatContext, stopHeartbeat := context.WithCancel(ctx)
 	defer stopHeartbeat()
-	go runner.heartbeat(heartbeatContext, runID, control.cancel)
+	go runner.heartbeat(heartbeatContext, runID, leaseStartedAt, control.cancel)
 	absoluteLog := filepath.Join(runner.repoRoot, logPath)
 	if err := os.MkdirAll(filepath.Dir(absoluteLog), 0o750); err != nil {
 		runner.fail(runID, err)
@@ -670,32 +671,71 @@ func (runner *CommandSyncRunner) markRunning(ctx context.Context, runID string) 
 	return false
 }
 
-func (runner *CommandSyncRunner) heartbeat(ctx context.Context, runID string, cancel context.CancelCauseFunc) {
+func (runner *CommandSyncRunner) heartbeat(
+	ctx context.Context, runID string, confirmedAt time.Time, cancel context.CancelCauseFunc,
+) {
+	logger := runner.logger.With("run_id", runID)
+	err := superviseSyncRunLease(ctx, confirmedAt, func(checkContext context.Context) (bool, error) {
+		return runner.renewSyncRunLease(checkContext, runID)
+	}, logger)
+	if err != nil && ctx.Err() == nil {
+		cancel(err)
+		logger.Warn("sync worker ownership lost", "error", err)
+	}
+}
+
+func (runner *CommandSyncRunner) renewSyncRunLease(ctx context.Context, runID string) (bool, error) {
+	result, err := runner.pool.Exec(ctx,
+		`UPDATE football.product_sync_runs SET heartbeat_at = clock_timestamp()
+		 WHERE run_id = $1 AND worker_id = $1::text AND status = 'RUNNING'
+		   AND heartbeat_at >= clock_timestamp() - interval '2 minutes'`,
+		runID,
+	)
+	return result.RowsAffected() == 1, err
+}
+
+// A failed renewal tells us nothing about ownership. Retry within the last
+// confirmed lease. A successful UPDATE affecting no rows confirms loss at once.
+func superviseSyncRunLease(
+	ctx context.Context, confirmedAt time.Time, renew func(context.Context) (bool, error), logger *slog.Logger,
+) error {
 	ticker := time.NewTicker(syncRunHeartbeatInterval)
 	defer ticker.Stop()
+	expiry := time.NewTimer(time.Until(confirmedAt.Add(syncRunLease)))
+	defer expiry.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return nil
+		case <-expiry.C:
+			return errRunLeaseLost
 		case <-ticker.C:
-			checkContext, stopCheck := context.WithTimeout(ctx, syncRunHeartbeatInterval)
-			result, err := runner.pool.Exec(
-				checkContext,
-				`UPDATE football.product_sync_runs SET heartbeat_at = clock_timestamp()
-				 WHERE run_id = $1 AND worker_id = $1::text AND status = 'RUNNING'
-				   AND heartbeat_at >= clock_timestamp() - interval '2 minutes'`,
-				runID,
-			)
+			if ctx.Err() != nil {
+				return nil
+			}
+			attemptedAt := time.Now()
+			deadline := confirmedAt.Add(syncRunLease)
+			if !attemptedAt.Before(deadline) {
+				return errRunLeaseLost
+			}
+			timeout := min(deadline.Sub(attemptedAt), syncRunHeartbeatInterval)
+			checkContext, stopCheck := context.WithDeadline(ctx, attemptedAt.Add(timeout))
+			owned, err := renew(checkContext)
 			stopCheck()
 			if ctx.Err() != nil {
-				// The run already ended or the API is stopping; its own cause wins.
-				return
+				return nil
 			}
-			if err != nil || result.RowsAffected() != 1 {
-				cancel(errRunLeaseLost)
-				runner.logger.Warn("sync worker ownership lost", "run_id", runID, "error", err)
-				return
+			if err != nil {
+				logger.Warn("sync worker heartbeat renewal failed", "error", err)
+				continue
 			}
+			if !owned {
+				return errRunLeaseLost
+			}
+			// Start at the local request time to avoid assuming that a slow
+			// response moved the database heartbeat as late as its arrival.
+			confirmedAt = attemptedAt
+			expiry.Reset(time.Until(confirmedAt.Add(syncRunLease)))
 		}
 	}
 }
