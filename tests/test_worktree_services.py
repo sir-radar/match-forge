@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -195,3 +196,118 @@ def test_a_stack_without_timestamps_waits_five_hours_from_first_sight() -> None:
     blank = evidence(last_start=None, last_git=None, last_file=None, worktree_exists=False)
     assert two_checks(blank, blank, 900).action == "KEEP"
     assert two_checks(blank, blank, 5 * HOUR).action == "STOP"
+
+
+def test_reap_rechecks_database_changes_at_stop(host) -> None:
+    docker, workspace = host
+    clock = [2_000_000_000.0]
+    ws.reap(workspace, None, runner=docker, now=lambda: clock[0])
+    clock[0] += 900
+    probes = 0
+
+    def changed_at_stop(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        nonlocal probes
+        if args[:3] == ["docker", "exec", "a1a1a1a1a1a1"] and "psql" in args:
+            probes += 1
+            if probes == 2:
+                docker.rows += 1
+        return docker(args)
+
+    decisions = ws.reap(workspace, None, runner=changed_at_stop, now=lambda: clock[0])
+    owned = next(
+        decision
+        for decision in decisions
+        if decision.project == ws.expected_project(docker.worktree)
+    )
+    assert not docker.stopped
+    assert owned.action == "KEEP" and "active within" in owned.reason
+    state = ws.load_state(ws.state_dir(workspace))
+    assert state["projects"][owned.project]["row_changes"] == 101
+    assert state["projects"][owned.project]["last_activity"] == clock[0]
+
+
+def test_reap_keeps_stack_when_postgres_final_probe_times_out(host) -> None:
+    docker, workspace = host
+    clock = [2_000_000_000.0]
+    ws.reap(workspace, None, runner=docker, now=lambda: clock[0])
+    clock[0] += 900
+    probes = 0
+
+    def unreadable_at_stop(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        nonlocal probes
+        if args[:3] == ["docker", "exec", "a1a1a1a1a1a1"] and "psql" in args:
+            probes += 1
+            if probes == 2:
+                raise subprocess.TimeoutExpired(args, timeout=60)
+        return docker(args)
+
+    decisions = ws.reap(workspace, None, runner=unreadable_at_stop, now=lambda: clock[0])
+    owned = next(
+        decision
+        for decision in decisions
+        if decision.project == ws.expected_project(docker.worktree)
+    )
+    assert not docker.stopped
+    assert owned.action == "KEEP" and "timed out" in owned.reason
+
+
+def test_reap_continues_when_one_docker_stop_times_out(host, tmp_path: Path) -> None:
+    docker, workspace = host
+    other = tmp_path / "zzz"
+    other.mkdir()
+    first_name = ws.expected_project(docker.worktree)
+    other_name = ws.expected_project(str(other))
+    docker.containers.append(docker.container("e1", other_name, "postgres", str(other)))
+    clock = [2_000_000_000.0]
+    ws.reap(workspace, None, runner=docker, now=lambda: clock[0])
+    clock[0] += 6 * 3600
+
+    def slow_first_stop(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["docker", "stop"] and "a1a1a1a1a1a1" in args:
+            raise subprocess.TimeoutExpired(args, timeout=60)
+        return docker(args)
+
+    decisions = {
+        decision.project: decision
+        for decision in ws.reap(
+            workspace,
+            None,
+            runner=slow_first_stop,
+            now=lambda: clock[0],
+        )
+    }
+    assert decisions[first_name].action == "KEEP"
+    assert "timed out" in decisions[first_name].reason
+    assert decisions[other_name].action == "STOP"
+    assert docker.stopped == [["e1e1e1e1e1e1"]]
+
+
+def test_an_unreadable_sample_does_not_count_as_an_idle_observation() -> None:
+    assert two_checks(evidence(activity_error="timed out"), evidence(), 900).action == "KEEP"
+
+
+def test_reap_keeps_a_container_restarted_at_stop(host) -> None:
+    docker, workspace = host
+    clock = [2_000_000_000.0]
+    ws.reap(workspace, None, runner=docker, now=lambda: clock[0])
+    clock[0] += 900
+    inspections = 0
+
+    def restarted_at_stop(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        nonlocal inspections
+        if args[:2] == ["docker", "inspect"]:
+            inspections += 1
+            if inspections == 2:
+                docker.containers[0]["State"]["StartedAt"] = datetime.fromtimestamp(
+                    clock[0], UTC
+                ).isoformat()
+        return docker(args)
+
+    decisions = ws.reap(workspace, None, runner=restarted_at_stop, now=lambda: clock[0])
+    owned = next(
+        decision
+        for decision in decisions
+        if decision.project == ws.expected_project(docker.worktree)
+    )
+    assert not docker.stopped
+    assert owned.action == "KEEP" and "active within" in owned.reason

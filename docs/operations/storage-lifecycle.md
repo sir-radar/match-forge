@@ -392,11 +392,13 @@ seen at least twice and nothing used it for the policy's `inactivity_seconds`
 (never under five hours). Use means any of these: an open PostgreSQL client
 session, a process working in or naming the worktree, a container start, a
 change to HEAD or the reflog, a newer file, or a change in PostgreSQL's
-inserted, updated or deleted row counters. A database that cannot be read keeps
-the stack running. Use is checked again just before the stop, and at most ten
-stacks are stopped per run. Decisions are appended to
-`.local/worktree-services/events.jsonl`. `python -m scripts.worktree_services audit`
-prints the evidence and decision for every stack without changing anything.
+inserted, updated or deleted row counters. Immediately before stopping a
+stack, the reaper checks its containers and activity again. An unreadable
+check keeps the stack running. The reaper attempts at most ten stops per run
+and continues with other eligible stacks after a stop times out. Decisions are
+appended to `.local/worktree-services/events.jsonl`.
+`python -m scripts.worktree_services audit` prints the evidence and decision
+for every stack without changing anything.
 
 Worktree stacks also load `compose.worktree.yaml`. It checks health every 30
 seconds instead of every 2, with a 1-second start interval so `up --wait` stays

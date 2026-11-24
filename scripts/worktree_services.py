@@ -139,6 +139,7 @@ class Evidence:
     last_git: float | None = None
     last_file: float | None = None
     postgres_unreadable: bool = False
+    activity_error: str | None = None
     use: list[str] = field(default_factory=list)
 
 
@@ -245,20 +246,23 @@ def observe(project: Project, runner: Runner = run) -> Evidence:
     )
     starts = [c.started_at for c in project.running if c.started_at]
     evidence.last_start = max(starts) if starts else None
-    if not project.running:
+    if not project.running or not evidence.owned:
         return evidence
-    evidence.sessions, evidence.row_changes = database_activity(project, runner)
-    evidence.postgres_unreadable = evidence.row_changes is None and any(
-        c.service == "postgres" for c in project.running
-    )
-    if evidence.sessions:
-        evidence.use.append(f"{evidence.sessions} PostgreSQL client session(s)")
-    if exists:
-        evidence.processes = processes_using(path, runner)
-        if evidence.processes:
-            evidence.use.append(f"{evidence.processes} process(es) in or naming the worktree")
-        evidence.last_git = git_activity(path, runner)
-        evidence.last_file = newest_file(path)
+    try:
+        evidence.sessions, evidence.row_changes = database_activity(project, runner)
+        evidence.postgres_unreadable = evidence.row_changes is None and any(
+            c.service == "postgres" for c in project.running
+        )
+        if evidence.sessions:
+            evidence.use.append(f"{evidence.sessions} PostgreSQL client session(s)")
+        if exists:
+            evidence.processes = processes_using(path, runner)
+            if evidence.processes:
+                evidence.use.append(f"{evidence.processes} process(es) in or naming the worktree")
+            evidence.last_git = git_activity(path, runner)
+            evidence.last_file = newest_file(path)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        evidence.activity_error = str(error)
     return evidence
 
 
@@ -314,7 +318,8 @@ def record_activity(
     # Without any timestamp (a deleted worktree) the window starts when first seen.
     record["last_activity"] = last_activity or record["first_seen"]
     record["last_seen"] = now
-    record["observations"] = int(record.get("observations", 0)) + 1
+    usable = not (evidence.activity_error or evidence.postgres_unreadable)
+    record["observations"] = int(record.get("observations", 0)) + int(usable)
     return record
 
 
@@ -327,6 +332,8 @@ def judge(
         return "KEEP", "no running containers"
     if evidence.use:
         return "KEEP", "in use: " + "; ".join(evidence.use)
+    if evidence.activity_error:
+        return "KEEP", f"activity check failed: {evidence.activity_error}"
     if evidence.postgres_unreadable:
         return "KEEP", "PostgreSQL activity could not be read"
     if record["observations"] < 2:
@@ -376,6 +383,33 @@ def append_event(directory: Path, event: dict[str, Any]) -> None:
         handle.write(json.dumps(event, sort_keys=True) + "\n")
 
 
+def stop_idle_project(
+    project_name: str,
+    record: dict[str, Any],
+    window: int,
+    runner: Runner,
+    now: Callable[[], float],
+) -> tuple[Decision, dict[str, Any]]:
+    # Re-read the containers as well as activity. A database write, restart or
+    # failed observation between selection and this check must prevent a stop.
+    try:
+        recent = next((p for p in list_projects(runner) if p.name == project_name), None)
+        if recent is None:
+            return Decision(project_name, "KEEP", "project no longer present"), record
+        decision, record = decide(observe(recent, runner), record, now(), window)
+        if decision.action != "STOP":
+            return decision, record
+        result = runner(["docker", "stop", *(c.id for c in recent.running)])
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
+        return Decision(project_name, "KEEP", f"could not verify or stop project: {error}"), record
+    if result.returncode != 0:
+        return Decision(
+            project_name, "KEEP", f"docker stop failed: {result.stderr.strip()}"
+        ), record
+    record["stopped_at"] = now()
+    return decision, record
+
+
 def reap(
     workspace: Path,
     policy_path: Path | None,
@@ -395,13 +429,13 @@ def reap(
             return []
         window = inactivity_seconds(policy_path)
         decisions = []
-        stopped = 0
+        stop_attempts = 0
         known = state.setdefault("projects", {})
-        for project in list_projects(runner):
+        projects = list_projects(runner)
+        for project in projects:
             evidence = observe(project, runner)
             decision, record = decide(evidence, known.get(project.name), now(), window)
-            known[project.name] = record
-            if decision.action == "STOP" and (dry_run or stopped >= MAX_PER_RUN):
+            if decision.action == "STOP" and (dry_run or stop_attempts >= MAX_PER_RUN):
                 decision = Decision(
                     decision.project,
                     "KEEP",
@@ -410,22 +444,8 @@ def reap(
                     decision.idle_seconds,
                 )
             if decision.action == "STOP":
-                # Re-check use immediately before stopping.
-                fresh = observe(project, runner)
-                if fresh.use:
-                    decision = Decision(
-                        decision.project, "KEEP", "in use at stop: " + "; ".join(fresh.use)
-                    )
-                else:
-                    ids = [c.id for c in project.running]
-                    result = runner(["docker", "stop", *ids])
-                    if result.returncode != 0:
-                        decision = Decision(
-                            decision.project, "KEEP", f"docker stop failed: {result.stderr.strip()}"
-                        )
-                    else:
-                        stopped += 1
-                        record["stopped_at"] = now()
+                stop_attempts += 1
+                decision, record = stop_idle_project(project.name, record, window, runner, now)
                 append_event(
                     directory,
                     {
@@ -434,8 +454,9 @@ def reap(
                         **asdict(decision),
                     },
                 )
+            known[project.name] = record
             decisions.append(decision)
-        live = {p.name for p in list_projects(runner)}
+        live = {project.name for project in projects}
         for name in [n for n in known if n not in live]:
             del known[name]
         if not dry_run:
