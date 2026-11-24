@@ -53,3 +53,23 @@ test("live sync fits a 320px screen", async ({ page }, info) => {
   await expect(page.getByRole("heading", { name: "Provider operations" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });
+
+test("submits an optional UTC scope for Soccerway through the live manual form", async ({ page }) => {
+  const requests: Record<string, unknown>[] = [];
+  await page.route("http://127.0.0.1:8080/v1/admin/sync/soccerway-live", (route) => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({ status: 202, json: {
+      run_id: "soccerway-live-manual", sync_type: "SOCCERWAY_LIVE", status: "QUEUED", queue_position: 1,
+      requested_at: "2026-11-24T12:00:00Z", started_at: null, finished_at: null, requested_date: "2026-11-24",
+      parameters: { soccerway_manual: true, from_date: "2026-11-24" }, summary: {}, error_message: null, log_path: null,
+    } });
+  });
+  await page.goto("/admin/live-sync");
+  await page.getByText("Advanced: fetch a provider now").click();
+  const form = page.getByRole("form", { name: "Soccerway live scores" });
+  await form.getByLabel("Soccerway from date (UTC)").fill("2026-11-24");
+  await form.getByLabel("Soccerway through date (UTC)").fill("2026-11-24");
+  await form.getByRole("button", { name: "Sync Soccerway Now" }).click();
+  await expect.poll(() => requests).toEqual([{ from_date: "2026-11-24", date: "2026-11-24" }]);
+  await expect(page.getByRole("button", { name: "Fetch FotMob" })).toBeEnabled();
+});

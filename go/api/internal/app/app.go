@@ -194,9 +194,7 @@ func (application *App) Run(ctx context.Context) error {
 	if application.config.RivalryMaintenanceInterval > 0 {
 		go application.runRivalryMaintenanceSchedule(ctx)
 	}
-	if application.config.SoccerwayBackfillInterval > 0 {
-		go application.runSoccerwayBackfillSchedule(ctx)
-	}
+	application.startSoccerwaySchedule(ctx)
 	if _, ok := application.syncRunner.(pendingForecastRefreshRunner); ok {
 		go application.runForecastRefreshSchedule(ctx)
 	}
@@ -285,6 +283,9 @@ const operationalSyncLookaheadDays = 1
 // scheduledOperationalSyncRequest covers yesterday (late results) through the
 // lookahead day (upcoming fixtures) in the Africa/Lagos product day.
 func scheduledOperationalSyncRequest(syncType SyncType, now time.Time) SyncRequest {
+	if syncType == SyncSoccerwayLive {
+		return SyncRequest{Type: syncType}
+	}
 	lagosNow := now.In(time.FixedZone("Africa/Lagos", 60*60))
 	return SyncRequest{
 		Type:     syncType,
@@ -346,21 +347,64 @@ func (application *App) runResultRecoverySchedule(ctx context.Context) {
 	}
 }
 
-// runSoccerwayBackfillSchedule starts Soccerway historical backfill at startup and
-// on every interval. Its lane is its own, so result recovery never waits for it;
-// a busy lane waits for the next tick.
+func (application *App) startSoccerwaySchedule(ctx context.Context) {
+	if _, durable := application.syncRunner.(*CommandSyncRunner); durable || application.config.SoccerwayBackfillInterval > 0 {
+		go application.runSoccerwayBackfillSchedule(ctx)
+	}
+}
+
+// runSoccerwayBackfillSchedule supervises the existing backfill schedule and
+// its durable manual requests. Manual live dispatch works even with auto sync off.
 func (application *App) runSoccerwayBackfillSchedule(ctx context.Context) {
-	ticker := time.NewTicker(application.config.SoccerwayBackfillInterval)
-	defer ticker.Stop()
+	var scheduled <-chan time.Time
+	if interval := application.config.SoccerwayBackfillInterval; interval > 0 {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		scheduled = ticker.C
+	}
+	runner, durable := application.syncRunner.(*CommandSyncRunner)
+	dispatch := time.NewTicker(2 * time.Second)
+	defer dispatch.Stop()
+	automaticDue := scheduled != nil
 	for {
-		_, err := application.syncRunner.Start(ctx, SyncRequest{Type: SyncSoccerwayBackfill})
-		if err != nil && !errors.Is(err, errSyncAlreadyRunning) && ctx.Err() == nil {
-			application.logger.Warn("scheduled Soccerway backfill failed to start", "error", err)
+		if scheduled != nil {
+			automaticDue = application.tickScheduledSoccerwayBackfill(ctx, runner, automaticDue)
+		}
+		if durable {
+			application.dispatchSoccerway(ctx, runner)
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-scheduled:
+			automaticDue = true
+		case <-dispatch.C:
+		}
+	}
+}
+
+func (application *App) tickScheduledSoccerwayBackfill(ctx context.Context, runner *CommandSyncRunner, due bool) bool {
+	if runner != nil && !due {
+		due, _ = runner.soccerwayBackfillResumeDue(ctx)
+	}
+	// A due background turn survives a busy tick so an uninterrupted manual
+	// queue cannot prevent automatic progress.
+	return due && !application.startScheduledSoccerwayBackfill(ctx)
+}
+
+func (application *App) startScheduledSoccerwayBackfill(ctx context.Context) bool {
+	_, err := application.syncRunner.Start(ctx, SyncRequest{Type: SyncSoccerwayBackfill, FullHistory: true})
+	if err != nil && !errors.Is(err, errSyncAlreadyRunning) && ctx.Err() == nil {
+		application.logger.Warn("scheduled Soccerway backfill failed to start", "error", err)
+	}
+	return err == nil
+}
+
+func (application *App) dispatchSoccerway(ctx context.Context, runner *CommandSyncRunner) {
+	for _, kind := range []SyncType{SyncSoccerwayLive, SyncSoccerwayBackfill} {
+		if err := runner.dispatchSoccerwayManual(ctx, kind); err != nil &&
+			!errors.Is(err, errSyncSchemaPending) && ctx.Err() == nil {
+			application.logger.Warn("dispatch manual Soccerway sync", "sync_type", kind, "error", err)
 		}
 	}
 }

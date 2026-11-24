@@ -3,44 +3,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
-import type { CoverageStatus, HistoricalCoverage, ProductEvent, ProviderConfiguration, SettlementScope, SyncOperationCounts, SyncRun, SyncRunsResponse, SyncType } from "@/lib/contracts";
+import type { CoverageStatus, HistoricalCoverage, ProductEvent, ProviderConfiguration, SettlementScope, SyncEligibility, SyncOperationCounts, SyncRun, SyncRunsResponse, SyncType } from "@/lib/contracts";
 
 export type HistoryProvider = "fotmob" | "pitchapi";
 export type SyncFilters = { date: string; from_date: string; season: string; competition: string; country: string };
-// Mirrors football.sync_run_lanes (the database enforces it). Syncs conflict only
-// when their lanes overlap; the first lane keys a sync's errors and submissions.
-const LANES: Partial<Record<SyncType, string[]>> = {
-  FOTMOB_SYNC: ["LIVE_FOTMOB"], PITCHAPI_SYNC: ["LIVE_PITCHAPI"],
-  CONTEXT_REPORTS: ["PUBLIC_REPORTS"], PUBLIC_REPORTS: ["PUBLIC_REPORTS"],
-  RESULT_RECOVERY: ["RESULT_RECOVERY"], FORECAST_REFRESH: ["FORECASTS"], RIVALRY_MAINTENANCE: ["RIVALRIES"],
-  EXTERNAL_PREDICTIONS: ["EXTERNAL_PREDICTIONS"], EXTERNAL_PREDICTION_SETTLEMENT: ["EXTERNAL_PREDICTIONS"],
-  HISTORY_BACKFILL: ["BULK"], MVP_SYNC: ["BULK", "FORECASTS"], OPENFOOTBALL: ["BULK", "FORECASTS"],
-  FOOTBALL_DATA_UK: ["BULK", "FORECASTS"], ALL_DATA: ["BULK", "EXTERNAL_PREDICTIONS", "FORECASTS"],
-};
-export function syncLanes(type: SyncType, source?: unknown, parameters?: Record<string, unknown>): string[] {
-  if (type === "EXTERNAL_PREDICTIONS" && typeof source === "string" && source) return [`EXTERNAL_SOURCE:${source}`];
-  if (type === "OFFICIAL_SOURCES") {
-    const scope = parameters?.official_scope, operation = parameters?.source_operation;
-    return [typeof scope === "string" && scope ? `OFFICIAL_SOURCE:${String(source)}/${scope}` : `OFFICIAL_SOURCES:${typeof operation === "string" && operation ? operation : "catalog"}`];
-  }
-  return LANES[type] ?? ["BULK", "EXTERNAL_PREDICTIONS", "FORECASTS", "RESULT_RECOVERY"];
-}
-export function syncLane(type: SyncType, source?: unknown, parameters?: Record<string, unknown>): string { return syncLanes(type, source, parameters)[0]; }
-function lanesOverlap(run: SyncRun, lanes: string[]): boolean {
-  return syncLanes(run.sync_type, run.parameters.source, run.parameters).some((lane) => lanes.includes(lane));
-}
-const LANE_LABELS: Record<string, string> = { LIVE_FOTMOB: "FotMob", LIVE_PITCHAPI: "PitchAPI", PUBLIC_REPORTS: "Report", RESULT_RECOVERY: "Result recovery", RIVALRIES: "Rivalry", FORECASTS: "Forecast", EXTERNAL_PREDICTIONS: "External prediction" };
-export function laneLabel(lane: string): string {
-  if (lane.startsWith("OFFICIAL_SOURCE")) return `Official source ${lane.slice(lane.indexOf(":") + 1)}`;
-  return LANE_LABELS[lane] ?? (lane.startsWith("EXTERNAL_SOURCE:") ? lane.slice("EXTERNAL_SOURCE:".length) : "Bulk");
-}
 function runActive(run: SyncRun): boolean { return run.status === "QUEUED" || run.status === "RUNNING"; }
 
 export function mergeSyncRuns(current: SyncRun[], incoming: SyncRun[]): SyncRun[] {
   const known = new Map(current.map((run) => [run.run_id, run]));
   const merged = incoming.map((run) => {
     const prior = known.get(run.run_id);
-    return prior && !runActive(prior) ? prior : run;
+    return prior && (!runActive(prior) || (prior.status === "RUNNING" && run.status === "QUEUED")) ? prior : run;
   });
   const received = new Set(incoming.map((run) => run.run_id));
   return [...current.filter((run) => !received.has(run.run_id) && runActive(run)), ...merged];
@@ -71,7 +44,7 @@ function useSyncRunEvents(
       if (event.entity_type !== "sync_run") return;
       const known = latestRuns.current.find((run) => run.run_id === event.entity_id);
       const status = typeof event.payload.status === "string" ? event.payload.status : "";
-      if (!known || !["QUEUED", "RUNNING"].includes(status)) { reloadList(); return; }
+      if (!known || known.status !== status || !["QUEUED", "RUNNING"].includes(status)) { reloadList(); return; }
       changed.current.add(event.entity_id);
       reloadRuns();
     },
@@ -82,6 +55,7 @@ function useSyncRunEvents(
 // initial is the server-rendered status; without it the island loads on mount.
 function useSyncStatus(initial: SyncRunsResponse | undefined, includeCoverage: boolean) {
   const [runs, setRuns] = useState<SyncRun[]>(initial?.runs ?? []);
+  const [eligibility, setEligibility] = useState<SyncEligibility | undefined>(initial?.eligibility);
   const [coverage, setCoverage] = useState<HistoricalCoverage | null>(initial?.coverage ?? null);
   const [coverageState, setCoverageState] = useState<CoverageState>(coverageStateOf(initial));
   const [operations, setOperations] = useState<SyncOperationCounts | null>(initial?.operations_24h ?? null);
@@ -118,6 +92,7 @@ function useSyncStatus(initial: SyncRunsResponse | undefined, includeCoverage: b
       // A coverage still being computed keeps the last one shown.
       publish(incoming); setCoverage((previous) => response.coverage ?? previous); setOperations(response.operations_24h ?? null);
       setCoverageState((previous) => response.coverage === null ? { ...previous, status: response.coverage_status ?? null } : coverageStateOf(response));
+      setEligibility(response.eligibility);
       setProviderConfiguration(response.provider_configuration); setError(null); setAccessDenied(false);
       if (response.checkpoint) setCheckpoint((current) => current ?? response.checkpoint!);
       pollFailures.current = 0;
@@ -148,7 +123,7 @@ function useSyncStatus(initial: SyncRunsResponse | undefined, includeCoverage: b
     return () => window.clearInterval(clockTimer);
   }, [hasActive]);
 
-  return { accessDenied, active, checkpoint, clock, coverage, coverageState, error, loading, operations, providerConfiguration, runs, latestRuns, mounted, publish, reload, invalidate, setClock };
+  return { accessDenied, active, checkpoint, clock, coverage, coverageState, eligibility, error, loading, operations, providerConfiguration, runs, latestRuns, mounted, publish, reload, invalidate, setClock };
 }
 
 // When the shown coverage was computed, and whether a newer one is on its way.
@@ -157,56 +132,78 @@ function coverageStateOf(response?: SyncRunsResponse): CoverageState {
   return { status: response?.coverage_status ?? null, computedAt: response?.coverage_computed_at ?? null };
 }
 
+type Submission = { action: string; lanes: string[] };
+
+function inFlight(submissions: ReadonlyMap<string, Submission>, key: string, lanes: string[]): boolean {
+  return submissions.has(key) || [...submissions.values()].some((item) => item.lanes.some((lane) => lanes.includes(lane)));
+}
+
 export function useSyncAdminState(initialDate: string, initial?: SyncRunsResponse, includeCoverage = true) {
-  const { accessDenied, active, checkpoint, clock, coverage, coverageState, error, loading, operations, providerConfiguration, runs, latestRuns, mounted, publish, reload, invalidate, setClock } = useSyncStatus(initial, includeCoverage);
+  const { accessDenied, active, checkpoint, clock, coverage, coverageState, eligibility, error, loading, operations, providerConfiguration, runs, latestRuns, mounted, publish, reload, invalidate, setClock } = useSyncStatus(initial, includeCoverage);
   const [filters, setFilters] = useState<SyncFilters>({ date: initialDate, from_date: "", season: "", competition: "", country: "" });
-  const [submitting, setSubmitting] = useState<Record<string, string | undefined>>({});
-  const [laneErrors, setLaneErrors] = useState<Record<string, string | undefined>>({});
-  const pending = useRef(new Map<string, string>());
-  const laneBusy = (type: SyncType, source?: unknown) => {
-    const lanes = syncLanes(type, source);
-    return active.some((run) => lanesOverlap(run, lanes)) || lanes.some((lane) => submitting[lane] !== undefined);
+  const [submissions, setSubmissions] = useState<ReadonlyMap<string, Submission>>(() => new Map());
+  const [actionErrors, setActionErrors] = useState<Record<string, string | undefined>>({});
+  const pending = useRef(new Map<string, Submission>());
+  const operation = (type: SyncType) => eligibility?.operations[type];
+  const blockedReason = (type: SyncType): string | undefined => {
+    const status = operation(type);
+    if (status?.eligible === false) return status.reason ?? "Operation is unavailable.";
+    if (inFlight(submissions, type, status?.lanes ?? [])) return "A request for this operation is being submitted.";
   };
-  const mutate = async (type: SyncType, action: string, operation: () => Promise<SyncRun>, allowActive = false, source?: unknown) => {
-    const lanes = syncLanes(type, source);
-    const lane = lanes[0];
-    // A stop needs only its own lane free of another pending request.
-    const blocked = allowActive ? pending.current.has(lane)
-      : lanes.some((key) => pending.current.has(key)) || latestRuns.current.some((run) => runActive(run) && lanesOverlap(run, lanes));
-    if (blocked) return;
-    pending.current.set(lane, action); setSubmitting(Object.fromEntries(pending.current)); setLaneErrors((old) => ({ ...old, [lane]: undefined })); invalidate();
+  const laneBusy = (type: SyncType) => blockedReason(type) !== undefined;
+  const retryBlocked = (run: SyncRun) => {
+    if (inFlight(submissions, run.run_id, run.lanes ?? [])) return true;
+    if (operation(run.sync_type)?.queues) return false;
+    if (run.lanes === undefined) return laneBusy(run.sync_type);
+    return eligibility?.claims.some((claim) => run.lanes?.includes(claim.lane)) === true;
+  };
+  const mutate = async (key: string, action: string, send: () => Promise<SyncRun>, lanes: string[] = []) => {
+    if (inFlight(pending.current, key, lanes)) return;
+    const publishPending = () => setSubmissions(new Map(pending.current));
+    pending.current.set(key, { action, lanes }); publishPending();
+    setActionErrors((old) => ({ ...old, [key]: undefined })); invalidate();
     try {
-      const run = await operation();
+      const run = await send();
       if (!mounted.current) return;
       publish([run, ...latestRuns.current.filter((item) => item.run_id !== run.run_id)]);
       setClock(Date.now());
       await reload();
     } catch (cause) {
       if (!mounted.current) return;
-      setLaneErrors((old) => ({ ...old, [lane]: errorMessage(cause) }));
+      setActionErrors((old) => ({ ...old, [key]: errorMessage(cause) }));
       if (cause instanceof ApiError && cause.status === 409) await reload();
     } finally {
-      pending.current.delete(lane); if (mounted.current) setSubmitting(Object.fromEntries(pending.current));
+      pending.current.delete(key); if (mounted.current) publishPending();
     }
   };
+  const submit = (type: SyncType, action: string, send: () => Promise<SyncRun>) => {
+    if (laneBusy(type)) return Promise.resolve();
+    return mutate(type, action, send, operation(type)?.lanes);
+  };
+  const startSoccerway = (type: "SOCCERWAY_LIVE" | "SOCCERWAY_BACKFILL", body: Record<string, string | boolean>) =>
+    submit(type, type, () => (type === "SOCCERWAY_LIVE" ? api.startSoccerwayLive(body) : api.startSoccerwayBackfill(body)));
   const start = (type: SyncType, operation: (body: Record<string, string>) => Promise<SyncRun>, provider?: HistoryProvider) => {
     const { season, competition, country } = filters;
     const fields: Partial<SyncFilters> & { provider?: HistoryProvider } = type === "EXTERNAL_PREDICTION_SETTLEMENT" ? {} : type === "HISTORY_BACKFILL"
       ? { season, competition, ...(provider ? { provider } : { country }) } : filters;
     const body = Object.fromEntries(Object.entries(fields).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== ""));
-    return mutate(type, provider ?? type, () => operation(body));
+    return submit(type, provider ?? type, () => operation(body));
   };
   const recover = (body: Record<string, string>) =>
-    mutate("RESULT_RECOVERY", "RESULT_RECOVERY", () => api.startResultRecovery(body));
+    submit("RESULT_RECOVERY", "RESULT_RECOVERY", () => api.startResultRecovery(body));
   const settle = (scope: SettlementScope) =>
-    mutate("EXTERNAL_PREDICTION_SETTLEMENT", "EXTERNAL_PREDICTION_SETTLEMENT", () => api.startExternalPredictionSettlement(scope));
+    submit("EXTERNAL_PREDICTION_SETTLEMENT", "EXTERNAL_PREDICTION_SETTLEMENT", () => api.startExternalPredictionSettlement(scope));
   const refreshHistory = (provider: HistoryProvider) =>
-    mutate("HISTORY_BACKFILL", provider, () => api.startHistoryBackfill({
+    submit("HISTORY_BACKFILL", provider, () => api.startHistoryBackfill({
       provider, season: filters.season, competition: filters.competition, refresh: true,
     }));
-  const stop = (run: SyncRun) => mutate(run.sync_type, `STOP:${run.run_id}`, () => api.stopSyncRun(run.run_id), true, run.parameters.source);
-  const retry = (run: SyncRun) => mutate(run.sync_type, `RETRY:${run.run_id}`, () => api.retrySyncRun(run.run_id), false, run.parameters.source);
-  return { accessDenied, active, checkpoint, clock, coverage, coverageState, error, laneErrors, filters, loading, operations, providerConfiguration, recover, refreshHistory, retry, runs, setFilters, settle, start, stop, submitting, reload, laneBusy };
+  const stop = (run: SyncRun) => mutate(run.run_id, "STOP", () => api.stopSyncRun(run.run_id));
+  const retry = (run: SyncRun) => {
+    if (retryBlocked(run)) return Promise.resolve();
+    return mutate(run.run_id, "RETRY", () => api.retrySyncRun(run.run_id), run.lanes);
+  };
+  const submitting: Record<string, string | undefined> = Object.fromEntries([...submissions].map(([key, value]) => [key, value.action]));
+  return { accessDenied, actionErrors, active, blockedReason, checkpoint, clock, coverage, coverageState, error, filters, loading, operation, operations, providerConfiguration, recover, refreshHistory, retry, retryBlocked, runs, setFilters, settle, start, startSoccerway, stop, submitting, reload, laneBusy };
 }
 
 function errorMessage(cause: unknown): string {

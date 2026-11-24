@@ -165,6 +165,8 @@ export const api = {
   marketScopes: (search: string, signal?: AbortSignal) => request(`/v1/admin/market-readiness/scopes?${new URLSearchParams({ q: search })}`, parseMarketScopes, { signal }),
   startExternalPredictionsSync: (body: Record<string, string>) => startSync("external-predictions", body),
   startFotMobSync: (body: Record<string, string>) => startSync("fotmob", body),
+  startSoccerwayLive: (body: Record<string, string | boolean>) => startSync("soccerway-live", body),
+  startSoccerwayBackfill: (body: Record<string, string | boolean>) => startSync("soccerway-backfill", body),
   startPitchAPISync: (body: Record<string, string>) => startSync("pitchapi", body),
   startAllDataSync: (body: Record<string, string>) => startSync("all", body),
   syncRuns: (signal?: AbortSignal, includeCoverage = true) => request(includeCoverage ? "/v1/admin/sync-runs" : "/v1/admin/sync-runs?include_coverage=false", parseSyncRuns, { signal }),
