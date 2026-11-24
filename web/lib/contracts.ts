@@ -427,6 +427,8 @@ export type ExternalCollectionSummary = {
 };
 
 export type SyncRun = {
+  lanes?: string[];
+  queue_position?: number;
   run_id: string;
   sync_type: SyncType;
   status: SyncStatus;
@@ -491,7 +493,11 @@ export type ProviderHistoryProgress = {
 export type CoverageStatus = "CURRENT" | "REFRESHING" | "COMPUTING";
 // Every non-backup run requested in the last 24 hours, counted by the backend.
 export type SyncOperationCounts = { window_hours: number; since: string; queued: number; running: number; succeeded: number; failed: number; cancelled: number };
+export type SyncLaneClaim = { lane: string; run_id: string; sync_type: string; status: string };
+export type SyncOperationEligibility = { lanes: string[]; conflicts: SyncLaneClaim[]; eligible: boolean; queues: boolean; reason?: string };
+export type SyncEligibility = { operations: Record<string, SyncOperationEligibility>; claims: SyncLaneClaim[] };
 export type SyncRunsResponse = {
+  eligibility?: SyncEligibility;
   runs: SyncRun[]; coverage: HistoricalCoverage | null; coverage_status?: CoverageStatus; coverage_computed_at?: string | null;
   operations_24h?: SyncOperationCounts; provider_configuration: ProviderConfiguration; checkpoint?: string;
 };
@@ -999,6 +1005,8 @@ export function parseSyncRun(value: unknown): SyncRun {
       ? object(summary.external_predictions, "external_predictions") : undefined;
   return {
     run_id: text(item.run_id, "run_id"), sync_type: syncType, status,
+    ...(item.lanes === undefined ? {} : { lanes: array(item.lanes, "lanes").map((lane) => text(lane, "lane")) }),
+    ...(item.queue_position === undefined ? {} : { queue_position: numeric(item.queue_position, "queue_position") }),
     requested_at: text(item.requested_at, "requested_at"),
     started_at: nullableText(item.started_at, "started_at"),
     finished_at: nullableText(item.finished_at, "finished_at"),
@@ -1017,6 +1025,26 @@ export function parseSyncRun(value: unknown): SyncRun {
   };
 }
 
+function parseSyncLaneClaim(value: unknown): SyncLaneClaim {
+  const claim = object(value, "lane claim");
+  return { lane: text(claim.lane, "lane"), run_id: text(claim.run_id, "run_id"), sync_type: text(claim.sync_type, "sync_type"), status: text(claim.status, "status") };
+}
+
+function parseSyncEligibility(value: unknown): SyncEligibility {
+  const eligibility = object(value, "eligibility");
+  const operations = Object.fromEntries(Object.entries(object(eligibility.operations, "operations")).map(([kind, value]) => {
+    const operation = object(value, kind);
+    return [kind, {
+      lanes: array(operation.lanes, "lanes").map((lane) => text(lane, "lane")),
+      conflicts: array(operation.conflicts, "conflicts").map(parseSyncLaneClaim),
+      eligible: boolean(operation.eligible, "eligible"),
+      queues: boolean(operation.queues, "queues"),
+      reason: operation.reason === undefined ? undefined : text(operation.reason, "reason"),
+    }];
+  }));
+  return { operations, claims: array(eligibility.claims, "claims").map(parseSyncLaneClaim) };
+}
+
 export function parseSyncRuns(value: unknown): SyncRunsResponse {
   const envelope = object(value, "sync runs response");
   const providerConfiguration = envelope.provider_configuration === undefined ? null : object(envelope.provider_configuration, "provider_configuration");
@@ -1027,6 +1055,7 @@ export function parseSyncRuns(value: unknown): SyncRunsResponse {
     ...(checkpoint ? { checkpoint } : {}),
     ...(status === undefined ? {} : { coverage_status: status }),
     ...(envelope.coverage_computed_at === undefined ? {} : { coverage_computed_at: nullableText(envelope.coverage_computed_at, "coverage_computed_at") }),
+    ...(envelope.eligibility === undefined ? {} : { eligibility: parseSyncEligibility(envelope.eligibility) }),
     ...(envelope.operations_24h === undefined ? {} : { operations_24h: parseOperationCounts(envelope.operations_24h) }),
     runs: array(envelope.runs, "runs").map(parseSyncRun),
     provider_configuration: providerConfiguration ? {

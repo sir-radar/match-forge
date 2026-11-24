@@ -661,7 +661,7 @@ metrics, so a failure in one never stops the others:
 | Job | Run type and lane | Schedule | What it does |
 | --- | --- | --- | --- |
 | Recurring result recovery | `RESULT_RECOVERY` (`RESULT_RECOVERY`) | `MATCHFORGE_RESULT_RECOVERY_INTERVAL` | The table above. Soccerway runs whatever FotMob's and PitchAPI's health, not only when they fail. |
-| Historical backfill and mapping repair | `SOCCERWAY_BACKFILL` (`SOCCERWAY_BACKFILL`), `soccerway-backfill` | `MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL` (default `10m`; a start while a run is active is skipped) | See [Soccerway historical backfill](#soccerway-historical-backfill). |
+| Historical backfill and mapping repair | `SOCCERWAY_BACKFILL` (`SOCCERWAY_BACKFILL`), `soccerway-backfill` | `MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL` (default `10m`; a scheduled start skips a claimed lane) | See [Soccerway historical backfill](#soccerway-historical-backfill). |
 | Primary live scores | `SOCCERWAY_LIVE` (`LIVE_SOCCERWAY`), `soccerway-live` | `MATCHFORGE_OPERATIONAL_SYNC_INTERVAL` starts a session when none runs; off with `MATCHFORGE_SOCCERWAY_LIVE_ENABLED=false` | See below. |
 
 #### Soccerway primary live scores
@@ -767,7 +767,7 @@ pass, or the source pushes back. The 40-requests-per-pass budget is gone:
   `SOCCERWAY_HTTP_429` or `SOCCERWAY_HTTP_403` as its blocker;
 - the run summary records elapsed time, requests per hour including time
   spent repairing mappings, pacing, passes and why the run ended
-  (`NO_DUE_RESULT_ROUTES`, `TIME_BUDGET`, `REQUEST_BUDGET` or a blocker).
+  (`NO_DUE_RESULT_ROUTES`, `TIME_BUDGET`, `REQUEST_BUDGET`, `MANUAL_QUEUED` or a blocker).
   Routes in cooldown and fixtures with missing mappings or source evidence can
   remain open when there are no due routes.
 
@@ -777,6 +777,29 @@ retained once by their SHA-256. Finals are applied through the same retention
 and corroboration owners as recovery's. Backfill writes no per-fixture recovery
 state, so it never delays recovery's own schedule.
 
+Data Sync → Advanced operations accepts inclusive UTC fixture dates across
+competitions and seasons. A through date alone selects one day. Select
+**Full History** to use the same backlog as scheduled runs. Scoped runs use
+retained observations and complete source pages to corroborate identities.
+The observed and canonical kickoffs must both be in scope to apply a result,
+create a match binding, or move a fixture. Scoped runs leave global mapping
+repair and duplicate reconciliation to full-history work.
+
+Manual requests wait in `football.product_sync_runs` until their own lane is
+available. Equivalent waiting or running requests join the same run. On a
+manual backfill request, an automatic run finishes its current route checkpoint
+and its associated writes, then yields. After one manual run, automatic
+recovery resumes from due checkpoints and can yield again for the next request.
+Ending a run keeps all committed evidence, cooldowns and route freshness.
+Queued requests survive API restart. A run interrupted after execution starts
+can be retried with its original scope from Admin.
+
+Live Sync → **Sync Soccerway Now** uses the current live window by default.
+Optional inclusive UTC dates filter the fixtures already eligible for that
+window. Dates outside the current window need historical backfill. A queued
+date-scoped live request is checked again before polling, since its live window
+can expire while it waits.
+
 An archived season's freshness adapts: seven days after its first complete read,
 then double the previous freshness each time its pages return byte for byte
 unchanged (at most 90 days), and one day after a read that found changes. A
@@ -784,7 +807,7 @@ result dispute recorded on a fixture the season holds, after its last read,
 makes it due at once (`SOCCERWAY_ARCHIVE_INVALIDATED`). The current season is
 read every 12 hours while it holds missing finals.
 
-Each run ends with a mapping repair over retained evidence, which requests
+Each full-history run ends with a mapping repair over retained evidence, which requests
 nothing. It rechecks up to 40 Soccerway competitions with retained matches not
 yet bound to a fixture, least recently checked first: admitted competitions
 (a repaired identity lets their matches bind now), competitions names propose,

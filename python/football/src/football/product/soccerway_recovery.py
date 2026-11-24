@@ -28,6 +28,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
+from datetime import time as day_time
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -113,6 +114,7 @@ class _Run:
     errors: dict[str, str]
     # Backfill only: adaptive pacing, and each route's archive list for this run.
     pace: _Pace | None = None
+    bounds: tuple[datetime, datetime] | None = None
     archives: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
@@ -136,7 +138,7 @@ class _Pace:
     def read(self, requests: int, seconds: float) -> None:
         if requests and seconds / requests > BACKFILL_SLOW_REQUEST_SECONDS:
             self.slow_reads += 1
-            self.spacing = min(BACKFILL_MAX_SPACING, self.spacing * 2)
+            self.spacing = max(self.base, min(BACKFILL_MAX_SPACING, self.spacing * 2))
         else:
             self.spacing = max(self.base, self.spacing * 0.8)
 
@@ -156,7 +158,7 @@ class _Pace:
             sleep(pause)
         elif code is not None and code >= 500:
             self.server_errors += 1
-        self.spacing = min(BACKFILL_MAX_SPACING, self.spacing * 2)
+        self.spacing = max(self.base, min(BACKFILL_MAX_SPACING, self.spacing * 2))
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -237,6 +239,9 @@ def backfill_soccerway_history(
     requests_per_hour: int = BACKFILL_REQUESTS_PER_HOUR,
     seconds: float = BACKFILL_SECONDS,
     max_requests: int | None = None,
+    dates: tuple[date, date] | None = None,
+    yield_to_manual: bool = False,
+    previous_spacing: float = 0.0,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, object]:
@@ -256,48 +261,41 @@ def backfill_soccerway_history(
     started = clock()
     budget = max_requests or max(1, int(requests_per_hour * seconds / 3600))
     base = max(sync.pacer.interval, 3600 / max(1, requests_per_hour))
-    run = _Run(sync, client, SyncCounts(), {}, set(), {}, {}, pace=_Pace(base, base))
-    competitions: dict[str, str] = {}
-    corroborated: dict[str, dict[str, object]] = {}
-    passes, ended, targets = 0, "NO_DUE_RESULT_ROUTES", 0
-    while True:
-        before = run.counts.attempted_requests
-        pending = _backfill_targets(sync)
-        targets = max(targets, len(pending))
-        passes += 1
-        read = _read_within_budget(
-            run, pending, budget, deadline=started + seconds, clock=clock, sleep=sleep
-        )
-        competitions.update(read)
-        corroborated.update(_corroborate(run, read))
-        pace = run.pace
-        if pace is not None and pace.blocker is not None:
-            ended = pace.blocker
-            break
-        if run.counts.attempted_requests >= budget:
-            ended = "REQUEST_BUDGET"
-            break
-        if clock() - started >= seconds:
-            ended = "TIME_BUDGET"
-            break
-        if run.counts.attempted_requests == before:
-            break
+    run = _Run(
+        sync, client, SyncCounts(), {}, set(), {}, {}, pace=_Pace(base, max(base, previous_spacing))
+    )
+    run.bounds = _backfill_bounds(dates)
+    if yield_to_manual or dates is not None:
+        sync.progress("Selecting due Soccerway competition seasons")
+    competitions, corroborated, passes, ended, targets = _backfill_passes(
+        run, budget, started + seconds, clock, sleep, yield_to_manual
+    )
     counts = run.counts
-    if counts.updated or counts.history_inserted or counts.stored_observations_reconciled:
+    if run.bounds is None and (
+        counts.updated or counts.history_inserted or counts.stored_observations_reconciled
+    ):
         with sync.connection.transaction():
             reconcile_product_fixtures(sync.connection)
     if run.rejected:
         run.counts.failure_reasons["SOCCERWAY_MATCH_REJECTED"] = len(run.rejected)
-    mapping_repair = repair_soccerway_mappings(sync, counts, skip=set(corroborated))
+    mapping_repair = (
+        repair_soccerway_mappings(sync, counts, skip=set(corroborated))
+        if run.bounds is None
+        else {}
+    )
     elapsed = max(clock() - started, 1e-9)
     return {
         "mode": "HISTORICAL_BACKFILL",
+        "full_history": dates is None,
+        "from_date": dates[0].isoformat() if dates else None,
+        "date": dates[1].isoformat() if dates else None,
         "elapsed_seconds": round(elapsed, 3),
         "request_budget": budget,
         "requests_per_hour_ceiling": requests_per_hour,
         "requests_per_hour": round(counts.attempted_requests * 3600 / elapsed, 1),
         "passes": passes,
         "targets": targets,
+        "remaining_fixtures": _remaining_scoped_results(run),
         "ended": ended,
         "pacing": run.pace.to_dict() if run.pace else None,
         "acquisition": counts.to_dict(),
@@ -308,6 +306,63 @@ def backfill_soccerway_history(
         "errors": run.errors,
         "exhausted_budget": ended == "REQUEST_BUDGET",
     }
+
+
+def _backfill_bounds(dates: tuple[date, date] | None) -> tuple[datetime, datetime] | None:
+    if dates is None:
+        return None
+    first, last = dates
+    if first > last:
+        raise ValueError("from_date must not be after date")
+    return datetime.combine(first, day_time.min, UTC), datetime.combine(last, day_time.max, UTC)
+
+
+def _backfill_passes(
+    run: _Run,
+    budget: int,
+    deadline: float,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    yield_to_manual: bool,
+) -> tuple[dict[str, str], dict[str, dict[str, object]], int, str, int]:
+    sync = run.sync
+    competitions: dict[str, str] = {}
+    corroborated: dict[str, dict[str, object]] = {}
+    passes, ended, targets = 0, "NO_DUE_RESULT_ROUTES", 0
+    while True:
+        before = run.counts.attempted_requests
+        pending = (
+            _backfill_targets(sync, bounds=run.bounds) if run.bounds else _backfill_targets(sync)
+        )
+        targets = max(targets, len(pending))
+        passes += 1
+        read = _read_within_budget(
+            run,
+            pending,
+            budget,
+            deadline=deadline,
+            clock=clock,
+            sleep=sleep,
+            yield_to_manual=yield_to_manual,
+        )
+        competitions.update(read)
+        corroborated.update(_corroborate(run, read))
+        pace = run.pace
+        if pace is not None and pace.blocker is not None:
+            ended = pace.blocker
+            break
+        if yield_to_manual and _manual_backfill_waiting(sync):
+            ended = "MANUAL_QUEUED"
+            break
+        if run.counts.attempted_requests >= budget:
+            ended = "REQUEST_BUDGET"
+            break
+        if clock() >= deadline:
+            ended = "TIME_BUDGET"
+            break
+        if run.counts.attempted_requests == before:
+            break
+    return competitions, corroborated, passes, ended, targets
 
 
 def repair_soccerway_mappings(
@@ -373,7 +428,11 @@ def _corroborate(run: _Run, competitions: dict[str, str]) -> dict[str, dict[str,
     read = set(run.read)
     admitted = {competition: _admitted(sync, competition) for competition in read}
     corroborated = {
-        competition: corroborate_competition(sync, competition, run.counts)
+        competition: (
+            corroborate_competition(sync, competition, run.counts, bounds=run.bounds)
+            if run.bounds
+            else corroborate_competition(sync, competition, run.counts)
+        )
         for competition in sorted(read)
     }
     run.read.clear()
@@ -402,7 +461,7 @@ def _archived_seasons(
     Recurring recovery reads at most ``cap`` of them a run; historical backfill
     passes ``None`` and is bounded by its request budget instead.
     """
-    if target.oldest_missing is None:
+    if target.oldest_missing is None and run.bounds is None:
         return []
     earliest = run.sync.connection.execute(
         """SELECT min(kickoff_at) FROM football.product_provider_fixture_observations
@@ -410,7 +469,12 @@ def _archived_seasons(
         (PROVIDER, competition),
     ).fetchone()
     run.sync.connection.commit()
-    if earliest is None or earliest[0] is None or target.oldest_missing >= earliest[0]:
+    if run.bounds is None and (
+        earliest is None
+        or earliest[0] is None
+        or target.oldest_missing is None
+        or target.oldest_missing >= earliest[0]
+    ):
         return []
     if target.route not in run.archives:
         try:
@@ -421,7 +485,12 @@ def _archived_seasons(
             del failure
             return []
     seasons = run.archives[target.route]
-    years = range(target.oldest_missing.year, earliest[0].year + 1)
+    if run.bounds is not None:
+        first, last = (bound.year for bound in run.bounds)
+    else:
+        assert target.oldest_missing is not None and earliest is not None
+        first, last = target.oldest_missing.year, earliest[0].year
+    years = range(first, last + 1)
     return sorted(
         {
             route
@@ -649,6 +718,12 @@ def _retain(run: _Run, resource: str, response: SoccerwayResponse) -> None:
     sync.connection.commit()
     rows = normalize_soccerway_matches(response, run.rejected)
     run.counts.fetched += len(rows)
+    if run.bounds is not None:
+        for row in rows:
+            if sync._store_observation(row, snapshot, None):
+                run.counts.inserted += 1
+        sync.connection.commit()
+        return
     competitions, matches = _identities(sync, rows)
     resolvable = []
     for row in rows:
@@ -696,7 +771,11 @@ def _identities(
 
 
 def _targets(
-    sync: OperationalProviderSync, fixture_id: UUID | None, *, include_fresh: bool = False
+    sync: OperationalProviderSync,
+    fixture_id: UUID | None,
+    *,
+    include_fresh: bool = False,
+    bounds: tuple[datetime, datetime] | None = None,
 ) -> list[_Target]:
     """Competition routes to read, most missing finals first.
 
@@ -705,13 +784,20 @@ def _targets(
     of any verified fixture in a competition with missing finals. Routes come
     from the listings' own competition headers.
     """
-    params = {"provider": PROVIDER, "fixture": fixture_id, "window": PAIR_WINDOW}
+    params = {
+        "provider": PROVIDER,
+        "fixture": fixture_id,
+        "window": PAIR_WINDOW,
+        "first": bounds[0] if bounds else None,
+        "last": bounds[1] if bounds else None,
+    }
     missing = """SELECT f.fixture_id,f.competition_id,f.kickoff_at,f.home_team_id,f.away_team_id
         FROM football.product_result_recovery_candidates c
         JOIN football.product_fixtures f ON f.fixture_id=c.fixture_id
         WHERE c.identity_status='VERIFIED'
           AND c.kickoff_at<statement_timestamp()-interval '2 hours'
-          AND (%(fixture)s::uuid IS NULL OR c.fixture_id=%(fixture)s)"""
+          AND (%(fixture)s::uuid IS NULL OR c.fixture_id=%(fixture)s)
+          AND (%(first)s::timestamptz IS NULL OR c.kickoff_at BETWEEN %(first)s AND %(last)s)"""
     admitted = sync.connection.execute(
         f"""WITH missing AS ({missing})
             SELECT m.provider_competition_id,count(*),min(x.kickoff_at)
@@ -793,6 +879,7 @@ def _read_within_budget(
     deadline: float,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
+    yield_to_manual: bool = False,
 ) -> dict[str, str]:
     """Read current and archived seasons, most missing finals first, within budget.
 
@@ -800,6 +887,7 @@ def _read_within_budget(
     seasons are still due on their own schedule.
     """
     competitions: dict[str, str] = {}
+    attempted = run.counts.attempted_requests
 
     def spent() -> bool:
         pace = run.pace
@@ -807,16 +895,21 @@ def _read_within_budget(
             run.counts.attempted_requests >= max_requests
             or clock() >= deadline
             or (pace is not None and pace.blocker is not None)
+            or (
+                yield_to_manual
+                and run.counts.attempted_requests > attempted
+                and _manual_backfill_waiting(run.sync)
+            )
         )
 
     for target in targets:
         if spent():
             break
-        read = _paced_read(run, target.route, clock, sleep)
-        if read is not None:
-            competitions[target.route] = read
-        # A fresh current season still names the competition its archives belong to.
-        native = read or target.provider_competition_id
+        if yield_to_manual or run.bounds is not None:
+            run.sync.progress(f"Reading Soccerway seasons ({run.counts.fetched} fixtures acquired)")
+        native = _read_current_season(run, target, competitions, clock, sleep)
+        if spent():
+            break
         if native is None:
             continue
         for season in _archived_seasons(run, target, native, cap=None):
@@ -825,6 +918,22 @@ def _read_within_budget(
             if _paced_read(run, season, clock, sleep, archive=True):
                 competitions[season] = native
     return competitions
+
+
+def _read_current_season(
+    run: _Run,
+    target: _Target,
+    competitions: dict[str, str],
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+) -> str | None:
+    read = _paced_read(run, target.route, clock, sleep)
+    if read is not None:
+        competitions[target.route] = read
+    elif run.bounds is not None and target.provider_competition_id is not None:
+        # A fresh checkpoint can already hold evidence for this manual range.
+        run.read.add(target.provider_competition_id)
+    return read or target.provider_competition_id
 
 
 def _paced_read(
@@ -853,6 +962,7 @@ def _paced_read(
             pace.failed(run.errors.get(resource, ""), sleep)
         else:
             pace.read(run.counts.attempted_requests - before, clock() - started)
+        run.sync.progress(f"Reading Soccerway seasons ({run.counts.fetched} fixtures acquired)")
     return read
 
 
@@ -879,28 +989,59 @@ def _invalidated(sync: OperationalProviderSync, resource: str) -> bool:
     return bool(row and row[0])
 
 
-def _backfill_targets(sync: OperationalProviderSync) -> list[_Target]:
+def _remaining_scoped_results(run: _Run) -> int | None:
+    if run.bounds is None:
+        return None
+    row = run.sync.connection.execute(
+        """SELECT count(*) FROM football.product_result_recovery_candidates
+           WHERE identity_status='VERIFIED' AND kickoff_at BETWEEN %s AND %s
+             AND kickoff_at<statement_timestamp()-interval '2 hours'""",
+        run.bounds,
+    ).fetchone()
+    run.sync.connection.commit()
+    assert row is not None
+    return int(row[0])
+
+
+def _manual_backfill_waiting(sync: OperationalProviderSync) -> bool:
+    row = sync.connection.execute(
+        """SELECT EXISTS (SELECT 1 FROM football.product_sync_runs
+           WHERE sync_type='SOCCERWAY_BACKFILL' AND status='QUEUED' AND worker_id IS NULL
+             AND parameters->>'soccerway_manual'='true')"""
+    ).fetchone()
+    sync.connection.commit()
+    return bool(row and row[0])
+
+
+def _backfill_targets(
+    sync: OperationalProviderSync, *, bounds: tuple[datetime, datetime] | None = None
+) -> list[_Target]:
     """Recovery's targets first, then competitions no recent listing touches.
 
     History supplies the oldest missing final, which reaches archived seasons.
     A target whose current season is fresh stays, so its archives are reached;
     each season's own checkpoint decides whether it is read.
     """
-    history = {target.route: target for target in _history_targets(sync, include_fresh=True)}
+    history = {
+        target.route: target for target in _history_targets(sync, include_fresh=True, bounds=bounds)
+    }
     targets = [
         replace(
             target, oldest_missing=target.oldest_missing or history[target.route].oldest_missing
         )
         if target.route in history
         else target
-        for target in _targets(sync, None, include_fresh=True)
+        for target in _targets(sync, None, include_fresh=True, bounds=bounds)
     ]
     known = {target.route for target in targets}
     return targets + [target for route, target in history.items() if route not in known]
 
 
 def _history_targets(
-    sync: OperationalProviderSync, *, include_fresh: bool = False
+    sync: OperationalProviderSync,
+    *,
+    include_fresh: bool = False,
+    bounds: tuple[datetime, datetime] | None = None,
 ) -> list[_Target]:
     """Every known competition route that names teams of a competition with missing finals.
 
@@ -916,7 +1057,8 @@ def _history_targets(
                FROM football.product_result_recovery_candidates c
                JOIN football.product_fixtures f ON f.fixture_id=c.fixture_id
                WHERE c.identity_status='VERIFIED'
-                 AND c.kickoff_at<statement_timestamp()-interval '2 hours'),
+                 AND c.kickoff_at<statement_timestamp()-interval '2 hours'
+                 AND (%s::timestamptz IS NULL OR c.kickoff_at BETWEEN %s AND %s)),
            -- Every verified team of the competition, not only the missing fixtures'.
            teams AS (
                SELECT DISTINCT f.competition_id,side.team_id
@@ -931,7 +1073,8 @@ def _history_targets(
                         JOIN football.product_team_aliases a USING (team_id)
                         WHERE x.competition_id=m.competition_id)
            FROM (SELECT competition_id,count(*) AS n,min(kickoff_at) AS first
-                 FROM missing GROUP BY 1) m"""
+                 FROM missing GROUP BY 1) m""",
+        (bounds[0], *bounds) if bounds else (None, None, None),
     ).fetchall()
     listed = sync.connection.execute(
         """SELECT DISTINCT provider_competition_id,provider_home_team_name,

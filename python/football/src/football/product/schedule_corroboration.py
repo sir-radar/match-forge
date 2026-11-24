@@ -313,7 +313,11 @@ def rescheduled(
 
 
 def corroborate_competition(
-    sync: OperationalProviderSync, provider_competition_id: str, counts: SyncCounts
+    sync: OperationalProviderSync,
+    provider_competition_id: str,
+    counts: SyncCounts,
+    *,
+    bounds: tuple[datetime, datetime] | None = None,
 ) -> dict[str, Any]:
     """Align one provider competition and admit what the alignment proves."""
     connection = sync.connection
@@ -355,16 +359,18 @@ def corroborate_competition(
     applied = refused = 0
     for observation, fixture in alignment.fixtures:
         row, snapshot = rows[observation.match]
+        if bounds is not None and not _in_scope(row.kickoff_at, fixture.kickoff, bounds):
+            continue
         try:
             with connection.transaction():
-                if _apply(sync, row, snapshot, fixture, alignment, counts):
+                if _apply(sync, row, snapshot, fixture, alignment, counts, bounds=bounds):
                     applied += 1
         except (Error, ValueError) as error:
             refused += 1
             reason = "CORROBORATION_REFUSED: " + (str(error).splitlines() or [""])[0][:200]
             counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1
     connection.commit()
-    moved = _move_rescheduled(sync, observed, rows, alignment, trusted, counts)
+    moved = _move_rescheduled(sync, observed, rows, alignment, trusted, counts, bounds=bounds)
     return {
         "reason": alignment.reason,
         "competition_id": str(alignment.competition_id),
@@ -375,6 +381,11 @@ def corroborate_competition(
     }
 
 
+def _in_scope(observed: datetime, canonical: datetime, bounds: tuple[datetime, datetime]) -> bool:
+    first, last = bounds
+    return first <= observed <= last and first <= canonical <= last
+
+
 def _move_rescheduled(
     sync: OperationalProviderSync,
     observed: Sequence[Observed],
@@ -382,6 +393,8 @@ def _move_rescheduled(
     alignment: Alignment,
     trusted: Mapping[str, UUID],
     counts: SyncCounts,
+    *,
+    bounds: tuple[datetime, datetime] | None = None,
 ) -> int:
     """Move and settle unfinished fixtures the provider shows played on another date."""
     assert alignment.competition_id is not None
@@ -414,6 +427,8 @@ def _move_rescheduled(
     moved = 0
     for observation, fixture in rescheduled(observed, finals, canonical, teams, aligned):
         row, snapshot = rows[observation.match]
+        if bounds is not None and not _in_scope(row.kickoff_at, fixture.kickoff, bounds):
+            continue
         try:
             with connection.transaction():
                 acquire_locks(connection, (IDENTITY_ADMISSION_LOCK,))
@@ -438,7 +453,13 @@ def _move_rescheduled(
                     },
                 )
                 _apply(
-                    sync, row, snapshot, replace(fixture, kickoff=row.kickoff_at), alignment, counts
+                    sync,
+                    row,
+                    snapshot,
+                    replace(fixture, kickoff=row.kickoff_at),
+                    alignment,
+                    counts,
+                    bounds=bounds,
                 )
                 moved += 1
         except (Error, ValueError) as error:
@@ -455,10 +476,20 @@ def _apply(
     fixture: Canonical,
     alignment: Alignment,
     counts: SyncCounts,
+    *,
+    bounds: tuple[datetime, datetime] | None = None,
 ) -> bool:
     """Record one aligned fixture's crosswalk and process its observation."""
     connection = sync.connection
     acquire_locks(connection, (IDENTITY_ADMISSION_LOCK,))
+    if bounds is not None:
+        locked = connection.execute(
+            """SELECT 1 FROM football.product_fixtures
+               WHERE fixture_id=%s AND kickoff_at BETWEEN %s AND %s FOR UPDATE""",
+            (fixture.fixture_id, *bounds),
+        ).fetchone()
+        if locked is None:
+            raise ValueError("canonical fixture left the Soccerway date range")
     current = connection.execute(
         """SELECT m.match_id FROM football.match_provider_mappings m
            JOIN football.providers p ON p.id=m.provider_id AND p.code=%s
@@ -473,6 +504,7 @@ def _apply(
             snapshot,
             (fixture.fixture_id, fixture.competition_id, fixture.home, fixture.away),
             mapping_method="explicit_crosswalk",
+            preserve_observations=bounds is not None,
         )
         sync._record_mapping_decision(
             row,
@@ -489,6 +521,8 @@ def _apply(
             },
         )
         admit_provider_mappings(connection, sync.data_root, sync.provider_code, snapshot)
+    if bounds is not None:
+        sync._store_observation(row, snapshot, fixture.fixture_id)
     updated = sync._update_canonical_fixture(row, fixture.fixture_id, snapshot)
     history = sync._insert_qualified_history(row, fixture.fixture_id, snapshot)
     counts.updated += updated

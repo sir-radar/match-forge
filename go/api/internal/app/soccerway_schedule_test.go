@@ -2,6 +2,7 @@ package app
 
 import (
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 )
@@ -32,7 +33,7 @@ func TestSoccerwayLiveRunsOnItsOwnLiveLane(t *testing.T) {
 		t.Fatal("SOCCERWAY_LIVE is a live lane; SOCCERWAY_BACKFILL is not")
 	}
 	args, err := providerSyncCommandArgs(SyncRequest{Type: SyncSoccerwayBackfill})
-	if err != nil || args[len(args)-1] != "soccerway-backfill" {
+	if err != nil || args[len(args)-1] != "--yield-to-manual" {
 		t.Fatalf("backfill command = %v %v", args, err)
 	}
 }
@@ -51,5 +52,50 @@ func TestSoccerwayLiveSessionsAreNotStoppedByTheFotMobDeadline(t *testing.T) {
 	case got := <-stopped:
 		t.Fatalf("a Soccerway live session bounds itself; the deadline stopped %s", got)
 	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+func TestSoccerwayDateScope(t *testing.T) {
+	now := time.Date(2026, 11, 24, 1, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name      string
+		request   SyncRequest
+		wantError bool
+	}{
+		{"empty live", SyncRequest{Type: SyncSoccerwayLive, SoccerwayManual: true}, false},
+		{"midnight live", SyncRequest{Type: SyncSoccerwayLive, FromDate: "2026-11-23", Date: "2026-11-24"}, false},
+		{"historical live", SyncRequest{Type: SyncSoccerwayLive, Date: "2026-11-22"}, true},
+		{"future live", SyncRequest{Type: SyncSoccerwayLive, Date: "2026-11-25"}, true},
+		{"multiple seasons", SyncRequest{Type: SyncSoccerwayBackfill, FromDate: "2018-06-01", Date: "2025-12-01"}, false},
+		{"single day", SyncRequest{Type: SyncSoccerwayBackfill, Date: "2020-02-29"}, false},
+		{"invalid", SyncRequest{Type: SyncSoccerwayBackfill, Date: "2021-02-29"}, true},
+		{"year zero", SyncRequest{Type: SyncSoccerwayBackfill, Date: "0000-01-01"}, true},
+		{"reversed", SyncRequest{Type: SyncSoccerwayBackfill, FromDate: "2024-01-02", Date: "2024-01-01"}, true},
+		{"open ended", SyncRequest{Type: SyncSoccerwayBackfill, FromDate: "2023-03-01"}, true},
+		{"missing scope", SyncRequest{Type: SyncSoccerwayBackfill, SoccerwayManual: true}, true},
+		{"full history", SyncRequest{Type: SyncSoccerwayBackfill, SoccerwayManual: true, FullHistory: true}, false},
+		{"conflicting full history", SyncRequest{Type: SyncSoccerwayBackfill, Date: "2020-01-01", FullHistory: true}, true},
+		{"scheduled backlog", SyncRequest{Type: SyncSoccerwayBackfill}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateSoccerwayScope(tc.request, now); (err != nil) != tc.wantError {
+				t.Fatalf("validation = %v, want error %v", err, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestSoccerwayRetryPreservesScope(t *testing.T) {
+	date := "2026-01-30"
+	run := SyncRun{
+		ID: "original", Type: SyncSoccerwayBackfill, RequestedDate: &date,
+		Parameters: map[string]any{"soccerway_manual": true, "from_date": "2019-07-01"},
+	}
+	request := syncRequestFromRun(run)
+	args, err := providerSyncCommandArgs(request)
+	if err != nil || request.RetryOf != run.ID ||
+		!slices.Equal(args[5:], []string{"soccerway-backfill", "--date", date, "--from-date", "2019-07-01"}) {
+		t.Fatalf("scoped retry = %+v, %v, %v", request, args, err)
 	}
 }

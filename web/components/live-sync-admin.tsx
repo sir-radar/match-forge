@@ -5,10 +5,11 @@ import { useCallback, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { LiveProvider, LiveSyncProviders, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
-import { laneLabel, syncLane, useSyncAdminState } from "@/hooks/use-sync-admin";
+import { useSyncAdminState } from "@/hooks/use-sync-admin";
 import { LiveUpdateStatus } from "@/components/live-update-status";
+import { SoccerwaySyncOperation } from "@/components/soccerway-sync-operation";
 import { SyncAuditLog } from "@/components/sync-audit-log";
-import { countLabel, formatTime, LIVE_HISTORY_TYPES, plural, PROVIDER_LABELS, RECOVERY_OUTCOME_LABELS, runLabel } from "@/lib/sync-labels";
+import { countLabel, formatTime, LIVE_HISTORY_TYPES, plural, PROVIDER_LABELS, RECOVERY_OUTCOME_LABELS, runLabel, STATUS_LABELS, syncTypeLabel } from "@/lib/sync-labels";
 
 // Live Sync is the detailed provider monitor: acquisition activity, quotas,
 // cooldowns, association outcomes and provider job history. It reads the same
@@ -63,10 +64,10 @@ export function LiveSyncAdmin({ initial, initialStatus, initialHistory, initialD
       {view.providers.map((provider) => <ProviderCard key={provider.provider} provider={provider} enabled={enabled(view, provider.provider)} livePolling={provider.provider === "pitchapi" ? view.configuration.pitchapi_live_enabled : null} />)}
     </div>
     {sync.active.length > 0 && <section className="sync-status" role="status" aria-live="polite">
-      <strong>Running now</strong>{sync.active.map((run) => <span key={run.run_id}>{runLabel(run)}</span>)}
+      <strong>Active operations</strong>{sync.active.map((run) => <span key={run.run_id}>{STATUS_LABELS[run.status]} · {runLabel(run)}</span>)}
     </section>}
     <SyncAuditLog title="Provider operations" initial={initialHistory} defaults={{ type: LIVE_HISTORY_TYPES.join(",") }} typeOptions={LIVE_HISTORY_TYPES}
-      revision={revision} onRetry={async (run) => { await sync.retry(run); }} retryBlocked={(run) => sync.loading || sync.laneBusy(run.sync_type)} />
+      revision={revision} onRetry={async (run) => { await sync.retry(run); }} retryBlocked={(run) => sync.loading || sync.retryBlocked(run)} />
     <HistoryQueue sync={sync} />
     <ManualFetch sync={sync} configuration={view.configuration} />
   </div>;
@@ -187,7 +188,7 @@ type SyncState = ReturnType<typeof useSyncAdminState>;
 // Advanced manual provider fetches, moved here from Data Sync. Scheduled
 // acquisition keeps running without them.
 function ManualFetch({ sync, configuration }: { sync: SyncState; configuration: LiveSyncProviders["configuration"] }) {
-  const { filters, setFilters, laneBusy, loading, laneErrors, start, submitting } = sync;
+  const { filters, setFilters, laneBusy, loading, actionErrors, start, submitting } = sync;
   const fetches: { type: SyncType; label: string; on: boolean; run: (body: Record<string, string>) => Promise<SyncRun> }[] = [
     { type: "FOTMOB_SYNC", label: "Fetch FotMob", on: configuration.fotmob_enabled, run: api.startFotMobSync },
     { type: "PITCHAPI_SYNC", label: "Fetch PitchAPI", on: configuration.pitchapi_enabled, run: api.startPitchAPISync },
@@ -197,11 +198,12 @@ function ManualFetch({ sync, configuration }: { sync: SyncState; configuration: 
     <p className="px-3 text-sm">Scheduled updates run automatically. Use this only to fetch a specific date immediately; provider limits and cooldowns still apply.</p>
     <div className="sync-controls flex-wrap">
       <label>Date<input type="date" value={filters.date} onChange={(event) => setFilters({ ...filters, date: event.target.value })} /></label>
-      {fetches.map((item) => <button key={item.type} type="button" className="min-h-9 border px-4 font-semibold disabled:opacity-40"
-        disabled={loading || !item.on || laneBusy(item.type)} aria-busy={submitting[syncLane(item.type)] === item.type}
-        onClick={() => void start(item.type, item.run)}>{submitting[syncLane(item.type)] === item.type ? "Starting…" : item.on ? item.label : `${item.label} (disabled)`}</button>)}
+      {fetches.map((item) => <button key={item.type} type="button" className="min-h-9 border px-4 font-semibold disabled:opacity-40" title={sync.blockedReason(item.type)}
+        disabled={loading || !item.on || laneBusy(item.type)} aria-busy={submitting[item.type] === item.type}
+        onClick={() => void start(item.type, item.run)}>{submitting[item.type] === item.type ? "Starting…" : item.on ? item.label : `${item.label} (disabled)`}</button>)}
     </div>
-    {Object.entries(laneErrors).filter(([, message]) => message).map(([lane, message]) => <p key={lane} role="alert" className="px-3 pb-2 text-sm">{laneLabel(lane)}: {message}</p>)}
+    {Object.entries(actionErrors).filter(([key, message]) => message && key !== "SOCCERWAY_LIVE" && !sync.runs.some((run) => run.run_id === key && run.sync_type === "SOCCERWAY_LIVE")).map(([key, message]) => <p key={key} role="alert" className="px-3 pb-2 text-sm">{syncTypeLabel(key as SyncType) ?? "Sync"}: {message}</p>)}
+    <div className="sync-actions"><SoccerwaySyncOperation sync={sync} type="SOCCERWAY_LIVE" /></div>
   </details>;
 }
 

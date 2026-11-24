@@ -161,6 +161,18 @@ Data Sync and Live Sync read these Admin endpoints (fields in
   as off. Soccerway's `live_sessions` reports its live sessions (feed polls
   answered, covered fixtures, change lag p50/p95), and each observing provider's
   `discrepancies` the live states held for review; both are `null` when absent.
+- `GET /v1/admin/sync-runs` returns `eligibility.operations` by run type
+  and the current `eligibility.claims`. An operation reports its effective
+  PostgreSQL lanes, conflicts, eligibility, whether it can queue, and a reason
+  when blocked or waiting. Run records include their effective lanes, including
+  scope-specific lanes, and `queue_position` for waiting manual Soccerway work.
+  Committed `admin:sync` status changes refresh eligibility and wait positions.
+- `POST /v1/admin/sync/soccerway-live` accepts optional inclusive UTC
+  `from_date` and `date` within the current live window. Empty dates use the
+  full live window. `POST /v1/admin/sync/soccerway-backfill` accepts either a
+  UTC date scope or `full_history: true`. Both use `date` alone for one day
+  and reject `from_date` without `date`. Requests return a durable run and
+  can queue behind work on the same lane. Retry preserves the date scope.
 - `POST /v1/admin/sync/external-predictions` accepts `date` alone or an inclusive
   `from_date` to `date` range. If only `from_date` is supplied, the API records the
   current Lagos date as the end date for this run and its retries. The run summary

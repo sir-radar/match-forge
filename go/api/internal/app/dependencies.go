@@ -48,6 +48,15 @@ func requireOperationalProviderSyncSchema(ctx context.Context, pool *pgxpool.Poo
 const soccerwaySyncProbe = "SELECT EXISTS(SELECT 1 FROM public.goose_db_version " +
 	"WHERE version_id=20261123022000 AND is_applied)"
 
+func requireSoccerwayQueueSchema(ctx context.Context, pool *pgxpool.Pool) error {
+	var ready bool
+	err := pool.QueryRow(ctx, `SELECT to_regclass('football.product_sync_runs_soccerway_waiting') IS NOT NULL`).Scan(&ready)
+	if err == nil && !ready {
+		return errSyncSchemaPending
+	}
+	return err
+}
+
 // syncSchemaProbes names the schema object each sync type needs before it can start.
 var syncSchemaProbes = map[SyncType]string{
 	SyncExternalPredictions: `SELECT to_regclass('football.external_prediction_capture_evidence') IS NOT NULL`,

@@ -74,6 +74,8 @@ const (
 )
 
 type SyncRequest struct {
+	SoccerwayManual         bool     `json:"-"`
+	FullHistory             bool     `json:"full_history,omitempty"`
 	Type                    SyncType `json:"sync_type"`
 	ExternalSource          string   `json:"source,omitempty"`
 	ExternalOperation       string   `json:"source_operation,omitempty"`
@@ -102,6 +104,8 @@ type SyncRequest struct {
 }
 
 type SyncRun struct {
+	Lanes         []string               `json:"lanes,omitempty"`
+	QueuePosition *int                   `json:"queue_position,omitempty"`
 	ID            string                 `json:"run_id"`
 	Type          SyncType               `json:"sync_type"`
 	Status        string                 `json:"status"`
@@ -299,6 +303,9 @@ func (request SyncRequest) withExternalCollectionEndDate(now time.Time) SyncRequ
 }
 
 func (runner *CommandSyncRunner) Start(ctx context.Context, request SyncRequest) (SyncRun, error) {
+	if err := validateSoccerwayScope(request, time.Now()); err != nil {
+		return SyncRun{}, err
+	}
 	request = request.withExternalCollectionEndDate(time.Now())
 	args, err := syncCommandArgs(request)
 	if err != nil {
@@ -320,6 +327,9 @@ func (runner *CommandSyncRunner) Start(ctx context.Context, request SyncRequest)
 		return SyncRun{}, err
 	}
 	logPath := filepath.Join(".local", "sync-runs", runID+".log")
+	if request.SoccerwayManual {
+		return runner.enqueueSoccerwayManual(ctx, request, runID, logPath, requestedDate, encodedParameters)
+	}
 	previous, err := runner.enqueueOrJoin(ctx, request, runID, logPath, requestedDate, encodedParameters)
 	if err != nil {
 		return SyncRun{}, err
@@ -327,15 +337,17 @@ func (runner *CommandSyncRunner) Start(ctx context.Context, request SyncRequest)
 	if previous != nil {
 		return *previous, nil
 	}
+	runner.launch(runID, logPath, args, request)
+	return runner.Get(ctx, runID)
+}
+
+func (runner *CommandSyncRunner) launch(runID, logPath string, args []string, request SyncRequest) {
 	runContext, cancel := context.WithCancelCause(runner.ctx)
 	control := &syncRunControl{cancel: cancel, done: make(chan struct{})}
 	runner.mu.Lock()
 	runner.active[runID] = control
 	runner.mu.Unlock()
 	go runner.execute(runContext, runID, logPath, args, control, request)
-	// Activate committed work before reading the HTTP response: a disconnect
-	// after enqueue must not leave a successfully submitted job unstarted.
-	return runner.Get(ctx, runID)
 }
 
 func syncRequestID(request SyncRequest) (string, error) {
@@ -429,16 +441,7 @@ func (runner *CommandSyncRunner) enqueue(
 	requestedDate *time.Time,
 	encodedParameters []byte,
 ) error {
-	if _, err := runner.pool.Exec(ctx, `
-		UPDATE football.product_sync_runs
-		SET status = 'FAILED', finished_at = clock_timestamp(),
-		    error_message = 'worker lease expired; safe to retry'
-		WHERE status IN ('QUEUED', 'RUNNING')
-		  AND run_id IN (SELECT run_id FROM football.product_sync_run_lane_claims
-		                 WHERE lane = ANY(football.sync_run_lanes($1, $3::jsonb)))
-		  AND COALESCE(heartbeat_at, requested_at) <
-		      clock_timestamp() - $2 * interval '1 second'
-	`, string(request.Type), int64(syncRunLease/time.Second), encodedParameters); err != nil {
+	if err := runner.expireOverlappingRuns(ctx, request.Type, encodedParameters); err != nil {
 		return err
 	}
 	transaction, err := runner.pool.Begin(ctx)
@@ -446,6 +449,11 @@ func (runner *CommandSyncRunner) enqueue(
 		return err
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
+	if isSoccerwaySync(request.Type) {
+		if err = allowSoccerwaySchedule(ctx, transaction, request.Type); err != nil {
+			return err
+		}
+	}
 	_, err = transaction.Exec(ctx, `
 		INSERT INTO football.product_sync_runs (
 			run_id, sync_type, status, requested_date, parameters, log_path,
@@ -463,24 +471,42 @@ func (runner *CommandSyncRunner) enqueue(
 	return transaction.Commit(ctx)
 }
 
+func (runner *CommandSyncRunner) expireOverlappingRuns(ctx context.Context, kind SyncType, parameters []byte) error {
+	if isSoccerwaySync(kind) {
+		return runner.expireSoccerwayLease(ctx, kind)
+	}
+	_, err := runner.pool.Exec(ctx, `
+		UPDATE football.product_sync_runs
+		SET status = 'FAILED', finished_at = clock_timestamp(),
+		    error_message = 'worker lease expired; safe to retry'
+		WHERE status IN ('QUEUED', 'RUNNING')
+		  AND run_id IN (SELECT run_id FROM football.product_sync_run_lane_claims
+		                 WHERE lane = ANY(football.sync_run_lanes($1, $3::jsonb)))
+		  AND COALESCE(heartbeat_at, requested_at) <
+		      clock_timestamp() - $2 * interval '1 second'
+	`, string(kind), int64(syncRunLease/time.Second), parameters)
+	return err
+}
+
 func syncParameters(request SyncRequest) map[string]interface{} {
 	parameters := map[string]interface{}{}
-	if request.StorageScheduleSlot != "" {
-		parameters["storage_schedule_slot"] = request.StorageScheduleSlot
+	if isSoccerwaySync(request.Type) && request.Date != "" {
+		parameters["date"] = request.Date
 	}
-	if request.ScheduledHistory {
-		parameters["scheduled_history"] = true
-	}
-	if request.RefreshHistory {
-		parameters["refresh"] = true
-	}
-	if request.PendingOnly {
-		parameters["pending_only"] = true
+	for key, enabled := range map[string]bool{
+		"soccerway_manual": request.SoccerwayManual, "full_history": request.FullHistory,
+		"scheduled_history": request.ScheduledHistory, "refresh": request.RefreshHistory,
+		"pending_only": request.PendingOnly,
+	} {
+		if enabled {
+			parameters[key] = true
+		}
 	}
 	for key, value := range map[string]string{
 		"from_date": request.FromDate, "season": request.Season,
-		"fixture_id":  request.FixtureID,
-		"competition": request.Competition, "country": request.Country,
+		"storage_schedule_slot": request.StorageScheduleSlot,
+		"fixture_id":            request.FixtureID,
+		"competition":           request.Competition, "country": request.Country,
 		"retry_of_run_id": request.RetryOf, "provider": request.HistoryProvider,
 		"initiator": request.Initiator,
 		"scope":     request.BackupScope, "unavailable_sha256": request.BackupUnavailableSHA256,
@@ -503,7 +529,7 @@ func parseSyncDate(value string) (*time.Time, error) {
 		return nil, nil
 	}
 	parsed, err := time.Parse("2006-01-02", value)
-	if err != nil {
+	if err != nil || parsed.Year() < 1 {
 		return nil, fmt.Errorf("date must use YYYY-MM-DD")
 	}
 	return &parsed, nil
@@ -801,15 +827,13 @@ func syncSummaryFailed(summary map[string]interface{}, request SyncRequest) bool
 // syncFailureMessage prefers the plain-language issue an external source job
 // reports, so Admin can show why a website check or qualification failed.
 func syncFailureMessage(summary map[string]interface{}, request SyncRequest) string {
-	if request.Type == SyncOfficialSources {
+	switch request.Type {
+	case SyncOfficialSources, SyncExternalPredictions, SyncSoccerwayLive, SyncSoccerwayBackfill:
 		if issue, ok := summary["issue"].(string); ok && issue != "" {
 			return issue
 		}
 	}
 	if request.Type == SyncExternalPredictions {
-		if issue, ok := summary["issue"].(string); ok && issue != "" {
-			return issue
-		}
 		if source, ok := syncSummarySourceIssue(summary); ok {
 			return source
 		}
@@ -985,6 +1009,10 @@ func (runner *CommandSyncRunner) Retry(ctx context.Context, id string) (SyncRun,
 		return SyncRun{}, errSyncRunNotRetryable
 	}
 	request := syncRequestFromRun(run)
+	if isSoccerwaySync(request.Type) {
+		request.SoccerwayManual = true
+		request.FullHistory = request.Type == SyncSoccerwayBackfill && request.Date == "" && request.FromDate == ""
+	}
 	if request.Type == SyncExternalSettlement {
 		request.Initiator = "ADMIN_RETRY"
 	}
@@ -1010,6 +1038,8 @@ func syncRequestFromRun(run SyncRun) SyncRequest {
 	request.ExternalVersion = stringParameter(run.Parameters, "source_version")
 	request.OfficialScope = stringParameter(run.Parameters, "official_scope")
 	request.PendingOnly, _ = run.Parameters["pending_only"].(bool)
+	request.SoccerwayManual, _ = run.Parameters["soccerway_manual"].(bool)
+	request.FullHistory, _ = run.Parameters["full_history"].(bool)
 	return request
 }
 
@@ -1192,8 +1222,14 @@ func (runner *CommandSyncRunner) List(ctx context.Context) ([]SyncRun, error) {
 		  AND (status IN ('QUEUED', 'RUNNING') OR run_id IN (
 		      SELECT run_id FROM football.product_sync_runs
 		      WHERE sync_type <> 'MANUAL_BACKUP'
-		      ORDER BY requested_at DESC LIMIT $1))
-		ORDER BY requested_at DESC`, syncRunListLimit)
+		      ORDER BY requested_at DESC LIMIT $1)
+		  OR run_id IN (
+		      SELECT DISTINCT ON (sync_type, status='SUCCEEDED') run_id
+		      FROM football.product_sync_runs
+		      WHERE sync_type IN ('SOCCERWAY_LIVE','SOCCERWAY_BACKFILL')
+		        AND (status='SUCCEEDED' OR parameters->>'soccerway_manual'='true')
+		      ORDER BY sync_type, status='SUCCEEDED', requested_at DESC))
+		ORDER BY requested_at DESC, run_id DESC`, syncRunListLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -1423,7 +1459,16 @@ const syncRunSelect = `
 	           )
 	           FROM football.product_history_sync_queue
 	           WHERE sync_run_id = product_sync_runs.run_id
-	       ) END
+	       ) END,
+	       football.sync_run_lanes(sync_type,parameters),
+	       CASE WHEN status='QUEUED' AND worker_id IS NULL AND parameters->>'soccerway_manual'='true'
+	            THEN (SELECT count(*) FROM football.product_sync_runs AS waiting
+	                  WHERE waiting.sync_type=product_sync_runs.sync_type
+	                    AND waiting.status='QUEUED' AND waiting.worker_id IS NULL
+	                    AND waiting.parameters->>'soccerway_manual'='true'
+	                    AND (waiting.requested_at,waiting.run_id)
+	                         <=(product_sync_runs.requested_at,product_sync_runs.run_id))
+	       END
 	FROM football.product_sync_runs`
 
 type rowScanner interface {
@@ -1448,6 +1493,8 @@ func scanSyncRun(row rowScanner) (SyncRun, error) {
 		&run.ErrorMessage,
 		&run.LogPath,
 		&historyQueue,
+		&run.Lanes,
+		&run.QueuePosition,
 	)
 	if err != nil {
 		return SyncRun{}, err
@@ -1517,27 +1564,46 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 	args = appendSyncDateArgs(args, request)
 	args = appendSyncSelectorArgs(args, request)
 	args = appendExternalSyncArgs(args, request)
-	if request.Type == SyncOfficialSources {
+	switch request.Type {
+	case SyncOfficialSources:
 		args = appendOfficialSourceArgs(args, request)
-	}
-	if request.Type == SyncHistoryBackfill {
-		if request.HistoryProvider != "" {
-			args = append(args, "--provider-only", request.HistoryProvider)
+	case SyncSoccerwayBackfill:
+		args = appendSoccerwayBackfillArgs(args, request)
+	case SyncHistoryBackfill:
+		args = appendHistorySyncArgs(args, request)
+	case SyncResultRecovery:
+		if request.FixtureID != "" {
+			args = append(args, "--fixture-id", request.FixtureID)
 		}
-		if request.ScheduledHistory {
-			args = append(args, "--scheduled")
+	case SyncForecastRefresh:
+		if request.PendingOnly {
+			args = append(args, "--pending-only")
 		}
-		if request.RefreshHistory {
-			args = append(args, "--refresh")
-		}
-	}
-	if request.Type == SyncResultRecovery && request.FixtureID != "" {
-		args = append(args, "--fixture-id", request.FixtureID)
-	}
-	if request.Type == SyncForecastRefresh && request.PendingOnly {
-		args = append(args, "--pending-only")
 	}
 	return args, nil
+}
+
+func appendSoccerwayBackfillArgs(args []string, request SyncRequest) []string {
+	if request.FullHistory {
+		args = append(args, "--full-history")
+	}
+	if !request.SoccerwayManual && request.Date == "" && request.FromDate == "" {
+		args = append(args, "--yield-to-manual")
+	}
+	return args
+}
+
+func appendHistorySyncArgs(args []string, request SyncRequest) []string {
+	if request.HistoryProvider != "" {
+		args = append(args, "--provider-only", request.HistoryProvider)
+	}
+	if request.ScheduledHistory {
+		args = append(args, "--scheduled")
+	}
+	if request.RefreshHistory {
+		args = append(args, "--refresh")
+	}
+	return args
 }
 
 func appendExternalSyncArgs(args []string, request SyncRequest) []string {
@@ -1573,6 +1639,7 @@ func appendSyncDateArgs(args []string, request SyncRequest) []string {
 	dateTypes := map[SyncType]bool{
 		SyncMVP: true, SyncExternalPredictions: true, SyncResultRecovery: true, SyncFotMob: true,
 		SyncPitchAPI: true, SyncAllData: true, SyncExternalSettlement: true, SyncOfficialSources: true,
+		SyncSoccerwayLive: true, SyncSoccerwayBackfill: true,
 	}
 	if request.Date != "" && dateTypes[request.Type] {
 		args = append(args, "--date", request.Date)
@@ -1580,6 +1647,7 @@ func appendSyncDateArgs(args []string, request SyncRequest) []string {
 	fromDateTypes := map[SyncType]bool{
 		SyncMVP: true, SyncFotMob: true, SyncPitchAPI: true, SyncAllData: true,
 		SyncExternalPredictions: true, SyncExternalSettlement: true, SyncOfficialSources: true,
+		SyncSoccerwayLive: true, SyncSoccerwayBackfill: true,
 	}
 	if request.FromDate != "" && fromDateTypes[request.Type] {
 		args = append(args, "--from-date", request.FromDate)
@@ -1644,6 +1712,14 @@ func (application *App) listSyncRuns(response http.ResponseWriter, request *http
 		}
 		body["operations_24h"] = counts
 	}
+	if reader, ok := application.syncRunner.(syncEligibilityReader); ok {
+		eligibility, err := reader.Eligibility(request.Context())
+		if err != nil {
+			application.writeSyncError(response, err)
+			return
+		}
+		body["eligibility"] = eligibility
+	}
 	application.writeJSON(response, http.StatusOK, body)
 }
 
@@ -1675,6 +1751,7 @@ func (application *App) retrySyncRun(response http.ResponseWriter, request *http
 }
 
 type syncInput struct {
+	FullHistory bool   `json:"full_history"`
 	Date        string `json:"date"`
 	FixtureID   string `json:"fixture_id"`
 	FromDate    string `json:"from_date"`
@@ -1702,6 +1779,9 @@ func readSyncInput(request *http.Request) (syncInput, error) {
 }
 
 func (input *syncInput) validate(syncType SyncType) error {
+	if err := input.validateSoccerway(syncType); err != nil {
+		return err
+	}
 	if input.Refresh && syncType != SyncHistoryBackfill {
 		return errors.New("refresh is only supported for historical backfill")
 	}
@@ -1716,6 +1796,20 @@ func (input *syncInput) validate(syncType SyncType) error {
 		return errors.New("provider must be fotmob or pitchapi and is only supported for historical backfill")
 	}
 	return nil
+}
+
+func (input *syncInput) validateSoccerway(syncType SyncType) error {
+	if input.FullHistory && syncType != SyncSoccerwayBackfill {
+		return errors.New("full_history is only supported for Soccerway historical backfill")
+	}
+	if !isSoccerwaySync(syncType) {
+		return nil
+	}
+	if input.Season != "" || input.Competition != "" || input.Country != "" {
+		return errors.New("Soccerway operations accept a date range across competitions")
+	}
+	return validateSoccerwayScope(SyncRequest{Type: syncType, Date: input.Date,
+		FromDate: input.FromDate, FullHistory: input.FullHistory, SoccerwayManual: true}, time.Now())
 }
 
 func supportsHistoryProvider(syncType SyncType, provider string) bool {
@@ -1736,6 +1830,7 @@ func (application *App) startSync(syncType SyncType) http.HandlerFunc {
 			Type: syncType, Date: input.Date, FixtureID: input.FixtureID, FromDate: input.FromDate,
 			Season: input.Season, Competition: input.Competition, Country: input.Country,
 			HistoryProvider: input.Provider, RefreshHistory: input.Refresh,
+			FullHistory: input.FullHistory, SoccerwayManual: isSoccerwaySync(syncType),
 		})
 		if err != nil {
 			application.writeSyncError(response, err)
@@ -1823,6 +1918,9 @@ func (application *App) writeSyncError(response http.ResponseWriter, err error) 
 			})
 			return
 		}
+	} else if errors.Is(err, errSoccerwayScope) {
+		status = http.StatusBadRequest
+		message = err.Error()
 	} else if errors.Is(err, errSyncRunNotFound) {
 		status = http.StatusNotFound
 		message = err.Error()

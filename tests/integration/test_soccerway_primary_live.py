@@ -506,3 +506,68 @@ def test_listing_day_outside_the_window_is_never_requested(
     summary = run_soccerway_live(sync, client, clock=clock, sleep=clock.sleep)
     assert client.listing_requests == [] and summary["change_requests"] == 0
     assert summary["ended"] == "TARGETS_NOT_LISTED"
+
+
+def test_scoped_backfill_retains_full_evidence_and_only_writes_selected_utc_dates(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.operational_support import SyncCounts
+    from football.product.soccerway_recovery import _retain, _Run, backfill_soccerway_history
+
+    from tests.integration.test_soccerway_recovery import _schedule, _seed
+
+    now = datetime.now(UTC)
+    fixtures = _seed(connection, tmp_path, now)
+    rows = [
+        (f"Sw{index:05d}", home, away, kickoff, x, y)
+        for index, (home, away, kickoff, x, y) in enumerate(_schedule(now))
+    ]
+    # Another date also needs backfill. Both fixtures share the same provider page.
+    excluded, included = fixtures[-2:]
+    connection.execute(
+        """UPDATE football.product_fixtures
+           SET status='SCHEDULED',home_score=NULL,away_score=NULL
+           WHERE fixture_id=%s""",
+        (excluded,),
+    )
+    connection.execute(
+        "DELETE FROM football.product_team_match_history WHERE fixture_id=%s", (excluded,)
+    )
+    connection.commit()
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
+    )
+    client = FakeClient(now, rows)
+    day = rows[-1][3].date()
+    # Prime route discovery with just the target match and no admission.
+    _retain(
+        _Run(sync, client, SyncCounts(), {}, set(), {}, {}, bounds=(rows[-1][3], rows[-1][3])),
+        "scoped-test-listing",
+        _response(ROUTE, _feed_rows(rows[-1:])),
+    )
+    before = connection.execute(
+        "SELECT * FROM football.product_fixtures WHERE fixture_id=%s", (excluded,)
+    ).fetchone()
+    connection.commit()
+
+    result = backfill_soccerway_history(sync, client, dates=(day, day), clock=lambda: 0.0)
+    assert result["full_history"] is False
+    assert result["corroboration"]["TstLg001"]["reason"] == "ALIGNED"
+    assert result["remaining_fixtures"] == 0
+    assert connection.execute(
+        "SELECT status FROM football.product_fixtures WHERE fixture_id=%s", (included,)
+    ).fetchone() == ("FINISHED",)
+    assert (
+        connection.execute(
+            "SELECT * FROM football.product_fixtures WHERE fixture_id=%s", (excluded,)
+        ).fetchone()
+        == before
+    )
+    assert connection.execute(
+        "SELECT count(*) FROM football.product_team_match_history WHERE fixture_id=%s", (excluded,)
+    ).fetchone() == (0,)
+    assert connection.execute(
+        """SELECT canonical_fixture_id FROM football.product_provider_fixture_observations
+           WHERE provider_code='soccerway' AND provider_match_id=%s""",
+        (rows[-2][0],),
+    ).fetchall() == [(None,)]

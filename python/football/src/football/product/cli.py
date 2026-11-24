@@ -208,7 +208,17 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         help="longest session; it ends earlier when no fixture needs Soccerway",
     )
+    soccerway_backfill.add_argument("--full-history", action="store_true")
+    soccerway_backfill.add_argument(
+        "--yield-to-manual", action="store_true", help=argparse.SUPPRESS
+    )
     for soccerway_parser in (soccerway_backfill, soccerway_live):
+        soccerway_parser.add_argument(
+            "--date", type=date.fromisoformat, help="Last fixture date (UTC)"
+        )
+        soccerway_parser.add_argument(
+            "--from-date", type=date.fromisoformat, help="First fixture date (UTC)"
+        )
         soccerway_parser.add_argument(
             "--data-root",
             type=Path,
@@ -1039,6 +1049,17 @@ def _soccerway_sync(connection: psycopg.Connection[Any], data_root: Path) -> tup
     return sync, SoccerwayClient(SoccerwaySource(request_guard=sync.pacer.wait))
 
 
+def _soccerway_dates(args: argparse.Namespace) -> tuple[date, date] | None:
+    if args.date is None:
+        if args.from_date is not None:
+            raise ValueError("date is required with from_date")
+        return None
+    first = args.from_date or args.date
+    if first > args.date:
+        raise ValueError("from_date must not be after date")
+    return first, args.date
+
+
 def _soccerway_backfill(
     connection: psycopg.Connection[Any], args: argparse.Namespace
 ) -> dict[str, object]:
@@ -1048,14 +1069,41 @@ def _soccerway_backfill(
             "MATCHFORGE_SOCCERWAY_BACKFILL_REQUESTS_PER_HOUR must be between 1 and "
             f"{MAX_BACKFILL_REQUESTS_PER_HOUR}"
         )
+    dates = _soccerway_dates(args)
+    if dates and (args.full_history or dates[1] > datetime.now(UTC).date()):
+        raise ValueError(
+            "historical dates must end by today (UTC) and cannot accompany --full-history"
+        )
     sync, client = _soccerway_sync(connection, args.data_root)
-    return backfill_soccerway_history(
+    _with_progress(sync, args.database_url)
+    summary = backfill_soccerway_history(
         sync,
         client,
         requests_per_hour=args.requests_per_hour,
         seconds=max(1.0, min(args.seconds, 3500.0)),
         max_requests=None if args.max_requests is None else max(1, args.max_requests),
+        dates=dates,
+        yield_to_manual=args.yield_to_manual,
+        previous_spacing=_soccerway_backfill_spacing(connection),
     )
+    if summary["ended"] in {"SOCCERWAY_HTTP_403", "SOCCERWAY_HTTP_429"}:
+        summary.update(
+            status="FAILED",
+            issue="Soccerway rate-limited this backfill. Check the cooldown before trying again.",
+        )
+    return summary
+
+
+def _soccerway_backfill_spacing(connection: psycopg.Connection[Any]) -> float:
+    row = connection.execute(
+        """SELECT summary->'pacing'->>'spacing_seconds'
+           FROM football.product_sync_runs
+           WHERE sync_type='SOCCERWAY_BACKFILL' AND started_at IS NOT NULL
+             AND finished_at IS NOT NULL
+           ORDER BY finished_at DESC LIMIT 1"""
+    ).fetchone()
+    connection.commit()
+    return float(row[0]) if row and row[0] is not None else 0.0
 
 
 def _soccerway_live(
@@ -1063,14 +1111,22 @@ def _soccerway_live(
 ) -> dict[str, object]:
     """SOCCERWAY_LIVE: a primary live provider with continuous sessions (#505)."""
     sync, client = _soccerway_sync(connection, args.data_root)
+    _with_progress(sync, args.database_url)
     fallback = os.environ.get("MATCHFORGE_SOCCERWAY_LIVE_FALLBACK_AFTER_SECONDS", "150")
-    return run_soccerway_live(
+    summary = run_soccerway_live(
         sync,
         client,
         mode=args.mode,
+        dates=_soccerway_dates(args),
         fallback_after=timedelta(seconds=int(fallback)),
         seconds=max(0.0, min(args.seconds, float(MAX_LIVE_SECONDS))),
     )
+    if summary["ended"] in {"SOCCERWAY_LIVE_FAILING", "TARGETS_NOT_LISTED"}:
+        summary.update(
+            status="FAILED",
+            issue="Soccerway live feed could not supply the selected current fixtures.",
+        )
+    return summary
 
 
 def _soccerway_enabled() -> bool:

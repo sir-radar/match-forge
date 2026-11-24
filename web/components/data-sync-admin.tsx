@@ -4,12 +4,13 @@ import Link from "next/link";
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { api } from "@/lib/api";
 import type { HistoricalCoverage, ProviderConfiguration, SettlementPreview, SyncOperationCounts, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
+import { SoccerwaySyncOperation } from "@/components/soccerway-sync-operation";
 import { LiveUpdateStatus } from "@/components/live-update-status";
 import { ResultRecoveryPanel } from "@/components/result-recovery-panel";
 import { SettlementPanel } from "@/components/settlement-panel";
 import { SyncAuditLog, type AuditFilters } from "@/components/sync-audit-log";
-import { laneLabel, syncLane, useSyncAdminState, type CoverageState, type HistoryProvider, type SyncFilters as Filters } from "@/hooks/use-sync-admin";
-import { countLabel, formatTime, plural, runLabel } from "@/lib/sync-labels";
+import { useSyncAdminState, type CoverageState, type HistoryProvider, type SyncFilters as Filters } from "@/hooks/use-sync-admin";
+import { countLabel, formatTime, plural, runLabel, syncTypeLabel } from "@/lib/sync-labels";
 
 // Data Sync is the everyday operations page: are automatic updates working, are
 // results arriving, what needs attention and what to do next. Provider
@@ -33,14 +34,14 @@ const ADVANCED_ACTIONS: Action[] = [
   { type: "HISTORY_BACKFILL", historyProvider: "pitchapi", title: "PitchAPI history", description: "Resume importing completed matches by season.", button: "Acquire PitchAPI history", start: api.startHistoryBackfill },
 ];
 
-const AUDIT_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "MVP_SYNC", "RESULT_RECOVERY", "EXTERNAL_PREDICTION_SETTLEMENT", "PUBLIC_REPORTS", "FORECAST_REFRESH", "EXTERNAL_PREDICTIONS", "HISTORY_BACKFILL", "ALL_DATA", "OPENFOOTBALL", "FOOTBALL_DATA_UK", "RIVALRY_MAINTENANCE", "OFFICIAL_SOURCES", "STORAGE_LIFECYCLE"];
-const LIVE_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC"];
+const AUDIT_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "SOCCERWAY_LIVE", "SOCCERWAY_BACKFILL", "MVP_SYNC", "RESULT_RECOVERY", "EXTERNAL_PREDICTION_SETTLEMENT", "PUBLIC_REPORTS", "FORECAST_REFRESH", "EXTERNAL_PREDICTIONS", "HISTORY_BACKFILL", "ALL_DATA", "OPENFOOTBALL", "FOOTBALL_DATA_UK", "RIVALRY_MAINTENANCE", "OFFICIAL_SOURCES", "STORAGE_LIFECYCLE"];
+const LIVE_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "SOCCERWAY_LIVE"];
 
 type Props = { initialDate: string; initial?: SyncRunsResponse; initialHistory?: SyncRunHistory; initialAudit?: AuditFilters; initialSettlement?: SettlementPreview };
 
 export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAudit, initialSettlement }: Props) {
   const state = useSyncAdminState(initialDate, initial);
-  const { accessDenied, active, clock, coverage, coverageState, error, filters, laneErrors, laneBusy, loading, operations, providerConfiguration, recover, retry, runs, setFilters, settle, start, stop, submitting, reload } = state;
+  const { accessDenied, active, clock, coverage, coverageState, error, filters, actionErrors, blockedReason, laneBusy, loading, operations, providerConfiguration, recover, retry, runs, setFilters, settle, start, stop, submitting, reload } = state;
   const [waiting, setWaiting] = useState<SettlementPreview | null>(null);
   const now = useMinuteClock(clock);
   const settlement = runs.find((run) => run.sync_type === "EXTERNAL_PREDICTION_SETTLEMENT");
@@ -48,7 +49,7 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
   const revision = runs.filter((run) => run.status === "QUEUED" || run.status === "RUNNING").length + runs.length;
   const settlementBlocked = loading ? "Checking sync status…"
     : error !== null ? "Sync status is unavailable. Use Retry status before settling."
-    : laneBusy("EXTERNAL_PREDICTION_SETTLEMENT") ? "An external prediction job is already running." : undefined;
+    : blockedReason("EXTERNAL_PREDICTION_SETTLEMENT");
 
   return <div className="page sync-admin">
     <header className="page-heading"><div>
@@ -57,14 +58,15 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
       {!loading && <LiveUpdateStatus available={state.checkpoint !== null} onRefresh={() => void reload()} />}
     </div></header>
     {error && <div className="sync-error" role="alert"><strong>Sync status unavailable</strong><span>{error}</span><button type="button" onClick={() => void reload()}>Retry status</button></div>}
-    {Object.entries(laneErrors).filter(([, message]) => message).map(([lane, message]) => <div key={lane} className="sync-error" role="alert"><strong>{laneLabel(lane)} request failed</strong><span>{message}</span></div>)}
+    {Object.entries(actionErrors).filter(([key, message]) => message && key !== "SOCCERWAY_BACKFILL" && !runs.some((run) => run.run_id === key && run.sync_type === "SOCCERWAY_BACKFILL")).map(([key, message]) => <div key={key} className="sync-error" role="alert">
+      <strong>{syncTypeLabel(key as SyncType) ?? "Sync"} request failed</strong><span>{message}</span></div>)}
     <Overview runs={runs} coverage={coverage} operations={operations} configuration={providerConfiguration} recovery={recovery} />
     <Attention runs={runs} coverage={coverage} operations={operations} recovery={recovery} waiting={waiting} now={now} />
-    {active.map((run) => <div key={run.run_id} className="sync-status" role="status" aria-live="polite">
+    {active.filter((run) => run.sync_type !== "SOCCERWAY_BACKFILL").map((run) => <div key={run.run_id} className="sync-status" role="status" aria-live="polite">
       <strong>{run.status === "QUEUED" ? "Queued" : "Running"}</strong><span>{runLabel(run)}</span>
       {typeof run.summary.current_phase === "string" && <span>{run.summary.current_phase}</span>}
-      <button type="button" onClick={() => void stop(run)} disabled={submitting[syncLane(run.sync_type, run.parameters.source, run.parameters)] !== undefined} aria-label={`Stop ${runLabel(run)}`}>
-        {submitting[syncLane(run.sync_type, run.parameters.source, run.parameters)] === `STOP:${run.run_id}` ? "Stopping…" : "Stop"}
+      <button type="button" onClick={() => void stop(run)} disabled={submitting[run.run_id] !== undefined} aria-label={`Stop ${runLabel(run)}`}>
+        {submitting[run.run_id] === "STOP" ? "Stopping…" : "Stop"}
       </button>
     </div>)}
     <div className="grid gap-[14px] lg:grid-cols-2">
@@ -80,11 +82,12 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
       <Link className="font-semibold underline" href="/admin/live-sync">View Live Sync</Link>
     </nav>
     <SyncAuditLog title="Recent operations" initial={initialHistory} initialFilters={initialAudit} typeOptions={AUDIT_TYPES} revision={revision}
-      onRetry={async (run) => { await retry(run); }} retryBlocked={(run) => loading || laneBusy(run.sync_type, run.parameters.source)} />
+      onRetry={async (run) => { await retry(run); }} retryBlocked={(run) => loading || state.retryBlocked(run)} />
     <AdvancedOperations filters={filters} setFilters={setFilters} configuration={providerConfiguration} coverage={coverage} coverageState={coverageState} loading={loading}
-      busy={(action) => submitting[syncLane(action.type)] === (action.historyProvider ?? action.type)}
+      busy={(action) => submitting[action.type] === (action.historyProvider ?? action.type)}
       blocked={(action) => loading || laneBusy(action.type) || (action.historyProvider !== undefined && !providerConfiguration[`${action.historyProvider}_enabled`])}
-      onStart={(action) => void start(action.type, action.start, action.historyProvider)} runs={runs} />
+      onStart={(action) => void start(action.type, action.start, action.historyProvider)} runs={runs}
+      blockedReason={(action) => blockedReason(action.type)} soccerway={<SoccerwaySyncOperation sync={state} type="SOCCERWAY_BACKFILL" />} />
   </div>;
 }
 
@@ -152,10 +155,11 @@ function Attention({ runs, coverage, operations, recovery, waiting, now }: Atten
 
 type AdvancedProps = {
   filters: Filters; setFilters: Dispatch<SetStateAction<Filters>>; configuration: ProviderConfiguration; coverage: HistoricalCoverage | null; coverageState: CoverageState; loading: boolean; runs: SyncRun[];
+  soccerway: React.ReactNode; blockedReason: (action: Action) => string | undefined;
   busy: (action: Action) => boolean; blocked: (action: Action) => boolean; onStart: (action: Action) => void;
 };
 
-function AdvancedOperations({ filters, setFilters, configuration, coverage, coverageState, loading, runs, busy, blocked, onStart }: AdvancedProps) {
+function AdvancedOperations({ filters, setFilters, configuration, coverage, coverageState, loading, runs, busy, blocked, blockedReason, onStart, soccerway }: AdvancedProps) {
   return <details className="coverage-panel">
     <summary className="cursor-pointer p-3 font-semibold">Advanced operations</summary>
     <p className="px-3 pb-2 text-sm">Bulk synchronization, history acquisition and forecast maintenance. Routine updates run automatically.</p>
@@ -171,9 +175,10 @@ function AdvancedOperations({ filters, setFilters, configuration, coverage, cove
       return <article key={action.historyProvider ?? action.type} className="sync-action">
         <div><h3 className="font-semibold">{action.title}</h3><p>{action.description}</p></div>
         <dl><Metric term="Last success" value={formatTime(latest?.finished_at)} /></dl>
+        {blockedReason(action) && <p>{blockedReason(action)}</p>}
         <button type="button" disabled={blocked(action)} aria-busy={busy(action)} onClick={() => onStart(action)}>{busy(action) ? "Starting…" : action.button}</button>
       </article>;
-    })}</div>
+    })}{soccerway}</div>
     <TechnicalCoverage coverage={coverage} state={coverageState} configuration={configuration} loading={loading} />
   </details>;
 }

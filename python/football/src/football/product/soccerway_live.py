@@ -92,6 +92,7 @@ class LiveTarget:
     kickoff_at: datetime
     # Why FotMob and PitchAPI do not cover this match now; None when one does.
     fallback_reason: str | None
+    competition_id: Any = None
 
 
 @dataclass(slots=True)
@@ -112,6 +113,7 @@ class LiveCounts:
     held_finals: int = 0
     confirmed: int = 0
     covered_fixtures: set[str] = field(default_factory=set)
+    mapped_competitions: set[str] = field(default_factory=set)
     change_lags: list[int] = field(default_factory=list)
     session_seconds: float = 0.0
     ended: str = "NO_TARGETS"
@@ -136,6 +138,7 @@ class LiveCounts:
             "held_finals": self.held_finals,
             "confirmed_states": self.confirmed,
             "covered_fixtures": len(self.covered_fixtures),
+            "mapped_competitions": len(self.mapped_competitions),
             "max_change_lag_seconds": lags[-1] if lags else None,
             "change_lag_p50_seconds": _percentile(lags, 50),
             "change_lag_p95_seconds": _percentile(lags, 95),
@@ -164,7 +167,7 @@ def live_targets(
     """
     rows = connection.execute(
         """WITH mapped AS (
-               SELECT m.provider_match_id,f.fixture_id,f.kickoff_at,
+               SELECT m.provider_match_id,f.fixture_id,f.kickoff_at,f.competition_id,
                       count(*) OVER (PARTITION BY f.fixture_id) AS bindings
                FROM football.match_provider_mappings m
                JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
@@ -183,7 +186,7 @@ def live_targets(
                        WHEN preferred.last_fetched_at<%(stale_before)s THEN 'PREFERRED_STALE'
                        WHEN x.kickoff_at<=%(started_before)s
                         AND NOT preferred.playing THEN 'PREFERRED_NOT_PLAYING_AFTER_KICKOFF'
-                  END
+                  END, x.competition_id
            FROM mapped x
            LEFT JOIN LATERAL (
                SELECT max(o.last_fetched_at) AS last_fetched_at,
@@ -219,6 +222,7 @@ class _Session:
     counts: LiveCounts
     mode: str
     fallback_after: timedelta
+    dates: tuple[date, date] | None = None
     polled: dict[str, LiveTarget] = field(default_factory=dict)
     matches: dict[str, LiveMatch] = field(default_factory=dict)
     listed: set[date] = field(default_factory=set)
@@ -235,6 +239,7 @@ def run_soccerway_live(
     client: SoccerwayClient,
     *,
     mode: str = "primary",
+    dates: tuple[date, date] | None = None,
     fallback_after: timedelta = DEFAULT_FALLBACK_AFTER,
     seconds: float = DEFAULT_RUN_SECONDS,
     poll_interval: float = DEFAULT_POLL_INTERVAL,
@@ -247,8 +252,19 @@ def run_soccerway_live(
     if mode not in LIVE_MODES:
         raise ValueError("Soccerway live mode must be primary or fallback")
     counts = LiveCounts(mode=mode)
-    session = _Session(sync, client, counts, mode, fallback_after)
+    session = _Session(sync, client, counts, mode, fallback_after, dates)
+    sync.progress("Selecting fixtures in the current live window")
     start = clock()
+    if dates is not None and not (
+        (start - IN_PLAY_LIMIT_AFTER_KICKOFF).astimezone(UTC).date()
+        <= dates[0]
+        <= dates[1]
+        <= (start + LIVE_WINDOW_BEFORE_KICKOFF).astimezone(UTC).date()
+    ):
+        raise ValueError(
+            "dates must fall in the current live window (UTC). "
+            "Use historical backfill for older dates."
+        )
     retarget_at = start
     while True:
         now = clock()
@@ -272,7 +288,12 @@ def run_soccerway_live(
             break
         sleep(interval)
     counts.session_seconds = (clock() - start).total_seconds()
-    return counts.to_dict()
+    return {
+        **counts.to_dict(),
+        "remaining_fixtures": len(
+            session.polled.keys() & (session.unobserved | session.unretained)
+        ),
+    }
 
 
 def _retarget(session: _Session, now: datetime) -> bool:
@@ -280,12 +301,26 @@ def _retarget(session: _Session, now: datetime) -> bool:
     counts = session.counts
     counts.retargets += 1
     targets = live_targets(session.sync.connection, now, fallback_after=session.fallback_after)
+    if session.dates is not None:
+        first, last = session.dates
+        targets = [
+            target
+            for target in targets
+            if first <= target.kickoff_at.astimezone(UTC).date() <= last
+        ]
     polled = _select(counts, targets, session.mode)
     if not polled:
         counts.ended = "NO_TARGETS"
         return False
     new = set(polled) - set(session.polled)
+    if set(polled) != set(session.polled):
+        session.sync.progress(f"Polling {len(polled)} Soccerway fixtures")
     session.polled = polled
+    counts.mapped_competitions.update(
+        str(target.competition_id)
+        for target in polled.values()
+        if target.competition_id is not None
+    )
     for match in new - set(session.matches):
         # A newly mapped match the earlier listing did not name: read its day again.
         session.listed.discard(polled[match].kickoff_at.astimezone(UTC).date())
