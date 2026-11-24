@@ -33,17 +33,21 @@ failure stops neither, and neither waits for it.
 from __future__ import annotations
 
 import time
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from statistics import quantiles
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
-from psycopg import Error
+from psycopg import Connection, Error
 
 from football.product.operational_support import SyncCounts
+from football.product.soccerway_recovery import register_soccerway_routes
 from football.providers.base import ProviderFetchError
+from football.providers.pitchapi import PitchApiFixture
 from football.providers.soccerway import (
     LiveMatch,
     SoccerwayClient,
@@ -51,7 +55,9 @@ from football.providers.soccerway import (
     apply_live_changes,
     listing_matches,
     live_observation,
+    normalize_soccerway_matches,
 )
+from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 
 if TYPE_CHECKING:
     from football.product.operational_provider_sync import OperationalProviderSync
@@ -100,6 +106,8 @@ class LiveCounts:
     mode: str = "primary"
     targets: int = 0
     polled_targets: int = 0
+    discovery_candidates: int = 0
+    newly_mapped: int = 0
     skipped_preferred_fresh: int = 0
     fallback_reasons: dict[str, int] = field(default_factory=dict)
     retargets: int = 0
@@ -125,6 +133,8 @@ class LiveCounts:
             "mode": self.mode,
             "targets": self.targets,
             "polled_targets": self.polled_targets,
+            "discovery_candidates": self.discovery_candidates,
+            "newly_mapped": self.newly_mapped,
             "skipped_preferred_fresh": self.skipped_preferred_fresh,
             "fallback_reasons": dict(sorted(self.fallback_reasons.items())),
             "retargets": self.retargets,
@@ -225,7 +235,8 @@ class _Session:
     dates: tuple[date, date] | None = None
     polled: dict[str, LiveTarget] = field(default_factory=dict)
     matches: dict[str, LiveMatch] = field(default_factory=dict)
-    listed: set[date] = field(default_factory=set)
+    listed: dict[date, SoccerwayResponse] = field(default_factory=dict)
+    discovered: dict[UUID, datetime] = field(default_factory=dict)
     # Matches whose listing row is offered with the next change poll.
     unobserved: set[str] = field(default_factory=set)
     # Matches whose newest state was not retained (held final, rejected, failed).
@@ -300,6 +311,7 @@ def _retarget(session: _Session, now: datetime) -> bool:
     """Refresh the targets and read listings for new ones; False ends the session."""
     counts = session.counts
     counts.retargets += 1
+    _discover_live_fixtures(session, now)
     targets = live_targets(session.sync.connection, now, fallback_after=session.fallback_after)
     if session.dates is not None:
         first, last = session.dates
@@ -323,7 +335,7 @@ def _retarget(session: _Session, now: datetime) -> bool:
     )
     for match in new - set(session.matches):
         # A newly mapped match the earlier listing did not name: read its day again.
-        session.listed.discard(polled[match].kickoff_at.astimezone(UTC).date())
+        session.listed.pop(polled[match].kickoff_at.astimezone(UTC).date(), None)
     _read_listings(session)
     session.unobserved |= new & set(session.matches)
     if not any(match in session.matches for match in polled):
@@ -333,20 +345,153 @@ def _retarget(session: _Session, now: datetime) -> bool:
     return True
 
 
-def _read_listings(session: _Session) -> None:
-    """Read each target day's listing not yet read; its rows wait for the next change poll."""
-    days = {t.kickoff_at.astimezone(UTC).date() for t in session.polled.values()}
-    for day in sorted(days - session.listed):
-        if not session.client.requestable(day):
+def _unmapped_live_fixtures(
+    connection: Connection[Any], now: datetime
+) -> list[tuple[UUID, datetime]]:
+    rows = connection.execute(
+        """SELECT f.fixture_id,f.kickoff_at
+           FROM football.product_fixtures f
+           WHERE f.identity_status='VERIFIED' AND f.status=ANY(%(open)s)
+             AND f.kickoff_at BETWEEN %(in_play_earliest)s AND %(latest)s
+             AND (f.kickoff_at>=%(earliest)s OR f.status=ANY(%(in_play)s))
+             AND NOT EXISTS (
+                 SELECT 1 FROM football.fixture_identity_resolutions r
+                 WHERE r.member_fixture_id=f.fixture_id AND r.active
+                   AND (r.representative_fixture_id<>r.member_fixture_id
+                        OR r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')))
+             AND NOT EXISTS (
+                 SELECT 1 FROM football.match_provider_mappings m
+                 JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
+                 WHERE m.match_id=f.fixture_id AND m.valid_to IS NULL)""",
+        {
+            "open": list(_OPEN),
+            "in_play": list(_IN_PLAY),
+            "earliest": now - LIVE_WINDOW_AFTER_KICKOFF,
+            "in_play_earliest": now - IN_PLAY_LIMIT_AFTER_KICKOFF,
+            "latest": now + LIVE_WINDOW_BEFORE_KICKOFF,
+        },
+    ).fetchall()
+    connection.commit()
+    return rows
+
+
+def _discover_live_fixtures(session: _Session, now: datetime) -> None:
+    by_day: dict[date, dict[UUID, datetime]] = defaultdict(dict)
+    since = now - CHANGE_FEED_RETENTION
+    for fixture_id, kickoff in _unmapped_live_fixtures(session.sync.connection, now):
+        day = kickoff.astimezone(UTC).date()
+        if session.dates is not None and not session.dates[0] <= day <= session.dates[1]:
             continue
-        response = _request(session.counts, "listing", partial(session.client.matches_by_date, day))
+        if session.discovered.get(fixture_id, since) <= since:
+            by_day[day][fixture_id] = kickoff
+    for day, fixtures in sorted(by_day.items()):
+        response = session.listed.get(day)
+        if response is None or response.fetched_at < since:
+            response = _read_live_listing(session, day)
         if response is None:
             continue
+        if _bind_live_listings(session, day, response, fixtures):
+            session.discovered.update(dict.fromkeys(fixtures, now))
+            session.counts.discovery_candidates = len(session.discovered)
+
+
+def _bind_live_listings(
+    session: _Session, day: date, response: SoccerwayResponse, fixtures: dict[UUID, datetime]
+) -> bool:
+    """Bind unique, verified identities while the original listing is still available."""
+    sync = session.sync
+    rejected: dict[str, str] = {}
+    rows = normalize_soccerway_matches(response, rejected)
+    near = [
+        row
+        for row in rows
+        if any(
+            abs(row.kickoff_at - kickoff) <= sync.kickoff_tolerance for kickoff in fixtures.values()
+        )
+    ]
+    if not near:
+        return True
+    try:
+        with sync.connection.transaction():
+            acquire_locks(sync.connection, (IDENTITY_ADMISSION_LOCK,))
+            snapshot = sync._record_response(f"live-discovery:{day.isoformat()}", response)
+            register_soccerway_routes(sync, response)
+            unbound = _still_unmapped(session, fixtures)
+            candidates: dict[UUID, list[PitchApiFixture]] = defaultdict(list)
+            for row in near:
+                fixture_id = sync._resolve_fixture(row)
+                if fixture_id is None:
+                    sync._store_observation(row, snapshot, None)
+                elif fixture_id in unbound:
+                    candidates[fixture_id].append(row)
+            bound = _commit_listing_bindings(sync, snapshot, candidates)
+        session.counts.newly_mapped += bound
+    except (Error, ValueError) as failure:
+        sync.connection.rollback()
+        session.counts.errors["discovery"] = str(failure).splitlines()[0][:300]
+        return False
+    return True
+
+
+def _still_unmapped(session: _Session, fixtures: dict[UUID, datetime]) -> set[UUID]:
+    mapped = session.sync.connection.execute(
+        """SELECT m.match_id FROM football.match_provider_mappings m
+           JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
+           WHERE m.match_id=ANY(%s) AND m.valid_to IS NULL""",
+        (list(fixtures),),
+    ).fetchall()
+    return fixtures.keys() - {row[0] for row in mapped}
+
+
+def _commit_listing_bindings(
+    sync: OperationalProviderSync,
+    snapshot: UUID,
+    candidates: dict[UUID, list[PitchApiFixture]],
+) -> int:
+    bound = 0
+    for fixture_id, group in candidates.items():
+        if len(group) == 1:
+            row = group[0]
+            resolved = sync._resolve_fixture(row, snapshot)
+            if resolved != fixture_id:
+                raise ValueError("verified live listing candidate changed during discovery")
+            # The change feed supplies the first canonical state after merging
+            # any updates newer than this cached listing.
+            sync._store_observation(row, snapshot, resolved)
+            bound += 1
+            continue
+        native_ids = sorted(row.provider_match_id for row in group)
+        for row in group:
+            sync._store_observation(row, snapshot, None)
+            sync._record_mapping_decision(
+                row,
+                snapshot,
+                fixture_id,
+                "REVIEW_REQUIRED",
+                "multiple Soccerway native IDs identify the same live fixture",
+                {"competing_provider_match_ids": native_ids},
+            )
+    return bound
+
+
+def _read_live_listing(session: _Session, day: date) -> SoccerwayResponse | None:
+    if not session.client.requestable(day):
+        return None
+    response = _request(session.counts, "listing", partial(session.client.matches_by_date, day))
+    if response is not None:
         session.counts.listing_requests += 1
-        session.listed.add(day)
+        session.listed[day] = response
         listed = listing_matches(response)
         session.matches.update(listed)
         session.unobserved |= set(listed) & set(session.polled)
+    return response
+
+
+def _read_listings(session: _Session) -> None:
+    """Read each target day's listing not yet read; its rows wait for the next change poll."""
+    days = {t.kickoff_at.astimezone(UTC).date() for t in session.polled.values()}
+    for day in sorted(days - session.listed.keys()):
+        _read_live_listing(session, day)
 
 
 def _poll_changes(session: _Session, now: datetime) -> None:

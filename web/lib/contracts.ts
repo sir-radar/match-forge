@@ -1147,6 +1147,7 @@ export type LiveProvider = {
   discrepancies: { open: number; score_conflicts: number; contradicted_finals: number; last_detected_at: string | null } | null;
 };
 export type LiveSessionMetrics = {
+  max_discovery_candidates: number | null; newly_mapped: number | null;
   sessions: number; session_seconds: number; change_requests: number; failed_requests: number; listing_rereads: number;
   canonical_updates: number; max_covered_fixtures: number | null; change_lag_p50_seconds: number | null; change_lag_p95_seconds: number | null;
 };
@@ -1207,6 +1208,8 @@ function parseLiveProvider(value: unknown): LiveProvider {
       change_requests: integer(live.change_requests, "sessions.change_requests", 0), failed_requests: integer(live.failed_requests, "sessions.failed_requests", 0),
       listing_rereads: integer(live.listing_rereads, "sessions.listing_rereads", 0), canonical_updates: integer(live.canonical_updates, "sessions.canonical_updates", 0),
       max_covered_fixtures: optionalCount(live.max_covered_fixtures, "sessions.max_covered_fixtures"),
+      max_discovery_candidates: optionalCount(live.max_discovery_candidates, "sessions.max_discovery_candidates"),
+      newly_mapped: optionalCount(live.newly_mapped, "sessions.newly_mapped"),
       change_lag_p50_seconds: optionalCount(live.change_lag_p50_seconds, "sessions.change_lag_p50_seconds"),
       change_lag_p95_seconds: optionalCount(live.change_lag_p95_seconds, "sessions.change_lag_p95_seconds"),
     }), "live_sessions"),

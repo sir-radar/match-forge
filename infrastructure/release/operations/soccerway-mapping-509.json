@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "soccerway-mapping-509",
+      "handler": "result-recovery-drain@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Drain eligible result recovery and reconcile external settlement after Soccerway fixture discovery and retained-final repair deploy.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261122160000", "20261124164723"],
+      "depends_on": ["soccerway-primary-live-505"],
+      "issues": [509]
+    }
+  ]
+}

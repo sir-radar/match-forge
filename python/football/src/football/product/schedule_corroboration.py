@@ -132,13 +132,17 @@ def align(
 
 
 def _seeds(
-    observed: Sequence[Observed], canonical: Sequence[Canonical], trusted: Mapping[str, UUID]
+    observed: Sequence[Observed],
+    canonical: Sequence[Canonical],
+    trusted: Mapping[str, UUID],
+    *,
+    window: timedelta = PAIR_WINDOW,
 ) -> list[tuple[Observed, Canonical]]:
     """Pairs at the same kickoff whose home or away side is named alike (or admitted)."""
     by_minute: dict[int, list[Canonical]] = defaultdict(list)
     for fixture in canonical:
         by_minute[int(fixture.kickoff.timestamp()) // 60].append(fixture)
-    window = int(PAIR_WINDOW.total_seconds()) // 60
+    minutes = int(window.total_seconds()) // 60
 
     def named(provider: str, name: str, team: UUID, aliases: frozenset[str]) -> bool:
         if provider in trusted:
@@ -148,13 +152,44 @@ def _seeds(
     seeds = []
     for row in observed:
         minute = int(row.kickoff.timestamp()) // 60
-        for offset in range(-window, window + 1):
+        for offset in range(-minutes, minutes + 1):
             for fixture in by_minute.get(minute + offset, []):
                 if named(row.home, row.home_name, fixture.home, fixture.home_names) or named(
                     row.away, row.away_name, fixture.away, fixture.away_names
                 ):
                     seeds.append((row, fixture))
     return seeds
+
+
+def _unique_fixture_pairs(
+    matched: Sequence[tuple[Observed, Canonical]],
+) -> list[tuple[Observed, Canonical]]:
+    rows_seen = Counter(row.match for row, _ in matched)
+    fixtures_seen = Counter(fixture.fixture_id for _, fixture in matched)
+    return [
+        (row, fixture)
+        for row, fixture in matched
+        if rows_seen[row.match] == 1 and fixtures_seen[fixture.fixture_id] == 1
+    ]
+
+
+def _trusted_fixture_pairs(
+    observed: Sequence[Observed],
+    canonical: Sequence[Canonical],
+    trusted: Mapping[str, UUID],
+    competition: UUID,
+    window: timedelta,
+) -> list[tuple[Observed, Canonical]]:
+    """Prove fixture identity with existing crosswalks, without re-inferring entities."""
+    fixtures = [fixture for fixture in canonical if fixture.competition_id == competition]
+    return _unique_fixture_pairs(
+        [
+            (row, fixture)
+            for row, fixture in _seeds(observed, fixtures, trusted, window=window)
+            if (trusted.get(row.home), trusted.get(row.away)) == (fixture.home, fixture.away)
+            and abs(row.kickoff - fixture.kickoff) <= window
+        ]
+    )
 
 
 def _align_competition(
@@ -204,13 +239,7 @@ def _align_competition(
     ]
     # A match or fixture paired more than once (a duplicate on either side) is
     # never aligned; it stays for the existing identity review.
-    rows_seen = Counter(row.match for row, _ in matched)
-    fixtures_seen = Counter(fixture.fixture_id for _, fixture in matched)
-    aligned = [
-        (row, fixture)
-        for row, fixture in matched
-        if rows_seen[row.match] == 1 and fixtures_seen[fixture.fixture_id] == 1
-    ]
+    aligned = _unique_fixture_pairs(matched)
     # A provider team whose fixtures align with several canonical teams that no
     # other provider team claims exposes canonical duplicates (an unmerged team),
     # not a contradiction: it is never mapped and is not held against the others.
@@ -324,7 +353,8 @@ def corroborate_competition(
     observed, rows = _observed(sync, provider_competition_id)
     if not observed:
         return {"reason": "NO_RETAINED_OBSERVATIONS", "applied": 0}
-    canonical = _canonical(sync, observed)
+    window = sync.kickoff_tolerance
+    canonical = _canonical(sync, observed, max(PAIR_WINDOW, window))
     trusted = dict(
         connection.execute(
             """SELECT m.provider_team_id,m.effective_team_id
@@ -344,18 +374,65 @@ def corroborate_competition(
     )
     connection.commit()
     alignment = align(observed, canonical, trusted, names=names)
+    mapped = _trusted_competitions(sync, provider_competition_id)
+    if alignment.competition_id is not None and any(
+        item != alignment.competition_id for item in mapped
+    ):
+        return {"reason": "COMPETITION_ALREADY_MAPPED_ELSEWHERE", "applied": 0}
+    alignment = _include_trusted_fixtures(alignment, observed, canonical, trusted, mapped, window)
     if alignment.competition_id is None:
         return {"reason": alignment.reason, "applied": 0, **alignment.evidence}
-    mapped = connection.execute(
+    return _apply_alignment(sync, observed, rows, alignment, trusted, counts, bounds=bounds)
+
+
+def _trusted_competitions(sync: OperationalProviderSync, native: str) -> set[UUID]:
+    rows = sync.connection.execute(
         """SELECT m.competition_id FROM football.competition_provider_mappings m
            JOIN football.providers p ON p.id=m.provider_id AND p.code=%s
            WHERE m.provider_competition_id=%s AND m.valid_to IS NULL
+             AND m.provider_competition_scope='' AND m.mapping_confidence=1
              AND football.product_mapping_trusted('competition',m.id,m.competition_id)""",
-        (sync.provider_code, provider_competition_id),
+        (sync.provider_code, native),
     ).fetchall()
-    connection.commit()
-    if any(row[0] != alignment.competition_id for row in mapped):
-        return {"reason": "COMPETITION_ALREADY_MAPPED_ELSEWHERE", "applied": 0}
+    sync.connection.commit()
+    return {item[0] for item in rows}
+
+
+def _include_trusted_fixtures(
+    alignment: Alignment,
+    observed: Sequence[Observed],
+    canonical: Sequence[Canonical],
+    teams: Mapping[str, UUID],
+    competitions: set[UUID],
+    window: timedelta,
+) -> Alignment:
+    if len(competitions) != 1 or alignment.reason in _CONFLICTING_REASONS:
+        return alignment
+    competition = next(iter(competitions))
+    trusted = _trusted_fixture_pairs(observed, canonical, teams, competition, window)
+    if not trusted:
+        return alignment
+    fixtures = _unique_fixture_pairs(list(dict.fromkeys([*alignment.fixtures, *trusted])))
+    return Alignment(
+        competition,
+        alignment.teams,
+        fixtures,
+        "ALIGNED",
+        {**alignment.evidence, "trusted_crosswalk_fixtures": len(trusted)},
+    )
+
+
+def _apply_alignment(
+    sync: OperationalProviderSync,
+    observed: Sequence[Observed],
+    rows: Mapping[str, tuple[PitchApiFixture, UUID]],
+    alignment: Alignment,
+    trusted: Mapping[str, UUID],
+    counts: SyncCounts,
+    *,
+    bounds: tuple[datetime, datetime] | None,
+) -> dict[str, Any]:
+    connection = sync.connection
     applied = refused = 0
     for observation, fixture in alignment.fixtures:
         row, snapshot = rows[observation.match]
@@ -491,13 +568,13 @@ def _apply(
         if locked is None:
             raise ValueError("canonical fixture left the Soccerway date range")
     current = connection.execute(
-        """SELECT m.match_id FROM football.match_provider_mappings m
+        """SELECT m.match_id,m.provider_match_id FROM football.match_provider_mappings m
            JOIN football.providers p ON p.id=m.provider_id AND p.code=%s
-           WHERE m.provider_match_id=%s AND m.valid_to IS NULL""",
-        (sync.provider_code, row.provider_match_id),
+           WHERE m.valid_to IS NULL AND (m.provider_match_id=%s OR m.match_id=%s)""",
+        (sync.provider_code, row.provider_match_id, fixture.fixture_id),
     ).fetchall()
-    if current and current != [(fixture.fixture_id,)]:
-        raise ValueError("provider match is already mapped to another fixture")
+    if current and current != [(fixture.fixture_id, row.provider_match_id)]:
+        raise ValueError("provider match or canonical fixture already has a different binding")
     if not current:
         sync._persist_deterministic_mapping(
             row,
@@ -585,7 +662,9 @@ def _observed(
     return observed, rows
 
 
-def _canonical(sync: OperationalProviderSync, observed: Sequence[Observed]) -> list[Canonical]:
+def _canonical(
+    sync: OperationalProviderSync, observed: Sequence[Observed], window: timedelta
+) -> list[Canonical]:
     kickoffs = sorted({row.kickoff for row in observed})
     records = sync.connection.execute(
         """WITH k AS (SELECT unnest(%s::timestamptz[]) AS kickoff)
@@ -607,7 +686,7 @@ def _canonical(sync: OperationalProviderSync, observed: Sequence[Observed]) -> l
                  WHERE r.member_fixture_id=f.fixture_id AND r.active
                    AND (r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
                         OR r.representative_fixture_id<>f.fixture_id))""",
-        (kickoffs, PAIR_WINDOW, PAIR_WINDOW),
+        (kickoffs, window, window),
     ).fetchall()
     sync.connection.commit()
     return [
