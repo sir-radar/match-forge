@@ -413,7 +413,7 @@ def test_backfill_reads_archives_continuously_paces_itself_and_stops_on_throttli
         clock=lambda: float(next(ticks)),
         sleep=sleeps.append,
     )
-    assert summary["ended"] == "BACKLOG_EXHAUSTED"
+    assert summary["ended"] == "NO_DUE_RESULT_ROUTES"
     assert f"{ROUTE}-old-a" in client.competition_requests
     assert f"{ROUTE}-old-b" in client.competition_requests
     assert summary["passes"] >= 2 and summary["request_budget"] == 1500
