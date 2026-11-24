@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -69,4 +71,62 @@ func readTestSyncRun(t *testing.T, pool *pgxpool.Pool, id string) (string, strin
 		t.Fatal(err)
 	}
 	return status, message
+}
+
+func TestSyncLaneClaimsDatabaseHeartbeatAfterLockTimeout(t *testing.T) {
+	pool := servingDatabasePool(t)
+	ctx := t.Context()
+	runner := NewCommandSyncRunner(ctx, pool, t.TempDir(), slog.New(slog.DiscardHandler))
+	id := insertTestSyncRun(t, pool, "SOCCERWAY_BACKFILL", "RUNNING", "")
+	t.Cleanup(func() { runner.cancelled(id) })
+
+	// A transaction holding the row prevents a renewal without revoking the
+	// lease. Roll back the blocker and renew from a fresh connection.
+	blocker, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blocker.Rollback(context.Background()) }()
+	if _, err := blocker.Exec(ctx, "SELECT 1 FROM football.product_sync_runs WHERE run_id=$1 FOR UPDATE", id); err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	owned, err := runner.renewSyncRunLease(bounded, id)
+	cancel()
+	if owned || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("locked heartbeat = %t, %v", owned, err)
+	}
+	if err := blocker.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if owned, err := runner.renewSyncRunLease(ctx, id); !owned || err != nil {
+		t.Fatalf("heartbeat after rollback = %t, %v", owned, err)
+	}
+}
+
+func TestSyncLaneClaimsDatabaseHeartbeatAfterReplacement(t *testing.T) {
+	pool := servingDatabasePool(t)
+	ctx := t.Context()
+	runner := NewCommandSyncRunner(ctx, pool, t.TempDir(), slog.New(slog.DiscardHandler))
+	id := insertTestSyncRun(t, pool, "FOTMOB_SYNC", "RUNNING", "")
+
+	// A replacement process must be able to reclaim the lane after expiry.
+	// The former worker cannot refresh its old lease.
+	mustExec(t, pool, `UPDATE football.product_sync_runs
+		SET heartbeat_at=clock_timestamp()-interval '3 minutes' WHERE run_id=$1`, id)
+	if owned, err := runner.renewSyncRunLease(ctx, id); owned || err != nil {
+		t.Fatalf("expired heartbeat = %t, %v", owned, err)
+	}
+	replacement := NewCommandSyncRunner(ctx, pool, t.TempDir(), slog.New(slog.DiscardHandler))
+	if count, err := replacement.ReapStaleSyncRuns(ctx); count < 1 || err != nil {
+		t.Fatalf("reaped %d runs, error = %v", count, err)
+	}
+	newID := insertTestSyncRun(t, pool, "FOTMOB_SYNC", "RUNNING", "")
+	t.Cleanup(func() { replacement.cancelled(newID) })
+	if owned, err := runner.renewSyncRunLease(ctx, id); owned || err != nil {
+		t.Fatalf("old heartbeat after replacement = %t, %v", owned, err)
+	}
+	if owned, err := replacement.renewSyncRunLease(ctx, newID); !owned || err != nil {
+		t.Fatalf("replacement heartbeat = %t, %v", owned, err)
+	}
 }
