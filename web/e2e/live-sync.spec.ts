@@ -55,6 +55,8 @@ test("live sync fits a 320px screen", async ({ page }, info) => {
 });
 
 test("submits an optional UTC scope for Soccerway through the live manual form", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
   const requests: Record<string, unknown>[] = [];
   await page.route("http://127.0.0.1:8080/v1/admin/sync/soccerway-live", (route) => {
     requests.push(route.request().postDataJSON());
@@ -72,4 +74,5 @@ test("submits an optional UTC scope for Soccerway through the live manual form",
   await form.getByRole("button", { name: "Sync Soccerway Now" }).click();
   await expect.poll(() => requests).toEqual([{ from_date: "2026-11-24", date: "2026-11-24" }]);
   await expect(page.getByRole("button", { name: "Fetch FotMob" })).toBeEnabled();
+  expect(pageErrors).toEqual([]);
 });

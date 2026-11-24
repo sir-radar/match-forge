@@ -62,8 +62,15 @@ export const SETTLEMENT_BLOCKER_LABELS: Record<string, string> = {
   NOT_EVALUATED: "Not evaluated yet",
 };
 
+// Node and browser ICU versions can choose different punctuation for a combined
+// date and time. Join the parts explicitly to keep server-rendered Admin labels stable.
+const displayDate = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeZone: DISPLAY_TIME_ZONE });
+const displayTime = new Intl.DateTimeFormat("en-GB", { timeStyle: "short", timeZone: DISPLAY_TIME_ZONE });
+
 export function formatTime(value: string | null | undefined): string {
-  return value ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "—";
+  if (!value) return "—";
+  const time = new Date(value);
+  return `${displayDate.format(time)}, ${displayTime.format(time)}`;
 }
 
 export function durationLabel(run: SyncRun, now: number): string {
