@@ -765,8 +765,11 @@ pass, or the source pushes back. The 40-requests-per-pass budget is gone:
   request) and eases back after clean reads;
 - HTTP 429 or 403 pauses the run (60 s, then 240 s), and a third ends it with
   `SOCCERWAY_HTTP_429` or `SOCCERWAY_HTTP_403` as its blocker;
-- the run summary records requests per hour, the pacing, passes and why the run
-  ended (`BACKLOG_EXHAUSTED`, `TIME_BUDGET`, `REQUEST_BUDGET` or a blocker).
+- the run summary records elapsed time, requests per hour including time
+  spent repairing mappings, pacing, passes and why the run ended
+  (`NO_DUE_RESULT_ROUTES`, `TIME_BUDGET`, `REQUEST_BUDGET` or a blocker).
+  Routes in cooldown and fixtures with missing mappings or source evidence can
+  remain open when there are no due routes.
 
 It shares recovery's per-route checkpoints, so neither re-reads a page the other
 just read, an interrupted run resumes at the pages still due and pages are

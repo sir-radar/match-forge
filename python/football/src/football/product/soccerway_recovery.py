@@ -259,7 +259,7 @@ def backfill_soccerway_history(
     run = _Run(sync, client, SyncCounts(), {}, set(), {}, {}, pace=_Pace(base, base))
     competitions: dict[str, str] = {}
     corroborated: dict[str, dict[str, object]] = {}
-    passes, ended, targets = 0, "BACKLOG_EXHAUSTED", 0
+    passes, ended, targets = 0, "NO_DUE_RESULT_ROUTES", 0
     while True:
         before = run.counts.attempted_requests
         pending = _backfill_targets(sync)
@@ -288,9 +288,11 @@ def backfill_soccerway_history(
             reconcile_product_fixtures(sync.connection)
     if run.rejected:
         run.counts.failure_reasons["SOCCERWAY_MATCH_REJECTED"] = len(run.rejected)
+    mapping_repair = repair_soccerway_mappings(sync, counts, skip=set(corroborated))
     elapsed = max(clock() - started, 1e-9)
     return {
         "mode": "HISTORICAL_BACKFILL",
+        "elapsed_seconds": round(elapsed, 3),
         "request_budget": budget,
         "requests_per_hour_ceiling": requests_per_hour,
         "requests_per_hour": round(counts.attempted_requests * 3600 / elapsed, 1),
@@ -301,7 +303,7 @@ def backfill_soccerway_history(
         "acquisition": counts.to_dict(),
         "competitions_read": competitions,
         "corroboration": corroborated,
-        "mapping_repair": repair_soccerway_mappings(sync, counts, skip=set(corroborated)),
+        "mapping_repair": mapping_repair,
         "rejected_matches": dict(sorted(run.rejected.items())[:50]),
         "errors": run.errors,
         "exhausted_budget": ended == "REQUEST_BUDGET",
