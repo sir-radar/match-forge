@@ -46,6 +46,8 @@ from football.product.result_recovery import (
 )
 from football.product.schedule_corroboration import (
     ALIGNMENT_REPLAY_VERSION,
+    CONFLICTING_SCHEDULE,
+    INDEPENDENT_FINAL_VERSION,
     PAIR_WINDOW,
     corroborate_competition,
     record_alignment,
@@ -446,6 +448,9 @@ def repair_soccerway_mappings(
                   OR a.checked_at+%(retry)s<=statement_timestamp()
                   OR (a.reason='ALIGNED'
                       AND a.evidence->>'alignment_replay_version' IS DISTINCT FROM %(replay)s)
+                  OR (a.reason=%(conflicting)s
+                      AND a.evidence->>'independent_final_rechecked'
+                          IS DISTINCT FROM %(independent_final)s)
                   OR (jsonb_typeof(a.evidence->'refused')='number'
                       AND a.evidence->'refused'>'0'::jsonb
                       AND a.evidence->>'season_calendar_rechecked' IS DISTINCT FROM %(policy)s)
@@ -468,6 +473,8 @@ def repair_soccerway_mappings(
             "limit": limit,
             "retry": UNALIGNED_REFRESH,
             "replay": ALIGNMENT_REPLAY_VERSION,
+            "conflicting": CONFLICTING_SCHEDULE,
+            "independent_final": INDEPENDENT_FINAL_VERSION,
             "policy": SEASON_CALENDAR_SUPERSESSION_VERSION,
         },
     ).fetchall()
