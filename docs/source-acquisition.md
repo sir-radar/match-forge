@@ -783,6 +783,67 @@ policy version and records the version on the existing checkpoint. While more
 retained repair batches are due, the worker reads one competition between batches
 so a long network traversal cannot consume every batch's time.
 
+#### Live-score reliability baseline, 25 November 2026
+
+[Issue #521](https://github.com/sir-radar/match-forge/issues/521) tracks the
+follow-up. The operating API and web agreed on release
+`r20261125T202046-08504e52` at the start of the sample. GitHub main was
+`67655c3a`, which the release agent was preparing. The measurements below use
+committed PostgreSQL records around 21:07 UTC and report their own denominators.
+
+| Measurement | Result |
+| --- | --- |
+| Live runs requested in 24 hours | 162 total at the sample: 59 no targets, 11 session limits, 72 targets missing from the listing, 2 listings unavailable, 17 cancelled, 1 running |
+| A completed session reaching its time limit to the next live worker start | 11 transitions, 60.12 s p50, 90.45 s p95, 104.97 s max |
+| Fixture event recording to durable publication | 9,300 published events for 24–26 November fixture dates, 0.015 s p50, 0.852 s p95, 29.647 s max |
+| Effective fixtures kicked off 3–48 hours earlier and still marked live | 22, all without a verified Soccerway binding. 15 had provisional fixture identities. The other 7 had verified identities and discovery found no verified candidate |
+| Recent canonical finals with an agreeing retained Soccerway final | 264 fixtures, 6 with a Soccerway source timestamp, 94 with a score or status event recorded within five minutes of the selected observation |
+
+For eight sampled stale fixtures, the last score or status change reached the
+committed event log. None of those fixtures had a retained Soccerway
+observation. This establishes an acquisition or identity gap for that sample.
+A separate read of the public Soccerway daily listings returned 237 rows for
+24 November and 250 for 25 November. Those responses cannot establish the
+states of fixtures without a verified binding. The change feed was reachable
+and returned 17 blocks in the same probe.
+
+The runtime enabled Soccerway in primary mode with a 3,300 s live session.
+Historical backfill had a ten-minute schedule, a 3,000 s run budget and a
+900-request-per-hour budget. In 24 hours, 18 backfill runs ended at their time
+budget, 16 were cancelled and 2 failed. Live and history held separate claims
+with recent heartbeats during the database sample. The host had 16 GiB of RAM
+and 8.63 GiB of occupied swap. One container sample put PostgreSQL at 869 MiB
+and 192% CPU. The database had no blocked locks in the sample. These are
+point samples and leave resource contention and release-time throughput to
+be measured over a representative window.
+
+macOS logged true idle sleep, maintenance dark wakes and full wake. A
+35-second sleep on AC and a later full wake after an hours-long interval
+show why an assumed continuously running host cannot establish polling
+continuity. The release cycle also interrupted live and backfill work.
+One cutover cancelled both lanes at 21:06:49 UTC and the next workers
+started at 21:06:57 UTC.
+
+A direct SSE probe received `ready` in 17 ms and heartbeats at 20.03 s and
+40.15 s on the API. The operating home page opened one working same-origin SSE
+connection in Chromium. A controlled freeze and resume followed by focus and
+a persisted page restore left that connection in place. The browser code
+returned early when the manager reported `live`. Code review also confirmed
+the watchdog started only after the first message and a failed targeted HTTP
+request discarded its pending IDs even when the stream stayed healthy.
+
+Repeat the operating cohort on the deployed release with read-only,
+time-bounded queries against `product_sync_runs`, `product_effective_fixtures`,
+`match_provider_mappings`, `product_provider_fixture_observations` and
+`product_events`. Join by fixture identity and verified native binding.
+Compare the actual score and status across each boundary before calculating
+latency. The published-event distribution excludes missing events. The
+agreeing-final counts are lineage coverage, and a nearby event alone does
+not show which provider caused it. The sample has no defensible end-to-end
+provider-to-render or final-to-FT percentile. Measure source availability,
+acquisition, commit, publication, browser receipt and render together for the
+post-release sample, including misses and timeouts.
+
 #### Cross-provider live resolution
 
 Every provider's rows go through the same observation owner: identity
