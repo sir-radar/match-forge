@@ -1129,7 +1129,9 @@ def _soccerway_live(
         fallback_after=timedelta(seconds=int(fallback)),
         seconds=max(0.0, min(args.seconds, float(MAX_LIVE_SECONDS))),
     )
-    if summary["ended"] in {"SOCCERWAY_LIVE_FAILING", "TARGETS_NOT_LISTED"}:
+    if summary["ended"] == "LISTING_UNAVAILABLE":
+        summary.update(status="FAILED", issue="The Soccerway live fixture listing request failed.")
+    elif summary["ended"] in {"SOCCERWAY_LIVE_FAILING", "TARGETS_NOT_LISTED"}:
         summary.update(
             status="FAILED",
             issue="Soccerway live feed could not supply the selected current fixtures.",
