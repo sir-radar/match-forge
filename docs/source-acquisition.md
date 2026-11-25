@@ -844,6 +844,12 @@ provider-to-render or final-to-FT percentile. Measure source availability,
 acquisition, commit, publication, browser receipt and render together for the
 post-release sample, including misses and timeouts.
 
+At the end of a successful active session, the worker commits its run
+completion and releases the live lane. The Soccerway dispatcher then requests
+the next live session immediately through the same lane. Queued manual
+requests retain priority. Empty automatic sessions and provider errors use the
+regular scheduling interval.
+
 #### Cross-provider live resolution
 
 Every provider's rows go through the same observation owner: identity
@@ -874,12 +880,6 @@ changes the displayed state. Between two providers:
 Refused states are kept once per disagreement in
 `football.product_live_score_discrepancies` and resolved when a later ordered
 state replaces them. Admin → Live Sync shows open and recent ones per provider.
-
-At the end of a successful active session, the worker commits its run
-completion and releases the live lane. The Soccerway dispatcher then requests
-the next live session immediately through the same lane. Queued manual
-requests retain priority. Empty automatic sessions and provider errors use the
-regular scheduling interval.
 
 #### Soccerway historical backfill
 
