@@ -31,7 +31,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as day_time
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 from uuid import UUID
 
 from psycopg import Error
@@ -45,6 +45,7 @@ from football.product.result_recovery import (
     run_recovery,
 )
 from football.product.schedule_corroboration import (
+    ALIGNMENT_REPLAY_VERSION,
     PAIR_WINDOW,
     corroborate_competition,
     record_alignment,
@@ -442,6 +443,8 @@ def repair_soccerway_mappings(
            WHERE (a.checked_at IS NULL OR u.latest>a.checked_at
                   OR greatest(u.team_identity_changed_at,c.changed_at)>a.checked_at
                   OR a.checked_at+%(retry)s<=statement_timestamp()
+                  OR (a.reason='ALIGNED'
+                      AND a.evidence->>'alignment_replay_version' IS DISTINCT FROM %(replay)s)
                   OR (jsonb_typeof(a.evidence->'refused')='number'
                       AND a.evidence->'refused'>'0'::jsonb
                       AND a.evidence->>'season_calendar_rechecked' IS DISTINCT FROM %(policy)s)
@@ -463,6 +466,7 @@ def repair_soccerway_mappings(
             "provider": PROVIDER,
             "limit": limit,
             "retry": UNALIGNED_REFRESH,
+            "replay": ALIGNMENT_REPLAY_VERSION,
             "policy": SEASON_CALENDAR_SUPERSESSION_VERSION,
         },
     ).fetchall()
@@ -470,8 +474,7 @@ def repair_soccerway_mappings(
     outcomes: dict[str, int] = {}
     applied = 0
     for competition, _ in rows:
-        outcome = corroborate_competition(sync, competition, counts)
-        record_alignment(sync, competition, outcome)
+        outcome = _corroborate_retained(sync, competition, counts)
         reason = str(outcome.get("reason"))
         outcomes[reason] = outcomes.get(reason, 0) + 1
         applied += int(outcome.get("applied") or 0)
@@ -489,21 +492,32 @@ def _corroborate(run: _Run, competitions: dict[str, str]) -> dict[str, dict[str,
     read = set(run.read)
     admitted = {competition: _admitted(sync, competition) for competition in read}
     corroborated = {
-        competition: (
-            corroborate_competition(sync, competition, run.counts, bounds=run.bounds)
-            if run.bounds
-            else corroborate_competition(sync, competition, run.counts)
-        )
+        competition: _corroborate_retained(sync, competition, run.counts, bounds=run.bounds)
         for competition in sorted(read)
     }
     run.read.clear()
-    for competition, outcome in corroborated.items():
-        record_alignment(sync, competition, outcome)
     for route, competition in competitions.items():
         found = corroborated.get(competition)
         if found and not admitted[competition] and found["reason"] != "ALIGNED":
             _defer(sync, f"competition-results:{route}", UNALIGNED_REFRESH)
     return corroborated
+
+
+def _corroborate_retained(
+    sync: OperationalProviderSync,
+    competition: str,
+    counts: SyncCounts,
+    *,
+    bounds: tuple[datetime, datetime] | None = None,
+) -> dict[str, Any]:
+    # A scoped application must not advance the full-competition checkpoint.
+    if bounds is not None:
+        return corroborate_competition(sync, competition, counts, bounds=bounds)
+    checkpoint = sync.connection.execute("SELECT clock_timestamp()").fetchone()
+    assert checkpoint is not None
+    outcome = corroborate_competition(sync, competition, counts)
+    record_alignment(sync, competition, outcome, checkpoint[0])
+    return outcome
 
 
 @dataclass(frozen=True, slots=True)

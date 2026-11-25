@@ -855,7 +855,8 @@ competitions and seasons. A through date alone selects one day. Select
 retained observations and complete source pages to corroborate identities.
 The observed and canonical kickoffs must both be in scope to apply a result,
 create a match binding, or move a fixture. Scoped runs leave global mapping
-repair and duplicate reconciliation to full-history work.
+repair and duplicate reconciliation to full-history work. They do not advance
+the full-competition alignment checkpoint.
 
 Manual requests wait in `football.product_sync_runs` until their own lane is
 available. Equivalent waiting or running requests join the same run. On a
@@ -885,8 +886,11 @@ checked competitions and gives scored finals priority when checks are equally
 recent. Existing mappings and missing finals do not determine whether retained
 evidence can be reviewed. New bindings can open more discovery routes in the
 same run. The pass repeats while reads or repairs advance the backlog, within
-the run's time and request limits. The next run uses the stored alignment
-checks and refresh checkpoints to resume. Schedule corroboration admits only
+the run's time and request limits. Alignment checkpoints record when the evidence
+read started so observations and identity admissions made during that pass can
+trigger the next one. Earlier aligned checkpoints receive a one-time retained
+replay. The next run uses the stored alignment checks and refresh checkpoints
+to resume. Schedule corroboration admits only
 what the schedules prove and applies each proven final through the usual
 owners. Every other outcome is kept in
 `football.product_provider_competition_alignments` and listed in Resolution
