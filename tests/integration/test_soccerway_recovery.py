@@ -13,9 +13,11 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from football.product.domain import stable_id
 from football.product.historical_backfill import HistoricalBackfillStore, HistoricalMatch
 from football.product.identity_admission import admit_provider_mappings
 from football.product.operational_provider_sync import OperationalProviderSync
+from football.product.season_identity import competition_season_label
 from football.product.soccerway_recovery import recover_soccerway_results
 from football.providers.soccerway import SoccerwayResponse
 from psycopg.conninfo import make_conninfo
@@ -325,8 +327,9 @@ def test_soccerway_retained_final_reports_history_identity_collision(
     ).fetchone() == ("SCHEDULED", None, None)
 
 
+@pytest.mark.parametrize("season_case", [None, "legacy", "normalized", "overlapping"])
 def test_trusted_crosswalk_repairs_retained_final_with_no_fresh_acquisition(
-    connection: psycopg.Connection[Any], tmp_path: Path
+    connection: psycopg.Connection[Any], tmp_path: Path, season_case: str | None
 ) -> None:
     from football.product.operational_support import SyncCounts
     from football.product.soccerway_recovery import repair_soccerway_mappings
@@ -339,6 +342,12 @@ def test_trusted_crosswalk_repairs_retained_final_with_no_fresh_acquisition(
         (f"Sw{index:05d}", home, away, kickoff, x, y)
         for index, (home, away, kickoff, x, y) in enumerate(schedule)
     ]
+    target = fixtures[-1]
+    archive = (
+        _insert_cross_year_history(connection, target, source_rows[-1][4:], season_case)
+        if season_case is not None
+        else None
+    )
     sync = OperationalProviderSync(
         connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
     )
@@ -357,11 +366,30 @@ def test_trusted_crosswalk_repairs_retained_final_with_no_fresh_acquisition(
            WHERE fixture_id=%s""",
         (fixtures[-1],),
     ).fetchone() == ("SCHEDULED", None, None)
+    before_repair = connection.execute("SELECT clock_timestamp()").fetchone()[0]
+    before_eligibility = connection.execute(
+        """SELECT fixture_id FROM football.product_eligible_fixture_history_at(
+               %s,%s::uuid[])""",
+        (before_repair, [fixture for fixture in (archive, target) if fixture is not None]),
+    ).fetchall()
+    assert all(fixture != target for (fixture,) in before_eligibility)
     connection.commit()
     counts = SyncCounts()
     result = repair_soccerway_mappings(sync, counts)
-    assert result["applied"] == 1
     assert counts.attempted_requests == 0
+    if season_case == "overlapping":
+        assert result["applied"] == 0
+        assert connection.execute(
+            "SELECT reason FROM football.product_soccerway_fixture_discovery WHERE fixture_id=%s",
+            (target,),
+        ).fetchone() == ("CANONICAL_HISTORY_COLLISION",)
+        assert connection.execute(
+            "SELECT status,home_score,away_score FROM football.product_fixtures "
+            "WHERE fixture_id=%s",
+            (target,),
+        ).fetchone() == ("SCHEDULED", None, None)
+        return
+    assert result["applied"] == 1
     assert connection.execute(
         """SELECT f.status,f.home_score,f.away_score,m.provider_match_id
            FROM football.product_fixtures f
@@ -372,10 +400,107 @@ def test_trusted_crosswalk_repairs_retained_final_with_no_fresh_acquisition(
     ).fetchall() == [("FINISHED", row.home_score, row.away_score, row.provider_match_id)]
     assert connection.execute(
         "SELECT count(*) FROM football.product_team_match_history WHERE fixture_id=%s",
-        (fixtures[-1],),
+        (target,),
     ).fetchone() == (1,)
+    if archive is not None:
+        assert connection.execute(
+            """SELECT representative_fixture_id, resolution_status
+               FROM football.fixture_identity_resolutions WHERE member_fixture_id=%s AND active""",
+            (archive,),
+        ).fetchone() == (target, "DUPLICATE_RESOLVED")
+        assert connection.execute(
+            """SELECT source_provider_code,home_goals,away_goals
+               FROM football.product_team_match_history WHERE fixture_id=%s""",
+            (archive,),
+        ).fetchone() == ("openfootball", row.home_score, row.away_score)
+        assert (
+            connection.execute(
+                """SELECT fixture_id FROM football.product_eligible_fixture_history_at(
+                   %s,%s::uuid[])""",
+                (before_repair, [archive, target]),
+            ).fetchall()
+            == before_eligibility
+        )
+        assert connection.execute(
+            """SELECT fixture_id FROM football.product_eligible_fixture_history_at(
+                   clock_timestamp(),%s::uuid[])""",
+            ([archive, target],),
+        ).fetchall() == [(target,)]
     connection.commit()
     assert repair_soccerway_mappings(sync, SyncCounts())["applied"] == 0
+
+
+def _insert_cross_year_history(
+    connection: psycopg.Connection[Any], target: UUID, score: tuple[int, int], season_case: str
+) -> UUID:
+    """Model an archive match with its own occurrence ID and no serving row."""
+    competition, kickoff, home, away = connection.execute(
+        "SELECT competition_id,kickoff_at,home_team_id,away_team_id "
+        "FROM football.product_fixtures WHERE fixture_id=%s",
+        (target,),
+    ).fetchone()
+    start = kickoff.year if kickoff.month >= 7 else kickoff.year - 1
+    season = stable_id("season", competition, start)
+    range_label = f"{start}-{start + 1}"
+    connection.execute(
+        "UPDATE football.product_competitions SET metadata_status='VERIFIED' "
+        "WHERE competition_id=%s",
+        (competition,),
+    )
+    connection.execute(
+        """INSERT INTO football.seasons (id,competition_id,start_date,end_date)
+           VALUES (%s,%s,%s,%s) ON CONFLICT (id) DO UPDATE
+           SET start_date=EXCLUDED.start_date,end_date=EXCLUDED.end_date""",
+        (season, competition, date(start, 7, 1), date(start + 1, 6, 30)),
+    )
+    connection.execute("UPDATE football.matches SET season_id=%s WHERE id=%s", (season, target))
+    if season_case == "overlapping":
+        connection.execute(
+            """INSERT INTO football.seasons (id,competition_id,start_date,end_date)
+               VALUES (%s,%s,%s,%s)""",
+            (
+                stable_id("season", competition, f"{kickoff.year} - Apertura"),
+                competition,
+                date(kickoff.year, 1, 1),
+                date(kickoff.year, 12, 31),
+            ),
+        )
+    resolved = competition_season_label(connection, competition, kickoff, range_label)
+    assert resolved == (range_label if season_case == "overlapping" else str(start))
+    for label in (str(start + 1), f"{range_label} - Clausura", f"{start - 1}-{start}"):
+        assert competition_season_label(connection, competition, kickoff, label) == label
+    archive_season = stable_id(
+        "season", competition, resolved if season_case == "normalized" else range_label
+    )
+    connection.execute(
+        "INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+        (archive_season, competition),
+    )
+    archive = stable_id(
+        "bulk-history-match",
+        competition,
+        range_label,
+        kickoff.astimezone(UTC).isoformat(),
+        home,
+        away,
+    )
+    connection.execute(
+        "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+        (archive, competition, archive_season),
+    )
+    connection.execute(
+        """INSERT INTO football.product_team_match_history
+               (fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,
+                home_goals,away_goals,source_provider_code,source_snapshot_id,source_kickoff_precision)
+           SELECT %s,f.competition_id,f.home_team_id,f.away_team_id,f.kickoff_at,
+                  %s,%s,'openfootball',s.id,'EXACT'
+           FROM football.product_fixtures f CROSS JOIN football.source_snapshots s
+           JOIN football.providers p ON p.id=s.provider_id AND p.code='openfootball'
+           WHERE f.fixture_id=%s""",
+        (archive, *score, target),
+    )
+    connection.commit()
+    return archive
 
 
 def test_new_soccerway_final_wakes_a_fixture_past_its_recovery_horizon(

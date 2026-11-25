@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "soccerway-season-identity-509",
+      "handler": "result-recovery-drain@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify result recovery and settlement after cross-year season reconciliation.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261122160000", "20261125000459"],
+      "depends_on": ["soccerway-discovery-replay-509"],
+      "issues": [509]
+    }
+  ]
+}
