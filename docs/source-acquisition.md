@@ -814,6 +814,22 @@ Refused states are kept once per disagreement in
 `football.product_live_score_discrepancies` and resolved when a later ordered
 state replaces them. Admin → Live Sync shows open and recent ones per provider.
 
+#### Catch-up after host and database interruptions
+
+The API starts the live providers and result recovery on startup when enabled.
+It also samples the elapsed wall time and PostgreSQL readiness every two
+seconds. A host gap or a failed database check leaves one catch-up pending
+until PostgreSQL answers. The live-provider and result schedulers each take
+one wake signal and submit their existing jobs. These submissions use the
+normal lane claims and lease expiry checks. A worker that still holds a valid
+claim keeps it.
+
+Use the API log entry `live synchronization catch-up requested` to find when
+the schedules were notified. Check the next run's start, lane claim and
+heartbeat in Admin → Live Sync for actual dispatch. A wall-time gap can also
+reflect process suspension or severe host contention. Use macOS power logs
+to distinguish those causes.
+
 #### Soccerway historical backfill
 
 The backfill refreshes the public Soccerway competition catalog to find

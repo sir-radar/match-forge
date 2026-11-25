@@ -72,7 +72,7 @@ func TestResultRecoveryRetriesWhenTheBulkLaneIsBusy(t *testing.T) {
 	)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go application.runResultRecoverySchedule(ctx)
+	go application.runResultRecoverySchedule(ctx, nil)
 
 	select {
 	case request := <-requests:
@@ -98,7 +98,7 @@ func TestOperationalScheduleStartsEveryEnabledProviderWithoutBrowserTraffic(t *t
 	)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go application.runOperationalSyncSchedule(ctx)
+	go application.runOperationalSyncSchedule(ctx, nil)
 
 	seen := map[SyncType]bool{}
 	for len(seen) < 2 {
@@ -358,7 +358,7 @@ func TestOperationalScheduleCoalescesTicksMissedDuringSleep(t *testing.T) {
 	)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go application.runOperationalSyncSchedule(ctx)
+	go application.runOperationalSyncSchedule(ctx, nil)
 	woke := <-times
 	burst := 0
 	deadline := time.After(10 * time.Millisecond)
