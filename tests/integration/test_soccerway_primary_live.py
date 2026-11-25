@@ -463,11 +463,11 @@ def test_mapping_repair_records_an_unproven_competition_as_a_resolution_case(
     sync = OperationalProviderSync(
         connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
     )
-    # Three seeded team names, but only two matches: names propose, nothing aligns.
+    # Two team names cannot satisfy the old route-discovery name requirement.
     old = now - timedelta(days=30)
     seed = [
         ("Few00001", TEAMS[1], TEAMS[2], old, 1, 0),
-        ("Few00002", TEAMS[3], TEAMS[1], old + timedelta(days=3), 0, 0),
+        ("Few00002", TEAMS[2], TEAMS[1], old + timedelta(days=3), 0, 0),
     ]
     _retain(
         _Run(sync, FakeClient(now, []), SyncCounts(), {}, set(), {}, {}),
