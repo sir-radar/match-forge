@@ -1,4 +1,4 @@
-import { parseProductEvent, type ProductEvent } from "@/lib/contracts";
+import { parseCheckpoint, parseProductEvent, type ProductEvent } from "@/lib/contracts";
 
 // One committed-event connection per tab (product-event-v1). Consumers register
 // scopes; the manager owns the single EventSource, resume checkpoints,
@@ -12,6 +12,7 @@ export type LiveListener = {
   onChange: (event: ProductEvent) => void;
   /** Replay is impossible for this scope; reload one snapshot. */
   onReset: () => void;
+  onResume?: () => void;
 };
 
 type EventSourceLike = Pick<EventSource, "addEventListener" | "close" | "readyState">;
@@ -20,10 +21,14 @@ type Environment = {
   setTimer: (callback: () => void, delay: number) => unknown;
   clearTimer: (timer: unknown) => void;
   random: () => number;
+  now: () => number;
   enabled: boolean;
 };
 
+const CONNECT_TIMEOUT = 10_000;
 const STALL_AFTER = 50_000;
+const RESUME_AFTER = 25_000;
+const RESUME_COALESCE = 1_000;
 const MAX_BACKOFF = 30_000;
 const SEEN_LIMIT = 2_000;
 
@@ -49,6 +54,8 @@ export class LiveEventManager {
   private reconnectTimer: unknown = null;
   private stallTimer: unknown = null;
   private scheduled = false;
+  private lastFrameAt = -Infinity;
+  private lastResumeAt = -Infinity;
 
   constructor(private readonly environment: Environment) {
     this.status = environment.enabled ? "idle" : "disabled";
@@ -77,11 +84,18 @@ export class LiveEventManager {
     };
   }
 
-  /** Network or tab recovery: reconnect now instead of waiting for the backoff. */
-  resume = () => {
-    if (!this.environment.enabled || this.status === "live") return;
-    this.failures = 0;
-    this.connect(true);
+  /** Revalidate after interruption, even when the previous connection reported live. */
+  resume = (force = false) => {
+    if (this.scopes.size === 0) return;
+    const now = this.environment.now();
+    if (now - this.lastResumeAt < RESUME_COALESCE) return;
+    if (!force && this.source && now - this.lastFrameAt < RESUME_AFTER) return;
+    this.lastResumeAt = now;
+    for (const state of this.scopes.values()) state.listeners.forEach((listener) => listener.onResume?.());
+    if (this.environment.enabled) {
+      this.failures = 0;
+      this.connect(true);
+    }
   };
 
   offline = () => {
@@ -117,24 +131,35 @@ export class LiveEventManager {
     const checkpoint = offsets.length ? `&checkpoint=${encodeURIComponent(`v1;${offsets.map(([scope, state]) => `${scope}=${state.cursor}`).join(";")}`)}` : "";
     const source = this.environment.createSource(`/api/events?scopes=${encodeURIComponent(key)}${checkpoint}`);
     this.source = source;
+    this.armTimeout(CONNECT_TIMEOUT);
     this.setStatus(this.failures ? "reconnecting" : "connecting");
     const current = (handler: (data: string) => void) => (message: Event) => {
       if (this.source !== source) return;
-      this.touch();
       handler((message as MessageEvent<string>).data);
     };
     source.addEventListener("ready", current((data) => this.ready(data)));
     source.addEventListener("change", current((data) => this.change(data)));
     source.addEventListener("reset", current((data) => this.reset(data)));
-    source.addEventListener("heartbeat", current(() => undefined));
+    source.addEventListener("heartbeat", current((data) => this.heartbeat(data)));
     source.addEventListener("error", () => { if (this.source === source) this.retry(); });
   }
 
   private ready(data: string) {
+    const checkpoint = readCheckpoint(data);
+    if (!checkpoint) return;
+    this.touch();
     this.failures = 0;
     this.setStatus("live");
-    const checkpoint = readCheckpoint(data);
     for (const [scope, state] of this.scopes) state.cursor ??= checkpointOffset(checkpoint, scope);
+  }
+
+  private heartbeat(data: string) {
+    try {
+      const { at, checkpoint } = JSON.parse(data);
+      if (typeof at === "string" && Number.isFinite(Date.parse(at)) && parseCheckpoint(checkpoint)) this.touch();
+    } catch {
+      // Malformed frames do not extend the connection deadline.
+    }
   }
 
   private change(data: string) {
@@ -147,6 +172,7 @@ export class LiveEventManager {
       return;
     }
     const state = this.scopes.get(event.scope);
+    if (state) this.touch();
     if (!state || this.seen.has(event.change_id) || (state.cursor !== null && event.offset <= state.cursor)) return;
     this.remember(event.change_id);
     const gap = state.cursor !== null && event.offset > state.cursor + 1;
@@ -160,7 +186,10 @@ export class LiveEventManager {
     try { scope = String(JSON.parse(data).scope ?? ""); } catch { return; }
     const state = this.scopes.get(scope);
     if (!state) return;
-    state.cursor = checkpointOffset(readCheckpoint(data), scope);
+    const offset = checkpointOffset(readCheckpoint(data), scope);
+    if (offset === null) return;
+    this.touch();
+    state.cursor = offset;
     state.listeners.forEach((listener) => listener.onReset());
   }
 
@@ -171,8 +200,13 @@ export class LiveEventManager {
 
   // A stream that stops sending heartbeats is treated as lost.
   private touch() {
+    this.lastFrameAt = this.environment.now();
+    this.armTimeout(STALL_AFTER);
+  }
+
+  private armTimeout(delay: number) {
     if (this.stallTimer !== null) this.environment.clearTimer(this.stallTimer);
-    this.stallTimer = this.environment.setTimer(() => { this.stallTimer = null; this.retry(); }, STALL_AFTER);
+    this.stallTimer = this.environment.setTimer(() => { this.stallTimer = null; this.retry(); }, delay);
   }
 
   private retry() {
@@ -208,8 +242,7 @@ export class LiveEventManager {
 
 function readCheckpoint(data: string): string | null {
   try {
-    const checkpoint = JSON.parse(data).checkpoint;
-    return typeof checkpoint === "string" ? checkpoint : null;
+    return parseCheckpoint(JSON.parse(data).checkpoint);
   } catch {
     return null;
   }
@@ -225,11 +258,16 @@ export function liveEvents(): LiveEventManager {
     setTimer: (callback, delay) => window.setTimeout(callback, delay),
     clearTimer: (timer) => window.clearTimeout(timer as number),
     random: Math.random,
+    now: Date.now,
     enabled: process.env.NEXT_PUBLIC_MATCHFORGE_LIVE_EVENTS !== "off" && typeof EventSource !== "undefined",
   });
   const manager = shared;
-  window.addEventListener("online", manager.resume);
+  const resume = (force = false) => { if (!document.hidden && navigator.onLine) manager.resume(force); };
+  window.addEventListener("online", () => resume(true));
   window.addEventListener("offline", manager.offline);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) manager.resume(); });
+  window.addEventListener("focus", () => resume());
+  window.addEventListener("pageshow", (event) => resume(event.persisted));
+  document.addEventListener("resume", () => resume(true));
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) resume(); });
   return manager;
 }

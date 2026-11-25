@@ -141,6 +141,16 @@ forwards to `GET /v1/events` or, for `admin:sync`, `GET /v1/admin/events`.
 - Heartbeats prove the connection, not the data. Fixture freshness comes from
   `freshness`, `stale` and `stale_after`.
 
+The fixture explorer refreshes its snapshot when the browser resumes a stale
+connection, restores a cached page or returns online. The stream still
+replays from its last received checkpoint. Each targeted request retries with
+bounded backoff and retains the last score when a read fails. An absent
+fixture is removed only after a snapshot reaches the event checkpoint for
+that fixture. A low-frequency, jittered snapshot checks visible live and
+near-kickoff fixtures when events go missing. Hidden and offline tabs skip
+those reads. A recovery snapshot also rechecks the open fixture's details.
+
+
 The event contract is
 [`product-event-v1`](../../schemas/contracts/product-event-v1.schema.json).
 
