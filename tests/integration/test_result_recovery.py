@@ -635,8 +635,14 @@ def test_trusted_retained_evidence_recovers_a_fixture_without_a_provider_mapping
     )
 
 
-def test_provider_match_mapped_to_another_fixture_is_not_discovered(
-    recovery_connection: psycopg.Connection[Any], tmp_path: Path
+@pytest.mark.parametrize(
+    ("provider", "expected_candidate"), [("pitchapi", False), ("openfootball", True)]
+)
+def test_existing_native_link_only_blocks_discovery_for_its_provider(
+    recovery_connection: psycopg.Connection[Any],
+    tmp_path: Path,
+    provider: str,
+    expected_candidate: bool,
 ) -> None:
     sync, target, live = _unmapped_retained_final(recovery_connection, tmp_path)
     twin = recovery_connection.execute(
@@ -646,24 +652,25 @@ def test_provider_match_mapped_to_another_fixture_is_not_discovered(
         (live.provider_match_id, target),
     ).fetchone()
     assert twin is not None
-    # The provider match now identifies a different (duplicate) fixture.
-    recovery_connection.execute(
+    # Match IDs are scoped to their provider even when the native strings coincide.
+    mapping = recovery_connection.execute(
         """INSERT INTO football.match_provider_mappings (
                match_id,provider_id,provider_match_id,valid_from,first_seen_at,last_seen_at,
                mapping_method,mapping_confidence,source_snapshot_id)
-           SELECT %s,m.provider_id,m.provider_match_id,clock_timestamp(),clock_timestamp(),
+           SELECT %s,m.provider_id,%s,clock_timestamp(),clock_timestamp(),
                   clock_timestamp(),'explicit_crosswalk',1,m.source_snapshot_id
            FROM football.match_provider_mappings m
-           JOIN football.providers p ON p.id=m.provider_id AND p.code='pitchapi'
-           WHERE m.provider_match_id=%s AND m.match_id=%s""",
-        (twin[0], live.provider_match_id, target),
+           JOIN football.providers p ON p.id=m.provider_id AND p.code=%s
+           WHERE m.match_id=%s""",
+        (twin[0], live.provider_match_id, provider, target),
     )
+    assert mapping.rowcount == 1
     recovery_connection.commit()
-    assert (
-        discover_unmapped_fixtures(
-            recovery_connection, "pitchapi", RecoveryRequest(4), sync.kickoff_tolerance
-        )
-        == []
+    discovered = discover_unmapped_fixtures(
+        recovery_connection, "pitchapi", RecoveryRequest(4), sync.kickoff_tolerance
+    )
+    assert [(f.fixture_id, f.provider_match_id) for f in discovered] == (
+        [(target, live.provider_match_id)] if expected_candidate else []
     )
 
 
