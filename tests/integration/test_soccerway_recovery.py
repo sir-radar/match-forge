@@ -171,7 +171,7 @@ class FakeClient:
         self.competition_requests: list[str] = []
 
     def requestable(self, day: date) -> bool:
-        return 0 <= (self.today - day).days <= 7
+        return abs((self.today - day).days) <= 7
 
     def matches_by_date(self, day: date) -> SoccerwayResponse:
         self.listing_requests.append(day)
@@ -739,6 +739,71 @@ def test_historical_backfill_reads_no_listing_and_settles_within_its_budget(
     again = backfill_soccerway_history(sync, client, max_requests=5)
     assert client.competition_requests == [ROUTE]
     assert again["acquisition"]["attempted_requests"] == 0
+
+
+def test_upcoming_daily_listing_binds_a_verified_fixture_within_the_backfill_budget(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.soccerway_recovery import backfill_soccerway_history
+
+    now = datetime.now(UTC)
+    target = _seed(connection, tmp_path, now)[-1]
+    schedule = _schedule(now)
+    previous = [
+        (f"Sw{index:05d}", home, away, kickoff, x, y)
+        for index, (home, away, kickoff, x, y) in enumerate(schedule[:-1])
+    ]
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
+    )
+    recover_soccerway_results(sync, FakeClient(now, previous), limit=8)
+    kickoff = (now + timedelta(days=1)).replace(hour=15, minute=0, second=0, microsecond=0)
+    connection.execute(
+        "UPDATE football.product_fixtures SET kickoff_at=%s WHERE fixture_id=%s",
+        (kickoff, target),
+    )
+    # The teams and competition are trusted, but this evidence carries no
+    # current competition route to fetch before the daily listing.
+    connection.execute(
+        """DELETE FROM football.product_provider_refresh_state
+           WHERE provider_code='soccerway' AND resource_name LIKE 'competition-route:TstLg001:%'"""
+    )
+    connection.commit()
+    home, away, _, _, _ = schedule[-1]
+
+    class UpcomingClient(FakeClient):
+        def competition_fixtures(self, route: str) -> list[SoccerwayResponse]:
+            return self.competition_results(route)
+
+        def matches_by_date(self, day: date) -> SoccerwayResponse:
+            self.listing_requests.append(day)
+            assert day == kickoff.date()
+            feed = _feed([("Upcoming01", home, away, kickoff, 0, 0)])
+            return _response(
+                f"listing/{day}",
+                feed.replace("¬AC÷3¬", "¬AC÷1¬").replace("¬AG÷0¬AH÷0¬AT÷0¬AU÷0", ""),
+            )
+
+    client = UpcomingClient(now, [])
+    summary = backfill_soccerway_history(sync, client, max_requests=1)
+    assert client.listing_requests == [kickoff.date()]
+    assert client.competition_requests == []
+    assert summary["acquisition"]["attempted_requests"] == 1
+    assert summary["listings_read"] == [kickoff.date().isoformat()]
+    assert connection.execute(
+        """SELECT f.status,f.home_score,f.away_score,m.provider_match_id
+           FROM football.product_fixtures f JOIN football.match_provider_mappings m
+             ON m.match_id=f.fixture_id
+           JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
+           WHERE f.fixture_id=%s AND m.valid_to IS NULL""",
+        (target,),
+    ).fetchall() == [("SCHEDULED", None, None, "Upcoming01")]
+    assert connection.execute(
+        """SELECT count(*) FROM football.product_team_match_history WHERE fixture_id=%s""",
+        (target,),
+    ).fetchone() == (0,)
+    backfill_soccerway_history(sync, client, max_requests=1)
+    assert client.listing_requests == [kickoff.date()]
 
 
 def test_catalog_discovers_a_competition_without_a_prior_listing(

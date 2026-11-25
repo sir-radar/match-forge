@@ -28,8 +28,8 @@ from football.providers.pitchapi import PitchApiFixture
 from football.providers.sources.contracts import ProviderPayload
 from football.providers.sources.soccerway import SoccerwaySource
 
-# The daily listing serves the seven days before the current UTC date and the
-# current date; older dates come from competition result pages.
+# The daily listing serves seven calendar offsets on either side of today.
+# The source publishes each fixture's own UTC kickoff, including on adjacent dates.
 DAY_WINDOW = 7
 # Stage ID -> (MatchForge status, score basis, label). Labels are the client's.
 STAGES: Mapping[str, tuple[str, str, str]] = {
@@ -100,12 +100,14 @@ class SoccerwayClient:
         self._signed: ProviderPayload | None = None
 
     def requestable(self, day: date) -> bool:
-        return 0 <= (self._today() - day).days <= DAY_WINDOW
+        return abs((self._today() - day).days) <= DAY_WINDOW
 
     def matches_by_date(self, day: date) -> SoccerwayResponse:
         offset = (day - self._today()).days
-        if not -DAY_WINDOW <= offset <= 0:
-            raise ValueError("Soccerway daily listing serves only the last seven UTC dates")
+        if abs(offset) > DAY_WINDOW:
+            raise ValueError(
+                "Soccerway daily listing serves seven calendar days on either side of today"
+            )
         key = f"f_1_{offset}_0_en_1"
         payload = self._source.feed(key, self._signature_page())
         return _response(_feed_url(key), payload, (payload.raw.decode("utf-8"),))
