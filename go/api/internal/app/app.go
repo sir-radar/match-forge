@@ -182,14 +182,15 @@ func (application *App) Run(ctx context.Context) error {
 		application.config.Address = listener.Addr().String()
 	}
 
+	liveWake, resultWake := application.startLiveRecoveryWatch(ctx)
 	if application.config.OperationalSyncInterval > 0 {
-		go application.runOperationalSyncSchedule(ctx)
+		go application.runOperationalSyncSchedule(ctx, liveWake)
 	}
 	if application.config.HistorySyncEnabled {
 		go application.runHistorySyncSchedule(ctx)
 	}
 	if application.config.ResultRecoveryInterval > 0 {
-		go application.runResultRecoverySchedule(ctx)
+		go application.runResultRecoverySchedule(ctx, resultWake)
 	}
 	if application.config.RivalryMaintenanceInterval > 0 {
 		go application.runRivalryMaintenanceSchedule(ctx)
@@ -238,33 +239,43 @@ func (application *App) serve(ctx context.Context, server *http.Server, listener
 	}
 }
 
-func (application *App) runOperationalSyncSchedule(ctx context.Context) {
-	ticker := time.NewTicker(application.config.OperationalSyncInterval)
-	defer ticker.Stop()
-	types := []SyncType{}
-	if application.config.PitchAPIEnabled {
-		types = append(types, SyncPitchAPI)
-	}
-	if application.config.FotMobEnabled {
-		types = append(types, SyncFotMob)
-	}
-	if application.config.SoccerwayLiveEnabled {
-		// Primary beside FotMob; a session already running makes this start a no-op.
+func operationalProviderTypes(config Config) []SyncType {
+	var types []SyncType
+	if config.SoccerwayLiveEnabled {
 		types = append(types, SyncSoccerwayLive)
 	}
+	if config.FotMobEnabled {
+		types = append(types, SyncFotMob)
+	}
+	if config.PitchAPIEnabled {
+		types = append(types, SyncPitchAPI)
+	}
+	return types
+}
+
+func (application *App) runOperationalSyncSchedule(ctx context.Context, wake <-chan struct{}) {
+	ticker := time.NewTicker(application.config.OperationalSyncInterval)
+	defer ticker.Stop()
+	types := operationalProviderTypes(application.config)
 	if _, hasRegistry := application.syncRunner.(*CommandSyncRunner); len(types) == 0 && !hasRegistry {
 		return
 	}
-	for {
+	regular := true
+	for ctx.Err() == nil {
 		for _, syncType := range types {
 			application.enqueueOperationalProvider(ctx, syncType)
 		}
-		application.enqueueExternalSourceSchedule(ctx)
-		application.enqueueOfficialSourceSchedule(ctx)
+		if regular {
+			application.enqueueExternalSourceSchedule(ctx)
+			application.enqueueOfficialSourceSchedule(ctx)
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			regular = true
+		case <-wake:
+			regular = false
 		}
 	}
 }
@@ -326,7 +337,7 @@ var resultRecoveryRetryDelay = time.Minute
 // the lane busy is retried every resultRecoveryRetryDelay until it runs, instead
 // of being skipped for a whole interval. A tick that arrives while a retry is
 // pending does not queue a second run.
-func (application *App) runResultRecoverySchedule(ctx context.Context) {
+func (application *App) runResultRecoverySchedule(ctx context.Context, wake <-chan struct{}) {
 	ticker := time.NewTicker(application.config.ResultRecoveryInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -343,6 +354,7 @@ func (application *App) runResultRecoverySchedule(ctx context.Context) {
 			return
 		case <-ticker.C:
 		case <-retry:
+		case <-wake:
 		}
 	}
 }
