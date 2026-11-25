@@ -17,7 +17,10 @@ from football.product.domain import stable_id
 from football.product.historical_backfill import HistoricalBackfillStore, HistoricalMatch
 from football.product.identity_admission import admit_provider_mappings
 from football.product.operational_provider_sync import OperationalProviderSync
-from football.product.season_identity import competition_season_label
+from football.product.season_identity import (
+    SEASON_CALENDAR_SUPERSESSION_VERSION,
+    competition_season_label,
+)
 from football.product.soccerway_recovery import recover_soccerway_results
 from football.providers.soccerway import SoccerwayResponse
 from psycopg.conninfo import make_conninfo
@@ -327,7 +330,9 @@ def test_soccerway_retained_final_reports_history_identity_collision(
     ).fetchone() == ("SCHEDULED", None, None)
 
 
-@pytest.mark.parametrize("season_case", [None, "legacy", "normalized", "overlapping"])
+@pytest.mark.parametrize(
+    "season_case", [None, "legacy", "normalized", "overlapping", "supersede", "conflicting_prior"]
+)
 def test_trusted_crosswalk_repairs_retained_final_with_no_fresh_acquisition(
     connection: psycopg.Connection[Any], tmp_path: Path, season_case: str | None
 ) -> None:
@@ -373,11 +378,41 @@ def test_trusted_crosswalk_repairs_retained_final_with_no_fresh_acquisition(
         (before_repair, [fixture for fixture in (archive, target) if fixture is not None]),
     ).fetchall()
     assert all(fixture != target for (fixture,) in before_eligibility)
+    prior = _identity_evidence(connection, archive, active=True)
     connection.commit()
+    if season_case == "supersede":
+        assert prior is not None
+        with connection.transaction(force_rollback=True):
+            competition, home, away = connection.execute(
+                """SELECT competition_id,home_team_id,away_team_id
+                   FROM football.product_fixtures WHERE fixture_id=%s""",
+                (target,),
+            ).fetchone()
+            sync._persist_deterministic_mapping(
+                row,
+                snapshot,
+                (target, competition, home, away),
+                mapping_method="explicit_crosswalk",
+            )
+            assert sync._update_canonical_fixture(row, target, snapshot) == 1
+            assert sync._insert_qualified_history(row, target, snapshot) == 1
+            assert _identity_evidence(connection, archive, active=True) != prior
+        assert _identity_evidence(connection, archive, active=True) == prior
+        assert connection.execute(
+            """SELECT status FROM football.product_fixtures WHERE fixture_id=%s""",
+            (target,),
+        ).fetchone() == ("SCHEDULED",)
+        assert connection.execute(
+            """SELECT count(*) FROM football.match_provider_mappings m
+               JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
+               WHERE m.match_id=%s AND m.valid_to IS NULL""",
+            (target,),
+        ).fetchone() == (0,)
+        connection.commit()
     counts = SyncCounts()
     result = repair_soccerway_mappings(sync, counts)
     assert counts.attempted_requests == 0
-    if season_case == "overlapping":
+    if season_case in {"overlapping", "conflicting_prior"}:
         assert result["applied"] == 0
         assert connection.execute(
             "SELECT reason FROM football.product_soccerway_fixture_discovery WHERE fixture_id=%s",
@@ -388,6 +423,7 @@ def test_trusted_crosswalk_repairs_retained_final_with_no_fresh_acquisition(
             "WHERE fixture_id=%s",
             (target,),
         ).fetchone() == ("SCHEDULED", None, None)
+        assert _identity_evidence(connection, archive, active=True) == prior
         return
     assert result["applied"] == 1
     assert connection.execute(
@@ -426,6 +462,15 @@ def test_trusted_crosswalk_repairs_retained_final_with_no_fresh_acquisition(
                    clock_timestamp(),%s::uuid[])""",
             ([archive, target],),
         ).fetchall() == [(target,)]
+    if season_case == "supersede":
+        assert prior is not None
+        assert _identity_evidence(connection, archive, active=False) == prior
+        decision = _identity_evidence(connection, archive, active=True)
+        assert decision is not None
+        assert (
+            decision["evidence_json"]["superseded_decision"]["evidence_sha256"]
+            == (prior["evidence_sha256"])
+        )
     connection.commit()
     assert repair_soccerway_mappings(sync, SyncCounts())["applied"] == 0
 
@@ -499,8 +544,39 @@ def _insert_cross_year_history(
            WHERE f.fixture_id=%s""",
         (archive, *score, target),
     )
+    if season_case in {"supersede", "conflicting_prior"}:
+        facts = json.dumps({"member_fixture_ids": [str(archive)]})
+        state = "UNIQUE" if season_case == "supersede" else "AMBIGUOUS_QUARANTINED"
+        connection.execute(
+            """INSERT INTO football.fixture_identity_resolutions (
+                   canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
+                   resolution_status,selected_competition_id,resolution_reason,evidence_json,
+                   evidence_sha256,resolution_version,created_at)
+               VALUES (%s,%s,%s,%s,%s,'ONE_CANONICAL_FIXTURE_ROW',%s::jsonb,
+                       %s,'RealFixtureIdentityV1',clock_timestamp())""",
+            (
+                archive,
+                archive,
+                archive,
+                state,
+                competition,
+                facts,
+                hashlib.sha256(facts.encode()).hexdigest(),
+            ),
+        )
     connection.commit()
     return archive
+
+
+def _identity_evidence(
+    connection: psycopg.Connection[Any], fixture: UUID | None, *, active: bool
+) -> dict[str, Any] | None:
+    row = connection.execute(
+        """SELECT to_jsonb(r)-'active' FROM football.fixture_identity_resolutions r
+           WHERE member_fixture_id=%s AND active=%s""",
+        (fixture, active),
+    ).fetchone()
+    return dict(row[0]) if row else None
 
 
 def test_new_soccerway_final_wakes_a_fixture_past_its_recovery_horizon(
@@ -810,7 +886,7 @@ def test_backfill_discovers_a_scheduled_fixture_without_any_missing_final(
             """SELECT evidence->'season_calendar_rechecked'
                FROM football.product_provider_competition_alignments
                WHERE provider_code='soccerway' AND provider_competition_id='TstLg001'"""
-        ).fetchone() == (True,)
+        ).fetchone() == (SEASON_CALENDAR_SUPERSESSION_VERSION,)
         assert repair_soccerway_mappings(resumed, SyncCounts())["applied"] == 0
 
 
