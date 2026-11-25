@@ -220,13 +220,14 @@ func (unavailableSyncRunner) Coverage(context.Context) (Coverage, error) {
 }
 
 type CommandSyncRunner struct {
-	ctx            context.Context
-	pool           *pgxpool.Pool
-	repoRoot       string
-	logger         *slog.Logger
-	mu             sync.Mutex
-	active         map[string]*syncRunControl
-	resolutionWake chan struct{}
+	ctx                  context.Context
+	pool                 *pgxpool.Pool
+	repoRoot             string
+	logger               *slog.Logger
+	mu                   sync.Mutex
+	active               map[string]*syncRunControl
+	resolutionWake       chan struct{}
+	soccerwayLiveHandoff chan struct{}
 	// Long-lived Python workers answer Resolution Center requests.
 	resolutionOnce    sync.Once
 	resolutionWorkers *resolutionWorkers
@@ -290,8 +291,9 @@ func NewCommandSyncRunner(
 ) *CommandSyncRunner {
 	return &CommandSyncRunner{
 		ctx: ctx, pool: pool, repoRoot: repoRoot, logger: logger,
-		active:         make(map[string]*syncRunControl),
-		resolutionWake: make(chan struct{}, 1),
+		active:               make(map[string]*syncRunControl),
+		resolutionWake:       make(chan struct{}, 1),
+		soccerwayLiveHandoff: make(chan struct{}, 1),
 	}
 }
 
@@ -631,8 +633,14 @@ func (runner *CommandSyncRunner) finish(ctx context.Context, runID string, summa
 		}
 		return
 	}
-	if _, err = runner.pool.Exec(runner.ctx, completeSyncRun, runID, status, encoded, errorMessage); err != nil {
+	result, err := runner.pool.Exec(runner.ctx, completeSyncRun, runID, status, encoded, errorMessage)
+	if err != nil {
 		runner.logger.Error("finish sync run", "run_id", runID, "error", err)
+		return
+	}
+	if result.RowsAffected() == 1 {
+		ended, _ := summary["ended"].(string)
+		runner.notifySoccerwayLiveHandoff(request, status, ended)
 	}
 }
 

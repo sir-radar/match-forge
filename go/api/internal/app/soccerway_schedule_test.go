@@ -99,3 +99,35 @@ func TestSoccerwayRetryPreservesScope(t *testing.T) {
 		t.Fatalf("scoped retry = %+v, %v, %v", request, args, err)
 	}
 }
+
+func TestSoccerwayHandoffOnlyContinuesSuccessfulActiveSessions(t *testing.T) {
+	runner := &CommandSyncRunner{soccerwayLiveHandoff: make(chan struct{}, 1)}
+	tests := []struct {
+		request SyncRequest
+		status  string
+		ended   string
+		want    bool
+	}{
+		{SyncRequest{Type: SyncSoccerwayLive}, "SUCCEEDED", "SESSION_LIMIT", true},
+		{SyncRequest{Type: SyncSoccerwayLive, SoccerwayManual: true}, "SUCCEEDED", "NO_TARGETS", true},
+		{SyncRequest{Type: SyncSoccerwayLive}, "SUCCEEDED", "NO_TARGETS", false},
+		{SyncRequest{Type: SyncSoccerwayLive}, "FAILED", "LISTING_UNAVAILABLE", false},
+		{SyncRequest{Type: SyncSoccerwayBackfill}, "SUCCEEDED", "TIME_BUDGET", false},
+	}
+	for _, test := range tests {
+		t.Run(string(test.request.Type)+"/"+test.status+"/"+test.ended, func(t *testing.T) {
+			runner.notifySoccerwayLiveHandoff(test.request, test.status, test.ended)
+			runner.notifySoccerwayLiveHandoff(test.request, test.status, test.ended)
+			select {
+			case <-runner.soccerwayLiveHandoff:
+				if !test.want || len(runner.soccerwayLiveHandoff) != 0 {
+					t.Fatal("unexpected or duplicate handoff")
+				}
+			default:
+				if test.want {
+					t.Fatal("missing handoff")
+				}
+			}
+		})
+	}
+}

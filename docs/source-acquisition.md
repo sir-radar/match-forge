@@ -844,6 +844,12 @@ provider-to-render or final-to-FT percentile. Measure source availability,
 acquisition, commit, publication, browser receipt and render together for the
 post-release sample, including misses and timeouts.
 
+At the end of a successful active session, the worker commits its run
+completion and releases the live lane. The Soccerway dispatcher then requests
+the next live session immediately through the same lane. Queued manual
+requests retain priority. Empty automatic sessions and provider errors use the
+regular scheduling interval.
+
 #### Cross-provider live resolution
 
 Every provider's rows go through the same observation owner: identity
