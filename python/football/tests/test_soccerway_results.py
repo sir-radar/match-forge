@@ -317,6 +317,25 @@ def test_live_changes_merge_into_the_listed_match_in_source_order() -> None:
     assert row is not None and (row.status, row.home_score) == ("HALF_TIME", 1)
 
 
+def test_same_clock_complete_live_goal_advances_without_replaying_old_score() -> None:
+    from football.providers.soccerway import apply_live_changes, listing_matches, live_observation
+
+    matches = listing_matches(_live_listing())
+    stamp = "AR÷1795274000"
+    initial = f"AA÷Live0001¬AC÷12¬{stamp}¬AG÷0¬AH÷0¬AT÷0¬AU÷0"
+    assert apply_live_changes(matches, _changes(initial))
+    assert not apply_live_changes(matches, _changes(f"AA÷Live0001¬{stamp}¬AG÷1¬AT÷1"))
+    assert not apply_live_changes(matches, _changes(f"AA÷Live0001¬{stamp}¬AG÷1¬AH÷0¬AT÷2¬AU÷0"))
+    row = f"AA÷Live0001¬AC÷12¬{stamp}¬AG÷1¬AH÷0¬AT÷1¬AU÷0"
+    changed = apply_live_changes(matches, _changes(row))
+    assert "Live0001" in changed
+    observed = live_observation(matches["Live0001"], response(row).fetched_at, changed["Live0001"])
+    assert observed is not None and (observed.home_score, observed.away_score) == (1, 0)
+    assert observed.source_updated_at == datetime.fromtimestamp(1795274000, UTC)
+    assert not apply_live_changes(matches, _changes(initial))
+    assert not apply_live_changes(matches, _changes(row))
+
+
 def test_a_final_waits_for_the_change_that_states_its_score() -> None:
     from football.providers.soccerway import (
         apply_live_changes,

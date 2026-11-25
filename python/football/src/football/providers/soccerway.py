@@ -484,12 +484,42 @@ def apply_live_changes(
             if match is None or not stamp.isdigit():
                 continue
             updated = datetime.fromtimestamp(int(stamp), UTC)
-            if match.updated_at is not None and updated <= match.updated_at:
+            if match.updated_at is not None and (
+                updated < match.updated_at
+                or (updated == match.updated_at and not _same_clock_goal(match, row))
+            ):
                 continue
             match.cells.update(row)
             match.updated_at = updated
             changed[row["AA"]] = row
     return changed
+
+
+def _live_score(cells: Mapping[str, str], home: str, away: str) -> tuple[int, int] | None:
+    x, y = cells.get(home, ""), cells.get(away, "")
+    return (int(x), int(y)) if x.isdigit() and y.isdigit() else None
+
+
+def _complete_live_score(cells: Mapping[str, str]) -> tuple[int, int] | None:
+    score = _live_score(cells, "AG", "AH")
+    return score if score == _live_score(cells, "AT", "AU") else None
+
+
+def _same_clock_goal(match: LiveMatch, delta: Mapping[str, str]) -> bool:
+    stage = match.cells.get("AC", "")
+    if STAGES.get(stage, ("", "", ""))[0] != "LIVE" or delta.get("AC", stage) != stage:
+        return False
+    if any(key in delta and delta[key] != match.cells.get(key) for key in ("AD", "PX", "PY")):
+        return False
+    previous = _live_score(match.cells, "AG", "AH")
+    incoming = _complete_live_score(delta)
+    return (
+        previous is not None
+        and incoming is not None
+        and incoming != previous
+        and incoming[0] >= previous[0]
+        and incoming[1] >= previous[1]
+    )
 
 
 def live_observation(
@@ -513,9 +543,14 @@ def live_observation(
     if row is None:
         return None
     if row.status in {"LIVE", "HALF_TIME"}:
-        scores = (cells.get("AG"), cells.get("AH"))
-        if all(value is not None and value.isdigit() for value in scores):
-            row = replace(row, home_score=int(scores[0] or 0), away_score=int(scores[1] or 0))
+        score = _live_score(cells, "AG", "AH")
+        if score is not None:
+            row = replace(
+                row,
+                home_score=score[0],
+                away_score=score[1],
+                live_score_pairs_agree=change is not None and _complete_live_score(change) == score,
+            )
     return replace(row, source_updated_at=match.updated_at)
 
 
