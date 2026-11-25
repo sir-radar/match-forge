@@ -49,6 +49,7 @@ from football.product.schedule_corroboration import (
     corroborate_competition,
     record_alignment,
 )
+from football.product.season_identity import SEASON_CALENDAR_SUPERSESSION_VERSION
 from football.product.soccerway_discovery import ALIGNMENT_RETRY
 from football.providers.base import ProviderFetchError
 from football.providers.pitchapi import PitchApiFixture
@@ -443,7 +444,7 @@ def repair_soccerway_mappings(
                   OR a.checked_at+%(retry)s<=statement_timestamp()
                   OR (jsonb_typeof(a.evidence->'refused')='number'
                       AND a.evidence->'refused'>'0'::jsonb
-                      AND a.evidence->'season_calendar_rechecked' IS DISTINCT FROM 'true'::jsonb)
+                      AND a.evidence->>'season_calendar_rechecked' IS DISTINCT FROM %(policy)s)
                   OR EXISTS (
                       SELECT 1 FROM football.competition_provider_mappings m
                       JOIN football.providers p ON p.id=m.provider_id AND p.code=%(provider)s
@@ -462,6 +463,7 @@ def repair_soccerway_mappings(
             "provider": PROVIDER,
             "limit": limit,
             "retry": UNALIGNED_REFRESH,
+            "policy": SEASON_CALENDAR_SUPERSESSION_VERSION,
         },
     ).fetchall()
     sync.connection.commit()

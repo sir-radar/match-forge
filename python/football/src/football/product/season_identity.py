@@ -10,9 +10,11 @@ from uuid import UUID
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
+from football.history.fixture_identity import RESOLUTION_VERSION as LEGACY_IDENTITY_VERSION
 from football.product.domain import sha256_json, stable_id
 
 _RESOLUTION_VERSION = "ProductSeasonCalendarV1"
+SEASON_CALENDAR_SUPERSESSION_VERSION = "ProductSeasonCalendarV2"
 
 
 def _range_labels(start: int, end: int) -> tuple[str, ...]:
@@ -63,6 +65,10 @@ _HISTORY_COLLISIONS = """
 SELECT h.fixture_id,f.competition_id,m.season_id,legacy.season_id,
        legacy_season.start_date,legacy_season.end_date,h.source_snapshot_id,
        f.home_team_id,f.away_team_id,
+       CASE WHEN prior.member_fixture_id IS NOT NULL THEN jsonb_build_object(
+         'canonical_real_fixture_id',prior.canonical_real_fixture_id,
+         'resolution_version',prior.resolution_version,
+         'evidence_sha256',prior.evidence_sha256) END AS previous,
        h.competition_id=f.competition_id AND legacy.competition_id=f.competition_id
            AND h.home_team_id=f.home_team_id
            AND h.away_team_id=f.away_team_id AND h.source_kickoff_precision='EXACT'
@@ -75,8 +81,18 @@ SELECT h.fixture_id,f.competition_id,m.season_id,legacy.season_id,
            AND NOT EXISTS (SELECT 1 FROM football.product_fixtures served
                            WHERE served.fixture_id=h.fixture_id)
            AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions r
-                           WHERE r.member_fixture_id=h.fixture_id AND
-                                 (r.active OR r.resolution_version=%(version)s))
+                           WHERE r.member_fixture_id=h.fixture_id
+                             AND r.resolution_version=ANY(%(versions)s))
+           AND (prior.member_fixture_id IS NULL OR
+                (prior.representative_fixture_id=h.fixture_id
+                 AND prior.resolution_status='UNIQUE'
+                 AND prior.resolution_version=%(legacy_policy)s
+                 AND prior.selected_competition_id=f.competition_id
+                 AND prior.resolution_reason='ONE_CANONICAL_FIXTURE_ROW'
+                 AND prior.evidence_json->'member_fixture_ids'=jsonb_build_array(h.fixture_id)
+                 AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions r
+                                 WHERE r.representative_fixture_id=h.fixture_id
+                                   AND r.member_fixture_id<>h.fixture_id AND r.active)))
            AND NOT EXISTS (SELECT 1 FROM football.product_fixtures other
                            WHERE other.fixture_id<>f.fixture_id AND other.kickoff_at=f.kickoff_at
                              AND (other.home_team_id IN (f.home_team_id,f.away_team_id)
@@ -98,6 +114,8 @@ JOIN football.source_snapshots s ON s.id=h.source_snapshot_id
 JOIN football.providers op ON op.id=s.provider_id AND op.code=h.source_provider_code
 JOIN football.source_snapshots source ON source.id=%(snapshot)s AND source.status='validated'
 JOIN football.providers incoming ON incoming.id=source.provider_id AND incoming.code=%(provider)s
+LEFT JOIN football.fixture_identity_resolutions prior
+  ON prior.member_fixture_id=h.fixture_id AND prior.active
 WHERE f.fixture_id=%(fixture)s AND f.identity_status='VERIFIED' AND f.kickoff_at=%(kickoff)s
   AND f.status='FINISHED' AND f.result_score_basis='REGULATION_90'
   AND (f.home_score,f.away_score)=(%(home)s,%(away)s)
@@ -133,7 +151,8 @@ def reconcile_cross_year_history(
             "kickoff": kickoff,
             "home": score[0],
             "away": score[1],
-            "version": _RESOLUTION_VERSION,
+            "versions": [_RESOLUTION_VERSION, SEASON_CALENDAR_SUPERSESSION_VERSION],
+            "legacy_policy": LEGACY_IDENTITY_VERSION,
         },
     ).fetchall()
     if len(rows) != 1:
@@ -148,6 +167,7 @@ def reconcile_cross_year_history(
         archive,
         home,
         away,
+        previous,
         compatible,
     ) = rows[0]
     if not compatible:
@@ -195,6 +215,11 @@ def reconcile_cross_year_history(
         "season_start": begins.isoformat(),
         "season_end": ends.isoformat(),
     }
+    version = _RESOLUTION_VERSION
+    if previous is not None:
+        _supersede_legacy_unique(connection, member, previous)
+        evidence["superseded_decision"] = previous
+        version = SEASON_CALENDAR_SUPERSESSION_VERSION
     connection.execute(
         """INSERT INTO football.fixture_identity_resolutions (
                canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
@@ -210,6 +235,27 @@ def reconcile_cross_year_history(
             competition,
             Jsonb(evidence),
             sha256_json(evidence),
-            _RESOLUTION_VERSION,
+            version,
         ),
     )
+
+
+def _supersede_legacy_unique(
+    connection: Connection[Any], member: UUID, previous: dict[str, str]
+) -> None:
+    """Retire exactly the verified predecessor in the same result transaction."""
+    updated = connection.execute(
+        """UPDATE football.fixture_identity_resolutions SET active=false
+           WHERE member_fixture_id=%s AND representative_fixture_id=%s
+             AND canonical_real_fixture_id=%s AND resolution_version=%s AND evidence_sha256=%s
+             AND resolution_status='UNIQUE' AND active""",
+        (
+            member,
+            member,
+            previous["canonical_real_fixture_id"],
+            previous["resolution_version"],
+            previous["evidence_sha256"],
+        ),
+    ).rowcount
+    if updated != 1:
+        raise ValueError("verified predecessor changed before supersession")

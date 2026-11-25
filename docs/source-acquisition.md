@@ -745,6 +745,13 @@ kickoff agree. The fixture identity decision preserves both registered season
 IDs and source snapshots. The existing history, report and settlement queues
 receive the representative's verified result in the same transaction.
 
+The same proof can supersede a legacy single-member `UNIQUE` decision for the
+history-only copy. The worker matches and retains the preceding decision and
+its evidence, and the new decision records the preceding identity and checksum.
+Quarantined, reviewed and multi-member decisions stay active. If result
+reconciliation fails, the binding, replacement and history writes roll back
+together.
+
 A failed listing request ends an uncovered live session as
 `LISTING_UNAVAILABLE` and preserves the acquisition error. A session that loses
 more changes than the feed retains discards its merged listing. Soccerway can
@@ -765,10 +772,10 @@ Fresh schedule checkpoints leave the result pass free to continue.
 New team and competition identity decisions make affected retained observations
 due for corroboration again, even when the source bytes and fixture are unchanged.
 
-The backfill checks prior refused alignments once with the cross-year calendar
-rule, then records that check on the existing checkpoint. While more retained
-repair batches are due, the worker reads one competition between batches so a
-long network traversal cannot consume every batch's time.
+The backfill checks prior refused alignments once per cross-year reconciliation
+policy version and records the version on the existing checkpoint. While more
+retained repair batches are due, the worker reads one competition between batches
+so a long network traversal cannot consume every batch's time.
 
 #### Cross-provider live resolution
 
