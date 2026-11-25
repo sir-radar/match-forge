@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
-import type { Competition, Fixture, FixtureGroup, FixtureLifecycle, ProductEvent, ProductEventInvalidation, RecoveryBlocker } from "@/lib/contracts";
+import type { Competition, Fixture, FixtureGroup, ProductEvent, ProductEventInvalidation } from "@/lib/contracts";
 import { useResource } from "@/hooks/use-resource";
 import { EmptyState, ResourceError, ResourceLoading } from "@/components/resource-state";
 import { ProbabilityBar } from "@/components/probability-bar";
@@ -11,7 +11,7 @@ import { DISPLAY_TIME_ZONE, dayLabel, validDay } from "@/lib/display-date";
 import { useFixtureDay } from "@/hooks/use-fixture-day";
 import { LiveUpdateStatus } from "@/components/live-update-status";
 import { Icon } from "@/components/icon";
-import { DEFAULT_FIXTURE_FILTERS, STATUS_FILTERS, filterFixtureGroups, matchesStatus } from "@/lib/fixture-filters";
+import { DEFAULT_FIXTURE_FILTERS, STATUS_FILTERS, filterFixtureGroups, matchesStatus, pendingResultLabel } from "@/lib/fixture-filters";
 import { FixtureFilters } from "@/components/fixture-filters";
 import { RivalryBadge } from "@/components/rivalry-badge";
 import { useRivalryFilter } from "@/hooks/use-rivalry-filter";
@@ -125,10 +125,9 @@ function FixtureGroupView({ group, expanded, setExpanded, changes, now }: { grou
 
 function FixtureRow({ fixture, competition, expanded, toggle, changes, now }: { fixture: Fixture; competition: Competition; expanded: boolean; toggle: () => void; changes?: FixtureChanges; now: number }) {
   const forecast = fixture.forecast;
-  const active = isActive(fixture);
   return <article className={`fixture ${expanded ? "expanded" : ""}`}>
     <button className="fixture-summary" aria-expanded={expanded} aria-controls={`fixture-panel-${fixture.id}`} onClick={toggle}>
-      <span className="kickoff"><b>{active ? <span className="live-indicator">LIVE</span> : timeLabel(fixture.kickoff_at)}</b><small>{fixtureStateLabel(fixture, now)}</small>{active && !delayed(fixture, now) && fixture.freshness !== "FRESH" && <small>Freshness unknown</small>}</span>
+      <FixtureKickoffStatus fixture={fixture} now={now} />
       <span className={`teams${fixture.rivalry ? " has-rivalry" : ""}`}><strong>{fixture.home.name}<Scorers fixture={fixture} side="HOME" /></strong><i>vs</i><strong>{fixture.away.name}<Scorers fixture={fixture} side="AWAY" /></strong>{fixture.rivalry && <RivalryBadge rivalry={fixture.rivalry} />}</span>
       <span className="score">{fixtureScore(fixture)}</span>
       <span className="forecast-cell">{forecast ? <ProbabilityBar values={forecast.probabilities} /> : <span className="availability">{availabilityLabel(fixture.forecast_availability)}</span>}</span>
@@ -145,31 +144,27 @@ function isActive(fixture: Fixture) {
   return fixture.lifecycle_state === "LIVE" && ["LIVE", "HALF_TIME"].includes(fixture.status);
 }
 
-const lifecycleNotes: Partial<Record<FixtureLifecycle, string>> = {
-  AWAITING_RESULT: "awaiting result",
-  RECOVERY_IN_PROGRESS: "checking for result",
-  RECOVERY_BLOCKED: "result unavailable",
-};
-const blockerNotes: Record<RecoveryBlocker, string> = {
-  IDENTITY_BLOCKED: "identity review",
-  SOURCE_UNAVAILABLE: "no result source",
-  CONFLICTING_EVIDENCE: "sources disagree",
-  PROVIDER_RESTRICTED: "provider window closed",
-  EVIDENCE_UNQUALIFIED: "result not verified",
-  RESULT_UNAVAILABLE: "result unavailable",
-};
+function FixtureKickoffStatus({ fixture, now }: { fixture: Fixture; now: number }) {
+  const active = isActive(fixture);
+  const waiting = pendingResultLabel(fixture);
+  const late = delayed(fixture, now);
+  const verifiedAt = fixture.last_successful_update;
+  const showLastVerified = verifiedAt && (late || hasPreviousLiveScore(fixture)) && fixture.home_score !== null && fixture.away_score !== null;
+  return <span className="kickoff">
+    <b>{active ? <span className="live-indicator">LIVE</span> : timeLabel(fixture.kickoff_at)}</b>
+    <small>{waiting ?? fixtureStateLabel(fixture, now)}</small>
+    {active && !late && !verifiedAt && fixture.freshness !== "FRESH" && <small>Checking score</small>}
+    {showLastVerified && <small>Last verified at <time dateTime={verifiedAt}>{timeLabel(verifiedAt)}</time></small>}
+  </span>;
+}
 
 function fixtureStateLabel(fixture: Fixture, now: number) {
   let label: string = fixture.status;
   if (fixture.status === "HALF_TIME") label = "HT";
   else if (fixture.status === "FINISHED") label = "FT";
-  else if (fixture.match_minute !== null) {
+  else if (fixture.status === "LIVE" && fixture.match_minute !== null) {
     label = `${fixture.match_minute}${fixture.added_time ? `+${fixture.added_time}` : ""}′`;
   }
-  // A suspended or interrupted match already says why there is no result yet.
-  const paused = fixture.lifecycle_state === "AWAITING_RESULT" && ["SUSPENDED", "INTERRUPTED"].includes(fixture.status);
-  const note = paused ? undefined : lifecycleNotes[fixture.lifecycle_state];
-  if (note) label = `${label} · ${note}${fixture.recovery_blocker ? ` (${blockerNotes[fixture.recovery_blocker]})` : ""}`;
   return `${label}${delayed(fixture, now) ? " · update delayed" : ""}`;
 }
 
@@ -193,11 +188,17 @@ function missingScoreText(fixture: Fixture) {
   return (fixture.score_availability && MISSING_SCORE_TEXT[fixture.score_availability]) || "Score unavailable";
 }
 
+function hasPreviousLiveScore(fixture: Fixture): boolean {
+  return Boolean(pendingResultLabel(fixture) && fixture.last_successful_update)
+    && fixture.recovery_blocker !== "IDENTITY_BLOCKED"
+    && ["LIVE", "HALF_TIME"].includes(fixture.status);
+}
+
 function fixtureScore(fixture: Fixture) {
-  if ((!isActive(fixture) && !["FINISHED", "SUSPENDED", "INTERRUPTED"].includes(fixture.status)) || fixture.home_score === null || fixture.away_score === null) {
-    return isActive(fixture) ? missingScoreText(fixture) : "";
-  }
-  return `${fixture.home_score}–${fixture.away_score}`;
+  const active = isActive(fixture);
+  const displayScore = active || hasPreviousLiveScore(fixture) || ["FINISHED", "SUSPENDED", "INTERRUPTED"].includes(fixture.status);
+  if (displayScore && fixture.home_score !== null && fixture.away_score !== null) return `${fixture.home_score}–${fixture.away_score}`;
+  return active ? missingScoreText(fixture) : "";
 }
 
 function Scorers({ fixture, side }: { fixture: Fixture; side: "HOME" | "AWAY" }) {

@@ -94,6 +94,11 @@ scores only from `status` and the score fields, never from the lifecycle state.
 Older responses without the field fall back to `status` and kickoff in the
 browser.
 
+A fixture awaiting a final result uses its recovery label in the row and
+match details. An eligible overdue live or half-time fixture retains its
+last verified score and time while the result is pending. Verified finals
+display their final score without a live freshness warning.
+
 In-play fixture rows add `score_availability`: status `LIVE`, `HALF_TIME`,
 `SUSPENDED` or `INTERRUPTED`, between kickoff and four hours after it (the
 window in which `lifecycle_state` is `LIVE` or, for a paused match,

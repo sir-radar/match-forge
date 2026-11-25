@@ -51,6 +51,18 @@ export function matchesStatus(fixture: Fixture, status: string) {
   return (filter[2] as readonly FixtureLifecycle[]).includes(fixture.lifecycle_state);
 }
 
+const pendingResultLabels: Partial<Record<FixtureLifecycle, string>> = {
+  AWAITING_RESULT: "Awaiting result",
+  RECOVERY_IN_PROGRESS: "Checking final",
+  RECOVERY_BLOCKED: "Result unavailable",
+};
+
+export function pendingResultLabel(fixture: Fixture): string | undefined {
+  if (["SUSPENDED", "INTERRUPTED", "POSTPONED", "CANCELLED", "ABANDONED", "AWARDED"].includes(fixture.status)) return;
+  if (fixture.status === "FINISHED" && fixture.home_score !== null && fixture.away_score !== null) return;
+  return pendingResultLabels[fixture.lifecycle_state];
+}
+
 function validProbability(value: number) {
   return Number.isFinite(value) && value >= 0 && value <= 1;
 }
