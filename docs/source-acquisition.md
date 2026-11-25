@@ -758,6 +758,13 @@ checkpoint for the remainder of its freshness window. A partial schedule leaves
 the dedicated paginated fixture read due. Fixture bindings still require verified
 identities and the existing corroboration rules.
 
+Each acquisition pass checks due current and upcoming schedules before walking
+current and archived result pages. Both use the same request and time budget.
+Fresh schedule checkpoints leave the result pass free to continue.
+
+New team and competition identity decisions make affected retained observations
+due for corroboration again, even when the source bytes and fixture are unchanged.
+
 The backfill checks prior refused alignments once with the cross-year calendar
 rule, then records that check on the existing checkpoint. While more retained
 repair batches are due, the worker reads one competition between batches so a
