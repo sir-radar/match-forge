@@ -21,6 +21,7 @@ from football.product.identity_crosswalks import (
     canonical_team_provider_identity,
 )
 from football.product.identity_trust import origin_id
+from football.product.season_identity import competition_season_label
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 from football.storage.raw import ImmutableFileStore
 
@@ -313,15 +314,6 @@ class HistoricalBackfillStore:
                 match, snapshot_id, observed_at, (mapped,), "PROVIDER_MATCH_ID_REUSED"
             )
             return "identity_conflict"
-        season_id = stable_id("season", competition_id, match.season)
-        with self.connection.cursor() as cursor:
-            cursor.execute(
-                """
-                INSERT INTO football.seasons (id, competition_id)
-                VALUES (%s, %s) ON CONFLICT DO NOTHING
-                """,
-                (season_id, competition_id),
-            )
         existing = self._existing_match(match, competition_id, home_id, away_id)
         if existing is not None:
             return self._reuse_history_match(match, snapshot_id, observed_at, existing)
@@ -353,6 +345,10 @@ class HistoricalBackfillStore:
             )
             return "identity_conflict"
         kickoff = match.kickoff_at.astimezone(UTC)
+        season_label = competition_season_label(
+            self.connection, competition_id, kickoff, match.season
+        )
+        season_id = stable_id("season", competition_id, season_label)
         fixture_id = stable_id(
             "bulk-history-match",
             competition_id,
@@ -362,6 +358,11 @@ class HistoricalBackfillStore:
             away_id,
         )
         with self.connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO football.seasons (id, competition_id) VALUES (%s, %s) "
+                "ON CONFLICT DO NOTHING",
+                (season_id, competition_id),
+            )
             cursor.execute(
                 """
                 INSERT INTO football.matches (id, competition_id, season_id)

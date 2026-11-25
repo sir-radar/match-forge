@@ -734,6 +734,17 @@ history guard refuses it, the same diagnostics keep the candidate and snapshot
 with the collision reason. The guard continues to block the write until identity
 reconciliation establishes which fixture owns the result.
 
+Cross-year season labels can use the registered season key when one dated season
+of the verified competition covers the kickoff and the source label names the
+same years. Calendar-year seasons, overlapping periods and split-season labels
+keep their own keys. Bulk archive occurrence IDs retain their original label.
+
+A regulation final can reconcile a history-only copy under a cross-year label
+when the independently retained score, ordered teams, competition and exact
+kickoff agree. The fixture identity decision preserves both registered season
+IDs and source snapshots. The existing history, report and settlement queues
+receive the representative's verified result in the same transaction.
+
 A failed listing request ends an uncovered live session as
 `LISTING_UNAVAILABLE` and preserves the acquisition error. A session that loses
 more changes than the feed retains discards its merged listing. Soccerway can

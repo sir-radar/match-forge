@@ -32,6 +32,7 @@ from football.product.reviewed_schedule import (
     ReviewedScheduleMove,
     trusted_api_football_fixture_schedules,
 )
+from football.product.season_identity import reconcile_cross_year_history
 from football.providers.fotmob import FotmobLiveScore
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
@@ -1455,6 +1456,16 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                     or qualification[1] == "SOURCE_DATA_INCOMPLETE"
                 ):
                     return 0
+            verified = self._verified_provider_entities(row)
+            if verified and row.result_score_basis == "REGULATION_90":
+                reconcile_cross_year_history(
+                    self.connection,
+                    fixture_id,
+                    snapshot_id,
+                    self.provider_code,
+                    row.kickoff_at,
+                    (row.home_score, row.away_score),
+                )
             cursor.execute(
                 """INSERT INTO football.product_team_match_history (
                        fixture_id, competition_id, home_team_id, away_team_id,
@@ -1486,7 +1497,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                     self.provider_code,
                     snapshot_id,
                     fixture_id,
-                    self._verified_provider_entities(row),
+                    verified,
                 ),
             )
             return cursor.rowcount
