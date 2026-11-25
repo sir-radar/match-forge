@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import UUID
@@ -182,6 +183,19 @@ WITH RECURSIVE latest AS (
                'AMBIGUOUS_QUARANTINED','IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'))
       AND f.updated_at<=transaction_timestamp()
       AND (r.resolution_status IS NULL OR r.resolution_status<>'DUPLICATE_RESOLVED')
+    {discovery_cases}
+), filtered AS (
+    SELECT * FROM cases WHERE (%(provider)s='' OR provider=%(provider)s)
+        AND (%(status)s='' OR status=%(status)s) AND (%(kind)s='' OR kind=%(kind)s)
+        AND (%(q)s='' OR position(lower(%(q)s) IN lower(name||' '||reason||' '||case_key))>0)
+        AND """
+    + requires_attention("fixtures")
+    + """
+)
+"""
+)
+
+FIXTURE_DISCOVERY_CASES = """
     UNION ALL
     SELECT 'fixture_discovery:'||d.fixture_id,'fixture_discovery','soccerway',
            home.name||' vs '||away.name,
@@ -201,16 +215,20 @@ WITH RECURSIVE latest AS (
         LIMIT 1
     ) m ON true
     WHERE d.last_attempt_at<=transaction_timestamp()
-), filtered AS (
-    SELECT * FROM cases WHERE (%(provider)s='' OR provider=%(provider)s)
-        AND (%(status)s='' OR status=%(status)s) AND (%(kind)s='' OR kind=%(kind)s)
-        AND (%(q)s='' OR position(lower(%(q)s) IN lower(name||' '||reason||' '||case_key))>0)
-        AND """
-    + requires_attention("fixtures")
-    + """
-)
 """
-)
+
+
+def fixture_discovery_ready(connection: Connection[Any]) -> bool:
+    row = connection.execute(
+        "SELECT to_regclass('football.product_soccerway_fixture_discovery') IS NOT NULL"
+    ).fetchone()
+    return bool(row and row[0])
+
+
+def fixture_cases(connection: Connection[Any]) -> str:
+    discovery = FIXTURE_DISCOVERY_CASES if fixture_discovery_ready(connection) else ""
+    return FIXTURE_CASES.replace("{discovery_cases}", discovery)
+
 
 # History rows carry light columns only; the full source record is attached to
 # the returned page rows. Building JSON for every row (3.7M) timed out.
@@ -266,12 +284,13 @@ HISTORY_DETAIL = """CASE p.source
 
 
 def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> dict[str, Any]:
-    cte = {
-        "identity": identity_cases(connection),
-        "fixtures": FIXTURE_CASES,
-        "external": EXTERNAL_CASES,
-        "history": HISTORY_CASES,
-    }[view]
+    queries: dict[str, Callable[[Connection[Any]], str]] = {
+        "identity": identity_cases,
+        "fixtures": fixture_cases,
+        "external": lambda _: EXTERNAL_CASES,
+        "history": lambda _: HISTORY_CASES,
+    }
+    cte = queries[view](connection)
     if view == "history" and review_ready(connection):
         review_sql = """ UNION ALL SELECT case_key,event_id::text,'',split_part(case_key,':',1),
             action,action,reason,recorded_at,'resolution_review_events'
@@ -453,6 +472,8 @@ def alignment_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
 
 
 def fixture_discovery_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
+    if not fixture_discovery_ready(connection):
+        raise case_not_found("Soccerway fixture discovery attempt not found")
     row = connection.execute(
         """SELECT to_jsonb(d),EXISTS (
                    SELECT 1 FROM football.match_provider_mappings m
