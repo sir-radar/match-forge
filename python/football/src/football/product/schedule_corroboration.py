@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     from football.product.operational_support import SyncCounts
 
 PAIR_WINDOW = timedelta(minutes=15)
+ALIGNMENT_REPLAY_VERSION = "SoccerwayAlignmentReplayV1"
 MIN_TEAM_FIXTURES = 3
 MIN_COMPETITION_FIXTURES = 5
 MAX_CONFLICT_SHARE = 0.2
@@ -734,9 +735,12 @@ _CONFLICTING_REASONS = frozenset(
 
 
 def record_alignment(
-    sync: OperationalProviderSync, provider_competition_id: str, outcome: Mapping[str, Any]
+    sync: OperationalProviderSync,
+    provider_competition_id: str,
+    outcome: Mapping[str, Any],
+    checked_at: datetime,
 ) -> None:
-    """Keep the latest corroboration outcome of a proposed provider competition (#505).
+    """Record full-competition corroboration from the start of its evidence read.
 
     ``ALIGNED`` records what corroboration admitted; any other reason is an open
     Resolution Center case naming the best candidate and the evidence counts, so
@@ -756,17 +760,18 @@ def record_alignment(
     evidence = {k: v for k, v in outcome.items() if k not in {"reason", "competition_id"}}
     if sync.provider_code == "soccerway":
         evidence["season_calendar_rechecked"] = SEASON_CALENDAR_SUPERSESSION_VERSION
+        evidence["alignment_replay_version"] = ALIGNMENT_REPLAY_VERSION
     sync.connection.execute(
         """INSERT INTO football.product_provider_competition_alignments AS a (
                provider_code,provider_competition_id,provider_competition_name,
-               candidate_competition_id,status,reason,evidence)
+               candidate_competition_id,status,reason,evidence,checked_at)
            SELECT %(provider)s,%(competition)s,(
                       SELECT o.provider_competition_name
                       FROM football.product_provider_fixture_observations o
                       WHERE o.provider_code=%(provider)s
                         AND o.provider_competition_id=%(competition)s
                       ORDER BY o.observed_at DESC LIMIT 1),
-                  c.competition_id,%(status)s,%(reason)s,%(evidence)s
+                  c.competition_id,%(status)s,%(reason)s,%(evidence)s,%(checked_at)s
            FROM (SELECT NULL) seed
            LEFT JOIN football.product_competitions c ON c.competition_id=%(candidate)s::uuid
            ON CONFLICT (provider_code,provider_competition_id) DO UPDATE
@@ -774,11 +779,13 @@ def record_alignment(
                                                   a.provider_competition_name),
                candidate_competition_id=EXCLUDED.candidate_competition_id,
                status=EXCLUDED.status,reason=EXCLUDED.reason,evidence=EXCLUDED.evidence,
-               checked_at=clock_timestamp()""",
+               checked_at=EXCLUDED.checked_at
+           WHERE a.checked_at<=EXCLUDED.checked_at""",
         {
             "provider": sync.provider_code,
             "competition": provider_competition_id,
             "candidate": candidate,
+            "checked_at": checked_at,
             "status": status,
             "reason": reason,
             "evidence": Jsonb(json.loads(json.dumps(evidence, default=str))),

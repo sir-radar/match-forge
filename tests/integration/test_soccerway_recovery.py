@@ -341,13 +341,19 @@ def test_soccerway_retained_final_reports_history_identity_collision(
         "supersede",
         "conflicting_prior",
         "new_team_evidence",
+        "legacy_checkpoint",
+        "scoped_checkpoint",
     ],
 )
 def test_trusted_crosswalk_repairs_retained_final_with_no_fresh_acquisition(
     connection: psycopg.Connection[Any], tmp_path: Path, season_case: str | None
 ) -> None:
     from football.product.operational_support import SyncCounts
-    from football.product.soccerway_recovery import repair_soccerway_mappings
+    from football.product.soccerway_recovery import (
+        _corroborate,
+        _Run,
+        repair_soccerway_mappings,
+    )
     from football.providers.soccerway import normalize_soccerway_matches
 
     now = datetime.now(UTC)
@@ -360,7 +366,7 @@ def test_trusted_crosswalk_repairs_retained_final_with_no_fresh_acquisition(
     target = fixtures[-1]
     archive = (
         _insert_cross_year_history(connection, target, source_rows[-1][4:], season_case)
-        if season_case not in {None, "new_team_evidence"}
+        if season_case not in {None, "new_team_evidence", "legacy_checkpoint", "scoped_checkpoint"}
         else None
     )
     sync = OperationalProviderSync(
@@ -384,6 +390,34 @@ def test_trusted_crosswalk_repairs_retained_final_with_no_fresh_acquisition(
     row = normalize_soccerway_matches(response)[0]
     sync._store_observation(row, snapshot, None)
     connection.commit()
+
+    if season_case == "legacy_checkpoint":
+        # Old alignment evidence did not certify that the full retained backlog was replayed.
+        connection.execute(
+            """UPDATE football.product_provider_competition_alignments
+               SET evidence='{"trusted_crosswalk_fixtures":5}',checked_at=clock_timestamp()
+               WHERE provider_code='soccerway' AND provider_competition_id='TstLg001'"""
+        )
+        connection.commit()
+    if season_case == "scoped_checkpoint":
+        before = connection.execute(
+            """SELECT checked_at FROM football.product_provider_competition_alignments
+               WHERE provider_code='soccerway' AND provider_competition_id='TstLg001'"""
+        ).fetchone()
+        connection.commit()
+        start = now - timedelta(days=400)
+        run = _Run(sync, FakeClient(now, []), SyncCounts(), {}, {"TstLg001"}, {}, {})
+        run.bounds = (start, start + timedelta(days=1))
+        result = _corroborate(run, {})
+        assert result["TstLg001"]["applied"] == 0
+        assert (
+            connection.execute(
+                """SELECT checked_at FROM football.product_provider_competition_alignments
+               WHERE provider_code='soccerway' AND provider_competition_id='TstLg001'"""
+            ).fetchone()
+            == before
+        )
+        connection.commit()
 
     assert connection.execute(
         """SELECT status,home_score,away_score FROM football.product_fixtures
