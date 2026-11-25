@@ -760,8 +760,16 @@ together.
 
 A failed listing request ends an uncovered live session as
 `LISTING_UNAVAILABLE` and preserves the acquisition error. A session that loses
-more changes than the feed retains discards its merged listing. Soccerway can
-refresh a fixture's score freshness again after a listing supplies a new base.
+more changes than the feed retains discards its merged listing. During a
+session, the live reader rechecks due listings every two minutes. An unchanged
+score can be confirmed by the change feed while the last complete listing
+covers that fixture and the feed remains continuous. Missing or partial rows
+leave freshness unresolved.
+
+The live reader retries uncommitted observations with the same fetched time
+and immutable response, up to four attempts in the session. An offered state
+awaiting complete facts retains its raw change response. The next session
+rebuilds its state from the source listing and change feed.
 
 Competition schedule discovery includes routes with provisional fixture identities
 and current or upcoming postponed and interrupted fixtures. A validated retained

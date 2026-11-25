@@ -8,7 +8,7 @@ covers its fixture (unbound, not fetched within ``fallback_after``, or not
 reporting play some minutes after kickoff).
 
 A run is a supervised session, not a fixed window. It reads the daily listing of
-each target's day once (a complete row per match, served from a CDN cache up to
+each target's day periodically (rows may be served from a CDN cache up to
 about 150 seconds old), then polls the change feed (``r_1_1``, uncached, about
 280 seconds of changes). Because the change window is longer than the listing's
 cache age, the listing plus every later change is the match's current state. The
@@ -82,6 +82,8 @@ DEFAULT_POLL_INTERVAL = 15.0
 # Before any target has kicked off, the change feed is polled less often.
 IDLE_POLL_INTERVAL = 60.0
 RETARGET_EVERY = timedelta(seconds=60)
+LISTING_REFRESH_EVERY = timedelta(minutes=2)
+MAX_OBSERVATION_ATTEMPTS = 4
 # Measured on 23 November 2026: a change stays about 280 s in the feed. A gap
 # longer than this margin may have lost one, so the listing is read again.
 CHANGE_FEED_RETENTION = timedelta(seconds=240)
@@ -225,6 +227,14 @@ def live_targets(
 
 
 @dataclass(slots=True)
+class _LiveOffer:
+    row: PitchApiFixture
+    response: SoccerwayResponse
+    resource: str
+    attempts: int = 0
+
+
+@dataclass(slots=True)
 class _Session:
     """What one run knows: merged match states and when the feed last answered."""
 
@@ -237,6 +247,9 @@ class _Session:
     polled: dict[str, LiveTarget] = field(default_factory=dict)
     matches: dict[str, LiveMatch] = field(default_factory=dict)
     listed: dict[date, SoccerwayResponse] = field(default_factory=dict)
+    listing_attempts: dict[date, datetime] = field(default_factory=dict)
+    listing_coverage: dict[date, set[str]] = field(default_factory=dict)
+    pending: dict[str, _LiveOffer] = field(default_factory=dict)
     discovered: set[UUID] = field(default_factory=set)
     # Matches whose listing row is offered with the next change poll.
     unobserved: set[str] = field(default_factory=set)
@@ -288,10 +301,12 @@ def run_soccerway_live(
             # The feed may have dropped a change while it was unreachable.
             counts.listing_rereads += 1
             session.listed.clear()
+            session.listing_attempts.clear()
+            session.listing_coverage.clear()
             session.matches.clear()
             session.unobserved.clear()
             session.last_change_at = None
-            _read_listings(session)
+            _read_listings(session, now)
         _poll_changes(session, clock())
         if session.failures >= MAX_CONSECUTIVE_FAILURES:
             counts.ended = "SOCCERWAY_LIVE_FAILING"
@@ -303,9 +318,8 @@ def run_soccerway_live(
         sleep(interval)
     counts.session_seconds = (clock() - start).total_seconds()
     polled = session.polled.keys()
-    remaining = (polled - session.matches.keys()) | (
-        polled & (session.unobserved | session.unretained)
-    )
+    covered = set().union(*session.listing_coverage.values())
+    remaining = (polled - covered) | (polled & (session.unobserved | session.unretained))
     return {**counts.to_dict(), "remaining_fixtures": len(remaining)}
 
 
@@ -330,6 +344,7 @@ def _retarget(session: _Session, now: datetime) -> bool:
     if set(polled) != set(session.polled):
         session.sync.progress(f"Polling {len(polled)} Soccerway fixtures")
     session.polled = polled
+    session.pending = {match: offer for match, offer in session.pending.items() if match in polled}
     counts.mapped_competitions.update(
         str(target.competition_id)
         for target in polled.values()
@@ -337,8 +352,10 @@ def _retarget(session: _Session, now: datetime) -> bool:
     )
     for match in new - set(session.matches):
         # A newly mapped match the earlier listing did not name: read its day again.
-        session.listed.pop(polled[match].kickoff_at.astimezone(UTC).date(), None)
-    listing_failed = _read_listings(session)
+        day = polled[match].kickoff_at.astimezone(UTC).date()
+        if session.listing_attempts.get(day) != now:
+            session.listing_attempts.pop(day, None)
+    listing_failed = _read_listings(session, now)
     session.unobserved |= new & set(session.matches)
     if any(match in session.matches for match in polled):
         return True
@@ -395,7 +412,7 @@ def _discover_live_fixtures(session: _Session, now: datetime) -> None:
     for day, fixtures in sorted(by_day.items()):
         response = session.listed.get(day)
         if response is None or response.fetched_at < since:
-            response = _read_live_listing(session, day)
+            response = _read_live_listing(session, day, now)
         reason = (
             "LISTING_UNAVAILABLE"
             if response is None
@@ -524,25 +541,64 @@ def _commit_listing_bindings(
     return bound
 
 
-def _read_live_listing(session: _Session, day: date) -> SoccerwayResponse | None:
+def _read_live_listing(session: _Session, day: date, now: datetime) -> SoccerwayResponse | None:
+    session.listing_attempts[day] = now
+    session.listing_coverage.pop(day, None)
+    session.listed.pop(day, None)
     if not session.client.requestable(day):
         return None
     response = _request(session.counts, "listing", partial(session.client.matches_by_date, day))
-    if response is not None:
-        session.counts.listing_requests += 1
-        session.listed[day] = response
+    if response is None:
+        return None
+    try:
         listed = listing_matches(response, requested_day=day)
-        session.matches.update(listed)
-        session.unobserved |= set(listed) & set(session.polled)
+    except ValueError as failure:
+        session.counts.failed_requests += 1
+        session.counts.errors["listing"] = str(failure)[:300]
+        return None
+    session.counts.listing_requests += 1
+    session.listed[day] = response
+    session.listing_coverage[day] = _listing_coverage(listed, response.fetched_at)
+    _merge_listed_matches(session, listed)
     return response
 
 
-def _read_listings(session: _Session) -> bool:
-    """Read missing listings and report whether any request failed."""
+def _listing_coverage(listed: dict[str, LiveMatch], fetched_at: datetime) -> set[str]:
+    covered = set()
+    for native_id, match in listed.items():
+        try:
+            row = live_observation(match, fetched_at, None)
+        except ValueError:
+            continue
+        if row is not None and (
+            row.status not in ("LIVE", "HALF_TIME") or row.home_score is not None
+        ):
+            covered.add(native_id)
+    return covered
+
+
+def _merge_listed_matches(session: _Session, listed: dict[str, LiveMatch]) -> None:
+    for match, incoming in listed.items():
+        current = session.matches.get(match)
+        # A periodic listing may predate a clocked change. Keep the merged
+        # change state. Rebootstrap clears it when change continuity is lost.
+        if current is not None and (current.updated_at is not None or current == incoming):
+            continue
+        session.matches[match] = incoming
+        if match in session.polled:
+            session.unobserved.add(match)
+
+
+def _read_listings(session: _Session, now: datetime) -> bool:
+    """Refresh due listings, recording coverage for each successfully read day."""
     failures = session.counts.failed_requests
     days = {t.kickoff_at.astimezone(UTC).date() for t in session.polled.values()}
-    for day in sorted(days - session.listed.keys()):
-        _read_live_listing(session, day)
+    for day in sorted(days):
+        attempted = session.listing_attempts.get(day)
+        if attempted is None or now - attempted >= LISTING_REFRESH_EVERY:
+            if day in session.listed:
+                session.counts.listing_rereads += 1
+            _read_live_listing(session, day, now)
     return session.counts.failed_requests > failures
 
 
@@ -552,18 +608,21 @@ def _poll_changes(session: _Session, now: datetime) -> None:
     if response is None:
         session.failures += 1
         return
+    try:
+        changed = apply_live_changes(session.matches, response)
+    except (ValueError, OverflowError, OSError) as failure:
+        session.failures += 1
+        counts.failed_requests += 1
+        counts.errors["changes"] = str(failure)[:300]
+        return
     session.failures = 0
     counts.change_requests += 1
     session.last_change_at = now
-    changed = apply_live_changes(session.matches, response)
     counts.changes_seen += len(changed)
-    # The listing is observed only after a change poll: a match the change feed
-    # touched carries the source's clock, and a cached listing row observed first
-    # would otherwise stand as newer evidence than that change.
     offered = (set(changed) | session.unobserved) & set(session.polled)
     session.unobserved.clear()
-    if _observe(session, response, changed, offered):
-        _confirm(session, response.fetched_at, offered)
+    _observe(session, response, changed, offered)
+    _confirm(session, response.fetched_at, offered)
 
 
 def _interval(session: _Session, now: datetime, poll: float, idle: float) -> float:
@@ -610,49 +669,82 @@ def _observe(
     response: SoccerwayResponse,
     changed: dict[str, dict[str, str]],
     offered: set[str],
-) -> bool:
-    """Retain the response, then offer each changed or newly listed match's state.
-
-    A match the change feed did not touch is offered from its listing row,
-    without a source clock. Returns False when nothing could be retained.
-    """
+) -> None:
+    """Prepare newly offered observations and retry uncommitted rows from their source."""
     counts = session.counts
-    rows = []
+    held = False
     for match_id in sorted(offered):
-        match = session.matches.get(match_id)
-        if match is None:
-            continue
         session.unretained.add(match_id)
+        change = changed.get(match_id)
+        day = session.polled[match_id].kickoff_at.astimezone(UTC).date()
+        evidence = response if change is not None else session.listed.get(day)
+        if evidence is None:
+            continue
+        # A newer held or rejected state must still block freshness confirmation.
+        session.pending.pop(match_id, None)
         try:
-            row = live_observation(match, response.fetched_at, changed.get(match_id))
+            row = live_observation(session.matches[match_id], evidence.fetched_at, change)
         except ValueError as failure:
             counts.errors[f"match:{match_id}"] = str(failure)[:300]
             continue
         if row is None:
             counts.held_finals += 1
+            held |= change is not None
             continue
-        if row.source_updated_at is not None and match_id in changed:
+        if row.source_updated_at is not None and change is not None:
             counts.change_lags.append(
-                int((response.fetched_at - row.source_updated_at).total_seconds())
+                int((evidence.fetched_at - row.source_updated_at).total_seconds())
             )
-        rows.append(row)
-    if not rows:
-        return True
-    sync = session.sync
+        resource = "live-changes" if change is not None else f"live-listing-{day}"
+        session.pending[match_id] = _LiveOffer(row, evidence, resource)
+    if held:
+        _retain_held_live_response(session, response)
+    _retain_live_offers(session)
+
+
+def _retain_held_live_response(session: _Session, response: SoccerwayResponse) -> None:
     try:
-        snapshot = sync._record_response("live-changes", response)
+        session.sync._record_response("live-changes", response)
+        session.sync.connection.commit()
+    except (Error, ValueError) as failure:
+        session.sync.connection.rollback()
+        session.counts.errors["held_evidence"] = (str(failure).splitlines() or [""])[0][:300]
+
+
+def _retain_live_offers(session: _Session) -> None:
+    by_evidence: dict[tuple[str, str], list[_LiveOffer]] = defaultdict(list)
+    for offer in session.pending.values():
+        if offer.attempts < MAX_OBSERVATION_ATTEMPTS:
+            by_evidence[offer.resource, offer.response.sha256].append(offer)
+    for offers in by_evidence.values():
+        _retain_live_batch(session, offers)
+
+
+def _retain_live_batch(session: _Session, offers: list[_LiveOffer]) -> None:
+    for offer in offers:
+        offer.attempts += 1
+    sync, counts = session.sync, session.counts
+    first = offers[0]
+    try:
+        snapshot = sync._record_response(first.resource, first.response)
         sync.connection.commit()
         ingested = SyncCounts()
-        sync._ingest_observations(rows, snapshot, ingested, create_missing=False)
+        rows = [offer.row for offer in offers]
+        retained = sync._ingest_observations(rows, snapshot, ingested, create_missing=False)
         sync.connection.commit()
     except (Error, ValueError) as failure:
         sync.connection.rollback()
         counts.errors["ingest"] = (str(failure).splitlines() or [""])[0][:300]
-        return False
-    session.unretained -= {row.provider_match_id for row in rows}
+        return
+    for row, fixture_id in retained:
+        match_id = row.provider_match_id
+        session.pending.pop(match_id, None)
+        if fixture_id == session.polled[match_id].fixture_id:
+            session.unretained.discard(match_id)
+    if ingested.failed:
+        counts.errors["ingest"] = f"{ingested.failed} Soccerway observations failed to commit"
     counts.observations += ingested.inserted
     counts.canonical_updates += ingested.updated
-    return True
 
 
 def _confirm(session: _Session, fetched_at: datetime, offered: set[str]) -> None:
@@ -664,11 +756,8 @@ def _confirm(session: _Session, fetched_at: datetime, offered: set[str]) -> None
     newest state was not retained is never confirmed.
     """
     sync = session.sync
-    current = sorted(
-        m
-        for m in session.polled
-        if m in session.matches and m not in offered and m not in session.unretained
-    )
+    covered = set().union(*session.listing_coverage.values())
+    current = sorted((session.polled.keys() & covered) - offered - session.unretained)
     if not current:
         return
     try:
