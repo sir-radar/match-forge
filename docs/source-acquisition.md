@@ -739,6 +739,19 @@ A failed listing request ends an uncovered live session as
 more changes than the feed retains discards its merged listing. Soccerway can
 refresh a fixture's score freshness again after a listing supplies a new base.
 
+Competition schedule discovery includes routes with provisional fixture identities
+and current or upcoming postponed and interrupted fixtures. A validated retained
+results page can supply the schedule rows it already carries. The original
+snapshot owns those rows. A complete embedded schedule satisfies the fixture
+checkpoint for the remainder of its freshness window. A partial schedule leaves
+the dedicated paginated fixture read due. Fixture bindings still require verified
+identities and the existing corroboration rules.
+
+The backfill checks prior refused alignments once with the cross-year calendar
+rule, then records that check on the existing checkpoint. While more retained
+repair batches are due, the worker reads one competition between batches so a
+long network traversal cannot consume every batch's time.
+
 #### Cross-provider live resolution
 
 Every provider's rows go through the same observation owner: identity

@@ -10,6 +10,7 @@ from football.providers.soccerway import (
     SoccerwayClient,
     SoccerwayIncomplete,
     SoccerwayResponse,
+    embedded_soccerway_schedule,
     normalize_soccerway_matches,
     payload_identifiers,
     response_competitions,
@@ -226,6 +227,21 @@ def test_competition_schedule_pages_are_independent_of_results() -> None:
     rows = [row for response in responses for row in normalize_soccerway_matches(response)]
     assert {row.provider_match_id for row in rows} == {"Future01", "Future02", "Future03"}
     assert {row.status for row in rows} == {"SCHEDULED"}
+
+
+@pytest.mark.parametrize("expected,complete", [(1, True), (3, False)])
+def test_schedule_reads_retained_results_page(expected: int, complete: bool) -> None:
+    upcoming = HEADER + match("Future01", "1")
+    page = _page(1, 1).replace(
+        f"`{HEADER}`, allEventsCount: 999".encode(),
+        f"`{upcoming}`, allEventsCount: {expected}".encode(),
+    )
+    transport = Transport(page)
+    client = SoccerwayClient(SoccerwaySource(transport=transport))
+    response = client.competition_results("england/test")[0]
+    assert embedded_soccerway_schedule(response.raw) == (upcoming, complete)
+
+    assert transport.urls == ["https://www.soccerway.com/england/test/results/"]
 
 
 def test_daily_listing_window_and_signed_feed_request() -> None:
