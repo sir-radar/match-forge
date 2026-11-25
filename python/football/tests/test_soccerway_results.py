@@ -253,6 +253,18 @@ def test_daily_listing_window_and_signed_feed_request() -> None:
         client.matches_by_date(date(2026, 11, 14))
 
 
+def test_upcoming_daily_listing_window_uses_the_public_positive_offsets() -> None:
+    client, feeds = _client(_page(1, 1), {"f_1_1_0_en_1": [4]})
+    assert client.requestable(date(2026, 11, 23))
+    assert client.requestable(date(2026, 11, 29))
+    assert not client.requestable(date(2026, 11, 30))
+    response = client.matches_by_date(date(2026, 11, 23))
+    assert [row.provider_match_id for row in normalize_soccerway_matches(response)] == ["Pg000004"]
+    assert feeds == ["https://global.flashscore.ninja/2020/x/feed/f_1_1_0_en_1"]
+    with pytest.raises(ValueError, match="seven"):
+        client.matches_by_date(date(2026, 11, 30))
+
+
 class RoutedTransport(Transport):
     """The home page carries no feed header; results pages do (23 November 2026)."""
 

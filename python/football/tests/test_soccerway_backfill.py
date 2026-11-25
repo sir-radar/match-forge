@@ -8,6 +8,11 @@ from football.product.operational_support import RequestPacer
 from football.providers.soccerway import SoccerwayClient
 
 
+@pytest.fixture(autouse=True)
+def no_upcoming_fixtures(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(soccerway_recovery, "_upcoming_listing_days", lambda _sync: [])
+
+
 def test_backfill_rate_includes_mapping_repair(monkeypatch: pytest.MonkeyPatch) -> None:
     elapsed = 0.0
     repaired = False
