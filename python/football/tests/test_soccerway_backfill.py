@@ -10,6 +10,7 @@ from football.providers.soccerway import SoccerwayClient
 
 def test_backfill_rate_includes_mapping_repair(monkeypatch: pytest.MonkeyPatch) -> None:
     elapsed = 0.0
+    repaired = False
 
     def read_one_page(run: Any, *_args: object, **_kwargs: object) -> dict[str, str]:
         nonlocal elapsed
@@ -19,9 +20,12 @@ def test_backfill_rate_includes_mapping_repair(monkeypatch: pytest.MonkeyPatch) 
         return {}
 
     def repair(*_args: object, **_kwargs: object) -> dict[str, object]:
-        nonlocal elapsed
+        nonlocal elapsed, repaired
+        if repaired:
+            return {"checked": 0, "applied": 0, "due_after_batch": 0, "outcomes": {}}
+        repaired = True
         elapsed += 90
-        return {"aligned": 1}
+        return {"checked": 1, "applied": 0, "due_after_batch": 0, "outcomes": {"ALIGNED": 1}}
 
     monkeypatch.setattr(soccerway_recovery, "_backfill_targets", lambda _sync: [])
     monkeypatch.setattr(soccerway_recovery, "_read_within_budget", read_one_page)
@@ -33,7 +37,12 @@ def test_backfill_rate_includes_mapping_repair(monkeypatch: pytest.MonkeyPatch) 
 
     assert summary["requests_per_hour"] == 30.0
     assert summary["elapsed_seconds"] == 120.0
-    assert summary["mapping_repair"] == {"aligned": 1}
+    assert summary["mapping_repair"] == {
+        "checked": 1,
+        "applied": 0,
+        "due_after_batch": 0,
+        "outcomes": {"ALIGNED": 1},
+    }
     assert summary["ended"] == "NO_DUE_RESULT_ROUTES"
 
 
@@ -57,7 +66,14 @@ def test_background_yields_after_checkpoint_then_leaves_remaining_routes_due(
     monkeypatch.setattr(soccerway_recovery, "_paced_read", read)
     monkeypatch.setattr(soccerway_recovery, "_manual_backfill_waiting", lambda _sync: True)
     monkeypatch.setattr(
-        soccerway_recovery, "repair_soccerway_mappings", lambda *_args, **_kwargs: {}
+        soccerway_recovery,
+        "repair_soccerway_mappings",
+        lambda *_args, **_kwargs: {
+            "checked": 0,
+            "applied": 0,
+            "due_after_batch": 0,
+            "outcomes": {},
+        },
     )
     sync = cast(
         OperationalProviderSync,
@@ -72,3 +88,47 @@ def test_background_yields_after_checkpoint_then_leaves_remaining_routes_due(
     assert attempted == ["first"]
     assert summary["competitions_read"] == {"first": "first"}
     assert summary["ended"] == "MANUAL_QUEUED"
+
+
+def test_retained_repair_rechecks_routes_and_drains_later_batches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checks = iter(({"old-route": 40}, {"new-route": 1}, {}))
+    remaining: dict[str, int] = {}
+
+    def repair(*_args: object, **_kwargs: object) -> dict[str, object]:
+        nonlocal remaining
+        remaining = next(checks)
+        applied = sum(remaining.values())
+        return {
+            "checked": applied,
+            "applied": applied,
+            "due_after_batch": int("old-route" in remaining),
+            "outcomes": {"ALIGNED": applied} if applied else {},
+        }
+
+    def targets(_sync: OperationalProviderSync) -> list[soccerway_recovery._Target]:
+        return [soccerway_recovery._Target(route, route, None) for route in remaining]
+
+    def read(
+        run: Any, targets: list[soccerway_recovery._Target], *_args: object, **_kwargs: object
+    ) -> dict[str, str]:
+        run.counts.attempted_requests += len(targets)
+        return {target.route: target.route for target in targets}
+
+    monkeypatch.setattr(soccerway_recovery, "repair_soccerway_mappings", repair)
+    monkeypatch.setattr(soccerway_recovery, "_backfill_targets", targets)
+    monkeypatch.setattr(soccerway_recovery, "_read_within_budget", read)
+    sync = cast(OperationalProviderSync, SimpleNamespace(pacer=RequestPacer(0)))
+    summary = soccerway_recovery.backfill_soccerway_history(
+        sync, SoccerwayClient(), clock=lambda: 0.0, max_requests=10
+    )
+
+    assert summary["competitions_read"] == {"old-route": "old-route", "new-route": "new-route"}
+    assert summary["mapping_repair"] == {
+        "checked": 41,
+        "applied": 41,
+        "due_after_batch": 0,
+        "outcomes": {"ALIGNED": 41},
+    }
+    assert summary["ended"] == "NO_DUE_RESULT_ROUTES"

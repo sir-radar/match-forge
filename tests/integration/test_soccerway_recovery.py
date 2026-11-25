@@ -527,6 +527,57 @@ def test_catalog_discovers_a_competition_without_a_prior_listing(
     ).fetchall() == [("FINISHED", rows[-1][0])]
 
 
+def test_backfill_resumes_catalog_archives_before_competition_admission(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.soccerway_recovery import (
+        backfill_soccerway_history,
+        refresh_soccerway_catalog,
+    )
+
+    now = datetime.now(UTC)
+    fixtures = _seed(connection, tmp_path, now)
+    old = (now - timedelta(days=400)).replace(microsecond=0)
+    connection.execute(
+        "UPDATE football.product_fixtures SET kickoff_at=%s WHERE fixture_id=%s",
+        (old, fixtures[-1]),
+    )
+    connection.commit()
+    current = [("Current1", TEAMS[0], TEAMS[1], now, 0, 0)]
+    archived = f"{ROUTE}-{old.year}"
+
+    class CatalogClient(FakeClient):
+        def competition_catalog(self) -> tuple[SoccerwayResponse, set[str]]:
+            return _response("catalog", ""), {ROUTE}
+
+        def archive_routes(self, route: str) -> dict[str, str]:
+            assert route == ROUTE
+            return {str(old.year): archived}
+
+        def competition_results(self, route: str) -> list[SoccerwayResponse]:
+            self.competition_requests.append(route)
+            assert route in (ROUTE, archived)
+            return [_response(route, _feed(current))]
+
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
+    )
+    first = CatalogClient(now, [])
+    refresh_soccerway_catalog(sync, first)
+    summary = backfill_soccerway_history(
+        sync, first, max_requests=1, clock=lambda: 0.0, sleep=lambda _: None
+    )
+    assert summary["ended"] == "REQUEST_BUDGET"
+    assert first.competition_requests == [ROUTE]
+    assert summary["corroboration"]["TstLg001"]["reason"] != "ALIGNED"
+
+    resumed = CatalogClient(now, [])
+    backfill_soccerway_history(
+        sync, resumed, max_requests=1, clock=lambda: 0.0, sleep=lambda _: None
+    )
+    assert resumed.competition_requests == [archived]
+
+
 def test_backfill_discovers_a_scheduled_fixture_without_any_missing_final(
     connection: psycopg.Connection[Any], tmp_path: Path
 ) -> None:

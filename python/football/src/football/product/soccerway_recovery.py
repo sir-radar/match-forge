@@ -25,11 +25,12 @@ from __future__ import annotations
 
 import re
 import time
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as day_time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 from uuid import UUID
 
 from psycopg import Error
@@ -104,6 +105,13 @@ def listing_refresh(age_days: int) -> timedelta:
     return timedelta(hours=12)
 
 
+class _MappingRepair(TypedDict):
+    checked: int
+    applied: int
+    due_after_batch: int
+    outcomes: dict[str, int]
+
+
 @dataclass(slots=True)
 class _Run:
     sync: OperationalProviderSync
@@ -118,6 +126,7 @@ class _Run:
     bounds: tuple[datetime, datetime] | None = None
     archives: dict[str, dict[str, str]] = field(default_factory=dict)
     corroborated: dict[str, dict[str, object]] = field(default_factory=dict)
+    mapping_repair: _MappingRepair | None = None
 
 
 @dataclass(slots=True)
@@ -239,7 +248,7 @@ def backfill_soccerway_history(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, object]:
-    """Soccerway historical backfill until its backlog is read, independent of recovery.
+    """Drain due retained mapping repair and season reads through the shared owners.
 
     Unlike recurring recovery it reads no daily listing, is not limited to
     competitions listed in the last fortnight and reads every archived season
@@ -249,8 +258,9 @@ def backfill_soccerway_history(
     ``max_requests``) is spent, or the source keeps throttling it. Every read is
     checkpointed per route and shared with recovery, so neither reads a page the
     other just read and an interrupted run resumes at the pages still due.
-    Finals reach MatchForge through the same retention and corroboration owners
-    as recovery's, and the mapping repair rechecks every proposed competition.
+    Each unscoped pass replays a batch of retained evidence before selecting
+    routes. Verified bindings and retained finals use the shared corroboration
+    and score owners. A repair can make new routes eligible in the same run.
     """
     started = clock()
     budget = max_requests or max(1, int(requests_per_hour * seconds / 3600))
@@ -272,11 +282,6 @@ def backfill_soccerway_history(
             reconcile_product_fixtures(sync.connection)
     if run.rejected:
         run.counts.failure_reasons["SOCCERWAY_MATCH_REJECTED"] = len(run.rejected)
-    mapping_repair = (
-        repair_soccerway_mappings(sync, counts, skip=set(corroborated))
-        if run.bounds is None
-        else {}
-    )
     elapsed = max(clock() - started, 1e-9)
     return {
         "mode": "HISTORICAL_BACKFILL",
@@ -295,7 +300,7 @@ def backfill_soccerway_history(
         "acquisition": counts.to_dict(),
         "competitions_read": competitions,
         "corroboration": corroborated,
-        "mapping_repair": mapping_repair,
+        "mapping_repair": run.mapping_repair or {},
         "rejected_matches": dict(sorted(run.rejected.items())[:50]),
         "errors": run.errors,
         "exhausted_budget": ended == "REQUEST_BUDGET",
@@ -325,6 +330,7 @@ def _backfill_passes(
     passes, ended, targets = 0, "NO_DUE_RESULT_ROUTES", 0
     while True:
         before = run.counts.attempted_requests
+        repair_progress = run.bounds is None and _repair_backfill_pass(run)
         pending = (
             _backfill_targets(sync, bounds=run.bounds) if run.bounds else _backfill_targets(sync)
         )
@@ -356,53 +362,55 @@ def _backfill_passes(
         if clock() >= deadline:
             ended = "TIME_BUDGET"
             break
-        if run.counts.attempted_requests == before:
+        if run.counts.attempted_requests == before and not repair_progress:
             break
     return competitions, corroborated, passes, ended, targets
+
+
+def _repair_backfill_pass(run: _Run) -> bool:
+    batch = repair_soccerway_mappings(run.sync, run.counts)
+    previous = run.mapping_repair
+    if previous is None:
+        run.mapping_repair = batch
+    else:
+        outcomes = Counter(previous["outcomes"])
+        outcomes.update(batch["outcomes"])
+        run.mapping_repair = {
+            "checked": previous["checked"] + batch["checked"],
+            "applied": previous["applied"] + batch["applied"],
+            "due_after_batch": batch["due_after_batch"],
+            "outcomes": dict(sorted(outcomes.items())),
+        }
+    return batch["applied"] > 0 or batch["due_after_batch"] > 0
 
 
 def repair_soccerway_mappings(
     sync: OperationalProviderSync,
     counts: SyncCounts,
     *,
-    skip: set[str] | None = None,
     limit: int = MAPPING_REPAIR_LIMIT,
-) -> dict[str, object]:
+) -> _MappingRepair:
     """Recheck Soccerway competitions against retained evidence; request nothing (#505).
 
-    Candidates hold retained matches not yet bound to a fixture: an admitted
-    competition (a repaired team or fixture identity lets them bind now), one that
-    names teams of a competition with missing finals, or one with an open
-    alignment case. Least recently checked come first. Corroboration admits only
-    what the schedules prove, applies each proven final through the usual owners
-    and records every other outcome as a Resolution Center case.
+    Any competition with validated unbound observations can be rechecked.
+    Least recently checked come first, with scored finals prioritized among
+    equally recent candidates. Corroboration decides what may bind and settles
+    each proven final through the usual owners.
     """
-    proposed = sorted(
-        {
-            t.provider_competition_id
-            for t in _history_targets(sync, include_fresh=True)
-            if t.provider_competition_id
-        }
-    )
     rows = sync.connection.execute(
         """WITH unbound AS (
-               SELECT provider_competition_id,count(*) AS n,max(observed_at) AS latest
-               FROM football.product_provider_fixture_observations
-               WHERE provider_code=%(provider)s AND canonical_fixture_id IS NULL
+               SELECT o.provider_competition_id,count(*) AS n,max(o.observed_at) AS latest,
+                      bool_or(o.canonical_status='FINISHED' AND o.home_score IS NOT NULL
+                              AND o.away_score IS NOT NULL) AS has_final
+               FROM football.product_provider_fixture_observations o
+               JOIN football.source_snapshots s
+                 ON s.id=o.source_snapshot_id AND s.status='validated'
+               WHERE o.provider_code=%(provider)s AND o.canonical_fixture_id IS NULL
                GROUP BY 1)
            SELECT u.provider_competition_id,count(*) OVER () FROM unbound u
            LEFT JOIN football.product_provider_competition_alignments a
              ON a.provider_code=%(provider)s AND a.provider_competition_id=u.provider_competition_id
-           WHERE u.provider_competition_id<>ALL(%(skip)s)
-             AND (a.status IN ('UNRESOLVED','CONFLICTING')
-                  OR u.provider_competition_id=ANY(%(proposed)s)
-                  OR EXISTS (
-                      SELECT 1 FROM football.competition_provider_mappings m
-                      JOIN football.providers p ON p.id=m.provider_id AND p.code=%(provider)s
-                      WHERE m.provider_competition_id=u.provider_competition_id
-                        AND m.valid_to IS NULL
-                        AND football.product_mapping_trusted('competition',m.id,m.competition_id)))
-             AND (a.checked_at IS NULL OR u.latest>a.checked_at
+           WHERE (a.checked_at IS NULL OR u.latest>a.checked_at
                   OR a.checked_at+%(retry)s<=statement_timestamp()
                   OR EXISTS (
                       SELECT 1 FROM football.competition_provider_mappings m
@@ -416,12 +424,10 @@ def repair_soccerway_mappings(
                             SELECT 1 FROM football.match_provider_mappings b
                             WHERE b.provider_id=p.id AND b.match_id=f.fixture_id
                               AND b.valid_to IS NULL)))
-           ORDER BY a.checked_at NULLS FIRST,u.n DESC,u.provider_competition_id
+           ORDER BY a.checked_at NULLS FIRST,u.has_final DESC,u.n DESC,u.provider_competition_id
            LIMIT %(limit)s""",
         {
             "provider": PROVIDER,
-            "skip": sorted(skip or ()),
-            "proposed": proposed,
             "limit": limit,
             "retry": UNALIGNED_REFRESH,
         },
@@ -1219,23 +1225,30 @@ def _catalog_discovery_targets(sync: OperationalProviderSync) -> list[_Target]:
                      JOIN football.providers p ON p.id=m.provider_id AND p.code=%s
                      WHERE m.competition_id=c.competition_id AND m.valid_to IS NULL
                        AND football.product_mapping_trusted('competition',m.id,c.competition_id))
+           ), routes AS (
+               SELECT split_part(resource_name,':',3) AS route,
+                      min(split_part(resource_name,':',2)) AS native
+               FROM football.product_provider_refresh_state
+               WHERE provider_code=%s AND resource_name LIKE 'competition-route:%%'
+               GROUP BY 1 HAVING count(*)=1
            )
-           SELECT n.route,min(f.kickoff_at),
+           SELECT n.route,routes.native,min(f.kickoff_at),
                   bool_or(f.kickoff_at>=statement_timestamp() AND f.status='SCHEDULED')
            FROM named n JOIN football.product_provider_refresh_state catalog
              ON catalog.provider_code=%s
             AND catalog.resource_name='competition-catalog-route:'||n.route
            JOIN football.product_fixtures f USING (competition_id)
+           LEFT JOIN routes ON routes.route=n.route
            LEFT JOIN football.product_provider_refresh_state results
              ON results.provider_code=catalog.provider_code
             AND results.resource_name='competition-results:'||n.route
            WHERE f.identity_status='VERIFIED'
-           GROUP BY n.route
+           GROUP BY n.route,routes.native
            ORDER BY min(results.last_attempt_at) NULLS FIRST,min(f.kickoff_at),n.route""",
-        (PROVIDER, PROVIDER),
+        (PROVIDER, PROVIDER, PROVIDER),
     ).fetchall()
     sync.connection.commit()
-    return [_Target(route, None, oldest, upcoming) for route, oldest, upcoming in rows]
+    return [_Target(*row) for row in rows]
 
 
 def _history_targets(

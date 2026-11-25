@@ -836,11 +836,14 @@ result dispute recorded on a fixture the season holds, after its last read,
 makes it due at once (`SOCCERWAY_ARCHIVE_INVALIDATED`). The current season is
 read every 12 hours while it holds missing finals.
 
-Each full-history run ends with a mapping repair over retained evidence, which requests
-nothing. It rechecks up to 40 Soccerway competitions with retained matches not
-yet bound to a fixture, least recently checked first: admitted competitions
-(a repaired identity lets their matches bind now), competitions names propose,
-and competitions with an open alignment case. Schedule corroboration admits only
+Each full-history pass repairs a batch of up to 40 competitions with validated,
+unbound observations before selecting routes. It starts with the least recently
+checked competitions and gives scored finals priority when checks are equally
+recent. Existing mappings and missing finals do not determine whether retained
+evidence can be reviewed. New bindings can open more discovery routes in the
+same run. The pass repeats while reads or repairs advance the backlog, within
+the run's time and request limits. The next run uses the stored alignment
+checks and refresh checkpoints to resume. Schedule corroboration admits only
 what the schedules prove and applies each proven final through the usual
 owners. Every other outcome is kept in
 `football.product_provider_competition_alignments` and listed in Resolution
