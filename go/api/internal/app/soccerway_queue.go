@@ -8,6 +8,18 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// A completed active session returns the live lane to the scheduler promptly.
+// Empty automatic sessions and provider failures keep the normal cadence.
+func (runner *CommandSyncRunner) notifySoccerwayLiveHandoff(request SyncRequest, status, ended string) {
+	if request.Type != SyncSoccerwayLive || status != "SUCCEEDED" || (!request.SoccerwayManual && ended != "SESSION_LIMIT") {
+		return
+	}
+	select {
+	case runner.soccerwayLiveHandoff <- struct{}{}:
+	default:
+	}
+}
+
 const manualSoccerwayWaiting = `status='QUEUED' AND worker_id IS NULL AND parameters->>'soccerway_manual'='true'`
 
 func lockSoccerwayDispatch(ctx context.Context, tx pgx.Tx, kind SyncType) error {

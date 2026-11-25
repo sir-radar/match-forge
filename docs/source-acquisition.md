@@ -875,6 +875,12 @@ Refused states are kept once per disagreement in
 `football.product_live_score_discrepancies` and resolved when a later ordered
 state replaces them. Admin → Live Sync shows open and recent ones per provider.
 
+At the end of a successful active session, the worker commits its run
+completion and releases the live lane. The Soccerway dispatcher then requests
+the next live session immediately through the same lane. Queued manual
+requests retain priority. Empty automatic sessions and provider errors use the
+regular scheduling interval.
+
 #### Soccerway historical backfill
 
 The backfill refreshes the public Soccerway competition catalog to find

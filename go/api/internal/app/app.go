@@ -353,8 +353,8 @@ func (application *App) startSoccerwaySchedule(ctx context.Context) {
 	}
 }
 
-// runSoccerwayBackfillSchedule supervises the existing backfill schedule and
-// its durable manual requests. Manual live dispatch works even with auto sync off.
+// runSoccerwayBackfillSchedule supervises backfill, durable manual requests
+// and immediate scheduled live handoffs.
 func (application *App) runSoccerwayBackfillSchedule(ctx context.Context) {
 	var scheduled <-chan time.Time
 	if interval := application.config.SoccerwayBackfillInterval; interval > 0 {
@@ -363,6 +363,10 @@ func (application *App) runSoccerwayBackfillSchedule(ctx context.Context) {
 		scheduled = ticker.C
 	}
 	runner, durable := application.syncRunner.(*CommandSyncRunner)
+	var liveHandoff <-chan struct{}
+	if durable && application.config.SoccerwayLiveEnabled && application.config.OperationalSyncInterval > 0 {
+		liveHandoff = runner.soccerwayLiveHandoff
+	}
 	dispatch := time.NewTicker(2 * time.Second)
 	defer dispatch.Stop()
 	automaticDue := scheduled != nil
@@ -379,6 +383,8 @@ func (application *App) runSoccerwayBackfillSchedule(ctx context.Context) {
 		case <-scheduled:
 			automaticDue = true
 		case <-dispatch.C:
+		case <-liveHandoff:
+			application.enqueueOperationalProvider(ctx, SyncSoccerwayLive)
 		}
 	}
 }
