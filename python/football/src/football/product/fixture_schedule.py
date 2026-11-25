@@ -18,6 +18,25 @@ from football.product.operational_support import FixtureObservation, _fotmob_sea
 from football.providers.fotmob import FotmobLiveScore, FotmobResponse, normalize_daily_matches
 
 SCHEDULE_REVISION = "trusted native fixture schedule revised"
+OFFICIAL_SCHEDULE_CORRECTION = "official fixture schedule corrected"
+
+
+def rejected_official_kickoff(
+    connection: Connection[Any], provider: str, native: str, fixture: UUID, kickoff: datetime
+) -> bool:
+    """Refuse replay of a kickoff explicitly superseded by reviewed official evidence."""
+    return (
+        connection.execute(
+            """SELECT 1 FROM football.product_provider_mapping_decisions d
+           JOIN football.product_fixtures f ON f.fixture_id=d.candidate_fixture_id
+           WHERE d.provider_code=%s AND d.provider_match_id=%s AND f.fixture_id=%s
+             AND d.disposition='MANUAL_ACCEPTED' AND d.reason=%s
+             AND (d.evidence->>'prior_kickoff_at')::timestamptz=%s AND f.kickoff_at<>%s
+           LIMIT 1""",
+            (provider, native, fixture, OFFICIAL_SCHEDULE_CORRECTION, kickoff, kickoff),
+        ).fetchone()
+        is not None
+    )
 
 
 @dataclass(frozen=True, slots=True)

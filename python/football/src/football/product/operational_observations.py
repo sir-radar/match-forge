@@ -6,6 +6,7 @@ import hashlib
 import json
 from collections.abc import Sequence
 from contextlib import suppress
+from datetime import UTC, date
 from typing import Any, cast
 from uuid import UUID
 
@@ -16,6 +17,8 @@ from football.product.competition_geography import (
     refresh_competition_geography,
 )
 from football.product.fixture_same_event import resolve_new_fixtures
+from football.product.fixture_schedule import record_fixture_mapping_decision
+from football.product.kickoff_time import OUTSIDE_REQUESTED_DAY
 from football.product.operational_identity import OperationalIdentityMixin
 from football.product.operational_support import (
     IDENTITY_CONFLICT,
@@ -38,6 +41,33 @@ from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 
 class OperationalObservationMixin(OperationalIdentityMixin):
     """Ingest, replay and backfill stored provider observations."""
+
+    def _calendar_rows(
+        self,
+        rows: Sequence[FixtureObservation],
+        snapshot: UUID,
+        day: date,
+        counts: SyncCounts,
+    ) -> list[FixtureObservation]:
+        accepted: list[FixtureObservation] = []
+        for row in rows:
+            if row.kickoff_at.astimezone(UTC).date() == day:
+                accepted.append(row)
+                continue
+            reason = OUTSIDE_REQUESTED_DAY
+            record_fixture_mapping_decision(
+                self.connection,
+                self.provider_code,
+                row.provider_match_id,
+                row.observed_at,
+                snapshot,
+                None,
+                "REVIEW_REQUIRED",
+                reason,
+                {"kickoff_at": row.kickoff_at.isoformat(), "requested_date": day.isoformat()},
+            )
+            counts.deferred_reasons[reason] = counts.deferred_reasons.get(reason, 0) + 1
+        return accepted
 
     def _ingest_observations(
         self,

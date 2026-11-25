@@ -253,7 +253,9 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
             # live provider syncs and result recovery are not starved meanwhile.
             for start in range(0, len(response.rows), FIXTURE_COMMIT_CHUNK):
                 chunk = response.rows[start : start + FIXTURE_COMMIT_CHUNK]
-                stored = self._store_fixtures(chunk, snapshot, response.fetched_at)
+                stored = self._store_fixtures(
+                    chunk, snapshot, response.fetched_at, requested_day=requested_date
+                )
                 self._qualify_finished_history(stored, snapshot, response.fetched_at)
                 self.connection.commit()
                 fixtures.extend(stored)
@@ -261,7 +263,9 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
         fallback = self._fallback_fixtures(requested_date)
         if fallback is not None:
             snapshot = self._record_fallback_response(f"fixtures-{requested_date}", fallback)
-            return self._store_fallback_fixtures(fallback.rows, snapshot, fallback.fetched_at)
+            return self._store_fallback_fixtures(
+                fallback.rows, snapshot, fallback.fetched_at, requested_day=requested_date
+            )
         if response is not None:
             self._record_response(f"fixtures-{requested_date}", response)
             return 0, []

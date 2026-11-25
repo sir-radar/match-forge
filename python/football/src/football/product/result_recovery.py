@@ -1010,7 +1010,12 @@ def operational_route(
         counts.successful_requests += 1
         snapshot = sync._record_response(f"fixtures-{day.isoformat()}", response)
         sync.connection.commit()
-        rows = tuple(row for row in normalize(response) if row.provider_match_id in requested)
+        rows = sync._calendar_rows(
+            tuple(row for row in normalize(response) if row.provider_match_id in requested),
+            snapshot,
+            day,
+            counts,
+        )
         counts.fetched += len(rows)
         _ingest_for_recovery(sync, rows, snapshot, counts)
         sync.connection.commit()
@@ -1164,7 +1169,7 @@ def _replay_api_football(
             with sync.connection.transaction():
                 acquire_locks(sync.connection, (IDENTITY_ADMISSION_LOCK,))
                 eligible = _api_football_terminal_rows(sync, rows, requested, acquired_at)
-                stored = sync._store_fixtures(eligible, snapshot, acquired_at)
+                stored = sync._store_fixtures(eligible, snapshot, acquired_at, requested_day=day)
                 counts.stored_observations_reconciled += len(stored)
                 counts.history_inserted += sync._qualify_finished_history(
                     stored, snapshot, acquired_at
@@ -1272,7 +1277,7 @@ def api_football_route(
         with sync.connection.transaction():
             acquire_locks(sync.connection, (IDENTITY_ADMISSION_LOCK,))
             eligible = _api_football_terminal_rows(sync, response.rows, requested, original[0])
-            stored = sync._store_fixtures(eligible, snapshot, original[0])
+            stored = sync._store_fixtures(eligible, snapshot, original[0], requested_day=day)
             counts.matched += len(stored)
             counts.updated += len(stored)
             counts.history_inserted += sync._qualify_finished_history(stored, snapshot, original[0])

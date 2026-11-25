@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any, cast
 from uuid import UUID
 
@@ -24,6 +24,7 @@ from football.product.domain import (
 )
 from football.product.fixture_same_event import resolve_new_fixtures
 from football.product.fixture_schedule import (
+    OFFICIAL_SCHEDULE_CORRECTION,
     SCHEDULE_REVISION,
     fixture_schedule_candidates,
     record_fixture_mapping_decision,
@@ -31,6 +32,7 @@ from football.product.fixture_schedule import (
 )
 from football.product.history_corrections import correct_stale_history
 from football.product.identity_crosswalks import FOOTBALL_DATA_COMPETITIONS
+from football.product.kickoff_time import OUTSIDE_REQUESTED_DAY, exact_provider_kickoff
 from football.product.sync_identity import ProductIdentityMixin
 from football.product.sync_support import (
     FALLBACK_PROVIDER_CODE,
@@ -163,14 +165,33 @@ class ProductStorageMixin(ProductIdentityMixin):
         )
 
     def _store_fixtures(
-        self, rows: Sequence[Mapping[str, Any]], snapshot_id: UUID, observed_at: datetime
+        self,
+        rows: Sequence[Mapping[str, Any]],
+        snapshot_id: UUID,
+        observed_at: datetime,
+        *,
+        requested_day: date | None = None,
     ) -> list[Mapping[str, Any]]:
         acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
         stored: list[Mapping[str, Any]] = []
         fixture_ids: list[UUID] = []
         for row in rows:
-            league = _mapping(row, "league")
             fixture = _mapping(row, "fixture")
+            provider_fixture_id = str(_integer(fixture, "id"))
+            provider_status = str(_mapping(fixture, "status")["short"])
+            kickoff = self._validated_kickoff(
+                PROVIDER_CODE,
+                provider_fixture_id,
+                fixture.get("date"),
+                snapshot_id,
+                observed_at,
+                requested_day,
+                provider_status=provider_status,
+                epoch=fixture.get("timestamp"),
+            )
+            if kickoff is None:
+                continue
+            league = _mapping(row, "league")
             teams = _mapping(row, "teams")
             home = _mapping(teams, "home")
             away = _mapping(teams, "away")
@@ -183,8 +204,6 @@ class ProductStorageMixin(ProductIdentityMixin):
             country = str(league.get("country") or "World")
             home_id = self._team_id(home, country, snapshot_id, observed_at)
             away_id = self._team_id(away, country, snapshot_id, observed_at)
-            kickoff = datetime.fromisoformat(str(fixture["date"])).astimezone(UTC)
-            provider_fixture_id = str(_integer(fixture, "id"))
             match_id = self._product_fixture_id(
                 PROVIDER_CODE,
                 provider_fixture_id,
@@ -197,7 +216,6 @@ class ProductStorageMixin(ProductIdentityMixin):
             )
             if match_id is None:
                 continue
-            provider_status = str(_mapping(fixture, "status")["short"])
             status = fixture_status(provider_status)
             score_basis = _api_football_score_basis(provider_status)
             goals = _mapping(row, "goals")
@@ -261,6 +279,8 @@ class ProductStorageMixin(ProductIdentityMixin):
         rows: Sequence[Mapping[str, Any]],
         snapshot_id: UUID,
         observed_at: datetime,
+        *,
+        requested_day: date | None = None,
     ) -> tuple[int, list[tuple[int, int]]]:
         acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
         reverse_codes = {code: league_id for league_id, code in FOOTBALL_DATA_COMPETITIONS.items()}
@@ -268,6 +288,17 @@ class ProductStorageMixin(ProductIdentityMixin):
         league_seasons: set[tuple[int, int]] = set()
         fixture_ids: list[UUID] = []
         for row in rows:
+            provider_fixture_id = str(_integer(row, "id"))
+            kickoff = self._validated_kickoff(
+                FALLBACK_PROVIDER_CODE,
+                provider_fixture_id,
+                row.get("utcDate"),
+                snapshot_id,
+                observed_at,
+                requested_day,
+            )
+            if kickoff is None:
+                continue
             competition = _mapping(row, "competition")
             league_id = reverse_codes.get(str(competition.get("code")))
             if league_id is None:
@@ -285,10 +316,6 @@ class ProductStorageMixin(ProductIdentityMixin):
             away = _mapping(row, "awayTeam")
             home_id = self._fallback_team_id(home, snapshot_id, observed_at)
             away_id = self._fallback_team_id(away, snapshot_id, observed_at)
-            kickoff = datetime.fromisoformat(str(row["utcDate"]).replace("Z", "+00:00")).astimezone(
-                UTC
-            )
-            provider_fixture_id = str(_integer(row, "id"))
             round_name = str(row.get("matchday") or row.get("stage") or "")
             match_id = self._product_fixture_id(
                 FALLBACK_PROVIDER_CODE,
@@ -370,6 +397,46 @@ class ProductStorageMixin(ProductIdentityMixin):
             fixture_ids.append(match_id)
         resolve_new_fixtures(self.connection, fixture_ids)
         return count, sorted(league_seasons)
+
+    def _validated_kickoff(
+        self,
+        provider: str,
+        native: str,
+        value: object,
+        snapshot: UUID,
+        observed: datetime,
+        requested_day: date | None,
+        *,
+        provider_status: str | None = None,
+        epoch: object = None,
+    ) -> datetime | None:
+        try:
+            if provider_status == "TBD":
+                raise ValueError("provider kickoff is to be defined")
+            kickoff = exact_provider_kickoff(value)
+            if epoch is not None and (type(epoch) is not int or epoch != kickoff.timestamp()):
+                raise ValueError("provider kickoff timestamp fields disagree")
+            if requested_day is not None and kickoff.date() != requested_day:
+                raise ValueError(OUTSIDE_REQUESTED_DAY)
+        except ValueError as error:
+            record_fixture_mapping_decision(
+                self.connection,
+                provider,
+                native,
+                observed,
+                snapshot,
+                None,
+                "REVIEW_REQUIRED",
+                str(error),
+                {
+                    "kickoff_at": value,
+                    "provider_epoch": epoch,
+                    "provider_status": provider_status,
+                    "requested_date": str(requested_day) if requested_day else None,
+                },
+            )
+            return None
+        return kickoff
 
     def _product_fixture_id(
         self,
@@ -473,8 +540,9 @@ class ProductStorageMixin(ProductIdentityMixin):
             """SELECT f.kickoff_at,f.round_name,
                       f.status IN ('FINISHED','AWARDED') OR EXISTS (
                         SELECT 1 FROM football.product_provider_mapping_decisions d
-                        WHERE d.candidate_fixture_id=f.fixture_id AND d.disposition='AUTO_ACCEPTED'
-                          AND d.reason=%s
+                        WHERE d.candidate_fixture_id=f.fixture_id
+                          AND ((d.disposition='AUTO_ACCEPTED' AND d.reason=%s)
+                            OR (d.disposition='MANUAL_ACCEPTED' AND d.reason=%s))
                       ) OR EXISTS (
                         SELECT 1 FROM football.fixture_identity_resolutions r
                         WHERE r.canonical_real_fixture_id=f.fixture_id AND r.active
@@ -483,7 +551,7 @@ class ProductStorageMixin(ProductIdentityMixin):
                       )
                FROM football.product_fixtures f
                WHERE f.fixture_id=%s AND f.kickoff_at<>%s""",
-            (SCHEDULE_REVISION, mapped, kickoff),
+            (SCHEDULE_REVISION, OFFICIAL_SCHEDULE_CORRECTION, mapped, kickoff),
         ).fetchone()
         incoming_round = regular_round(round_name)
         if lock is None or not (
@@ -716,12 +784,19 @@ class ProductStorageMixin(ProductIdentityMixin):
             away_goals = score.get("away")
             if not isinstance(home_goals, int) or not isinstance(away_goals, int):
                 continue
+            provider_match_id = str(_integer(row, "id"))
+            kickoff = self._validated_kickoff(
+                FALLBACK_PROVIDER_CODE,
+                provider_match_id,
+                row.get("utcDate"),
+                snapshot_id,
+                observed_at,
+                None,
+            )
+            if kickoff is None:
+                continue
             home_id = self._fallback_team_id(home, snapshot_id, observed_at)
             away_id = self._fallback_team_id(away, snapshot_id, observed_at)
-            kickoff = datetime.fromisoformat(str(row["utcDate"]).replace("Z", "+00:00")).astimezone(
-                UTC
-            )
-            provider_match_id = str(_integer(row, "id"))
             match_id = self._product_fixture_id(
                 FALLBACK_PROVIDER_CODE,
                 provider_match_id,

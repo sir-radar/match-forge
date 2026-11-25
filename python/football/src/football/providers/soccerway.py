@@ -329,7 +329,10 @@ def response_competitions(response: SoccerwayResponse) -> list[SoccerwayCompetit
 
 
 def normalize_soccerway_matches(
-    response: SoccerwayResponse, rejected: dict[str, str] | None = None
+    response: SoccerwayResponse,
+    rejected: dict[str, str] | None = None,
+    *,
+    requested_day: date | None = None,
 ) -> list[PitchApiFixture]:
     """One observation per listed match; unsettled stages are not observed.
 
@@ -349,7 +352,12 @@ def normalize_soccerway_matches(
             if competition is None or _ID.fullmatch(competition.get("ZEE", "")) is None:
                 raise ValueError("Soccerway match precedes its competition header")
             try:
-                row = _match(dict(_first_cells(block)), competition, response.fetched_at)
+                row = _match(
+                    dict(_first_cells(block)),
+                    competition,
+                    response.fetched_at,
+                    requested_day=requested_day,
+                )
             except ValueError as error:
                 if rejected is None:
                     raise
@@ -382,7 +390,11 @@ _FACTS = frozenset(
 
 
 def _match(
-    cells: Mapping[str, str], competition: Mapping[str, str], observed_at: datetime
+    cells: Mapping[str, str],
+    competition: Mapping[str, str],
+    observed_at: datetime,
+    *,
+    requested_day: date | None = None,
 ) -> PitchApiFixture | None:
     stage = cells.get("AC", "")
     if stage in HELD_STAGES:
@@ -393,8 +405,10 @@ def _match(
     native = (cells.get("AA", ""), cells.get("PX", ""), cells.get("PY", ""))
     if any(_ID.fullmatch(value) is None for value in native) or native[1] == native[2]:
         raise ValueError("Soccerway match requires distinct native match and team IDs")
-    if not cells.get("AD", "").isdigit() or not cells.get("AE") or not cells.get("AF"):
-        raise ValueError("Soccerway match requires a start epoch and both team names")
+    if not cells.get("AE") or not cells.get("AF"):
+        raise ValueError("Soccerway match requires both team names")
+    kickoff = _kickoff_epoch(cells.get("AD", ""))
+    _check_listing_day(kickoff, requested_day)
     home, away = _score(cells, stage) if status == "FINISHED" else (None, None)
     return PitchApiFixture(
         provider_match_id=native[0],
@@ -403,7 +417,7 @@ def _match(
         provider_away_team_id=native[2],
         home_team_name=cells["AE"],
         away_team_name=cells["AF"],
-        kickoff_at=datetime.fromtimestamp(int(cells["AD"]), UTC),
+        kickoff_at=kickoff,
         status=status,
         provider_status=label,
         home_score=home,
@@ -416,6 +430,20 @@ def _match(
         provider_competition_name=competition["ZA"],
         result_score_basis=basis,
     )
+
+
+def _kickoff_epoch(value: str) -> datetime:
+    if not value.isascii() or not value.isdecimal():
+        raise ValueError("Soccerway match requires a start epoch")
+    try:
+        return datetime.fromtimestamp(int(value), UTC)
+    except (ValueError, OverflowError, OSError) as error:
+        raise ValueError("Soccerway start epoch is out of range") from error
+
+
+def _check_listing_day(kickoff: datetime, requested_day: date | None) -> None:
+    if requested_day is not None and kickoff.date() != requested_day:
+        raise ValueError("Soccerway kickoff outside requested UTC date")
 
 
 def _score(cells: Mapping[str, str], stage: str) -> tuple[int, int]:
@@ -454,7 +482,9 @@ class LiveMatch:
     updated_at: datetime | None = None
 
 
-def listing_matches(response: SoccerwayResponse) -> dict[str, LiveMatch]:
+def listing_matches(
+    response: SoccerwayResponse, *, requested_day: date | None = None
+) -> dict[str, LiveMatch]:
     """Every listed match's facts, keyed by native match ID."""
     matches: dict[str, LiveMatch] = {}
     for feed in response.feeds:
@@ -463,7 +493,13 @@ def listing_matches(response: SoccerwayResponse) -> dict[str, LiveMatch]:
             if block[0][0] == "ZA":
                 competition = dict(block)
             elif block[0][0] == "AA" and competition is not None:
-                matches[block[0][1]] = LiveMatch(dict(_first_cells(block)), competition)
+                facts = dict(_first_cells(block))
+                if requested_day is not None:
+                    try:
+                        _check_listing_day(_kickoff_epoch(facts.get("AD", "")), requested_day)
+                    except ValueError:
+                        continue
+                matches[block[0][1]] = LiveMatch(facts, competition)
     return matches
 
 

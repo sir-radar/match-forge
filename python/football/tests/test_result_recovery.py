@@ -214,6 +214,7 @@ def _route_whose_ingestion_fails(reasons: list[str]) -> Any:
         kickoff_tolerance=timedelta(minutes=30),
         pacer=SimpleNamespace(wait=lambda: None),
         _record_response=lambda *_args: uuid4(),
+        _calendar_rows=lambda rows, *_args: rows,
         _ingest_observations=ingest,
     )
     row = SimpleNamespace(
@@ -350,7 +351,9 @@ def test_retained_api_football_replay_validates_bytes_and_uses_exact_fixture_pro
         "FT",
         observed_at,
     )
-    sync._store_fixtures.assert_called_once_with([row], snapshot_id, observed_at)
+    sync._store_fixtures.assert_called_once_with(
+        [row], snapshot_id, observed_at, requested_day=NOW.date()
+    )
     sync._qualify_finished_history.assert_called_once_with([row], snapshot_id, observed_at)
     assert counts.stored_observations_reconciled == counts.history_inserted == 1
     assert len(counts.failure_reasons) == 2

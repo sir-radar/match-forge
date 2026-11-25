@@ -22,6 +22,7 @@ LOCAL_TIME_AMBIGUOUS = "LOCAL_TIME_AMBIGUOUS"
 LOCAL_TIME_NONEXISTENT = "LOCAL_TIME_NONEXISTENT"
 LOCAL_TIME_INVALID = "LOCAL_TIME_INVALID"
 OFFSET_CONFLICT = "OFFSET_CONFLICT"
+OUTSIDE_REQUESTED_DAY = "fixture kickoff outside requested UTC date"
 
 _TIME = re.compile(
     r"(?P<hour>\d{1,2})[:.h](?P<minute>\d{2})"
@@ -48,6 +49,19 @@ class Kickoff:
             "timezone": self.timezone,
             "issue": self.issue,
         }
+
+
+def exact_provider_kickoff(value: object) -> datetime:
+    """Parse an explicitly zoned provider timestamp without using the host timezone."""
+    if not isinstance(value, str):
+        raise ValueError("fixture kickoff timestamp is missing or invalid")
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.utcoffset() is not None:
+            return parsed.astimezone(UTC)
+    except (ValueError, OverflowError) as error:
+        raise ValueError("fixture kickoff timestamp is invalid") from error
+    raise ValueError("fixture kickoff timestamp requires an explicit timezone")
 
 
 def date_only(day: date) -> datetime:

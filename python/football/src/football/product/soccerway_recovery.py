@@ -672,7 +672,7 @@ def _listing(run: _Run, listed: date) -> SoccerwayResponse:
         run.counts.attempted_requests += 1
         run.counts.successful_requests += 1
         run.listings[listed] = response
-        _retain(run, f"fixtures-{listed.isoformat()}", response)
+        _retain(run, f"fixtures-{listed.isoformat()}", response, requested_day=listed)
     return run.listings[listed]
 
 
@@ -884,7 +884,9 @@ def register_soccerway_routes(sync: OperationalProviderSync, response: Soccerway
         )
 
 
-def _retain(run: _Run, resource: str, response: SoccerwayResponse) -> None:
+def _retain(
+    run: _Run, resource: str, response: SoccerwayResponse, *, requested_day: date | None = None
+) -> None:
     """Keep the bytes, register every listed competition's route, observe every match.
 
     A match reaches identity resolution only when it already resolves to one
@@ -894,7 +896,7 @@ def _retain(run: _Run, resource: str, response: SoccerwayResponse) -> None:
     snapshot = sync._record_response(resource, response)
     register_soccerway_routes(sync, response)
     sync.connection.commit()
-    rows = normalize_soccerway_matches(response, run.rejected)
+    rows = normalize_soccerway_matches(response, run.rejected, requested_day=requested_day)
     run.counts.fetched += len(rows)
     if run.bounds is not None:
         for row in rows:

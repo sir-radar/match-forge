@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "fixture-date-integrity",
+      "handler": "verify-migration-ledger@1",
+      "classification": "MANUAL",
+      "purpose": "Preview and apply the reviewed official kickoff corrections after deployment, then verify both fixture dates and the downstream refresh work.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["202611180100", "202611170200"],
+      "depends_on": []
+    }
+  ]
+}

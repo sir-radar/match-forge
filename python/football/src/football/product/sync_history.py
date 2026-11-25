@@ -21,16 +21,20 @@ from football.product.domain import (
     MINIMUM_HISTORY_MATCHES,
 )
 from football.product.fixture_same_event import resolve_new_fixtures
+from football.product.fixture_schedule import record_fixture_mapping_decision
 from football.product.football_data_org import (
     FootballDataOrgError,
 )
 from football.product.identity_crosswalks import FOOTBALL_DATA_COMPETITIONS
+from football.product.kickoff_time import exact_provider_kickoff
 from football.product.sync_responses import ProductResponseMixin
 from football.product.sync_storage import ProductStorageMixin
 from football.product.sync_support import (
     FALLBACK_PROVIDER_CODE,
     HISTORY_JOB_LEASE,
     PROVIDER_CODE,
+    _integer,
+    _mapping,
 )
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 from football.work.storage import WorkLeaseLost
@@ -140,7 +144,39 @@ class ProductHistoryMixin(ProductStorageMixin, ProductResponseMixin):
     ) -> tuple[UUID, datetime, int] | None:
         response = self.client.finished_fixtures(league_id, season)
         snapshot = self._record_response(f"history-{league_id}-{season}", response)
-        stored = self._store_history(response.rows, snapshot, response.fetched_at)
+        eligible = []
+        for row in response.rows:
+            fixture, league = _mapping(row, "fixture"), _mapping(row, "league")
+            try:
+                kickoff = exact_provider_kickoff(fixture.get("date"))
+                if (league.get("id"), league.get("season")) != (league_id, season):
+                    raise ValueError("fixture outside requested competition season")
+                if (
+                    _mapping(fixture, "status").get("short") != "FT"
+                    or kickoff >= response.fetched_at
+                ):
+                    raise ValueError("historical fixture must be finished after a past kickoff")
+            except ValueError as error:
+                record_fixture_mapping_decision(
+                    self.connection,
+                    PROVIDER_CODE,
+                    str(_integer(fixture, "id")),
+                    response.fetched_at,
+                    snapshot,
+                    None,
+                    "REVIEW_REQUIRED",
+                    str(error),
+                    {
+                        "kickoff_at": fixture.get("date"),
+                        "requested_league": league_id,
+                        "requested_season": season,
+                        "provider_league": league.get("id"),
+                        "provider_season": league.get("season"),
+                    },
+                )
+                continue
+            eligible.append(row)
+        stored = self._store_history(eligible, snapshot, response.fetched_at)
         return snapshot, response.fetched_at, stored
 
     def _football_data_org_history(

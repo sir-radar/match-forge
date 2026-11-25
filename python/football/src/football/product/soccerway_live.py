@@ -426,7 +426,7 @@ def _bind_live_listings(
     """Bind unique, verified identities while the original listing is still available."""
     sync = session.sync
     rejected: dict[str, str] = {}
-    rows = normalize_soccerway_matches(response, rejected)
+    rows = normalize_soccerway_matches(response, rejected, requested_day=day)
     near = [
         row
         for row in rows
@@ -531,7 +531,7 @@ def _read_live_listing(session: _Session, day: date) -> SoccerwayResponse | None
     if response is not None:
         session.counts.listing_requests += 1
         session.listed[day] = response
-        listed = listing_matches(response)
+        listed = listing_matches(response, requested_day=day)
         session.matches.update(listed)
         session.unobserved |= set(listed) & set(session.polled)
     return response
