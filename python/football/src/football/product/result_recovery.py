@@ -325,39 +325,51 @@ def discover_unmapped_fixtures(
               -- The exception is the provider's own unverified copy, created before its
               -- teams were admitted: the resolver alone decides whether it is stale.
               AND NOT EXISTS (SELECT 1 FROM football.match_provider_mappings m
-                  JOIN football.providers mp ON mp.id=m.provider_id AND mp.code=o.provider_code
+                  JOIN football.providers mp ON mp.id=m.provider_id AND mp.code=%(provider)s
                   JOIN football.product_fixtures bound ON bound.fixture_id=m.match_id
                   WHERE m.provider_match_id=o.provider_match_id AND m.valid_to IS NULL
                     AND (m.mapping_method<>'deterministic'
                          OR bound.identity_status<>'PROVISIONAL'))
             ORDER BY o.provider_match_id,o.observed_at DESC
+        ), trusted_competitions AS MATERIALIZED (
+            SELECT m.provider_id,m.provider_competition_id,m.provider_competition_scope,
+                   m.competition_id
+            FROM football.competition_provider_mappings m
+            JOIN football.providers p ON p.id=m.provider_id
+            WHERE p.code=%(provider)s AND m.valid_to IS NULL AND m.mapping_confidence=1
+              AND football.product_mapping_trusted('competition',m.id,m.competition_id)
+        ), trusted_teams AS MATERIALIZED (
+            SELECT m.provider_id,m.provider_team_id,m.effective_team_id
+            FROM football.product_effective_team_mappings m
+            JOIN football.providers p ON p.id=m.provider_id
+            WHERE p.code=%(provider)s AND m.valid_to IS NULL
+              AND football.product_mapping_trusted('team',m.id,m.effective_team_id)
+        ), eligible AS MATERIALIZED (
+            SELECT c.fixture_id FROM football.product_result_recovery_candidates c
+            WHERE c.identity_status='VERIFIED'
+              AND (%(fixture)s::uuid IS NULL OR c.fixture_id=%(fixture)s)
+              AND (%(day)s::date IS NULL OR (c.kickoff_at AT TIME ZONE 'UTC')::date=%(day)s)
         ), matched AS (
             SELECT DISTINCT f.fixture_id,e.provider_match_id,f.kickoff_at
             FROM evidence e
             JOIN football.providers p ON p.code=%(provider)s
-            JOIN football.competition_provider_mappings cm ON cm.provider_id=p.id
+            JOIN trusted_competitions cm ON cm.provider_id=p.id
              AND cm.provider_competition_id=e.provider_competition_id
              -- ASCII approximation of competition_scope(); proposals only, the
              -- resolver applies the exact scope.
              AND cm.provider_competition_scope IN ('', trim(regexp_replace(
                  lower(COALESCE(e.provider_competition_name,'')),'[^a-z0-9]+',' ','g')))
-             AND cm.valid_to IS NULL AND cm.mapping_confidence=1
-            JOIN football.product_effective_team_mappings hm ON hm.provider_id=p.id
-             AND hm.provider_team_id=e.provider_home_team_id AND hm.valid_to IS NULL
-            JOIN football.product_effective_team_mappings am ON am.provider_id=p.id
-             AND am.provider_team_id=e.provider_away_team_id AND am.valid_to IS NULL
+            JOIN trusted_teams hm ON hm.provider_id=p.id
+             AND hm.provider_team_id=e.provider_home_team_id
+            JOIN trusted_teams am ON am.provider_id=p.id
+             AND am.provider_team_id=e.provider_away_team_id
             JOIN football.product_fixtures f ON f.competition_id=cm.competition_id
              AND f.home_team_id=hm.effective_team_id AND f.away_team_id=am.effective_team_id
              AND f.kickoff_at BETWEEN e.kickoff_at-%(tolerance)s AND e.kickoff_at+%(tolerance)s
              AND f.identity_status='VERIFIED'
-            JOIN football.product_result_recovery_candidates c ON c.fixture_id=f.fixture_id
-            WHERE football.product_mapping_trusted('competition',cm.id,cm.competition_id)
-              AND football.product_mapping_trusted('team',hm.id,hm.effective_team_id)
-              AND football.product_mapping_trusted('team',am.id,am.effective_team_id)
-              AND NOT EXISTS (SELECT 1 FROM football.match_provider_mappings m
+            JOIN eligible c ON c.fixture_id=f.fixture_id
+            WHERE NOT EXISTS (SELECT 1 FROM football.match_provider_mappings m
                   WHERE m.match_id=f.fixture_id AND m.provider_id=p.id AND m.valid_to IS NULL)
-              AND (%(fixture)s::uuid IS NULL OR f.fixture_id=%(fixture)s)
-              AND (%(day)s::date IS NULL OR (f.kickoff_at AT TIME ZONE 'UTC')::date=%(day)s)
         )
         SELECT m.fixture_id,m.provider_match_id,(m.kickoff_at AT TIME ZONE 'UTC')::date,
                m.kickoff_at,'RECOVERY',COALESCE(s.attempts,0),s.outcome,s.last_checked_at
