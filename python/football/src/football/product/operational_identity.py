@@ -19,6 +19,7 @@ from football.product.domain import (
 from football.product.fixture_schedule import (
     SCHEDULE_REVISION,
     fixture_schedule_candidates,
+    rejected_official_kickoff,
     retained_fotmob_schedule,
     schedule_context,
 )
@@ -619,6 +620,14 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 (self.provider_code, row.provider_match_id),
             )
             direct = cursor.fetchall()
+            if len(direct) == 1 and rejected_official_kickoff(
+                self.connection,
+                self.provider_code,
+                row.provider_match_id,
+                direct[0][0],
+                row.kickoff_at,
+            ):
+                return None
             if len(direct) == 1:
                 representative = self._direct_schedule_representative(
                     direct[0][0], row, snapshot_id

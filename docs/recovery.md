@@ -825,3 +825,51 @@ still restored from that copy. Another copy with a missing WAL segment could
 not return the segment. PostgreSQL recycled segments after checkpoints and
 retained needed WAL while archiving failed and a slot was inactive. Active WAL
 exceeded the configured soft checkpoint target.
+
+### Official kickoff corrections
+
+A dated fixture response can contain the wrong kickoff even when every row falls
+inside the requested day. Use an official schedule to review the occurrence and
+the new kickoff. Record the competition, season, ordered teams, round, native
+binding, rejected kickoff and retained source checksum. Record the official
+local time and timezone with the official source URL and checksum.
+
+The [25 November 2026 review](evidence/fixture-kickoff-review-2026-11-25.json)
+contains eight Cyprus senior Cup fixtures and six Paraguay Clausura fixtures.
+API-Football supplied November 25 at 16:00 UTC for all eight Cyprus fixtures.
+FotMob supplied November 25 at 00:00 UTC for all six Paraguay fixtures. Its
+scheduled rows also carried 0–0 placeholders. The Cyprus Football Association
+schedule places the ties from December 9 through January 27. The Paraguayan
+Football Association schedule places round 21 from November 27 through
+November 29 in Asunción.
+
+1. Preview the reviewed batch against the target database with its approved
+   connection settings. Recheck the official schedule if it has changed since
+   the review. A changed identity or competing occurrence requires fresh review.
+
+   ```sh
+   uv run --locked python -m scripts.reviewed_fixture_kickoffs \
+     docs/evidence/fixture-kickoff-review-2026-11-25.json
+   ```
+
+2. After the owner merges the change and the release agent verifies deployment,
+   apply the reviewed batch through the existing operating recovery procedure.
+   Use the same command with `--apply` and keep its receipt. The transaction
+   holds the identity admission lock, checks the original fixture and binding,
+   updates the kickoff in place and records the decision. A retry reports
+   `ALREADY_APPLIED` for recorded decisions. Published forecasts remain
+   immutable. A scheduled 0–0 placeholder is cleared when the official schedule
+   establishes the new kickoff.
+3. Verify each fixture ID appears once on its corrected date and is absent from
+   the old date in the operating API and web. Compare the committed fixture
+   events for the old and new Lagos days and check the forecast, external
+   binding, settlement and context refresh work. Re-offer an old provider
+   snapshot and verify the canonical kickoff and identity remain unchanged.
+   Apply later official reschedules as a new reviewed decision.
+
+The date-scoped API-Football, football-data.org, FotMob, PitchAPI and Soccerway
+ingestion paths check the kickoff against the requested UTC day. Raw responses
+remain available, and rejected rows stay out of canonical admission through
+those paths. Recovery must fetch the actual UTC day for a row reported across
+a calendar boundary. API-Football league history also checks the requested
+league and season, plus a finished status and a kickoff before acquisition.

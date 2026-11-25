@@ -3,10 +3,13 @@
 import json
 import os
 from collections.abc import Iterator
-from datetime import UTC, date, datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from threading import Event
 from typing import Any, cast
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
@@ -72,6 +75,8 @@ def test_dated_fixture_request_qualifies_finished_regulation_results(
         _row(league, 2, "AET", 1, 1),
         _row(league, 3, "AWD", 3, 0),
     )
+    for offset, row in enumerate(rows):
+        row["fixture"]["date"] = f"2026-11-01T{15 + offset}:00:00+00:00"
     with psycopg.connect(database) as connection:
         sync = ProductSync(
             connection,
@@ -236,6 +241,7 @@ def test_identity_collision_skips_one_row_and_is_handed_to_review(
     clash["fixture"] = {**clash["fixture"], "id": league + 19}
     clash["teams"] = {**clash["teams"], "away": {"id": league + 4, "name": f"Other {league}"}}
     other = _row(league, 1, "FT", 0, 1)
+    other["fixture"]["date"] = "2026-11-01T18:00:00Z"
     with psycopg.connect(database) as connection:
         sync = ProductSync(
             connection,
@@ -366,3 +372,202 @@ def test_scheduled_report_job_reconciles_overdue_results_from_recent_responses(
         assert integrity["reconciled"] == 1 and integrity["repaired"] == 1
         assert integrity["after"]["finished_without_history"] == 0
         assert _states(connection, league) == [(str(league + 10), "FINISHED", 0, 2, True)]
+
+
+def test_dated_fixture_request_quarantines_out_of_scope_and_unzoned_rows(
+    database: str,
+    tmp_path: Path,
+) -> None:
+    day = date(2026, 11, 25)
+    fixtures = [
+        ("2026-11-25T00:30:00+01:00", False),
+        ("2026-11-25T00:30:00-03:00", True),
+        ("2026-11-26T00:00:00Z", False),
+        ("2025-11-25T16:00:00Z", False),
+        ("2026-11-25T16:00:00", False),
+        ("not a timestamp", False),
+        (None, False),
+    ]
+    league = uuid4().int % 1_000_000_000 + 1_000_000_000
+    rows = []
+    for offset, (value, _) in enumerate(fixtures):
+        row = _row(league, 0, "NS", None, None)
+        row["fixture"].update(id=league + 10 + offset, date=value)
+        rows.append(row)
+    for offset, extra in enumerate(({"status": {"short": "TBD"}}, {"timestamp": 0})):
+        row = _row(league, 0, "NS", None, None)
+        row["fixture"].update(
+            id=league + 10 + len(fixtures) + offset, date="2026-11-25T16:00:00Z", **extra
+        )
+        rows.append(row)
+    with psycopg.connect(database) as connection:
+        sync = ProductSync(
+            connection,
+            cast(Any, _Client(tuple(rows), datetime(2026, 11, 25, 3, tzinfo=UTC))),
+            tmp_path,
+            tmp_path / "unused",
+        )
+        assert sync._store_requested_fixtures(day) == (1, [(league, 2026)])
+        rejected = connection.execute(
+            """SELECT provider_match_id, reason FROM football.product_provider_mapping_decisions
+               WHERE provider_match_id::bigint BETWEEN %s AND %s ORDER BY provider_match_id""",
+            (league + 10, league + 9 + len(rows)),
+        ).fetchall()
+        assert {native for native, _ in rejected} == {
+            str(league + 10 + offset)
+            for offset, (_, in_scope) in enumerate(fixtures)
+            if not in_scope
+        } | {str(league + 10 + len(fixtures) + offset) for offset in range(2)}
+        reasons = [reason for _, reason in rejected]
+        assert "provider kickoff is to be defined" in reasons
+        assert "provider kickoff timestamp fields disagree" in reasons
+        assert reasons.count("fixture kickoff outside requested UTC date") == 3
+
+
+@pytest.mark.parametrize("provider", ["api_football", "fotmob"])
+def test_reviewed_incident_kickoff_preserves_identity_and_rejects_stale_native_schedule(
+    database: str,
+    tmp_path: Path,
+    provider: str,
+) -> None:
+    from hashlib import sha256
+
+    from football.product.operational_provider_sync import OperationalProviderSync
+    from football.providers.fotmob import FotmobResponse, normalize_daily_matches
+
+    from scripts.reviewed_fixture_kickoffs import correct_kickoffs
+
+    evidence_path = (
+        Path(__file__).resolve().parents[2] / "docs/evidence/fixture-kickoff-review-2026-11-25.json"
+    )
+    review = next(
+        case
+        for case in json.loads(evidence_path.read_text())["cases"]
+        if case["provider"] == provider
+    )
+    wrong = datetime.fromisoformat(review["prior_kickoff_at"])
+    corrected = datetime.fromisoformat(review["kickoff_at"])
+    observed = wrong - timedelta(days=3)
+    league = 321 if provider == "api_football" else 199
+    row = _row(league, 0, "NS", None, None)
+    row["league"].update(country=review["country"], round=review["round_name"])
+    row["fixture"].update(id=int(review["native_id"]), date=review["prior_kickoff_at"])
+    row["teams"]["home"]["name"], row["teams"]["away"]["name"] = review["home"], review["away"]
+    with psycopg.connect(database) as connection:
+        client = cast(Any, _Client((row,), observed))
+        sync = ProductSync(connection, client, tmp_path, tmp_path / "unused")
+        assert sync._store_requested_fixtures(wrong.date())[0] == 1
+        fixture, competition, season, home, away, api_snapshot = connection.execute(
+            """SELECT f.fixture_id,f.competition_id,m.season_id,f.home_team_id,f.away_team_id,
+                      b.source_snapshot_id
+               FROM football.product_fixtures f JOIN football.matches m ON m.id=f.fixture_id
+               JOIN football.match_provider_mappings b ON b.match_id=m.id
+               WHERE b.provider_match_id=%s""",
+            (review["native_id"],),
+        ).fetchone()
+        snapshot = api_snapshot
+        if provider == "fotmob":
+            fotmob = OperationalProviderSync(connection, tmp_path, provider_code=provider)
+            payload = {
+                "leagues": [
+                    {
+                        "id": 1000001212,
+                        "name": "Division Profesional",
+                        "matches": [
+                            {
+                                "id": int(review["native_id"]),
+                                "tournamentStage": review["round_name"],
+                                "home": {"id": 6295, "name": review["home"], "score": 0},
+                                "away": {"id": 1893, "name": review["away"], "score": 0},
+                                "status": {
+                                    "utcTime": review["prior_kickoff_at"],
+                                    "started": False,
+                                    "cancelled": False,
+                                    "finished": False,
+                                },
+                            }
+                        ],
+                    }
+                ]
+            }
+            raw = json.dumps(payload).encode()
+            response = FotmobResponse("/matches", observed, sha256(raw).hexdigest(), raw, payload)
+            snapshot = fotmob._record_response(f"fixtures-{wrong.date()}", response)
+            sync._ensure_provider_match_mapping(
+                connection.cursor(), fixture, review["native_id"], snapshot, observed, provider
+            )
+            connection.execute(
+                "UPDATE football.product_fixtures SET home_score=0,away_score=0 "
+                "WHERE fixture_id=%s",
+                (fixture,),
+            )
+        digest = connection.execute(
+            "SELECT manifest_sha256 FROM football.source_snapshots WHERE id=%s", (snapshot,)
+        ).fetchone()[0]
+        case = (
+            review
+            | dict(
+                zip(
+                    (
+                        "fixture_id",
+                        "competition_id",
+                        "season_id",
+                        "home_team_id",
+                        "away_team_id",
+                        "snapshot_id",
+                    ),
+                    map(str, (fixture, competition, season, home, away, snapshot)),
+                    strict=True,
+                )
+            )
+            | {"snapshot_sha256": digest}
+        )
+
+        connection.commit()
+        assert correct_kickoffs(connection, [case], apply=False)[0]["status"] == "READY"
+        with pytest.raises(ValueError, match="reviewed fixture identity"):
+            correct_kickoffs(connection, [case, case | {"fixture_id": str(uuid4())}], apply=True)
+        if provider == "api_football":
+            started = Event()
+
+            def replay_stale() -> int:
+                with psycopg.connect(database) as ingestion:
+                    stale_client = cast(
+                        Any, _Client((row,), datetime.now(UTC) + timedelta(seconds=1))
+                    )
+                    stale_sync = ProductSync(ingestion, stale_client, tmp_path, tmp_path / "unused")
+                    started.set()
+                    return stale_sync._store_requested_fixtures(wrong.date())[0]
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                with connection.transaction():
+                    assert (
+                        correct_kickoffs(connection, [case], apply=True)[0]["status"] == "APPLIED"
+                    )
+                    stale_write = pool.submit(replay_stale)
+                    assert started.wait(timeout=10)
+                    assert not stale_write.done()
+                assert stale_write.result(timeout=15) == 0
+        else:
+            assert correct_kickoffs(connection, [case], apply=True)[0]["status"] == "APPLIED"
+            stale = normalize_daily_matches(response)[0]
+            assert fotmob._resolve_fixture(stale, snapshot) is None
+            assert fotmob._create_provider_scoped_fixture(stale, snapshot) is None
+            connection.commit()
+        assert correct_kickoffs(connection, [case], apply=True)[0]["status"] == "ALREADY_APPLIED"
+        lagos = ZoneInfo("Africa/Lagos")
+        assert set(
+            connection.execute(
+                """SELECT scope FROM football.product_events WHERE entity_id=%s
+                 AND changes @> ARRAY['kickoff'] AND published_at IS NOT NULL""",
+                (fixture,),
+            ).fetchall()
+        ) == {(f"fixtures:{kickoff.astimezone(lagos).date()}",) for kickoff in (wrong, corrected)}
+        assert connection.execute(
+            "SELECT kickoff_at,status,home_score,away_score "
+            "FROM football.product_fixtures WHERE fixture_id=%s",
+            (fixture,),
+        ).fetchone() == (corrected, "SCHEDULED", None, None)
+        assert connection.execute(
+            "SELECT count(*) FROM football.product_fixtures WHERE competition_id=%s", (competition,)
+        ).fetchone() == (1,)

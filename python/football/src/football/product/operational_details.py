@@ -280,6 +280,7 @@ class OperationalDetailMixin(OperationalObservationMixin):
                     if row.provider_match_id in ids
                     and (competition_id is None or row.provider_competition_id == competition_id)
                 )
+                rows = tuple(self._calendar_rows(rows, snapshot, day, counts))
                 counts.fetched += len(rows)
                 resolved.extend(
                     self._ingest_observations(rows, snapshot, counts, defer_identity_conflicts=True)
@@ -336,6 +337,7 @@ class OperationalDetailMixin(OperationalObservationMixin):
             rows: Sequence[FixtureObservation] = normalize(response)
             if competition_id is not None:
                 rows = tuple(row for row in rows if row.provider_competition_id == competition_id)
+            rows = self._calendar_rows(rows, snapshot_id, day, counts)
             rows = tuple(row for row in rows if _newer_calendar_row(row, resolved_batch))
             counts.fetched += len(rows)
             self.progress(

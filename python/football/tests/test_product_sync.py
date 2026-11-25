@@ -309,7 +309,11 @@ def test_history_sync_requests_native_season_even_with_legacy_cap(
 
         def finished_fixtures(self, _league_id: int, season: int) -> ApiResponse:
             self.seasons.append(season)
-            return ApiResponse("/fixtures", observed_at, b"{}", ({"fixture": {}},), None)
+            row = {
+                "fixture": {"id": 1, "date": "2026-09-12T15:00:00Z", "status": {"short": "FT"}},
+                "league": {"id": _league_id, "season": season},
+            }
+            return ApiResponse("/fixtures", observed_at, b"{}", (row,), None)
 
     class FallbackClient:
         def __init__(self) -> None:
@@ -665,7 +669,7 @@ def test_empty_primary_fixture_response_uses_configured_fallback(
     monkeypatch.setattr(
         sync,
         "_store_fallback_fixtures",
-        lambda rows, snapshot, fetched_at: (len(rows), [(39, 2026)]),
+        lambda rows, snapshot, fetched_at, *, requested_day: (len(rows), [(39, 2026)]),
     )
 
     assert sync._store_requested_fixtures(date(2026, 10, 3)) == (1, [(39, 2026)])
@@ -695,7 +699,10 @@ def test_dated_fixture_write_commits_each_chunk_to_release_identity_lock(
     snapshot_id = UUID("10000000-0000-4000-8000-000000000002")
     monkeypatch.setattr(sync, "_record_response", lambda *_args: snapshot_id)
 
-    def store(chunk: Any, _snapshot: UUID, _observed: datetime) -> list[Any]:
+    def store(
+        chunk: Any, _snapshot: UUID, _observed: datetime, *, requested_day: date
+    ) -> list[Any]:
+        assert requested_day == date(2026, 11, 16)
         events.append(f"store:{len(chunk)}")
         return list(chunk)
 

@@ -378,3 +378,28 @@ def test_live_change_feed_is_an_allowed_signed_family() -> None:
     client.matches_by_date(date(2026, 11, 22))
     client.live_changes()
     assert feeds[-1] == "https://global.flashscore.ninja/2020/x/feed/r_1_1"
+
+
+def test_dated_listing_bounds_do_not_limit_archive_rows() -> None:
+    from football.providers.soccerway import listing_matches
+
+    requested = date(2026, 11, 25)
+    epoch = int(datetime(2026, 11, 25, tzinfo=UTC).timestamp())
+    feed = response(
+        HEADER
+        + match("Before01", "1").replace("1795273200", str(epoch - 1))
+        + match("InScope1", "1").replace("1795273200", str(epoch))
+        + match("After001", "1").replace("1795273200", str(epoch + 86400))
+    )
+    rejected: dict[str, str] = {}
+    assert {r.provider_match_id for r in normalize_soccerway_matches(feed, rejected)} == {
+        "Before01",
+        "InScope1",
+        "After001",
+    }
+    assert [
+        r.provider_match_id
+        for r in normalize_soccerway_matches(feed, rejected, requested_day=requested)
+    ] == ["InScope1"]
+    assert set(rejected) == {"Before01", "After001"}
+    assert set(listing_matches(feed, requested_day=requested)) == {"InScope1"}
