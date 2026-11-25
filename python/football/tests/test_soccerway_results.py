@@ -373,6 +373,25 @@ def test_a_final_waits_for_the_change_that_states_its_score() -> None:
     )
 
 
+def test_a_split_final_accepts_a_complete_score_at_the_same_source_clock() -> None:
+    from football.providers.soccerway import apply_live_changes, listing_matches, live_observation
+
+    at = datetime(2026, 11, 22, tzinfo=UTC)
+    matches = listing_matches(_live_listing())
+    stage_only = _changes("AA÷Live0001¬AC÷3¬AR÷1795280000")
+    delta = apply_live_changes(matches, stage_only)["Live0001"]
+    assert live_observation(matches["Live0001"], at, delta) is None
+    assert not apply_live_changes(matches, _changes("AA÷Live0001¬AT÷2¬AR÷1795280000"))
+    assert not apply_live_changes(matches, _changes("AA÷Live0001¬PX÷wrong¬AT÷2¬AU÷1¬AR÷1795280000"))
+    assert not apply_live_changes(matches, _changes("AA÷Live0001¬AT÷2¬AU÷1¬AR÷1795280000"))
+    score = _changes("AA÷Live0001¬AG÷2¬AH÷1¬AT÷2¬AU÷1¬AR÷1795280000")
+    delta = apply_live_changes(matches, score)["Live0001"]
+    observed = live_observation(matches["Live0001"], at, delta)
+    assert observed is not None
+    assert (observed.status, observed.home_score, observed.away_score) == ("FINISHED", 2, 1)
+    assert not apply_live_changes(matches, _changes("AA÷Live0001¬AT÷3¬AU÷1¬AR÷1795280000"))
+
+
 def test_live_change_feed_is_an_allowed_signed_family() -> None:
     client, feeds = _client(_page(1, 1), {})
     client.matches_by_date(date(2026, 11, 22))

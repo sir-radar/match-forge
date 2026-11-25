@@ -55,6 +55,7 @@ STAGES: Mapping[str, tuple[str, str, str]] = {
 }
 # "Awaiting updates": the source has not settled the state; nothing is observed.
 HELD_STAGES = frozenset({"42"})
+_FINAL_SCORE_KEYS = {"3": ("AT", "AU"), "10": ("REA", "REB"), "11": ("RPA", "RPB")}
 PAGE_SIZE = 100
 # A long-lived results page that embeds the feed header when the home page does not.
 SIGNING_ROUTE = "england/premier-league"
@@ -480,6 +481,7 @@ class LiveMatch:
     # The newest change applied, by the source's own clock (``AR``); None while
     # only the listing's row is known.
     updated_at: datetime | None = None
+    awaiting_final_score: bool = False
 
 
 def listing_matches(
@@ -524,13 +526,24 @@ def apply_live_changes(
             updated = datetime.fromtimestamp(int(stamp), UTC)
             if match.updated_at is not None and (
                 updated < match.updated_at
-                or (updated == match.updated_at and not _same_clock_goal(match, row))
+                or (updated == match.updated_at and not _same_clock_progress(match, row))
             ):
                 continue
-            match.cells.update(row)
-            match.updated_at = updated
+            _apply_live_delta(match, row, updated)
             changed[row["AA"]] = row
     return changed
+
+
+def _apply_live_delta(match: LiveMatch, row: Mapping[str, str], updated: datetime) -> None:
+    previous = match.cells.get("AC")
+    stage = row.get("AC", previous)
+    match.awaiting_final_score = (
+        stage in _FINAL_SCORE_KEYS
+        and (match.awaiting_final_score or stage != previous)
+        and not _complete_final_delta(match, row, stage)
+    )
+    match.cells.update(row)
+    match.updated_at = updated
 
 
 def _live_score(cells: Mapping[str, str], home: str, away: str) -> tuple[int, int] | None:
@@ -543,11 +556,15 @@ def _complete_live_score(cells: Mapping[str, str]) -> tuple[int, int] | None:
     return score if score == _live_score(cells, "AT", "AU") else None
 
 
-def _same_clock_goal(match: LiveMatch, delta: Mapping[str, str]) -> bool:
+def _same_clock_progress(match: LiveMatch, delta: Mapping[str, str]) -> bool:
     stage = match.cells.get("AC", "")
-    if STAGES.get(stage, ("", "", ""))[0] != "LIVE" or delta.get("AC", stage) != stage:
+    if delta.get("AC", stage) != stage:
         return False
     if any(key in delta and delta[key] != match.cells.get(key) for key in ("AD", "PX", "PY")):
+        return False
+    if stage in _FINAL_SCORE_KEYS:
+        return match.awaiting_final_score and _complete_final_delta(match, delta, stage)
+    if STAGES.get(stage, ("", "", ""))[0] != "LIVE":
         return False
     previous = _live_score(match.cells, "AG", "AH")
     incoming = _complete_live_score(delta)
@@ -558,6 +575,17 @@ def _same_clock_goal(match: LiveMatch, delta: Mapping[str, str]) -> bool:
         and incoming[0] >= previous[0]
         and incoming[1] >= previous[1]
     )
+
+
+def _complete_final_delta(match: LiveMatch, delta: Mapping[str, str], stage: str | None) -> bool:
+    keys = _FINAL_SCORE_KEYS.get(stage or "")
+    if keys is None or _live_score(delta, *keys) is None:
+        return False
+    try:
+        _score({**match.cells, **delta}, stage or "")
+    except ValueError:
+        return False
+    return True
 
 
 def live_observation(
@@ -573,10 +601,9 @@ def live_observation(
     """
     cells = match.cells
     stage = cells.get("AC", "")
-    if stage in STAGES and STAGES[stage][0] == "FINISHED":
-        keys = {"3": ("AT", "AU"), "10": ("REA", "REB"), "11": ("RPA", "RPB")}[stage]
-        if change is not None and not all(key in change for key in keys):
-            return None
+    final_keys = _FINAL_SCORE_KEYS.get(stage)
+    if final_keys is not None and change is not None and _live_score(change, *final_keys) is None:
+        return None
     row = _match(cells, match.competition, observed_at)
     if row is None:
         return None

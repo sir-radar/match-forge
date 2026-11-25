@@ -115,6 +115,7 @@ class DueFixture:
     attempts: int
     previous_outcome: str | None
     last_checked_at: datetime | None
+    urgent_live: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,7 +267,9 @@ def due_fixtures(
                          OR r.representative_fixture_id<>f.fixture_id))
         )
         SELECT f.fixture_id,m.provider_match_id,(f.kickoff_at AT TIME ZONE 'UTC')::date,
-               f.kickoff_at,t.purpose,COALESCE(s.attempts,0),s.outcome,s.last_checked_at
+               f.kickoff_at,t.purpose,COALESCE(s.attempts,0),s.outcome,s.last_checked_at,
+               t.purpose='RECOVERY' AND f.status IN ('LIVE','HALF_TIME')
+                   AND f.kickoff_at>=statement_timestamp()-interval '2 days'
         FROM target t
         JOIN football.product_fixtures f ON f.fixture_id=t.fixture_id
         JOIN football.match_provider_mappings m ON m.match_id=f.fixture_id AND {_EXACT_MAPPING}
@@ -372,7 +375,9 @@ def discover_unmapped_fixtures(
                   WHERE m.match_id=f.fixture_id AND m.provider_id=p.id AND m.valid_to IS NULL)
         )
         SELECT m.fixture_id,m.provider_match_id,(m.kickoff_at AT TIME ZONE 'UTC')::date,
-               m.kickoff_at,'RECOVERY',COALESCE(s.attempts,0),s.outcome,s.last_checked_at
+               m.kickoff_at,'RECOVERY',COALESCE(s.attempts,0),s.outcome,s.last_checked_at,
+               f.status IN ('LIVE','HALF_TIME')
+                   AND f.kickoff_at>=statement_timestamp()-interval '2 days'
         FROM matched m
         JOIN football.product_fixtures f ON f.fixture_id=m.fixture_id
         LEFT JOIN football.product_result_recovery_state s
@@ -395,7 +400,7 @@ def discover_unmapped_fixtures(
 def select_dates(fixtures: Sequence[DueFixture], limit: int) -> list[tuple[date, list[DueFixture]]]:
     """Choose at most ``limit`` dates: half newest, the rest longest waiting.
 
-    Newly eligible recent fixtures get half of every run of two or more dates.
+    Recent overdue live fixtures lead the newest-date half of multi-date runs.
     The rest goes to the dates that have waited longest since their last check
     (or, if never checked, since kickoff), so an old backlog keeps moving and a
     large backlog cannot starve recent results.
@@ -407,7 +412,9 @@ def select_dates(fixtures: Sequence[DueFixture], limit: int) -> list[tuple[date,
     def waited(day: date) -> tuple[datetime, date]:
         return min(f.last_checked_at or f.kickoff_at for f in days[day]), day
 
-    recent = sorted(days, reverse=True)[: limit // 2]
+    recent = sorted(
+        days, key=lambda day: (any(fixture.urgent_live for fixture in days[day]), day), reverse=True
+    )[: limit // 2]
     rest = sorted((day for day in days if day not in recent), key=waited)
     return [(day, days[day]) for day in (recent + rest)[:limit]]
 

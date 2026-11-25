@@ -877,6 +877,13 @@ changes the displayed state. Between two providers:
   clock shows play after it began. A held final never reaches settlement;
   settlement already holds any fixture whose providers' finals disagree.
 
+When Soccerway sends the terminal stage before its score, the live reader
+can accept a complete, consistent final score at the same source timestamp.
+The later row must agree with the retained match identity and terminal stage.
+Normal final and history qualification checks still apply. Result recovery
+gives recent overdue LIVE and HT fixtures priority within the recent half of
+a multi-date run. The other half serves the longest-waiting dates.
+
 Refused states are kept once per disagreement in
 `football.product_live_score_discrepancies` and resolved when a later ordered
 state replaces them. Admin → Live Sync shows open and recent ones per provider.

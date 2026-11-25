@@ -1,6 +1,7 @@
 import hashlib
 import json
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -171,6 +172,14 @@ def test_date_selection_reserves_recent_capacity_and_moves_the_backlog() -> None
             checked[day] = clock
             seen.add(day)
     assert {f.day for f in backlog} <= seen
+
+
+def test_overdue_live_results_take_recent_capacity_without_starving_older_dates() -> None:
+    recent = _due(date(2026, 11, 13), None)
+    stale_live = replace(_due(date(2026, 11, 12), NOW), urgent_live=True)
+    historic = _due(date(2024, 1, 1), None)
+    selected = select_dates([historic, stale_live, recent], 2)
+    assert [day for day, _ in selected] == [stale_live.day, historic.day]
 
 
 def replace_checked(fixture: DueFixture, checked: datetime | None) -> DueFixture:
