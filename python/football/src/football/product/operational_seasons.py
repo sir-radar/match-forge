@@ -20,6 +20,7 @@ from football.product.operational_support import (
     FixtureObservation,
     SyncCounts,
 )
+from football.product.season_identity import competition_season_label
 
 
 class OperationalSeasonMixin(OperationalStoreMixin):
@@ -181,41 +182,23 @@ class OperationalSeasonMixin(OperationalStoreMixin):
         season_label: str,
         competition: UUID | None = None,
     ) -> str:
-        """The canonical label of a cross-year provider season ("2026/2027" -> "2026").
-
-        Applies to the code-listed API-Football crosswalks, and to any verified canonical
-        competition that already holds the start-year season covering this kickoff.
-        """
+        """Resolve cross-year labels using a verified crosswalk or competition calendar."""
+        if metadata is None or metadata[1] != "VERIFIED":
+            return season_label
         crosswalk = OPERATIONAL_COMPETITION_CROSSWALKS.get(
             (self.provider_code, row.provider_competition_id)
         )
-        if (
-            metadata is None
-            or metadata[1] != "VERIFIED"
-            or not re.fullmatch(r"\d{4}/\d{4}", season_label)
-        ):
-            return season_label
-        start, end = (int(year) for year in season_label.split("/"))
-        if end != start + 1:
-            raise ValueError("crosswalk league season years must be consecutive")
-        if crosswalk is not None and crosswalk[0] == "api_football":
-            return str(start)
-        if competition is not None and self._season_covers(competition, str(start), row):
-            return str(start)
+        if re.fullmatch(r"\d{4}/\d{4}", season_label):
+            start, end = (int(year) for year in season_label.split("/"))
+            if end != start + 1:
+                raise ValueError("crosswalk league season years must be consecutive")
+            if crosswalk is not None and crosswalk[0] == "api_football":
+                return str(start)
+        if competition is not None:
+            return competition_season_label(
+                self.connection, competition, row.kickoff_at, season_label
+            )
         return season_label
-
-    def _season_covers(self, competition: UUID, label: str, row: FixtureObservation) -> bool:
-        kickoff = row.kickoff_at.date()
-        return (
-            self.connection.execute(
-                """SELECT 1 FROM football.seasons
-                   WHERE id=%s AND competition_id=%s
-                     AND start_date IS NOT NULL AND end_date IS NOT NULL
-                     AND start_date<=%s AND end_date>=%s""",
-                (stable_id("season", competition, label), competition, kickoff, kickoff),
-            ).fetchone()
-            is not None
-        )
 
     def _set_verified_league_season(
         self, row: FixtureObservation, fixture_id: UUID, season_label: str
