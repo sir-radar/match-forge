@@ -70,6 +70,23 @@ describe("LiveSyncAdmin", () => {
     expect(pitch.getByText("Requests today").nextElementSibling).toHaveTextContent("Unknown");
   });
 
+  it("shows the latest Soccerway discovery outcomes and links to fixture evidence", () => {
+    serve();
+    const provider = providers.providers[0];
+    const view = parseLiveSyncProviders({
+      ...providers,
+      providers: [{ ...provider, provider: "soccerway", fixture_discovery: { NO_VERIFIED_CANDIDATE: 2, MAPPED: 1 } }],
+    });
+    render(<LiveSyncAdmin initial={view} initialDate="2026-11-16" />);
+    const soccerway = within(screen.getByRole("heading", { name: "Soccerway" }).closest("section")!);
+
+    fireEvent.click(soccerway.getByText("Soccerway fixture discovery"));
+    expect(soccerway.getByText("No verified candidate · 2")).toBeInTheDocument();
+    expect(soccerway.getByRole("link", { name: "Open Soccerway fixture diagnostics" })).toHaveAttribute(
+      "href", "/admin/resolution?tab=fixtures&provider=soccerway&kind=fixture_discovery"
+    );
+  });
+
   it("shows the PitchAPI live polling switch and its snapshot outcomes", () => {
     serve();
     const pitchapi = providers.providers.find((item) => item.provider === "pitchapi")!;

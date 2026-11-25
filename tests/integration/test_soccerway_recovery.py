@@ -286,6 +286,45 @@ def test_schedule_corroborated_soccerway_final_settles_missing_fixture_once(
     )
 
 
+def test_soccerway_retained_final_reports_history_identity_collision(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.resolution_cases import case_detail, case_page
+
+    now = datetime.now(UTC)
+    fixtures = _seed(connection, tmp_path, now)
+    collision, target = fixtures[0], fixtures[-1]
+    connection.execute(
+        """UPDATE football.product_team_match_history h
+           SET kickoff_at=f.kickoff_at,home_team_id=f.home_team_id,away_team_id=f.away_team_id
+           FROM football.product_fixtures f WHERE f.fixture_id=%s AND h.fixture_id=%s""",
+        (target, collision),
+    )
+    connection.commit()
+    rows = [
+        (f"Sw{index:05d}", home, away, kickoff, x, y)
+        for index, (home, away, kickoff, x, y) in enumerate(_schedule(now))
+        if index > 0
+    ]
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
+    )
+
+    recover_soccerway_results(sync, FakeClient(now, rows), limit=8)
+
+    key = f"fixture_discovery:{target}"
+    page = case_page(connection, "fixtures", {"kind": "fixture_discovery", "status": "BLOCKED"})
+    assert key in [item["case_key"] for item in page["items"]]
+    detail = case_detail(connection, tmp_path, key)
+    assert detail["reason"] == "CANONICAL_HISTORY_COLLISION"
+    assert detail["source_snapshot_id"] is not None
+    assert detail["candidate_provider_match_ids"] == [rows[-1][0]]
+    assert connection.execute(
+        "SELECT status,home_score,away_score FROM football.product_fixtures WHERE fixture_id=%s",
+        (target,),
+    ).fetchone() == ("SCHEDULED", None, None)
+
+
 def test_trusted_crosswalk_repairs_retained_final_with_no_fresh_acquisition(
     connection: psycopg.Connection[Any], tmp_path: Path
 ) -> None:
@@ -667,6 +706,46 @@ def test_live_session_discovers_an_unmapped_fixture_and_polls_it_immediately(
            WHERE f.fixture_id=%s AND m.valid_to IS NULL""",
         (fixture_id,),
     ).fetchall() == [("LIVE", 1, 0, match)]
+
+
+def test_soccerway_live_discovery_retries_a_retained_miss_after_restart(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.resolution_cases import case_detail, case_page
+    from football.product.soccerway_live import CHANGE_FEED_RETENTION, run_soccerway_live
+
+    now = datetime.now(UTC)
+    sync, fixture, match, kickoff, rows = live_fixture(connection, tmp_path, now, mapped=False)
+    clock = FakeClock(now)
+    unrelated = LiveClient(
+        now, [(match, rows[0][1], rows[0][2], kickoff - timedelta(hours=3), 0, 0)]
+    )
+    run_soccerway_live(sync, unrelated, seconds=0, clock=clock, sleep=clock.sleep)
+    key = f"fixture_discovery:{fixture}"
+    page = case_page(connection, "fixtures", {"kind": "fixture_discovery"})
+    assert [item["case_key"] for item in page["items"]] == [key]
+    detail = case_detail(connection, tmp_path, key)
+    assert detail["reason"] == "NO_CANDIDATE_IN_LISTING_WINDOW"
+    assert detail["source_snapshot_id"] is not None
+    assert detail["candidate_provider_match_ids"] == []
+    assert datetime.fromisoformat(detail["next_attempt_at"]) == now + CHANGE_FEED_RETENTION
+    connection.commit()
+
+    corrected = LiveClient(now, [(match, rows[0][1], rows[0][2], kickoff, 0, 0)])
+    run_soccerway_live(sync, corrected, seconds=0, clock=clock, sleep=clock.sleep)
+    assert corrected.listing_requests == []
+    clock.sleep(CHANGE_FEED_RETENTION.total_seconds())
+
+    stamp = int(now.timestamp())
+    corrected.changes = [f"AA÷{match}¬AG÷1¬AT÷1¬AR÷{stamp}¬~"]
+    summary = run_soccerway_live(sync, corrected, seconds=0, clock=clock, sleep=clock.sleep)
+
+    assert summary["newly_mapped"] == summary["change_requests"] == 1
+    assert connection.execute(
+        """SELECT reason,candidate_provider_match_ids,next_attempt_at
+           FROM football.product_soccerway_fixture_discovery WHERE fixture_id=%s""",
+        (fixture,),
+    ).fetchone() == ("MAPPED", [match], None)
 
 
 def test_live_session_requests_nothing_without_a_target(

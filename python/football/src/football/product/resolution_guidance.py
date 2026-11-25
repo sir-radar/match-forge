@@ -53,6 +53,13 @@ EFFECTS = {
 
 # Specific reasons first; anything else is humanized from the stable code.
 PROBLEMS = {
+    "CANONICAL_HISTORY_COLLISION": "A retained history row uses a team at this kickoff.",
+    "MAPPED": "Soccerway found one verified fixture.",
+    "AMBIGUOUS_NATIVE_IDS": "Multiple Soccerway IDs identify this fixture.",
+    "NO_CANDIDATE_IN_LISTING_WINDOW": "The listing contained no fixture in the kickoff window.",
+    "NO_VERIFIED_CANDIDATE": "The listing contained nearby fixtures, but identity was unproven.",
+    "LISTING_UNAVAILABLE": "The Soccerway daily listing was unavailable.",
+    "LISTING_PROCESSING_FAILED": "The Soccerway listing could not be recorded or reconciled.",
     "NO_CANDIDATE_COMPETITION": "No verified fixture shares a kickoff and a team with this "
     "provider competition yet.",
     "TOO_FEW_ALIGNED_FIXTURES": "Too few of this provider competition's fixtures align with "
@@ -186,8 +193,13 @@ def item_summary(view: str, item: dict[str, Any]) -> dict[str, str]:
             else humanize(reason)
         )
         return {"problem": problem, "next_step": result_step(item)}
-    if kind in {"resource", "dataset"}:
-        return {"problem": humanize(reason), "next_step": "Review unavailable file"}
+    read_only_steps = {
+        "resource": "Review unavailable file",
+        "dataset": "Review unavailable file",
+        "fixture_discovery": "Inspect the Soccerway discovery attempt",
+    }
+    if kind in read_only_steps:
+        return {"problem": humanize(reason), "next_step": read_only_steps[kind]}
     if kind == "external_prediction":
         step = {
             "NEEDS_REVIEW": "Review prediction fixture",
@@ -257,12 +269,38 @@ def review_actions() -> list[dict[str, Any]]:
     return [action(name, True) for name in ("REQUEST_EVIDENCE", "BLOCK", "DEFER")]
 
 
+def fixture_discovery_guidance(_kind: str, detail: dict[str, Any]) -> dict[str, Any]:
+    mapped = detail["status"] == "RESOLVED"
+    history_collision = detail["reason"] == "CANONICAL_HISTORY_COLLISION"
+    return {
+        "problem": humanize(detail["reason"]),
+        "owner": "Soccerway fixture discovery",
+        "auto_recoverable": not mapped,
+        "missing_evidence": (
+            ["An identity decision linking or distinguishing the colliding fixtures."]
+            if history_collision and not mapped
+            else []
+        ),
+        "blockers": [],
+        "expected_impact": (
+            "The fixture has a verified binding."
+            if mapped
+            else "Historical backfill retries once the identity conflict is resolved."
+            if history_collision
+            else "A live session retries this fixture when it is due and in the live window."
+        ),
+        "downstream": "Only verified bindings can contribute scores.",
+        "actions": [],
+    }
+
+
 def case_guidance(kind: str, detail: dict[str, Any]) -> dict[str, Any]:
     builder = {
         "provider_competition": alignment_guidance,
         "team": mapping_guidance,
         "competition": mapping_guidance,
         "fixture": native_fixture_guidance,
+        "fixture_discovery": fixture_discovery_guidance,
         "fixture_record": fixture_record_guidance,
         "external_prediction": external_guidance,
         "result_review": result_review_guidance,

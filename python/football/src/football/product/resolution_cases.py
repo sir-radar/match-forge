@@ -182,6 +182,25 @@ WITH RECURSIVE latest AS (
                'AMBIGUOUS_QUARANTINED','IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'))
       AND f.updated_at<=transaction_timestamp()
       AND (r.resolution_status IS NULL OR r.resolution_status<>'DUPLICATE_RESOLVED')
+    UNION ALL
+    SELECT 'fixture_discovery:'||d.fixture_id,'fixture_discovery','soccerway',
+           home.name||' vs '||away.name,
+           CASE WHEN m.match_id IS NOT NULL THEN 'RESOLVED'
+                WHEN d.reason='AMBIGUOUS_NATIVE_IDS' THEN 'REVIEW_REQUIRED'
+                WHEN d.reason='CANONICAL_HISTORY_COLLISION' THEN 'BLOCKED'
+                ELSE 'NEEDS_REVIEW' END,
+           d.reason,d.reason,d.fixture_id,d.source_snapshot_id,NULL::uuid,d.last_attempt_at
+    FROM football.product_soccerway_fixture_discovery d
+    JOIN football.product_fixtures f USING (fixture_id)
+    JOIN football.product_teams home ON home.team_id=f.home_team_id
+    JOIN football.product_teams away ON away.team_id=f.away_team_id
+    LEFT JOIN LATERAL (
+        SELECT m.match_id FROM football.match_provider_mappings m
+        JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
+        WHERE m.match_id=d.fixture_id AND m.valid_to IS NULL AND m.mapping_confidence=1
+        LIMIT 1
+    ) m ON true
+    WHERE d.last_attempt_at<=transaction_timestamp()
 ), filtered AS (
     SELECT * FROM cases WHERE (%(provider)s='' OR provider=%(provider)s)
         AND (%(status)s='' OR status=%(status)s) AND (%(kind)s='' OR kind=%(kind)s)
@@ -433,6 +452,34 @@ def alignment_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
     }
 
 
+def fixture_discovery_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
+    row = connection.execute(
+        """SELECT to_jsonb(d),EXISTS (
+                   SELECT 1 FROM football.match_provider_mappings m
+                   JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
+                   WHERE m.match_id=d.fixture_id AND m.valid_to IS NULL AND m.mapping_confidence=1)
+           FROM football.product_soccerway_fixture_discovery d
+           WHERE d.fixture_id=%s AND d.last_attempt_at<=transaction_timestamp()""",
+        (UUID(key.split(":", 1)[1]),),
+    ).fetchone()
+    if row is None:
+        raise case_not_found("Soccerway fixture discovery attempt not found")
+    record, mapped = row
+    return {
+        "case_key": key,
+        "provider": "soccerway",
+        "status": "RESOLVED"
+        if mapped
+        else (
+            {
+                "AMBIGUOUS_NATIVE_IDS": "REVIEW_REQUIRED",
+                "CANONICAL_HISTORY_COLLISION": "BLOCKED",
+            }.get(record["reason"], "NEEDS_REVIEW")
+        ),
+        **record,
+    }
+
+
 def fixture_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
     _, provider, identifier = key.split(":", 2)
     row = connection.execute(
@@ -514,7 +561,15 @@ def case_detail(
     verifier: RetainedIdentityVerifier | None = None,
 ) -> dict[str, Any]:
     kind = key.split(":", 1)[0]
-    if kind in {"team", "competition", "fixture_record", "resource", "dataset", "result_review"}:
+    if kind in {
+        "team",
+        "competition",
+        "fixture_record",
+        "fixture_discovery",
+        "resource",
+        "dataset",
+        "result_review",
+    }:
         try:
             UUID(key.split(":", 1)[1])
         except (IndexError, ValueError) as error:
@@ -522,6 +577,7 @@ def case_detail(
     readers = {
         "provider_competition": alignment_detail,
         "fixture": fixture_detail,
+        "fixture_discovery": fixture_discovery_detail,
         "fixture_record": fixture_record_detail,
         "external_prediction": external_detail,
         "result_review": result_review_detail,
