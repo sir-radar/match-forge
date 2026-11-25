@@ -53,6 +53,27 @@ def test_same_provider_update_clock_can_prove_a_correction_and_blocks_older_repl
     assert live_update_order(current, equal_clock) == "CONFLICT"
 
 
+def test_soccerway_same_clock_goal_requires_same_native_match_and_complete_later_score() -> None:
+    current = replace(
+        update(),
+        provider="soccerway",
+        provider_match_id="one",
+        minute=None,
+        home_score=0,
+        source_updated_at=NOW,
+    )
+    goal = replace(
+        current, home_score=1, known_by=NOW + timedelta(seconds=30), live_score_pairs_agree=True
+    )
+    assert live_update_order(current, goal) == "NEWER"
+    assert live_update_order(current, replace(goal, live_score_pairs_agree=False)) == "CONFLICT"
+    assert live_update_order(current, replace(goal, provider_match_id="another")) == "CONFLICT"
+    assert live_update_order(current, replace(goal, known_by=NOW)) == "CONFLICT"
+    assert live_update_order(replace(current, corroborated=True), goal) == "CONFLICT"
+    replay = replace(goal, home_score=0, known_by=NOW + timedelta(minutes=1))
+    assert live_update_order(goal, replay) == "CONFLICT"
+
+
 def test_completion_is_a_football_milestone_but_unknown_interruption_is_not_ordered() -> None:
     current = update()
     assert live_update_order(current, replace(current, status="FINISHED", minute=None)) == "NEWER"
