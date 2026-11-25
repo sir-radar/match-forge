@@ -304,6 +304,59 @@ def test_soccerway_change_feed_cannot_confirm_a_score_after_failed_listing_refre
     assert _canonical(connection, target) == ("LIVE", 0, 0)
 
 
+def test_failed_live_ingestion_retries_the_original_observation(
+    connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: Any
+) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    sync, target, match, kickoff, rows = live_fixture(connection, tmp_path, now)
+    original = sync._ingest_observations
+    attempts = []
+
+    def transient_failure(*args: Any, **kwargs: Any) -> Any:
+        attempts.append(args[1])
+        if len(attempts) == 1:
+            raise psycopg.OperationalError("interrupted before ingestion")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(sync, "_ingest_observations", transient_failure)
+    client = LiveClient(now, [(match, rows[0][1], rows[0][2], kickoff, 0, 0)])
+    client.changes = [_change(match, now - timedelta(seconds=5), AC="12", AG="1", AH="0")]
+    clock = FakeClock(now)
+    summary = run_soccerway_live(sync, client, seconds=45, clock=clock, sleep=clock.sleep)
+
+    assert attempts[0] == attempts[1]
+    assert _canonical(connection, target) == ("LIVE", 1, 0)
+    assert summary["remaining_fixtures"] == 0
+
+
+def test_missing_renewed_listing_cannot_confirm_the_cached_fixture(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    sync, target, match, kickoff, rows = live_fixture(connection, tmp_path, now)
+    clock = FakeClock(now)
+
+    class PartialListing(LiveClient):
+        def matches_by_date(self, day: date) -> SoccerwayResponse:
+            listing = super().matches_by_date(day)
+            return listing if len(self.listing_requests) == 1 else _response("listing", "SA÷1¬~")
+
+        def live_changes(self) -> SoccerwayResponse:
+            return replace(super().live_changes(), fetched_at=clock())
+
+    client = PartialListing(now, [(match, rows[0][1], rows[0][2], kickoff, 0, 0)])
+    summary = run_soccerway_live(sync, client, seconds=150, clock=clock, sleep=clock.sleep)
+    observed = connection.execute(
+        """SELECT max(last_fetched_at) FROM football.product_provider_fixture_observations
+           WHERE provider_code='soccerway' AND canonical_fixture_id=%s""",
+        (target,),
+    ).fetchone()
+
+    assert len(client.listing_requests) == 2
+    assert observed == (now + timedelta(seconds=105),)
+    assert summary["remaining_fixtures"] == 1
+
+
 def test_session_ends_when_its_last_fixture_finishes(
     connection: psycopg.Connection[Any], tmp_path: Path
 ) -> None:
