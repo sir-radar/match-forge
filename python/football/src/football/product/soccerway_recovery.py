@@ -255,8 +255,8 @@ def backfill_soccerway_history(
 ) -> dict[str, object]:
     """Drain due retained mapping repair and season reads through the shared owners.
 
-    Unlike recurring recovery it reads no daily listing, is not limited to
-    competitions listed in the last fortnight and reads every archived season
+    It reads upcoming daily listings for dates holding unmapped fixtures,
+    and is not limited to competitions listed in the last fortnight. It reads every archived season
     that covers a missing final, most missing finals first and newest season
     first. A run makes passes until a pass finds nothing due, its time budget
     (``seconds``) ends, its request budget (the hourly ceiling over that time, or
@@ -304,6 +304,7 @@ def backfill_soccerway_history(
         "pacing": run.pace.to_dict() if run.pace else None,
         "acquisition": counts.to_dict(),
         "competitions_read": competitions,
+        "listings_read": sorted(day.isoformat() for day in run.listings),
         "corroboration": corroborated,
         "mapping_repair": run.mapping_repair or {},
         "rejected_matches": dict(sorted(run.rejected.items())[:50]),
@@ -635,8 +636,12 @@ def _read_listing(run: _Run, listed: date, *, forced: bool) -> None:
         run.counts.failure_reasons["SOCCERWAY_LISTING_FAILED"] = (
             run.counts.failure_reasons.get("SOCCERWAY_LISTING_FAILED", 0) + 1
         )
-    age = (datetime.now(UTC).date() - listed).days
-    _release(run.sync, resource, claimed, listing_refresh(age), error)
+    now = datetime.now(UTC)
+    age = (now.date() - listed).days
+    fresh_for = listing_refresh(age)
+    if age < 0:
+        fresh_for = min(COMPETITION_REFRESH, datetime.combine(listed, day_time.min, UTC) - now)
+    _release(run.sync, resource, claimed, fresh_for, error)
 
 
 def _listing(run: _Run, listed: date) -> SoccerwayResponse:
@@ -1024,6 +1029,49 @@ def _targets(
     ]
 
 
+def _upcoming_listing_days(sync: OperationalProviderSync) -> list[date]:
+    today = datetime.now(UTC).date()
+    start = datetime.combine(today + timedelta(days=1), day_time.min, UTC)
+    end = start + timedelta(days=DAY_WINDOW)
+    rows = sync.connection.execute(
+        """SELECT DISTINCT (f.kickoff_at AT TIME ZONE 'UTC')::date AS day
+           FROM football.product_fixtures f
+           WHERE f.kickoff_at >= %s AND f.kickoff_at < %s
+             AND f.status IN ('SCHEDULED','LIVE','HALF_TIME','INTERRUPTED','SUSPENDED','POSTPONED')
+             AND NOT EXISTS (
+                 SELECT 1 FROM football.match_provider_mappings m
+                 JOIN football.providers p ON p.id=m.provider_id AND p.code=%s
+                 WHERE m.match_id=f.fixture_id AND m.valid_to IS NULL)
+             AND NOT EXISTS (
+                 SELECT 1 FROM football.fixture_identity_resolutions r
+                 WHERE r.member_fixture_id=f.fixture_id AND r.active
+                   AND (r.representative_fixture_id<>r.member_fixture_id
+                        OR r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')))
+           ORDER BY day""",
+        (start, end, PROVIDER),
+    ).fetchall()
+    sync.connection.commit()
+    return [day for (day,) in rows]
+
+
+def _read_upcoming_listings(
+    run: _Run,
+    spent: Callable[[], bool],
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+) -> None:
+    for day in _upcoming_listing_days(run.sync):
+        if spent():
+            break
+        if run.pace is not None:
+            run.sync.pacer.interval = run.pace.spacing
+        before, failed, started = run.counts.attempted_requests, run.counts.failed, clock()
+        _read_listing(run, day, forced=False)
+        _finish_backfill_read(
+            run, f"fixtures-{day.isoformat()}", before, failed, clock() - started, sleep
+        )
+
+
 def _read_within_budget(
     run: _Run,
     targets: list[_Target],
@@ -1047,6 +1095,8 @@ def _read_within_budget(
             run, max_requests, deadline, clock(), yield_to_manual, attempted
         )
 
+    if run.bounds is None and not run.listings and not spent():
+        _read_upcoming_listings(run, spent, clock, sleep)
     pending = [(target, True) for target in targets if target.upcoming]
     pending.extend((target, False) for target in targets)
     for target, fixtures in pending:
@@ -1145,13 +1195,28 @@ def _paced_read(
     if run.read and run.bounds is None:
         # Finish replay from this route before spending another route's budget.
         run.corroborated.update(_corroborate(run, {route: read} if read else {}))
-    if pace is not None and run.counts.attempted_requests > before:
-        if run.counts.failed > failed:
-            pace.failed(run.errors.get(resource, ""), sleep)
-        else:
-            pace.read(run.counts.attempted_requests - before, clock() - started)
-        run.sync.progress(f"Reading Soccerway seasons ({run.counts.fetched} fixtures acquired)")
+    _finish_backfill_read(run, resource, before, failed, clock() - started, sleep)
     return read
+
+
+def _finish_backfill_read(
+    run: _Run,
+    resource: str,
+    before: int,
+    failed: int,
+    elapsed: float,
+    sleep: Callable[[float], None],
+) -> None:
+    pace = run.pace
+    if pace is None or run.counts.attempted_requests == before:
+        return
+    if run.counts.failed > failed:
+        pace.failed(run.errors.get(resource, ""), sleep)
+    else:
+        pace.read(run.counts.attempted_requests - before, elapsed)
+    run.sync.progress(
+        f"Reading Soccerway listings and seasons ({run.counts.fetched} fixtures acquired)"
+    )
 
 
 def _invalidated(sync: OperationalProviderSync, resource: str) -> bool:

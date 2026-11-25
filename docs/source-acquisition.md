@@ -821,8 +821,13 @@ can attach using already-trusted competition and team IDs and a unique fixture
 pair inside the existing kickoff tolerance. The attachment and any retained
 final are processed in the same canonical reconciliation transaction.
 
-A backfill run reads no daily listing and works through its backlog
-continuously ([soccerway_recovery.py](../python/football/src/football/product/soccerway_recovery.py)).
+A full-history backfill reads Soccerway's upcoming daily listings for dates
+in the next seven days with unmapped fixtures. Positive offsets share the
+existing request budget and use Soccerway's fixture kickoff timestamps.
+An upcoming listing can stay fresh for up to 12 hours, ending by the
+fixture date so today's refresh still runs. The route-level schedule and
+archive reads still run within the same budget. Backfill works through
+its backlog continuously ([soccerway_recovery.py](../python/football/src/football/product/soccerway_recovery.py)).
 It also targets retained Soccerway competitions that share at least three
 distinct team names or aliases with a MatchForge competition holding verified
 missing finals. It reads archived seasons covering fixture or score gaps, newest
