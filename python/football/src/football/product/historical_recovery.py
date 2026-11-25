@@ -710,6 +710,10 @@ def _recovery_passes(connection: Connection[Any], owners: Owners) -> dict[str, A
         for key in ("recovered", "corrected", "verified_unchanged", "unresolved"):
             totals[key] = totals.get(key, 0) + int(summary.get(key) or 0)
         if selected == 0:
+            errors = summary.get("errors") or {}
+            if errors:
+                routes = ", ".join(sorted(errors))
+                raise RuntimeError(f"Result recovery could not verify provider routes {routes}")
             drained = True
             break
     return {"passes": passes, "drained": drained, **totals}
