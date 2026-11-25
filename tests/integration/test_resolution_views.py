@@ -11,6 +11,7 @@ import pytest
 from football.product.resolution_cases import case_detail, case_page
 from football.product.resolution_center import execute
 from football.product.resolution_data import data_detail
+from football.product.resolution_errors import ResolutionError
 
 from tests.integration.test_team_identity_correction import isolated_database, retained, seed
 
@@ -68,6 +69,19 @@ def test_provisional_fixture_and_native_case_details_are_visible(tmp_path: Path)
             case_detail(connection, tmp_path, native["case_key"])["decision"]["disposition"]
             == "CONTRADICTORY"
         )
+
+
+def test_discovery_case_is_absent_before_its_migration(tmp_path: Path) -> None:
+    with isolated_database("202610310300") as url, psycopg.connect(url) as connection:
+        seed(connection, tmp_path)
+        fixture = connection.execute("SELECT fixture_id FROM football.product_fixtures").fetchone()
+        assert fixture is not None
+        connection.commit()
+        assert case_page(connection, "fixtures", {"kind": "fixture_discovery"})["total"] == 0
+        with pytest.raises(ResolutionError) as error:
+            case_detail(connection, tmp_path, f"fixture_discovery:{fixture[0]}")
+        assert error.value.status == 404 and error.value.code == "case_not_found"
+        assert connection.execute("SELECT 1").fetchone() == (1,)
 
 
 @pytest.mark.parametrize(
