@@ -23,6 +23,7 @@ work that is still due, and failures back off per resource.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from collections import Counter
@@ -56,9 +57,12 @@ from football.providers.soccerway import (
     SoccerwayClient,
     SoccerwayIncomplete,
     SoccerwayResponse,
+    embedded_soccerway_schedule,
     normalize_soccerway_matches,
     response_competitions,
 )
+from football.providers.sources.soccerway import SoccerwaySource
+from football.storage.raw import ImmutableFileStore
 
 if TYPE_CHECKING:
     from football.product.operational_provider_sync import OperationalProviderSync
@@ -336,6 +340,10 @@ def _backfill_passes(
         )
         targets = max(targets, len(pending))
         passes += 1
+        # Keep advancing retained batches when one network traversal could use
+        # the rest of the run. The full target order is recomputed next pass.
+        if run.mapping_repair and run.mapping_repair["due_after_batch"]:
+            pending = pending[:1]
         read = _read_within_budget(
             run,
             pending,
@@ -412,6 +420,9 @@ def repair_soccerway_mappings(
              ON a.provider_code=%(provider)s AND a.provider_competition_id=u.provider_competition_id
            WHERE (a.checked_at IS NULL OR u.latest>a.checked_at
                   OR a.checked_at+%(retry)s<=statement_timestamp()
+                  OR (jsonb_typeof(a.evidence->'refused')='number'
+                      AND a.evidence->'refused'>'0'::jsonb
+                      AND a.evidence->'season_calendar_rechecked' IS DISTINCT FROM 'true'::jsonb)
                   OR EXISTS (
                       SELECT 1 FROM football.competition_provider_mappings m
                       JOIN football.providers p ON p.id=m.provider_id AND p.code=%(provider)s
@@ -639,18 +650,22 @@ def _read_competition(
     error = None
     competition = None
     try:
-        fetch = run.client.competition_fixtures if fixtures else run.client.competition_results
-        responses = fetch(route)
-        run.counts.attempted_requests += len(responses)
-        run.counts.successful_requests += len(responses)
-        unchanged = adaptive and _unchanged(run.sync, resource, responses)
-        for index, response in enumerate(responses):
-            _retain(run, f"{resource}:{index}", response)
-        named = {c.provider_competition_id for c in response_competitions(responses[0])}
-        run.read |= named
-        competition = min(named) if len(named) == 1 else None
-        if adaptive:
-            fresh_for = archive_refresh(previous, unchanged=unchanged)
+        retained = _reuse_retained_fixtures(run, route, fresh_for) if fixtures else None
+        if retained is not None:
+            competition, fresh_for = retained
+        else:
+            fetch = run.client.competition_fixtures if fixtures else run.client.competition_results
+            responses = fetch(route)
+            run.counts.attempted_requests += len(responses)
+            run.counts.successful_requests += len(responses)
+            unchanged = adaptive and _unchanged(run.sync, resource, responses)
+            for index, response in enumerate(responses):
+                _retain(run, f"{resource}:{index}", response)
+            named = {c.provider_competition_id for c in response_competitions(responses[0])}
+            run.read |= named
+            competition = min(named) if len(named) == 1 else None
+            if adaptive:
+                fresh_for = archive_refresh(previous, unchanged=unchanged)
     except (ProviderFetchError, OSError, ValueError, Error) as failure:
         run.sync.connection.rollback()
         error = (str(failure).splitlines() or [type(failure).__name__])[0][:300]
@@ -663,6 +678,52 @@ def _read_competition(
         run.counts.failure_reasons[key] = run.counts.failure_reasons.get(key, 0) + 1
     _release(run.sync, resource, claimed, fresh_for, error)
     return competition if error is None else None
+
+
+def _reuse_retained_fixtures(
+    run: _Run, route: str, fresh_for: timedelta
+) -> tuple[str | None, timedelta] | None:
+    """Replay a results page's embedded schedule through the existing fixture lease."""
+    sync = run.sync
+    resource = f"competition-results:{route}:0"
+    row = sync.connection.execute(
+        """SELECT s.manifest_path,r.sha256,r.size_bytes,s.acquired_at,statement_timestamp()
+           FROM football.source_snapshots s
+           JOIN football.providers p ON p.id=s.provider_id AND p.code=%s
+           JOIN football.source_resources r ON r.source_snapshot_id=s.id
+             AND r.provider_path=s.source_identity AND r.sha256=s.manifest_sha256
+           WHERE s.source_identity=%s AND s.status='validated' AND r.media_type='text/html'
+             AND s.acquired_at >= statement_timestamp() - %s
+           ORDER BY s.acquired_at DESC LIMIT 1""",
+        (PROVIDER, resource, fresh_for),
+    ).fetchone()
+    sync.connection.commit()
+    if row is None:
+        return None
+    path, digest, size, acquired, checked = row
+    try:
+        with ImmutableFileStore(sync.data_root).path_for(path).open("rb") as source:
+            raw = source.read(size + 1)
+        if len(raw) != size or hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError("retained results page checksum differs")
+    except (OSError, ValueError):
+        reason = "SOCCERWAY_RETAINED_SCHEDULE_UNREADABLE"
+        run.counts.failure_reasons[reason] = run.counts.failure_reasons.get(reason, 0) + 1
+        return None
+    schedule = embedded_soccerway_schedule(raw)
+    if schedule is None:
+        return None
+    feed, complete = schedule
+    response = SoccerwayResponse(
+        f"{SoccerwaySource.BASE_URL}{route}/results/", acquired, digest, raw, "text/html", (feed,)
+    )
+    _retain(run, resource, response)
+    named = {c.provider_competition_id for c in response_competitions(response)}
+    run.read |= named
+    if not complete:
+        return None
+    competition = min(named) if len(named) == 1 else None
+    return competition, fresh_for - (checked - acquired)
 
 
 def archive_refresh(previous: timedelta | None, *, unchanged: bool) -> timedelta:
@@ -1174,11 +1235,11 @@ def _fixture_discovery_targets(sync: OperationalProviderSync) -> list[_Target]:
                ORDER BY native,char_length(route),route
            ), gaps AS (
                SELECT m.provider_competition_id,min(f.kickoff_at) AS first,
-                      bool_or(f.kickoff_at>=statement_timestamp() AND f.status='SCHEDULED')
-                          AS upcoming
+                      bool_or(f.kickoff_at>=date_trunc('day',statement_timestamp(),'UTC')
+                              AND f.status IN ('SCHEDULED','LIVE','HALF_TIME','INTERRUPTED',
+                                               'SUSPENDED','POSTPONED')) AS upcoming
                FROM mapped m JOIN football.product_fixtures f USING (competition_id)
-               WHERE f.identity_status='VERIFIED'
-                 AND NOT EXISTS (
+               WHERE NOT EXISTS (
                      SELECT 1 FROM football.match_provider_mappings b
                      JOIN provider p ON p.id=b.provider_id
                      WHERE b.match_id=f.fixture_id AND b.valid_to IS NULL)
@@ -1233,7 +1294,9 @@ def _catalog_discovery_targets(sync: OperationalProviderSync) -> list[_Target]:
                GROUP BY 1 HAVING count(*)=1
            )
            SELECT n.route,routes.native,min(f.kickoff_at),
-                  bool_or(f.kickoff_at>=statement_timestamp() AND f.status='SCHEDULED')
+                  bool_or(f.kickoff_at>=date_trunc('day',statement_timestamp(),'UTC')
+                          AND f.status IN ('SCHEDULED','LIVE','HALF_TIME','INTERRUPTED',
+                                           'SUSPENDED','POSTPONED'))
            FROM named n JOIN football.product_provider_refresh_state catalog
              ON catalog.provider_code=%s
             AND catalog.resource_name='competition-catalog-route:'||n.route
@@ -1242,7 +1305,10 @@ def _catalog_discovery_targets(sync: OperationalProviderSync) -> list[_Target]:
            LEFT JOIN football.product_provider_refresh_state results
              ON results.provider_code=catalog.provider_code
             AND results.resource_name='competition-results:'||n.route
-           WHERE f.identity_status='VERIFIED'
+           WHERE NOT EXISTS (
+               SELECT 1 FROM football.fixture_identity_resolutions r
+               WHERE r.member_fixture_id=f.fixture_id AND r.active
+                 AND r.representative_fixture_id<>f.fixture_id)
            GROUP BY n.route,routes.native
            ORDER BY min(results.last_attempt_at) NULLS FIRST,min(f.kickoff_at),n.route""",
         (PROVIDER, PROVIDER, PROVIDER),

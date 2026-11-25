@@ -256,6 +256,22 @@ def _embedded_feed(page: str, name: str) -> str:
     return str(matches[0][1])
 
 
+def embedded_soccerway_schedule(raw: bytes) -> tuple[str, bool] | None:
+    """Read the schedule embedded in a retained page and check its advertised count."""
+    try:
+        page = raw.decode("utf-8")
+        feed = _embedded_feed(page, "fixtures")
+        expected = _stated_count(page, "fixtures")
+        count = len(set(_match_ids(feed)))
+        if count:
+            _header(feed)
+    except ValueError:
+        return None
+    if expected is None or count > expected:
+        return None
+    return feed, count == expected
+
+
 def _cells(feed: str) -> list[list[tuple[str, str]]]:
     # A results page's embedded feed closes with an empty record ("¬~~").
     return _feed_cells(feed.removesuffix("~"))

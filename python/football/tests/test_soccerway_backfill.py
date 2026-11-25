@@ -108,7 +108,12 @@ def test_retained_repair_rechecks_routes_and_drains_later_batches(
         }
 
     def targets(_sync: OperationalProviderSync) -> list[soccerway_recovery._Target]:
-        return [soccerway_recovery._Target(route, route, None) for route in remaining]
+        routes = list(remaining)
+        if "old-route" in remaining:
+            # A large network pass must not spend the budget before the next
+            # retained batch gets a turn.
+            routes.extend(f"network-route-{index}" for index in range(10))
+        return [soccerway_recovery._Target(route, route, None) for route in routes]
 
     def read(
         run: Any, targets: list[soccerway_recovery._Target], *_args: object, **_kwargs: object

@@ -776,10 +776,15 @@ def test_backfill_resumes_catalog_archives_before_competition_admission(
     assert resumed.competition_requests == [archived]
 
 
+@pytest.mark.parametrize("mode", ["direct", "retained", "provisional"])
 def test_backfill_discovers_a_scheduled_fixture_without_any_missing_final(
-    connection: psycopg.Connection[Any], tmp_path: Path
+    connection: psycopg.Connection[Any], tmp_path: Path, mode: str
 ) -> None:
-    from football.product.soccerway_recovery import backfill_soccerway_history
+    from football.product.operational_support import SyncCounts
+    from football.product.soccerway_recovery import (
+        backfill_soccerway_history,
+        repair_soccerway_mappings,
+    )
 
     now = datetime.now(UTC)
     fixtures = _seed(connection, tmp_path, now)
@@ -793,18 +798,38 @@ def test_backfill_discovers_a_scheduled_fixture_without_any_missing_final(
     recover_soccerway_results(sync, FakeClient(now, rows[1:]), limit=8)
     kickoff = (now + timedelta(days=3)).replace(microsecond=0)
     connection.execute(
-        """UPDATE football.product_fixtures SET status='SCHEDULED',kickoff_at=%s,
-                  home_score=NULL,away_score=NULL WHERE fixture_id=%s""",
-        (kickoff, fixtures[0]),
+        """UPDATE football.product_fixtures
+           SET status='SCHEDULED',kickoff_at=%s,identity_status=%s,home_score=NULL,away_score=NULL
+           WHERE fixture_id=%s""",
+        (kickoff, "PROVISIONAL" if mode == "provisional" else "VERIFIED", fixtures[0]),
     )
+    # Existing trusted identities use the production kickoff tolerance.
+    feed = _feed([(*rows[0][:3], kickoff + timedelta(minutes=20), 0, 0)])
+    scheduled = feed.replace("¬AB÷3¬CR÷3¬AC÷3", "¬AB÷1¬CR÷1¬AC÷1")
+    retained = None
+    if mode == "retained":
+        raw = (
+            f"<script>cjs.initialFeeds['fixtures'] = {{ data: `{scheduled}`, "
+            "allEventsCount: 1, };</script>"
+        ).encode()
+        retained = sync._record_response(
+            f"competition-results:{ROUTE}:0",
+            SoccerwayResponse(
+                f"https://www.soccerway.com/{ROUTE}/results/",
+                now,
+                hashlib.sha256(raw).hexdigest(),
+                raw,
+                "text/html",
+                (),
+            ),
+        )
     connection.commit()
+    fixture_requests: list[str] = []
 
     class ScheduleClient(FakeClient):
         def competition_fixtures(self, route: str) -> list[SoccerwayResponse]:
             assert route == ROUTE
-            # Existing trusted identities use the production kickoff tolerance.
-            feed = _feed([(*rows[0][:3], kickoff + timedelta(minutes=20), 0, 0)])
-            scheduled = feed.replace("¬AB÷3¬CR÷3¬AC÷3", "¬AB÷1¬CR÷1¬AC÷1")
+            fixture_requests.append(route)
             return [_response(route + "/fixtures", scheduled)]
 
     client = ScheduleClient(now, [])
@@ -812,16 +837,54 @@ def test_backfill_discovers_a_scheduled_fixture_without_any_missing_final(
         sync, client, max_requests=1, clock=lambda: 0.0, sleep=lambda _: None
     )
 
-    assert summary["ended"] == "REQUEST_BUDGET"
+    if retained is None:
+        assert summary["ended"] == "REQUEST_BUDGET"
+    assert fixture_requests == ([] if retained is not None else [ROUTE])
     assert client.competition_requests == []
-    assert connection.execute(
+    binding = connection.execute(
         """SELECT f.status,f.home_score,f.away_score,m.provider_match_id
            FROM football.product_fixtures f
            JOIN football.match_provider_mappings m ON m.match_id=f.fixture_id
            JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
            WHERE f.fixture_id=%s AND m.valid_to IS NULL""",
         (fixtures[0],),
-    ).fetchall() == [("SCHEDULED", None, None, rows[0][0])]
+    ).fetchall()
+    assert binding == ([] if mode == "provisional" else [("SCHEDULED", None, None, rows[0][0])])
+    if retained is not None:
+        assert connection.execute(
+            """SELECT DISTINCT source_snapshot_id
+               FROM football.product_provider_fixture_observations
+               WHERE provider_code='soccerway' AND provider_match_id=%s
+                 AND canonical_status='SCHEDULED'""",
+            (rows[0][0],),
+        ).fetchall() == [(retained,)]
+    if mode == "provisional":
+        assert connection.execute(
+            """SELECT canonical_fixture_id FROM football.product_provider_fixture_observations
+               WHERE provider_code='soccerway' AND provider_match_id=%s""",
+            (rows[0][0],),
+        ).fetchall() == [(None,)]
+        connection.execute(
+            """UPDATE football.product_fixtures
+               SET identity_status='VERIFIED',updated_at=clock_timestamp() WHERE fixture_id=%s""",
+            (fixtures[0],),
+        )
+        connection.execute(
+            """UPDATE football.product_provider_competition_alignments
+               SET evidence='{"refused":1}',checked_at=clock_timestamp()
+               WHERE provider_code='soccerway' AND provider_competition_id='TstLg001'"""
+        )
+        connection.commit()
+        resumed = OperationalProviderSync(
+            connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
+        )
+        assert repair_soccerway_mappings(resumed, SyncCounts())["applied"] == 1
+        assert connection.execute(
+            """SELECT evidence->'season_calendar_rechecked'
+               FROM football.product_provider_competition_alignments
+               WHERE provider_code='soccerway' AND provider_competition_id='TstLg001'"""
+        ).fetchone() == (True,)
+        assert repair_soccerway_mappings(resumed, SyncCounts())["applied"] == 0
 
 
 class LiveClient(FakeClient):

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "soccerway-fixture-discovery-509",
+      "handler": "result-recovery-drain@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify downstream result recovery after expanded Soccerway fixture discovery.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261122160000", "20261125000459"],
+      "depends_on": ["soccerway-season-identity-509"],
+      "issues": [509]
+    }
+  ]
+}
