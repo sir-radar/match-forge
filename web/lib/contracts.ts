@@ -1143,6 +1143,7 @@ export type LiveProvider = {
   live_snapshots: LiveSnapshotMetrics | null;
   // Soccerway live sessions (#505); null for other providers or with no session in the window.
   live_sessions: LiveSessionMetrics | null;
+  fixture_discovery?: Record<string, number> | null;
   // Live states the cross-provider resolver held from this provider (#505); null when it observes nothing.
   discrepancies: { open: number; score_conflicts: number; contradicted_finals: number; last_detected_at: string | null } | null;
 };
@@ -1213,6 +1214,8 @@ function parseLiveProvider(value: unknown): LiveProvider {
       change_lag_p50_seconds: optionalCount(live.change_lag_p50_seconds, "sessions.change_lag_p50_seconds"),
       change_lag_p95_seconds: optionalCount(live.change_lag_p95_seconds, "sessions.change_lag_p95_seconds"),
     }), "live_sessions"),
+    fixture_discovery: item.fixture_discovery === null || item.fixture_discovery === undefined
+      ? null : countRecord(item.fixture_discovery, "fixture discovery"),
     discrepancies: nullableObject(item.discrepancies, (held) => ({
       open: integer(held.open, "discrepancies.open", 0), score_conflicts: integer(held.score_conflicts, "discrepancies.score_conflicts", 0),
       contradicted_finals: integer(held.contradicted_finals, "discrepancies.contradicted_finals", 0),

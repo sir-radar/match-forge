@@ -723,6 +723,17 @@ that native ID in the same session. Competing native IDs stay unbound and
 appear in Resolution Center. The Live Sync session shows the number of
 unmapped fixtures checked and new mappings.
 
+Live discovery records the last fixture attempt, its retained listing and any
+verified candidate IDs. An unresolved fixture can retry after the four-minute
+feed retention window. A kickoff change makes it eligible sooner, and completed
+bindings follow the normal live polling path. Live Sync shows the latest
+attempt outcomes by reason for its monitoring window. Resolution Center →
+Fixtures → Soccerway discovery shows the individual attempt, source snapshot,
+and retry time. If historical replay reaches a proven fixture and the qualified
+history guard refuses it, the same diagnostics keep the candidate and snapshot
+with the collision reason. The guard continues to block the write until identity
+reconciliation establishes which fixture owns the result.
+
 #### Cross-provider live resolution
 
 Every provider's rows go through the same observation owner: identity

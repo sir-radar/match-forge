@@ -48,6 +48,7 @@ from football.product.schedule_corroboration import (
     corroborate_competition,
     record_alignment,
 )
+from football.product.soccerway_discovery import ALIGNMENT_RETRY
 from football.providers.base import ProviderFetchError
 from football.providers.pitchapi import PitchApiFixture
 from football.providers.soccerway import (
@@ -68,7 +69,7 @@ COMPETITIONS_PER_RUN = 6
 # a week-old one rarely; a competition is read again twice a day while it holds
 # missing finals.
 COMPETITION_REFRESH = timedelta(hours=12)
-UNALIGNED_REFRESH = timedelta(days=3)
+UNALIGNED_REFRESH = ALIGNMENT_RETRY
 FAILURE_BACKOFF = (timedelta(minutes=30), timedelta(hours=6))
 # Historical backfill (SOCCERWAY_BACKFILL, #505) works through its backlog
 # continuously: a run keeps reading until no target is due, its time budget ends

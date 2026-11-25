@@ -81,6 +81,11 @@ SELECT COALESCE(jsonb_agg(jsonb_build_object(
       FROM football.product_sync_runs s
       WHERE s.sync_type = 'SOCCERWAY_LIVE' AND s.requested_at >= since.at
         AND jsonb_typeof(s.summary) = 'object' AND s.summary ? 'change_requests') END,
+  'fixture_discovery', CASE WHEN p.provider_code = 'soccerway' THEN (
+      SELECT COALESCE(jsonb_object_agg(attempts.reason, attempts.count), '{}'::jsonb) FROM (
+        SELECT d.reason, count(*) FROM football.product_soccerway_fixture_discovery d
+        WHERE d.last_attempt_at >= since.at GROUP BY d.reason
+      ) attempts) END,
   'discrepancies', CASE WHEN p.observes THEN (SELECT jsonb_build_object(
         'open', count(*) FILTER (WHERE d.resolved_at IS NULL),
         'score_conflicts', count(*) FILTER (WHERE d.kind = 'SCORE_CONFLICT' AND d.detected_at >= since.at),

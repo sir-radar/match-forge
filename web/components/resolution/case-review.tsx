@@ -65,6 +65,12 @@ function Facts({ detail }: { detail: CaseDetail }) {
   const sameEvent = detail.same_event as Record<string, unknown> | null | undefined;
   return <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[max-content_1fr]">
     <dt className="mf-muted">Status</dt><dd>{plainLabel(detail.status)}</dd>
+    {detail.case_key.startsWith("fixture_discovery:") && <>
+      <dt className="mf-muted">Last attempt</dt><dd>{typeof detail.last_attempt_at === "string" ? associationTime(detail.last_attempt_at) : "Unavailable"}</dd>
+      <dt className="mf-muted">Next eligible retry</dt><dd>{typeof detail.next_attempt_at === "string" ? associationTime(detail.next_attempt_at) : "None scheduled"}</dd>
+      <dt className="mf-muted">Retained source snapshot</dt><dd className="break-all">{typeof detail.source_snapshot_id === "string" ? detail.source_snapshot_id : "Unavailable"}</dd>
+      <dt className="mf-muted">Candidate Soccerway IDs</dt><dd>{Array.isArray(detail.candidate_provider_match_ids) && detail.candidate_provider_match_ids.length ? detail.candidate_provider_match_ids.join(", ") : "None verified"}</dd>
+    </>}
     {source && <>
       <dt className="mf-muted">Source fixture</dt><dd>{String(source.home_team_text)} vs {String(source.away_team_text)} · {String(source.competition_text)} · {String(source.prediction_date)}</dd>
       <dt className="mf-muted">Refresh</dt><dd>{associationRefresh(source.refresh_pending === true, detail.status === "NOT_EVALUATED" ? null : externalBasis(detail))}</dd>

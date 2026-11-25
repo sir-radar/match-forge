@@ -45,6 +45,7 @@ from uuid import UUID
 from psycopg import Connection, Error
 
 from football.product.operational_support import SyncCounts
+from football.product.soccerway_discovery import record_discovery
 from football.product.soccerway_recovery import register_soccerway_routes
 from football.providers.base import ProviderFetchError
 from football.providers.pitchapi import PitchApiFixture
@@ -236,7 +237,7 @@ class _Session:
     polled: dict[str, LiveTarget] = field(default_factory=dict)
     matches: dict[str, LiveMatch] = field(default_factory=dict)
     listed: dict[date, SoccerwayResponse] = field(default_factory=dict)
-    discovered: dict[UUID, datetime] = field(default_factory=dict)
+    discovered: set[UUID] = field(default_factory=set)
     # Matches whose listing row is offered with the next change poll.
     unobserved: set[str] = field(default_factory=set)
     # Matches whose newest state was not retained (held final, rejected, failed).
@@ -351,7 +352,10 @@ def _unmapped_live_fixtures(
     rows = connection.execute(
         """SELECT f.fixture_id,f.kickoff_at
            FROM football.product_fixtures f
+           LEFT JOIN football.product_soccerway_fixture_discovery d USING (fixture_id)
            WHERE f.identity_status='VERIFIED' AND f.status=ANY(%(open)s)
+             AND (d.next_attempt_at IS NULL OR d.next_attempt_at<=%(now)s
+                  OR d.kickoff_at<>f.kickoff_at OR d.reason='CANONICAL_HISTORY_COLLISION')
              AND f.kickoff_at BETWEEN %(in_play_earliest)s AND %(latest)s
              AND (f.kickoff_at>=%(earliest)s OR f.status=ANY(%(in_play)s))
              AND NOT EXISTS (
@@ -365,6 +369,7 @@ def _unmapped_live_fixtures(
                  WHERE m.match_id=f.fixture_id AND m.valid_to IS NULL)""",
         {
             "open": list(_OPEN),
+            "now": now,
             "in_play": list(_IN_PLAY),
             "earliest": now - LIVE_WINDOW_AFTER_KICKOFF,
             "in_play_earliest": now - IN_PLAY_LIMIT_AFTER_KICKOFF,
@@ -382,21 +387,37 @@ def _discover_live_fixtures(session: _Session, now: datetime) -> None:
         day = kickoff.astimezone(UTC).date()
         if session.dates is not None and not session.dates[0] <= day <= session.dates[1]:
             continue
-        if session.discovered.get(fixture_id, since) <= since:
-            by_day[day][fixture_id] = kickoff
+        by_day[day][fixture_id] = kickoff
     for day, fixtures in sorted(by_day.items()):
         response = session.listed.get(day)
         if response is None or response.fetched_at < since:
             response = _read_live_listing(session, day)
-        if response is None:
-            continue
-        if _bind_live_listings(session, day, response, fixtures):
-            session.discovered.update(dict.fromkeys(fixtures, now))
-            session.counts.discovery_candidates = len(session.discovered)
+        reason = (
+            "LISTING_UNAVAILABLE"
+            if response is None
+            else None
+            if _bind_live_listings(session, day, response, fixtures, now)
+            else "LISTING_PROCESSING_FAILED"
+        )
+        if reason is not None:
+            with session.sync.connection.transaction():
+                record_discovery(
+                    session.sync.connection,
+                    now,
+                    [(fixture, kickoff, reason, []) for fixture, kickoff in fixtures.items()],
+                    None,
+                    CHANGE_FEED_RETENTION,
+                )
+        session.discovered.update(fixtures)
+        session.counts.discovery_candidates = len(session.discovered)
 
 
 def _bind_live_listings(
-    session: _Session, day: date, response: SoccerwayResponse, fixtures: dict[UUID, datetime]
+    session: _Session,
+    day: date,
+    response: SoccerwayResponse,
+    fixtures: dict[UUID, datetime],
+    now: datetime,
 ) -> bool:
     """Bind unique, verified identities while the original listing is still available."""
     sync = session.sync
@@ -409,8 +430,6 @@ def _bind_live_listings(
             abs(row.kickoff_at - kickoff) <= sync.kickoff_tolerance for kickoff in fixtures.values()
         )
     ]
-    if not near:
-        return True
     try:
         with sync.connection.transaction():
             acquire_locks(sync.connection, (IDENTITY_ADMISSION_LOCK,))
@@ -425,12 +444,39 @@ def _bind_live_listings(
                 elif fixture_id in unbound:
                     candidates[fixture_id].append(row)
             bound = _commit_listing_bindings(sync, snapshot, candidates)
+            diagnostics = [
+                _listing_diagnostic(
+                    fixture,
+                    fixtures[fixture],
+                    near,
+                    candidates.get(fixture, []),
+                    sync.kickoff_tolerance,
+                )
+                for fixture in unbound
+            ]
+            record_discovery(sync.connection, now, diagnostics, snapshot, CHANGE_FEED_RETENTION)
         session.counts.newly_mapped += bound
     except (Error, ValueError) as failure:
         sync.connection.rollback()
         session.counts.errors["discovery"] = str(failure).splitlines()[0][:300]
         return False
     return True
+
+
+def _listing_diagnostic(
+    fixture: UUID,
+    kickoff: datetime,
+    rows: list[PitchApiFixture],
+    verified: list[PitchApiFixture],
+    tolerance: timedelta,
+) -> tuple[UUID, datetime, str, list[str]]:
+    if verified:
+        reason = "MAPPED" if len(verified) == 1 else "AMBIGUOUS_NATIVE_IDS"
+    elif any(abs(row.kickoff_at - kickoff) <= tolerance for row in rows):
+        reason = "NO_VERIFIED_CANDIDATE"
+    else:
+        reason = "NO_CANDIDATE_IN_LISTING_WINDOW"
+    return fixture, kickoff, reason, sorted({row.provider_match_id for row in verified})
 
 
 def _still_unmapped(session: _Session, fixtures: dict[UUID, datetime]) -> set[UUID]:

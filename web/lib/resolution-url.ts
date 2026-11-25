@@ -33,6 +33,7 @@ export const CLOSED_STATUSES: ReadonlySet<string> = new Set(["VERIFIED", "RESOLV
 
 export const KIND_OPTIONS: Partial<Record<ResolutionView, { value: string; label: string }[]>> = {
   identity: [{ value: "team", label: "Teams" }, { value: "competition", label: "Competitions" }, { value: "provider_competition", label: "Unmapped provider competitions" }],
+  fixtures: [{ value: "fixture_discovery", label: "Soccerway discovery" }],
   missing: [{ value: "resource", label: "Source files" }, { value: "dataset", label: "Datasets" }],
   history: [{ value: "team", label: "Teams" }, { value: "competition", label: "Competitions" }, { value: "fixture", label: "Fixtures" }, { value: "result_review", label: "Disputed results" }],
 };

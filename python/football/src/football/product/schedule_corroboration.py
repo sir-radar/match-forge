@@ -29,7 +29,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -40,6 +40,8 @@ from football.product.domain import normalize_team_name
 from football.product.fixture_schedule import SCHEDULE_REVISION
 from football.product.identity_admission import SCHEDULE_CORROBORATION, admit_provider_mappings
 from football.product.operational_identity import REVISED_KICKOFF_WINDOW
+from football.product.operational_support import IDENTITY_CONFLICT
+from football.product.soccerway_discovery import ALIGNMENT_RETRY, record_discovery
 from football.providers.pitchapi import PitchApiFixture
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 
@@ -446,6 +448,23 @@ def _apply_alignment(
             refused += 1
             reason = "CORROBORATION_REFUSED: " + (str(error).splitlines() or [""])[0][:200]
             counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1
+            if sync.provider_code == "soccerway" and IDENTITY_CONFLICT in str(error):
+                with connection.transaction():
+                    record_discovery(
+                        connection,
+                        datetime.now(UTC),
+                        [
+                            (
+                                fixture.fixture_id,
+                                fixture.kickoff,
+                                "CANONICAL_HISTORY_COLLISION",
+                                [row.provider_match_id],
+                            )
+                        ],
+                        snapshot,
+                        ALIGNMENT_RETRY,
+                    )
+
     connection.commit()
     moved = _move_rescheduled(sync, observed, rows, alignment, trusted, counts, bounds=bounds)
     return {

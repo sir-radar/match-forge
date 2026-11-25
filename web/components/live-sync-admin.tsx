@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { LiveProvider, LiveSyncProviders, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
+import { hrefFor, plainLabel } from "@/lib/resolution-url";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
 import { useSyncAdminState } from "@/hooks/use-sync-admin";
 import { LiveUpdateStatus } from "@/components/live-update-status";
@@ -126,6 +127,15 @@ function ProviderCard({ provider, enabled: on, livePolling }: { provider: LivePr
       {provider.provider === "soccerway" && <Metric term="Live sessions" value={liveSessions(provider)} />}
       {provider.discrepancies && <Metric term="Live states held for review" value={discrepancies(provider)} />}
     </dl>
+    {provider.fixture_discovery && <details className="p-3">
+      <summary className="cursor-pointer">Soccerway fixture discovery</summary>
+      {Object.keys(provider.fixture_discovery).length === 0 ? <p className="mt-2 text-sm">No discovery attempts in this window.</p> :
+        <ul className="mt-2 text-sm">
+          {Object.entries(provider.fixture_discovery).map(([reason, count]) =>
+            <li key={reason}>{plainLabel(reason)} · {countLabel(count)}</li>)}
+        </ul>}
+      <Link className="underline" href={hrefFor({ tab: "fixtures", provider: "soccerway", kind: "fixture_discovery" })}>Open Soccerway fixture diagnostics</Link>
+    </details>}
     {recovery.length > 0 && <details className="p-3"><summary className="cursor-pointer">Open result recovery · {plural(recovery.reduce((sum, [, count]) => sum + count, 0), "fixture")}</summary>
       <ul className="mt-2 text-sm">{recovery.map(([outcome, count]) => <li key={outcome}>{RECOVERY_OUTCOME_LABELS[outcome] ?? outcome}: {count.toLocaleString("en-GB")}</li>)}</ul>
     </details>}
