@@ -288,6 +288,8 @@ def run_soccerway_live(
             # The feed may have dropped a change while it was unreachable.
             counts.listing_rereads += 1
             session.listed.clear()
+            session.matches.clear()
+            session.unobserved.clear()
             session.last_change_at = None
             _read_listings(session)
         _poll_changes(session, clock())
@@ -300,12 +302,11 @@ def run_soccerway_live(
             break
         sleep(interval)
     counts.session_seconds = (clock() - start).total_seconds()
-    return {
-        **counts.to_dict(),
-        "remaining_fixtures": len(
-            session.polled.keys() & (session.unobserved | session.unretained)
-        ),
-    }
+    polled = session.polled.keys()
+    remaining = (polled - session.matches.keys()) | (
+        polled & (session.unobserved | session.unretained)
+    )
+    return {**counts.to_dict(), "remaining_fixtures": len(remaining)}
 
 
 def _retarget(session: _Session, now: datetime) -> bool:
@@ -337,13 +338,16 @@ def _retarget(session: _Session, now: datetime) -> bool:
     for match in new - set(session.matches):
         # A newly mapped match the earlier listing did not name: read its day again.
         session.listed.pop(polled[match].kickoff_at.astimezone(UTC).date(), None)
-    _read_listings(session)
+    listing_failed = _read_listings(session)
     session.unobserved |= new & set(session.matches)
-    if not any(match in session.matches for match in polled):
+    if any(match in session.matches for match in polled):
+        return True
+    if listing_failed:
+        counts.ended = "LISTING_UNAVAILABLE"
+    else:
         counts.errors["listing"] = "SOCCERWAY_LIVE_TARGETS_NOT_LISTED"
         counts.ended = "TARGETS_NOT_LISTED"
-        return False
-    return True
+    return False
 
 
 def _unmapped_live_fixtures(
@@ -533,11 +537,13 @@ def _read_live_listing(session: _Session, day: date) -> SoccerwayResponse | None
     return response
 
 
-def _read_listings(session: _Session) -> None:
-    """Read each target day's listing not yet read; its rows wait for the next change poll."""
+def _read_listings(session: _Session) -> bool:
+    """Read missing listings and report whether any request failed."""
+    failures = session.counts.failed_requests
     days = {t.kickoff_at.astimezone(UTC).date() for t in session.polled.values()}
     for day in sorted(days - session.listed.keys()):
         _read_live_listing(session, day)
+    return session.counts.failed_requests > failures
 
 
 def _poll_changes(session: _Session, now: datetime) -> None:

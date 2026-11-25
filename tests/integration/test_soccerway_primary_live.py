@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import threading
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -246,6 +247,60 @@ def test_session_rereads_the_listing_after_a_feed_gap_and_ends_after_repeated_fa
     assert summary["listing_requests"] == 1 + summary["listing_rereads"]
     assert summary["change_requests"] == 2 and summary["failed_requests"] == 13
     assert summary["ended"] == "SOCCERWAY_LIVE_FAILING"
+    assert _canonical(connection, target) == ("LIVE", 0, 0)
+
+
+def test_failed_soccerway_listing_preserves_the_transport_error(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    sync, _, _, _, _ = live_fixture(connection, tmp_path, now)
+
+    class Unavailable(LiveClient):
+        def matches_by_date(self, day: date) -> SoccerwayResponse:
+            raise ProviderFetchError("provider response body deadline exceeded")
+
+    clock = FakeClock(now)
+    summary = run_soccerway_live(sync, Unavailable(now, []), clock=clock, sleep=clock.sleep)
+
+    assert summary["ended"] == "LISTING_UNAVAILABLE"
+    assert summary["errors"] == {"listing": "provider response body deadline exceeded"}
+    assert summary["change_requests"] == 0
+    assert summary["remaining_fixtures"] == 1
+
+
+def test_soccerway_change_feed_cannot_confirm_a_score_after_failed_listing_refresh(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    sync, target, match, kickoff, rows = live_fixture(connection, tmp_path, now)
+    clock = FakeClock(now)
+
+    class InterruptedFeed(LiveClient):
+        def matches_by_date(self, day: date) -> SoccerwayResponse:
+            if self.listing_requests:
+                raise ProviderFetchError("listing unavailable")
+            return super().matches_by_date(day)
+
+        def live_changes(self) -> SoccerwayResponse:
+            if now < clock() <= now + timedelta(minutes=4):
+                raise ProviderFetchError("change feed unavailable")
+            return replace(super().live_changes(), fetched_at=clock())
+
+    client = InterruptedFeed(now, [(match, rows[0][1], rows[0][2], kickoff, 0, 0)])
+    summary = run_soccerway_live(
+        sync,
+        client,
+        seconds=360,
+        poll_interval=60,
+        retarget_every=timedelta(hours=1),
+        clock=clock,
+        sleep=clock.sleep,
+    )
+
+    assert summary["listing_rereads"] == 1 and summary["change_requests"] == 3
+    assert summary["confirmed_states"] == 0
+    assert summary["remaining_fixtures"] == 1
     assert _canonical(connection, target) == ("LIVE", 0, 0)
 
 

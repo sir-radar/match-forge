@@ -734,6 +734,11 @@ history guard refuses it, the same diagnostics keep the candidate and snapshot
 with the collision reason. The guard continues to block the write until identity
 reconciliation establishes which fixture owns the result.
 
+A failed listing request ends an uncovered live session as
+`LISTING_UNAVAILABLE` and preserves the acquisition error. A session that loses
+more changes than the feed retains discards its merged listing. Soccerway can
+refresh a fixture's score freshness again after a listing supplies a new base.
+
 #### Cross-provider live resolution
 
 Every provider's rows go through the same observation owner: identity
