@@ -843,7 +843,7 @@ Completion comes only from the command's run ledger
 | Another process holds the ledger's advisory lock | `WAITING_FOR_EXECUTOR`, rechecked every 5 minutes; that executor is followed, never doubled |
 | Job gone without an exit record (crash, kill, reboot) or with a nonzero exit | Retry with backoff, then relaunch; the ledger resumes at its first unfinished stage |
 | Job older than the handler's limit | Stopped and retried |
-| Ledger run `COMPLETED` | Verified: every stage of the programme `COMPLETED`, an after-inventory, and for a drain a final recovery pass that selected no date; else `BLOCKED` |
+| Ledger run `COMPLETED` | Verified: every stage of the programme `COMPLETED`, an after-inventory, and for a drain a final recovery pass that selected no date and reported no provider errors; else `BLOCKED` |
 
 Verification writes `operation-evidence/<operation>/ledger-report.json` and the
 before/after gap counts (`measurements`) into the checkpoint. The jobs run

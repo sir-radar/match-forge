@@ -226,6 +226,33 @@ def test_a_result_recovery_drain_runs_once_per_kind_and_resumes_until_drained(
     assert recovery._run(connection) is None
 
 
+def test_zero_selected_dates_with_a_provider_error_does_not_drain(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    programme = recovery.result_recovery_drain("OPERATION_SOCCERWAY_RECOVERY_509")
+    recorded = _Owners()
+    owners = recorded.bind()
+    providers = {"soccerway": {"selected_dates": 0}, "fotmob": {"selected_dates": 0}}
+    owners.recover_pass = lambda _connection: {
+        "providers": providers,
+        "errors": {"soccerway": "provider outage"},
+    }
+
+    with pytest.raises(RuntimeError, match="soccerway"):
+        recovery.recover(connection, owners, tmp_path, execute=True, programme=programme)
+    failed = recovery._run(connection, programme.kind)
+    assert failed is not None and failed["status"] == "FAILED"
+    assert failed["stages"]["INVENTORY_BEFORE"]["status"] == "COMPLETED"
+    assert failed["stages"]["RESULT_RECOVERY"]["status"] == "FAILED"
+    assert recorded.calls == []
+
+    owners.recover_pass = lambda _connection: {"providers": providers, "errors": {}}
+    done = recovery.recover(connection, owners, tmp_path, execute=True, programme=programme)
+    assert done["run_id"] == str(failed["run_id"])
+    assert done["report"]["stages"]["RESULT_RECOVERY"]["summary"]["drained"] is True
+    assert recorded.calls == ["settle"]
+
+
 @pytest.mark.parametrize("kind", ["", "lower", recovery.KIND, "A" * 101])
 def test_a_drain_needs_its_own_valid_kind(kind: str) -> None:
     with pytest.raises(ValueError, match="kind"):
