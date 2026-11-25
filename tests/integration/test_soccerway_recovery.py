@@ -762,6 +762,12 @@ def test_upcoming_daily_listing_binds_a_verified_fixture_within_the_backfill_bud
         "UPDATE football.product_fixtures SET kickoff_at=%s WHERE fixture_id=%s",
         (kickoff, target),
     )
+    # The teams and competition are trusted, but this evidence carries no
+    # current competition route to fetch before the daily listing.
+    connection.execute(
+        """DELETE FROM football.product_provider_refresh_state
+           WHERE provider_code='soccerway' AND resource_name LIKE 'competition-route:TstLg001:%'"""
+    )
     connection.commit()
     home, away, _, _, _ = schedule[-1]
 

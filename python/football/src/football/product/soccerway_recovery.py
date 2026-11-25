@@ -1109,21 +1109,20 @@ def _read_within_budget(
             run, max_requests, deadline, clock(), yield_to_manual, attempted
         )
 
+    for target in (item for item in targets if item.upcoming):
+        if spent():
+            return competitions
+        read = _paced_read(run, target.route, clock, sleep, fixtures=True)
+        if read is not None:
+            competitions[target.route] = read
     if run.bounds is None and not run.listings and not spent():
         _read_upcoming_listings(run, spent, clock, sleep)
-    pending = [(target, True) for target in targets if target.upcoming]
-    pending.extend((target, False) for target in targets)
-    for target, fixtures in pending:
+    for target in targets:
         if spent():
             break
         if yield_to_manual or run.bounds is not None:
             run.sync.progress(f"Reading Soccerway seasons ({run.counts.fetched} fixtures acquired)")
-        if fixtures:
-            read = _paced_read(run, target.route, clock, sleep, fixtures=True)
-            if read is not None:
-                competitions[target.route] = read
-        else:
-            _read_target(run, target, competitions, clock, sleep, spent)
+        _read_target(run, target, competitions, clock, sleep, spent)
     return competitions
 
 
