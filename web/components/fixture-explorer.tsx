@@ -32,7 +32,11 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
   const onFixtureChange = useCallback((event: ProductEvent) => {
     setChanges((current) => ({ ...current, [event.entity_id]: countChanges(current[event.entity_id], event.invalidates) }));
   }, []);
-  const fixtures = useFixtureDay(date, onFixtureChange);
+  const onSnapshotRecovery = useCallback(() => {
+    if (expanded === null) return;
+    setChanges((current) => ({ ...current, [expanded]: countChanges(current[expanded], ["live", "context", "interpretation"]) }));
+  }, [expanded]);
+  const fixtures = useFixtureDay(date, onFixtureChange, onSnapshotRecovery);
   const now = useMinuteClock();
   const groups = useMemo(() => filterFixtureGroups(fixtures.data ?? [], filters), [fixtures.data, filters]);
   const statusGroups = useMemo(() => filterFixtureGroups(fixtures.data ?? [], { ...filters, status: "ALL" }), [fixtures.data, filters]);

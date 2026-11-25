@@ -33,18 +33,18 @@ async function flush(ms = 0) { await act(async () => { await vi.advanceTimersByT
 async function settle() { await flush(1); await flush(1); }
 
 describe("useFixtureDay", () => {
-  beforeEach(() => { vi.useFakeTimers(); fixtureDay.mockReset(); FakeSource.instances = []; });
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-15T15:39:05Z")); fixtureDay.mockReset(); FakeSource.instances = []; });
   // The tab's manager is shared: unmount and let its pending reconnect run.
   afterEach(async () => { cleanup(); await vi.runOnlyPendingTimersAsync(); vi.useRealTimers(); });
 
   it("subscribes from the snapshot checkpoint and reloads only the changed fixture", async () => {
-    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 1), fixture("f2", 1)]));
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 1), fixture("f2", 1, { status: "FINISHED" })]));
     const { result, unmount } = renderHook(() => useFixtureDay("2026-11-15"));
     await settle();
     expect(fixtureDay).toHaveBeenCalledTimes(1);
     const source = FakeSource.instances.at(-1)!;
     expect(decodeURIComponent(source.url)).toBe("/api/events?scopes=fixtures:2026-11-15&checkpoint=v1;fixtures:2026-11-15=4");
-    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 2, { home_score: 1 })]));
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 2, { status: "FINISHED", home_score: 1 })]));
     const duplicate = change(5, 2);
     source.emit("change", duplicate);
     source.emit("change", duplicate);
@@ -52,7 +52,7 @@ describe("useFixtureDay", () => {
     expect(fixtureDay).toHaveBeenCalledTimes(2);
     expect(fixtureDay.mock.calls[1][0].get("fixtures")).toBe("f1");
     expect(result.current.data![0].fixtures.map((item) => [item.id, item.home_score])).toEqual([["f1", 1], ["f2", 0]]);
-    // No timer requests data while nothing changes.
+    // Verified finals do not need safety snapshots.
     await flush(10 * 60_000);
     expect(fixtureDay).toHaveBeenCalledTimes(2);
     unmount();
@@ -85,7 +85,7 @@ describe("useFixtureDay", () => {
     await flush(300);
     expect(fixtureDay).toHaveBeenCalledTimes(1);
     expect(result.current.data![0].fixtures[0]).toMatchObject({ stale_after: "2026-11-15T15:40:00Z", freshness: "FRESH" });
-    fixtureDay.mockResolvedValueOnce(day([]));
+    fixtureDay.mockResolvedValueOnce(day([], "v1;fixtures:2026-11-15=6"));
     source.emit("change", change(6, 3, ["kickoff"]));
     await flush(300);
     expect(result.current.data![0].fixtures.map((item) => item.id)).toEqual(["f2"]);
@@ -95,6 +95,58 @@ describe("useFixtureDay", () => {
     expect(fixtureDay).toHaveBeenCalledTimes(3);
     expect(fixtureDay.mock.calls[2][0].get("fixtures")).toBeNull();
     expect(result.current.data![0].fixtures[0].version).toBe(4);
+  });
+
+  it("retries a failed targeted request even when the stream remains open", async () => {
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 1)]));
+    const { result } = renderHook(() => useFixtureDay("2026-11-15"));
+    await settle();
+    const source = FakeSource.instances.at(-1)!;
+    fixtureDay.mockRejectedValueOnce(new Error("Unavailable"));
+    source.emit("change", change(5, 2));
+    await flush(300);
+    expect(result.current.data![0].fixtures[0].home_score).toBe(0);
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 2, { home_score: 1 })]));
+    await flush(2000);
+    expect(fixtureDay.mock.calls[2][0].get("fixtures")).toBe("f1");
+    expect(result.current.data![0].fixtures[0].home_score).toBe(1);
+  });
+
+  it("refreshes the existing snapshot after a persisted page restore", async () => {
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 1)]));
+    const onRecovered = vi.fn();
+    const { result } = renderHook(() => useFixtureDay("2026-11-15", undefined, onRecovered));
+    await settle();
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 2, { home_score: 1 })], "v1;fixtures:2026-11-15=5"));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    await flush(1);
+    expect(fixtureDay.mock.calls[1][0].get("fixtures")).toBeNull();
+    expect(result.current.data![0].fixtures[0].home_score).toBe(1);
+    expect(onRecovered).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a fixture when an older targeted snapshot omits it", async () => {
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 1)]));
+    const { result } = renderHook(() => useFixtureDay("2026-11-15"));
+    await settle();
+    const source = FakeSource.instances.at(-1)!;
+    fixtureDay.mockResolvedValueOnce(day([]));
+    source.emit("change", change(5, 2, ["kickoff"]));
+    await flush(300);
+    expect(result.current.data![0].fixtures).toHaveLength(1);
+    fixtureDay.mockResolvedValueOnce(day([], "v1;fixtures:2026-11-15=5"));
+    await flush(2000);
+    expect(result.current.data).toEqual([]);
+  });
+
+  it("checks active fixtures when there are no events and the connection is unhealthy", async () => {
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 1)]));
+    const { result } = renderHook(() => useFixtureDay("2026-11-15"));
+    await settle();
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 2, { home_score: 1 })]));
+    await flush(37_500);
+    expect(fixtureDay.mock.calls[1][0].get("fixtures")).toBeNull();
+    expect(result.current.data![0].fixtures[0].home_score).toBe(1);
   });
 
   it("switches scope on a date change without receiving the old day", async () => {

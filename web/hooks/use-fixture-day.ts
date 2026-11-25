@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import type { Fixture, FixtureDay, FixtureGroup, ProductEvent } from "@/lib/contracts";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
-import { useLiveScope } from "@/hooks/use-live-events";
+import { useLiveScope, useLiveStatus } from "@/hooks/use-live-events";
+import { checkpointOffset } from "@/lib/live-events";
 
 // One fixture day: an authorized snapshot plus its committed changes. Changes
 // reload only the fixtures they name; freshness changes patch in place. An
@@ -12,6 +13,8 @@ import { useLiveScope } from "@/hooks/use-live-events";
 
 const REFETCH_DELAY = 250;
 const MAX_TARGETED = 100;
+const REQUEST_TIMEOUT = 10_000;
+const MAX_RETRY_DELAY = 30_000;
 
 type DayState = { date: string; groups: FixtureGroup[] | null; checkpoint: string | null; loading: boolean; refreshing: boolean; error: string | null };
 
@@ -42,80 +45,142 @@ export function mergeFixtures(groups: FixtureGroup[], incoming: FixtureGroup[], 
   return result.filter((group) => group.fixtures.length > 0);
 }
 
-function patchFreshness(groups: FixtureGroup[], event: ProductEvent): FixtureGroup[] {
-  const staleAfter = typeof event.payload.stale_after === "string" ? event.payload.stale_after : null;
-  const fetched = typeof event.payload.last_fetched_at === "string" ? event.payload.last_fetched_at : null;
+function patchFreshness(groups: FixtureGroup[], event: ProductEvent, deadline: string, observed: string): FixtureGroup[] {
+  const stale = Date.parse(deadline) <= Date.now();
   return groups.map((group) => ({ ...group, fixtures: group.fixtures.map((fixture) => fixture.id !== event.entity_id || fixture.version >= event.version ? fixture : {
-    ...fixture, version: event.version, stale_after: staleAfter ?? fixture.stale_after,
-    last_successful_update: fetched ?? fixture.last_successful_update, stale: false, freshness: "FRESH" as const,
+    ...fixture, version: event.version, stale_after: deadline,
+    last_successful_update: observed, stale, freshness: stale ? "STALE" as const : "FRESH" as const,
   }) }));
 }
 
-export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListener) {
+export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListener, onSnapshotRecovery?: () => void) {
   const [state, setState] = useState<DayState>({ date, groups: null, checkpoint: null, loading: true, refreshing: false, error: null });
-  const generation = useRef(0);
   const versions = useRef(new Map<string, number>());
+  const offsets = useRef(new Map<string, number>());
   const pending = useRef(new Set<string>());
+  const targeted = useRef<{ controller: AbortController; ids: Set<string> } | null>(null);
+  const snapshot = useRef<AbortController | null>(null);
+  const snapshotDue = useRef(false);
+  const failures = useRef(0);
   const timer = useRef<number | null>(null);
   const listener = useRef(onFixtureChange);
-  useEffect(() => { listener.current = onFixtureChange; });
+  const snapshotRecovered = useRef(onSnapshotRecovery);
+  const flushLater = useRef<() => void>(() => undefined);
+  const loadLater = useRef<() => void>(() => undefined);
+  const liveStatus = useLiveStatus();
 
-  const load = useCallback((background: boolean) => {
-    const current = ++generation.current;
+  const scheduleTargeted = useCallback((delay: number) => {
+    timer.current ??= window.setTimeout(() => flushLater.current(), delay);
+  }, []);
+  useEffect(() => {
+    listener.current = onFixtureChange;
+    snapshotRecovered.current = onSnapshotRecovery;
+  });
+
+  const load = useCallback((background: boolean, afterCurrent = false): void => {
+    if (snapshot.current && background) {
+      snapshotDue.current ||= afterCurrent;
+      return;
+    }
+    snapshotDue.current = false;
+    snapshot.current?.abort();
+    if (targeted.current) {
+      targeted.current.ids.forEach((id) => pending.current.add(id));
+      targeted.current.controller.abort();
+      targeted.current = null;
+    }
     const controller = new AbortController();
+    snapshot.current = controller;
     queueMicrotask(() => {
-      if (current !== generation.current) return;
+      if (snapshot.current !== controller) return;
       setState((previous) => previous.date === date
         ? { ...previous, loading: previous.groups === null, refreshing: previous.groups !== null && !background, error: null }
         : { date, groups: null, checkpoint: null, loading: true, refreshing: false, error: null });
     });
-    api.fixtureDay(new URLSearchParams({ date, timezone: DISPLAY_TIME_ZONE }), controller.signal)
+    api.fixtureDay(new URLSearchParams({ date, timezone: DISPLAY_TIME_ZONE }), requestSignal(controller))
       .then((day: FixtureDay) => {
-        if (current !== generation.current || controller.signal.aborted) return;
+        if (snapshot.current !== controller || controller.signal.aborted) return;
+        const offset = checkpointOffset(day.checkpoint, fixtureDayScope(date) ?? "");
+        const unconfirmed = new Set([...offsets.current].filter(([, eventOffset]) => offset !== null && eventOffset > offset).map(([id]) => id));
         setState((previous) => ({
           date, checkpoint: previous.date === date && previous.checkpoint ? previous.checkpoint : day.checkpoint,
-          groups: previous.date === date && previous.groups ? mergeFixtures(previous.groups, day.groups, idsOf(previous.groups)) : day.groups,
+          groups: previous.date === date && previous.groups ? mergeFixtures(previous.groups, day.groups, idsOf(previous.groups, unconfirmed)) : day.groups,
           loading: false, refreshing: false, error: null,
         }));
+        if (background) snapshotRecovered.current?.();
       })
       .catch((error: unknown) => {
-        if (current !== generation.current || controller.signal.aborted) return;
+        if (snapshot.current !== controller || controller.signal.aborted) return;
         setState((previous) => ({ ...previous, loading: false, refreshing: false, error: error instanceof Error ? error.message : "Request failed" }));
+      })
+      .finally(() => {
+        if (snapshot.current !== controller) return;
+        snapshot.current = null;
+        if (snapshotDue.current) loadLater.current();
+        else if (pending.current.size > 0) scheduleTargeted(REFETCH_DELAY);
       });
-    return controller;
-  }, [date]);
+  }, [date, scheduleTargeted]);
+
+  useEffect(() => { loadLater.current = () => load(true); }, [load]);
 
   useEffect(() => {
     versions.current = new Map();
+    offsets.current = new Map();
     pending.current = new Set();
-    const controller = load(false);
+    failures.current = 0;
+    load(false);
     return () => {
-      controller.abort();
+      snapshot.current?.abort();
+      targeted.current?.controller.abort();
+      snapshot.current = null;
+      snapshotDue.current = false;
+      targeted.current = null;
       if (timer.current !== null) window.clearTimeout(timer.current);
       timer.current = null;
     };
   }, [load]);
 
-  const flushLater = useRef<() => void>(() => undefined);
   const flush = useCallback(() => {
     timer.current = null;
-    const ids = [...pending.current];
+    if (snapshot.current || targeted.current || document.hidden || !navigator.onLine) return;
+    const ids = pending.current;
+    if (ids.size === 0) return;
     pending.current = new Set();
-    if (ids.length === 0) return;
-    if (ids.length > MAX_TARGETED) { load(true); return; }
-    const requested = new Set(ids);
-    api.fixtureDay(new URLSearchParams({ date, timezone: DISPLAY_TIME_ZONE, fixtures: ids.join(",") }))
+    if (ids.size > MAX_TARGETED) { load(true); return; }
+    const controller = new AbortController();
+    targeted.current = { controller, ids };
+    api.fixtureDay(new URLSearchParams({ date, timezone: DISPLAY_TIME_ZONE, fixtures: [...ids].join(",") }), requestSignal(controller))
       .then((day) => {
+        if (controller.signal.aborted) return;
+        const offset = checkpointOffset(day.checkpoint, fixtureDayScope(date) ?? "");
+        const fetched = new Map(day.groups.flatMap((group) => group.fixtures.map((fixture) => [fixture.id, fixture.version])));
+        const confirmed = new Set<string>();
+        for (const id of ids) {
+          const version = fetched.get(id);
+          const applied = version === undefined ? offset !== null && offset >= (offsets.current.get(id) ?? 0) : version >= (versions.current.get(id) ?? 0);
+          (applied ? confirmed : pending.current).add(id);
+        }
+        failures.current = confirmed.size === ids.size ? 0 : failures.current + 1;
         setState((previous) => previous.date !== date || previous.groups === null ? previous
-          : { ...previous, groups: mergeFixtures(previous.groups, day.groups, requested) });
-        // A response read before the change committed is retried once more.
-        const behind = day.groups.flatMap((group) => group.fixtures).filter((fixture) => fixture.version < (versions.current.get(fixture.id) ?? 0));
-        if (behind.length) { behind.forEach((fixture) => pending.current.add(fixture.id)); timer.current = window.setTimeout(() => flushLater.current(), REFETCH_DELAY * 4); }
+          : { ...previous, error: null, groups: mergeFixtures(previous.groups, day.groups, confirmed) });
       })
-      .catch(() => {
-        // The last verified fixtures stay; the connection banner explains delivery state.
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        ids.forEach((id) => pending.current.add(id));
+        failures.current++;
+        if (failures.current >= 3) {
+          setState((previous) => ({ ...previous, error: error instanceof Error ? error.message : "Request failed" }));
+        }
+      })
+      .finally(() => {
+        if (targeted.current?.controller !== controller) return;
+        targeted.current = null;
+        if (pending.current.size > 0) {
+          const delay = failures.current === 0 ? REFETCH_DELAY : Math.min(MAX_RETRY_DELAY, 1000 * 2 ** Math.min(failures.current - 1, 5));
+          scheduleTargeted(delay);
+        }
       });
-  }, [date, load]);
+  }, [date, load, scheduleTargeted]);
   useEffect(() => { flushLater.current = flush; }, [flush]);
 
   const scope = fixtureDayScope(date);
@@ -124,23 +189,59 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
       if (event.entity_type !== "fixture") return;
       if ((versions.current.get(event.entity_id) ?? 0) >= event.version) return;
       versions.current.set(event.entity_id, event.version);
+      offsets.current.set(event.entity_id, event.offset);
       listener.current?.(event);
-      if (event.changes.every((change) => change === "freshness")) {
-        setState((previous) => previous.groups ? { ...previous, groups: patchFreshness(previous.groups, event) } : previous);
-        return;
-      }
-      if (!event.invalidates.includes("fixture")) return;
-      pending.current.add(event.entity_id);
-      timer.current ??= window.setTimeout(() => flushLater.current(), REFETCH_DELAY);
+      const id = event.entity_id;
+      const freshnessOnly = event.changes.join() === "freshness";
+      if (freshnessOnly) {
+        if (pending.current.has(id) || targeted.current?.ids.has(id)) return;
+        const times = freshnessTimes(event);
+        if (times) {
+          setState((previous) => previous.date === date && previous.groups ? { ...previous, groups: patchFreshness(previous.groups, event, ...times) } : previous);
+          return;
+        }
+      } else if (!event.invalidates.includes("fixture")) return;
+      pending.current.add(id);
+      scheduleTargeted(REFETCH_DELAY);
     },
-    onReset: () => { load(true); },
+    onReset: () => { load(true, true); },
+    onResume: () => { load(true, true); },
   });
+
+  const hasUnsettled = state.date === date && state.groups?.some((group) => group.fixtures.some((fixture) => {
+    if (["LIVE", "HALF_TIME", "INTERRUPTED", "SUSPENDED"].includes(fixture.status)) return true;
+    if (fixture.status !== "SCHEDULED") return false;
+    const untilKickoff = Date.parse(fixture.kickoff_at) - Date.now();
+    return untilKickoff >= -4 * 60 * 60_000 && untilKickoff <= 5 * 60_000;
+  }));
+  const safetyInterval = liveStatus === "live" && !state.error ? 90_000 : 30_000;
+  useEffect(() => {
+    if (!hasUnsettled && !state.error) return;
+    const delay = safetyInterval;
+    const timer = window.setInterval(() => {
+      if (!document.hidden && navigator.onLine) load(true);
+    }, delay + Math.round(Math.random() * delay / 4));
+    return () => window.clearInterval(timer);
+  }, [hasUnsettled, load, safetyInterval, state.error]);
 
   const retry = useCallback(() => { load(false); }, [load]);
   const current = state.date === date ? state : { date, groups: null, checkpoint: null, loading: true, refreshing: false, error: null };
   return { data: current.groups, loading: current.loading, refreshing: current.refreshing, error: current.error, live: current.checkpoint !== null, retry };
 }
 
-function idsOf(groups: FixtureGroup[]): Set<string> {
-  return new Set(groups.flatMap((group) => group.fixtures.map((fixture) => fixture.id)));
+function idsOf(groups: FixtureGroup[], excluded: Set<string>): Set<string> {
+  return new Set(groups.flatMap((group) => group.fixtures.map((fixture) => fixture.id)).filter((id) => !excluded.has(id)));
+}
+
+function freshnessTimes(event: ProductEvent): [string, string] | null {
+  const { stale_after: deadline, last_fetched_at: observed } = event.payload;
+  return dateValue(deadline) && dateValue(observed) ? [deadline, observed] : null;
+}
+
+function dateValue(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
+}
+
+function requestSignal(controller: AbortController): AbortSignal {
+  return AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT)]);
 }

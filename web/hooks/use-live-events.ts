@@ -1,10 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { ProductEvent } from "@/lib/contracts";
-import { liveEvents, type LiveStatus } from "@/lib/live-events";
-
-type Handlers = { onChange: (event: ProductEvent) => void; onReset: () => void };
+import { liveEvents, type LiveListener, type LiveStatus } from "@/lib/live-events";
 
 /**
  * Subscribes to one committed-event scope. It waits for the first snapshot
@@ -12,7 +9,7 @@ type Handlers = { onChange: (event: ProductEvent) => void; onReset: () => void }
  * reconnect; "" joins at the current head. A null scope subscribes to nothing.
  * Handlers may change every render.
  */
-export function useLiveScope(scope: string | null, checkpoint: string | null, handlers: Handlers) {
+export function useLiveScope(scope: string | null, checkpoint: string | null, handlers: LiveListener) {
   const [start, setStart] = useState({ scope, checkpoint });
   let current = start;
   if (start.scope !== scope || (start.checkpoint === null && checkpoint !== null)) {
@@ -26,6 +23,7 @@ export function useLiveScope(scope: string | null, checkpoint: string | null, ha
     return liveEvents().subscribe(current.scope, current.checkpoint || null, {
       onChange: (event) => latest.current.onChange(event),
       onReset: () => latest.current.onReset(),
+      onResume: () => latest.current.onResume?.(),
     });
   }, [current.scope, current.checkpoint]);
 }

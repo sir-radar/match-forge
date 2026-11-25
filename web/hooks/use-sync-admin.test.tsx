@@ -33,7 +33,12 @@ describe("admin sync status", () => {
     await settle(); await settle();
     expect(state.result.current.active).toHaveLength(0);
     expect(decodeURIComponent(FakeEventSource.latest().url)).toBe("/api/events?scopes=admin:sync&checkpoint=v1;admin:sync=1");
-    await settle(10 * 60_000);
+    const stream = FakeEventSource.latest();
+    stream.emit("ready", { checkpoint: "v1;admin:sync=1" });
+    for (let heartbeat = 0; heartbeat < 30; heartbeat++) {
+      await settle(20_000);
+      stream.emit("heartbeat", { at: new Date().toISOString(), checkpoint: "v1;admin:sync=1" });
+    }
     expect(status).toHaveBeenCalledTimes(1);
     status.mockResolvedValue(response);
     FakeEventSource.latest().emit("change", runChange(2, "active", "RUNNING"));

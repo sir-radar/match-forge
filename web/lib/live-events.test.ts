@@ -19,11 +19,13 @@ function harness(enabled = true) {
   const sources: FakeSource[] = [];
   let timers: { id: number; callback: () => void; delay: number }[] = [];
   let next = 0;
+  let now = 0;
   const manager = new LiveEventManager({
     createSource: (url) => { const source = new FakeSource(url); sources.push(source); return source as unknown as EventSource; },
     setTimer: (callback, delay) => { timers.push({ id: ++next, callback, delay }); return next; },
     clearTimer: (id) => { timers = timers.filter((timer) => timer.id !== id); },
     random: () => 1,
+    now: () => now,
     enabled,
   });
   const run = (maximum = Infinity) => {
@@ -32,7 +34,7 @@ function harness(enabled = true) {
     due.forEach((timer) => timer.callback());
     return due.map((timer) => timer.delay);
   };
-  return { manager, sources, run, pending: () => timers.map((timer) => timer.delay) };
+  return { manager, sources, run, advanceClock: (ms: number) => { now += ms; }, pending: () => timers.map((timer) => timer.delay) };
 }
 
 const change = (scope: string, offset: number, id = `${scope}-${offset}`, extra: Record<string, unknown> = {}) => ({
@@ -140,6 +142,34 @@ describe("LiveEventManager", () => {
     run(50_000);
     expect(manager.getStatus()).toBe("reconnecting");
     expect(sources[1].closed).toBe(true);
+  });
+
+  it("replaces a connection that never sends its first message", () => {
+    const { manager, sources, run } = harness();
+    manager.subscribe("reports", null, listener());
+    run(0);
+    run(50_000);
+    expect(sources[0].closed).toBe(true);
+    expect(manager.getStatus()).toBe("reconnecting");
+    run(1000);
+    expect(sources).toHaveLength(2);
+  });
+
+  it("rechecks a stale live connection on resume and coalesces duplicate signals", () => {
+    const { manager, sources, run, advanceClock } = harness();
+    let resumes = 0;
+    manager.subscribe("reports", null, { ...listener(), onResume: () => { resumes++; } });
+    run(0);
+    sources[0].emit("ready", { checkpoint: "v1;reports=3" });
+    manager.resume();
+    expect(sources).toHaveLength(1);
+    advanceClock(60_000);
+    manager.resume();
+    manager.resume();
+    expect(sources[0].closed).toBe(true);
+    expect(sources).toHaveLength(2);
+    expect(resumes).toBe(1);
+    expect(decodeURIComponent(sources[1].url)).toContain("checkpoint=v1;reports=3");
   });
 
   it("opens nothing when live updates are disabled", () => {

@@ -644,7 +644,7 @@ describe("FixtureExplorer", () => {
     expect(screen.getByText("55%", { selector: ".live-stat b" })).toBeInTheDocument();
   });
 
-  it("sends the selected display timezone and never polls fixtures", async () => {
+  it("sends the selected display timezone and skips safety polling for inactive historical fixtures", async () => {
     vi.useFakeTimers();
     try {
       render(<FixtureExplorer initialDate="2026-09-29" />);
@@ -668,7 +668,7 @@ describe("FixtureExplorer", () => {
     let current = { ...fixture, id: "provisional", version: 1, forecast: null, home_score: null as number | null, away_score: null as number | null };
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
       String(input).includes("/competitions?") ? { competitions: [league] }
-        : { checkpoint: `v1;fixtures:${date}=1`, groups: [{ competition: league, fixtures: [current, { ...fixture, id: "separate-cup-leg", version: 1 }] }] },
+        : { checkpoint: `v1;fixtures:${new URL(String(input)).searchParams.get("date")}=${current.version === 1 ? 1 : 3}`, groups: [{ competition: league, fixtures: [current, { ...fixture, id: "separate-cup-leg", version: 1 }] }] },
     ))));
     vi.useFakeTimers();
     try {
