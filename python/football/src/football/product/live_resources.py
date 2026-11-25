@@ -26,6 +26,8 @@ class LiveUpdate:
     known_by: datetime | None  # Conservative bound, not a substituted football timestamp.
     # Another independent provider retains these same facts (set by the store).
     corroborated: bool = False
+    provider_match_id: str | None = None
+    live_score_pairs_agree: bool = False
 
 
 # Live providers in default preference order. Preference only breaks ties
@@ -96,6 +98,8 @@ def live_update_order(
     if source == -1:
         return "STALE"
     if source == 0:
+        if _same_clock_soccerway_goal(current, incoming):
+            return "NEWER"
         return "SAME" if _live_facts(current) == _live_facts(incoming) else "CONFLICT"
     # The match clock orders play; an explicit half-time phase change has no clock.
     # Another provider's later minute never takes a goal back on its own.
@@ -108,6 +112,29 @@ def live_update_order(
     if cross:
         return _cross_provider_order(current, incoming)
     return _unclocked_order(current, incoming)
+
+
+def _same_clock_soccerway_goal(current: LiveUpdate, incoming: LiveUpdate) -> bool:
+    """Soccerway can publish a goal before its source clock changes."""
+    same_match = (
+        current.provider == incoming.provider == "soccerway"
+        and current.provider_match_id is not None
+        and current.provider_match_id == incoming.provider_match_id
+    )
+    later_evidence = (
+        current.known_by is not None
+        and incoming.known_by is not None
+        and current.known_by < incoming.known_by
+    )
+    return (
+        same_match
+        and later_evidence
+        and incoming.live_score_pairs_agree
+        and not current.corroborated
+        and current.status == incoming.status == "LIVE"
+        and _advances(current, incoming)
+        and not _score_regresses(current, incoming)
+    )
 
 
 def _unclocked_order(

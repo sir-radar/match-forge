@@ -37,9 +37,7 @@ from football.product.operational_support import (
 from football.providers.fotmob import (
     FotmobResponse,
 )
-from football.providers.pitchapi import (
-    PitchApiResponse,
-)
+from football.providers.pitchapi import PitchApiFixture, PitchApiResponse
 from football.providers.soccerway import SoccerwayResponse
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 from football.storage.raw import ImmutableFileStore
@@ -269,7 +267,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
         source = self.connection.execute(
             """SELECT provider_code,canonical_status,
             home_score,away_score,match_minute,added_time,source_updated_at,observed_at,
-            provider_status,period
+            provider_status,period,provider_match_id
             FROM football.product_provider_fixture_observations
             WHERE (canonical_fixture_id=%s OR (provider_code=%s AND provider_match_id=%s))
                 AND kickoff_at=%s
@@ -302,6 +300,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
             added_time=source[5] if source else None,
             source_updated_at=source[6] if source else None,
             known_by=source[7] if source else current[1],
+            provider_match_id=source[10] if source else None,
         )
         if source:
             previous = replace(
@@ -320,6 +319,8 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
             added_time=row.added_time,
             source_updated_at=row.source_updated_at,
             known_by=incoming_known[0] if incoming_known else row.observed_at,
+            provider_match_id=row.provider_match_id,
+            live_score_pairs_agree=isinstance(row, PitchApiFixture) and row.live_score_pairs_agree,
         )
         return previous, incoming
 

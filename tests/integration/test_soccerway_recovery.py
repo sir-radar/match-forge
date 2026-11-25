@@ -1108,6 +1108,42 @@ def test_live_session_updates_an_uncovered_fixture_from_the_change_feed(
     assert latest == (datetime.fromtimestamp(stamp, UTC),)
 
 
+def test_soccerway_live_publishes_a_complete_goal_with_reused_provider_timestamp(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.soccerway_live import run_soccerway_live
+
+    now = datetime.now(UTC)
+    sync, target, match, kickoff, rows = live_fixture(connection, tmp_path, now)
+    client = LiveClient(now, [(match, rows[0][1], rows[0][2], kickoff, 0, 0)])
+    stamp = int((now - timedelta(seconds=5)).timestamp())
+    client.changes = [
+        f"AA÷{match}¬AC÷12¬AR÷{stamp}¬AG÷0¬AH÷0¬AT÷0¬AU÷0¬~",
+        f"AA÷{match}¬AC÷12¬AR÷{stamp}¬AG÷1¬AH÷0¬AT÷1¬AU÷0¬~",
+        f"AA÷{match}¬AC÷12¬AR÷{stamp}¬AG÷0¬AH÷0¬AT÷0¬AU÷0¬~",
+    ]
+    clock = FakeClock(now)
+    summary = run_soccerway_live(
+        sync, client, seconds=45, poll_interval=15, clock=clock, sleep=clock.sleep
+    )
+
+    assert summary["listing_requests"] == 1 and summary["canonical_updates"] == 2
+    assert connection.execute(
+        "SELECT status,home_score,away_score FROM football.product_fixtures WHERE fixture_id=%s",
+        (target,),
+    ).fetchone() == ("LIVE", 1, 0)
+    assert connection.execute(
+        """SELECT home_score,away_score,source_updated_at
+           FROM football.product_provider_fixture_observations
+           WHERE provider_code='soccerway' AND canonical_fixture_id=%s AND canonical_status='LIVE'
+           ORDER BY observed_at""",
+        (target,),
+    ).fetchall() == [
+        (0, 0, datetime.fromtimestamp(stamp, UTC)),
+        (1, 0, datetime.fromtimestamp(stamp, UTC)),
+    ]
+
+
 def test_live_session_discovers_an_unmapped_fixture_and_polls_it_immediately(
     connection: psycopg.Connection[Any], tmp_path: Path
 ) -> None:

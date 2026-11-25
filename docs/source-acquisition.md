@@ -703,6 +703,12 @@ A run is one supervised session of up to `MATCHFORGE_SOCCERWAY_LIVE_SECONDS`
   Soccerway as live without storing unchanged rows. A held or rejected state is
   never confirmed.
 
+Soccerway can publish a higher in-play score before its source timestamp
+changes. A later delta for the same native match can advance the score if
+both score pairs agree, neither side loses a goal, and independent evidence
+does not corroborate the previous state. The original source timestamp and
+response stay intact. Equal-clock goal reversals remain conflicts.
+
 The `LIVE_SOCCERWAY` lane and the run lease (15 s heartbeat) keep one session at
 a time; the operational schedule's next start is a no-op while one runs, and
 `MATCHFORGE_LIVE_SYNC_MAX_RUNTIME` does not apply to these sessions. A crash or
