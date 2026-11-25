@@ -17,7 +17,10 @@ from football.product.domain import stable_id
 from football.product.historical_backfill import HistoricalBackfillStore, HistoricalMatch
 from football.product.identity_admission import admit_provider_mappings
 from football.product.operational_provider_sync import OperationalProviderSync
-from football.product.season_identity import competition_season_label
+from football.product.season_identity import (
+    SEASON_CALENDAR_SUPERSESSION_VERSION,
+    competition_season_label,
+)
 from football.product.soccerway_recovery import recover_soccerway_results
 from football.providers.soccerway import SoccerwayResponse
 from psycopg.conninfo import make_conninfo
@@ -883,7 +886,7 @@ def test_backfill_discovers_a_scheduled_fixture_without_any_missing_final(
             """SELECT evidence->'season_calendar_rechecked'
                FROM football.product_provider_competition_alignments
                WHERE provider_code='soccerway' AND provider_competition_id='TstLg001'"""
-        ).fetchone() == (True,)
+        ).fetchone() == (SEASON_CALENDAR_SUPERSESSION_VERSION,)
         assert repair_soccerway_mappings(resumed, SyncCounts())["applied"] == 0
 
 

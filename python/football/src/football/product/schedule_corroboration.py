@@ -41,6 +41,7 @@ from football.product.fixture_schedule import SCHEDULE_REVISION
 from football.product.identity_admission import SCHEDULE_CORROBORATION, admit_provider_mappings
 from football.product.operational_identity import REVISED_KICKOFF_WINDOW
 from football.product.operational_support import IDENTITY_CONFLICT
+from football.product.season_identity import SEASON_CALENDAR_SUPERSESSION_VERSION
 from football.product.soccerway_discovery import ALIGNMENT_RETRY, record_discovery
 from football.providers.pitchapi import PitchApiFixture
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
@@ -754,7 +755,7 @@ def record_alignment(
     candidate = outcome.get("competition_id") or outcome.get("canonical_competition_id")
     evidence = {k: v for k, v in outcome.items() if k not in {"reason", "competition_id"}}
     if sync.provider_code == "soccerway":
-        evidence["season_calendar_rechecked"] = True
+        evidence["season_calendar_rechecked"] = SEASON_CALENDAR_SUPERSESSION_VERSION
     sync.connection.execute(
         """INSERT INTO football.product_provider_competition_alignments AS a (
                provider_code,provider_competition_id,provider_competition_name,
