@@ -407,19 +407,40 @@ def repair_soccerway_mappings(
     each proven final through the usual owners.
     """
     rows = sync.connection.execute(
-        """WITH unbound AS (
+        """WITH provider AS (
+               SELECT id FROM football.providers WHERE code=%(provider)s
+           ), team_changes AS MATERIALIZED (
+               SELECT m.provider_team_id,max(i.decided_at) AS changed_at
+               FROM football.team_provider_mappings m JOIN provider p ON p.id=m.provider_id
+               JOIN football.product_identity_admissions i
+                 ON i.entity_type='team' AND i.mapping_id=m.id
+               WHERE m.valid_to IS NULL
+               GROUP BY m.provider_team_id
+           ), competition_changes AS MATERIALIZED (
+               SELECT m.provider_competition_id,max(i.decided_at) AS changed_at
+               FROM football.competition_provider_mappings m JOIN provider p ON p.id=m.provider_id
+               JOIN football.product_identity_admissions i
+                 ON i.entity_type='competition' AND i.mapping_id=m.id
+               WHERE m.valid_to IS NULL
+               GROUP BY m.provider_competition_id
+           ), unbound AS (
                SELECT o.provider_competition_id,count(*) AS n,max(o.observed_at) AS latest,
+                      max(greatest(h.changed_at,w.changed_at)) AS team_identity_changed_at,
                       bool_or(o.canonical_status='FINISHED' AND o.home_score IS NOT NULL
                               AND o.away_score IS NOT NULL) AS has_final
                FROM football.product_provider_fixture_observations o
                JOIN football.source_snapshots s
                  ON s.id=o.source_snapshot_id AND s.status='validated'
+               LEFT JOIN team_changes h ON h.provider_team_id=o.provider_home_team_id
+               LEFT JOIN team_changes w ON w.provider_team_id=o.provider_away_team_id
                WHERE o.provider_code=%(provider)s AND o.canonical_fixture_id IS NULL
                GROUP BY 1)
            SELECT u.provider_competition_id,count(*) OVER () FROM unbound u
            LEFT JOIN football.product_provider_competition_alignments a
              ON a.provider_code=%(provider)s AND a.provider_competition_id=u.provider_competition_id
+           LEFT JOIN competition_changes c ON c.provider_competition_id=u.provider_competition_id
            WHERE (a.checked_at IS NULL OR u.latest>a.checked_at
+                  OR greatest(u.team_identity_changed_at,c.changed_at)>a.checked_at
                   OR a.checked_at+%(retry)s<=statement_timestamp()
                   OR (jsonb_typeof(a.evidence->'refused')='number'
                       AND a.evidence->'refused'>'0'::jsonb
@@ -1013,7 +1034,7 @@ def _read_within_budget(
     sleep: Callable[[float], None],
     yield_to_manual: bool = False,
 ) -> dict[str, str]:
-    """Read current and archived seasons, most missing finals first, within budget.
+    """Read due schedules before the current and archived result pages.
 
     A current season that is still fresh is not read again, but its archived
     seasons are still due on their own schedule.
@@ -1026,12 +1047,19 @@ def _read_within_budget(
             run, max_requests, deadline, clock(), yield_to_manual, attempted
         )
 
-    for target in targets:
+    pending = [(target, True) for target in targets if target.upcoming]
+    pending.extend((target, False) for target in targets)
+    for target, fixtures in pending:
         if spent():
             break
         if yield_to_manual or run.bounds is not None:
             run.sync.progress(f"Reading Soccerway seasons ({run.counts.fetched} fixtures acquired)")
-        _read_target(run, target, competitions, clock, sleep, spent)
+        if fixtures:
+            read = _paced_read(run, target.route, clock, sleep, fixtures=True)
+            if read is not None:
+                competitions[target.route] = read
+        else:
+            _read_target(run, target, competitions, clock, sleep, spent)
     return competitions
 
 
@@ -1043,12 +1071,6 @@ def _read_target(
     sleep: Callable[[float], None],
     spent: Callable[[], bool],
 ) -> None:
-    if target.upcoming:
-        read = _paced_read(run, target.route, clock, sleep, fixtures=True)
-        if read is not None:
-            competitions[target.route] = read
-        if spent():
-            return
     native = _read_current_season(run, target, competitions, clock, sleep) or competitions.get(
         target.route
     )

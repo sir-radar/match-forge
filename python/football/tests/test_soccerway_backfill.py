@@ -137,3 +137,39 @@ def test_retained_repair_rechecks_routes_and_drains_later_batches(
         "outcomes": {"ALIGNED": 41},
     }
     assert summary["ended"] == "NO_DUE_RESULT_ROUTES"
+
+
+@pytest.mark.parametrize("schedule_due", [True, False])
+def test_due_schedule_gets_acquisition_budget_before_historical_routes(
+    monkeypatch: pytest.MonkeyPatch, schedule_due: bool
+) -> None:
+    attempted: list[tuple[str, bool]] = []
+
+    def read(run: Any, route: str, *_args: object, fixtures: bool = False) -> str | None:
+        if fixtures and not schedule_due:
+            return None
+        attempted.append((route, fixtures))
+        run.counts.attempted_requests += 1
+        return route
+
+    monkeypatch.setattr(
+        soccerway_recovery,
+        "_backfill_targets",
+        lambda _sync: [
+            soccerway_recovery._Target("historical", "historical", None),
+            soccerway_recovery._Target("upcoming", "upcoming", None, upcoming=True),
+        ],
+    )
+    monkeypatch.setattr(
+        soccerway_recovery,
+        "repair_soccerway_mappings",
+        lambda *_args: {"checked": 0, "applied": 0, "due_after_batch": 0, "outcomes": {}},
+    )
+    monkeypatch.setattr(soccerway_recovery, "_paced_read", read)
+    sync = cast(OperationalProviderSync, SimpleNamespace(pacer=RequestPacer(0)))
+    summary = soccerway_recovery.backfill_soccerway_history(
+        sync, SoccerwayClient(), clock=lambda: 0.0, max_requests=1
+    )
+
+    assert attempted == ([("upcoming", True)] if schedule_due else [("historical", False)])
+    assert summary["ended"] == "REQUEST_BUDGET"

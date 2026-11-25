@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "soccerway-schedule-priority-509",
+      "handler": "result-recovery-drain@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify result reconciliation after prioritizing due Soccerway schedules.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261122160000", "20261125000459"],
+      "depends_on": ["soccerway-governed-supersession-509"],
+      "issues": [509]
+    }
+  ]
+}

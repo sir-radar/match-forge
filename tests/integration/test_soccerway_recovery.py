@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -331,7 +332,16 @@ def test_soccerway_retained_final_reports_history_identity_collision(
 
 
 @pytest.mark.parametrize(
-    "season_case", [None, "legacy", "normalized", "overlapping", "supersede", "conflicting_prior"]
+    "season_case",
+    [
+        None,
+        "legacy",
+        "normalized",
+        "overlapping",
+        "supersede",
+        "conflicting_prior",
+        "new_team_evidence",
+    ],
 )
 def test_trusted_crosswalk_repairs_retained_final_with_no_fresh_acquisition(
     connection: psycopg.Connection[Any], tmp_path: Path, season_case: str | None
@@ -350,7 +360,7 @@ def test_trusted_crosswalk_repairs_retained_final_with_no_fresh_acquisition(
     target = fixtures[-1]
     archive = (
         _insert_cross_year_history(connection, target, source_rows[-1][4:], season_case)
-        if season_case is not None
+        if season_case not in {None, "new_team_evidence"}
         else None
     )
     sync = OperationalProviderSync(
@@ -361,6 +371,15 @@ def test_trusted_crosswalk_repairs_retained_final_with_no_fresh_acquisition(
         "DELETE FROM football.product_provider_fixture_observations WHERE provider_code='soccerway'"
     )
     response = _response("retained-final", _feed([source_rows[-1]]))
+    if season_case == "new_team_evidence":
+        # The bytes and canonical fixture predate the alignment checkpoint.
+        # The trusted team decisions that arrived afterward make it due again.
+        response = replace(response, fetched_at=now)
+        connection.execute(
+            """UPDATE football.product_provider_competition_alignments SET checked_at=%s
+               WHERE provider_code='soccerway' AND provider_competition_id='TstLg001'""",
+            (now,),
+        )
     snapshot = sync._record_response("retained-final", response)
     row = normalize_soccerway_matches(response)[0]
     sync._store_observation(row, snapshot, None)
