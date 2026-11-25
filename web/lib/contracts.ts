@@ -1136,13 +1136,14 @@ export type LiveProvider = {
   refresh: { tracked_resources: number; last_attempt_at: string | null; last_success_at: string | null; next_attempt_at: string | null; failing_resources: number; cooling_down: number } | null;
   observations: { last_new_observation_at: string | null; last_fetched_at: string | null; new_observations: number; fixtures_seen: number; unmatched_fixtures: number; match_state_changes: number } | null;
   associations: Record<string, number> | null;
-  runs: { sync_type: SyncType; succeeded: number; failed: number; cancelled: number; active: number; last_finished_at: string | null; last_succeeded_at: string | null };
+  runs: { sync_type: SyncType; succeeded: number; failed: number; cancelled: number; active: number; last_finished_at: string | null; last_succeeded_at: string | null; last_heartbeat_at?: string | null };
   quota: { window_date: string; requests_used: number; remaining_requests: number | null; exhausted: boolean; deferred_until: string | null } | null;
   recovery: Record<string, number>;
   // PitchAPI live snapshot polling (gate 4); null when no enabled run fell in the window.
   live_snapshots: LiveSnapshotMetrics | null;
   // Soccerway live sessions (#505); null for other providers or with no session in the window.
   live_sessions: LiveSessionMetrics | null;
+  live_reliability?: { handoffs: number; handoff_p50_seconds: number | null; handoff_p95_seconds: number | null; handoff_max_seconds: number | null; ends: Record<string, number> } | null;
   fixture_discovery?: Record<string, number> | null;
   // Live states the cross-provider resolver held from this provider (#505); null when it observes nothing.
   discrepancies: { open: number; score_conflicts: number; contradicted_finals: number; last_detected_at: string | null } | null;
@@ -1187,6 +1188,7 @@ function parseLiveProvider(value: unknown): LiveProvider {
       sync_type: text(runs.sync_type, "runs.sync_type") as SyncType, succeeded: integer(runs.succeeded, "succeeded", 0), failed: integer(runs.failed, "failed", 0),
       cancelled: integer(runs.cancelled, "cancelled", 0), active: integer(runs.active, "active", 0),
       last_finished_at: nullableText(runs.last_finished_at, "last_finished_at"), last_succeeded_at: nullableText(runs.last_succeeded_at, "last_succeeded_at"),
+      last_heartbeat_at: runs.last_heartbeat_at === undefined ? null : nullableTimestamp(runs.last_heartbeat_at, "last_heartbeat_at"),
     },
     quota: nullableObject(item.quota, (quota) => ({
       window_date: text(quota.window_date, "window_date"), requests_used: integer(quota.requests_used, "requests_used", 0),
@@ -1214,6 +1216,13 @@ function parseLiveProvider(value: unknown): LiveProvider {
       change_lag_p50_seconds: optionalCount(live.change_lag_p50_seconds, "sessions.change_lag_p50_seconds"),
       change_lag_p95_seconds: optionalCount(live.change_lag_p95_seconds, "sessions.change_lag_p95_seconds"),
     }), "live_sessions"),
+    live_reliability: nullableObject(item.live_reliability, (live) => ({
+      handoffs: integer(live.handoffs, "reliability.handoffs", 0),
+      handoff_p50_seconds: nullableSeconds(live.handoff_p50_seconds, "reliability.handoff_p50_seconds"),
+      handoff_p95_seconds: nullableSeconds(live.handoff_p95_seconds, "reliability.handoff_p95_seconds"),
+      handoff_max_seconds: nullableSeconds(live.handoff_max_seconds, "reliability.handoff_max_seconds"),
+      ends: countRecord(live.ends, "reliability.ends"),
+    }), "live_reliability"),
     fixture_discovery: item.fixture_discovery === null || item.fixture_discovery === undefined
       ? null : countRecord(item.fixture_discovery, "fixture discovery"),
     discrepancies: nullableObject(item.discrepancies, (held) => ({
@@ -1225,6 +1234,12 @@ function parseLiveProvider(value: unknown): LiveProvider {
 }
 
 // A whole-number metric that the provider may not have recorded (null), rounded from SQL numerics.
+function nullableSeconds(value: unknown, field: string): number | null {
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new Error(`Invalid ${field}`);
+  return value;
+}
+
 function optionalCount(value: unknown, field: string): number | null {
   return value === null || value === undefined ? null : integer(typeof value === "number" ? Math.round(value) : value, field, 0);
 }
