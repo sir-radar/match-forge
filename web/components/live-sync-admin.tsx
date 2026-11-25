@@ -115,6 +115,7 @@ function ProviderCard({ provider, enabled: on, livePolling }: { provider: LivePr
       <Metric term="Next scheduled attempt" value={provider.refresh?.next_attempt_at ? formatTime(provider.refresh.next_attempt_at) : "Unknown"} />
       <Metric term="Latest new match data" value={provider.observations ? formatTime(provider.observations.last_new_observation_at) : "Not recorded"} />
       <Metric term="Jobs active · succeeded · failed" value={`${provider.runs.active} · ${provider.runs.succeeded} · ${provider.runs.failed}`} />
+      {provider.runs.last_heartbeat_at && <Metric term="Active worker heartbeat" value={formatTime(provider.runs.last_heartbeat_at)} />}
       <Metric term="Fixtures checked" value={countLabel(provider.observations?.fixtures_seen)} />
       <Metric term="Score and state changes" value={countLabel(provider.observations?.match_state_changes)} />
       <Metric term="New verified associations" value={countLabel(verified)} />
@@ -125,6 +126,7 @@ function ProviderCard({ provider, enabled: on, livePolling }: { provider: LivePr
       {livePolling !== null && <Metric term="Live snapshot polling" value={livePolling ? "On" : "Off"} />}
       {livePolling !== null && <Metric term="Live snapshots accepted · refused" value={liveSnapshots(provider)} />}
       {provider.provider === "soccerway" && <Metric term="Live sessions" value={liveSessions(provider)} />}
+      {provider.live_reliability && <SoccerwayReliability metrics={provider.live_reliability} />}
       {provider.discrepancies && <Metric term="Live states held for review" value={discrepancies(provider)} />}
     </dl>
     {provider.fixture_discovery && <details className="p-3">
@@ -167,17 +169,26 @@ function liveSnapshots(provider: LiveProvider): string {
 function liveSessions(provider: LiveProvider): string {
   const live = provider.live_sessions;
   if (!live) return "None in this window";
-  const uptime = live.change_requests + live.failed_requests > 0 ? Math.round((100 * live.change_requests) / (live.change_requests + live.failed_requests)) : null;
   return [
     `${plural(live.sessions, "session")} · ${Math.round(live.session_seconds / 60).toLocaleString("en-GB")} min`,
-    uptime === null ? "" : `${uptime}% of feed polls answered`,
+    `${plural(live.change_requests, "successful change poll")} · ${plural(live.failed_requests, "failed request")}`,
     live.max_covered_fixtures === null ? "" : `up to ${plural(live.max_covered_fixtures, "fixture")} covered`,
     live.max_discovery_candidates === null ? "" : `up to ${plural(live.max_discovery_candidates, "unmapped fixture")} checked`,
     live.newly_mapped === null ? "" : `${plural(live.newly_mapped, "new mapping")}`,
-    live.change_lag_p95_seconds === null ? "" : `update lag p50 ${live.change_lag_p50_seconds ?? "?"}s · p95 ${live.change_lag_p95_seconds}s`,
+    live.change_lag_p95_seconds === null ? "" : `provider to fetch · median session p50 ${live.change_lag_p50_seconds ?? "?"}s · highest session p95 ${live.change_lag_p95_seconds}s`,
     `${live.canonical_updates.toLocaleString("en-GB")} score updates`,
-    live.listing_rereads > 0 ? `${live.listing_rereads} feed gaps reread` : "",
+    live.listing_rereads > 0 ? `${countLabel(live.listing_rereads)} listing ${live.listing_rereads === 1 ? "refresh" : "refreshes"}` : "",
   ].filter(Boolean).join(" · ");
+}
+
+function SoccerwayReliability({ metrics }: { metrics: NonNullable<LiveProvider["live_reliability"]> }) {
+  const { handoffs, handoff_p50_seconds: median, handoff_p95_seconds: p95, handoff_max_seconds: max, ends } = metrics;
+  const latency = handoffs > 0 ? `${plural(handoffs, "handoff")} · p50 ${median}s · p95 ${p95}s · max ${max}s` : "No completed handoffs in this window";
+  return <>
+    <Metric term="Session handoff latency" value={latency} />
+    <Metric term="Targets missing from listing" value={countLabel(ends.TARGETS_NOT_LISTED ?? 0)} />
+    <Metric term="Listings unavailable" value={countLabel(ends.LISTING_UNAVAILABLE ?? 0)} />
+  </>;
 }
 
 function discrepancies(provider: LiveProvider): string {

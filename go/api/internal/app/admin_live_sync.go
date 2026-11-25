@@ -28,7 +28,16 @@ const liveSyncProvidersSQL = `
 WITH providers(provider_code, sync_type, observes) AS (
     VALUES ('fotmob','FOTMOB_SYNC',true),('pitchapi','PITCHAPI_SYNC',true),
            ('soccerway','SOCCERWAY_LIVE',true),('api_football','MVP_SYNC',false)
-), since AS (SELECT clock_timestamp() - make_interval(secs => $1) AS at)
+), since AS (SELECT clock_timestamp() - make_interval(secs => $1) AS at),
+soccerway_runs AS (
+    SELECT status, finished_at, summary->>'ended' AS ended,
+           lead(started_at) OVER (ORDER BY started_at,run_id) AS next_start
+    FROM football.product_sync_runs CROSS JOIN since
+    WHERE sync_type='SOCCERWAY_LIVE' AND requested_at>=since.at AND started_at IS NOT NULL
+), soccerway_handoffs AS (
+    SELECT extract(epoch FROM next_start-finished_at) AS seconds FROM soccerway_runs
+    WHERE status='SUCCEEDED' AND ended='SESSION_LIMIT' AND next_start>=finished_at
+)
 SELECT COALESCE(jsonb_agg(jsonb_build_object(
   'provider', p.provider_code,
   'refresh', (SELECT CASE WHEN count(*) = 0 THEN NULL ELSE jsonb_build_object(
@@ -53,7 +62,8 @@ SELECT COALESCE(jsonb_agg(jsonb_build_object(
   'runs', (SELECT jsonb_build_object('sync_type', p.sync_type,
         'succeeded', count(*) FILTER (WHERE s.status = 'SUCCEEDED'), 'failed', count(*) FILTER (WHERE s.status = 'FAILED'),
         'cancelled', count(*) FILTER (WHERE s.status = 'CANCELLED'), 'active', count(*) FILTER (WHERE s.status IN ('QUEUED','RUNNING')),
-        'last_finished_at', max(s.finished_at), 'last_succeeded_at', max(s.finished_at) FILTER (WHERE s.status = 'SUCCEEDED'))
+        'last_finished_at', max(s.finished_at), 'last_succeeded_at', max(s.finished_at) FILTER (WHERE s.status = 'SUCCEEDED'),
+        'last_heartbeat_at', max(s.heartbeat_at) FILTER (WHERE s.status = 'RUNNING'))
       FROM football.product_sync_runs s
       WHERE s.sync_type = p.sync_type AND (s.requested_at >= since.at OR s.status IN ('QUEUED','RUNNING'))),
   'live_snapshots', CASE WHEN p.provider_code = 'pitchapi' THEN (SELECT CASE WHEN count(*) = 0 THEN NULL ELSE jsonb_build_object(
@@ -81,6 +91,16 @@ SELECT COALESCE(jsonb_agg(jsonb_build_object(
       FROM football.product_sync_runs s
       WHERE s.sync_type = 'SOCCERWAY_LIVE' AND s.requested_at >= since.at
         AND jsonb_typeof(s.summary) = 'object' AND s.summary ? 'change_requests') END,
+  'live_reliability', CASE WHEN p.provider_code='soccerway' AND EXISTS (SELECT 1 FROM soccerway_runs) THEN (
+      SELECT jsonb_build_object(
+          'handoffs', count(*),
+          'handoff_p50_seconds', round(percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)::numeric, 2),
+          'handoff_p95_seconds', round(percentile_cont(0.95) WITHIN GROUP (ORDER BY seconds)::numeric, 2),
+          'handoff_max_seconds', round(max(seconds), 2),
+          'ends', (SELECT coalesce(jsonb_object_agg(ended,n),'{}'::jsonb)
+                   FROM (SELECT ended,count(*) AS n FROM soccerway_runs
+                         WHERE ended IS NOT NULL GROUP BY ended) outcomes))
+      FROM soccerway_handoffs) END,
   'fixture_discovery', CASE WHEN p.provider_code = 'soccerway' THEN (
       SELECT COALESCE(jsonb_object_agg(attempts.reason, attempts.count), '{}'::jsonb) FROM (
         SELECT d.reason, count(*) FROM football.product_soccerway_fixture_discovery d

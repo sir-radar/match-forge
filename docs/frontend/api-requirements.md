@@ -168,8 +168,8 @@ Data Sync and Live Sync read these Admin endpoints (fields in
   recovery outcomes. A metric the provider does not record is `null`, not zero.
   `configuration.pitchapi_live_enabled` and PitchAPI's `live_snapshots`
   report PitchAPI live snapshot polling; an older API without the switch reads
-  as off. Soccerway's `live_sessions` reports its live sessions (feed polls
-  answered, covered fixtures, change lag p50/p95), and each observing provider's
+  as off. Soccerway's `live_sessions` reports its live sessions (change polls,
+  failed requests, coverage and per-session provider lag), and each observing provider's
   `discrepancies` the live states held for review; both are `null` when absent.
 - `GET /v1/admin/sync-runs` returns `eligibility.operations` by run type
   and the current `eligibility.claims`. An operation reports its effective
@@ -197,6 +197,27 @@ Data Sync and Live Sync read these Admin endpoints (fields in
   one evaluator.
 - `GET /v1/admin/market-readiness/scopes?q=` lists competitions with their
   seasons for the Market Readiness selectors.
+
+#### Live Sync interruption checks
+
+Use the Live Sync provider cards to distinguish an active worker heartbeat,
+a retained match fetch, and a published score or state change. Soccerway's
+completed session metrics show successful change polls and failed requests
+separately. Listing and change requests have different denominators.
+
+Session handoff latency measures from a successful Soccerway session that
+reached its time limit to the next worker start. Admin shows the sample count,
+p50, p95 and maximum for the selected window. A listing failure count indicates
+which route to check next. Use Soccerway fixture discovery for missing target
+coverage and the provider operations log for unavailable listings or expired
+worker claims.
+
+For a release check, compare equivalent handoffs and fixture dates with the
+[25 November baseline](../source-acquisition.md#live-score-reliability-baseline-25-november-2026).
+Confirm the API and web revision, correlate the worker heartbeat and committed
+fixture event, then confirm browser receipt and display. Record misses and
+timeouts separately along with the latency denominator. Session source-to-fetch
+summaries are reported per session and do not measure browser delivery.
 
 ## 3. Forecast retrieval
 
