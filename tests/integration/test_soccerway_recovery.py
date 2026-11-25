@@ -331,6 +331,92 @@ def test_soccerway_retained_final_reports_history_identity_collision(
     ).fetchone() == ("SCHEDULED", None, None)
 
 
+@pytest.mark.parametrize("evidence", ["verified", "disputed_team", "wrong_score", "same_feed"])
+def test_disputed_schedule_only_attaches_independently_verified_finals(
+    connection: psycopg.Connection[Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    evidence: str,
+) -> None:
+    from football.product import schedule_corroboration
+    from football.product.operational_support import SyncCounts
+    from football.providers.soccerway import normalize_soccerway_matches
+
+    now = datetime.now(UTC)
+    target = _seed(connection, tmp_path, now)[0]
+    schedule = _schedule(now)
+    rows = [(f"Sw{index:05d}", *row) for index, row in enumerate(schedule)]
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
+    )
+    recover_soccerway_results(sync, FakeClient(now, rows[1:]), limit=8)
+    competition = connection.execute(
+        "SELECT competition_id FROM football.product_fixtures WHERE fixture_id=%s", (target,)
+    ).fetchone()[0]
+    final = rows[0] if evidence != "wrong_score" else (*rows[0][:4], 7, 3)
+    response = _response("disputed-schedule", _feed([final]))
+    row = normalize_soccerway_matches(response)[0]
+    snapshot = sync._record_response("disputed-schedule", response)
+    sync._store_observation(row, snapshot, None)
+    # The fixture needs an already eligible final. Seed that prior decision
+    # through the same append-only history table the production reader uses.
+    connection.execute(
+        """INSERT INTO football.product_match_history_decisions (
+               fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,
+               home_goals,away_goals,home_xg,away_xg,source_provider_code,
+               source_snapshot_id,source_kickoff_precision,eligible,reason,source_known_at)
+           SELECT h.fixture_id,h.competition_id,h.home_team_id,h.away_team_id,h.kickoff_at,
+                  h.home_goals,h.away_goals,h.home_xg,h.away_xg,
+                  CASE WHEN %(same)s THEN 'soccerway' ELSE h.source_provider_code END,
+                  CASE WHEN %(same)s THEN %(snapshot)s ELSE h.source_snapshot_id END,
+                  h.source_kickoff_precision,true,'independently verified test final',s.acquired_at
+           FROM football.product_team_match_history h
+           JOIN football.source_snapshots s ON s.id=h.source_snapshot_id
+           WHERE h.fixture_id=%(fixture)s""",
+        {"same": evidence == "same_feed", "snapshot": snapshot, "fixture": target},
+    )
+    history = """SELECT fixture_id,home_goals,away_goals,source_provider_code,source_snapshot_id
+                 FROM football.product_eligible_fixture_history_at(
+                    statement_timestamp(),ARRAY[%s]::uuid[])"""
+    original = connection.execute(history, (target,)).fetchone()
+    assert original is not None
+    connection.commit()
+    monkeypatch.setattr(
+        schedule_corroboration,
+        "align",
+        lambda *_args, **_kwargs: schedule_corroboration.Alignment(
+            None,
+            reason="CONFLICTING_SCHEDULE_EVIDENCE",
+            evidence={
+                "canonical_competition_id": str(competition),
+                "conflicting_teams": [
+                    row.provider_home_team_id if evidence == "disputed_team" else "other"
+                ],
+                "canonical_duplicate_teams": [],
+            },
+        ),
+    )
+
+    aligned = schedule_corroboration.corroborate_competition(sync, "TstLg001", SyncCounts())
+    assert aligned["reason"] == "CONFLICTING_SCHEDULE_EVIDENCE"
+    assert aligned["applied"] == int(evidence == "verified")
+    assert connection.execute(
+        """SELECT m.match_id FROM football.match_provider_mappings m
+           JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
+           WHERE m.provider_match_id=%s AND m.valid_to IS NULL""",
+        (row.provider_match_id,),
+    ).fetchall() == ([(target,)] if evidence == "verified" else [])
+    if evidence == "verified":
+        assert connection.execute(history, (target,)).fetchone() == original
+        connection.commit()
+        assert (
+            schedule_corroboration.corroborate_competition(sync, "TstLg001", SyncCounts())[
+                "applied"
+            ]
+            == 0
+        )
+
+
 @pytest.mark.parametrize(
     "season_case",
     [

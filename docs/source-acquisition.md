@@ -864,6 +864,14 @@ create a match binding, or move a fixture. Scoped runs leave global mapping
 repair and duplicate reconciliation to full-history work. They do not advance
 the full-competition alignment checkpoint.
 
+A competition schedule conflict remains open. Soccerway can attach an
+undisputed final within that competition when its existing competition and
+team mappings prove a unique exact kickoff and an eligible independent
+source already holds the same ordered teams and regulation score. The
+binding links to the independent snapshot. Fixtures with disputed
+participants, quarantines, or recorded result conflicts still require review.
+
+
 Manual requests wait in `football.product_sync_runs` until their own lane is
 available. Equivalent waiting or running requests join the same run. On a
 manual backfill request, an automatic run finishes its current route checkpoint

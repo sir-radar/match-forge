@@ -39,6 +39,7 @@ from psycopg.types.json import Jsonb
 from football.product.domain import normalize_team_name
 from football.product.fixture_schedule import SCHEDULE_REVISION
 from football.product.identity_admission import SCHEDULE_CORROBORATION, admit_provider_mappings
+from football.product.live_resources import SAME_FEED
 from football.product.operational_identity import REVISED_KICKOFF_WINDOW
 from football.product.operational_support import IDENTITY_CONFLICT
 from football.product.season_identity import SEASON_CALENDAR_SUPERSESSION_VERSION
@@ -52,6 +53,8 @@ if TYPE_CHECKING:
 
 PAIR_WINDOW = timedelta(minutes=15)
 ALIGNMENT_REPLAY_VERSION = "SoccerwayAlignmentReplayV1"
+INDEPENDENT_FINAL_VERSION = "SoccerwayIndependentFinalV1"
+CONFLICTING_SCHEDULE = "CONFLICTING_SCHEDULE_EVIDENCE"
 MIN_TEAM_FIXTURES = 3
 MIN_COMPETITION_FIXTURES = 5
 MAX_CONFLICT_SHARE = 0.2
@@ -291,7 +294,7 @@ def _align_competition(
     if len(aligned) < MIN_COMPETITION_FIXTURES:
         reason = "TOO_FEW_ALIGNED_FIXTURES"
     elif conflict_share > MAX_CONFLICT_SHARE:
-        reason = "CONFLICTING_SCHEDULE_EVIDENCE"
+        reason = CONFLICTING_SCHEDULE
     else:
         reason = "ALIGNED"
     return Alignment(
@@ -384,6 +387,10 @@ def corroborate_competition(
     ):
         return {"reason": "COMPETITION_ALREADY_MAPPED_ELSEWHERE", "applied": 0}
     alignment = _include_trusted_fixtures(alignment, observed, canonical, trusted, mapped, window)
+    if sync.provider_code == "soccerway" and alignment.reason == CONFLICTING_SCHEDULE:
+        alignment = _independent_final_candidates(
+            alignment, observed, canonical, trusted, mapped, window
+        )
     if alignment.competition_id is None:
         return {"reason": alignment.reason, "applied": 0, **alignment.evidence}
     return _apply_alignment(sync, observed, rows, alignment, trusted, counts, bounds=bounds)
@@ -424,6 +431,35 @@ def _include_trusted_fixtures(
         "ALIGNED",
         {**alignment.evidence, "trusted_crosswalk_fixtures": len(trusted)},
     )
+
+
+def _independent_final_candidates(
+    alignment: Alignment,
+    observed: Sequence[Observed],
+    canonical: Sequence[Canonical],
+    teams: Mapping[str, UUID],
+    competitions: set[UUID],
+    window: timedelta,
+) -> Alignment:
+    """Keep the competition conflict open and consider only its undisputed fixtures."""
+    if len(competitions) != 1:
+        return alignment
+    competition = next(iter(competitions))
+    conflicted = alignment.evidence.get("conflicting_teams")
+    duplicated = alignment.evidence.get("canonical_duplicate_teams")
+    if (
+        str(competition) != alignment.evidence.get("canonical_competition_id")
+        or not isinstance(conflicted, list)
+        or not isinstance(duplicated, list)
+    ):
+        return alignment
+    disputed = set(conflicted) | set(duplicated)
+    pairs = [
+        (row, fixture)
+        for row, fixture in _trusted_fixture_pairs(observed, canonical, teams, competition, window)
+        if row.kickoff == fixture.kickoff and {row.home, row.away}.isdisjoint(disputed)
+    ]
+    return replace(alignment, competition_id=competition, teams={}, fixtures=pairs)
 
 
 def _apply_alignment(
@@ -468,7 +504,9 @@ def _apply_alignment(
                     )
 
     connection.commit()
-    moved = _move_rescheduled(sync, observed, rows, alignment, trusted, counts, bounds=bounds)
+    moved = 0
+    if alignment.reason == "ALIGNED":
+        moved = _move_rescheduled(sync, observed, rows, alignment, trusted, counts, bounds=bounds)
     return {
         "reason": alignment.reason,
         "competition_id": str(alignment.competition_id),
@@ -567,6 +605,50 @@ def _move_rescheduled(
     return moved
 
 
+def _independently_verified_final(
+    sync: OperationalProviderSync, row: PitchApiFixture, fixture: Canonical
+) -> UUID | None:
+    """Prove the exact existing final under the identity lock before adding a binding."""
+    if row.status != "FINISHED" or row.result_score_basis != "REGULATION_90":
+        return None
+    proof = sync.connection.execute(
+        """SELECT h.source_snapshot_id
+           FROM football.product_eligible_fixture_history_at(
+                statement_timestamp(),ARRAY[%(fixture)s]::uuid[]) h
+           JOIN football.source_snapshots s ON s.id=h.source_snapshot_id AND s.status='validated'
+           JOIN football.providers p ON p.id=s.provider_id AND p.code=h.source_provider_code
+           JOIN football.product_fixtures f ON f.fixture_id=h.fixture_id
+           WHERE h.source_provider_code<>ALL(%(same_feed)s)
+             AND h.source_kickoff_precision='EXACT'
+             AND (h.competition_id,h.home_team_id,h.away_team_id,h.kickoff_at,
+                  h.home_goals,h.away_goals) =
+                 (%(competition)s,%(home)s,%(away)s,%(kickoff)s,%(goals_home)s,%(goals_away)s)
+             AND f.identity_status='VERIFIED' AND f.status='FINISHED'
+             AND (f.competition_id,f.home_team_id,f.away_team_id,f.kickoff_at,
+                  f.home_score,f.away_score) =
+                 (h.competition_id,h.home_team_id,h.away_team_id,h.kickoff_at,h.home_goals,h.away_goals)
+             AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions r
+                             WHERE r.member_fixture_id=f.fixture_id AND r.active
+                               AND (r.representative_fixture_id<>r.member_fixture_id
+                                    OR r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')))
+             AND NOT EXISTS (SELECT 1 FROM football.product_result_quarantines q
+                             WHERE q.fixture_id=f.fixture_id AND q.released_at IS NULL)
+             AND NOT EXISTS (SELECT 1 FROM football.product_source_result_conflicts q
+                             WHERE q.canonical_match_id=f.fixture_id)""",
+        {
+            "fixture": fixture.fixture_id,
+            "same_feed": sorted(SAME_FEED),
+            "competition": fixture.competition_id,
+            "home": fixture.home,
+            "away": fixture.away,
+            "kickoff": row.kickoff_at,
+            "goals_home": row.home_score,
+            "goals_away": row.away_score,
+        },
+    ).fetchone()
+    return proof[0] if proof is not None else None
+
+
 def _apply(
     sync: OperationalProviderSync,
     row: PitchApiFixture,
@@ -596,6 +678,14 @@ def _apply(
     ).fetchall()
     if current and current != [(fixture.fixture_id, row.provider_match_id)]:
         raise ValueError("provider match or canonical fixture already has a different binding")
+    evidence = alignment.evidence
+    if alignment.reason == CONFLICTING_SCHEDULE:
+        if current:
+            return False
+        proof = _independently_verified_final(sync, row, fixture)
+        if proof is None:
+            return False
+        evidence = {**evidence, "independent_final_snapshot_id": str(proof)}
     if not current:
         sync._persist_deterministic_mapping(
             row,
@@ -611,7 +701,7 @@ def _apply(
             "AUTO_ACCEPTED",
             "schedule-corroborated cross-provider identity",
             {
-                **alignment.evidence,
+                **evidence,
                 "reviewed_fixture_id": str(fixture.fixture_id),
                 "kickoff_difference_seconds": int(
                     abs((row.kickoff_at - fixture.kickoff).total_seconds())
@@ -621,6 +711,9 @@ def _apply(
         admit_provider_mappings(connection, sync.data_root, sync.provider_code, snapshot)
     if bounds is not None:
         sync._store_observation(row, snapshot, fixture.fixture_id)
+    if alignment.reason == CONFLICTING_SCHEDULE:
+        # A proved final already has qualified history. Publish only the binding.
+        return True
     updated = sync._update_canonical_fixture(row, fixture.fixture_id, snapshot)
     history = sync._insert_qualified_history(row, fixture.fixture_id, snapshot)
     counts.updated += updated
@@ -727,7 +820,7 @@ def _canonical(
 # Reasons that mean the evidence points at more than one identity, not too little.
 _CONFLICTING_REASONS = frozenset(
     {
-        "CONFLICTING_SCHEDULE_EVIDENCE",
+        CONFLICTING_SCHEDULE,
         "AMBIGUOUS_COMPETITION",
         "COMPETITION_ALREADY_MAPPED_ELSEWHERE",
     }
@@ -761,6 +854,8 @@ def record_alignment(
     if sync.provider_code == "soccerway":
         evidence["season_calendar_rechecked"] = SEASON_CALENDAR_SUPERSESSION_VERSION
         evidence["alignment_replay_version"] = ALIGNMENT_REPLAY_VERSION
+        if reason == CONFLICTING_SCHEDULE:
+            evidence["independent_final_rechecked"] = INDEPENDENT_FINAL_VERSION
     sync.connection.execute(
         """INSERT INTO football.product_provider_competition_alignments AS a (
                provider_code,provider_competition_id,provider_competition_name,
