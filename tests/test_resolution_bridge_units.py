@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from threading import Event
 
 import pytest
+from football.product import resolution_actions
 from football.product import resolution_overview as overview_module
 from football.product.resolution_center import data_root, execute, handle, read_view, validate_case
 from football.product.resolution_data import contained, quick_resource_check
@@ -50,6 +51,55 @@ def test_approval_requires_explicit_versioned_request():
             "evidence_version": "a" * 64,
         },
         applying=True,
+    )
+
+
+def test_duplicate_approval_ignores_refetch_times_and_batch_byte_total(tmp_path, monkeypatch):
+    observation = {
+        "observation_id": "retained-final",
+        "home_score": 2,
+        "last_fetched_at": "2026-11-26T12:00:00Z",
+        "cache_expires_at": "2026-11-26T12:00:10Z",
+        "stale_after": "2026-11-26T12:03:00Z",
+    }
+    proof = {"input_sha256": "retained-proof", "source_bytes_verified": 150_000}
+    request = {**DECISION, "case_key": "fixture:fotmob:1", "action": "RESOLVE_DUPLICATE"}
+    detail = {"decision": {"decision_id": "decision-one"}}
+
+    monkeypatch.setattr(
+        resolution_actions,
+        "case_detail",
+        lambda *_: {
+            **detail,
+            "observation": dict(observation),
+            "evidence_version": str(observation),
+        },
+    )
+    monkeypatch.setattr(
+        resolution_actions,
+        "qualify_action",
+        lambda *_: {"status": "QUALIFIED", "proof": dict(proof)},
+    )
+
+    original = resolution_actions.preview(None, tmp_path, request)
+    proof["source_bytes_verified"] = 30_000
+    for field in ("last_fetched_at", "cache_expires_at", "stale_after"):
+        observation[field] = "2026-11-26T13:00:00Z"
+    rechecked = resolution_actions.preview(None, tmp_path, request)
+    assert rechecked["evidence_version"] == original["evidence_version"]
+    assert rechecked["detail"]["observation"] == observation
+    assert rechecked["qualification"]["proof"]["source_bytes_verified"] == 30_000
+
+    proof["input_sha256"] = "changed-target-proof"
+    assert (
+        resolution_actions.preview(None, tmp_path, request)["evidence_version"]
+        != original["evidence_version"]
+    )
+    proof["input_sha256"] = "retained-proof"
+    observation["home_score"] = 3
+    assert (
+        resolution_actions.preview(None, tmp_path, request)["evidence_version"]
+        != original["evidence_version"]
     )
 
 

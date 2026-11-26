@@ -100,8 +100,32 @@ def preview(
         "downstream_status": "NOT_APPLIED",
         "approval_required": True,
     }
-    result["evidence_version"] = sha256_json(result)
+    evidence = result
+    if action == "RESOLVE_DUPLICATE" and request["case_key"].startswith("fixture:"):
+        evidence = duplicate_approval_evidence(result)
+    result["evidence_version"] = sha256_json(evidence)
     return result
+
+
+def duplicate_approval_evidence(prepared: dict[str, Any]) -> dict[str, Any]:
+    """Bind the retained evidence and decision, independent of polling and batch telemetry."""
+    detail = dict(prepared["detail"])
+    # The detail digest includes presentation fields, so hash the filtered detail itself.
+    detail.pop("evidence_version", None)
+    if detail["observation"] is not None:
+        detail["observation"] = {
+            key: value
+            for key, value in detail["observation"].items()
+            if key not in {"last_fetched_at", "cache_expires_at", "stale_after"}
+        }
+    qualification = dict(prepared["qualification"])
+    if "proof" in qualification:
+        qualification["proof"] = {
+            key: value
+            for key, value in qualification["proof"].items()
+            if key != "source_bytes_verified"
+        }
+    return {**prepared, "detail": detail, "qualification": qualification}
 
 
 def qualify_action(
