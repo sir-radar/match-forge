@@ -155,19 +155,227 @@ def _move(connection: Connection[Any], case: dict[str, Any], *, apply: bool) -> 
     return outcome | {"status": "APPLIED"}
 
 
+def _validate_batch(cases: list[dict[str, Any]]) -> None:
+    fixtures = {UUID(case["fixture_id"]) for case in cases}
+    if not cases or len(cases) != len(fixtures):
+        raise ValueError("provide a nonempty reviewed batch with one entry per fixture")
+
+
+def preview_kickoffs(
+    connection: Connection[Any], cases: list[dict[str, Any]]
+) -> list[dict[str, str]]:
+    """Report an identity blocker per case so an independent case can proceed."""
+    _validate_batch(cases)
+    with connection.transaction():
+        connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        results = []
+        for case in cases:
+            try:
+                results.append(_move(connection, case, apply=False))
+            except ValueError as error:
+                results.append(
+                    {"fixture_id": case["fixture_id"], "status": "BLOCKED", "reason": str(error)}
+                )
+        return results
+
+
 def correct_kickoffs(
     connection: Connection[Any], cases: list[dict[str, Any]], *, apply: bool
 ) -> list[dict[str, str]]:
     """Validate the whole batch in one transaction protected from ingestion writes."""
-    fixtures = {UUID(case["fixture_id"]) for case in cases}
-    if not cases or len(cases) != len(fixtures):
-        raise ValueError("provide a nonempty reviewed batch with one entry per fixture")
+    _validate_batch(cases)
     with connection.transaction():
         if apply:
             acquire_locks(connection, (IDENTITY_ADMISSION_LOCK,))
         else:
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         return [_move(connection, case, apply=apply) for case in cases]
+
+
+def verify_kickoff(
+    connection: Connection[Any], case: dict[str, Any], *, events_verified: bool = False
+) -> dict[str, Any]:
+    """Verify the committed decision, both date invalidations and affected refreshes."""
+    fixture = UUID(case["fixture_id"])
+    before = exact_provider_kickoff(case["prior_kickoff_at"])
+    after = exact_provider_kickoff(case["kickoff_at"])
+    row = connection.execute(
+        """
+        SELECT d.observed_at,
+               EXISTS (SELECT 1 FROM football.product_serving_fixtures f
+                       WHERE f.fixture_id=d.candidate_fixture_id AND f.kickoff_at=%s),
+               EXISTS (SELECT 1 FROM football.match_provider_mappings m
+                       JOIN football.providers p ON p.id=m.provider_id
+                       WHERE m.match_id=d.candidate_fixture_id AND m.valid_to IS NULL
+                         AND p.code=d.provider_code AND m.provider_match_id=d.provider_match_id)
+        FROM football.product_provider_mapping_decisions d
+        WHERE d.candidate_fixture_id=%s AND d.disposition='MANUAL_ACCEPTED' AND d.reason=%s
+          AND d.evidence->>'review_sha256'=%s
+        ORDER BY d.observed_at DESC LIMIT 1
+        """,
+        (after, fixture, OFFICIAL_SCHEDULE_CORRECTION, sha256_json(case)),
+    ).fetchone()
+    if row is None:
+        return _verify_reviewed_duplicate(connection, case, events_verified=events_verified)
+    recorded, serves, binding = row
+    return _refresh_checks(connection, fixture, before, after, recorded) | {
+        "decision": True,
+        "serving_kickoff": serves,
+        "provider_binding": binding,
+        "date_events": events_verified
+        or _committed_date_events(connection, fixture, before, after, recorded),
+    }
+
+
+def _refresh_checks(
+    connection: Connection[Any],
+    fixture: UUID,
+    before: datetime,
+    after: datetime,
+    recorded: datetime,
+) -> dict[str, bool]:
+    row = connection.execute(
+        """
+        SELECT (%s <= %s OR EXISTS (
+                    SELECT 1 FROM football.product_forecast_refresh_work w
+                    WHERE w.fixture_id=%s AND w.completed_at>=%s
+                      AND w.generation=w.completed_generation)),
+               EXISTS (SELECT 1 FROM football.product_context_report_refresh_work w
+                       WHERE w.fixture_id=%s AND w.completed_at>=%s
+                         AND w.generation=w.completed_generation),
+               NOT EXISTS (SELECT 1 FROM football.external_context_pending_days q
+                       WHERE q.kickoff_day IN ((%s AT TIME ZONE 'UTC')::date,
+                                               (%s AT TIME ZONE 'UTC')::date)),
+               NOT EXISTS (SELECT 1 FROM football.external_predictions p
+                       LEFT JOIN football.product_report_refresh_work w
+                         ON w.scope_id=p.prediction_id AND w.report_kind='COMPARISON'
+                        AND w.horizon='LATEST'
+                       WHERE p.fixture_id=%s
+                         AND (w.completed_at IS NULL OR w.completed_at<%s
+                              OR w.completed_generation<w.generation)),
+               NOT EXISTS (SELECT 1 FROM football.external_prediction_bindings b
+                       JOIN football.external_prediction_refresh_work w USING (prediction_id)
+                       WHERE b.fixture_id=%s
+                         AND w.completed_generation<w.generation)
+        """,
+        (
+            after,
+            recorded,
+            fixture,
+            recorded,
+            fixture,
+            recorded,
+            before,
+            after,
+            fixture,
+            recorded,
+            fixture,
+        ),
+    ).fetchone()
+    assert row is not None
+    return dict(
+        zip(
+            (
+                "forecast_refresh",
+                "context_report_refresh",
+                "external_context_days",
+                "comparison_report_refresh",
+                "settlement_refresh",
+            ),
+            row,
+            strict=True,
+        )
+    )
+
+
+def _committed_date_events(
+    connection: Connection[Any],
+    fixture: UUID,
+    before: datetime,
+    after: datetime,
+    observed: datetime,
+) -> bool:
+    rows = connection.execute(
+        """
+        SELECT count(DISTINCT scope) =
+               CASE WHEN football.product_event_day_scope(%s)=football.product_event_day_scope(%s)
+                    THEN 1 ELSE 2 END
+        FROM football.product_events
+        WHERE scope IN (football.product_event_day_scope(%s),football.product_event_day_scope(%s))
+          AND entity_type='fixture' AND entity_id=%s AND published_at>=%s
+          AND 'kickoff'=ANY(changes) AND 'fixture'=ANY(invalidates)
+          AND payload->>'kickoff_at' IS NOT NULL
+          AND (payload->>'kickoff_at')::timestamptz=%s
+        """,
+        (before, after, before, after, fixture, observed, after),
+    ).fetchone()
+    return rows == (True,)
+
+
+def _verify_reviewed_duplicate(
+    connection: Connection[Any], case: dict[str, Any], *, events_verified: bool
+) -> dict[str, bool]:
+    """Accept the governed duplicate outcome when it resolves the exact reviewed occurrence."""
+    member = UUID(case["fixture_id"])
+    before = exact_provider_kickoff(case["prior_kickoff_at"])
+    after = exact_provider_kickoff(case["kickoff_at"])
+    case_key = f"fixture:{case['provider']}:{case['native_id']}"
+    row = connection.execute(
+        """
+        SELECT f.fixture_id, r.created_at, COALESCE(w.state='SUCCEEDED',false)
+        FROM football.fixture_identity_resolutions r
+        JOIN football.product_fixtures old ON old.fixture_id=r.member_fixture_id
+        JOIN football.product_serving_fixtures f ON f.fixture_id=r.representative_fixture_id
+        JOIN football.matches m ON m.id=f.fixture_id
+        JOIN football.match_provider_mappings b ON b.match_id=f.fixture_id AND b.valid_to IS NULL
+        JOIN football.providers p ON p.id=b.provider_id
+        JOIN football.resolution_review_events e ON e.case_key=%s AND e.action='RESOLVE_DUPLICATE'
+          AND e.detail->'preview'->'candidate'->>'fixture_id'=f.fixture_id::text
+          AND e.recorded_at>=r.created_at
+        LEFT JOIN football.resolution_recovery_work q ON q.request_id=e.request_id
+        LEFT JOIN football.work_items w ON w.work_id=q.work_id
+        WHERE r.member_fixture_id=%s AND r.active AND r.resolution_status='DUPLICATE_RESOLVED'
+          AND r.evidence_json->>'provider'=p.code
+          AND r.evidence_json->>'provider_match_id'=b.provider_match_id
+          AND r.evidence_json ? 'schedule_move'
+          AND old.kickoff_at=%s AND f.kickoff_at=%s AND m.season_id=%s
+          AND f.competition_id=%s AND f.home_team_id=%s AND f.away_team_id=%s
+          AND p.code=%s AND b.provider_match_id=%s
+          AND NOT EXISTS (SELECT 1 FROM football.product_serving_fixtures
+                          WHERE fixture_id=old.fixture_id)
+        ORDER BY e.recorded_at DESC LIMIT 1
+        """,
+        (
+            case_key,
+            member,
+            before,
+            after,
+            case["season_id"],
+            case["competition_id"],
+            case["home_team_id"],
+            case["away_team_id"],
+            case["provider"],
+            case["native_id"],
+        ),
+    ).fetchone()
+    if row is None:
+        return {"decision": False}
+    representative, recorded, recovery = row
+    events = events_verified or connection.execute(
+        """
+        SELECT count(DISTINCT (entity_id,scope))=2 FROM football.product_events
+        WHERE (entity_id,scope) IN ((%s,football.product_event_day_scope(%s)),
+                                    (%s,football.product_event_day_scope(%s)))
+          AND entity_type='fixture' AND published_at>=%s
+          AND 'identity'=ANY(changes) AND 'fixture'=ANY(invalidates)
+        """,
+        (member, before, representative, after, recorded),
+    ).fetchone() == (True,)
+    return _refresh_checks(connection, representative, before, after, recorded) | {
+        "duplicate_resolution": True,
+        "date_events": events,
+        "resolution_refresh": recovery is True,
+    }
 
 
 def main() -> None:

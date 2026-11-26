@@ -18,8 +18,8 @@ from football.product.domain import (
 )
 from football.product.fixture_schedule import (
     SCHEDULE_REVISION,
+    conflicts_with_official_kickoff,
     fixture_schedule_candidates,
-    rejected_official_kickoff,
     retained_fotmob_schedule,
     schedule_context,
 )
@@ -620,13 +620,18 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 (self.provider_code, row.provider_match_id),
             )
             direct = cursor.fetchall()
-            if len(direct) == 1 and rejected_official_kickoff(
-                self.connection,
-                self.provider_code,
-                row.provider_match_id,
-                direct[0][0],
-                row.kickoff_at,
+            if len(direct) == 1 and conflicts_with_official_kickoff(
+                self.connection, direct[0][0], row.kickoff_at
             ):
+                if snapshot_id is not None:
+                    self._record_mapping_decision(
+                        row,
+                        snapshot_id,
+                        direct[0][0],
+                        "REVIEW_REQUIRED",
+                        "native kickoff change conflicts with the accepted official schedule",
+                        {"candidate_kickoff_at": row.kickoff_at.isoformat()},
+                    )
                 return None
             if len(direct) == 1:
                 representative = self._direct_schedule_representative(

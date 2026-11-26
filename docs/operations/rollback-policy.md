@@ -770,7 +770,8 @@ release. Entries: PR #451 (`8dc1d354`), PR #453 (`a9c607d6`), PR #449
 Declare `AUTOMATIC` for a handler that expressly permits automatic execution.
 Declare `APPROVAL_REQUIRED` for separately authorized writes and `MANUAL` when an
 operator must execute the registered procedure. Merging the PR authorizes
-deployment. The agent binds each operation to its originating PR, exact merge
+deployment and its explicitly declared automatic work. The agent binds each
+operation to its originating PR, exact merge
 SHA and the verified deployment that activated it. Combined releases carry all
 included declarations. A subsequent release keeps each previous operation's
 identity, evidence and progress.
@@ -821,11 +822,23 @@ dispatcher in `scripts/release_operation_worker.py`, and tests for authorization
 resource claims, limited execution, retries, verification and recovery. Deploy
 the handler before a PR declares it. The manifest only supplies validated data.
 Handler code owns commands, limits, database access and verification. The
-registered `verify-migration-ledger@1` handler is read-only. It completes an
-`AUTOMATIC` operation once the declared migrations and operating identity are
-verified. For a `MANUAL` operation it records `migrations_verified_at` and stays
-`BLOCKED`: a verified migration does not show that the declared manual data
-work was done.
+registered `verify-migration-ledger@1` handler is read-only. New declarations
+must use `AUTOMATIC` with that handler. Validation rejects `MANUAL` because a
+migration ledger cannot verify data work. The two existing declarations from
+PRs #395 and #534 stay in the release history and keep their operation IDs.
+The worker matches each operation's merge SHA, PR and ID to its dedicated
+executor.
+
+`register-result-review-seeds@1` checks the original seed file against the
+serving release, takes a verified restore point if evidence is missing, and
+registers the documents through the result review service. It completes when
+all three exact documents are in the database. `reviewed-fixture-kickoffs@1`
+uses the PR #534 review, previews each retained occurrence, takes the same
+kind of recovery point before writes, and applies the eligible batch under
+the identity admission lock. It waits for verified dates, both fixture
+events and downstream refresh work. Changed bindings and competing
+occurrences keep the operation open and appear in its evidence file.
+Interruptions resume from the committed decision and registration ledgers.
 
 #### Command handlers
 

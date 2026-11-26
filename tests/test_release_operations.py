@@ -294,3 +294,69 @@ def test_timeouts_retry_with_backoff_and_old_timeout_failures_recover(tmp_path: 
     integrity = {"status": "FAILED", "reason": "UniqueViolation (23505)"}
     worker.accept_retry("cases", integrity)
     assert integrity["status"] == "FAILED"
+
+
+def test_new_declarations_cannot_use_ledger_only_for_manual_work() -> None:
+    operation = ledger_operation(classification="MANUAL")
+    with pytest.raises(ValueError, match="cannot verify manual work"):
+        operations.validate_new_declaration(operation)
+    operations.validate_new_declaration(ledger_operation())
+
+
+@pytest.mark.parametrize("origin", operations.REVIEWED_LEGACY_OPERATIONS)
+def test_exact_origin_switches_executor_once(tmp_path: Path, origin: tuple[str, str, int]) -> None:
+    key, merge, pull = origin
+    operation = ledger_operation(id=key, merge_sha=merge, source_pr=pull, classification="MANUAL")
+    handler = operations.REVIEWED_LEGACY_OPERATIONS[origin]
+    assert operations.execution_handler(operation) == handler
+    assert (
+        operations.execution_handler(operation | {"merge_sha": "b" * 40})
+        == operations.LEDGER_HANDLER
+    )
+    worker = stub_worker(tmp_path, serving_state(operation, releases=[]))
+    progress = {"status": "FAILED", "retry_token": "old", "retry_attempts": 3}
+    worker.resume_reviewed_operation(operation, progress)
+    assert progress["status"] == "PENDING"
+    assert progress["reviewed_handler"] == handler
+    assert "retry_token" not in progress
+    progress.update(status="FAILED", retry_attempts=3)
+    worker.resume_reviewed_operation(operation, progress)
+    assert progress["status"] == "FAILED"
+    assert progress["retry_attempts"] == 3
+
+
+def test_kickoff_verification_keeps_blockers_and_waits_for_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_operation_worker as module
+
+    operation = ledger_operation(id="fixture-date-integrity")
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    monkeypatch.setattr(worker, "connect", lambda **_: FakeConnection())
+    monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
+    checks = {"decision": True, "date_events": True, "forecast_refresh": False}
+    monkeypatch.setattr(module, "verify_kickoff", lambda *args, **kwargs: checks.copy())
+    cases = [{"fixture_id": "one"}]
+    progress: dict[str, Any] = {}
+    assert not worker.verify_reviewed_kickoffs(
+        operation["id"],
+        cases,
+        [{"fixture_id": "one", "status": "BLOCKED", "reason": "identity conflict"}],
+        progress,
+        state["running"],
+    )
+    assert progress["status"] == "BLOCKED"
+    assert "identity conflict" in progress["reason"]
+    checks["duplicate_resolution"] = True
+    assert not worker.verify_reviewed_kickoffs(
+        operation["id"],
+        cases,
+        [{"fixture_id": "one", "status": "BLOCKED", "reason": "identity conflict"}],
+        progress,
+        state["running"],
+    )
+    assert progress["status"] == "WAITING_FOR_PREREQUISITES"
+    checks["forecast_refresh"] = True
+    assert worker.verify_reviewed_kickoffs(operation["id"], cases, [], progress, state["running"])
+    assert progress["status"] == "COMPLETED"

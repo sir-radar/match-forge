@@ -9,7 +9,7 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 DECLARATIONS = "infrastructure/release/operations"
 V4_MERGE = "289669b35c1718178f82e5bdadd7e115aebd929c"
@@ -30,6 +30,31 @@ SUCCESS = {"COMPLETED"}
 TERMINAL = SUCCESS | {"FAILED", "CANCELLED", "SUPERSEDED"}
 # Finished for good: a FAILED operation can still be retried, so it stays open.
 SETTLED = SUCCESS | {"CANCELLED", "SUPERSEDED"}
+
+LEDGER_HANDLER = "verify-migration-ledger@1"
+FIXTURE_KICKOFF_HANDLER = "reviewed-fixture-kickoffs@1"
+RESULT_REVIEW_HANDLER = "register-result-review-seeds@1"
+
+# Exact origins of the two merged declarations that used a read-only handler
+# for reviewed writes. Keep their registration and checkpoint IDs intact.
+REVIEWED_LEGACY_OPERATIONS = {
+    (
+        "fixture-date-integrity",
+        "67655c3a82cf27cd2cbec292e831c1b7fe8b1d4c",
+        534,
+    ): FIXTURE_KICKOFF_HANDLER,
+    ("result-review-cases", "28fc5430fe87b83af0ded70a3c89296500fc2641", 395): RESULT_REVIEW_HANDLER,
+}
+
+
+def execution_handler(operation: dict[str, Any]) -> str:
+    handler = cast(str, operation["handler"])
+    if handler != LEDGER_HANDLER or operation["classification"] != "MANUAL":
+        return handler
+    merge, pull = operation.get("merge_sha"), operation.get("source_pr")
+    if not isinstance(merge, str) or not isinstance(pull, int):
+        return handler
+    return REVIEWED_LEGACY_OPERATIONS.get((operation["id"], merge, pull), handler)
 
 
 @dataclass(frozen=True)
@@ -58,7 +83,7 @@ LEDGER_LOCK = 471_000_471
 
 
 HANDLERS = {
-    "verify-migration-ledger@1": Handler(
+    LEDGER_HANDLER: Handler(
         frozenset({"AUTOMATIC", "MANUAL"}),
         (),
         "football",
@@ -66,6 +91,24 @@ HANDLERS = {
         1,
         "Verify that every declared Goose migration is applied to the operating database.",
         "Investigate the applied migration ledger before requesting a retry.",
+    ),
+    FIXTURE_KICKOFF_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("202611170200", "202611180100"),
+        "football",
+        (),
+        14,
+        "Verify each reviewed kickoff and the completed refresh work for both dates.",
+        "Resolve any changed identity through Resolution Center and retry the same review.",
+    ),
+    RESULT_REVIEW_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261121200007",),
+        "football",
+        (),
+        3,
+        "Verify each reviewed evidence document is registered in the result review ledger.",
+        "Check the exact seed documents and their fixture IDs before retrying.",
     ),
     "external-contextual-backfill@1": Handler(
         frozenset({"APPROVAL_REQUIRED", "MANUAL"}),
@@ -270,6 +313,18 @@ def parse_manifest(raw: str, migrations: set[str]) -> list[dict[str, Any]]:
     return [validate_operation(operation, migrations) for operation in operations]
 
 
+def validate_new_declaration(operation: dict[str, Any]) -> None:
+    if operation["handler"] == LEDGER_HANDLER and operation["classification"] == "MANUAL":
+        raise ValueError(
+            "verify-migration-ledger@1 cannot verify manual work; select a handler "
+            "that verifies the declared work."
+        )
+    if operation["id"] in {origin[0] for origin in REVIEWED_LEGACY_OPERATIONS} or operation[
+        "handler"
+    ] in {FIXTURE_KICKOFF_HANDLER, RESULT_REVIEW_HANDLER}:
+        raise ValueError("This handler or operation ID is reserved for the reviewed merge.")
+
+
 def parse_adopted(raw: str, migrations: set[str]) -> list[dict[str, Any]]:
     """Reviewed adoptions: {"version": 1, "operations": [{"merge_sha", "pull_request",
     "reason", "operation": <declaration>}]}. Each operation needs an issue."""
@@ -299,6 +354,7 @@ def parse_adopted(raw: str, migrations: set[str]) -> list[dict[str, Any]]:
         if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
             raise ValueError(f"Adoption for {sha[:12]} needs the reviewed reason.")
         operation = validate_operation(entry["operation"], migrations)
+        validate_new_declaration(operation)
         if "issues" not in operation:
             raise ValueError(f"Adopted operation {operation['id']} needs its GitHub issues.")
         adopted.append(bind_origin(operation, sha, pull) | {"adopted_reason": reason.strip()})
@@ -374,13 +430,17 @@ def conflicts(paths: list[str], added_migrations: list[int]) -> bool:
 
 
 def check_pr(run: Callable[..., str], base: str, head: str) -> None:
-    changed_manifest(run, base, head)
+    changed = changed_manifest(run, base, head)
     migrations = git_migrations(run, head)
     paths = run("ls-tree", "-r", "--name-only", head, "--", DECLARATIONS).splitlines()
     operations = [V4_DECLARATION]
     for path in paths:
         if path.endswith(".json"):
-            operations.extend(parse_manifest(run("show", f"{head}:{path}"), migrations))
+            entries = parse_manifest(run("show", f"{head}:{path}"), migrations)
+            if path == changed:
+                for entry in entries:
+                    validate_new_declaration(entry)
+            operations.extend(entries)
     if ADOPTED_PATH in run("ls-tree", "--name-only", head, "--", ADOPTED_PATH).splitlines():
         operations.extend(
             {key: value for key, value in op.items() if key in V4_DECLARATION or key == "issues"}

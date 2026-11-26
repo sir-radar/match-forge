@@ -2134,6 +2134,10 @@ class Agent:
             declared = operations.parse_manifest(
                 self.git.show(sha, path) or "", operations.git_migrations(self.git.run, sha)
             )
+            for operation in declared:
+                origin = (operation["id"], sha, merge["pull_request"]["number"])
+                if origin not in operations.REVIEWED_LEGACY_OPERATIONS:
+                    operations.validate_new_declaration(operation)
         except (ValueError, subprocess.CalledProcessError) as error:
             raise Block(f"Invalid operation declaration for {sha[:12]}: {error}") from error
         return [

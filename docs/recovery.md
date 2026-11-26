@@ -843,29 +843,39 @@ schedule places the ties from December 9 through January 27. The Paraguayan
 Football Association schedule places round 21 from November 27 through
 November 29 in Asunción.
 
-1. Preview the reviewed batch against the target database with its approved
-   connection settings. Recheck the official schedule if it has changed since
-   the review. A changed identity or competing occurrence requires fresh review.
+The operating worker runs this review as `fixture-date-integrity` after
+deployment. It checks the operating database identity and migrations, verifies
+the exact reviewed input, previews all cases, and takes a restore-tested
+backup before applying eligible corrections. It updates the kickoff in place
+under the identity admission lock and records an append-only decision.
+Published forecasts stay immutable. A scheduled 0–0 placeholder is cleared
+when the official schedule establishes the new kickoff.
 
-   ```sh
-   uv run --locked python -m scripts.reviewed_fixture_kickoffs \
-     docs/evidence/fixture-kickoff-review-2026-11-25.json
-   ```
+For other reviewed batches, use the following read-only preview against the
+approved target connection. Recheck the official schedule if it has changed.
 
-2. After the owner merges the change and the release agent verifies deployment,
-   apply the reviewed batch through the existing operating recovery procedure.
-   Use the same command with `--apply` and keep its receipt. The transaction
-   holds the identity admission lock, checks the original fixture and binding,
-   updates the kickoff in place and records the decision. A retry reports
-   `ALREADY_APPLIED` for recorded decisions. Published forecasts remain
-   immutable. A scheduled 0–0 placeholder is cleared when the official schedule
-   establishes the new kickoff.
-3. Verify each fixture ID appears once on its corrected date and is absent from
-   the old date in the operating API and web. Compare the committed fixture
-   events for the old and new Lagos days and check the forecast, external
-   binding, settlement and context refresh work. Re-offer an old provider
-   snapshot and verify the canonical kickoff and identity remain unchanged.
-   Apply later official reschedules as a new reviewed decision.
+```sh
+uv run --locked python -m scripts.reviewed_fixture_kickoffs   docs/evidence/fixture-kickoff-review-2026-11-25.json
+```
+
+The worker records per-fixture checks in
+`operation-evidence/fixture-date-integrity/kickoff-review.json` under the
+release state directory. It verifies the serving kickoff and native binding,
+the committed events for the old and new Lagos dates, forecast and context
+report refresh, and affected external comparison and settlement work. A
+changed identity or competing occurrence needs a new Resolution Center
+preview. A governed duplicate decision with the reviewed representative
+kickoff, both identity events and completed recovery can satisfy the case.
+Earlier recorded decisions are safe to replay. Apply later official
+reschedules as a new reviewed decision.
+
+When idle, the operating worker records a daily read-only census in
+`operation-evidence/fixture-date-census.json`. It checks product and history
+kickoffs against recorded season bounds, groups same-round fixtures on
+different UTC dates, and reports serving/history date mismatches and
+scheduled or final states on the opposite side of the current time. Use the
+[duplicate inventory](#inventory-and-reviewed-rollout) to qualify suspected
+shared occurrences against retained source evidence.
 
 The date-scoped API-Football, football-data.org, FotMob, PitchAPI and Soccerway
 ingestion paths check the kickoff against the requested UTC day. Raw responses

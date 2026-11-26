@@ -37,7 +37,7 @@ from psycopg import Error
 from psycopg.types.json import Jsonb
 
 from football.product.domain import normalize_team_name
-from football.product.fixture_schedule import SCHEDULE_REVISION
+from football.product.fixture_schedule import SCHEDULE_REVISION, conflicts_with_official_kickoff
 from football.product.identity_admission import SCHEDULE_CORROBORATION, admit_provider_mappings
 from football.product.live_resources import SAME_FEED
 from football.product.operational_identity import REVISED_KICKOFF_WINDOW
@@ -568,6 +568,10 @@ def _move_rescheduled(
         try:
             with connection.transaction():
                 acquire_locks(connection, (IDENTITY_ADMISSION_LOCK,))
+                if conflicts_with_official_kickoff(connection, fixture.fixture_id, row.kickoff_at):
+                    raise ValueError(
+                        "provider schedule conflicts with the accepted official kickoff"
+                    )
                 changed = connection.execute(
                     """UPDATE football.product_fixtures SET kickoff_at=%s,updated_at=%s
                        WHERE fixture_id=%s AND kickoff_at=%s AND status<>'FINISHED'""",

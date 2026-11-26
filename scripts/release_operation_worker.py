@@ -17,11 +17,13 @@ from typing import Any
 from uuid import UUID
 
 import psycopg
+from football.product import result_review
 from football.product.external_prediction_matching import POLICY_VERSION
 from football.product.external_prediction_recovery import (
     contextual_backfill_plan,
     process_contextual_backfill_batch,
 )
+from football.product.fixture_date_audit import fixture_date_census
 
 from scripts import release_operation_reports as reports
 from scripts import release_operations as operations
@@ -44,6 +46,7 @@ from scripts.release_agent import (
     write_private,
 )
 from scripts.release_risk import migration_blobs
+from scripts.reviewed_fixture_kickoffs import correct_kickoffs, preview_kickoffs, verify_kickoff
 
 TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03", "57014", "57P01", "57P03"}
 V4_POLICY = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
@@ -188,6 +191,34 @@ class Worker:
             progress = operations.read_status(self.directory, key)
             if self.run_operation(definitions[key], activation, progress, running):
                 return
+        if self.agent.config.runtime_env.is_file():
+            self.audit_fixture_dates()
+
+    def audit_fixture_dates(self) -> None:
+        """Keep the latest daily census using the operating worker's idle cycles."""
+        path = self.directory / "operation-evidence" / "fixture-date-census.json"
+        try:
+            previous = json.loads(owner_only(path).read_text())
+        except FileNotFoundError:
+            previous = {}
+        now = self.now()
+        if previous.get("date") == now.date().isoformat():
+            return
+        try:
+            with self.connect() as db:
+                db.autocommit = True
+                operating_identity(db)
+                report = fixture_date_census(db)
+        except (Block, psycopg.Error, OSError, ValueError, subprocess.SubprocessError) as error:
+            # Do not make releases or operations back off for a read-only census.
+            self.record_census(path, now, {"error": type(error).__name__})
+            return
+        self.record_census(path, now, {"counts": report})
+
+    @staticmethod
+    def record_census(path: Path, now: datetime, outcome: dict[str, Any]) -> None:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(path, {"date": now.date().isoformat(), **outcome})
 
     @staticmethod
     def defer_to_cutover(state: dict[str, Any]) -> bool:
@@ -217,6 +248,7 @@ class Worker:
                 )
             if self.reconcile_disposition(operation, activation, progress):
                 return True
+            self.resume_reviewed_operation(operation, progress)
             self.accept_retry(key, progress)
             self.resume_live_job(operation, progress)
             if progress["status"] in operations.TERMINAL:
@@ -245,6 +277,26 @@ class Worker:
         ) as error:
             self.record_failure(key, progress, error)
             return progress["status"] in {"RETRY_SCHEDULED", "FAILED"}
+
+    def resume_reviewed_operation(
+        self, operation: dict[str, Any], progress: dict[str, Any]
+    ) -> None:
+        handler = operations.execution_handler(operation)
+        if handler == operation["handler"] or progress.get("reviewed_handler") == handler:
+            return
+        if progress["status"] in operations.SETTLED:
+            return
+        # The ledger-only executor could not start these writes. The replacement
+        # starts once with its own retry budget under the original operation ID.
+        progress.update(
+            reviewed_handler=handler,
+            status="PENDING",
+            reason=None,
+            next_attempt_at=None,
+            retry_attempts=0,
+        )
+        progress.pop("retry_token", None)
+        self.save(operation["id"], progress)
 
     def reconcile_disposition(
         self, operation: dict[str, Any], activation: dict[str, Any], progress: dict[str, Any]
@@ -489,7 +541,6 @@ class Worker:
         progress: dict[str, Any],
         running: dict[str, Any],
     ) -> bool:
-        key = operation["id"]
         if operation["handler"] == performance.HANDLER:
             return self.validate_performance(operation, progress, running)
         self.check_migrations(running, operation)
@@ -500,12 +551,28 @@ class Worker:
         reference = declaration_digest(operation, activation)
         progress["declaration_sha256"] = reference
         progress["cutoff"] = activation["cutoff"]
+        handler = operations.execution_handler(operation)
+        if handler == operations.FIXTURE_KICKOFF_HANDLER:
+            return self.recover_reviewed_kickoffs(operation, progress, running)
+        if handler == operations.RESULT_REVIEW_HANDLER:
+            return self.register_reviewed_results(operation, progress, running)
+        if handler == operations.LEDGER_HANDLER:
+            with self.connect() as db:
+                return self.verify_migration_ledger(
+                    operation, activation, operating_identity(db), progress, running
+                )
+        return self.execute_v4(operation, activation, progress, running)
+
+    def execute_v4(
+        self,
+        operation: dict[str, Any],
+        activation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> bool:
+        key = operation["id"]
         with self.connect() as db:
             identity = operating_identity(db)
-            if operation["handler"] == "verify-migration-ledger@1":
-                return self.verify_migration_ledger(
-                    operation, activation, identity, progress, running
-                )
             if POLICY_VERSION != V4_POLICY:
                 raise Block("This build does not run the registered V4 policy.")
             check_v4_protections(db)
@@ -532,6 +599,132 @@ class Worker:
             )
         self.save(key, progress)
         return False
+
+    def reviewed_input(
+        self, operation: dict[str, Any], running: dict[str, Any], relative: str
+    ) -> Path:
+        path = self.agent.release_dir(running["sha"]) / relative
+        merged = self.agent.git.show(operation["merge_sha"], relative)
+        if not merged or path.read_text().strip() != merged.strip():
+            raise Block(f"The serving release changed the reviewed input {relative}.")
+        return path
+
+    def recover_reviewed_kickoffs(
+        self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        key = operation["id"]
+        review = self.reviewed_input(
+            operation, running, "docs/evidence/fixture-kickoff-review-2026-11-25.json"
+        )
+        cases = json.loads(review.read_text())["cases"]
+        if len(cases) != operations.HANDLERS[operations.FIXTURE_KICKOFF_HANDLER].batch_limit:
+            raise Block("The kickoff review does not contain the registered batch.")
+        with self.connect() as db:
+            db.autocommit = True
+            identity = operating_identity(db)
+            preview = preview_kickoffs(db, cases)
+        ready = {row["fixture_id"] for row in preview if row["status"] == "READY"}
+        if ready:
+            self.backup(key, identity, progress)
+            self.require_reviewed_target(running, operation)
+            with self.connect(read_only=False) as db:
+                if operating_identity(db) != identity:
+                    raise Block("The operating database changed after the kickoff preview.")
+                try:
+                    correct_kickoffs(
+                        db, [case for case in cases if case["fixture_id"] in ready], apply=True
+                    )
+                except ValueError as error:
+                    raise Prerequisite(
+                        f"Kickoff preview changed under the write lock: {error}"
+                    ) from error
+        return self.verify_reviewed_kickoffs(key, cases, preview, progress, running)
+
+    def require_reviewed_target(self, running: dict[str, Any], operation: dict[str, Any]) -> None:
+        active = self.agent.load().get("running")
+        if active != running or self.agent.probe_all(running["sha"], running["release_id"]) is None:
+            raise Prerequisite(
+                "Waiting for the verified serving release after the operation backup."
+            )
+        self.check_migrations(running, operation)
+
+    def verify_reviewed_kickoffs(
+        self,
+        key: str,
+        cases: list[dict[str, Any]],
+        preview: list[dict[str, str]],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> bool:
+        verified_events = set(progress.get("verified_date_events", []))
+        with self.connect() as db:
+            operating_identity(db)
+            checks = {
+                case["fixture_id"]: verify_kickoff(
+                    db, case, events_verified=case["fixture_id"] in verified_events
+                )
+                for case in cases
+            }
+        verified_events.update(
+            fixture for fixture, check in checks.items() if check.get("date_events")
+        )
+        blockers = [
+            row
+            for row in preview
+            if row["status"] == "BLOCKED"
+            and not checks[row["fixture_id"]].get("duplicate_resolution")
+        ]
+        directory = self.directory / "operation-evidence" / key
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(directory / "kickoff-review.json", {"blockers": blockers, "checks": checks})
+        progress["verified_date_events"] = sorted(verified_events)
+        if blockers:
+            progress.update(
+                status="BLOCKED",
+                reason=f"{len(blockers)} reviewed fixture(s) need identity or source review. "
+                f"First case: {blockers[0]['reason']}. See kickoff-review.json.",
+            )
+        elif not all(all(result.values()) for result in checks.values()):
+            progress.update(
+                status="WAITING_FOR_PREREQUISITES",
+                reason="Waiting for verified fixture dates, invalidations and refresh work. "
+                "See kickoff-review.json for the incomplete checks.",
+            )
+        else:
+            return self.complete(
+                key, progress, running, f"Verified {len(cases)} kickoff corrections and refreshes."
+            )
+        self.save(key, progress)
+        return False
+
+    def register_reviewed_results(
+        self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        key = operation["id"]
+        seed = self.reviewed_input(operation, running, "config/result-review-seeds.json")
+        with self.connect() as db:
+            identity = operating_identity(db)
+            preview = result_review.preview_seed_cases(db, seed)
+        if len(preview) != operations.HANDLERS[operations.RESULT_REVIEW_HANDLER].batch_limit:
+            raise Block("The result review input does not contain the registered batch.")
+        if not all(preview.values()):
+            self.backup(key, identity, progress)
+            self.require_reviewed_target(running, operation)
+            with self.connect(read_only=False) as db:
+                if operating_identity(db) != identity:
+                    raise Block("The operating database changed after the result review preview.")
+                result_review.register_file(db, seed, "agent:release-operation")
+            with self.connect() as db:
+                operating_identity(db)
+                preview = result_review.preview_seed_cases(db, seed)
+        if not all(preview.values()):
+            raise Block("One or more reviewed evidence documents are missing after registration.")
+        directory = self.directory / "operation-evidence" / key
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(directory / "result-review-seeds.json", preview)
+        return self.complete(
+            key, progress, running, f"Verified {len(preview)} registered result review documents."
+        )
 
     # -- detached command jobs ------------------------------------------------
 
