@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Any
@@ -385,7 +385,7 @@ def _first_cells(block: list[tuple[str, str]]) -> Iterable[tuple[str, str]]:
 
 
 _FACTS = frozenset(
-    {"AA", "AD", "AB", "AC", "AE", "AF", "PX", "PY", "AG", "AH", "AT", "AU"}
+    {"AA", "AD", "AB", "AC", "AE", "AF", "AR", "PX", "PY", "AG", "AH", "AT", "AU"}
     | {"REA", "REB", "RPA", "RPB"}
 )
 
@@ -506,32 +506,58 @@ def listing_matches(
 
 
 def apply_live_changes(
-    matches: dict[str, LiveMatch], response: SoccerwayResponse
+    matches: dict[str, LiveMatch],
+    response: SoccerwayResponse,
+    *,
+    unclocked: set[str] | None = None,
 ) -> dict[str, dict[str, str]]:
     """Merge the change feed into ``matches``; return each changed match's own row.
 
     A change older than the one already applied is ignored. A match the listings
-    do not name cannot be merged and is left out.
+    do not name cannot be merged and is left out. Apply the response as a unit
+    so a rejected row cannot consume an earlier change before it is retained.
+    Unclocked rows cannot change the score or confirm an unchanged score if
+    they differ from the known result.
     """
+    staged: dict[str, LiveMatch] = {}
+    uncertain: set[str] = set()
     changed: dict[str, dict[str, str]] = {}
+    for row in _live_change_rows(response):
+        native_id = row["AA"]
+        match = staged.get(native_id) or matches.get(native_id)
+        if match is None:
+            continue
+        stamp = row.get("AR", "")
+        if not stamp:
+            if any(key in _FACTS and value != match.cells.get(key) for key, value in row.items()):
+                uncertain.add(native_id)
+            continue
+        if not stamp.isascii() or not stamp.isdecimal():
+            raise ValueError("Soccerway change has an invalid source timestamp")
+        updated = datetime.fromtimestamp(int(stamp), UTC)
+        if match.updated_at is not None and (
+            updated < match.updated_at
+            or (updated == match.updated_at and not _same_clock_progress(match, row))
+        ):
+            continue
+        candidate = replace(match, cells=match.cells.copy())
+        _apply_live_delta(candidate, row, updated)
+        staged[native_id] = candidate
+        changed[native_id] = row
+    for native_id in uncertain:
+        staged.pop(native_id, None)
+        changed.pop(native_id, None)
+    matches.update(staged)
+    if unclocked is not None:
+        unclocked.update(uncertain)
+    return changed
+
+
+def _live_change_rows(response: SoccerwayResponse) -> Iterator[dict[str, str]]:
     for feed in response.feeds:
         for block in _cells(feed):
-            if block[0][0] != "AA":
-                continue
-            row = dict(_first_cells(block))
-            match = matches.get(row["AA"])
-            stamp = row.get("AR", "")
-            if match is None or not stamp.isdigit():
-                continue
-            updated = datetime.fromtimestamp(int(stamp), UTC)
-            if match.updated_at is not None and (
-                updated < match.updated_at
-                or (updated == match.updated_at and not _same_clock_progress(match, row))
-            ):
-                continue
-            _apply_live_delta(match, row, updated)
-            changed[row["AA"]] = row
-    return changed
+            if block[0][0] == "AA":
+                yield dict(_first_cells(block))
 
 
 def _apply_live_delta(match: LiveMatch, row: Mapping[str, str], updated: datetime) -> None:

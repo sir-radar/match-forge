@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -46,6 +47,46 @@ func TestDatabaseSoccerwayQueueKeepsIndependentWorkExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForSoccerwayTestRun(t, restarted, second.ID)
+}
+
+func TestDatabaseSoccerwaySharedCooldownDefersBothLanes(t *testing.T) {
+	pool := servingDatabasePool(t)
+	ctx := t.Context()
+	runner := soccerwayTestRunner(t, pool)
+	mustExec(t, pool, `INSERT INTO football.provider_request_budgets(provider_code,window_date,deferred_until)
+        VALUES ('soccerway',current_date,clock_timestamp()+interval '10 minutes')`)
+	t.Cleanup(func() {
+		mustExec(t, pool, `DELETE FROM football.provider_request_budgets WHERE provider_code='soccerway'`)
+	})
+	eligibility, err := runner.Eligibility(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []SyncType{SyncSoccerwayLive, SyncSoccerwayBackfill} {
+		if operation := eligibility.Operations[kind]; !operation.Queues || !strings.Contains(operation.Reason, "deferred") {
+			t.Fatalf("%s eligibility = %+v", kind, operation)
+		}
+		if _, err := runner.Start(ctx, SyncRequest{Type: kind}); !errors.Is(err, errSyncAlreadyRunning) {
+			t.Fatalf("%s started during provider cooldown: %v", kind, err)
+		}
+	}
+	manual, err := runner.Start(ctx, SyncRequest{Type: SyncSoccerwayLive, SoccerwayManual: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.dispatchSoccerwayManual(ctx, SyncSoccerwayLive); err != nil {
+		t.Fatal(err)
+	}
+	queued, err := runner.Get(ctx, manual.ID)
+	if err != nil || queued.QueuePosition == nil || *queued.QueuePosition != 1 {
+		t.Fatalf("manual live request did not stay queued: %+v, %v", queued, err)
+	}
+	mustExec(t, pool, `UPDATE football.provider_request_budgets SET deferred_until=clock_timestamp()
+        WHERE provider_code='soccerway'`)
+	if err := runner.dispatchSoccerwayManual(ctx, SyncSoccerwayLive); err != nil {
+		t.Fatal(err)
+	}
+	waitForSoccerwayTestRun(t, runner, manual.ID)
 }
 
 func soccerwayTestRunner(t *testing.T, pool *pgxpool.Pool) *CommandSyncRunner {

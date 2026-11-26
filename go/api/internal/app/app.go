@@ -331,12 +331,10 @@ func (application *App) runHistorySyncSchedule(ctx context.Context) {
 // found the bulk lane busy.
 var resultRecoveryRetryDelay = time.Minute
 
-// runResultRecoverySchedule starts recovery at startup and on every interval tick.
-// RESULT_RECOVERY shares the bulk lane with jobs such as the per-minute pending
-// forecast refresh, whose schedule starts at the same instant. A start that finds
-// the lane busy is retried every resultRecoveryRetryDelay until it runs, instead
-// of being skipped for a whole interval. A tick that arrives while a retry is
-// pending does not queue a second run.
+// runResultRecoverySchedule starts recovery at startup, on interval ticks and
+// on a catch-up signal. The result recovery lane can be held by a running
+// recovery job or by protected storage work. A busy lane is retried on the
+// existing timer, and wake signals coalesce.
 func (application *App) runResultRecoverySchedule(ctx context.Context, wake <-chan struct{}) {
 	ticker := time.NewTicker(application.config.ResultRecoveryInterval)
 	defer ticker.Stop()

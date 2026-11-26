@@ -763,7 +763,12 @@ A failed listing request ends an uncovered live session as
 more changes than the feed retains discards its merged listing. During a
 session, the live reader rechecks due listings every two minutes. An unchanged
 score can be confirmed by the change feed while the last complete listing
-covers that fixture and the feed remains continuous. Missing or partial rows
+covers that fixture and the feed remains continuous. A successful poll with a
+bare empty body counts toward poll health and supplies no fixture confirmation.
+A malformed response leaves the previous merged state intact, so the next valid
+poll can still apply its changes. Unclocked score changes are retained and
+block freshness until the canonical score accepts a complete clocked update
+or verified facts from a refreshed listing. Missing or partial listing rows
 leave freshness unresolved.
 
 The live reader retries uncommitted observations with the same fetched time
@@ -899,9 +904,12 @@ state replaces them. Admin → Live Sync shows open and recent ones per provider
 #### Catch-up after host and database interruptions
 
 The API starts the live providers and result recovery on startup when enabled.
-It also samples the elapsed wall time and PostgreSQL readiness every two
-seconds. A host gap or a failed database check leaves one catch-up pending
-until PostgreSQL answers. The live-provider and result schedulers each take
+Every two seconds it samples elapsed wall time, PostgreSQL readiness and
+addresses on active network interfaces. A host gap, database outage or newly
+attached address leaves one catch-up pending until PostgreSQL answers.
+The network check reads local interface state without a provider request. An
+upstream outage that leaves the interface unchanged still relies on normal
+provider polling and backoff. The live-provider and result schedulers each take
 one wake signal and submit their existing jobs. These submissions use the
 normal lane claims and lease expiry checks. A worker that still holds a valid
 claim keeps it.
@@ -947,8 +955,12 @@ pass, or the source pushes back. The 40-requests-per-pass budget is gone:
   after clean reads. Slow means over 8 s of fetch and processing time per
   request, excluding the pacer's own wait. A failed daily listing uses the same
   request budget and response to throttling as a failed competition page;
-- HTTP 429 or 403 pauses the run (60 s, then 240 s), and a third ends it with
-  `SOCCERWAY_HTTP_429` or `SOCCERWAY_HTTP_403` as its blocker;
+- A Soccerway HTTP 429 on the signed feed or a page sets the existing provider
+  request budget's `deferred_until` deadline from `Retry-After`. Live, result
+  recovery and history share it. Scheduled and queued manual Soccerway jobs
+  wait for it to expire. Other providers and retained-result replay can proceed.
+- HTTP 403 pauses backfill for 60 s, then 240 s. A third stops it with
+  `SOCCERWAY_HTTP_403` as its blocker.
 - the run summary records elapsed time, requests per hour including time
   spent repairing mappings, pacing, passes and why the run ended
   (`NO_DUE_RESULT_ROUTES`, `TIME_BUDGET`, `REQUEST_BUDGET`, `MANUAL_QUEUED` or a blocker).

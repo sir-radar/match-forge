@@ -38,6 +38,7 @@ from psycopg import Error
 
 from football.product.domain import normalize_team_name, stable_id
 from football.product.fixture_reconciliation import reconcile_product_fixtures
+from football.product.history_requests import HistoryDeferred
 from football.product.operational_support import SyncCounts
 from football.product.result_recovery import (
     RecoveryRequest,
@@ -207,22 +208,25 @@ def recover_soccerway_results(
     automatically targeted ones.
     """
     run = _Run(sync, client, SyncCounts(), {}, set(), {}, {})
-    today = datetime.now(UTC).date()
-    for age in range(DAY_WINDOW + 1):
-        listed = today - timedelta(days=age)
-        if day is None or day == listed:
-            _read_listing(run, listed, forced=day is not None)
-    forced = bool(routes) or fixture_id is not None
-    targets = [_Target(route, None, None) for route in routes] or _targets(sync, fixture_id)
     competitions: dict[str, str] = {}
-    for target in targets[: len(routes) or COMPETITIONS_PER_RUN]:
-        read = _read_competition(run, target.route, forced=forced)
-        if read is None:
-            continue
-        competitions[target.route] = read
-        for season in _archived_seasons(run, target, read):
-            if _read_competition(run, season, forced=forced) is not None:
-                competitions[season] = read
+    try:
+        today = datetime.now(UTC).date()
+        for age in range(DAY_WINDOW + 1):
+            listed = today - timedelta(days=age)
+            if day is None or day == listed:
+                _read_listing(run, listed, forced=day is not None)
+        forced = bool(routes) or fixture_id is not None
+        targets = [_Target(route, None, None) for route in routes] or _targets(sync, fixture_id)
+        for target in targets[: len(routes) or COMPETITIONS_PER_RUN]:
+            read = _read_competition(run, target.route, forced=forced)
+            if read is None:
+                continue
+            competitions[target.route] = read
+            for season in _archived_seasons(run, target, read):
+                if _read_competition(run, season, forced=forced) is not None:
+                    competitions[season] = read
+    except HistoryDeferred as deferral:
+        run.errors["provider"] = f"{deferral} until {deferral.until.isoformat()}"
     corroborated = _corroborate(run, competitions)
     recovery = run_recovery(
         replace(
@@ -350,15 +354,21 @@ def _backfill_passes(
         # the rest of the run. The full target order is recomputed next pass.
         if run.mapping_repair and run.mapping_repair["due_after_batch"]:
             pending = pending[:1]
-        read = _read_within_budget(
-            run,
-            pending,
-            budget,
-            deadline=deadline,
-            clock=clock,
-            sleep=sleep,
-            yield_to_manual=yield_to_manual,
-        )
+        try:
+            read = _read_within_budget(
+                run,
+                pending,
+                budget,
+                deadline=deadline,
+                clock=clock,
+                sleep=sleep,
+                yield_to_manual=yield_to_manual,
+            )
+        except HistoryDeferred as deferral:
+            ended = str(deferral)
+            run.errors["provider"] = f"{deferral} until {deferral.until.isoformat()}"
+            corroborated.update(run.corroborated)
+            break
         competitions.update(read)
         corroborated.update(run.corroborated)
         corroborated.update(_corroborate(run, read))
@@ -565,6 +575,8 @@ def _archived_seasons(
     if target.route not in run.archives:
         try:
             run.archives[target.route] = run.client.archive_routes(target.route)
+        except HistoryDeferred:
+            raise
         except (ProviderFetchError, OSError, ValueError) as failure:
             reason = "SOCCERWAY_ARCHIVE_UNAVAILABLE"
             run.counts.failure_reasons[reason] = run.counts.failure_reasons.get(reason, 0) + 1
@@ -642,6 +654,17 @@ def _release(
     sync.connection.commit()
 
 
+def _defer_claim(
+    sync: OperationalProviderSync, resource: str, claimed: datetime, until: datetime
+) -> None:
+    sync.connection.execute(
+        """UPDATE football.product_provider_refresh_state SET next_attempt_at=%s
+           WHERE provider_code=%s AND resource_name=%s AND last_attempt_at=%s""",
+        (until, PROVIDER, resource, claimed),
+    )
+    sync.connection.commit()
+
+
 def _read_listing(run: _Run, listed: date, *, forced: bool) -> None:
     resource = f"fixtures-{listed.isoformat()}"
     claimed = _claim(run.sync, resource, forced=forced)
@@ -650,6 +673,9 @@ def _read_listing(run: _Run, listed: date, *, forced: bool) -> None:
     error = None
     try:
         _listing(run, listed)
+    except HistoryDeferred as deferral:
+        _defer_claim(run.sync, resource, claimed, deferral.until)
+        raise
     except (ProviderFetchError, OSError, ValueError, Error) as failure:
         run.sync.connection.rollback()
         error = (str(failure).splitlines() or [type(failure).__name__])[0][:300]
@@ -716,6 +742,9 @@ def _read_competition(
             competition = min(named) if len(named) == 1 else None
             if adaptive:
                 fresh_for = archive_refresh(previous, unchanged=unchanged)
+    except HistoryDeferred as deferral:
+        _defer_claim(run.sync, resource, claimed, deferral.until)
+        raise
     except (ProviderFetchError, OSError, ValueError, Error) as failure:
         run.sync.connection.rollback()
         error = (str(failure).splitlines() or [type(failure).__name__])[0][:300]
@@ -858,6 +887,9 @@ def refresh_soccerway_catalog(
             (PROVIDER, sorted(routes)),
         )
         sync.connection.commit()
+    except HistoryDeferred as deferral:
+        _defer_claim(sync, resource, claimed, deferral.until)
+        return {"status": "DEFERRED", "reason": str(deferral), "until": deferral.until.isoformat()}
     except (ProviderFetchError, OSError, ValueError, Error) as failure:
         sync.connection.rollback()
         error = (str(failure).splitlines() or [type(failure).__name__])[0][:300]
