@@ -142,8 +142,9 @@ class _Pace:
     """Adaptive request spacing for one backfill run.
 
     It starts at the hourly ceiling's average spacing, doubles after a throttled,
-    failed or slow read and eases back by a fifth after each clean one. Throttling
-    also pauses the run; repeated throttling ends it as a blocker.
+    failed or slow read and eases back by a fifth after each clean one. A slow
+    read measures live work outside the pacer's own wait. Throttling pauses the
+    run; repeated throttling ends it as a blocker.
     """
 
     base: float
@@ -668,8 +669,8 @@ def _read_listing(run: _Run, listed: date, *, forced: bool) -> None:
 def _listing(run: _Run, listed: date) -> SoccerwayResponse:
     """The day's listing, read once per run and retained before anything is derived."""
     if listed not in run.listings:
-        response = run.client.matches_by_date(listed)
         run.counts.attempted_requests += 1
+        response = run.client.matches_by_date(listed)
         run.counts.successful_requests += 1
         run.listings[listed] = response
         _retain(run, f"fixtures-{listed.isoformat()}", response, requested_day=listed)
@@ -1083,16 +1084,17 @@ def _read_upcoming_listings(
     clock: Callable[[], float],
     sleep: Callable[[float], None],
 ) -> None:
+    pacer = run.sync.pacer
     for day in _upcoming_listing_days(run.sync):
         if spent():
             break
         if run.pace is not None:
-            run.sync.pacer.interval = run.pace.spacing
-        before, failed, started = run.counts.attempted_requests, run.counts.failed, clock()
+            pacer.interval = run.pace.spacing
+        before, failed = run.counts.attempted_requests, run.counts.failed
+        started = clock() - pacer.waited_seconds
         _read_listing(run, day, forced=False)
-        _finish_backfill_read(
-            run, f"fixtures-{day.isoformat()}", before, failed, clock() - started, sleep
-        )
+        elapsed = clock() - pacer.waited_seconds - started
+        _finish_backfill_read(run, f"fixtures-{day.isoformat()}", before, failed, elapsed, sleep)
 
 
 def _read_within_budget(
@@ -1201,10 +1203,11 @@ def _paced_read(
     fixtures: bool = False,
 ) -> str | None:
     """One checkpointed season read with the run's adaptive spacing applied."""
-    pace = run.pace
+    pace, pacer = run.pace, run.sync.pacer
     if pace is not None:
-        run.sync.pacer.interval = pace.spacing
-    before, failed, started = run.counts.attempted_requests, run.counts.failed, clock()
+        pacer.interval = pace.spacing
+    before, failed = run.counts.attempted_requests, run.counts.failed
+    started = clock() - pacer.waited_seconds
     section = "fixtures" if fixtures else "results"
     resource = f"competition-{section}:{route}"
     if archive and _invalidated(run.sync, resource):
@@ -1217,7 +1220,8 @@ def _paced_read(
     if run.read and run.bounds is None:
         # Finish replay from this route before spending another route's budget.
         run.corroborated.update(_corroborate(run, {route: read} if read else {}))
-    _finish_backfill_read(run, resource, before, failed, clock() - started, sleep)
+    elapsed = clock() - pacer.waited_seconds - started
+    _finish_backfill_read(run, resource, before, failed, elapsed, sleep)
     return read
 
 
