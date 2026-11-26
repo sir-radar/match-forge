@@ -1,10 +1,12 @@
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from football.product import soccerway_recovery
+from football.product import operational_support, soccerway_recovery
 from football.product.operational_provider_sync import OperationalProviderSync
-from football.product.operational_support import RequestPacer
+from football.product.operational_support import RequestPacer, SyncCounts
+from football.providers.base import ProviderFetchError
 from football.providers.soccerway import SoccerwayClient
 
 
@@ -178,3 +180,83 @@ def test_due_schedule_gets_acquisition_budget_before_historical_routes(
 
     assert attempted == ([("upcoming", True)] if schedule_due else [("historical", False)])
     assert summary["ended"] == "REQUEST_BUDGET"
+
+
+@pytest.mark.parametrize(("work_seconds", "next_interval"), [(0.5, 24.0), (9.0, 60.0)])
+def test_paced_read_measures_work_without_counting_its_own_wait(
+    monkeypatch: pytest.MonkeyPatch, work_seconds: float, next_interval: float
+) -> None:
+    now = 0.0
+
+    def wait(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(operational_support, "monotonic", lambda: now)
+    monkeypatch.setattr(operational_support, "sleep", wait)
+    pacer = RequestPacer(4.0)
+    pacer.wait()
+    sync = cast(OperationalProviderSync, SimpleNamespace(pacer=pacer, progress=lambda _phase: None))
+    run = soccerway_recovery._Run(
+        sync,
+        SoccerwayClient(),
+        SyncCounts(),
+        {},
+        set(),
+        {},
+        {},
+        pace=soccerway_recovery._Pace(4.0, 30.0),
+    )
+
+    def read(mock_run: soccerway_recovery._Run, route: str, **_kwargs: object) -> str:
+        pacer.wait()
+        wait(work_seconds)
+        mock_run.counts.attempted_requests += 1
+        return route
+
+    monkeypatch.setattr(soccerway_recovery, "_read_competition", read)
+    assert (
+        soccerway_recovery._paced_read(run, "example/league", lambda: now, wait) == "example/league"
+    )
+    assert run.pace is not None
+    assert now == 30.0 + work_seconds
+    assert run.pace.spacing == next_interval
+
+
+def test_throttled_daily_listing_counts_as_one_attempt_and_uses_backoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    day = date(2026, 11, 26)
+    paused: list[float] = []
+
+    def throttled(_day: date) -> None:
+        raise ProviderFetchError("Source feed returned HTTP 429")
+
+    sync = cast(
+        OperationalProviderSync,
+        SimpleNamespace(
+            pacer=RequestPacer(4),
+            progress=lambda _phase: None,
+            connection=SimpleNamespace(rollback=lambda: None),
+        ),
+    )
+    run = soccerway_recovery._Run(
+        sync,
+        cast(SoccerwayClient, SimpleNamespace(matches_by_date=throttled)),
+        SyncCounts(),
+        {},
+        set(),
+        {},
+        {},
+        pace=soccerway_recovery._Pace(4.0, 4.0),
+    )
+    monkeypatch.setattr(soccerway_recovery, "_upcoming_listing_days", lambda _sync: [day])
+    monkeypatch.setattr(soccerway_recovery, "_claim", lambda *_args, **_kwargs: datetime.now(UTC))
+    monkeypatch.setattr(soccerway_recovery, "_release", lambda *_args: None)
+
+    soccerway_recovery._read_upcoming_listings(run, lambda: False, lambda: 0.0, paused.append)
+
+    assert run.counts.attempted_requests == 1
+    assert run.counts.successful_requests == 0
+    assert run.pace is not None and run.pace.rate_limited == 1
+    assert paused == [60.0]

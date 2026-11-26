@@ -99,15 +99,17 @@ class RequestPacer:
             raise ValueError("provider minimum interval must be non-negative")
         # Historical backfill widens and narrows it between reads (#505).
         self.interval = minimum_interval_seconds
+        self.waited_seconds = 0.0
         self._last: float | None = None
 
     def wait(self) -> None:
         now = monotonic()
-        if self._last is not None:
-            remaining = self.interval - (now - self._last)
-            if remaining > 0:
-                sleep(remaining)
+        remaining = 0.0 if self._last is None else self.interval - (now - self._last)
+        if remaining > 0:
+            sleep(remaining)
         self._last = monotonic()
+        if remaining > 0:
+            self.waited_seconds += self._last - now
 
 
 def _fotmob_season_rows(

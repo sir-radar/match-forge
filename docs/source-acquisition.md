@@ -943,8 +943,10 @@ pass, or the source pushes back. The 40-requests-per-pass budget is gone:
 - requests stay under `MATCHFORGE_SOCCERWAY_BACKFILL_REQUESTS_PER_HOUR` (default
   900, at most 1,800, the two-second pacer's limit), spaced on average by the
   ceiling;
-- the spacing doubles (up to 60 s) after a failed or slow page (over 8 s a
-  request) and eases back after clean reads;
+- the spacing doubles (up to 60 s) after a failed or slow page and eases back
+  after clean reads. Slow means over 8 s of fetch and processing time per
+  request, excluding the pacer's own wait. A failed daily listing uses the same
+  request budget and response to throttling as a failed competition page;
 - HTTP 429 or 403 pauses the run (60 s, then 240 s), and a third ends it with
   `SOCCERWAY_HTTP_429` or `SOCCERWAY_HTTP_403` as its blocker;
 - the run summary records elapsed time, requests per hour including time
