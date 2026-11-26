@@ -21,19 +21,20 @@ SCHEDULE_REVISION = "trusted native fixture schedule revised"
 OFFICIAL_SCHEDULE_CORRECTION = "official fixture schedule corrected"
 
 
-def rejected_official_kickoff(
-    connection: Connection[Any], provider: str, native: str, fixture: UUID, kickoff: datetime
+def conflicts_with_official_kickoff(
+    connection: Connection[Any], fixture: UUID, kickoff: datetime
 ) -> bool:
-    """Refuse replay of a kickoff explicitly superseded by reviewed official evidence."""
+    """Require a new reviewed decision before a provider can move an official kickoff."""
     return (
         connection.execute(
-            """SELECT 1 FROM football.product_provider_mapping_decisions d
-           JOIN football.product_fixtures f ON f.fixture_id=d.candidate_fixture_id
-           WHERE d.provider_code=%s AND d.provider_match_id=%s AND f.fixture_id=%s
-             AND d.disposition='MANUAL_ACCEPTED' AND d.reason=%s
-             AND (d.evidence->>'prior_kickoff_at')::timestamptz=%s AND f.kickoff_at<>%s
+            """SELECT 1 FROM football.product_fixtures f
+           WHERE f.fixture_id=%s AND f.kickoff_at<>%s AND EXISTS (
+               SELECT 1 FROM football.product_provider_mapping_decisions d
+               WHERE d.candidate_fixture_id=f.fixture_id
+                 AND d.disposition='MANUAL_ACCEPTED' AND d.reason=%s
+           )
            LIMIT 1""",
-            (provider, native, fixture, OFFICIAL_SCHEDULE_CORRECTION, kickoff, kickoff),
+            (fixture, kickoff, OFFICIAL_SCHEDULE_CORRECTION),
         ).fetchone()
         is not None
     )

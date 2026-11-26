@@ -435,7 +435,7 @@ def test_reviewed_incident_kickoff_preserves_identity_and_rejects_stale_native_s
     from football.product.operational_provider_sync import OperationalProviderSync
     from football.providers.fotmob import FotmobResponse, normalize_daily_matches
 
-    from scripts.reviewed_fixture_kickoffs import correct_kickoffs
+    from scripts.reviewed_fixture_kickoffs import correct_kickoffs, preview_kickoffs, verify_kickoff
 
     evidence_path = (
         Path(__file__).resolve().parents[2] / "docs/evidence/fixture-kickoff-review-2026-11-25.json"
@@ -525,6 +525,11 @@ def test_reviewed_incident_kickoff_preserves_identity_and_rejects_stale_native_s
 
         connection.commit()
         assert correct_kickoffs(connection, [case], apply=False)[0]["status"] == "READY"
+        invalid = case | {"fixture_id": str(uuid4())}
+        preview = preview_kickoffs(connection, [case, invalid])
+        assert [result["status"] for result in preview] == ["READY", "BLOCKED"]
+        assert verify_kickoff(connection, case) == {"decision": False}
+        connection.commit()
         with pytest.raises(ValueError, match="reviewed fixture identity"):
             correct_kickoffs(connection, [case, case | {"fixture_id": str(uuid4())}], apply=True)
         if provider == "api_football":
@@ -555,6 +560,9 @@ def test_reviewed_incident_kickoff_preserves_identity_and_rejects_stale_native_s
             assert fotmob._create_provider_scoped_fixture(stale, snapshot) is None
             connection.commit()
         assert correct_kickoffs(connection, [case], apply=True)[0]["status"] == "ALREADY_APPLIED"
+        verification = verify_kickoff(connection, case)
+        assert verification["decision"] and verification["date_events"]
+        assert verification["serving_kickoff"] and verification["provider_binding"]
         lagos = ZoneInfo("Africa/Lagos")
         assert set(
             connection.execute(

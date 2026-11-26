@@ -232,21 +232,53 @@ def register(
     return cast(UUID | None, row[0] if row else None)
 
 
-def register_file(connection: Connection[Any], path: Path, submitted_by: str) -> dict[str, Any]:
-    """Register every case in a seed file in one transaction; rerunning adds nothing."""
+def seed_cases(path: Path) -> list[tuple[UUID, dict[str, Any]]]:
     data = json.loads(path.read_text())
     if not isinstance(data, dict) or data.get("version") != 1 or set(data) != {"version", "cases"}:
         raise ValueError("expected {version: 1, cases: [...]}")
+    cases = []
+    for case in data["cases"]:
+        if not isinstance(case, dict) or set(case) != {"fixture_id", "evidence"}:
+            raise ValueError("each case has fixture_id and evidence")
+        cases.append((UUID(case["fixture_id"]), validate_evidence(case["evidence"])))
+    return cases
+
+
+def register_file(connection: Connection[Any], path: Path, submitted_by: str) -> dict[str, Any]:
+    """Register every case in a seed file in one transaction; rerunning adds nothing."""
     added: list[str] = []
     unchanged: list[str] = []
     with connection.transaction():
-        for case in data["cases"]:
-            if not isinstance(case, dict) or set(case) != {"fixture_id", "evidence"}:
-                raise ValueError("each case has fixture_id and evidence")
-            fixture = UUID(case["fixture_id"])
-            revision = register(connection, fixture, case["evidence"], submitted_by)
+        for fixture, evidence in seed_cases(path):
+            revision = register(connection, fixture, evidence, submitted_by)
             (added if revision else unchanged).append(str(fixture))
     return {"registered": added, "already_recorded": unchanged}
+
+
+def preview_seed_cases(connection: Connection[Any], path: Path) -> dict[str, bool]:
+    """Check exact evidence hashes and fixture existence without registering a case."""
+    return {
+        str(fixture): _seed_recorded(connection, fixture, evidence)
+        for fixture, evidence in seed_cases(path)
+    }
+
+
+def _seed_recorded(connection: Connection[Any], fixture: UUID, evidence: dict[str, Any]) -> bool:
+    row = connection.execute(
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM football.product_result_review_cases c
+            JOIN football.product_result_review_revisions r USING (case_id)
+            WHERE c.fixture_id=f.fixture_id AND r.origin='REGISTERED'
+              AND r.evidence_sha256=football.result_review_sha256(%s)
+        )
+        FROM football.product_fixtures f WHERE f.fixture_id=%s
+        """,
+        (Jsonb(evidence), fixture),
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"Result review seed references missing fixture {fixture}.")
+    return row[0] is True
 
 
 def reconcile(connection: Connection[Any]) -> dict[str, int]:
