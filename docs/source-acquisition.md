@@ -899,9 +899,12 @@ state replaces them. Admin → Live Sync shows open and recent ones per provider
 #### Catch-up after host and database interruptions
 
 The API starts the live providers and result recovery on startup when enabled.
-It also samples the elapsed wall time and PostgreSQL readiness every two
-seconds. A host gap or a failed database check leaves one catch-up pending
-until PostgreSQL answers. The live-provider and result schedulers each take
+Every two seconds it samples elapsed wall time, PostgreSQL readiness and
+addresses on active network interfaces. A host gap, database outage or newly
+attached address leaves one catch-up pending until PostgreSQL answers.
+The network check reads local interface state without a provider request. An
+upstream outage that leaves the interface unchanged still relies on normal
+provider polling and backoff. The live-provider and result schedulers each take
 one wake signal and submit their existing jobs. These submissions use the
 normal lane claims and lease expiry checks. A worker that still holds a valid
 claim keeps it.
