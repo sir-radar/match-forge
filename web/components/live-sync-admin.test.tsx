@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LiveSyncAdmin } from "@/components/live-sync-admin";
 import type { LiveSyncProviders } from "@/lib/contracts";
@@ -32,13 +32,13 @@ const providers: LiveSyncProviders = parseLiveSyncProviders({
 });
 const status = { runs: [], coverage: { eligible_history: 1, excluded_history: 0, provisional_fixtures: 0, verified_provider_matches: 0, identity_conflicts: 0, historical_matches: 1, competitions_with_history: 1, teams_with_10_matches: 1, teams_below_10_matches: 0, scheduled_fixtures: 0, forecast_available: 0, not_enough_history: 0, mapping_failures: 0, source_conflicts: 0, missing_live_scores: 0, fotmob_mapped: 0, fotmob_unmapped: 0, pitchapi_mapped: 0, pitchapi_unmapped: 0, fotmob_history: 0, pitchapi_history: 0, api_football_requests_used: 0, api_football_remaining: -1, api_football_exhausted: false }, provider_configuration: { fotmob_enabled: true, pitchapi_enabled: false, operational_sync_interval: "1m0s" } };
 
-function serve() {
+function serve(providerResponse?: (url: string) => Response | Promise<Response>) {
   const calls: { url: string; init?: RequestInit }[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     calls.push({ url, init });
     if (init?.method === "POST") return json({ run_id: "new", sync_type: "FOTMOB_SYNC", status: "QUEUED", requested_at: "2026-11-16T07:21:00Z", started_at: null, finished_at: null, requested_date: "2026-11-16", parameters: {}, summary: {}, error_message: null, log_path: null }, 202);
-    if (url.includes("/v1/admin/live-sync/providers")) return json({ ...providers, window: new URL(url).searchParams.get("window") });
+    if (url.includes("/v1/admin/live-sync/providers")) return providerResponse?.(url) ?? json({ ...providers, window: new URL(url).searchParams.get("window") });
     if (url.includes("/v1/admin/sync-runs/history")) return json({ items: [], page_size: 25, total: 0, next_cursor: null, observed_at: "2026-11-16T07:20:00Z" });
     if (url.includes("/v1/admin/sync-runs")) return json(status);
     return json({ error: "unexpected" }, 500);
@@ -153,6 +153,40 @@ describe("LiveSyncAdmin", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Refresh providers" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Refresh providers" }));
     await waitFor(() => expect(calls.filter((call) => call.url.includes("/v1/admin/live-sync/providers")).length).toBeGreaterThanOrEqual(2));
+  });
+
+  it("coalesces refreshes while the same monitoring window is loading", async () => {
+    let resolve!: (response: Response) => void;
+    const pending = new Promise<Response>((done) => { resolve = done; });
+    const respond = vi.fn().mockReturnValueOnce(pending).mockImplementation(() => json(providers));
+    serve(respond);
+    render(<LiveSyncAdmin initial={providers} initialDate="2026-11-16" />);
+    const refresh = screen.getByRole("button", { name: /^Refresh$/ });
+
+    fireEvent.click(refresh);
+    fireEvent.click(refresh);
+    fireEvent.click(refresh);
+    expect(respond).toHaveBeenCalledTimes(1);
+    await act(async () => resolve(json(providers)));
+    await waitFor(() => expect(respond).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh providers" })).toBeEnabled());
+  });
+
+  it("aborts a superseded window and keeps the last selected result", async () => {
+    let resolve!: (response: Response) => void;
+    const pending = new Promise<Response>((done) => { resolve = done; });
+    const calls = serve((url) => url.endsWith("window=7d")
+      ? pending : json({ ...providers, window: "30d" }));
+    render(<LiveSyncAdmin initial={providers} initialDate="2026-11-16" />);
+    const selection = screen.getByLabelText("Monitoring window");
+
+    fireEvent.change(selection, { target: { value: "7d" } });
+    const first = calls.find((call) => call.url.endsWith("window=7d"));
+    fireEvent.change(selection, { target: { value: "30d" } });
+    expect(first?.init?.signal?.aborted).toBe(true);
+    await waitFor(() => expect(selection).toHaveValue("30d"));
+    await act(async () => resolve(json({ ...providers, window: "7d" })));
+    expect(selection).toHaveValue("30d");
   });
 
   it("reads provider operations from the shared backend history", async () => {
