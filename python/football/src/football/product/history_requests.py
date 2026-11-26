@@ -26,12 +26,12 @@ class HistoryRequestBudget:
         provider: str,
         *,
         historical: bool = True,
-        yield_to_live: bool = False,
+        yield_to_live: bool | None = None,
     ) -> None:
         self.connection = connection
         self.provider = provider
         self.historical = historical
-        self.yield_to_live = yield_to_live or historical
+        self.yield_to_live = historical if yield_to_live is None else yield_to_live
         self.window_date = datetime.now(UTC).date()
 
     def before_request(self) -> None:
@@ -52,19 +52,14 @@ class HistoryRequestBudget:
                WHERE provider_code = %s AND window_date = %s FOR UPDATE""",
             (self.provider, self.provider, now.date()),
         ).fetchone()
-        live = self.connection.execute(
-            """SELECT EXISTS (SELECT 1 FROM football.product_sync_runs
-               WHERE sync_type = %s AND status IN ('QUEUED', 'RUNNING'))""",
-            ("FOTMOB_SYNC" if self.provider == "fotmob" else "PITCHAPI_SYNC",),
-        ).fetchone()
-        assert state is not None and live is not None
+        assert state is not None
         reason = None
         until = now + timedelta(hours=1)
         if state[2] and state[2] > now:
             reason, until = "PROVIDER_RETRY_AFTER", state[2]
         elif state[0] or state[1] == 0:
             reason = "PROVIDER_BUDGET_EXHAUSTED"
-        elif self.yield_to_live and live[0]:
+        elif self.yield_to_live and self._live_busy():
             reason = "LIVE_SYNC_HAS_PRIORITY"
         if reason:
             self.connection.commit()
@@ -81,6 +76,15 @@ class HistoryRequestBudget:
         )
         self.connection.commit()
         self.window_date = now.date()
+
+    def _live_busy(self) -> bool:
+        row = self.connection.execute(
+            """SELECT EXISTS (SELECT 1 FROM football.product_sync_runs
+               WHERE sync_type = %s AND status IN ('QUEUED', 'RUNNING'))""",
+            ("FOTMOB_SYNC" if self.provider == "fotmob" else "PITCHAPI_SYNC",),
+        ).fetchone()
+        assert row is not None
+        return bool(row[0])
 
     def record_http_error(self, error: HTTPError) -> None:
         if error.code != 429:

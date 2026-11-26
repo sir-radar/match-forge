@@ -969,19 +969,14 @@ def _recover_results(
         results[provider] = _run_sync_step(connection, provider, run_provider, errors)
     if _soccerway_enabled():
         # Before API-Football: a final Soccerway recovers spends none of its quota.
-        sync = OperationalProviderSync(
-            connection,
-            args.data_root,
-            provider_code="soccerway",
-            minimum_interval_seconds=SOCCERWAY_MIN_INTERVAL_SECONDS,
-        )
+        sync, client = _soccerway_sync(connection, args.data_root)
         results["soccerway"] = _run_sync_step(
             connection,
             "soccerway",
             partial(
                 recover_soccerway_results,
                 sync,
-                SoccerwayClient(SoccerwaySource(request_guard=sync.pacer.wait)),
+                client,
                 limit=args.limit,
                 day=args.date,
                 fixture_id=args.fixture_id,
@@ -1038,7 +1033,9 @@ SOCCERWAY_MIN_INTERVAL_SECONDS = 2.0
 MAX_BACKFILL_REQUESTS_PER_HOUR = int(3600 / SOCCERWAY_MIN_INTERVAL_SECONDS)
 
 
-def _soccerway_sync(connection: psycopg.Connection[Any], data_root: Path) -> tuple[Any, Any]:
+def _soccerway_sync(
+    connection: psycopg.Connection[Any], data_root: Path, *, historical: bool = False
+) -> tuple[OperationalProviderSync, SoccerwayClient]:
     if not _soccerway_enabled():
         raise ValueError("Soccerway is disabled (MATCHFORGE_SOCCERWAY_ENABLED=false)")
     sync = OperationalProviderSync(
@@ -1047,7 +1044,18 @@ def _soccerway_sync(connection: psycopg.Connection[Any], data_root: Path) -> tup
         provider_code="soccerway",
         minimum_interval_seconds=SOCCERWAY_MIN_INTERVAL_SECONDS,
     )
-    return sync, SoccerwayClient(SoccerwaySource(request_guard=sync.pacer.wait))
+    # The live and backfill workers have separate lanes and share the provider's cooldown.
+    budget = HistoryRequestBudget(
+        connection, "soccerway", historical=historical, yield_to_live=False
+    )
+
+    def before_request() -> None:
+        sync.pacer.wait()
+        budget.before_request()
+
+    return sync, SoccerwayClient(
+        SoccerwaySource(request_guard=before_request, http_error_observer=budget.record_http_error)
+    )
 
 
 def _soccerway_dates(args: argparse.Namespace) -> tuple[date, date] | None:
@@ -1075,7 +1083,7 @@ def _soccerway_backfill(
         raise ValueError(
             "historical dates must end by today (UTC) and cannot accompany --full-history"
         )
-    sync, client = _soccerway_sync(connection, args.data_root)
+    sync, client = _soccerway_sync(connection, args.data_root, historical=True)
     _with_progress(sync, args.database_url)
     catalog = (
         refresh_soccerway_catalog(sync, client)
@@ -1094,7 +1102,9 @@ def _soccerway_backfill(
     )
     if catalog is not None:
         summary["discovery_catalog"] = catalog
-    if summary["ended"] in {"SOCCERWAY_HTTP_403", "SOCCERWAY_HTTP_429"}:
+    if summary["ended"] in {"PROVIDER_RETRY_AFTER", "PROVIDER_BUDGET_EXHAUSTED"}:
+        summary.update(status="FAILED", issue="Soccerway deferred by the shared provider budget.")
+    elif summary["ended"] in {"SOCCERWAY_HTTP_403", "SOCCERWAY_HTTP_429"}:
         summary.update(
             status="FAILED",
             issue="Soccerway rate-limited this backfill. Check the cooldown before trying again.",
@@ -1129,7 +1139,9 @@ def _soccerway_live(
         fallback_after=timedelta(seconds=int(fallback)),
         seconds=max(0.0, min(args.seconds, float(MAX_LIVE_SECONDS))),
     )
-    if summary["ended"] == "LISTING_UNAVAILABLE":
+    if summary["ended"] in {"PROVIDER_RETRY_AFTER", "PROVIDER_BUDGET_EXHAUSTED"}:
+        summary.update(status="FAILED", issue="Soccerway deferred by the shared provider budget.")
+    elif summary["ended"] == "LISTING_UNAVAILABLE":
         summary.update(status="FAILED", issue="The Soccerway live fixture listing request failed.")
     elif summary["ended"] in {"SOCCERWAY_LIVE_FAILING", "TARGETS_NOT_LISTED"}:
         summary.update(

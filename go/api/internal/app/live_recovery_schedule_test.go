@@ -34,6 +34,32 @@ func TestLiveRecoveryWatchCoalescesGapUntilDatabaseRestores(t *testing.T) {
 	}
 }
 
+func TestLiveRecoveryWatchCoalescesInterfaceReattachment(t *testing.T) {
+	start := time.Date(2026, 11, 26, 9, 0, 0, 0, time.UTC)
+	wifi := "en0/192.0.2.15"
+	virtual := "virtual/198.51.100.8"
+	watch := liveRecoveryWatch{}
+	tests := []struct {
+		addresses map[string]struct{}
+		database  bool
+		want      string
+	}{
+		{map[string]struct{}{wifi: {}, virtual: {}}, true, ""},
+		{map[string]struct{}{virtual: {}}, true, ""},
+		{map[string]struct{}{wifi: {}, virtual: {}}, false, ""},
+		{map[string]struct{}{virtual: {}, wifi: {}}, true, "network_reattached"},
+		{map[string]struct{}{wifi: {}, virtual: {}}, true, ""},
+		{map[string]struct{}{"en0/192.0.2.16": {}, virtual: {}}, true, "network_reattached"},
+	}
+	for i, test := range tests {
+		watch.observeAddresses(test.addresses)
+		observed := watch.observe(start.Add(time.Duration(i)*liveRecoveryProbeInterval), test.database)
+		if observed != test.want {
+			t.Fatalf("probe %d sent %q, want %q", i, observed, test.want)
+		}
+	}
+}
+
 func TestLiveRecoveryWakeReusesProviderAndResultSchedules(t *testing.T) {
 	requests := make(chan SyncRequest, 8)
 	application := NewWithSyncRunner(
