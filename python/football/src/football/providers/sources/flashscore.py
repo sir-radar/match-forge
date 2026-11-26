@@ -151,29 +151,31 @@ class FlashscoreSource:
         return self._match_feed(match_page, "sur")
 
     def _match_feed(self, match_page: ProviderPayload, suffix: str) -> ProviderPayload:
+        page = self._verified_match_page(match_page)
+        project = page["config"]["app"]["project"]["id"]
+        signature = page["config"]["app"]["feed_sign"]
+        key = f"df_{suffix}_1_{page['event_id_c']}"
+        if self._request_guard is not None:
+            self._request_guard()
+        response = self._feed_transport(
+            f"https://global.flashscore.ninja/{project}/x/feed/{key}",
+            {"x-fsign": signature, "Accept": "text/plain"},
+        )
+        return _payload(self.PROVIDER, key, response)
+
+    def _verified_match_page(self, match_page: ProviderPayload) -> FlashscoreMatchPage:
         scope = re.fullmatch(r"match/([A-Za-z0-9]+)", match_page.resource_key)
         if match_page.provider != self.PROVIDER or scope is None:
             raise ValueError(f"{self.PROVIDER} feed requires its retained native match page")
         page = native_record(FlashscoreMatchPage, native_json(environment_bytes(match_page.raw)))
-        app = page["config"]["app"]
-        if (page["event_id_c"], page["sport_id"], app["project_type"]["id"]) != (scope[1], 1, 1):
-            raise ValueError(f"{self.PROVIDER} match/page or football scope conflicts")
-        if (
-            app["feed_resolver"]["default_url"] != "https://global.flashscore.ninja"
-            or app["project"]["id"] != self.PROJECT_ID
+        if (page["event_id_c"], page["sport_id"], page["config"]["app"]["project_type"]["id"]) != (
+            scope[1],
+            1,
+            1,
         ):
-            raise ValueError(f"{self.PROVIDER} page has an unverified feed origin/project")
-        signature = app["feed_sign"]
-        if not signature or any(c in signature for c in "\r\n"):
-            raise ValueError(f"{self.PROVIDER} page has an invalid public feed header")
-        key = "df_" + suffix + "_1_" + scope[1]
-        if self._request_guard is not None:
-            self._request_guard()
-        response = self._feed_transport(
-            f"https://global.flashscore.ninja/{app['project']['id']}/x/feed/{key}",
-            {"x-fsign": signature, "Accept": "text/plain"},
-        )
-        return _payload(self.PROVIDER, key, response)
+            raise ValueError(f"{self.PROVIDER} match/page or football scope conflicts")
+        self.feed_signature(match_page)
+        return page
 
 
 def _payload(provider: str, key: str, response: HttpResponseV1) -> ProviderPayload:

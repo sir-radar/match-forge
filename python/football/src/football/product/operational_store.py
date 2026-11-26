@@ -606,10 +606,11 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
         fixture_id: UUID | None,
         resource_type: str,
         payload: Mapping[str, Any] | list[Any],
-        response: FotmobResponse | PitchApiResponse,
+        response: FotmobResponse | PitchApiResponse | SoccerwayResponse,
         snapshot_id: UUID,
         *,
         eligibility: str,
+        provenance: Mapping[str, Any] | None = None,
     ) -> int:
         semantic = hashlib.sha256(
             canonical_json(
@@ -622,6 +623,10 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                 }
             )
         ).hexdigest()
+        if provenance is not None:
+            if not isinstance(payload, Mapping):
+                raise ValueError("resource provenance requires an object payload")
+            payload = {**payload, "provenance": provenance}
         with self.connection.cursor() as cursor:
             cursor.execute(
                 """

@@ -139,3 +139,25 @@ def test_repeated_native_measurements_do_not_inflate_resource_coverage() -> None
     assert field["resource_rows"] == field["fixtures"] == 1
     assert field["measurement_rows"] == 2
     assert field["repeated_measurements"] == 1
+
+
+def test_audit_counts_soccerway_qualified_fields_by_distinct_fixture() -> None:
+    row = {
+        "provider": "soccerway",
+        "fixture_id": "fixture-1",
+        "competition_id": "league",
+        "season_id": "season",
+        "kickoff_at": None,
+        "payload": {
+            "statistics": [
+                {"metric": "corners", "period": "FULL_MATCH", "home": 3, "away": 0},
+                {"metric": "expected_goals", "period": "FULL_MATCH", "home": 1.4, "away": None},
+            ]
+        },
+    }
+    corners, xg = summarize_statistics([row, row])["fields"]
+    assert corners["normalized_field"] == "corners"
+    assert corners["fixtures"] == 1
+    assert corners["away_zero"] == corners["resource_rows"] == 2
+    assert xg["away_known"] == 0
+    assert xg["pit_eligible"] is None

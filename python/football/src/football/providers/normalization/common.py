@@ -34,11 +34,20 @@ class NormalizationContext:
     # may stand in for it and unverified local times stay DATE_ONLY.
     kickoff_timezone: str | None = None
     verified_timezone_only: bool = False
+    source_team_ids: tuple[str, str] | None = None
+    source_participant_ids: tuple[str, str] | None = None
+    source_player_teams: Mapping[str, str] | None = None
 
     def fixture(self) -> EntityReferenceV2:
         if self.fixture_native_id is None:
             raise ValueError("match-specific resource requires an explicit fixture ID")
         return self.reference(self.fixture_native_id, "request:fixture")
+
+    def source_team(self, side: str, record_key: str) -> EntityReferenceV2:
+        """Bind a feed side only when the associated match page names its teams."""
+        teams = self.source_team_ids
+        native_id = teams[{"home": 0, "away": 1}[side]] if teams else None
+        return self.reference(native_id, record_key)
 
     def reference(self, native_id: object, record_key: str) -> EntityReferenceV2:
         if native_id is not None and (

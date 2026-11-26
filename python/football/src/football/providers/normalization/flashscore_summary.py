@@ -12,7 +12,7 @@ def summary(output: ObservationCollector, payload: object) -> None:
     if not isinstance(payload, bytes):
         raise ValueError("Flashscore summary requires original feed bytes")
     row, referees = _source_summary(payload)
-    if row["AC"] != "3":
+    if row["AC"] not in {"3", "10", "11"}:
         raise ValueError("Summary period scores require the verified finished status")
     _scores(output, row)
     if len(referees) > 1:
@@ -37,7 +37,7 @@ def _source_summary(payload: bytes) -> tuple[FlashscoreSummary, set[str]]:
                 if key in fields:
                     raise ValueError("Duplicate native period-summary field")
                 fields[key] = value
-            elif key == "MIT":
+            elif key in {"MIT", "~MIT"}:
                 info = value
             elif key == "MIV" and info == "REF":
                 referees.add(required_text(value))

@@ -54,6 +54,7 @@ from football.product.schedule_corroboration import (
     record_alignment,
 )
 from football.product.season_identity import SEASON_CALENDAR_SUPERSESSION_VERSION
+from football.product.soccerway_details import RichDetailCounts, recover_soccerway_details
 from football.product.soccerway_discovery import ALIGNMENT_RETRY
 from football.providers.base import ProviderFetchError
 from football.providers.pitchapi import PitchApiFixture
@@ -136,6 +137,7 @@ class _Run:
     archives: dict[str, dict[str, str]] = field(default_factory=dict)
     corroborated: dict[str, dict[str, object]] = field(default_factory=dict)
     mapping_repair: _MappingRepair | None = None
+    rich_details: RichDetailCounts = field(default_factory=RichDetailCounts)
 
 
 @dataclass(slots=True)
@@ -315,6 +317,15 @@ def backfill_soccerway_history(
         "listings_read": sorted(day.isoformat() for day in run.listings),
         "corroboration": corroborated,
         "mapping_repair": run.mapping_repair or {},
+        "rich_details": {
+            "requests": run.rich_details.requests,
+            "fixtures_checked": run.rich_details.fixtures,
+            "resources": {
+                kind: len(fixtures) for kind, fixtures in run.rich_details.resources.items()
+            },
+            "findings": dict(run.rich_details.findings),
+            "errors": dict(run.rich_details.errors),
+        },
         "rejected_matches": dict(sorted(run.rejected.items())[:50]),
         "errors": run.errors,
         "exhausted_budget": ended == "REQUEST_BUDGET",
@@ -1160,13 +1171,49 @@ def _read_within_budget(
             competitions[target.route] = read
     if run.bounds is None and not run.listings and not spent():
         _read_upcoming_listings(run, spent, clock, sleep)
+    _read_recent_rich_details(run, spent)
     for target in targets:
         if spent():
             break
         if yield_to_manual or run.bounds is not None:
             run.sync.progress(f"Reading Soccerway seasons ({run.counts.fetched} fixtures acquired)")
         _read_target(run, target, competitions, clock, sleep, spent)
+    if not spent():
+        _read_rich_details(run, spent, limit=MAPPING_REPAIR_LIMIT, bounds=run.bounds)
     return competitions
+
+
+def _read_recent_rich_details(run: _Run, spent: Callable[[], bool]) -> None:
+    if run.bounds is None and not spent():
+        now = datetime.now(UTC)
+        _read_rich_details(run, spent, limit=1, bounds=(now - timedelta(days=DAY_WINDOW), now))
+
+
+def _read_rich_details(
+    run: _Run,
+    spent: Callable[[], bool],
+    *,
+    limit: int,
+    bounds: tuple[datetime, datetime] | None,
+) -> None:
+    if run.rich_details.blocked:
+        return
+    if run.pace is not None:
+        run.sync.pacer.interval = run.pace.spacing
+
+    def count_request() -> None:
+        run.counts.attempted_requests += 1
+
+    recover_soccerway_details(
+        run.sync,
+        run.client,
+        bounds=bounds,
+        limit=limit,
+        spent=spent,
+        counts=run.rich_details,
+        on_request=count_request,
+        historical_freshness=lambda previous: archive_refresh(previous, unchanged=True),
+    )
 
 
 def _read_target(

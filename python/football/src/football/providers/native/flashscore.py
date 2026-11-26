@@ -52,6 +52,7 @@ class FlashscoreIncidentActor(TypedDict):
     IE: str
     IM: NotRequired[str]
     IF: NotRequired[str]
+    IU: NotRequired[str]
 
 
 class FlashscoreIncident(TypedDict):

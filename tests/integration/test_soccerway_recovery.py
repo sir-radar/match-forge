@@ -10,7 +10,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from email.message import Message
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.error import HTTPError
 from uuid import UUID, uuid4
 
@@ -27,8 +27,9 @@ from football.product.season_identity import (
     competition_season_label,
 )
 from football.product.soccerway_recovery import recover_soccerway_results
-from football.providers.soccerway import SoccerwayResponse
+from football.providers.soccerway import SoccerwayClient, SoccerwayResponse
 from football.providers.sources.contracts import ProviderPayload
+from football.providers.sources.soccerway import DetailFeed, SoccerwayMatchDetail, SoccerwaySource
 from psycopg.conninfo import make_conninfo
 from psycopg.sql import SQL, Identifier
 
@@ -40,6 +41,15 @@ TEAMS = ("Alpha Town", "Bravo City", "Charlie United", "Delta Rovers", "Echo Ath
 # its schedule, never by its name.
 SOCCERWAY_NAMES = {"Alpha Town": "Alpha", **{name: name for name in TEAMS[1:]}}
 ROUTE = "testland/test-league"
+
+
+@pytest.fixture(autouse=True)
+def isolate_score_backfill(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The result-list fixtures deliberately have no match-detail transport.
+    monkeypatch.setattr(
+        "football.product.soccerway_recovery._read_rich_details",
+        lambda *_args, **_kwargs: None,
+    )
 
 
 @pytest.fixture
@@ -1381,3 +1391,189 @@ def test_retry_after_defers_other_soccerway_lanes(
         "SELECT requests_used, historical_requests_used, last_error "
         "FROM football.provider_request_budgets WHERE provider_code='soccerway'"
     ).fetchone() == (1, 0, "HTTP 429")
+
+
+def test_rich_recovery_resumes_and_keeps_settled_scores(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.soccerway_details import RichDetailCounts, recover_soccerway_details
+
+    now = datetime.now(UTC)
+    schedule = _schedule(now)
+    fixtures = _seed(connection, tmp_path, now)
+    listing = [
+        (f"Sw{index:05d}", home, away, kickoff, x, y)
+        for index, (home, away, kickoff, x, y) in enumerate(schedule)
+    ]
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
+    )
+    recover_soccerway_results(sync, cast(SoccerwayClient, FakeClient(now, listing)), limit=50)
+    native, home, away, kickoff, _, _ = listing[-2]
+    fixture = fixtures[-2]
+    teams = (f"t{TEAMS.index(home)}", f"t{TEAMS.index(away)}")
+    before = connection.execute(
+        "SELECT status,home_score,away_score,result_score_basis FROM football.product_fixtures "
+        "WHERE fixture_id=%s",
+        (fixture,),
+    ).fetchone()
+    connection.commit()
+    assert before is not None and before[0] == "FINISHED"
+
+    class DetailClient(SoccerwayClient):
+        def __init__(self) -> None:
+            super().__init__(SoccerwaySource())
+            self.requests: list[str] = []
+
+        def match_page(self, match_id: str) -> ProviderPayload:
+            assert match_id == native
+            self.requests.append("page")
+            return ProviderPayload(
+                provider="soccerway",
+                resource_key="match/" + native,
+                acquired_at=datetime.now(UTC),
+                raw=b"page",
+                media_type="text/html",
+            )
+
+        def match_detail(self, page: ProviderPayload) -> SoccerwayMatchDetail:
+            assert page.raw == b"page"
+            return SoccerwayMatchDetail(
+                kickoff,
+                3,
+                teams,
+                ("hp", "ap"),
+                ("summary", "events", "statistics", "lineups", "player_statistics"),
+            )
+
+        def detail_feed(self, page: ProviderPayload, family: DetailFeed) -> ProviderPayload:
+            self.requests.append(family)
+            feeds = {
+                "summary": "AC÷3¬BA÷1¬BB÷0",
+                "events": "AC÷1st Half¬~III÷event1¬IA÷1¬IB÷20'¬IE÷3¬IU÷/player/home/hpl/",
+                "statistics": "SE÷Match¬~SD÷16¬SG÷Corner kicks¬SH÷3¬SI÷0¬~",
+            }
+            queries = {
+                "lineups": _rich_test_lineups(),
+                "player_statistics": {
+                    "data": {
+                        "findEventPMSById": {
+                            "eventCurrentStage": {"eventStageTypeForLivenessEvaluation": 3},
+                            "stats": {
+                                "entries": [
+                                    {"playerId": "hpl", "typeId": "PASSES_TOTAL", "rawValue": "32"}
+                                ]
+                            },
+                        }
+                    }
+                },
+            }
+            return ProviderPayload(
+                provider="soccerway",
+                resource_key=self.detail_resource_key(native, family),
+                acquired_at=datetime.now(UTC),
+                raw=(feeds[family] if family in feeds else json.dumps(queries[family])).encode(),
+                media_type="text/plain" if family in feeds else "application/json",
+            )
+
+    client = DetailClient()
+
+    def run(pause_after: int) -> RichDetailCounts:
+        counts = RichDetailCounts()
+        recover_soccerway_details(
+            sync,
+            client,
+            bounds=(kickoff, kickoff),
+            limit=1,
+            spent=lambda: counts.requests >= pause_after,
+            counts=counts,
+            on_request=lambda: None,
+            historical_freshness=lambda _: timedelta(days=7),
+        )
+        return counts
+
+    def allow_retry() -> None:
+        connection.execute(
+            "UPDATE football.product_provider_refresh_state SET next_attempt_at=clock_timestamp() "
+            "WHERE provider_code='soccerway' AND resource_name=%s",
+            ("rich-match:" + native,),
+        )
+        connection.commit()
+
+    for _ in range(5):
+        assert run(1).fixtures == 0
+        allow_retry()
+    assert run(1).fixtures == 1
+    assert client.requests == [
+        "page",
+        "summary",
+        "events",
+        "statistics",
+        "lineups",
+        "player_statistics",
+    ]
+    assert run(10).requests == 0
+    stored = connection.execute(
+        """SELECT resource_type,point_in_time_eligibility,payload
+           FROM football.product_uncontested_provider_resources
+           WHERE canonical_fixture_id=%s AND provider_code='soccerway' ORDER BY resource_type""",
+        (fixture,),
+    ).fetchall()
+    connection.commit()
+    assert [row[:2] for row in stored] == [
+        ("LINEUPS", "INELIGIBLE_POST_MATCH"),
+        ("MATCH_DETAILS", "INELIGIBLE_POST_MATCH"),
+        ("NORMALIZED_EVENTS", "INELIGIBLE_POST_MATCH"),
+        ("NORMALIZED_STATISTICS", "INELIGIBLE_POST_MATCH"),
+        ("PLAYER_RATINGS", "INELIGIBLE_POST_MATCH"),
+    ]
+    assert stored[2][2]["events"][0]["player_id"] == "hpl"
+    payload = stored[3][2]
+    assert payload["statistics"][0]["metric"] == "corners"
+    assert (payload["statistics"][0]["home"], payload["statistics"][0]["away"]) == (3, 0)
+    assert payload["provenance"]["match_page_snapshot_id"]
+    player = stored[4][2]
+    assert player["observations"][0]["passes"] == 32
+    assert player["observations"][0]["player"]["canonical_id"] is None
+    assert player["provenance"]["lineup_snapshot_id"]
+    allow_retry()
+    assert run(10).fixtures == 1
+    assert connection.execute(
+        """SELECT count(*) FROM football.product_provider_resource_observations
+           WHERE canonical_fixture_id=%s AND provider_code='soccerway'""",
+        (fixture,),
+    ).fetchone() == (5,)
+    assert (
+        connection.execute(
+            "SELECT status,home_score,away_score,result_score_basis FROM football.product_fixtures "
+            "WHERE fixture_id=%s",
+            (fixture,),
+        ).fetchone()
+        == before
+    )
+
+
+def _rich_test_lineups() -> dict[str, object]:
+    return {
+        "data": {
+            "findEventById": {
+                "eventStage": {"eventStage": 3},
+                "eventParticipants": [
+                    {
+                        "id": identifier,
+                        "type": {"side": side},
+                        "lineup": {
+                            "formation": {"name": "4-3-3"},
+                            "groups": [
+                                {"name": "Starting Lineups", "sortKey": 11, "playerIds": [player]}
+                            ],
+                            "players": [
+                                {"id": player, "participantId": player, "listName": "Player"}
+                            ],
+                        },
+                    }
+                    for identifier, side, player in (("hp", "HOME", "hpl"), ("ap", "AWAY", "apl"))
+                ],
+            }
+        }
+    }

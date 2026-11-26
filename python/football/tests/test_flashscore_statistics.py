@@ -17,17 +17,21 @@ from football.providers.sources.contracts import ProviderPayload
 from football.providers.sources.flashscore import FlashscoreSource
 
 
-def normalize(feed: str) -> NormalizationResult:
+def normalize(
+    feed: str,
+    *,
+    provider: str = "flashscore",
+    team_ids: tuple[str, str] | None = None,
+) -> NormalizationResult:
     raw = feed.encode()
     uid = UUID(int=1)
     now = datetime(2026, 11, 1, tzinfo=UTC)
     context = NormalizationContext(
-        provenance=ObservationProvenance(
-            "flashscore", None, uid, uid, hashlib.sha256(raw).hexdigest()
-        ),
+        provenance=ObservationProvenance(provider, None, uid, uid, hashlib.sha256(raw).hexdigest()),
         time=ObservationTime(observed_at=now, acquired_at=now, known_at=now),
         resource_key="df_st_1_match001",
         fixture_native_id="match001",
+        source_team_ids=team_ids,
     )
     result = normalize_resource(context, "statistics", raw)
     assert result == normalize_resource(context, "statistics", raw)
@@ -146,3 +150,44 @@ def test_shared_native_json_reader_rejects_ambiguous_or_nonfinite_json(raw: byte
 def test_invalid_feed_or_count_stays_quarantined(feed: str) -> None:
     result = normalize(feed)
     assert any(f.severity == "QUARANTINE" for f in result.findings)
+
+
+def test_soccerway_statistics_bind_ordered_teams_and_qualify_passing() -> None:
+    result = normalize(
+        "SE÷Match¬~SD÷342¬SG÷Passes¬SH÷80% (345/431)¬SI÷0% (0/418)¬~"
+        "SD÷433¬SG÷Crosses¬SH÷25% (2/8)¬SI÷0% (0/1)¬~"
+        "SD÷432¬SG÷Expected goals (xG)¬SH÷0.84¬SI÷0.00¬~"
+        "SD÷16¬SG÷Corner kicks¬SH÷3¬SI÷0¬~",
+        provider="soccerway",
+        team_ids=("home123", "away123"),
+    )
+    assert not any(f.severity == "QUARANTINE" for f in result.findings)
+    home, away = [
+        o.to_dict() for o in result.observations if o.CONTRACT.startswith("TeamStatistic")
+    ]
+    home_team, away_team = home["team"], away["team"]
+    assert isinstance(home_team, dict) and home_team["provider_native_id"] == "home123"
+    assert isinstance(away_team, dict) and away_team["provider_native_id"] == "away123"
+    assert (home["passes"], home["accurate_passes"], home["accurate_crosses"]) == (431, 345, 2)
+    assert away["passes"] == 418 and away.get("accurate_passes") is None
+    assert away["accurate_crosses"] == 0 and away["corners"] == 0
+    assert [
+        o.to_dict()["expected_goals"]
+        for o in result.observations
+        if o.CONTRACT.startswith("ExpectedGoals")
+    ] == [0.84, 0.0]
+
+
+def test_soccerway_bad_pass_values_leave_other_measurements_intact() -> None:
+    result = normalize(
+        "SE÷Match¬~SD÷342¬SG÷Passes¬SH÷150% (15/10)¬SI÷10% (1/10)¬~"
+        "SD÷16¬SG÷Corner kicks¬SH÷3¬SI÷0¬~",
+        provider="soccerway",
+        team_ids=("home123", "away123"),
+    )
+    home, away = [
+        o.to_dict() for o in result.observations if o.CONTRACT.startswith("TeamStatistic")
+    ]
+    assert home.get("passes") is None and home["corners"] == 3
+    assert away["passes"] == 10 and away["accurate_passes"] == 1
+    assert any(f.rule_code == "MF_NORM_SOURCE_RECORD_INVALID" for f in result.findings)

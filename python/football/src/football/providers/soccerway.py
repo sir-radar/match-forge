@@ -26,7 +26,7 @@ from football.providers.base import ProviderFetchError
 from football.providers.native.flashscore import feed_cells as _feed_cells
 from football.providers.pitchapi import PitchApiFixture
 from football.providers.sources.contracts import ProviderPayload
-from football.providers.sources.soccerway import SoccerwaySource
+from football.providers.sources.soccerway import DetailFeed, SoccerwayMatchDetail, SoccerwaySource
 
 # The daily listing serves seven calendar offsets on either side of today.
 # The source publishes each fixture's own UTC kickoff, including on adjacent dates.
@@ -99,6 +99,36 @@ class SoccerwayClient:
         self._source = source or SoccerwaySource()
         self._today = today
         self._signed: ProviderPayload | None = None
+
+    def match_page(self, match_id: str) -> ProviderPayload:
+        return self._source.match(match_id)
+
+    def match_detail(self, page: ProviderPayload) -> SoccerwayMatchDetail:
+        return self._source.match_detail(page)
+
+    def detail_feed(self, page: ProviderPayload, family: DetailFeed) -> ProviderPayload:
+        fetch = {
+            "statistics": self._source.statistics,
+            "events": self._source.events,
+            "lineups": self._source.match_lineups,
+            "player_statistics": self._source.player_statistics,
+            "summary": self._source.summary,
+        }
+        return fetch[family](page)
+
+    def detail_resource_key(self, fixture: str, family: DetailFeed) -> str:
+        return self._source.detail_resource_key(fixture, family)
+
+    @staticmethod
+    def retained_detail(payload: ProviderPayload) -> SoccerwayResponse:
+        key = payload.resource_key
+        if key.startswith("match/"):
+            url = SoccerwaySource.BASE_URL + key + "/"
+        elif key.startswith("https://"):
+            url = key
+        else:
+            url = _feed_url(key)
+        return _response(url, payload, ())
 
     def requestable(self, day: date) -> bool:
         return abs((self._today() - day).days) <= DAY_WINDOW
