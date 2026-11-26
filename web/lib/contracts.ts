@@ -1159,7 +1159,12 @@ export type LiveSnapshotMetrics = {
   // Fallback mode: matches left to a fresh primary (FotMob or Soccerway), and matches polled because neither was.
   skipped_fotmob_fresh: number; fallback_polls: number;
 };
-export type LiveSyncProviders = { window: string; observed_at: string; checkpoint?: string; configuration: { fotmob_enabled: boolean; pitchapi_enabled: boolean; pitchapi_live_enabled: boolean; soccerway_live_enabled: boolean; operational_sync_interval: string }; providers: LiveProvider[] };
+export type LiveEventDelivery = {
+  sample_limit: number; publications: number; clock_skew: number;
+  p50_seconds: number | null; p95_seconds: number | null; max_seconds: number | null;
+  pending: number; oldest_pending_seconds: number | null;
+};
+export type LiveSyncProviders = { window: string; observed_at: string; checkpoint?: string; delivery: LiveEventDelivery | null; configuration: { fotmob_enabled: boolean; pitchapi_enabled: boolean; pitchapi_live_enabled: boolean; soccerway_live_enabled: boolean; operational_sync_interval: string }; providers: LiveProvider[] };
 
 function countRecord(value: unknown, field: string): Record<string, number> {
   return Object.fromEntries(Object.entries(object(value, field)).map(([key, entry]) => [key, integer(entry, `${field}.${key}`, 0)]));
@@ -1252,6 +1257,16 @@ export function parseLiveSyncProviders(value: unknown): LiveSyncProviders {
     window: text(envelope.window, "window"), observed_at: text(envelope.observed_at, "observed_at"),
     configuration: { fotmob_enabled: boolean(configuration.fotmob_enabled, "fotmob_enabled"), pitchapi_enabled: boolean(configuration.pitchapi_enabled, "pitchapi_enabled"), pitchapi_live_enabled: configuration.pitchapi_live_enabled === undefined ? false : boolean(configuration.pitchapi_live_enabled, "pitchapi_live_enabled"), soccerway_live_enabled: configuration.soccerway_live_enabled === undefined ? false : boolean(configuration.soccerway_live_enabled, "soccerway_live_enabled"), operational_sync_interval: text(configuration.operational_sync_interval, "operational_sync_interval") },
     providers: array(envelope.providers, "providers").map(parseLiveProvider),
+    delivery: nullableObject(envelope.delivery, (delivery) => ({
+      sample_limit: integer(delivery.sample_limit, "delivery.sample_limit", 1),
+      publications: integer(delivery.publications, "delivery.publications", 0),
+      clock_skew: integer(delivery.clock_skew, "delivery.clock_skew", 0),
+      p50_seconds: nullableNumber(delivery.p50_seconds, "delivery.p50_seconds"),
+      p95_seconds: nullableNumber(delivery.p95_seconds, "delivery.p95_seconds"),
+      max_seconds: nullableNumber(delivery.max_seconds, "delivery.max_seconds"),
+      pending: integer(delivery.pending, "delivery.pending", 0),
+      oldest_pending_seconds: nullableNumber(delivery.oldest_pending_seconds, "delivery.oldest_pending_seconds"),
+    }), "delivery"),
     ...(checkpoint ? { checkpoint } : {}),
   };
 }

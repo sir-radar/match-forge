@@ -914,6 +914,13 @@ one wake signal and submit their existing jobs. These submissions use the
 normal lane claims and lease expiry checks. A worker that still holds a valid
 claim keeps it.
 
+Admin Live Sync shows recorded-to-published timings for fixture score and
+status changes in the selected window, capped at the 5,000 most recent recorded
+events. The pending count and oldest age cover unpublished rows visible to
+the diagnostics query. These figures help distinguish an event backlog from
+a provider delay. Browser receipt and rendering need a separate
+trace correlated by change ID.
+
 Use the API log entry `live synchronization catch-up requested` to find when
 the schedules were notified. Check the next run's start, lane claim and
 heartbeat in Admin → Live Sync for actual dispatch. A wall-time gap can also

@@ -85,6 +85,13 @@ For at least one match day:
   170 kB per stream;
 - publication commit p95 and WAL rate stay within the stop conditions.
 
+Score-only updates for fixture members already hidden by an active
+`DUPLICATE_RESOLVED` decision do not enter the public score stream. The
+representative's events and changes to fixture identity or schedule still
+publish. A capture that includes events from before this rule should check
+the active resolution before treating a missing fixture row as a browser
+delivery failure.
+
 Only after this window may the per-run External Sources stream
 (`/v1/admin/external-sources/runs/{run_id}/events`, kept for older web builds)
 be removed in a follow-up change.

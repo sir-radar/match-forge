@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
-import type { LiveProvider, LiveSyncProviders, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
+import type { LiveEventDelivery, LiveProvider, LiveSyncProviders, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
 import { hrefFor, plainLabel } from "@/lib/resolution-url";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
 import { useSyncAdminState } from "@/hooks/use-sync-admin";
@@ -64,6 +64,7 @@ export function LiveSyncAdmin({ initial, initialStatus, initialHistory, initialD
     <div className="grid gap-[14px] lg:grid-cols-3">
       {view.providers.map((provider) => <ProviderCard key={provider.provider} provider={provider} enabled={enabled(view, provider.provider)} livePolling={provider.provider === "pitchapi" ? view.configuration.pitchapi_live_enabled : null} />)}
     </div>
+    {view.delivery && <EventDelivery delivery={view.delivery} />}
     {sync.active.length > 0 && <section className="sync-status" role="status" aria-live="polite">
       <strong>Active operations</strong>{sync.active.map((run) => <span key={run.run_id}>{STATUS_LABELS[run.status]} · {runLabel(run)}</span>)}
     </section>}
@@ -72,6 +73,23 @@ export function LiveSyncAdmin({ initial, initialStatus, initialHistory, initialD
     <HistoryQueue sync={sync} />
     <ManualFetch sync={sync} configuration={view.configuration} />
   </div>;
+}
+
+function EventDelivery({ delivery }: { delivery: LiveEventDelivery }) {
+  const { publications, p50_seconds: median, p95_seconds: p95, max_seconds: max } = delivery;
+  const latency = median !== null && p95 !== null && max !== null
+    ? `p50 ${median}s · p95 ${p95}s · max ${max}s` : "No timings in this window";
+  return <section className="coverage-panel" aria-labelledby="score-event-delivery">
+    <header><h2 id="score-event-delivery">Score event delivery</h2></header>
+    <dl>
+      <Metric term="Published score and status events sampled" value={countLabel(publications)} />
+      <Metric term="Recorded to published" value={latency} />
+      <Metric term="Pending publication" value={countLabel(delivery.pending)} />
+      {delivery.oldest_pending_seconds !== null && <Metric term="Oldest pending event" value={`${Math.max(0, Math.floor(delivery.oldest_pending_seconds))}s`} />}
+      {delivery.clock_skew > 0 && <Metric term="Timings excluded for clock skew" value={countLabel(delivery.clock_skew)} />}
+    </dl>
+    <p className="px-3 pb-3 text-xs">Timings use the latest {countLabel(delivery.sample_limit)} recorded events in the selected window.</p>
+  </section>;
 }
 
 // Background provider history acquisition, moved from Data Sync. Throughput

@@ -110,3 +110,4 @@ identity tests/integration/test_soccerway_primary_live.py
 identity tests/integration/test_historical_recovery.py
 critical tests/integration/test_migration_20261124164723.py
 critical tests/integration/test_migration_20261125000459.py
+critical tests/integration/test_migration_20261126114850.py
