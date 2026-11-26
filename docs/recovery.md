@@ -386,6 +386,18 @@ resolves automatically only when, in addition:
 - final scores agree, a non-final score never exceeds the final one, round
   numbers agree, and the representative is final whenever another member is.
 
+A two-member cluster can also resolve when the only hold is missing trust
+for the provisional provider's shared team. Both native bindings must retain
+independent, agreeing regulation finals in the same season at the exact
+kickoff. Their ordered team names must agree after transliteration. The
+verified representative must be served, have matching qualified history
+and come from a source that trusts the shared team.
+An unbound final must name the same native competition and teams as an earlier
+observation linked to that member. The resolution records both observation
+and snapshot IDs and the qualified history snapshot. It changes fixture
+visibility without admitting a team mapping. Existing result quarantines,
+source conflicts and contradictory fixture context keep the case held.
+
 The representative is the member an earlier decision already serves, otherwise
 the VERIFIED member with a final result, then history, then most providers,
 then the lowest fixture ID. Quarantined, date-only, unsettled and previously

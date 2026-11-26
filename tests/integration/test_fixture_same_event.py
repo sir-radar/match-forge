@@ -20,6 +20,7 @@ from football.product.fixture_same_event import (
     MIN_CORROBORATING_KICKOFFS,
     RESOLUTION_VERSION,
     census,
+    classify_clusters,
     resolve_new_fixtures,
     resolve_same_event_fixtures,
     reverse,
@@ -264,6 +265,137 @@ def test_resolved_member_leaves_eligible_history_once(connection: Connection[Any
         (split, verified),
     ).fetchone()
     assert duplicate == (True, False)
+
+
+def _seed_final_occurrence(c: Connection[Any]) -> tuple[UUID, UUID]:
+    c.execute(
+        """UPDATE football.product_teams SET name='Stabæk U19' WHERE team_id=ANY(%s)""",
+        ([IPSWICH_A, IPSWICH_B],),
+    )
+    c.execute("UPDATE football.product_teams SET name='HJK U19' WHERE team_id=%s", (SPURS_A,))
+    representative = _fixture(
+        c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(5, 1), verified=True, provider=PROVIDER_A
+    )
+    member = _fixture(
+        c, 2, SPURS_A, IPSWICH_B, SATURDAY, score=None, verified=False, provider=PROVIDER_B
+    )
+    c.execute(
+        """UPDATE football.product_fixtures SET status='LIVE',home_score=4,away_score=1
+           WHERE fixture_id=%s""",
+        (member,),
+    )
+    mapping = c.execute(
+        """INSERT INTO football.team_provider_mappings (team_id,provider_id,provider_team_id,
+               first_seen_at,last_seen_at,mapping_method,mapping_confidence,source_snapshot_id)
+           VALUES (%s,%s,'home',%s,%s,'explicit_crosswalk',1,%s) RETURNING id""",
+        (SPURS_A, PROVIDER_A, SATURDAY, SATURDAY, SNAPSHOT),
+    ).fetchone()
+    resource = c.execute(
+        """INSERT INTO football.source_resources (source_snapshot_id,provider_path,sha256,
+               size_bytes,media_type,parse_status,validation_status,acquired_at)
+           VALUES (%s,'schedule.json',%s,5,'application/json','parsed','valid',%s)
+           RETURNING id""",
+        (SNAPSHOT, "a" * 64, SATURDAY),
+    ).fetchone()
+    assert mapping and resource
+    c.execute(
+        """INSERT INTO football.product_identity_admissions (entity_type,mapping_id,canonical_id,
+               provider_code,provider_entity_id,disposition,reason,source_snapshot_id,
+               source_observed_at,evidence,evidence_sha256)
+           VALUES ('team',%s,%s,'same_event_a','home','CROSSWALK','test source IDs',%s,%s,%s,%s)""",
+        (
+            mapping[0], SPURS_A, SNAPSHOT, SATURDAY,
+            Jsonb({"source_resource_id": str(resource[0]), "sha256": "a" * 64,
+                   "provider_entity_id": "home"}), "b" * 64,
+        ),
+    )  # fmt: skip
+    c.execute(
+        """INSERT INTO football.product_match_history_decisions (fixture_id,competition_id,
+               home_team_id,away_team_id,kickoff_at,home_goals,away_goals,source_provider_code,
+               source_snapshot_id,source_kickoff_precision,eligible,reason,source_known_at)
+           VALUES (%s,%s,%s,%s,%s,5,1,'same_event_a',%s,'EXACT',true,'test final',%s)""",
+        (representative, LEAGUE, SPURS_A, IPSWICH_A, SATURDAY, SNAPSHOT, SATURDAY),
+    )
+    _retain_occurrence(c, "same_event_a", representative, status="FINISHED", score=(5, 1))
+    _retain_occurrence(c, "same_event_b", member, status="LIVE", score=(4, 1))
+    return representative, member
+
+
+def _retain_occurrence(
+    c: Connection[Any],
+    provider: str,
+    fixture: UUID | None,
+    *,
+    status: str,
+    score: tuple[int, int],
+    away_name: str = "Stabaek U19",
+    native_away: str = "away",
+) -> None:
+    native, snapshot = ("1", SNAPSHOT) if provider == "same_event_a" else ("2", SNAPSHOT_B)
+    observed = SATURDAY + timedelta(hours=2 if status == "FINISHED" else 1)
+    c.execute(
+        """INSERT INTO football.product_provider_fixture_observations (semantic_sha256,
+               provider_code,provider_match_id,provider_competition_id,canonical_fixture_id,
+               source_snapshot_id,kickoff_at,canonical_status,home_score,away_score,observed_at,
+               stale_after,last_fetched_at,provider_home_team_id,provider_home_team_name,
+               provider_away_team_id,provider_away_team_name,result_score_basis)
+           VALUES (%s,%s,%s,'league',%s,%s,%s,%s,%s,%s,%s,%s,%s,'home','HJK U19',%s,%s,%s)""",
+        (
+            ("c" if provider == "same_event_a" else "d" if status == "LIVE" else "e") * 64,
+            provider, native, fixture, snapshot, SATURDAY, status, *score,
+            observed, observed, observed,
+            native_away, away_name, "REGULATION_90" if status == "FINISHED" else "UNKNOWN",
+        ),
+    )  # fmt: skip
+
+
+def test_unbound_final_reprocesses_only_the_proven_occurrence(connection: Connection[Any]) -> None:
+    representative, member = _seed_final_occurrence(connection)
+    assert _served(connection) == 2
+    assert resolve_new_fixtures(connection, [member]) == 0
+    _retain_occurrence(connection, "same_event_b", None, status="FINISHED", score=(5, 1))
+    assert resolve_new_fixtures(connection, [member]) == 1
+    assert resolve_new_fixtures(connection, [member]) == 0
+    assert _served(connection) == 1
+    resolution = connection.execute(
+        """SELECT representative_fixture_id,evidence_json->'occurrence_evidence'
+           FROM football.fixture_identity_resolutions WHERE member_fixture_id=%s AND active""",
+        (member,),
+    ).fetchone()
+    assert resolution and resolution[0] == representative
+    assert len(resolution[1]["source_finals"]) == 2
+    assert connection.execute(
+        "SELECT match_id FROM football.match_provider_mappings WHERE provider_id=%s",
+        (PROVIDER_B,),
+    ).fetchone() == (member,)
+    assert connection.execute(
+        "SELECT count(*) FROM football.product_identity_admissions"
+    ).fetchone() == (1,)
+    assert reverse(connection, [member]) == 1
+    assert resolve_new_fixtures(connection, [member]) == 0
+    assert _served(connection) == 2
+
+
+@pytest.mark.parametrize(
+    ("score", "away_name", "native_away"),
+    [
+        ((4, 1), "Stabæk U19", "away"),
+        ((5, 1), "Stabæk U21", "away"),
+        ((5, 1), "Stabæk U19", "different"),
+    ],
+)
+def test_occurrence_final_requires_agreeing_retained_evidence(
+    connection: Connection[Any], score: tuple[int, int], away_name: str, native_away: str
+) -> None:
+    representative, member = _seed_final_occurrence(connection)
+    _retain_occurrence(
+        connection, "same_event_b", None, status="FINISHED", score=score,
+        away_name=away_name, native_away=native_away,
+    )  # fmt: skip
+    decision, _ = next(classify_clusters(connection, [[representative, member]]))
+    assert decision["classification"] == "REVIEW_REQUIRED"
+    assert resolve_new_fixtures(connection, [member]) == 0
+    assert _served(connection) == 2
 
 
 def test_one_corroborated_side_is_not_enough(connection: Connection[Any]) -> None:
