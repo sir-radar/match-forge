@@ -11,8 +11,9 @@ from football.providers.soccerway import SoccerwayClient
 
 
 @pytest.fixture(autouse=True)
-def no_upcoming_fixtures(monkeypatch: pytest.MonkeyPatch) -> None:
+def isolate_score_recovery(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(soccerway_recovery, "_upcoming_listing_days", lambda _sync: [])
+    monkeypatch.setattr(soccerway_recovery, "_read_rich_details", lambda *_args, **_kwargs: None)
 
 
 def test_backfill_rate_includes_mapping_repair(monkeypatch: pytest.MonkeyPatch) -> None:

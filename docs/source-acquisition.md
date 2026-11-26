@@ -601,7 +601,7 @@ Advertised coverage is not proof of retained coverage or this account's access.
 | Football-Data.co.uk | Existing bounded CSV/ZIP discovery, immutable manifests and bulk importer | Results/statistics columns differ by country and season; odds remain outside baseline features. [Column notes](https://www.football-data.co.uk/notes.txt) and the [fair-use policy](https://football-data.co.uk/contact.php) distinguish personal/academic use and light automated downloads (at most twice weekly) from heavy automated training projects. The catalogue returned HTTP 429 during this review; do not evade it or infer a complete current catalogue. |
 | StatsBomb Open Data | `SourceAcquirer`, pinned adapter and canonical ingestion | [Open repository](https://github.com/statsbomb/open-data) supplies selected competition/seasons, events, lineups and selected 360 files. Preserve its licence and attribution. Broader acquisition does not resume paused model research, protected evaluation, 360 normalization or automatic product-history admission. |
 | Flashscore | `FlashscoreSource` and native normalizers through the existing source pipeline; experimental retained summaries, events, statistics and lineups | [Terms](https://www.flashscore.com/terms-of-use/) restrict substantial extraction and automated requests. Public pages are research evidence, not an undocumented API contract or provider-native crosswalk. |
-| Soccerway | `SoccerwayClient` (daily listings, the live change feed and complete competition result pages) through `OperationalProviderSync` in scheduled result recovery, historical backfill and primary live scores ([Soccerway result recovery](#soccerway-result-recovery)); research feeds through `SoccerwaySource` and the shared native contracts | [Terms](https://www.soccerway.com/terms-of-use/) impose extraction/automation restrictions; Soccerway has granted MatchForge no permission, and the owner's standing decision is not one. Public pages and list feeds only, at most one request every two seconds, no login, CAPTCHA or protection bypass. Flashscore and Soccerway are both Livesport services: their agreement is never independent corroboration. |
+| Soccerway | `SoccerwayClient` (daily listings, the live change feed and complete competition result pages) through `OperationalProviderSync` in scheduled result recovery, historical backfill and primary live scores ([Soccerway result recovery](#soccerway-result-recovery)); research feeds through `SoccerwaySource` and the shared native contracts | [Terms](https://www.soccerway.com/terms-of-use/) impose extraction/automation restrictions; Soccerway has granted MatchForge no permission, and the owner's standing decision is not one. Public pages and existing public feeds, plus the browser's public `dlie2` lineup and `epmsd` player-statistics queries as expressly authorized by the owner on 26 November 2026. At most one request every two seconds, with the shared cooldown and no login, CAPTCHA or protection bypass. Flashscore and Soccerway are both Livesport services: their agreement is never independent corroboration. |
 | TotalCorner | Documented candidate; no configured production adapter | [Official API](https://www.totalcorner.com/page/api) requires a VIP token and account timezone/language; it advertises history from 2014 and 30 requests/minute in ten-second windows. No new subscription, token or paid boost is authorized by this task. |
 | Sportmonks | Existing external-prediction integration, not a general historical import adapter | [Football API](https://www.sportmonks.com/football-api/) offers results, player/context resources and optional xG. An existing prediction token does not establish historical data entitlements. Keep prediction collection separate from model inputs. |
 
@@ -663,6 +663,43 @@ metrics, so a failure in one never stops the others:
 | Recurring result recovery | `RESULT_RECOVERY` (`RESULT_RECOVERY`) | `MATCHFORGE_RESULT_RECOVERY_INTERVAL` | The table above. Soccerway runs whatever FotMob's and PitchAPI's health, not only when they fail. |
 | Historical backfill and mapping repair | `SOCCERWAY_BACKFILL` (`SOCCERWAY_BACKFILL`), `soccerway-backfill` | `MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL` (default `10m`; a scheduled start skips a claimed lane) | See [Soccerway historical backfill](#soccerway-historical-backfill). |
 | Primary live scores | `SOCCERWAY_LIVE` (`LIVE_SOCCERWAY`), `soccerway-live` | `MATCHFORGE_OPERATIONAL_SYNC_INTERVAL` starts a session when none runs; off with `MATCHFORGE_SOCCERWAY_LIVE_ENABLED=false` | See below. |
+
+#### Soccerway post-match details
+
+The scheduled and date-scoped Soccerway backfill also checks verified, finished
+fixtures with exactly one active Soccerway binding. Recently finished matches
+receive a check ahead of archive results. The historical pass selects due
+fixtures across all dates, including fixtures that already have settled results.
+The existing backfill job counts page and detail requests against the same
+ceiling and honors the shared request cooldown. Rich detail checkpoints use
+`rich-match:` keys in the provider refresh state. An interrupted run can
+resume the current fixture without fetching completed detail feeds again. The
+existing result and one-time recovery ledgers retain their own checkpoints.
+
+The match page must agree with the retained native fixture ID, kickoff and
+ordered team IDs. It advertises statistics, lineups and player-statistic
+availability independently. The worker uses the existing signed summary,
+incident and statistics feeds and the public `dlie2` and `epmsd` queries.
+The lineup's event participant IDs must agree with the match page. Player
+statistics require an exact lineup player ID on one side. Canonical player
+IDs come from existing trusted, time-valid mappings. Native player IDs and
+unresolved identities remain visible in the retained evidence.
+
+The operational resource store records immutable response bytes and hashes,
+the match page and listing snapshots, acquisition time and findings. Validated
+facts attach to the canonical fixture with `INELIGIBLE_POST_MATCH`. This
+backfill does not alter result, settlement or model history. It treats
+Flashscore and Soccerway as one source family. Existing nonempty event and
+statistic resources from other sources have serving precedence. Unknown
+fields and conflicting values stay in the original payload or normalization
+findings. A legacy `0% (0/N)` pass value can establish an attempt count but
+does not supply an accurate-pass count.
+
+No separate backfill process starts at deploy. The normal Soccerway backfill
+schedule resumes on the serving release; each run records rich-detail requests,
+checked fixtures, admitted resource counts and findings in its durable summary.
+Measure rollout coverage from distinct canonical fixtures with qualified
+measurements and compare per-field, per-competition and per-season counts.
 
 #### Soccerway primary live scores
 

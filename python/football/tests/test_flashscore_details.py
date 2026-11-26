@@ -71,7 +71,7 @@ def test_lineup_roles_preserve_uncertainty_and_coaches_are_not_players() -> None
 
 def test_reported_period_scores_and_referee_keep_unknown_basis_and_identity() -> None:
     result = normalize(
-        "summary", "AC÷3¬BA÷1¬BB÷0¬~BC÷0¬BD÷1¬~MIT÷REF¬MIV÷Referee Name¬MIT÷VEN¬MIV÷Venue Name¬~"
+        "summary", "AC÷3¬BA÷1¬BB÷0¬~BC÷0¬BD÷1¬~~MIT÷REF¬MIV÷Referee Name¬MIT÷VEN¬MIV÷Venue Name¬~"
     )
     rows = [o.to_dict() for o in result.observations if o.CONTRACT == "PeriodScoreObservationV3"]
     assert (

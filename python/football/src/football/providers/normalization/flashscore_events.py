@@ -6,7 +6,11 @@ import re
 from typing import Any
 
 from football.contracts.observations_v2 import EventObservationV2
-from football.providers.native.flashscore import FlashscoreIncident, feed_cells
+from football.providers.native.flashscore import (
+    FlashscoreIncident,
+    FlashscoreIncidentActor,
+    feed_cells,
+)
 from football.providers.native.reader import native_record
 from football.providers.normalization.common import ObservationCollector, count, required_text
 
@@ -26,12 +30,13 @@ _SIDES = {"1": "home", "2": "away"}
 def events(output: ObservationCollector, payload: object) -> None:
     if not isinstance(payload, bytes):
         raise ValueError("Flashscore incidents requires original feed bytes")
-    output.finding(
-        "TEAM_ID_UNRESOLVED",
-        "feed:events",
-        "Incident sides have no native team IDs in this feed",
-        severity="WARNING",
-    )
+    if output.context.source_team_ids is None:
+        output.finding(
+            "TEAM_ID_UNRESOLVED",
+            "feed:events",
+            "Incident sides have no native team IDs in this feed",
+            severity="WARNING",
+        )
     period = None
     seen = False
     for index, cells in enumerate(feed_cells(payload.decode("utf-8"))):
@@ -72,7 +77,7 @@ def _incident(cells: list[tuple[str, str]]) -> dict[str, Any]:
             if key in row:
                 raise ValueError("Duplicate native incident header field")
             row[key] = value
-        elif key in ("IM", "IF"):
+        elif key in ("IM", "IF", "IU"):
             if not row["actors"] or key in row["actors"][-1]:
                 raise ValueError("Incident actor field is duplicated or has no native type")
             row["actors"][-1][key] = value
@@ -107,7 +112,7 @@ def _events(output: ObservationCollector, row: FlashscoreIncident, period: str, 
         own = actor["IE"] == "4"
         team = None
         if side is not None and not own:
-            team = output.context.reference(None, "feed:events/" + side)
+            team = output.context.source_team(side, "feed:events/" + side)
         else:
             output.finding(
                 "EVENT_TEAM_ROLE_UNKNOWN",
@@ -115,10 +120,9 @@ def _events(output: ObservationCollector, row: FlashscoreIncident, period: str, 
                 "Own-goal beneficiary or unknown side cannot establish actor team",
                 severity="WARNING",
             )
+        player_id = _player_native_id(actor, output.context.provenance.provider)
         player = (
-            output.context.reference(required_text(actor["IM"]), path + f"/actors/{index}")
-            if actor.get("IM")
-            else None
+            output.context.reference(player_id, path + f"/actors/{index}") if player_id else None
         )
         output.emit(
             EventObservationV2,
@@ -134,3 +138,14 @@ def _events(output: ObservationCollector, row: FlashscoreIncident, period: str, 
             own_goal=True if own else None,
             penalty=True if actor["IE"] == "10" else None,
         )
+
+
+def _player_native_id(actor: FlashscoreIncidentActor, provider: str) -> str | None:
+    native = actor.get("IM")
+    if provider != "soccerway":
+        return required_text(native) if native else None
+    link = re.fullmatch(r"/player/[^/?#]+/([A-Za-z0-9]+)/", actor.get("IU", ""))
+    linked = link[1] if link else None
+    if native and linked and native != linked:
+        raise ValueError("Soccerway event actor ID conflicts with its player link")
+    return native or linked

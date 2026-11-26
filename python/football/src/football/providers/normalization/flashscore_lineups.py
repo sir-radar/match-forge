@@ -73,7 +73,7 @@ def _member(
         raise ValueError("Player group conflicts with native participant type")
     if any(member.player.provider_native_id == row["LP"] for member in squad["members"]):
         raise ValueError("Duplicate player in source starting/bench groups")
-    team = output.context.reference(None, "feed:lineups/" + side)
+    team = output.context.source_team(side, "feed:lineups/" + side)
     player = emit_player(output, {"name": row["LI"]}, path, team, native_id=row["LP"])
     squad["members"].append(LineupMemberV2(player=player, role=role))
 
@@ -82,16 +82,17 @@ def _lineup(output: ObservationCollector, side: str, squad: dict[str, Any]) -> N
     formations = squad["formations"]
     if len(formations) > 1 or len(squad["coaches"]) > 1:
         raise ValueError("Conflicting formations or multiple unqualified coach roles")
-    output.finding(
-        "TEAM_ID_UNRESOLVED",
-        "feed:lineups/" + side,
-        "Source side has no native team ID in this feed",
-        severity="WARNING",
-    )
+    if output.context.source_team_ids is None:
+        output.finding(
+            "TEAM_ID_UNRESOLVED",
+            "feed:lineups/" + side,
+            "Source side has no native team ID in this feed",
+            severity="WARNING",
+        )
     emit_lineup(
         output,
         "feed:lineups/" + side,
-        output.context.reference(None, "feed:lineups/" + side),
+        output.context.source_team(side, "feed:lineups/" + side),
         squad["members"],
         coach=squad["coaches"][0] if squad["coaches"] else None,
         formation=next(iter(formations)) if formations else None,

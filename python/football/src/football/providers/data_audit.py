@@ -22,7 +22,7 @@ from psycopg.rows import dict_row
 from football.contracts.observations import Observation
 from football.contracts.source import canonical_json_bytes
 from football.observations.storage import ObservationArtifactStore
-from football.product.live_resources import _stat_rows, _stat_values
+from football.product.live_resources import _number, _stat_rows, _stat_values
 from football.providers.normalization.measurements import TEAM_METRICS, compact
 from football.providers.normalization.pipeline import NORMALIZERS
 from football.storage.raw import ImmutableFileStore
@@ -36,7 +36,7 @@ def _field(scope: tuple[Any, ...]) -> dict[str, Any]:
         "season_id": season,
         "period": period,
         "source_key": key,
-        "normalized_field": TEAM_METRICS.get(compact(key)),
+        "normalized_field": key if provider == "soccerway" else TEAM_METRICS.get(compact(key)),
         "resource_rows": 0,
         "measurement_rows": 0,
         "repeated_measurements": 0,
@@ -73,14 +73,11 @@ def summarize_statistics(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     unparsed: Counter[str] = Counter()
     for row in rows:
         provider = row["provider"]
-        if provider not in {"fotmob", "pitchapi"}:
+        if provider not in {"fotmob", "pitchapi", "soccerway"}:
             unparsed[provider] += 1
             continue
         seen: set[tuple[Any, ...]] = set()
-        for period, item in _stat_rows(provider, row["payload"]):
-            key = item.get("key")
-            if not isinstance(key, str) or not key.strip():
-                continue
+        for period, key, values in _audit_measurements(provider, row["payload"]):
             scope = (provider, row["competition_id"], row["season_id"], period, key)
             field = fields.get(scope)
             if field is None:
@@ -90,7 +87,7 @@ def summarize_statistics(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             field["repeated_measurements"] += int(scope in seen)
             seen.add(scope)
             _fixture_depth(field, row)
-            for side, value in zip(("home", "away"), _stat_values(provider, item), strict=True):
+            for side, value in zip(("home", "away"), values, strict=True):
                 field[side + "_known"] += int(value is not None and math.isfinite(value))
                 field[side + "_zero"] += int(value == 0)
     ordered = sorted(fields, key=lambda scope: tuple(str(value or "") for value in scope))
@@ -100,6 +97,21 @@ def summarize_statistics(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         field["fixtures"] = len(field.pop("fixture_ids"))
         result.append(field)
     return {"fields": result, "unparsed_resource_rows": dict(sorted(unparsed.items()))}
+
+
+def _audit_measurements(
+    provider: str, payload: Mapping[str, Any]
+) -> Iterable[tuple[str, str, tuple[float | None, float | None]]]:
+    if provider == "soccerway":
+        for record in payload.get("statistics", []):
+            period, key = record.get("period"), record.get("metric")
+            if isinstance(period, str) and isinstance(key, str):
+                yield period, key, (_number(record.get("home")), _number(record.get("away")))
+        return
+    for period, record in _stat_rows(provider, payload):
+        key = record.get("key")
+        if isinstance(key, str) and key.strip():
+            yield period, key, _stat_values(provider, record)
 
 
 def _rows(connection: Connection[Any], query: str) -> list[dict[str, Any]]:
@@ -344,6 +356,7 @@ def audit_provider_data(
                 LEFT JOIN football.product_fixtures f ON f.fixture_id=o.canonical_fixture_id
                 LEFT JOIN football.matches m ON m.id=o.canonical_fixture_id
                 WHERE o.resource_type='STATISTICS'
+                   OR (o.provider_code='soccerway' AND o.resource_type='NORMALIZED_STATISTICS')
                 ORDER BY o.provider_code,o.resource_observation_id"""
             )
             statistics = summarize_statistics(cursor)

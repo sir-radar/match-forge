@@ -23,6 +23,7 @@ from football.providers.normalization import (
     football_data_org,
     fotmob,
     pitchapi,
+    soccerway_details,
     sofascore,
     statsbomb,
     understat,
@@ -33,6 +34,7 @@ from football.providers.normalization.common import (
     NormalizationResult,
     ObservationCollector,
 )
+from football.providers.sources.soccerway import DETAIL_SERVICE_URL
 
 NORMALIZERS: dict[tuple[str, str], Callable[[ObservationCollector, object], None]] = {
     ("clubelo", "ratings_archive"): clubelo.ratings_archive,
@@ -46,6 +48,8 @@ NORMALIZERS: dict[tuple[str, str], Callable[[ObservationCollector, object], None
     ("soccerway", "events"): flashscore_events.events,
     ("soccerway", "lineups"): flashscore_lineups.lineups,
     ("soccerway", "summary"): flashscore_summary.summary,
+    ("soccerway", "match_lineups"): soccerway_details.lineups,
+    ("soccerway", "player_statistics"): soccerway_details.player_statistics,
     ("flashscore", "league"): flashscore.league,
     ("flashscore", "statistics"): flashscore_statistics.statistics,
     ("flashscore", "events"): flashscore_events.events,
@@ -112,9 +116,17 @@ def normalize_resource(
         )
         return output.result()
     payload: object
-    if context.provenance.provider in {"football_data_uk", "clubelo", "fbref"} or (
-        context.provenance.provider in {"flashscore", "soccerway"}
-        and resource in {"statistics", "events", "lineups", "summary"}
+    soccerway_query = context.provenance.provider == "soccerway" and resource in {
+        "match_lineups",
+        "player_statistics",
+    }
+    if (
+        soccerway_query
+        or context.provenance.provider in {"football_data_uk", "clubelo", "fbref"}
+        or (
+            context.provenance.provider in {"flashscore", "soccerway"}
+            and resource in {"statistics", "events", "lineups", "summary"}
+        )
     ):
         payload = raw
     else:
@@ -122,14 +134,23 @@ def normalize_resource(
             "understat": understat.json_bytes,
             "whoscored": whoscored.json_bytes,
             "flashscore": flashscore.json_bytes,
-            "soccerway": flashscore.json_bytes,
         }
-        decoder = decoders.get(context.provenance.provider)
+        provider = context.provenance.provider
+        decoder = (
+            flashscore.json_bytes
+            if (provider, resource) == ("soccerway", "league")
+            else decoders.get(provider)
+        )
         decoded = decoder(raw) if decoder is not None else raw
         payload = native_json(decoded)
     try:
         if context.provenance.provider in {"flashscore", "soccerway"}:
             flashscore.validate_resource_scope(context, resource)
+        if soccerway_query:
+            payload = native_json(raw)
+            query = "dlie2" if resource == "match_lineups" else "epmsd"
+            if parse_qs(urlsplit(context.resource_key).query).get("_hash") != [query]:
+                raise ValueError("Soccerway query does not match the requested resource")
         _validate_scope(context, payload)
         normalizer(output, payload)
     except ValueError as error:
@@ -181,6 +202,8 @@ def _request_fixture(context: NormalizationContext) -> str | None:
     if match is not None:
         return match[1]
     request = urlsplit(key)
+    if context.provenance.provider == "soccerway":
+        return _soccerway_detail_request(key)
     if context.provenance.provider == "api_football":
         values = parse_qs(request.query).get("fixture", [])
         return values[0] if len(values) == 1 else None
@@ -193,3 +216,19 @@ def _request_fixture(context: NormalizationContext) -> str | None:
         )
         return match[1] if match is not None else None
     return None
+
+
+def _soccerway_detail_request(key: str) -> str | None:
+    url, _, query = key.partition("?")
+    if url != DETAIL_SERVICE_URL:
+        return None
+    parameters = parse_qs(query, keep_blank_values=True)
+    fixture = parameters.pop("eventId", [])
+    if len(fixture) != 1 or not re.fullmatch(r"[A-Za-z0-9]+", fixture[0]):
+        return None
+    if parameters not in (
+        {"_hash": ["dlie2"], "projectId": ["2020"]},
+        {"_hash": ["epmsd"], "providerId": ["null"]},
+    ):
+        return None
+    return fixture[0]

@@ -175,7 +175,9 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 			FROM football.product_uncontested_provider_resources resource
 			WHERE resource.canonical_fixture_id = pf.fixture_id
 			  AND resource.resource_type = 'NORMALIZED_EVENTS'
-			ORDER BY resource.observed_at DESC, resource.resource_observation_id DESC LIMIT 1
+			ORDER BY (resource.payload->'events' = '[]'::jsonb),
+			         (resource.provider_code='soccerway'),
+			         resource.observed_at DESC, resource.resource_observation_id DESC LIMIT 1
 		) event_resource ON true
 		` + rivalryJoin + `
 		LEFT JOIN LATERAL (` + recoverySignalSQL + `) recovery
@@ -295,12 +297,16 @@ func (store *PostgresProductStore) LiveFixture(ctx context.Context, fixtureID st
 		LEFT JOIN LATERAL (
 			SELECT resource.* FROM football.product_uncontested_provider_resources resource
 			WHERE resource.canonical_fixture_id = pf.fixture_id AND resource.resource_type = 'NORMALIZED_EVENTS'
-			ORDER BY resource.observed_at DESC, resource.resource_observation_id DESC LIMIT 1
+			ORDER BY (resource.payload->'events' = '[]'::jsonb),
+			         (resource.provider_code='soccerway'),
+			         resource.observed_at DESC, resource.resource_observation_id DESC LIMIT 1
 		) events ON true
 		LEFT JOIN LATERAL (
 			SELECT resource.* FROM football.product_uncontested_provider_resources resource
 			WHERE resource.canonical_fixture_id = pf.fixture_id AND resource.resource_type = 'NORMALIZED_STATISTICS'
-			ORDER BY resource.observed_at DESC, resource.resource_observation_id DESC LIMIT 1
+			ORDER BY (resource.payload->'statistics' = '[]'::jsonb),
+			         (resource.provider_code='soccerway'),
+			         resource.observed_at DESC, resource.resource_observation_id DESC LIMIT 1
 		) stats ON true
 		WHERE pf.fixture_id::text = $1`, fixtureID,
 	).Scan(
