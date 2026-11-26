@@ -16,6 +16,7 @@ from typing import Any
 from uuid import UUID
 
 import psycopg
+import pytest
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.soccerway_live import run_soccerway_live
 from football.providers.base import ProviderFetchError
@@ -302,6 +303,122 @@ def test_soccerway_change_feed_cannot_confirm_a_score_after_failed_listing_refre
     assert summary["confirmed_states"] == 0
     assert summary["remaining_fixtures"] == 1
     assert _canonical(connection, target) == ("LIVE", 0, 0)
+
+
+def test_blank_change_response_does_not_renew_fixture_freshness(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    sync, target, match, kickoff, rows = live_fixture(connection, tmp_path, now)
+    clock = FakeClock(now)
+
+    class BlankFeed(LiveClient):
+        def matches_by_date(self, day: date) -> SoccerwayResponse:
+            return replace(super().matches_by_date(day), fetched_at=clock())
+
+        def live_changes(self) -> SoccerwayResponse:
+            return replace(_response("changes", ""), fetched_at=clock())
+
+    client = BlankFeed(now, [(match, rows[0][1], rows[0][2], kickoff, 0, 0)])
+    summary = run_soccerway_live(sync, client, seconds=30, clock=clock, sleep=clock.sleep)
+
+    assert summary["change_requests"] == 3 and summary["failed_requests"] == 0
+    assert summary["confirmed_states"] == 0
+    assert _canonical(connection, target) == ("LIVE", 0, 0)
+    assert connection.execute(
+        """SELECT max(last_fetched_at) FROM football.product_provider_fixture_observations
+           WHERE provider_code='soccerway' AND canonical_fixture_id=%s
+             AND canonical_status='LIVE'""",
+        (target,),
+    ).fetchone() == (now,)
+
+
+def test_unclocked_score_waits_for_complete_evidence(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    sync, target, match, kickoff, rows = live_fixture(connection, tmp_path, now)
+    clock = FakeClock(now)
+
+    class TimedFeed(LiveClient):
+        def live_changes(self) -> SoccerwayResponse:
+            return replace(super().live_changes(), fetched_at=clock())
+
+    client = TimedFeed(now, [(match, rows[0][1], rows[0][2], kickoff, 0, 0)])
+    client.changes = [
+        _change(match, now - timedelta(seconds=2), AG="0", AH="0", AT="0", AU="0"),
+        f"AA÷{match}¬AG÷1¬AT÷1¬~",
+        _change(match, now + timedelta(seconds=26), AC="12"),
+        _change(match, now + timedelta(seconds=40), AG="1", AH="0", AT="1", AU="0"),
+    ]
+    summary = run_soccerway_live(sync, client, seconds=45, clock=clock, sleep=clock.sleep)
+
+    assert summary["change_requests"] == 4 and summary["confirmed_states"] == 0
+    assert summary["remaining_fixtures"] == 0
+    assert _canonical(connection, target) == ("LIVE", 1, 0)
+    assert connection.execute(
+        """SELECT last_fetched_at FROM football.product_provider_fixture_observations
+           WHERE provider_code='soccerway' AND canonical_fixture_id=%s AND canonical_status='LIVE'
+           ORDER BY observed_at""",
+        (target,),
+    ).fetchall() == [(now,), (now + timedelta(seconds=45),)]
+
+
+@pytest.mark.parametrize("final", [False, True])
+def test_unclocked_change_respects_canonical_rules_on_listing_refresh(
+    connection: psycopg.Connection[Any], tmp_path: Path, final: bool
+) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    sync, target, match, kickoff, rows = live_fixture(connection, tmp_path, now)
+    clock = FakeClock(now)
+    reread_at = now + timedelta(minutes=6)
+
+    class RecoveringListing(LiveClient):
+        def matches_by_date(self, day: date) -> SoccerwayResponse:
+            listing = super().matches_by_date(day)
+            if clock() >= reread_at:
+                updated = listing.feeds[0].replace("¬AG÷0", "¬AG÷1").replace("¬AT÷0", "¬AT÷1")
+                if final:
+                    updated = updated.replace("¬AB÷2", "¬AB÷3").replace("¬AC÷12", "¬AC÷3")
+                listing = _response(listing.resource_url, updated)
+            return replace(listing, fetched_at=clock())
+
+        def live_changes(self) -> SoccerwayResponse:
+            return replace(super().live_changes(), fetched_at=clock())
+
+    client = RecoveringListing(now, [(match, rows[0][1], rows[0][2], kickoff, 0, 0)])
+    client.changes = [
+        _change(match, now - timedelta(seconds=2), AG="0", AH="0", AT="0", AU="0"),
+        f"AA÷{match}¬AG÷1¬AT÷1¬~",
+    ]
+    summary = run_soccerway_live(sync, client, seconds=360, clock=clock, sleep=clock.sleep)
+
+    assert summary["listing_requests"] == 4
+    assert summary["confirmed_states"] == 0
+    assert summary["remaining_fixtures"] == (0 if final else 1)
+    assert _canonical(connection, target) == (("FINISHED", 1, 0) if final else ("LIVE", 0, 0))
+
+
+def test_valid_change_recovers_after_a_malformed_response(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    sync, target, match, kickoff, rows = live_fixture(connection, tmp_path, now)
+    clock = FakeClock(now)
+    client = LiveClient(now, [(match, rows[0][1], rows[0][2], kickoff, 0, 0)])
+    valid = _change(match, now - timedelta(seconds=5), AG="1", AH="0", AT="1", AU="0")
+    client.changes = [valid + f"AA÷{match}¬AG÷2¬AG÷3¬AR÷0¬~", valid]
+
+    summary = run_soccerway_live(sync, client, seconds=45, clock=clock, sleep=clock.sleep)
+
+    assert summary["failed_requests"] == 1 and summary["change_requests"] == 2
+    assert _canonical(connection, target) == ("LIVE", 1, 0)
+    assert connection.execute(
+        """SELECT s.status,r.parse_status,r.validation_status
+           FROM football.source_snapshots s
+           JOIN football.source_resources r ON r.source_snapshot_id=s.id
+           WHERE s.source_identity='live-changes-invalid'"""
+    ).fetchall() == [("quarantined", "failed", "quarantined")]
 
 
 def test_failed_live_ingestion_retries_the_original_observation(
