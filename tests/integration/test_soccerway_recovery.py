@@ -8,14 +8,18 @@ import os
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from email.message import Message
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from football.product.cli import _soccerway_sync
 from football.product.domain import stable_id
 from football.product.historical_backfill import HistoricalBackfillStore, HistoricalMatch
+from football.product.history_requests import HistoryDeferred
 from football.product.identity_admission import admit_provider_mappings
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.season_identity import (
@@ -24,6 +28,7 @@ from football.product.season_identity import (
 )
 from football.product.soccerway_recovery import recover_soccerway_results
 from football.providers.soccerway import SoccerwayResponse
+from football.providers.sources.contracts import ProviderPayload
 from psycopg.conninfo import make_conninfo
 from psycopg.sql import SQL, Identifier
 
@@ -1317,3 +1322,62 @@ def test_live_session_requests_nothing_without_a_target(
     summary = run_soccerway_live(sync, client, sleep=lambda _: None)
     assert summary["targets"] == 0
     assert client.listing_requests == [] and summary["change_requests"] == 0
+
+
+@pytest.mark.parametrize("surface", ["feed", "page"])
+def test_retry_after_defers_other_soccerway_lanes(
+    connection: psycopg.Connection[Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    surface: str,
+) -> None:
+    monkeypatch.setenv("MATCHFORGE_SOCCERWAY_ENABLED", "true")
+    # Isolate HTTP and exercise the operating client's actual guard and feed error path.
+    monkeypatch.setattr(
+        "football.providers.sources.flashscore.FlashscoreSource.feed_signature",
+        lambda source, page: "test-signature",
+    )
+    signed_page = ProviderPayload(
+        provider="soccerway",
+        resource_key="home",
+        acquired_at=datetime.now(UTC),
+        raw=b"<html>",
+        media_type="text/html",
+    )
+    headers = Message()
+    headers["Retry-After"] = "120"
+    opened: list[object] = []
+
+    def rate_limit(request: object, *, timeout: float) -> Any:
+        opened.append(request)
+        raise HTTPError("https://example.invalid", 429, "limited", headers, None)
+
+    monkeypatch.setattr("football.providers.sources.flashscore.open_bounded", rate_limit)
+    _, live = _soccerway_sync(connection, tmp_path)
+    monkeypatch.setattr("football.providers.base.open_bounded", rate_limit)
+    if surface == "feed":
+        live._signed = signed_page
+    with pytest.raises(HistoryDeferred, match="PROVIDER_RETRY_AFTER") as limited:
+        live.live_changes()
+    assert limited.value.until > datetime.now(UTC) + timedelta(seconds=115)
+
+    other_url = make_conninfo(os.environ["TEST_DATABASE_URL"], dbname=connection.info.dbname)
+    with psycopg.connect(other_url) as other_connection:
+        _, backfill = _soccerway_sync(other_connection, tmp_path, historical=True)
+        backfill._signed = signed_page
+        with pytest.raises(HistoryDeferred, match="PROVIDER_RETRY_AFTER"):
+            backfill.matches_by_date(datetime.now(UTC).date())
+        recovery_sync, recovery = _soccerway_sync(other_connection, tmp_path)
+        summary = recover_soccerway_results(recovery_sync, recovery, limit=1)
+        errors = summary["errors"]
+        assert isinstance(errors, dict) and "PROVIDER_RETRY_AFTER" in errors["provider"]
+        state = other_connection.execute(
+            "SELECT failed_requests, last_success_at, next_attempt_at "
+            "FROM football.product_provider_refresh_state WHERE provider_code='soccerway'"
+        ).fetchone()
+        assert state == (0, None, limited.value.until)
+    assert len(opened) == 1
+    assert connection.execute(
+        "SELECT requests_used, historical_requests_used, last_error "
+        "FROM football.provider_request_budgets WHERE provider_code='soccerway'"
+    ).fetchone() == (1, 0, "HTTP 429")

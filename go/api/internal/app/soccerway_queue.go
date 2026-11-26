@@ -90,7 +90,7 @@ func (runner *CommandSyncRunner) dispatchSoccerwayManual(ctx context.Context, ki
 	if err != nil {
 		return err
 	}
-	if err = soccerwayBackfillCoolingDown(ctx, tx, kind); errors.Is(err, errSyncAlreadyRunning) {
+	if err = soccerwayCoolingDown(ctx, tx, kind); errors.Is(err, errSyncAlreadyRunning) {
 		return tx.Commit(ctx)
 	} else if err != nil {
 		return err
@@ -157,7 +157,7 @@ func allowSoccerwaySchedule(ctx context.Context, tx pgx.Tx, kind SyncType) error
 	if manualPriority {
 		return errSyncAlreadyRunning
 	}
-	return soccerwayBackfillCoolingDown(ctx, tx, kind)
+	return soccerwayCoolingDown(ctx, tx, kind)
 }
 
 // Carry the last checkpoint's spacing across process boundaries and leave the
@@ -171,13 +171,15 @@ const soccerwayBackfillRetryAt = `
 	WHERE sync_type='SOCCERWAY_BACKFILL' AND started_at IS NOT NULL AND finished_at IS NOT NULL
 	ORDER BY finished_at DESC LIMIT 1`
 
-func soccerwayBackfillCoolingDown(ctx context.Context, tx pgx.Tx, kind SyncType) error {
-	if kind != SyncSoccerwayBackfill {
-		return nil
-	}
+const soccerwayProviderRetryAt = `
+    SELECT max(deferred_until) FROM football.provider_request_budgets
+    WHERE provider_code='soccerway'`
+
+func soccerwayCoolingDown(ctx context.Context, tx pgx.Tx, kind SyncType) error {
 	var cooling bool
-	err := tx.QueryRow(ctx, `SELECT coalesce((`+soccerwayBackfillRetryAt+`)
-	    >clock_timestamp(),false)`, int64(soccerwayBackfillInterval/time.Second)).Scan(&cooling)
+	err := tx.QueryRow(ctx, `SELECT coalesce(GREATEST((`+soccerwayProviderRetryAt+`),
+        CASE WHEN $2='SOCCERWAY_BACKFILL' THEN (`+soccerwayBackfillRetryAt+`) END
+    ) > clock_timestamp(),false)`, int64(soccerwayBackfillInterval/time.Second), kind).Scan(&cooling)
 	if err == nil && cooling {
 		return errSyncAlreadyRunning
 	}

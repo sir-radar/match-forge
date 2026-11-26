@@ -26,8 +26,8 @@ FotMob's and PitchAPI's evidence and the canonical lifecycle rules. Soccerway's
 own clock (``AR``) is the source time, so a stale or unordered Soccerway row never
 overwrites newer evidence, and a final is observed only with its stated score.
 
-This lane is independent of result recovery and historical backfill: a live
-failure stops neither, and neither waits for it.
+This lane is independent of result recovery and historical backfill. All
+three honor the provider's shared Retry-After deadline.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ from __future__ import annotations
 import time
 from collections import defaultdict
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
@@ -44,6 +45,7 @@ from uuid import UUID
 
 from psycopg import Connection, Error
 
+from football.product.history_requests import HistoryDeferred
 from football.product.operational_support import SyncCounts
 from football.product.soccerway_discovery import record_discovery
 from football.product.soccerway_recovery import register_soccerway_routes
@@ -291,31 +293,32 @@ def run_soccerway_live(
             "Use historical backfill for older dates."
         )
     retarget_at = start
-    while True:
-        now = clock()
-        if now >= retarget_at:
-            retarget_at = now + retarget_every
-            if not _retarget(session, now):
+    with suppress(HistoryDeferred):
+        while True:
+            now = clock()
+            if now >= retarget_at:
+                retarget_at = now + retarget_every
+                if not _retarget(session, now):
+                    break
+            if session.last_change_at and now - session.last_change_at > CHANGE_FEED_RETENTION:
+                # The feed may have dropped a change while it was unreachable.
+                counts.listing_rereads += 1
+                session.listed.clear()
+                session.listing_attempts.clear()
+                session.listing_coverage.clear()
+                session.matches.clear()
+                session.unobserved.clear()
+                session.last_change_at = None
+                _read_listings(session, now)
+            _poll_changes(session, clock())
+            if session.failures >= MAX_CONSECUTIVE_FAILURES:
+                counts.ended = "SOCCERWAY_LIVE_FAILING"
                 break
-        if session.last_change_at and now - session.last_change_at > CHANGE_FEED_RETENTION:
-            # The feed may have dropped a change while it was unreachable.
-            counts.listing_rereads += 1
-            session.listed.clear()
-            session.listing_attempts.clear()
-            session.listing_coverage.clear()
-            session.matches.clear()
-            session.unobserved.clear()
-            session.last_change_at = None
-            _read_listings(session, now)
-        _poll_changes(session, clock())
-        if session.failures >= MAX_CONSECUTIVE_FAILURES:
-            counts.ended = "SOCCERWAY_LIVE_FAILING"
-            break
-        interval = _interval(session, clock(), poll_interval, idle_interval)
-        if (clock() - start).total_seconds() + interval > seconds:
-            counts.ended = "SESSION_LIMIT"
-            break
-        sleep(interval)
+            interval = _interval(session, clock(), poll_interval, idle_interval)
+            if (clock() - start).total_seconds() + interval > seconds:
+                counts.ended = "SESSION_LIMIT"
+                break
+            sleep(interval)
     counts.session_seconds = (clock() - start).total_seconds()
     polled = session.polled.keys()
     covered = set().union(*session.listing_coverage.values())
@@ -658,6 +661,10 @@ def _request(
 ) -> SoccerwayResponse | None:
     try:
         return fetch()
+    except HistoryDeferred as deferral:
+        counts.ended = str(deferral)
+        counts.errors[name] = f"{deferral} until {deferral.until.isoformat()}"
+        raise
     except (ProviderFetchError, OSError, ValueError) as failure:
         counts.failed_requests += 1
         counts.errors[name] = (str(failure).splitlines() or [type(failure).__name__])[0][:300]

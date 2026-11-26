@@ -6,6 +6,7 @@ import json
 import re
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
+from functools import partial
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
@@ -36,13 +37,18 @@ class FlashscoreSource:
         transport: HttpResponseTransport | None = None,
         request_guard: Callable[[], None] | None = None,
         feed_transport: FeedTransport | None = None,
+        http_error_observer: Callable[[HTTPError], None] | None = None,
     ) -> None:
         self._transport = transport or UrllibHttpTransport(
-            accept="text/html", request_guard=request_guard
+            accept="text/html",
+            request_guard=request_guard,
+            http_error_observer=http_error_observer,
         )
         self._guard = request_guard if transport is not None else None
         self._request_guard = request_guard
-        self._feed_transport = feed_transport or _feed_get
+        self._feed_transport = feed_transport or partial(
+            _feed_get, http_error_observer=http_error_observer
+        )
 
     def league(self, country_slug: str, competition_slug: str) -> ProviderPayload:
         if any(
@@ -182,7 +188,12 @@ def _payload(provider: str, key: str, response: HttpResponseV1) -> ProviderPaylo
     )
 
 
-def _feed_get(url: str, headers: Mapping[str, str]) -> HttpResponseV1:
+def _feed_get(
+    url: str,
+    headers: Mapping[str, str],
+    *,
+    http_error_observer: Callable[[HTTPError], None] | None = None,
+) -> HttpResponseV1:
     request = Request(
         url, headers={**headers, "User-Agent": "football-forecasting/0.1 source-acquisition"}
     )
@@ -197,7 +208,11 @@ def _feed_get(url: str, headers: Mapping[str, str]) -> HttpResponseV1:
                 response.headers.get("Last-Modified"),
             )
     except HTTPError as error:
-        error.close()
+        try:
+            if http_error_observer is not None:
+                http_error_observer(error)
+        finally:
+            error.close()
         raise ProviderFetchError(f"Source feed returned HTTP {error.code}") from error
     except (OSError, URLError) as error:
         raise ProviderFetchError("Source feed request failed") from error
