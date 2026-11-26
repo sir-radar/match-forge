@@ -70,6 +70,21 @@ describe("LiveSyncAdmin", () => {
     expect(pitch.getByText("Requests today").nextElementSibling).toHaveTextContent("Unknown");
   });
 
+  it("separates score event publication timing and pending backlog", () => {
+    serve();
+    const initial = parseLiveSyncProviders({
+      ...providers,
+      delivery: { sample_limit: 5000, publications: 2, clock_skew: 1, p50_seconds: 0.12,
+        p95_seconds: 0.4, max_seconds: 0.44, pending: 1, oldest_pending_seconds: 27 },
+    });
+    render(<LiveSyncAdmin initial={initial} initialDate="2026-11-16" />);
+    const delivery = within(screen.getByRole("region", { name: "Score event delivery" }));
+    expect(delivery.getByText("Recorded to published").nextElementSibling).toHaveTextContent("p95 0.4s");
+    expect(delivery.getByText("Pending publication").nextElementSibling).toHaveTextContent("1");
+    expect(delivery.getByText("Oldest pending event").nextElementSibling).toHaveTextContent("27s");
+    expect(delivery.getByText("Timings excluded for clock skew").nextElementSibling).toHaveTextContent("1");
+  });
+
   it("shows the latest Soccerway discovery outcomes and links to fixture evidence", () => {
     serve();
     const provider = providers.providers[0];

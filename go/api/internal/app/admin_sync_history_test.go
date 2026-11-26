@@ -160,7 +160,8 @@ func TestDatabaseLiveSyncProvidersReportUnknownAsNull(t *testing.T) {
 	pool := servingDatabasePool(t)
 	ctx := context.Background()
 	runner := NewCommandSyncRunner(ctx, pool, t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	raw, err := runner.LiveSyncProviders(ctx, 24*time.Hour)
+	snapshot, err := runner.LiveSyncProviders(ctx, 24*time.Hour)
+	raw := snapshot.providers
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,6 +179,49 @@ func TestDatabaseLiveSyncProvidersReportUnknownAsNull(t *testing.T) {
 		if _, ok := provider["runs"]; !ok {
 			t.Fatalf("provider %s has no run counts", code)
 		}
+	}
+}
+
+func TestDatabaseLiveSyncDeliveryDistinguishesPublicationAndBacklog(t *testing.T) {
+	pool := servingDatabasePool(t)
+	ctx := t.Context()
+	// Read both published and still-staged records in the same transaction.
+	// The normal deferred trigger publishes staged records at commit.
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	const scope = "fixtures:9999-12-31"
+	_, err = tx.Exec(ctx, `INSERT INTO football.product_events
+		(scope, entity_type, entity_id, changes, invalidates, recorded_at, published_at,
+		stream_offset, entity_version)
+		VALUES ($1,'fixture',gen_random_uuid(),ARRAY['score'],ARRAY['fixture'],
+			statement_timestamp()-interval '6 seconds',statement_timestamp()-interval '4 seconds',1,1),
+		($1,'fixture',gen_random_uuid(),ARRAY['status'],ARRAY['fixture'],
+			statement_timestamp()-interval '24 seconds',NULL,NULL,NULL),
+		($1,'fixture',gen_random_uuid(),ARRAY['freshness'],ARRAY['fixture'],
+			statement_timestamp()-interval '8 seconds',statement_timestamp(),2,1)`, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var providers, raw json.RawMessage
+	err = tx.QueryRow(ctx, liveSyncProvidersSQL, time.Minute.Seconds(), liveDeliverySampleLimit).Scan(&providers, &raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delivery struct {
+		Publications int      `json:"publications"`
+		Pending      int      `json:"pending"`
+		P95          float64  `json:"p95_seconds"`
+		Oldest       *float64 `json:"oldest_pending_seconds"`
+	}
+	if err := json.Unmarshal(raw, &delivery); err != nil {
+		t.Fatal(err)
+	}
+	if delivery.Publications != 1 || delivery.P95 != 2 || delivery.Pending != 1 ||
+		delivery.Oldest == nil || *delivery.Oldest < 24 {
+		t.Fatalf("delivery metrics = %s", raw)
 	}
 }
 
