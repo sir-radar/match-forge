@@ -60,9 +60,10 @@ from psycopg.errors import DeadlockDetected
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from football.product.competition_identity import competition_markers
+from football.product.competition_identity import competition_markers, fold
 from football.product.domain import sha256_json
 from football.product.external_match_context import name_form
+from football.product.live_resources import independent_providers
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
 RESOLUTION_VERSION = "ProductFixtureSameEventV2"
@@ -87,6 +88,7 @@ AUTO_ELIGIBLE = "AUTO_ELIGIBLE"
 REVIEW_REQUIRED = "REVIEW_REQUIRED"
 CONFLICT = "CONFLICT"
 RESOLVED = "RESOLVED"
+UNTRUSTED_SHARED_TEAM = "SHARED_TEAM_NOT_TRUSTED_FOR_EVERY_PROVIDER"
 
 IDENTICAL = "IDENTICAL"
 CORROBORATED = "CORROBORATED"
@@ -161,6 +163,64 @@ LEFT JOIN football.fixture_identity_resolutions r ON r.member_fixture_id=e.fixtu
 LEFT JOIN football.product_team_match_history h ON h.fixture_id=e.fixture_id
 WHERE e.fixture_id=ANY(%s::uuid[])
 """
+
+# The newest exact observation for each active native binding. An unbound final
+# must carry the same native identity tuple already observed on this member.
+_OCCURRENCE_FINALS = """
+SELECT m.match_id AS fixture_id,m.id AS mapping_id,p.code AS provider,match.season_id,
+       o.provider_match_id,o.observation_id,o.source_snapshot_id,o.semantic_sha256,
+       o.canonical_status,o.result_score_basis,o.home_score,o.away_score,
+       o.provider_home_team_name,o.provider_away_team_name,
+       s.status='validated' AND s.provider_id=p.id AND s.acquired_at<=statement_timestamp() AND (
+           o.canonical_fixture_id=m.match_id OR (
+               o.canonical_fixture_id IS NULL AND EXISTS (
+                   SELECT 1 FROM football.product_provider_fixture_observations prior
+                   WHERE prior.canonical_fixture_id=m.match_id
+                     AND (prior.provider_code,prior.provider_match_id,prior.kickoff_at,
+                          prior.provider_competition_id,prior.provider_home_team_id,
+                          prior.provider_away_team_id) =
+                         (o.provider_code,o.provider_match_id,o.kickoff_at,
+                          o.provider_competition_id,o.provider_home_team_id,o.provider_away_team_id)
+                     AND prior.observed_at<=o.observed_at
+               )
+           )
+       ) AS qualified
+FROM football.match_provider_mappings m
+JOIN football.providers p ON p.id=m.provider_id
+JOIN football.product_fixtures f ON f.fixture_id=m.match_id
+JOIN football.matches match ON match.id=m.match_id
+JOIN LATERAL (
+    SELECT observation.*
+    FROM football.product_provider_fixture_observations observation
+    WHERE observation.provider_code=p.code
+      AND observation.provider_match_id=m.provider_match_id
+      AND observation.kickoff_at=f.kickoff_at
+      AND observation.observed_at<=statement_timestamp()
+    ORDER BY observation.observed_at DESC,observation.observation_id DESC LIMIT 1
+) o ON true
+JOIN football.source_snapshots s ON s.id=o.source_snapshot_id
+WHERE m.match_id=ANY(%s::uuid[]) AND m.valid_to IS NULL AND m.mapping_confidence=1
+  AND m.mapping_method IN ('deterministic','explicit_crosswalk','manual')
+  AND NOT EXISTS (SELECT 1 FROM football.product_result_quarantines q
+                  WHERE q.fixture_id=f.fixture_id AND q.released_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM football.product_source_result_conflicts q
+                  WHERE q.canonical_match_id=f.fixture_id)
+ORDER BY m.match_id,p.code,m.provider_match_id
+"""
+
+_OCCURRENCE_HISTORY = """
+SELECT h.fixture_id,h.source_provider_code,h.source_snapshot_id
+FROM football.product_eligible_fixture_history_at(statement_timestamp(),%s::uuid[]) h
+JOIN football.source_snapshots s ON s.id=h.source_snapshot_id AND s.status='validated'
+JOIN football.providers p ON p.id=s.provider_id AND p.code=h.source_provider_code
+JOIN football.product_effective_fixtures f ON f.fixture_id=h.fixture_id
+WHERE h.source_kickoff_precision='EXACT'
+  AND EXISTS (SELECT 1 FROM football.product_serving_fixtures visible
+              WHERE visible.fixture_id=f.fixture_id)
+  AND (h.competition_id,h.home_team_id,h.away_team_id,h.kickoff_at,h.home_goals,h.away_goals) =
+      (f.competition_id,f.home_team_id,f.away_team_id,f.kickoff_at,f.home_score,f.away_score)
+"""
+
 
 # Which providers map each team, and through which a mapping is trusted.
 _TEAM_PROVIDERS = """
@@ -537,7 +597,7 @@ def _link_reviews(members: Sequence[Member], facts: Facts) -> list[str]:
         trusted = facts.providers.get(getattr(left, shared + "_team_id"), {})
         registered = set(left.providers) | set(right.providers)
         if not registered or any(not trusted.get(provider) for provider in registered):
-            reasons.append("SHARED_TEAM_NOT_TRUSTED_FOR_EVERY_PROVIDER")
+            reasons.append(UNTRUSTED_SHARED_TEAM)
         if left.identity_status == right.identity_status == "VERIFIED":
             reasons.append("TEAM_MERGE_REQUIRED")
     return reasons
@@ -738,9 +798,133 @@ def classify_clusters(
     }
     members = [[by_id[fixture] for fixture in group if fixture in by_id] for group in groups]
     facts = _facts(connection, members)
-    for group in members:
-        if len(group) > 1:
-            yield _with_links(classify(group, facts), group, facts), group
+    decisions = [
+        (_with_links(classify(group, facts), group, facts), group)
+        for group in members
+        if len(group) > 1
+    ]
+    occurrences = _final_occurrences(connection, decisions, facts)
+    for decision, group in decisions:
+        if proof := occurrences.get(frozenset(member.fixture_id for member in group)):
+            decision.update(
+                classification=AUTO_ELIGIBLE,
+                representative_fixture_id=proof["representative_fixture_id"],
+                reasons=[],
+                occurrence_evidence=proof,
+            )
+        yield decision, group
+
+
+def _final_candidate(decision: dict[str, Any], group: list[Member]) -> tuple[Member, Member] | None:
+    if (
+        decision["classification"] != REVIEW_REQUIRED
+        or decision["reasons"] != [UNTRUSTED_SHARED_TEAM]
+        or len(group) != 2
+    ):
+        return None
+    chosen = representative(group)
+    member = next(item for item in group if item != chosen)
+    if (
+        member.identity_status != "PROVISIONAL"
+        or member.resolution_status not in {None, "UNIQUE"}
+        or chosen.status != "FINISHED"
+        or chosen.result_score_basis != "REGULATION_90"
+        or chosen.resolution_status not in {None, "UNIQUE"}
+    ):
+        return None
+    return chosen, member
+
+
+def _final_occurrences(
+    connection: Connection[Any],
+    decisions: Sequence[tuple[dict[str, Any], list[Member]]],
+    facts: Facts,
+) -> dict[frozenset[UUID], dict[str, Any]]:
+    candidates = [
+        pair for decision, group in decisions if (pair := _final_candidate(decision, group))
+    ]
+    if not candidates:
+        return {}
+    fixtures = sorted({item.fixture_id for pair in candidates for item in pair}, key=str)
+    observations: dict[UUID, list[dict[str, Any]]] = defaultdict(list)
+    with connection.cursor(row_factory=dict_row) as cursor:
+        for row in cursor.execute(_OCCURRENCE_FINALS, (fixtures,)):
+            observations[row["fixture_id"]].append(row)
+    history = {
+        fixture: (provider, snapshot)
+        for fixture, provider, snapshot in connection.execute(
+            _OCCURRENCE_HISTORY, ([chosen.fixture_id for chosen, _ in candidates],)
+        )
+    }
+    confirmed = {}
+    for chosen, member in candidates:
+        fixture_pair = frozenset((chosen.fixture_id, member.fixture_id))
+        rows = observations[chosen.fixture_id] + observations[member.fixture_id]
+        if proof := _occurrence_proof(chosen, member, rows, history.get(chosen.fixture_id), facts):
+            confirmed[fixture_pair] = proof
+    return confirmed
+
+
+def _occurrence_proof(
+    chosen: Member,
+    member: Member,
+    rows: list[dict[str, Any]],
+    history: tuple[str, UUID] | None,
+    facts: Facts,
+) -> dict[str, Any] | None:
+    if history is None or len(rows) != 2:
+        return None
+    # Exactly one retained final per member. Multiple observations at different
+    # native IDs, different names or contradictory results keep the case open.
+    by_fixture = {row["fixture_id"]: row for row in rows}
+    primary, secondary = by_fixture.get(chosen.fixture_id), by_fixture.get(member.fixture_id)
+    if primary is None or secondary is None:
+        return None
+    shared_team = (
+        chosen.home_team_id
+        if chosen.home_team_id == member.home_team_id
+        else (chosen.away_team_id if chosen.away_team_id == member.away_team_id else None)
+    )
+    if (
+        primary["provider"] != history[0]
+        or primary["season_id"] is None
+        or primary["season_id"] != secondary["season_id"]
+        or not independent_providers(primary["provider"], secondary["provider"])
+        or secondary["provider"] in NAME_KEYED_PROVIDERS
+        or shared_team is None
+        or not facts.providers.get(shared_team, {}).get(primary["provider"])
+        or not all(_matches_occurrence_final(row, chosen) for row in rows)
+        or (fold(member.home), fold(member.away)) != (fold(chosen.home), fold(chosen.away))
+    ):
+        return None
+    fields = (
+        "mapping_id",
+        "provider",
+        "provider_match_id",
+        "observation_id",
+        "source_snapshot_id",
+        "semantic_sha256",
+    )
+    return {
+        "representative_fixture_id": str(chosen.fixture_id),
+        "qualified_history_snapshot_id": str(history[1]),
+        "source_finals": [{key: str(row[key]) for key in fields} for row in (primary, secondary)],
+    }
+
+
+def _matches_occurrence_final(row: dict[str, Any], target: Member) -> bool:
+    home, away = fold(target.home), fold(target.away)
+    return (
+        bool(home and away)
+        and home != away
+        and row["qualified"]
+        and row["canonical_status"] == "FINISHED"
+        and row["result_score_basis"] == "REGULATION_90"
+        and (row["home_score"], row["away_score"]) == (target.home_score, target.away_score)
+        and all(row[key] for key in ("provider_home_team_name", "provider_away_team_name"))
+        and (fold(row["provider_home_team_name"]), fold(row["provider_away_team_name"]))
+        == (home, away)
+    )
 
 
 def _with_links(
@@ -782,6 +966,11 @@ def _evidence(decision: dict[str, Any], members: Sequence[Member]) -> dict[str, 
         "kickoff_at": members[0].kickoff_at.isoformat(),
         "links": decision["links"],
         "members": member_records(members),
+        **(
+            {"occurrence_evidence": decision["occurrence_evidence"]}
+            if "occurrence_evidence" in decision
+            else {}
+        ),
     }
 
 
@@ -840,7 +1029,9 @@ def _write(connection: Connection[Any], decision: dict[str, Any], members: list[
                 member.fixture_id,
                 representative_id,
                 member.competition_id,
-                RESOLUTION_REASON,
+                "Independent regulation finals corroborate the same fixture"
+                if "occurrence_evidence" in decision
+                else RESOLUTION_REASON,
                 Jsonb(evidence),
                 sha256_json(evidence),
                 RESOLUTION_VERSION,
