@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "live-events-hidden-duplicates-521",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify the committed fixture event staging migration in the operating ledger.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261126114850"],
+      "depends_on": [],
+      "issues": [521]
+    }
+  ]
+}
