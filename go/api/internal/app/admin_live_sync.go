@@ -17,13 +17,21 @@ type LiveSyncProviders struct {
 	Checkpoint    string                 `json:"checkpoint,omitempty"`
 	Configuration map[string]interface{} `json:"configuration"`
 	Providers     json.RawMessage        `json:"providers"`
+	Delivery      json.RawMessage        `json:"delivery"`
+}
+
+type liveSyncSnapshot struct {
+	providers json.RawMessage
+	delivery  json.RawMessage
 }
 
 type liveSyncReader interface {
-	LiveSyncProviders(context.Context, time.Duration) (json.RawMessage, error)
+	LiveSyncProviders(context.Context, time.Duration) (liveSyncSnapshot, error)
 }
 
 // API-Football writes no live observations or mapping decisions, so those stay null.
+const liveDeliverySampleLimit = 5000
+
 const liveSyncProvidersSQL = `
 WITH providers(provider_code, sync_type, observes) AS (
     VALUES ('fotmob','FOTMOB_SYNC',true),('pitchapi','PITCHAPI_SYNC',true),
@@ -37,6 +45,18 @@ soccerway_runs AS (
 ), soccerway_handoffs AS (
     SELECT extract(epoch FROM next_start-finished_at) AS seconds FROM soccerway_runs
     WHERE status='SUCCEEDED' AND ended='SESSION_LIMIT' AND next_start>=finished_at
+), recent_events AS (
+    SELECT entity_type, changes, recorded_at, published_at
+    FROM football.product_events ORDER BY event_id DESC LIMIT $2::int
+), fixture_publications AS (
+    SELECT extract(epoch FROM published_at-recorded_at) AS seconds
+    FROM recent_events CROSS JOIN since
+    WHERE entity_type='fixture' AND changes && ARRAY['score','status']
+      AND recorded_at>=since.at AND published_at IS NOT NULL
+), fixture_backlog AS (
+    SELECT count(*) AS pending, min(recorded_at) AS oldest
+    FROM football.product_events
+    WHERE stream_offset IS NULL AND entity_type='fixture' AND changes && ARRAY['score','status']
 )
 SELECT COALESCE(jsonb_agg(jsonb_build_object(
   'provider', p.provider_code,
@@ -124,12 +144,26 @@ SELECT COALESCE(jsonb_agg(jsonb_build_object(
         JOIN football.product_fixtures f USING (fixture_id)
         WHERE s.provider_code = p.provider_code
           AND f.status IN ('SCHEDULED','LIVE','HALF_TIME','SUSPENDED','INTERRUPTED') GROUP BY s.outcome) x), '{}'::jsonb)
-) ORDER BY p.provider_code), '[]'::jsonb) FROM providers p CROSS JOIN since`
+) ORDER BY p.provider_code), '[]'::jsonb),
+(SELECT jsonb_build_object(
+    'sample_limit', $2::int,
+    'publications', count(*) FILTER (WHERE seconds>=0),
+    'clock_skew', count(*) FILTER (WHERE seconds<0),
+    'p50_seconds', round((percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
+                            FILTER (WHERE seconds>=0))::numeric, 3),
+    'p95_seconds', round((percentile_cont(0.95) WITHIN GROUP (ORDER BY seconds)
+                            FILTER (WHERE seconds>=0))::numeric, 3),
+    'max_seconds', round(max(seconds) FILTER (WHERE seconds>=0), 3),
+    'pending', (SELECT pending FROM fixture_backlog),
+    'oldest_pending_seconds', (SELECT round(extract(epoch FROM statement_timestamp()-oldest),3)
+                               FROM fixture_backlog))
+ FROM fixture_publications)
+FROM providers p CROSS JOIN since`
 
-func (runner *CommandSyncRunner) LiveSyncProviders(ctx context.Context, window time.Duration) (json.RawMessage, error) {
-	var providers json.RawMessage
-	err := runner.pool.QueryRow(ctx, liveSyncProvidersSQL, window.Seconds()).Scan(&providers)
-	return providers, err
+func (runner *CommandSyncRunner) LiveSyncProviders(ctx context.Context, window time.Duration) (liveSyncSnapshot, error) {
+	var snapshot liveSyncSnapshot
+	err := runner.pool.QueryRow(ctx, liveSyncProvidersSQL, window.Seconds(), liveDeliverySampleLimit).Scan(&snapshot.providers, &snapshot.delivery)
+	return snapshot, err
 }
 
 func (application *App) liveSyncProviders(response http.ResponseWriter, request *http.Request) {
@@ -149,13 +183,14 @@ func (application *App) liveSyncProviders(response http.ResponseWriter, request 
 		return
 	}
 	checkpoint := application.eventCheckpoint(request.Context(), adminSyncScope)
-	providers, err := reader.LiveSyncProviders(request.Context(), window)
+	snapshot, err := reader.LiveSyncProviders(request.Context(), window)
 	if err != nil {
 		application.writeSyncError(response, err)
 		return
 	}
 	application.writeJSON(response, http.StatusOK, LiveSyncProviders{
-		Window: name, ObservedAt: time.Now().UTC(), Checkpoint: checkpoint, Providers: providers,
+		Window: name, ObservedAt: time.Now().UTC(), Checkpoint: checkpoint,
+		Providers: snapshot.providers, Delivery: snapshot.delivery,
 		Configuration: map[string]interface{}{
 			"fotmob_enabled":              application.config.FotMobEnabled,
 			"pitchapi_enabled":            application.config.PitchAPIEnabled,
