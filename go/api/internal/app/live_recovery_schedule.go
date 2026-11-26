@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"net"
 	"time"
 )
 
@@ -10,8 +11,9 @@ import (
 const liveRecoveryProbeInterval = 2 * time.Second
 
 type liveRecoveryWatch struct {
-	last    time.Time
-	pending string
+	last      time.Time
+	pending   string
+	addresses map[string]struct{}
 }
 
 func (watch *liveRecoveryWatch) observe(now time.Time, databaseReady bool) string {
@@ -30,6 +32,44 @@ func (watch *liveRecoveryWatch) observe(now time.Time, databaseReady bool) strin
 	reason := watch.pending
 	watch.pending = ""
 	return reason
+}
+
+// observeAddresses queues recovery when an active interface gains an address.
+// It never sends a provider probe or publishes the host's addresses.
+func (watch *liveRecoveryWatch) observeAddresses(addresses map[string]struct{}) {
+	if watch.addresses != nil && watch.pending == "" {
+		for address := range addresses {
+			if _, wasActive := watch.addresses[address]; !wasActive {
+				watch.pending = "network_reattached"
+				break
+			}
+		}
+	}
+	watch.addresses = addresses
+}
+
+func liveRecoveryAddresses() (map[string]struct{}, error) {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	addresses := make(map[string]struct{})
+	for _, network := range interfaces {
+		const active = net.FlagUp | net.FlagRunning
+		if network.Flags&active != active || network.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		assigned, err := network.Addrs()
+		if err != nil {
+			return nil, err
+		}
+		for _, address := range assigned {
+			if host, ok := address.(*net.IPNet); ok && host.IP.IsGlobalUnicast() {
+				addresses[network.Name+"/"+host.IP.String()] = struct{}{}
+			}
+		}
+	}
+	return addresses, nil
 }
 
 func (application *App) startLiveRecoveryWatch(ctx context.Context) (<-chan struct{}, <-chan struct{}) {
@@ -51,6 +91,9 @@ func (application *App) runLiveRecoveryWatch(
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		now := time.Now()
+		if addresses, err := liveRecoveryAddresses(); err == nil {
+			watch.observeAddresses(addresses)
+		}
 		probe, cancel := context.WithTimeout(ctx, defaultDependencyWait)
 		err := databasePing(probe)
 		cancel()
