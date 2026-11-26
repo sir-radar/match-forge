@@ -46,7 +46,9 @@ from football.storage.raw import ImmutableFileStore
 class OperationalStoreMixin(OperationalProviderSyncBase):
     """Persist provider responses, observations, mapping decisions and live updates."""
 
-    def _record_response(self, resource_name: str, response: Any) -> UUID:
+    def _record_response(
+        self, resource_name: str, response: Any, *, parse_failed: bool = False
+    ) -> UUID:
         digest = response.sha256
         provider_id = stable_id("provider", self.provider_code)
         snapshot_id = stable_id("source-snapshot", self.provider_code, resource_name, digest)
@@ -75,7 +77,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                 INSERT INTO football.source_snapshots (
                     id, provider_id, source_identity, source_revision, acquired_at,
                     manifest_path, manifest_sha256, status
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'validated')
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (provider_id, source_identity, source_revision) DO NOTHING
                 """,
                 (
@@ -86,6 +88,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                     response.fetched_at,
                     str(relative),
                     digest,
+                    "quarantined" if parse_failed else "validated",
                 ),
             )
             cursor.execute(
@@ -93,7 +96,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                 INSERT INTO football.source_resources (
                     id, source_snapshot_id, provider_path, sha256, size_bytes,
                     media_type, parse_status, validation_status, acquired_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, 'parsed', 'valid', %s)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (source_snapshot_id, provider_path) DO NOTHING
                 """,
                 (
@@ -103,6 +106,8 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                     digest,
                     len(response.raw),
                     media_type,
+                    "failed" if parse_failed else "parsed",
+                    "quarantined" if parse_failed else "valid",
                     response.fetched_at,
                 ),
             )

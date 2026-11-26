@@ -300,6 +300,23 @@ def _changes(row: str) -> SoccerwayResponse:
     return response("SA÷1¬~" + row + "¬~")
 
 
+@pytest.mark.parametrize(
+    "invalid_row",
+    ["AA÷Live0001¬AG÷2¬AG÷3¬AR÷1795274100", "AA÷Live0001¬AG÷2¬AR÷invalid"],
+)
+def test_invalid_second_delta_does_not_consume_the_first(invalid_row: str) -> None:
+    from football.providers.soccerway import apply_live_changes, listing_matches
+
+    matches = listing_matches(_live_listing())
+    valid = "AA÷Live0001¬AG÷1¬AT÷1¬AR÷1795274000"
+    with pytest.raises(ValueError):
+        apply_live_changes(matches, _changes(f"{valid}¬~{invalid_row}"))
+
+    assert matches["Live0001"].updated_at is None
+    assert matches["Live0001"].cells["AG"] == "0"
+    assert apply_live_changes(matches, _changes(valid))["Live0001"]["AG"] == "1"
+
+
 def test_live_changes_merge_into_the_listed_match_in_source_order() -> None:
     from football.providers.soccerway import (
         apply_live_changes,

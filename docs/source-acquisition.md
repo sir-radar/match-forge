@@ -763,7 +763,12 @@ A failed listing request ends an uncovered live session as
 more changes than the feed retains discards its merged listing. During a
 session, the live reader rechecks due listings every two minutes. An unchanged
 score can be confirmed by the change feed while the last complete listing
-covers that fixture and the feed remains continuous. Missing or partial rows
+covers that fixture and the feed remains continuous. A successful poll with a
+bare empty body counts toward poll health and supplies no fixture confirmation.
+A malformed response leaves the previous merged state intact, so the next valid
+poll can still apply its changes. Unclocked score changes are retained and
+block freshness until the canonical score accepts a complete clocked update
+or verified facts from a refreshed listing. Missing or partial listing rows
 leave freshness unresolved.
 
 The live reader retries uncommitted observations with the same fetched time

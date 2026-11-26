@@ -255,6 +255,7 @@ class _Session:
     unobserved: set[str] = field(default_factory=set)
     # Matches whose newest state was not retained (held final, rejected, failed).
     unretained: set[str] = field(default_factory=set)
+    unclocked_at: dict[str, datetime] = field(default_factory=dict)
     last_change_at: datetime | None = None
     failures: int = 0
 
@@ -319,7 +320,9 @@ def run_soccerway_live(
     counts.session_seconds = (clock() - start).total_seconds()
     polled = session.polled.keys()
     covered = set().union(*session.listing_coverage.values())
-    remaining = (polled - covered) | (polled & (session.unobserved | session.unretained))
+    remaining = (polled - covered) | (
+        polled & (session.unobserved | session.unretained | session.unclocked_at.keys())
+    )
     return {**counts.to_dict(), "remaining_fixtures": len(remaining)}
 
 
@@ -344,6 +347,9 @@ def _retarget(session: _Session, now: datetime) -> bool:
     if set(polled) != set(session.polled):
         session.sync.progress(f"Polling {len(polled)} Soccerway fixtures")
     session.polled = polled
+    session.unclocked_at = {
+        match: at for match, at in session.unclocked_at.items() if match in polled
+    }
     session.pending = {match: offer for match, offer in session.pending.items() if match in polled}
     counts.mapped_competitions.update(
         str(target.competition_id)
@@ -559,7 +565,7 @@ def _read_live_listing(session: _Session, day: date, now: datetime) -> Soccerway
     session.counts.listing_requests += 1
     session.listed[day] = response
     session.listing_coverage[day] = _listing_coverage(listed, response.fetched_at)
-    _merge_listed_matches(session, listed)
+    _merge_listed_matches(session, listed, session.listing_coverage[day], response.fetched_at)
     return response
 
 
@@ -577,8 +583,14 @@ def _listing_coverage(listed: dict[str, LiveMatch], fetched_at: datetime) -> set
     return covered
 
 
-def _merge_listed_matches(session: _Session, listed: dict[str, LiveMatch]) -> None:
+def _merge_listed_matches(
+    session: _Session, listed: dict[str, LiveMatch], coverage: set[str], fetched_at: datetime
+) -> None:
     for match, incoming in listed.items():
+        since = session.unclocked_at.get(match)
+        if match in coverage and since and fetched_at - since >= CHANGE_FEED_RETENTION:
+            # The listing can rebuild this target after the feed's retention window.
+            session.matches.pop(match, None)
         current = session.matches.get(match)
         # A periodic listing may predate a clocked change. Keep the merged
         # change state. Rebootstrap clears it when change continuity is lost.
@@ -608,21 +620,29 @@ def _poll_changes(session: _Session, now: datetime) -> None:
     if response is None:
         session.failures += 1
         return
+    unclocked: set[str] = set()
     try:
-        changed = apply_live_changes(session.matches, response)
+        changed = apply_live_changes(session.matches, response, unclocked=unclocked)
     except (ValueError, OverflowError, OSError) as failure:
         session.failures += 1
         counts.failed_requests += 1
         counts.errors["changes"] = str(failure)[:300]
+        _retain_held_live_response(session, response, parse_failed=True)
         return
     session.failures = 0
     counts.change_requests += 1
-    session.last_change_at = now
     counts.changes_seen += len(changed)
     offered = (set(changed) | session.unobserved) & set(session.polled)
     session.unobserved.clear()
-    _observe(session, response, changed, offered)
-    _confirm(session, response.fetched_at, offered)
+    uncertain = unclocked & session.polled.keys()
+    for match in uncertain:
+        session.unclocked_at.setdefault(match, response.fetched_at)
+    _observe(session, response, changed, offered, retain_evidence=bool(uncertain))
+    # A bare empty body is a valid poll response. It supplies no fixture
+    # evidence and cannot bridge a gap in the change feed.
+    if response.raw:
+        session.last_change_at = now
+        _confirm(session, response.fetched_at, offered)
 
 
 def _interval(session: _Session, now: datetime, poll: float, idle: float) -> float:
@@ -669,10 +689,11 @@ def _observe(
     response: SoccerwayResponse,
     changed: dict[str, dict[str, str]],
     offered: set[str],
+    *,
+    retain_evidence: bool,
 ) -> None:
     """Prepare newly offered observations and retry uncommitted rows from their source."""
     counts = session.counts
-    held = False
     for match_id in sorted(offered):
         session.unretained.add(match_id)
         change = changed.get(match_id)
@@ -689,7 +710,10 @@ def _observe(
             continue
         if row is None:
             counts.held_finals += 1
-            held |= change is not None
+            retain_evidence |= change is not None
+            continue
+        since = session.unclocked_at.get(match_id)
+        if since is not None and not _can_recheck_unclocked(row, change, since):
             continue
         if row.source_updated_at is not None and change is not None:
             counts.change_lags.append(
@@ -697,14 +721,27 @@ def _observe(
             )
         resource = "live-changes" if change is not None else f"live-listing-{day}"
         session.pending[match_id] = _LiveOffer(row, evidence, resource)
-    if held:
+    if retain_evidence:
         _retain_held_live_response(session, response)
     _retain_live_offers(session)
 
 
-def _retain_held_live_response(session: _Session, response: SoccerwayResponse) -> None:
+def _can_recheck_unclocked(
+    row: PitchApiFixture, change: dict[str, str] | None, since: datetime
+) -> bool:
+    return (
+        row.live_score_pairs_agree
+        or row.status == "FINISHED"
+        or (change is None and row.observed_at - since >= CHANGE_FEED_RETENTION)
+    )
+
+
+def _retain_held_live_response(
+    session: _Session, response: SoccerwayResponse, *, parse_failed: bool = False
+) -> None:
     try:
-        session.sync._record_response("live-changes", response)
+        resource = "live-changes-invalid" if parse_failed else "live-changes"
+        session.sync._record_response(resource, response, parse_failed=parse_failed)
         session.sync.connection.commit()
     except (Error, ValueError) as failure:
         session.sync.connection.rollback()
@@ -731,6 +768,12 @@ def _retain_live_batch(session: _Session, offers: list[_LiveOffer]) -> None:
         ingested = SyncCounts()
         rows = [offer.row for offer in offers]
         retained = sync._ingest_observations(rows, snapshot, ingested, create_missing=False)
+        held = [
+            fixture_id
+            for row, fixture_id in retained
+            if row.provider_match_id in session.unclocked_at and fixture_id is not None
+        ]
+        current = _canonical_scores(session, held) if held else {}
         sync.connection.commit()
     except (Error, ValueError) as failure:
         sync.connection.rollback()
@@ -741,10 +784,24 @@ def _retain_live_batch(session: _Session, offers: list[_LiveOffer]) -> None:
         session.pending.pop(match_id, None)
         if fixture_id == session.polled[match_id].fixture_id:
             session.unretained.discard(match_id)
+            if current.get(fixture_id) == (row.status, row.home_score, row.away_score):
+                session.unclocked_at.pop(match_id, None)
     if ingested.failed:
         counts.errors["ingest"] = f"{ingested.failed} Soccerway observations failed to commit"
     counts.observations += ingested.inserted
     counts.canonical_updates += ingested.updated
+
+
+def _canonical_scores(
+    session: _Session, fixtures: list[UUID]
+) -> dict[UUID, tuple[str, int | None, int | None]]:
+    """Check which held scores the existing canonical rules actually accepted."""
+    rows = session.sync.connection.execute(
+        """SELECT fixture_id,status,home_score,away_score FROM football.product_fixtures
+           WHERE fixture_id=ANY(%s)""",
+        (fixtures,),
+    )
+    return {fixture: (status, home, away) for fixture, status, home, away in rows}
 
 
 def _confirm(session: _Session, fetched_at: datetime, offered: set[str]) -> None:
@@ -757,7 +814,12 @@ def _confirm(session: _Session, fetched_at: datetime, offered: set[str]) -> None
     """
     sync = session.sync
     covered = set().union(*session.listing_coverage.values())
-    current = sorted((session.polled.keys() & covered) - offered - session.unretained)
+    current = sorted(
+        (session.polled.keys() & covered)
+        - offered
+        - session.unretained
+        - session.unclocked_at.keys()
+    )
     if not current:
         return
     try:
