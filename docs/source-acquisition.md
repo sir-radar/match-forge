@@ -947,8 +947,12 @@ pass, or the source pushes back. The 40-requests-per-pass budget is gone:
   after clean reads. Slow means over 8 s of fetch and processing time per
   request, excluding the pacer's own wait. A failed daily listing uses the same
   request budget and response to throttling as a failed competition page;
-- HTTP 429 or 403 pauses the run (60 s, then 240 s), and a third ends it with
-  `SOCCERWAY_HTTP_429` or `SOCCERWAY_HTTP_403` as its blocker;
+- A Soccerway HTTP 429 on the signed feed or a page sets the existing provider
+  request budget's `deferred_until` deadline from `Retry-After`. Live, result
+  recovery and history share it. Scheduled and queued manual Soccerway jobs
+  wait for it to expire. Other providers and retained-result replay can proceed.
+- HTTP 403 pauses backfill for 60 s, then 240 s. A third stops it with
+  `SOCCERWAY_HTTP_403` as its blocker.
 - the run summary records elapsed time, requests per hour including time
   spent repairing mappings, pacing, passes and why the run ended
   (`NO_DUE_RESULT_ROUTES`, `TIME_BUDGET`, `REQUEST_BUDGET`, `MANUAL_QUEUED` or a blocker).

@@ -34,10 +34,11 @@ type syncEligibilityReader interface {
 // admission. Scope-specific retries carry their own lanes in the run record.
 func (runner *CommandSyncRunner) Eligibility(ctx context.Context) (syncEligibility, error) {
 	var snapshot struct {
-		Lanes      map[SyncType][]string `json:"lanes"`
-		Claims     []syncLaneClaim       `json:"claims"`
-		QueueReady bool                  `json:"queue_ready"`
-		RetryAt    *time.Time            `json:"retry_at"`
+		Lanes           map[SyncType][]string `json:"lanes"`
+		Claims          []syncLaneClaim       `json:"claims"`
+		QueueReady      bool                  `json:"queue_ready"`
+		RetryAt         *time.Time            `json:"retry_at"`
+		ProviderRetryAt *time.Time            `json:"provider_retry_at"`
 	}
 	types := append(append([]SyncType{}, historySyncTypes...), SyncOfficialSources, SyncManualBackup)
 	err := runner.pool.QueryRow(ctx, `
@@ -52,7 +53,9 @@ func (runner *CommandSyncRunner) Eligibility(ctx context.Context) (syncEligibili
 			),'[]'::jsonb),
 			'queue_ready', to_regclass('football.product_sync_runs_soccerway_waiting') IS NOT NULL,
 			'retry_at', (SELECT retry_at FROM (`+soccerwayBackfillRetryAt+`) retry
-			             WHERE retry_at > clock_timestamp())
+			             WHERE retry_at > clock_timestamp()),
+            'provider_retry_at', (SELECT retry_at FROM (`+soccerwayProviderRetryAt+`) AS retry(retry_at)
+                                  WHERE retry_at > clock_timestamp())
 		)`, int64(soccerwayBackfillInterval/time.Second), types).Scan(&snapshot)
 	if err != nil {
 		return syncEligibility{}, err
@@ -60,7 +63,9 @@ func (runner *CommandSyncRunner) Eligibility(ctx context.Context) (syncEligibili
 	result := syncEligibility{Operations: make(map[SyncType]syncOperationEligibility), Claims: snapshot.Claims}
 	for kind, lanes := range snapshot.Lanes {
 		operation := operationEligibility(lanes, snapshot.Claims, isSoccerwaySync(kind), snapshot.QueueReady)
-		if kind == SyncSoccerwayBackfill && operation.Queues && operation.Reason == "" && snapshot.RetryAt != nil {
+		if operation.Queues && operation.Reason == "" && snapshot.ProviderRetryAt != nil {
+			operation.Reason = "Soccerway requests are deferred until " + snapshot.ProviderRetryAt.UTC().Format("15:04:05 UTC on 2 Jan") + ". Requests can queue."
+		} else if kind == SyncSoccerwayBackfill && operation.Queues && operation.Reason == "" && snapshot.RetryAt != nil {
 			operation.Reason = "Soccerway backfill is cooling down until " + snapshot.RetryAt.UTC().Format("15:04:05 UTC on 2 Jan") + ". Requests can queue."
 		}
 		result.Operations[kind] = operation
