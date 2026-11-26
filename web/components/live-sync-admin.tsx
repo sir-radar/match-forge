@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { LiveEventDelivery, LiveProvider, LiveSyncProviders, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
 import { hrefFor, plainLabel } from "@/lib/resolution-url";
@@ -24,26 +24,47 @@ export function LiveSyncAdmin({ initial, initialStatus, initialHistory, initialD
   const [view, setView] = useState(initial);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const request = useRef(0);
+  const active = useRef<{ window: string; controller: AbortController; refreshPending: boolean } | null>(null);
   const sync = useSyncAdminState(initialDate, initialStatus, false);
 
   const load = useCallback(async (window: string) => {
-    const generation = ++request.current;
-    setLoading(true);
-    try {
-      const next = await api.liveSyncProviders(window);
-      if (generation === request.current) { setView(next); setError(null); }
-    } catch (cause) {
-      if (generation === request.current) setError(cause instanceof ApiError ? cause.message : "Provider status could not be refreshed.");
-    } finally {
-      if (generation === request.current) setLoading(false);
+    const previous = active.current;
+    if (previous?.window === window) {
+      previous.refreshPending = true;
+      return;
     }
+    previous?.controller.abort();
+    const request = { window, controller: new AbortController(), refreshPending: false };
+    active.current = request;
+    setLoading(true);
+    do {
+      request.refreshPending = false;
+      try {
+        const next = await api.liveSyncProviders(window, request.controller.signal);
+        if (active.current !== request) return;
+        setView(next);
+        setError(null);
+      } catch (cause) {
+        if (active.current !== request) return;
+        setError(cause instanceof ApiError ? cause.message : "Provider status could not be refreshed.");
+      }
+    } while (request.refreshPending);
+    active.current = null;
+    setLoading(false);
   }, []);
+
+  useEffect(() => () => {
+    active.current?.controller.abort();
+    active.current = null;
+  }, []);
+
+  const refresh = () => { void load(active.current?.window ?? view.window); };
   // Provider metrics follow committed sync-run changes, coalesced; no polling.
-  const reload = useCoalesced(() => { void load(view.window); }, 5000);
+  const reload = useCoalesced(refresh, 5000);
   useLiveScope("admin:sync", initial.checkpoint ?? "", {
     onChange: (event) => { if (event.entity_type === "sync_run") reload(); },
     onReset: () => { reload(); },
+    onResume: refresh,
   });
 
   const revision = sync.runs.length + sync.active.length;
@@ -51,13 +72,13 @@ export function LiveSyncAdmin({ initial, initialStatus, initialHistory, initialD
     <header className="page-heading"><div>
       <h1>Live Sync</h1>
       <p>Provider activity, request budgets and fetch history. Routine operations stay on <Link className="underline" href="/admin/data-sync">Data Sync</Link>.</p>
-      <LiveUpdateStatus available={Boolean(initial.checkpoint)} onRefresh={() => void load(view.window)} />
+      <LiveUpdateStatus available={Boolean(initial.checkpoint)} onRefresh={refresh} />
     </div></header>
     <div className="filter-strip items-end" role="group" aria-label="Monitoring controls">
       <label>Monitoring window<select value={view.window} onChange={(event) => void load(event.target.value)}>
         {Object.entries(WINDOWS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></label>
-      <button type="button" className="min-h-8 border px-3" onClick={() => void load(view.window)} disabled={loading}>{loading ? "Refreshing…" : "Refresh providers"}</button>
+      <button type="button" className="min-h-8 border px-3" onClick={refresh} disabled={loading}>{loading ? "Refreshing…" : "Refresh providers"}</button>
       <span role="status" className="text-xs">Updated {formatTime(view.observed_at)}</span>
     </div>
     {error && <div className="sync-error" role="alert"><strong>Provider status unavailable</strong><span>{error} Showing the last loaded status.</span></div>}
