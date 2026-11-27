@@ -22,9 +22,11 @@ export function SoccerwaySyncOperation({ sync, type }: Props) {
   const lastSuccess = runs.find((run) => run.status === "SUCCEEDED");
   const latestManual = runs.find((run) => run.parameters.soccerway_manual === true);
   const active = sync.active.filter((run) => run.sync_type === type);
-  const latest = latestManual ?? lastSuccess;
-  const showing = latest && !active.some((run) => run.run_id === latest.run_id)
-    ? [...active, latest] : active;
+  const latestEnrichment = live ? undefined : runs.find((run) =>
+    run.finished_at !== null && run.parameters.soccerway_manual !== true && run.soccerway_rich_details !== undefined);
+  const showing = [...new Map(
+    [...active, latestManual ?? lastSuccess, latestEnrichment].flatMap((run) => run ? [[run.run_id, run] as const] : []),
+  ).values()];
   const invalid = !full && (Boolean(first && !last) || Boolean(first && first > last) || (!live && !last));
   const reason = sync.operation(type)?.reason;
   const blocked = sync.loading || sync.accessDenied || sync.laneBusy(type);
@@ -33,7 +35,7 @@ export function SoccerwaySyncOperation({ sync, type }: Props) {
       <h3 className="font-semibold">{title}</h3>
       <p id={description}>{live
         ? "Optional UTC dates filter the current live window. Leave dates blank to poll all live targets. Use historical backfill for older dates."
-        : "Select UTC dates to recover missing results across competitions. A through date alone covers one day. Full History uses the whole backlog."}</p>
+        : "Recover results and post-match details across competitions. Select UTC dates or use Full History. A through date alone covers one day."}</p>
     </div>
     <form aria-label={title} aria-describedby={description} className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
       event.preventDefault();
@@ -64,6 +66,7 @@ export function SoccerwaySyncOperation({ sync, type }: Props) {
       {run.error_message && <p role="alert">{run.error_message}</p>}
       <RunErrors run={run} />
       <RunCounts run={run} />
+      {!live && <RichDetails run={run} />}
       {["RUNNING", "QUEUED"].includes(run.status) && run.parameters.soccerway_manual === true &&
         <button type="button" disabled={sync.submitting[run.run_id] !== undefined} onClick={() => void sync.stop(run)}
           aria-label={`Stop ${title} (${scopeLabel(run)})`}>{sync.submitting[run.run_id] === "STOP" ? "Stopping…" : "Stop"}</button>}
@@ -89,7 +92,7 @@ function RunCounts({ run }: { run: SyncRun }) {
     ? Object.values(corroboration).filter((row) => row && row.reason === "ALIGNED").length : mapped_competitions;
   const metrics = [
     ["Acquired fixtures", fetched], ["Mapped competitions", mapped],
-     [run.sync_type === "SOCCERWAY_LIVE" ? "Live targets" : "Target competitions", targets], ["Outstanding fixtures", remaining_fixtures],
+     [run.sync_type === "SOCCERWAY_LIVE" ? "Live targets" : "Target competitions", targets], ["Results outstanding", remaining_fixtures],
   ] as const;
   if (!metrics.some(([, value]) => typeof value === "number") && typeof ended !== "string") return null;
   return <dl>
@@ -105,5 +108,36 @@ function RunErrors({ run }: { run: SyncRun }) {
   return messages.length > 0 && <details>
     <summary>Source errors ({messages.length})</summary>
     <ul>{messages.map((message) => <li key={message}>{message}</li>)}</ul>
+  </details>;
+}
+
+const RESOURCE_LABELS = new Map([
+  ["statistics", "Match statistics"], ["events", "Events"], ["lineups", "Lineups and formations"],
+  ["summary", "Match summaries"], ["player_statistics", "Player statistics"],
+]);
+
+function RichDetails({ run }: { run: SyncRun }) {
+  const rich = run.soccerway_rich_details;
+  if (rich === undefined) return null;
+  if (rich === null) return <p role="status">Enrichment summary unavailable.</p>;
+  return <div className="grid gap-2">
+    <dl>
+      <div><dt>Enrichment requests</dt><dd>{countLabel(rich.requests)}</dd></div>
+      <div><dt>Completed fixture checks</dt><dd>{countLabel(rich.fixtures_checked)}</dd></div>
+      {Object.entries(rich.resources).map(([family, count]) => <div key={family}>
+        <dt>{RESOURCE_LABELS.get(family) ?? family.replaceAll("_", " ")} published</dt><dd>{countLabel(count)}</dd>
+      </div>)}
+    </dl>
+    <RichIssueList title="Enrichment failures" counts={rich.errors} />
+    <RichIssueList title="Normalization findings" counts={rich.findings} />
+  </div>;
+}
+
+function RichIssueList({ title, counts }: { title: string; counts: Record<string, number> }) {
+  const issues = Object.entries(counts).filter(([, count]) => count > 0);
+  if (!issues.length) return null;
+  return <details>
+    <summary className="cursor-pointer">{title} ({countLabel(issues.reduce((sum, [, count]) => sum + count, 0))})</summary>
+    <ul className="wrap-anywhere">{issues.map(([reason, count]) => <li key={reason}>{reason} ({countLabel(count)})</li>)}</ul>
   </details>;
 }
