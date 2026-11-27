@@ -152,10 +152,14 @@ test("queues a scoped or Full History Soccerway request and keeps independent co
   const requests: Record<string, unknown>[] = [];
   const now = "2026-11-24T12:00:00Z";
   const background = run("background", "SOCCERWAY_BACKFILL", "RUNNING", now);
+  const completed = run("enriched", "SOCCERWAY_BACKFILL", "SUCCEEDED", now, null, {
+    rich_details: { requests: 5, fixtures_checked: 0, resources: { statistics: 1 },
+      errors: { "RICH_FEED:player_statistics: Source feed request failed": 1 }, findings: {} },
+  });
   const claim = { lane: "SOCCERWAY_BACKFILL", run_id: "background", sync_type: "SOCCERWAY_BACKFILL", status: "RUNNING" };
   const queued = { ...run("queued", "SOCCERWAY_BACKFILL", "QUEUED", now), queue_position: 1, parameters: { soccerway_manual: true, from_date: "2022-07-01" }, requested_date: "2025-06-30" };
   await page.route("http://127.0.0.1:8080/v1/admin/sync-runs", (route) => route.fulfill({ json: {
-    runs: requests.length ? [queued, background] : [background], coverage,
+    runs: requests.length ? [queued, background, completed] : [background, completed], coverage,
     provider_configuration: { fotmob_enabled: true, pitchapi_enabled: true, operational_sync_interval: "1m0s" },
     eligibility: { claims: [claim], operations: { SOCCERWAY_BACKFILL: {
       lanes: [claim.lane], conflicts: [claim], eligible: true, queues: true,
@@ -168,6 +172,11 @@ test("queues a scoped or Full History Soccerway request and keeps independent co
   });
   await page.goto("/admin/data-sync");
   await page.getByText("Advanced operations", { exact: true }).click();
+  await expect(page.getByText("Match statistics published")).toBeVisible();
+  const failure = page.getByText("Enrichment failures (1)", { exact: true });
+  await failure.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("RICH_FEED:player_statistics: Source feed request failed (1)")).toBeVisible();
   const form = page.getByRole("form", { name: "Soccerway historical backfill" });
   const submit = form.getByRole("button", { name: "Run Soccerway Historical Backfill" });
   await expect(submit).toBeDisabled();

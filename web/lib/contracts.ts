@@ -426,6 +426,14 @@ export type ExternalCollectionSummary = {
   sources: ExternalSourceCollection[];
 };
 
+type SoccerwayRichDetails = {
+  requests: number;
+  fixtures_checked: number;
+  resources: Record<string, number>;
+  findings: Record<string, number>;
+  errors: Record<string, number>;
+};
+
 export type SyncRun = {
   lanes?: string[];
   queue_position?: number;
@@ -442,6 +450,7 @@ export type SyncRun = {
   log_path: string | null;
   history_queue?: HistoryQueueProgress;
   external_collection?: ExternalCollectionSummary;
+  soccerway_rich_details?: SoccerwayRichDetails | null;
 };
 export type HistoricalCoverage = {
   provider_history?: ProviderHistoryProgress[];
@@ -992,6 +1001,23 @@ function parseExternalCollectionSummary(summary: Record<string, unknown>, fallba
   };
 }
 
+function parseSoccerwayRichDetails(value: unknown): SoccerwayRichDetails | undefined | null {
+  if (value === undefined) return undefined;
+  try {
+    const rich = object(value, "rich_details");
+    return {
+      requests: integer(rich.requests, "rich_details.requests", 0),
+      fixtures_checked: integer(rich.fixtures_checked, "rich_details.fixtures_checked", 0),
+      resources: countRecord(rich.resources, "rich_details.resources"),
+      findings: countRecord(rich.findings, "rich_details.findings"),
+      errors: countRecord(rich.errors, "rich_details.errors"),
+    };
+  } catch {
+    // Keep the run, controls and other operations usable if this summary drifts.
+    return null;
+  }
+}
+
 export function parseSyncRun(value: unknown): SyncRun {
   const item = object(value, "sync run");
   const syncType = text(item.sync_type, "sync_type") as SyncType;
@@ -1013,6 +1039,7 @@ export function parseSyncRun(value: unknown): SyncRun {
     requested_date: requestedDate,
     parameters: object(item.parameters, "parameters"), summary,
     external_collection: collection && parseExternalCollectionSummary(collection, requestedDate),
+    soccerway_rich_details: syncType === "SOCCERWAY_BACKFILL" ? parseSoccerwayRichDetails(summary.rich_details) : undefined,
     error_message: nullableText(item.error_message, "error_message"),
     log_path: nullableText(item.log_path, "log_path"),
     history_queue: historyQueue ? {
