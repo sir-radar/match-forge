@@ -152,7 +152,20 @@ _WORKER_SOURCE_CONTRACTS = {
         "storage.Publish(",
         "storageScheduleID(",
     ),
-    "go/api/internal/app/app.go": ("syncRunner.Start(ctx, SyncRequest{",),
+    "go/api/internal/app/app.go": (
+        "syncRunner.Start(ctx, SyncRequest{",
+        "application.startLiveRecoveryWatch(ctx)",
+        "application.runOperationalSyncSchedule(ctx, liveWake)",
+        "application.runResultRecoverySchedule(ctx, resultWake)",
+        "application.syncRunner.Start(ctx, scheduledOperationalSyncRequest(",
+        "application.syncRunner.Start(ctx, SyncRequest{Type: SyncResultRecovery})",
+    ),
+    # The watcher wakes existing schedules. Only those schedules submit work.
+    "go/api/internal/app/live_recovery_schedule.go": (
+        "application.syncRunner.(*CommandSyncRunner)",
+        "signalLiveRecovery(liveWake)",
+        "signalLiveRecovery(resultWake)",
+    ),
     # The stale-run sweep starts no work: it fails runs whose lease expired, and
     # the status change settles their shared work item through the sync-run trigger.
     "go/api/internal/app/sync_run_reaper.go": (

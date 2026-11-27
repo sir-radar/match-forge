@@ -141,11 +141,15 @@ recalculations or result oscillation.
 
 G1 establishes the policy and gathers read-only evidence. G2 implements and
 tests automatic correction through the existing provider, recovery and serving
-paths; that development may proceed in parallel where it writes nothing to the
-operating database. Activating G2 corrections in production requires
-independent G1 technical acceptance, disposable restoration and replay
-verification, and an explicitly authorized operating canary. A canary must satisfy the
-writer's identity, finality, basis and evidence checks.
+paths. Development may proceed in parallel against disposable databases.
+The owner has authorized evidence-verified operations under
+[#497](https://github.com/sir-radar/match-forge/issues/497), including both
+operating canaries and routine activation. Use independent technical checks
+to verify G1, backup and disposable restore, writer replay, and each canary's
+identity, finality, score basis and evidence. Merging the PR authorizes its
+deployment and declared automatic operations. The checks and deployed
+configuration determine when the writer can run. Routine verified operations
+require no separate Admin or owner decision.
 
 #### Official result writer
 
@@ -179,12 +183,12 @@ and agrees on score and basis. Automatic application records the decision and
 current evidence hash in the Resolution Center. The migration refuses to roll
 back once applications exist.
 
-After independent G1 acceptance, a project-status change can set
-`gate_g2` to `CANARY` and list the authorized records in `g2_canaries`.
-Each entry names the exact `publisher`, `scope`, `snapshot_id`,
-`fixture_id` and `native_id`. Only that scoped replay can apply while
-routine writes are gated. Record independent production verification for
-the recovery and correction before moving G2 to `PASS`.
+After independent G1 checks pass, set `gate_g2` to `CANARY` and
+list the verified records in `g2_canaries`. Each entry names the exact
+`publisher`, `scope`, `snapshot_id`, `fixture_id` and `native_id`.
+Only that scoped replay can apply while routine writes are gated.
+Record independent production verification of the missing-result recovery
+and the historical correction before moving G2 to `PASS`.
 
 Use `official-sources --source-operation admit-fixture` for a prospective
 identity-only admission, or `--source-operation reconcile-fixture` to replay
