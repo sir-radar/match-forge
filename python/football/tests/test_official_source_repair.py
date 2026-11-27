@@ -202,6 +202,35 @@ def test_structured_events_keep_exact_offsets_and_only_finished_scores() -> None
     assert (final.home_goals, final.away_goals) == (2, 1)
 
 
+def test_structured_final_with_conflicting_score_fields_keeps_only_the_fixture() -> None:
+    feed = json.dumps(
+        [
+            {
+                "id": match_id,
+                "date": "2030-08-01",
+                "homeTeam": home,
+                "awayTeam": "Beta",
+                "status": "FINISHED",
+                "score": {
+                    "regular": {"home": 3, "away": 0},
+                    "total": {"home": 3, "away": total_away},
+                },
+            }
+            for match_id, home, total_away in [(1, "Alpha", 1), (2, "Gamma", 0)]
+        ]
+    ).encode()
+
+    result = _parse("STRUCTURED_MATCH_DATA", feed)
+
+    assert [f.fixture.provider_native_id for f in _of(result, FixtureObservationV2)] == ["1", "2"]
+    [final] = _of(result, ResultObservationV2)
+    assert final.fixture.provider_native_id == "2"
+    assert (final.home_goals, final.away_goals) == (3, 0)
+    [finding] = result.findings
+    assert finding.rule_code == "MF_NORM_OFFICIAL_SCORE_CONFLICT"
+    assert finding.field_path == "match:1/score"
+
+
 def test_followed_links_rank_fixture_lists_and_reject_other_genders_and_hosts() -> None:
     scope = {"name": "Example Premier League", "scope_code": "premier", "gender": "MEN"}
     page = b"""<html>
