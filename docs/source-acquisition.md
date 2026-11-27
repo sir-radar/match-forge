@@ -144,8 +144,8 @@ tests automatic correction through the existing provider, recovery and serving
 paths; that development may proceed in parallel where it writes nothing to the
 operating database. Activating G2 corrections in production requires
 independent G1 technical acceptance, disposable restoration and replay
-verification, and an explicitly authorized operating canary. Fixtures awaiting
-Admin review are never canaries.
+verification, and an explicitly authorized operating canary. A canary must satisfy the
+writer's identity, finality, basis and evidence checks.
 
 #### Official result writer
 
@@ -157,7 +157,7 @@ retained snapshot:
 | --- | --- |
 | Identity | Names and the official date ±1 day locate candidates within the mapped competition. Multiple candidates or reversed orientation is `AMBIGUOUS`. A write requires a unique verified fixture and an organizer-native ID with an exact kickoff corroborated by an independently mapped retained schedule. Admission records the scope-qualified native key, season, and source evidence in the existing provider mapping and decision tables. |
 | Outcome | `RECOVER` (no final yet), `CORRECT` (a different final, or the same score with an unknown basis), `CONFIRMED`, `STALE` (a later official revision is in force), `HELD`, `BASIS_MISMATCH` (extra time or penalties), `NOT_APPLICABLE` (postponed, awarded or still in play). |
-| Holds | The latest Resolution Center decision governs: an approval holds unless it approved this score and basis; a block, deferral or evidence request holds. Evidence registered by someone else after that decision holds. Provider disagreement alone never holds. |
+| Holds | An explicit block, deferral, evidence request or different independently approved value holds that fixture. A registered score disagreement resolves automatically when the checked organizer final agrees with every official claim and cites the exact retained resource and checksum. Contradictory evidence, disputed basis, and pending appeals stay in review. |
 | Apply | `RECOVER` and `CORRECT` add an `official_<publisher>` provider observation, change the fixture result and team history, refresh current-season derived (`matchforge_results`) standings, release the secondary-disagreement quarantine and record one `official_result_applications` row. Existing triggers queue settlement revisions, context, form, reports and serving events. |
 | Precedence | `keep_official_fixture_result` and `keep_official_history_result` keep an applied official result against any later non-official write and record it in `official_result_refusals`. Secondary finals that disagree with it are not disputes. |
 | Review | `AMBIGUOUS`, `HELD`, `BASIS_MISMATCH` and not-played cases register the official claim (checksummed citation) on each fixture concerned in the Resolution Center (`agent:official-results`). |
@@ -175,17 +175,25 @@ each official result would do. Older snapshots cannot replace newer verified
 official results. A different score arriving in a later fetch needs evidence
 that it supersedes the previous official result. An independently approved
 claim can establish that revision when it cites the exact retained checksum
-and agrees on score and basis. The migration refuses to roll back once
-applications exist.
+and agrees on score and basis. Automatic application records the decision and
+current evidence hash in the Resolution Center. The migration refuses to roll
+back once applications exist.
+
+After independent G1 acceptance, a project-status change can set
+`gate_g2` to `CANARY` and list the authorized records in `g2_canaries`.
+Each entry names the exact `publisher`, `scope`, `snapshot_id`,
+`fixture_id` and `native_id`. Only that scoped replay can apply while
+routine writes are gated. Record independent production verification for
+the recovery and correction before moving G2 to `PASS`.
 
 Use `official-sources --source-operation admit-fixture` for a prospective
 identity-only admission, or `--source-operation reconcile-fixture` to replay
 one retained final through the same gated writer. Both require `--source`,
 `--scope`, `--snapshot-id`, `--fixture-id`, and `--native-id`. Admission
 requires an enabled scope and changes only provenance and identity records.
-Fixture replay follows the canonical write gates and the fixture's review
-decisions. A fixture that shares a team and kickoff with unresolved
-history stays held. The history qualifier accepts an applied official result
+Fixture replay follows the canonical write gates, including any exact canary
+authorization, and the fixture's review decisions. A fixture that shares a team
+and kickoff with unresolved history stays held. The history qualifier accepts an applied official result
 when its exact fixture mapping and retained observation match the canonical
 result. It records a dated decision and preserves earlier as-of reads.
 
@@ -489,8 +497,9 @@ into one extraction; a new verified timezone or adapter version adds a row and
 keeps the earlier ones. Structured extraction records
 `MF_NORM_OFFICIAL_SCORE_CONFLICT` and keeps only the fixture when a regulation
 score disagrees with the published final total. Acquisition writes no canonical
-football data. Official precedence and corrections stay gated until `gate_g1` and `gate_g2` in `docs/project-status.json` are `PASS`
-(G2 also needs its explicit canary authorization). The page shows that gate.
+football data directly. The reconciliation writer applies authorized scoped
+canaries after independent G1 acceptance. The page shows the routine-write
+gate, which opens when G1 and G2 reach `PASS`.
 
 #### Discovery reliability
 

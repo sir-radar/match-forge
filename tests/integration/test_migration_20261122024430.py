@@ -7,11 +7,14 @@ settlement revisions run.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Barrier
 from typing import Any
 from uuid import UUID
 
@@ -267,6 +270,111 @@ def test_gated_holds_and_unknown_teams_never_change_canonical_results(
             WHERE c.fixture_id=%s AND r.submitted_by='agent:official-results'""",
         (fixture_id,),
     ).fetchone() == (1,)
+
+
+def test_verified_registered_final_is_applied_without_admin_approval(
+    report_database: str, tmp_path: Path, writes_allowed: None
+) -> None:
+    official = _feed((OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 3, 1))
+    evidence = {
+        "summary": "Organizer result differs from the served secondary score.",
+        "conflict": "OFFICIAL_RECORD_CONFLICT",
+        "claims": [
+            {
+                "claim_id": "organizer",
+                "source": "Example FA",
+                "authority": "OFFICIAL",
+                "home": 3,
+                "away": 1,
+                "score_basis": "REGULATION_90",
+                "finality": "FINAL",
+                "citations": [{"url": "https://example-fa.org/results.json", "sha256": "f" * 64}],
+            }
+        ],
+    }
+    with psycopg.connect(report_database, autocommit=True) as connection:
+        with connection.transaction():
+            _sync_object, fixture_id, *_rest = _finished_with_history(connection, tmp_path)
+            _scope(connection, fixture_id)
+            result_review.register(connection, fixture_id, evidence, "agent:g1-audit")
+        held = _sync(connection, tmp_path, official)
+        assert held["official_results"]["outcomes"] == {"HELD": 1}
+        assert _state(connection, fixture_id)[-1] == 0
+
+        evidence["claims"][0]["citations"][0]["sha256"] = hashlib.sha256(official).hexdigest()
+        result_review.register(connection, fixture_id, evidence, "agent:g1-audit")
+
+        barrier = Barrier(2)
+
+        def reconcile() -> dict[str, Any]:
+            with psycopg.connect(report_database, autocommit=True) as worker:
+                barrier.wait(timeout=10)
+                return registry.reconcile_results(
+                    worker,
+                    "example_fa",
+                    "league",
+                    tmp_path,
+                    snapshot_id=held["snapshot_id"],
+                    target=(fixture_id, "1"),
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(reconcile) for _ in range(2)]
+            reports = [future.result(timeout=30) for future in futures]
+        assert sorted(report["applied"] for report in reports) == [0, 1]
+        assert _state(connection, fixture_id) == ("FINISHED", 3, 1, 3, 1, "official_example_fa", 1)
+        case = result_review.detail(connection, f"result_review:{fixture_id}")
+        assert case["status"] == "RESOLVED_VERIFIED"
+        assert case["state"]["decision_actor"] == "agent:official-results"
+        assert connection.execute(
+            "SELECT count(*) FROM football.resolution_review_events WHERE case_key=%s",
+            (case["case_key"],),
+        ).fetchone() == (1,)
+
+
+def test_canary_can_write_only_its_authorized_fixture_after_g1_acceptance(
+    connection: Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _sync_object, fixture_id, *_rest = seed_reviewed_operational_fixture(connection, tmp_path)
+    _scope(connection, fixture_id)
+    official = _feed((OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 1, 0))
+    snapshot_id = _sync(connection, tmp_path, official)["snapshot_id"]
+    path = tmp_path / "status.json"
+    monkeypatch.setattr(registry, "STATUS_PATH", path)
+    federation = {
+        "gate_g1": "IN_PROGRESS",
+        "gate_g2": "CANARY",
+        "g2_canaries": [
+            {
+                "publisher": "example_fa",
+                "scope": "league",
+                "snapshot_id": snapshot_id,
+                "fixture_id": str(fixture_id),
+                "native_id": "1",
+            }
+        ],
+    }
+
+    def replay() -> dict[str, Any]:
+        path.write_text(json.dumps({"official_source_federation": federation}))
+        return registry.reconcile_results(
+            connection,
+            "example_fa",
+            "league",
+            tmp_path,
+            snapshot_id=snapshot_id,
+            target=(fixture_id, "1"),
+        )
+
+    assert replay()["applied"] == 0
+    federation["gate_g1"] = "PASS"
+    federation["g2_canaries"][0]["native_id"] = "2"
+    assert replay()["applied"] == 0
+    assert _sync(connection, tmp_path, official)["official_results"]["applied"] == 0
+    federation["g2_canaries"][0]["native_id"] = "1"
+    assert replay()["applied"] == 1
+    assert replay()["applied"] == 0
+    assert registry.canonical_writes()["status"] == "GATED"
 
 
 def test_official_correction_revises_external_settlement_once(
