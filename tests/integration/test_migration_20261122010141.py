@@ -38,7 +38,7 @@ def test_html_scope_needs_a_declared_mapping_and_versions_extractions_by_it(
         connection, "example_fa", "premier", tmp_path, reader=_reader("text/html", HTML)
     )
     assert unmapped["reason_code"] == "NO_SUPPORTED_ADAPTER"
-    assert "Declare the extraction mapping" in unmapped["reason"]
+    assert "Next: declare the results-table mapping." in unmapped["reason"]
 
     connection.execute(
         "UPDATE football.official_source_scopes SET extraction=%s WHERE scope_code='premier'",
