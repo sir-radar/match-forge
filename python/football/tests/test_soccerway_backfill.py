@@ -183,6 +183,47 @@ def test_due_schedule_gets_acquisition_budget_before_historical_routes(
     assert summary["ended"] == "REQUEST_BUDGET"
 
 
+def test_historical_probe_gets_one_request_before_expensive_mapping_repair(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    turns: list[str] = []
+    elapsed = 0.0
+
+    def due(_sync: OperationalProviderSync, bounds: Any, limit: int) -> Any:
+        if bounds is None:
+            return iter(())
+        start, end = bounds
+        assert start is None and end < datetime.now(UTC)
+        assert limit == 1
+        return iter(["history"])
+
+    def details(run: Any, spent: Any, *, targets: Any, limit: int) -> None:
+        assert next(targets) == "history" and limit == 1
+        assert not spent()
+        turns.append("history")
+        run.counts.attempted_requests += 1
+        assert spent()
+
+    def repair(_run: Any) -> bool:
+        nonlocal elapsed
+        turns.append("mapping")
+        elapsed = 60
+        return False
+
+    monkeypatch.setattr(soccerway_recovery, "due_soccerway_details", due)
+    monkeypatch.setattr(soccerway_recovery, "_read_rich_details", details)
+    monkeypatch.setattr(soccerway_recovery, "_repair_backfill_pass", repair)
+    monkeypatch.setattr(soccerway_recovery, "_backfill_targets", lambda _sync: [])
+    sync = cast(OperationalProviderSync, SimpleNamespace(pacer=RequestPacer(0)))
+
+    summary = soccerway_recovery.backfill_soccerway_history(
+        sync, SoccerwayClient(), seconds=60, max_requests=10, clock=lambda: elapsed
+    )
+
+    assert turns == ["history", "mapping"]
+    assert summary["ended"] == "TIME_BUDGET"
+
+
 @pytest.mark.parametrize("scoped", [False, True])
 def test_historical_details_get_a_turn_before_archive_exhausts_the_run(
     monkeypatch: pytest.MonkeyPatch, scoped: bool

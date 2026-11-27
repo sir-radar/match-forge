@@ -360,31 +360,17 @@ def _backfill_passes(
     passes, ended, targets = 0, "NO_DUE_RESULT_ROUTES", 0
     while True:
         before = run.counts.attempted_requests
-        repair_progress = run.bounds is None and _repair_backfill_pass(run)
-        pending = (
-            _backfill_targets(sync, bounds=run.bounds) if run.bounds else _backfill_targets(sync)
-        )
-        targets = max(targets, len(pending))
         passes += 1
-        # Keep advancing retained batches when one network traversal could use
-        # the rest of the run. The full target order is recomputed next pass.
-        if run.mapping_repair and run.mapping_repair["due_after_batch"]:
-            pending = pending[:1]
         try:
-            read = _read_within_budget(
-                run,
-                pending,
-                budget,
-                deadline=deadline,
-                clock=clock,
-                sleep=sleep,
-                yield_to_manual=yield_to_manual,
+            read, repair_progress, target_count = _backfill_pass(
+                run, budget, deadline, clock, sleep, yield_to_manual, first=passes == 1
             )
         except HistoryDeferred as deferral:
             ended = str(deferral)
             run.errors["provider"] = f"{deferral} until {deferral.until.isoformat()}"
             corroborated.update(run.corroborated)
             break
+        targets = max(targets, target_count)
         competitions.update(read)
         corroborated.update(run.corroborated)
         corroborated.update(_corroborate(run, read))
@@ -405,6 +391,58 @@ def _backfill_passes(
         if run.counts.attempted_requests == before and not repair_progress:
             break
     return competitions, corroborated, passes, ended, targets
+
+
+def _backfill_pass(
+    run: _Run,
+    budget: int,
+    deadline: float,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    yield_to_manual: bool,
+    *,
+    first: bool,
+) -> tuple[dict[str, str], bool, int]:
+    attempted = run.counts.attempted_requests
+
+    def spent() -> bool:
+        return _backfill_budget_spent(run, budget, deadline, clock(), yield_to_manual, attempted)
+
+    if first and run.bounds is None and not spent():
+        # Start one old fixture before expensive mapping replay. One request
+        # leaves the rest of the run budget for results and resumed details.
+        latest = datetime.now(UTC) - timedelta(days=DAY_WINDOW)
+        historical = due_soccerway_details(run.sync, (None, latest), 1)
+        _read_rich_details(
+            run,
+            lambda: spent() or run.counts.attempted_requests > attempted,
+            limit=1,
+            targets=historical,
+        )
+    if spent():
+        return {}, False, 0
+
+    repair = run.bounds is None and _repair_backfill_pass(run)
+    pending = (
+        _backfill_targets(run.sync, bounds=run.bounds)
+        if run.bounds
+        else _backfill_targets(run.sync)
+    )
+    count = len(pending)
+    # Keep advancing retained batches when one network traversal could use
+    # the rest of the run. The full target order is recomputed next pass.
+    if run.mapping_repair and run.mapping_repair["due_after_batch"]:
+        pending = pending[:1]
+    read = _read_within_budget(
+        run,
+        pending,
+        budget,
+        deadline=deadline,
+        clock=clock,
+        sleep=sleep,
+        yield_to_manual=yield_to_manual,
+    )
+    return read, repair, count
 
 
 def _repair_backfill_pass(run: _Run) -> bool:

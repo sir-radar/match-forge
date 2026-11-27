@@ -668,7 +668,9 @@ metrics, so a failure in one never stops the others:
 
 The scheduled and date-scoped Soccerway backfill also checks verified, finished
 fixtures with exactly one active Soccerway binding. Recently finished matches
-receive a check ahead of archive results. Each schedule or results read that
+receive a check ahead of archive results. A Full History run starts with up
+to one detail request for a verified fixture outside the recent window, before
+replaying retained mapping evidence. Each schedule or results read that
 uses the request budget gives one due historical fixture a turn before the
 next route. The worker processes more of the same bounded batch when route
 work leaves budget. Both date ranges and Full History include settled fixtures.
