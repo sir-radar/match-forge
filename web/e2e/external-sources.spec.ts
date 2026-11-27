@@ -74,6 +74,18 @@ test("explains collection outcomes and keeps empty days distinct from failures",
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
 
+test("shows durable recovery and retries only the requested day", async ({ page, baseURL }) => {
+  await unlockOwner(page, baseURL);
+  await page.goto("/admin/external-sources?view=activity&date=2026-11-14");
+  const recovery = page.getByRole("region", { name: "Automatic recovery" });
+  await expect(recovery.getByText(/2 retries.*Ready to retry/)).toBeVisible();
+  await expect(recovery.getByText(/Awaiting publication.*Next check/)).toBeVisible();
+  const retry = recovery.getByRole("button", { name: "Retry failed sources" });
+  await retry.focus();
+  await page.keyboard.press("Enter");
+  await expect(recovery.getByRole("status")).toHaveText("Started 1 source retry.");
+});
+
 test("applies performance presets in one click and explains small samples", async ({ page }) => {
   await page.goto("/admin/external-sources?view=performance&date=2026-11-14");
   await expect(page.getByText("Strong recent results, but only 8 eligible settled predictions; too few to judge.")).toBeVisible();

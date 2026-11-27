@@ -32,12 +32,12 @@ const ACTIONS: Record<SourceActionKind, SourceAction> = {
   remove_draft: { kind: "remove_draft", label: "Remove Draft", owner: true },
 };
 
-export type IssueCategory = "mapping" | "transient" | "rate_limited" | "access" | "paused" | "configuration" | "unknown";
+export type IssueCategory = "mapping" | "transient" | "rate_limited" | "access" | "paused" | "configuration" | "unpublished" | "unknown";
 
 const MAPPING = new Set(["PARSER_BROKEN", "UNSUPPORTED_CONTENT", "SOURCE_TEST_FAILED", "PARTIAL"]);
-const TRANSIENT = new Set(["TRANSPORT_FAILED", "HTTP_ERROR", "PERSISTENCE_FAILED", "REQUEST_LIMIT", "RESPONSE_LIMIT", "SOURCE_BUSY", "ROBOTS_UNAVAILABLE"]);
+const TRANSIENT = new Set(["TRANSPORT_FAILED", "HTTP_TRANSIENT", "HTTP_ERROR", "TECHNICALLY_UNAVAILABLE", "PERSISTENCE_FAILED", "REQUEST_LIMIT", "RESPONSE_LIMIT", "SOURCE_BUSY", "ROBOTS_UNAVAILABLE"]);
 const RATE_LIMITED = new Set(["RATE_LIMITED", "SOURCE_COOLDOWN"]);
-const ACCESS = new Set(["ACCESS_DENIED", "ROBOTS_DENIED", "AUTH_REQUIRED", "PAID_ONLY", "RESTRICTED_DESTINATION", "REDIRECT_REVIEW", "REDIRECT_LIMIT", "REVIEW_REQUIRED", "TECHNICALLY_UNAVAILABLE"]);
+const ACCESS = new Set(["ACCESS_DENIED", "ROBOTS_DENIED", "AUTH_REQUIRED", "PAID_ONLY", "RESTRICTED_DESTINATION", "REDIRECT_REVIEW", "REDIRECT_LIMIT", "REVIEW_REQUIRED", "SOURCE_ACCESS_REVIEW"]);
 const HEALTHY = new Set(["ENABLED", "NO_PREDICTIONS"]);
 
 export function issueCategory(status: string | null | undefined): IssueCategory | null {
@@ -47,7 +47,8 @@ export function issueCategory(status: string | null | undefined): IssueCategory 
   if (TRANSIENT.has(status)) return "transient";
   if (ACCESS.has(status)) return "access";
   if (status === "SOURCE_DISABLED") return "paused";
-  if (status === "NO_DATE_PAGE") return "configuration";
+  if (status === "NO_DATE_PAGE" || status === "OUTSIDE_WINDOW") return "configuration";
+  if (status === "NOT_YET_PUBLISHED") return "unpublished";
   return "unknown";
 }
 
@@ -57,7 +58,8 @@ const ISSUES: Record<IssueCategory, { title: string; explanation: string }> = {
   rate_limited: { title: "Rate limited", explanation: "The website temporarily rejected requests. Retry becomes available after its cooldown." },
   access: { title: "Access review required", explanation: "The website refused automated access or needs an owner access decision." },
   paused: { title: "Source paused", explanation: "Collection is paused, so this source was skipped." },
-  configuration: { title: "No page for this day", explanation: "The source has no prediction page for this day yet." },
+  configuration: { title: "No page for this day", explanation: "The published pages exclude this date." },
+  unpublished: { title: "Awaiting publication", explanation: "MatchForge will check this date again." },
   unknown: { title: "Needs attention", explanation: "The last collection did not complete." },
 };
 
@@ -72,6 +74,7 @@ export function primaryAction(source: SourceState): SourceAction | null {
   if (source.lifecycle === "RETIRED") return ACTIONS.history;
   if (source.activation_ready) return ACTIONS.approve;
   if (source.lifecycle === "CUSTOM_ADAPTER_REQUIRED") return ACTIONS.custom_adapter;
+  if (source.lifecycle === "CONFIGURING" && source.engine === "CUSTOM") return ACTIONS.approve;
   // A repaired mapping waits for approval while the approved revision keeps collecting.
   if (source.lifecycle === "ACTIVE" && source.engine === "DECLARATIVE" && source.candidate_version !== source.approved_version) return ACTIONS.approve;
   if (source.lifecycle === "ACTIVE") return activeAction(source);

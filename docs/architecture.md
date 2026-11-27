@@ -1521,26 +1521,38 @@ Each active source uses its approved declarative revision or a deployed custom
 parser. Manual imports use the same prediction store without making a web
 request. Forebet remains disabled under its recorded access restrictions.
 
-R2Bet uses a date query and can supply a native fixture reference. 1960Tips
-and MatchOutlook expose yesterday, today and tomorrow pages. SlyBet checks
-two URLs for dated sections. Historical recovery can look up a missing
-R2Bet or 1960Tips binding where retained evidence warrants it. Other sources
-can use contextual association with verified date and fixture evidence.
-These provider-specific capabilities do not need to become prerequisites
-for every source.
+R2Bet uses its public undated Best Picks page and requires the displayed date
+to match. It excludes its date-query URL under its robots policy. 1960Tips and
+MatchOutlook expose yesterday, today and tomorrow pages. SlyBet reads both
+current pages and checks its dated archive for missing past dates. Free Football
+Predictions and FreeSoccerTips publish rolling dated sections. Missing current
+sections remain pending publication. Historical recovery may use retained
+evidence to supply missing R2Bet or 1960Tips bindings.
 
-Collection continues through the existing Go sync runner and Python importer.
-A source row lock serializes a run with source changes and another collection
-of the same source. Pick revisions, captures, and the attempt record commit
-together. Run IDs deduplicate already-published work. Verified dates from a
-declarative parser enter the existing date review store.
+FreePickz reads its public current and upcoming tables and the public results
+archive. FreeSuperTips.eu uses the dated tables on Next Days Predictions and
+its homepage. Archive rows retain the displayed date and the actual capture
+time. An archive outcome supplies no result evidence or proof of a pre-kickoff
+publication. Settlement and consensus still use the existing verified identity,
+timing and result rules.
 
-The operational Go schedule enqueues one due source per tick in the
-`EXTERNAL_PREDICTIONS` lane. An approved schedule uses the source timezone.
-The schedule waits 30 minutes after an unsuccessful attempt and stops after
-three attempted runs for one prediction date. Access denials require a renewed
-review before automated retries. The Admin job view streams committed run status by reading
-the durable sync row and listening for PostgreSQL notifications.
+The Go sync runner uses the Python importer. Each collector holds the
+source row lock while it reads, parses and records a source/date. Pick
+revisions, captures and attempt evidence commit together. Run IDs deduplicate
+resumed jobs. Explicitly verified source dates enter the date review store.
+Custom and declarative sources use the same bounded HTTPS transport with
+public DNS validation, certificate verification, robots checks and one
+short randomized retry for transient failures.
+
+The operational schedule derives pending work from the durable attempt ledger
+and expired source jobs. It uses the configured source timezone, starts up to
+three source jobs and skips completed dates. Transport and persistence
+failures retry with increasing delays and jitter after the source cooldown. Unpublished
+dates are checked every 30 minutes when the scheduler runs and become
+unavailable when their published window closes. Access denials wait for a
+new review. Admin Collection Activity shows the retry count and next eligible
+check, with an owner action to start eligible failures for the selected date.
+The existing event stream reports committed jobs.
 
 #### External source configuration and approval
 

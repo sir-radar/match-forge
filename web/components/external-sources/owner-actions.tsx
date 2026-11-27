@@ -10,7 +10,7 @@ import { parseSyncRun } from "@/lib/contracts";
 // session, one click per action, duplicate-click protection, plain-language
 // results and live job progress from the tab's committed-event connection.
 
-export type ActionResult = { source?: string; run_id?: string; status?: string; error?: string };
+export type ActionResult = { source?: string; run_id?: string; status?: string; error?: string; runs?: unknown[] };
 type OwnerSession = { expiresAt: string | null; unlock: (credential: string) => Promise<void>; lock: () => Promise<void>; expire: () => void };
 
 const OwnerContext = createContext<OwnerSession | null>(null);
@@ -62,8 +62,15 @@ export function OwnerSessionStatus() {
   </p>;
 }
 
-export async function postSourceAction(code: string, body: object): Promise<ActionResult> {
-  const endpoint = code ? `${encodeURIComponent(code)}/actions` : "actions";
+export function postSourceAction(code: string, body: object): Promise<ActionResult> {
+  return postExternalSource(code ? `${encodeURIComponent(code)}/actions` : "actions", body);
+}
+
+export function postFailedSourceRetry(date: string): Promise<ActionResult> {
+  return postExternalSource("retry-failed", { date });
+}
+
+async function postExternalSource(endpoint: string, body: object): Promise<ActionResult> {
   const response = await fetch(`/admin/api/external-sources/${endpoint}`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
@@ -76,7 +83,7 @@ export async function postSourceAction(code: string, body: object): Promise<Acti
       typeof result.retry_at === "string" ? result.retry_at : undefined,
     );
   }
-  return result as ActionResult;
+  return { ...result, runs: Array.isArray(result.runs) ? result.runs : undefined } as ActionResult;
 }
 
 async function controlSourceRun(runId: string, action: "stop" | "retry"): Promise<ActionResult> {

@@ -192,12 +192,15 @@ func saveExternalSettings(ctx context.Context, tx pgx.Tx, code string, state ext
 
 // externalRetryBlockedUntil returns when a rate-limited or cooling-down
 // source may be requested again for a prediction day.
-func externalRetryBlockedUntil(ctx context.Context, store *PostgresProductStore, code, day string) (*time.Time, error) {
+func externalRetryBlockedUntil(ctx context.Context, store *PostgresProductStore, code string) (*time.Time, error) {
 	var until *time.Time
 	err := store.pool.QueryRow(ctx, `SELECT max(collected_at)+interval '30 minutes'
-		FROM football.external_prediction_collection_attempts
-		WHERE source_code=$1 AND ($2='' OR prediction_date=$2::date)
-		  AND status IN ('RATE_LIMITED','SOURCE_COOLDOWN')
-		  AND collected_at > clock_timestamp()-interval '30 minutes'`, code, day).Scan(&until)
+		FROM (
+			SELECT status,collected_at,operational_error FROM football.external_prediction_collection_attempts
+			WHERE source_code=$1 AND attempted ORDER BY collected_at DESC,attempt_id DESC LIMIT 1
+		) latest
+		WHERE collected_at > clock_timestamp()-interval '30 minutes'
+		  AND (status IN ('RATE_LIMITED','HTTP_TRANSIENT','TRANSPORT_FAILED','TECHNICALLY_UNAVAILABLE')
+		    OR (status='PARTIAL' AND operational_error))`, code).Scan(&until)
 	return until, err
 }

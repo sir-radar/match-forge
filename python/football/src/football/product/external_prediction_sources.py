@@ -7,8 +7,9 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
-from email.message import Message
+from functools import lru_cache
 from html.parser import HTMLParser
+from typing import TYPE_CHECKING
 from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 
@@ -18,7 +19,10 @@ from football.product.external_predictions import (
     provider_fixture_reference,
     r2bet_match_id,
 )
-from football.providers.base import ProviderFetchError, UrllibHttpTransport
+from football.providers.base import ProviderFetchError
+
+if TYPE_CHECKING:
+    from football.product.external_source_http import Page
 
 FetchPage = Callable[[str], str]
 Parser = Callable[[str, date, str, Counter[str]], tuple[ImportedPrediction, ...]]
@@ -110,6 +114,10 @@ class SourceCollection:
     duplicates: int | None = None
     conflicts: int | None = None
     operational_error: bool = False
+    requests: int | None = None
+    response_bytes: int | None = None
+    pages: int | None = None
+    date_verified: bool = False
 
 
 @dataclass
@@ -150,6 +158,8 @@ class SourceAdapter:
     page_url: Callable[[date, date], str | None]
     parser: Parser
     additional_page_urls: tuple[str, ...] = ()
+    rolling_dates: bool = False
+    archive_page: str | None = None
 
 
 def _tree(value: str) -> Element:
@@ -532,23 +542,164 @@ def _matchoutlook_section(source_page: str) -> tuple[str, str]:
     return "today-div", "Today's Football Predictions"
 
 
-def fetch_page(url: str) -> str:
-    response = UrllibHttpTransport(
-        user_agent="MatchForge/1.0 (private-local-analysis)"
-    ).get_response(url, timeout_seconds=30, max_bytes=8 * 1024 * 1024)
-    content_type = Message()
-    content_type["Content-Type"] = response.headers.get("content-type", response.content_type)
-    charset = content_type.get_content_charset() or "utf-8"
-    return response.payload.decode(charset, errors="replace")
+def _table_cells(row: Element) -> list[str]:
+    return [_text(cell) for cell in row.children if cell.tag in {"td", "th"}]
+
+
+def _published_date(label: str, *, archive: bool = False) -> date:
+    if archive:
+        day, month, year = label.split("/")
+        return date(2000 + int(year), int(month), int(day))
+    return source_prediction_date("tips1960", re.sub(r"\b(\d{2})$", r"20\1", label))
+
+
+def _pick_table_date(cells: list[str], *, supertips: bool) -> str | None:
+    if supertips and len(cells) == 4 and cells[2:] == ["Predictions", "Odds"]:
+        return cells[1].removesuffix(" Free Super Tips")
+    if not supertips and len(cells) == 3 and cells[1:] == ["Game", "Pickz"]:
+        return cells[0]
+    return None
+
+
+_PICK_ALIASES = {
+    "home win or draw": "1X",
+    "away win or draw": "X2",
+    "over 2.5 goals": "Over 2.5",
+    "+2.5": "Over 2.5",
+    "o2.5": "Over 2.5",
+    "-2.5": "Under 2.5",
+    "u2.5": "Under 2.5",
+    "both teams to score yes": "BTTS",
+    "btts yes": "BTTS",
+}
+
+
+def _dated_pick(
+    cells: list[str], day: date, label: str, page: str, rejected: Counter[str]
+) -> ImportedPrediction | None:
+    if len(cells) not in {3, 4}:
+        rejected["unexpected pick table columns"] += 1
+        return None
+    fixture = re.split(r"\s+[–—-]\s+", cells[1], maxsplit=1)
+    if len(fixture) != 2 or not all(fixture) or not cells[2]:
+        rejected["missing fixture teams or pick"] += 1
+        return None
+    original = cells[2]
+    # The public FreePickz results archive combines pick and decimal odds.
+    selection = re.sub(r"\s+\d+\.\d+$", "", original) if "vip-for-the-day/" in page else original
+    return _mapped_prediction(
+        source_page=page,
+        prediction_date=day,
+        original_date_text=label,
+        competition="",
+        home_team=fixture[0],
+        away_team=fixture[1],
+        raw_selection=_PICK_ALIASES.get(selection.casefold(), selection),
+        original_selection=original,
+    )
+
+
+def _dated_pick_tables(
+    html: str, day: date, page: str, rejected: Counter[str], *, supertips: bool
+) -> tuple[ImportedPrediction, ...]:
+    tables = [_elements(table, tag="tr") for table in _elements(_tree(html), tag="table")]
+    matched: list[tuple[str, list[Element]]] = []
+    dated = False
+    for rows in filter(None, tables):
+        label = _pick_table_date(_table_cells(rows[0]), supertips=supertips)
+        if label is not None:
+            dated = True
+            if _published_date(label) == day:
+                matched.append((label, rows[1:]))
+    if not dated:
+        raise ParserBrokenError("The source's dated pick tables were not found")
+    if not matched:
+        raise SourceDateUnavailableError("The published pick tables do not include the date")
+    return tuple(
+        row
+        for label, records in matched
+        for record in records
+        if (row := _dated_pick(_table_cells(record), day, label, page, rejected)) is not None
+    )
+
+
+def parse_freepickz(
+    html: str, day: date, page: str, rejected: Counter[str]
+) -> tuple[ImportedPrediction, ...]:
+    if urlsplit(page).path != "/vip-for-the-day/":
+        return _dated_pick_tables(html, day, page, rejected, supertips=False)
+    archive = _freepickz_archive(html)
+    if not archive:
+        raise ParserBrokenError("FreePickz's public results archive was not found")
+    return _freepickz_archive_rows(archive, day, page, rejected)
+
+
+@lru_cache(maxsize=1)
+def _freepickz_archive(html: str) -> tuple[list[str], ...]:
+    tables = [_elements(table, tag="tr") for table in _elements(_tree(html), tag="table")]
+    return tuple(
+        _table_cells(row)
+        for rows in filter(None, tables)
+        if _table_cells(rows[0])[1:] == ["Game", "Tip/Odds", "Score"]
+        for row in rows[1:]
+    )
+
+
+def _freepickz_archive_rows(
+    archive: tuple[list[str], ...], day: date, page: str, rejected: Counter[str]
+) -> tuple[ImportedPrediction, ...]:
+    matches = []
+    confirmed_empty = False
+    for cells in archive:
+        if _archive_empty_row(cells):
+            confirmed_empty |= _empty_archive_day(cells[0], day)
+            continue
+        if not cells or not re.fullmatch(r"\d{2}/\d{2}/\d{2}", cells[0]):
+            if any(cells):
+                rejected["unexpected FreePickz archive date"] += 1
+            continue
+        if _published_date(cells[0], archive=True) == day:
+            matches.append(cells)
+    if not matches and not confirmed_empty:
+        raise SourceDateUnavailableError("The public FreePickz archive does not include the date")
+    return tuple(
+        row for cells in matches if (row := _dated_pick(cells, day, cells[0], page, rejected))
+    )
+
+
+def _archive_empty_row(cells: list[str]) -> bool:
+    return len(cells) == 4 and {
+        cells[1].casefold(),
+        cells[2].casefold(),
+    } in ({"", "no tip"}, {"", "no tips"})
+
+
+def _empty_archive_day(label: str, day: date) -> bool:
+    match = re.fullmatch(r"(\d{2})(?:-(\d{2}))?/(\d{2})/(\d{2})", label)
+    if match is None:
+        return False
+    first, last, month, year = match.groups()
+    return (
+        2000 + int(year) == day.year
+        and int(month) == day.month
+        and (int(first) <= day.day <= int(last or first))
+    )
+
+
+def parse_freesupertips(
+    html: str, day: date, page: str, rejected: Counter[str]
+) -> tuple[ImportedPrediction, ...]:
+    return _dated_pick_tables(html, day, page, rejected, supertips=True)
 
 
 def collect_sources(
     prediction_date: date,
     *,
     requested_source: str | None = None,
-    fetcher: FetchPage = fetch_page,
+    fetcher: FetchPage | None = None,
     today: date,
     observed_at: datetime | None = None,
+    cached_pages: dict[str, Page] | None = None,
 ) -> tuple[SourceCollection, ...]:
     if requested_source is not None and requested_source not in _KNOWN_SOURCES:
         raise ValueError(f"unknown external prediction source: {requested_source}")
@@ -561,7 +712,9 @@ def collect_sources(
             if observed_at and adapter.source_code == "tips1960"
             else today
         )
-        results.append(_collect_source(adapter, prediction_date, local_today, fetcher))
+        results.append(
+            _collect_source(adapter, prediction_date, local_today, fetcher, cached_pages)
+        )
     if requested_source in {None, "forebet"}:
         results.append(
             SourceCollection(
@@ -575,7 +728,11 @@ def collect_sources(
 
 
 def _collect_source(
-    adapter: SourceAdapter, prediction_date: date, today: date, fetcher: FetchPage
+    adapter: SourceAdapter,
+    prediction_date: date,
+    today: date,
+    fetcher: FetchPage | None,
+    cached_pages: dict[str, Page] | None,
 ) -> SourceCollection:
     source_page = adapter.page_url(prediction_date, today)
     if source_page is None:
@@ -585,11 +742,58 @@ def _collect_source(
             "NO_DATE_PAGE",
             error="The source has no published page for the requested date",
         )
-    pages = [
-        _parse_source_page(adapter, prediction_date, page, fetcher)
-        for page in (source_page, *adapter.additional_page_urls)
-    ]
-    return _merge_source_pages(pages)
+    if fetcher is not None:
+        return _collect_pages(adapter, prediction_date, today, source_page, fetcher)
+    from football.product.external_source_http import SourceReader
+
+    # Retain the custom collector's existing byte limit for public archives.
+    reader = SourceReader(source_page, max_bytes=8 * 1024 * 1024)
+
+    def read(url: str) -> str:
+        if cached_pages is None:
+            return reader(url).body
+        if url not in cached_pages:
+            cached_pages[url] = reader(url)
+        return cached_pages[url].body
+
+    result = _collect_pages(adapter, prediction_date, today, source_page, read)
+    return replace(
+        result, requests=reader.requests, response_bytes=reader.bytes_read, pages=reader.pages
+    )
+
+
+def _collect_pages(
+    adapter: SourceAdapter, day: date, today: date, source_page: str, fetcher: FetchPage
+) -> SourceCollection:
+    pages: list[SourceCollection] = []
+    urls = (source_page, *adapter.additional_page_urls)
+    if adapter.archive_page and day < today:
+        urls = (*urls, adapter.archive_page)
+    for url in urls:
+        if url == adapter.archive_page and any(page.detected is not None for page in pages):
+            break
+        page = _parse_source_page(adapter, day, url, fetcher)
+        pages.append(page)
+        if page.detected is not None and adapter.source_code != "slybet":
+            break
+    result = _merge_source_pages(pages, combine=adapter.source_code == "slybet")
+    if day < today and result.status == "NOT_YET_PUBLISHED":
+        return replace(
+            result, status="NO_DATE_PAGE", error="The collection window expired without publication"
+        )
+    if adapter.rolling_dates and day >= today and result.status == "NO_DATE_PAGE":
+        return replace(
+            result, status="NOT_YET_PUBLISHED", error="No dated predictions have been published yet"
+        )
+    return replace(
+        result,
+        date_verified=bool(result.rows)
+        and adapter.source_code
+        in {
+            "freepickz_com",
+            "freesupertips_eu",
+        },
+    )
 
 
 def _parse_source_page(
@@ -611,6 +815,10 @@ def _parse_source_page(
         )
     except (OSError, ProviderFetchError) as error:
         return _source_fetch_failure(adapter.source_code, page, error)
+    if adapter.source_code == "r2bet" and page == _R2BET_PICKS:
+        # Keep the dated publication identity used by existing captures. The
+        # actual request URL is recorded separately on the collection attempt.
+        rows = tuple(replace(row, source_page=f"{page}?dt={day.isoformat()}") for row in rows)
     return SourceCollection(
         adapter.source_code,
         page,
@@ -624,6 +832,10 @@ def _parse_source_page(
 def _source_fetch_failure(
     code: str, page: str, error: OSError | ProviderFetchError
 ) -> SourceCollection:
+    from football.product.external_source_http import SourceAccessError
+
+    if isinstance(error, SourceAccessError):
+        return SourceCollection(code, page, error.code, error=str(error), operational_error=True)
     cause = error.__cause__ if isinstance(error, ProviderFetchError) else error
     if isinstance(cause, HTTPError):
         status = {401: "AUTH_REQUIRED", 402: "PAID_ONLY", 403: "ACCESS_DENIED", 429: "RATE_LIMITED"}
@@ -637,13 +849,13 @@ def _source_fetch_failure(
     return SourceCollection(
         code,
         page,
-        "TECHNICALLY_UNAVAILABLE",
+        "TRANSPORT_FAILED",
         error="Source page could not be opened",
         operational_error=True,
     )
 
 
-def _merge_source_pages(pages: list[SourceCollection]) -> SourceCollection:
+def _merge_source_pages(pages: list[SourceCollection], *, combine: bool) -> SourceCollection:
     parsed_pages = [page for page in pages if page.detected is not None]
     failures = [
         page
@@ -652,8 +864,18 @@ def _merge_source_pages(pages: list[SourceCollection]) -> SourceCollection:
     ]
     if not parsed_pages:
         return (failures or pages)[0]
-    # Alternative URLs are fallback copies of a prediction day, not pagination.
+    # Pick a canonical page, retaining unique selections from overlapping SlyBet pages.
     selected = next((page for page in parsed_pages if page.rows or page.rejected), parsed_pages[0])
+    if combine and len(parsed_pages) > 1:
+        reasons: Counter[str] = Counter()
+        for page in parsed_pages:
+            reasons.update(page.rejected)
+        selected = replace(
+            selected,
+            rows=tuple(row for page in parsed_pages for row in page.rows),
+            detected=sum(page.detected or 0 for page in parsed_pages),
+            rejected=dict(reasons),
+        )
     return _finish_source_page(selected, failures)
 
 
@@ -694,12 +916,12 @@ def _relative_page(
     return f"{base}/{paths[offset + 1]}"
 
 
+_R2BET_PICKS = "https://r2bet.com/index.php/best_football_prediction"
+
 _ADAPTERS = (
     SourceAdapter(
         "r2bet",
-        lambda target, _: (
-            "https://r2bet.com/index.php/best_football_prediction?dt=" + target.isoformat()
-        ),
+        lambda target, today: _R2BET_PICKS if target == today else None,
         parse_r2bet,
     ),
     SourceAdapter(
@@ -717,6 +939,24 @@ _ADAPTERS = (
         lambda _target, _today: "https://slybet.net/",
         parse_slybet,
         ("https://slybet.net/football-predictions/",),
+        rolling_dates=True,
+        archive_page="https://slybet.net/future-games/",
+    ),
+    SourceAdapter(
+        "freepickz_com",
+        lambda day, today: (
+            "https://freepickz.com/"
+            + ("vip-for-the-day/" if day < today else "sample-page/" if day > today else "")
+        ),
+        parse_freepickz,
+        rolling_dates=True,
+    ),
+    SourceAdapter(
+        "freesupertips_eu",
+        lambda _day, _today: "https://freesupertips.eu/next-days-predictions/",
+        parse_freesupertips,
+        ("https://freesupertips.eu/",),
+        rolling_dates=True,
     ),
     SourceAdapter(
         "matchoutlook",

@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import errno
 import http.client
 import ipaddress
 import re
 import socket
 import ssl
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from random import uniform
+from time import monotonic, sleep
 from urllib.parse import SplitResult, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
@@ -94,14 +97,27 @@ def _public(value: str) -> bool:
     )
 
 
-_MAX_ADDRESSES = 3
+_MAX_ADDRESSES = 6
+_CONNECT_TIMEOUT = 2
+_TRANSIENT_STATUS = {408, 500, 502, 503, 504}
+_TRANSIENT_ERRNOS = {
+    errno.ECONNABORTED,
+    errno.ECONNREFUSED,
+    errno.ECONNRESET,
+    errno.EHOSTUNREACH,
+    errno.ENETDOWN,
+    errno.ENETUNREACH,
+    errno.ETIMEDOUT,
+}
 
 
 def _connect_order(addresses: tuple[str, ...]) -> tuple[str, ...]:
     """IPv4 first: a host without an IPv6 route must still reach dual-stack sites."""
     ipv4 = [item for item in addresses if ipaddress.ip_address(item).version == 4]
-    other = [item for item in addresses if item not in ipv4]
-    return tuple(ipv4 + other)[:_MAX_ADDRESSES]
+    ipv6 = [item for item in addresses if ipaddress.ip_address(item).version == 6]
+    if ipv6 and len(ipv4) >= _MAX_ADDRESSES:
+        return tuple(ipv4[: _MAX_ADDRESSES - 1] + ipv6[:1])
+    return tuple(ipv4 + ipv6)[:_MAX_ADDRESSES]
 
 
 class _PinnedHTTPS(http.client.HTTPSConnection):
@@ -112,26 +128,42 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
         self.addresses = _connect_order(addresses)
 
     def connect(self) -> None:
-        failure: OSError | None = None
+        failure: OSError = TimeoutError("Source connection deadline expired")
+        deadline = monotonic() + _TIMEOUT
+        context = ssl.create_default_context()
         for address in self.addresses:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                break
             try:
-                connection = socket.create_connection((address, 443), self.timeout)
+                self.sock = self._connect_address(address, context, remaining)
+                return
+            except ssl.SSLCertVerificationError:
+                raise
             except OSError as error:
                 failure = error
-                continue
-            context = ssl.create_default_context()
-            try:
-                self.sock = context.wrap_socket(connection, server_hostname=self.host)
-            except BaseException:
-                connection.close()
-                raise
-            return
-        assert failure is not None
         raise failure
+
+    def _connect_address(
+        self, address: str, context: ssl.SSLContext, remaining: float
+    ) -> ssl.SSLSocket:
+        deadline = monotonic() + remaining
+        connection = socket.create_connection((address, 443), min(_CONNECT_TIMEOUT, remaining))
+        try:
+            connection.settimeout(min(_CONNECT_TIMEOUT, max(0.001, deadline - monotonic())))
+            wrapped = context.wrap_socket(connection, server_hostname=self.host)
+        except BaseException:
+            connection.close()
+            raise
+        wrapped.settimeout(_TIMEOUT)
+        return wrapped
 
 
 def _request(
-    url: SplitResult, extra_types: frozenset[str] = frozenset()
+    url: SplitResult,
+    extra_types: frozenset[str] = frozenset(),
+    *,
+    max_bytes: int = MAX_SAMPLE_BYTES,
 ) -> tuple[int, str, str, bytes]:
     host = url.hostname
     assert host is not None
@@ -154,9 +186,9 @@ def _request(
             raise SourceAccessError(
                 "UNSUPPORTED_CONTENT", "Source returned an unsupported content type"
             )
-        body = response.read(MAX_SAMPLE_BYTES + 1)
-        if len(body) > MAX_SAMPLE_BYTES:
-            raise SourceAccessError("RESPONSE_LIMIT", "Source response exceeds 2 MB")
+        body = response.read(max_bytes + 1)
+        if len(body) > max_bytes:
+            raise SourceAccessError("RESPONSE_LIMIT", f"Source response exceeds {max_bytes} bytes")
         return response.status, "", content_type, body
     finally:
         connection.close()
@@ -167,17 +199,14 @@ def _read(
     *,
     robots: bool = False,
     policy: RobotFileParser | None = None,
-    request_limit: int = _MAX_REQUESTS,
-    extra_types: frozenset[str] = frozenset(),
+    request: Callable[[SplitResult], tuple[int, str, str, bytes]],
 ) -> Page:
     origin = source_url(value)
     url = origin
     for count in range(1, _MAX_REDIRECTS + 2):
-        if count > request_limit:
-            raise SourceAccessError("REQUEST_LIMIT", "The source exceeded the request budget")
         if policy and not policy.can_fetch(USER_AGENT, url.geturl()):
             raise SourceAccessError("ROBOTS_DENIED", "Source robots policy excludes this page")
-        status, location, content_type, body = _request(url, extra_types)
+        status, location, content_type, body = request(url)
         if status in _REDIRECTS and location:
             redirected = source_url(urljoin(url.geturl(), location))
             # RFC 9309 2.3.1.2: robots.txt redirects are followed, also to another
@@ -208,6 +237,8 @@ def _read(
 
 def _status_error(status: int) -> SourceAccessError:
     codes = {401: "AUTH_REQUIRED", 403: "ACCESS_DENIED", 429: "RATE_LIMITED", 402: "PAID_ONLY"}
+    if status in _TRANSIENT_STATUS:
+        codes[status] = "HTTP_TRANSIENT"
     return SourceAccessError(codes.get(status, "HTTP_ERROR"), f"Source returned HTTP {status}")
 
 
@@ -232,12 +263,20 @@ def _transport() -> Iterator[None]:
 class SourceReader:
     """Reuse the robots review within a bounded inspection or collection run."""
 
-    def __init__(self, base: str, extra_types: frozenset[str] = frozenset()) -> None:
+    def __init__(
+        self,
+        base: str,
+        extra_types: frozenset[str] = frozenset(),
+        *,
+        max_bytes: int = MAX_SAMPLE_BYTES,
+    ) -> None:
         # extra_types admits binary formats (such as PDF) for callers that parse them;
         # robots.txt is always read with the default text types.
         self.origin = source_url(base)
         self.extra_types = extra_types
+        self.max_bytes = max_bytes
         self.requests = 0
+        self.pages = 0
         self.bytes_read = 0
         self.policy: RobotFileParser | None = None
 
@@ -249,14 +288,18 @@ class SourceReader:
             )
         with _transport():
             policy = self._robots()
-            return self._record(
+            before = self.requests
+            page = self._record(
                 _read(
                     value,
                     policy=policy,
-                    request_limit=_MAX_REQUESTS - self.requests,
-                    extra_types=self.extra_types,
+                    request=lambda url: self._fetch(
+                        url, self.extra_types, max_bytes=self.max_bytes
+                    ),
                 )
             )
+            self.pages += 1
+            return replace(page, requests=self.requests - before)
 
     def allows(self, value: str) -> bool:
         """Whether the origin's robots policy lets this user agent read ``value``."""
@@ -266,7 +309,7 @@ class SourceReader:
     def _robots(self) -> RobotFileParser:
         if self.policy is None:
             url = self.origin._replace(path="/robots.txt", query="").geturl()
-            response = self._record(_read(url, robots=True))
+            response = self._record(_read(url, robots=True, request=self._fetch))
             policy = RobotFileParser()
             # RFC 9309: a 4xx means no policy, and a served file is parsed as is.
             # A page that is not a robots file (such as an HTML "not found" page
@@ -277,6 +320,41 @@ class SourceReader:
         return self.policy
 
     def _record(self, page: Page) -> Page:
-        self.requests += page.requests
         self.bytes_read += page.size
         return page
+
+    def _fetch(
+        self,
+        url: SplitResult,
+        extra_types: frozenset[str] = frozenset(),
+        *,
+        max_bytes: int = MAX_SAMPLE_BYTES,
+    ) -> tuple[int, str, str, bytes]:
+        for attempt in range(2):
+            if self.requests >= _MAX_REQUESTS:
+                raise SourceAccessError("REQUEST_LIMIT", "The source exceeded the request budget")
+            self.requests += 1
+            try:
+                response = (
+                    _request(url, extra_types)
+                    if max_bytes == MAX_SAMPLE_BYTES
+                    else _request(url, extra_types, max_bytes=max_bytes)
+                )
+            except OSError as error:
+                if attempt or self.requests == _MAX_REQUESTS or not _transient_socket(error):
+                    raise
+            else:
+                if (
+                    attempt
+                    or self.requests == _MAX_REQUESTS
+                    or response[0] not in _TRANSIENT_STATUS
+                ):
+                    return response
+            sleep(uniform(0.25, 0.5))
+        raise AssertionError("Unreachable retry state")
+
+
+def _transient_socket(error: OSError) -> bool:
+    return isinstance(error, TimeoutError) or error.errno in (
+        _TRANSIENT_ERRNOS | {socket.EAI_AGAIN}
+    )

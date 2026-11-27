@@ -5,7 +5,7 @@ import { adminGet } from "@/lib/admin-server";
 import { parseExternalCollectionActivity } from "@/lib/contracts";
 import { attemptAction, describeIssue } from "@/lib/external-source-actions";
 import { JobProgress } from "./owner-actions";
-import { AttemptAction } from "./registry-actions";
+import { AttemptAction, RetryFailedSources } from "./registry-actions";
 
 function parseActivity(value: unknown) {
   try { return parseExternalCollectionActivity(value); }
@@ -28,6 +28,7 @@ const SKIPPED_COLLECTION: Record<string, string> = {
   NOT_YET_PUBLISHED: "The source had yet to publish predictions for this date.",
   SOURCE_BUSY: "Another operation was using this source.",
   SOURCE_COOLDOWN: "The source was cooling down.",
+  SOURCE_ACCESS_REVIEW: "The source is waiting for an access review.",
 };
 
 // A successful empty page, a skipped run and a failure read differently.
@@ -67,6 +68,20 @@ export async function CollectionActivity({ day, source, page, asOf }: { day: str
     <h2 id="collection-heading">Collection Activity &amp; Issue Resolution</h2>
     {source && <Link href={`${basePath}?view=activity&date=${day}`} className="underline">Show all sources</Link>}
     <CollectionJobs activity={activity} source={source} />
+    {activity.recovery.length > 0 && <section aria-labelledby="external-recovery-heading">
+      <h3 id="external-recovery-heading">Automatic recovery</h3>
+      <ul className="space-y-1">
+        {activity.recovery.map((item) => <li key={`${item.source_code}:${item.prediction_date}`}>
+          {item.source_code} · {item.prediction_date} · {describeIssue(item.status)?.title ?? item.status}
+          {" · "}{item.retry_count} retries · {Date.parse(item.retry_at) <= Date.parse(activity.read_at)
+            ? "Ready to retry"
+            : <>Next check <time dateTime={item.retry_at}>{item.retry_at}</time></>}
+        </li>)}
+      </ul>
+      {!source && activity.recovery.some((item) => item.prediction_date === day &&
+        item.status !== "NOT_YET_PUBLISHED" && Date.parse(item.retry_at) <= Date.parse(activity.read_at)) &&
+        <RetryFailedSources day={day} />}
+    </section>}
     <dl className="flex flex-wrap gap-x-8 gap-y-2 tabular-nums">
       <div><dt>Success rate (7 days)</dt><dd className="text-xl font-semibold">{total ? `${percent.format(activity.successful / total)} (${activity.successful}/${total})` : "No runs attempted"}</dd></div>
       <div><dt>Completed with issues</dt><dd>{activity.partial}</dd></div>

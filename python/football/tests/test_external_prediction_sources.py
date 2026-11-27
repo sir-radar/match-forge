@@ -118,7 +118,7 @@ def test_slybet_parser_emits_each_supported_market() -> None:
     assert {row.competition for row in rows} == {"England", "Spain"}
 
 
-def test_slybet_collection_checks_both_pages_and_uses_one_current_date_copy() -> None:
+def test_slybet_collection_merges_unique_rows_across_dated_pages() -> None:
     requested_urls: list[str] = []
     pages = {
         "https://slybet.net/": """
@@ -154,6 +154,7 @@ def test_slybet_collection_checks_both_pages_and_uses_one_current_date_copy() ->
     assert result.status == "ENABLED"
     assert [(row.home_team, row.away_team, row.selection) for row in result.rows] == [
         ("Eastleigh", "Southend", "HOME_OR_DRAW"),
+        ("Valencia", "Villarreal", "AWAY_WIN"),
     ]
     assert result.rows[0].source_page == "https://slybet.net/"
 
@@ -257,6 +258,8 @@ def test_collection_isolates_source_failure_and_keeps_forebet_disabled() -> None
             )
         ),
         "matchoutlook.com": "<html><body>layout changed</body></html>",
+        "freepickz.com": "<html><body>layout changed</body></html>",
+        "freesupertips.eu": "<html><body>layout changed</body></html>",
     }
 
     def fetch(url: str) -> str:
@@ -269,7 +272,9 @@ def test_collection_isolates_source_failure_and_keeps_forebet_disabled() -> None
     statuses = {result.source_code: result.status for result in results}
     assert statuses == {
         "r2bet": "NO_PREDICTIONS",
-        "tips1960": "TECHNICALLY_UNAVAILABLE",
+        "tips1960": "TRANSPORT_FAILED",
+        "freepickz_com": "PARSER_BROKEN",
+        "freesupertips_eu": "PARSER_BROKEN",
         "slybet": "NO_PREDICTIONS",
         "matchoutlook": "PARSER_BROKEN",
         "forebet": "TECHNICALLY_UNAVAILABLE",
@@ -440,3 +445,88 @@ def test_transport_failure_with_valid_source_fallback_is_operational_partial() -
     assert result.status == "PARTIAL" and result.operational_error
     assert result.error == "Source returned HTTP 429"
     assert [row.selection for row in result.rows] == ["AWAY_WIN"]
+
+
+@pytest.mark.parametrize(
+    "source,page,html,original,market,selection",
+    [
+        (
+            "freepickz_com",
+            "https://freepickz.com/",
+            """
+            <table><tr><th>30 Sep 26</th><th>Game</th><th>Pickz</th></tr>
+            <tr><td></td><td>Home – Away</td><td>Home Win or Draw</td></tr></table>
+        """,
+            "Home Win or Draw",
+            "DOUBLE_CHANCE",
+            "HOME_OR_DRAW",
+        ),
+        (
+            "freesupertips_eu",
+            "https://freesupertips.eu/next-days-predictions/",
+            """
+            <table><tr><th></th><th>30 Sep 26 Free Super Tips</th>
+            <th>Predictions</th><th>Odds</th></tr>
+            <tr><td></td><td>Home – Away</td><td>+2.5</td><td>1.48</td></tr></table>
+        """,
+            "+2.5",
+            "TOTAL_GOALS",
+            "TOTAL_OVER_2_5",
+        ),
+    ],
+)
+def test_new_source_extracts_dated_pick_and_preserves_original_text(
+    source: str, page: str, html: str, original: str, market: str, selection: str
+) -> None:
+    (result,) = collect_sources(
+        TARGET_DATE, requested_source=source, fetcher=lambda _: html, today=TARGET_DATE
+    )
+    assert (result.status, result.detected, result.date_verified) == ("ENABLED", 1, True)
+    (row,) = result.rows
+    assert (row.source_page, row.prediction_date) == (page, TARGET_DATE)
+    assert (row.home_team, row.away_team) == ("Home", "Away")
+    assert (row.original_selection, row.market, row.selection) == (original, market, selection)
+
+
+def test_freepickz_archive_uses_the_pick_column_and_never_reads_the_score_as_a_pick() -> None:
+    html = """<table class="wpdtSimpleTable">
+      <tr><th></th><th>Game</th><th>Tip/Odds</th><th>Score</th></tr>
+      <tr><td>30/09/26</td><td>Home - Away</td><td>O2.5 1.60</td><td>1:0 LOST</td></tr>
+      <tr><td>29/09/26</td><td>Other - Fixture</td><td>U2.5 1.70</td><td>1:0 WON</td></tr>
+    </table>"""
+    (result,) = collect_sources(
+        TARGET_DATE,
+        requested_source="freepickz_com",
+        fetcher=lambda _: html,
+        today=date(2026, 10, 1),
+    )
+    assert (result.status, result.detected) == ("ENABLED", 1)
+    (pick,) = result.rows
+    assert (pick.original_date_text, pick.original_selection) == ("30/09/26", "O2.5 1.60")
+    assert (pick.market, pick.selection, pick.kickoff_at) == (
+        "TOTAL_GOALS",
+        "TOTAL_OVER_2_5",
+        None,
+    )
+
+
+def test_slybet_uses_discovered_archive_only_for_a_missing_past_date() -> None:
+    def fetch(url: str) -> str:
+        archive = url.endswith("/future-games/")
+        day = "30.09.26" if archive else "01.10.26"
+        return f'<table class="smp-picks-table"><th>{day}</th></table>'
+
+    (past,) = collect_sources(
+        TARGET_DATE,
+        requested_source="slybet",
+        fetcher=fetch,
+        today=date(2026, 10, 1),
+    )
+    (future,) = collect_sources(
+        date(2026, 10, 2),
+        requested_source="slybet",
+        fetcher=fetch,
+        today=date(2026, 10, 1),
+    )
+    assert (past.status, past.source_page) == ("NO_PREDICTIONS", "https://slybet.net/future-games/")
+    assert future.status == "NOT_YET_PUBLISHED"

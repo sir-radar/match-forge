@@ -242,3 +242,49 @@ def test_collection_persistence_failure_rolls_back_only_affected_date(
         FROM football.external_prediction_collection_attempts
         WHERE source_code='fixture_source' ORDER BY prediction_date"""
     ).fetchall() == [(DAY, "1"), (next_day, "0")]
+
+
+def test_deployed_pick_adapters_preserve_review_and_publish_exactly_once(
+    source_database, source_database_url, monkeypatch
+):
+    from football.product import external_source_http
+    from football.product.external_source_collection import collect_registry
+
+    html = """<table><tr><th>15 Nov 26</th><th>Game</th><th>Pickz</th></tr>
+      <tr><td></td><td>Example Home – Example Away</td><td>Home Win or Draw</td></tr></table>"""
+    code = "freepickz_com"
+    assert source_database.execute(
+        "SELECT lifecycle,engine FROM football.external_source_settings WHERE source_code=%s",
+        (code,),
+    ).fetchone() == ("CONFIGURING", "CUSTOM")
+    assert (
+        collect_registry(source_database_url, DAY, DAY, code)[0].outcome.status == "SOURCE_DISABLED"
+    )
+
+    pages = []
+
+    def fetch(reader, url):
+        pages.append(url)
+        reader.requests += 1
+        return Page(html, "text/html", url)
+
+    monkeypatch.setattr(external_source_http.SourceReader, "__call__", fetch)
+    source_database.execute(
+        """UPDATE football.external_source_settings SET lifecycle='ACTIVE'
+           WHERE source_code=%s""",
+        (code,),
+    )
+    source_database.commit()
+    (first,) = collect_registry(source_database_url, DAY, date(2026, 11, 14), code)
+    (second,) = collect_registry(source_database_url, DAY, DAY, code)
+    assert (first.publication.inserted, second.publication.inserted) == (1, 0)
+    assert pages == ["https://freepickz.com/sample-page/", "https://freepickz.com/"]
+    assert source_database.execute(
+        """SELECT market,selection,capture.original_selection,review.date_status,count(*)
+           FROM football.external_predictions prediction
+           JOIN football.external_prediction_captures USING(prediction_id)
+           JOIN football.external_prediction_capture_evidence capture USING(capture_id)
+           JOIN football.external_prediction_date_reviews review USING(prediction_id)
+           WHERE prediction.source_code=%s GROUP BY 1,2,3,4""",
+        (code,),
+    ).fetchall() == [("DOUBLE_CHANCE", "HOME_OR_DRAW", "Home Win or Draw", "VERIFIED", 2)]

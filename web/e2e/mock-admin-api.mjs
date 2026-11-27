@@ -214,6 +214,13 @@ function sourceRoutes(request, response, url) {
       ? send(response, 201, { token: ownerToken, expires_at: new Date(Number(ownerToken.split(".")[0]) * 1000).toISOString() })
       : fail(response, 403, "owner_approval_required", "The owner credential was not accepted");
   }
+  if (request.method === "POST" && url.pathname === "/v1/admin/external-sources/retry-failed") {
+    return body(request).then((input) => {
+      if (!owner(request)) return fail(response, 403, "owner_approval_required", "Unlock owner actions to continue");
+      if (input.date !== "2026-11-14") return conflict(response);
+      return send(response, 202, { runs: [{ run_id: retryRun, status: "QUEUED" }] });
+    });
+  }
   if (request.method === "POST" && url.pathname === "/v1/admin/external-sources/actions") {
     return body(request).then((draft) => {
       if (draft.action !== "onboard" || draft.url !== "https://fixture-source.example.com/") return fail(response, 400, "invalid_request", "Invalid fixture draft");
@@ -313,6 +320,10 @@ createServer(async (request, response) => {
         recorded_at: "2026-11-12T08:00:00Z", status: "NO_PREDICTIONS", attempted: true, parsed: 0, error: null,
       }],
       active_runs: [],
+      recovery: [
+        { source_code: "example", prediction_date: "2026-11-14", status: "TRANSPORT_FAILED", retry_count: 2, retry_at: "2026-11-14T09:00:00Z" },
+        { source_code: "tips1960", prediction_date: "2026-11-14", status: "NOT_YET_PUBLISHED", retry_count: 0, retry_at: "2026-11-14T10:30:00Z" },
+      ],
       pagination: { page: 1, page_size: 20, total_items: 3, total_pages: 1 },
       read_at: "2026-11-14T10:00:00Z", since: "2026-11-07T10:00:00Z",
       daily: [{ day: "2026-11-14", attempted: 4, succeeded: 2, partial: 1, failed: 1, skipped: 3 }],
