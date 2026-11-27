@@ -11,10 +11,10 @@ is reconciled with MatchForge's canonical fixture:
   is already in force), HELD (a review case holds it), BASIS_MISMATCH (extra time
   or penalties on either side) or NOT_APPLICABLE (the fixture is not a played
   match in MatchForge, such as postponed or awarded).
-* Holds: an owner decision (held, deferred, evidence requested) or evidence that
-  someone other than this writer registered holds the fixture; an approved
-  value holds unless it equals the official score. Provider disagreement alone
-  never holds an official correction.
+* Holds: explicit review decisions and unresolved evidence hold the fixture.
+  A checked organizer final can resolve a registered score disagreement when
+  the claims agree and cite the retained snapshot. Secondary disagreement
+  alone never holds an official correction.
 
 Every reconciliation is an immutable decision; the same official revision against
 the same canonical state is recorded once, so replays add nothing. RECOVER and
@@ -52,6 +52,7 @@ from football.product import result_review
 from football.product.derived_standings import DERIVED, calculate_standings
 from football.product.domain import sha256_json, stable_id
 from football.product.official_source_discovery import normalize
+from football.product.resolution_cases import append_event
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 
 WRITER = "agent:official-results"
@@ -290,38 +291,117 @@ def identity_evidence(
     }
 
 
-def _hold(connection: Connection[Any], fixture_id: UUID, result: OfficialResult) -> str | None:
-    """Why a review case holds this fixture's official result, if it does.
+def _corroborating_claim(
+    documents: list[tuple[Any, ...]], result: OfficialResult, snapshot: dict[str, Any]
+) -> str | None:
+    """Resolve a registered score disagreement only with matching retained evidence."""
+    claim_id = None
+    for (document,) in documents:
+        if document["conflict"] != "OFFICIAL_RECORD_CONFLICT":
+            return None
+        official = [claim for claim in document["claims"] if claim["authority"] == "OFFICIAL"]
+        if not official:
+            return None
+        for claim in official:
+            if (claim["home"], claim["away"], claim["score_basis"], claim["finality"]) != (
+                result.home_goals,
+                result.away_goals,
+                result.score_basis,
+                "FINAL",
+            ):
+                return None
+            if any(
+                (citation["sha256"], citation["url"]) == (snapshot["sha256"], snapshot["url"])
+                for citation in claim["citations"]
+            ):
+                claim_id = claim["claim_id"]
+    return claim_id
 
-    The latest owner decision governs: an approval holds unless it approved this
-    score; a block, deferral or evidence request holds. Evidence registered by
-    anyone but this writer after that decision holds until it is decided.
-    Detected provider disagreement alone never holds.
-    """
+
+def _review_decision(
+    connection: Connection[Any],
+    decision: Decision,
+    result: OfficialResult,
+    snapshot: dict[str, Any],
+) -> Decision:
+    """Reassess registered evidence under the same lock as a human review."""
+    fixture_id = decision.fixture_id
+    assert fixture_id is not None
     result_review.lock_case(connection, fixture_id)
     row = connection.execute(
-        """SELECT s.decision_action, s.approved,
-                  EXISTS (SELECT 1 FROM football.product_result_review_revisions r
-                           WHERE r.case_id=s.case_id AND r.origin='REGISTERED'
-                             AND r.submitted_by <> %s
-                             AND r.recorded_at > coalesce(s.decided_at, '-infinity'))
-             FROM football.product_result_review_status s WHERE s.fixture_id=%s""",
-        (WRITER, fixture_id),
+        """SELECT case_id, decision_action, decision_actor, approved, decided_at
+             FROM football.product_result_review_status WHERE fixture_id=%s""",
+        (fixture_id,),
     ).fetchone()
     if row is None:
-        return None
-    action, approved, registered = row
-    if action == "APPROVE":
-        value = (int(approved["home"]), int(approved["away"])) if approved else None
-        if value != (result.home_goals, result.away_goals) or (
-            approved and approved.get("score_basis") != result.score_basis
-        ):
-            return f"An approved review value or score basis {value} differs"
-    elif action in {"BLOCK", "DEFER", "REQUEST_EVIDENCE"}:
-        return f"The review decision is {action}"
-    if registered:
-        return "Registered review evidence awaits a decision"
-    return None
+        return decision
+    case_id, action, actor, approved, decided_at = row
+    if action in {"BLOCK", "DEFER", "REQUEST_EVIDENCE"}:
+        return replace(decision, outcome="HELD", reason=f"The review decision is {action}")
+    if (
+        action == "APPROVE"
+        and actor != WRITER
+        and (
+            approved is None
+            or (approved["home"], approved["away"], approved["score_basis"])
+            != (result.home_goals, result.away_goals, result.score_basis)
+        )
+    ):
+        return replace(decision, outcome="HELD", reason="An approved result or score basis differs")
+    documents = connection.execute(
+        """SELECT evidence FROM football.product_result_review_revisions
+            WHERE case_id=%s AND origin='REGISTERED' AND submitted_by<>%s
+              AND recorded_at>coalesce(%s, '-infinity'::timestamptz)
+            ORDER BY recorded_at,revision_id""",
+        (case_id, WRITER, decided_at),
+    ).fetchall()
+    if not documents:
+        return decision
+    claim_id = _corroborating_claim(documents, result, snapshot)
+    if claim_id is None:
+        return replace(decision, outcome="HELD", reason="Registered evidence remains unresolved")
+    return replace(decision, evidence=(decision.evidence or {}) | {"review_claim_id": claim_id})
+
+
+def _record_automatic_review(
+    connection: Connection[Any], decision_id: UUID, decision: Decision, result: OfficialResult
+) -> None:
+    claim_id = (decision.evidence or {}).get("review_claim_id")
+    if claim_id is None:
+        return
+    row = connection.execute(
+        """SELECT case_key,case_sha256,revision_id FROM football.product_result_review_status
+            WHERE fixture_id=%s""",
+        (decision.fixture_id,),
+    ).fetchone()
+    assert row is not None
+    case_key, case_sha, revision_id = row
+    request = {
+        "request_id": str(stable_id("official-result-review", str(decision_id))),
+        "case_key": case_key,
+        "action": "APPROVE",
+        "reason": "Verified organizer final was matched and applied automatically",
+        "evidence_version": case_sha,
+    }
+    append_event(
+        connection,
+        request,
+        WRITER,
+        sha256_json(request),
+        {
+            "result": {
+                "case_sha256": case_sha,
+                "revision_id": str(revision_id),
+                "official_result_decision_id": str(decision_id),
+                "approved": {
+                    "claim_id": claim_id,
+                    "home": result.home_goals,
+                    "away": result.away_goals,
+                    "score_basis": result.score_basis,
+                },
+            }
+        },
+    )
 
 
 def decide(
@@ -354,8 +434,6 @@ def decide(
         )
     if status == "FINISHED" and (home, away) == goals and basis == "REGULATION_90":
         return Decision("CONFIRMED", fixture_id, "Official and MatchForge results agree", canonical)
-    if held := _hold(connection, fixture_id, result):
-        return Decision("HELD", fixture_id, held, canonical)
     if status in _OPEN or home is None:
         if kickoff is None or kickoff > now - SETTLE_AFTER:
             return Decision(
@@ -703,6 +781,7 @@ def apply(
     )
     # Secondary finals no longer dispute the official result; release any quarantine.
     connection.execute("SELECT football.refresh_result_quarantine(%s)", (fixture_id,))
+    _record_automatic_review(connection, decision_id, decision, result)
     connection.execute("SELECT set_config('matchforge.official_result_writer','',true)")
     return True
 
@@ -943,7 +1022,7 @@ def _approved_snapshot(
 ) -> bool:
     row = connection.execute(
         """SELECT 1 FROM football.product_result_review_status s
-            WHERE s.fixture_id=%s AND s.status='RESOLVED_VERIFIED'
+            WHERE s.fixture_id=%s AND s.status='RESOLVED_VERIFIED' AND s.decision_actor<>%s
               AND (s.approved->>'home',s.approved->>'away',s.approved->>'score_basis')
                 =(%s,%s,%s)
               AND EXISTS (
@@ -956,7 +1035,14 @@ def _approved_snapshot(
                        = (s.approved->>'home',s.approved->>'away',s.approved->>'score_basis')
                     AND claim->>'authority'='OFFICIAL' AND claim->>'finality'='FINAL'
                     AND citation->>'sha256'=%s)""",
-        (fixture_id, str(result.home_goals), str(result.away_goals), result.score_basis, digest),
+        (
+            fixture_id,
+            WRITER,
+            str(result.home_goals),
+            str(result.away_goals),
+            result.score_basis,
+            digest,
+        ),
     ).fetchone()
     return row is not None
 
@@ -1024,5 +1110,8 @@ def _decide_with_identity(
                 reason="Fixture shares a kickoff and team with unresolved retained history",
                 evidence=(qualified.evidence or {}) | {"identity_unverified": True},
             )
-        return _revision_conflict(connection, qualified, snapshot, result)
+        reviewed = _review_decision(connection, qualified, result, snapshot)
+        if reviewed.outcome in APPLY:
+            return _revision_conflict(connection, reviewed, snapshot, result)
+        return reviewed
     return qualified

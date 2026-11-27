@@ -250,10 +250,14 @@ def official_reader(base: str) -> Callable[[str], Page]:
     return SourceReader(base, READER_TYPES)
 
 
-def canonical_writes() -> dict[str, str]:
-    """Whether official results may change canonical data. Read, never decided, here."""
+def _federation_status() -> dict[str, Any]:
     status = json.loads(STATUS_PATH.read_text(encoding="utf-8"))
-    federation = status.get("official_source_federation", {})
+    return cast(dict[str, Any], status.get("official_source_federation", {}))
+
+
+def canonical_writes() -> dict[str, str]:
+    """Whether to apply routine official results, as recorded in project status."""
+    federation = _federation_status()
     gate_g1, gate_g2 = federation.get("gate_g1"), federation.get("gate_g2")
     if gate_g1 == "PASS" and gate_g2 == "PASS":
         return {"status": "ALLOWED", "reason": "G1 and G2 passed"}
@@ -262,6 +266,24 @@ def canonical_writes() -> dict[str, str]:
         "reason": f"Canonical writes wait for G1 and G2 (G1 {gate_g1 or 'NOT_STARTED'}, "
         f"G2 {gate_g2 or 'NOT_STARTED'}). Snapshots and parsed counts are kept for review.",
     }
+
+
+def _authorized_canary(
+    publisher: str, scope: str, snapshot_id: str | None, target: tuple[UUID, str] | None
+) -> bool:
+    if snapshot_id is None or target is None:
+        return False
+    federation = _federation_status()
+    if federation.get("gate_g1") != "PASS" or federation.get("gate_g2") != "CANARY":
+        return False
+    fixture_id, native_id = target
+    return {
+        "publisher": publisher,
+        "scope": scope,
+        "snapshot_id": snapshot_id,
+        "fixture_id": str(fixture_id),
+        "native_id": native_id,
+    } in federation.get("g2_canaries", [])
 
 
 def _event(
@@ -2120,7 +2142,10 @@ def reconcile_results(
             )
         return list(result.observations), extraction
 
-    allowed = scope["status"] == "ENABLED" and canonical_writes()["status"] == "ALLOWED"
+    allowed = scope["status"] == "ENABLED" and (
+        canonical_writes()["status"] == "ALLOWED"
+        or _authorized_canary(publisher, scope_code, snapshot_id, target)
+    )
     return reconcile_scope(
         connection,
         scope,
