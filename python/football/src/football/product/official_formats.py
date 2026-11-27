@@ -739,6 +739,60 @@ def team_directory(settings: Mapping[str, Any] | None) -> dict[str, str] | None:
     return {str(key): clean(str(value))[:MAX_CELL_CHARS] for key, value in names.items()}
 
 
+def _efl_match_packet(
+    node: Mapping[str, Any], competition: str, season: str | None
+) -> Match | None:
+    """Read an EFL club match centre's published single-match record."""
+    teams = node.get("teamData")
+    native = node.get("matchID")
+    if (
+        node.get("published") != 1
+        or node.get("matchType") != "Regular"
+        or not isinstance(native, str)
+        or not re.fullmatch(r"g[0-9]+", native)
+        or not isinstance(teams, list)
+        or len(teams) != 2
+    ):
+        return None
+    native_competition = str(node.get("competitionID"))
+    if not native_competition.isdecimal() or competition != native_competition:
+        return None
+    native_season = str(node.get("seasonID"))
+    if not re.fullmatch(r"[0-9]{4}", native_season) or (season or "")[:4] != native_season:
+        return None
+    sides = {
+        side: team
+        for team in teams
+        if isinstance(team, dict) and isinstance(side := team.get("side"), str)
+    }
+    home, away = sides.get("Home"), sides.get("Away")
+    if (
+        home is None
+        or away is None
+        or not isinstance(home.get("teamID"), str)
+        or not isinstance(away.get("teamID"), str)
+        or home["teamID"] == away["teamID"]
+        or home["teamID"] != node.get("homeTeamID")
+        or away["teamID"] != node.get("awayTeamID")
+    ):
+        return None
+    return _structured_match(
+        {
+            "matchId": native,
+            "kickoff": node.get("kickOffUTC"),
+            "homeTeam": {"name": home.get("teamName")},
+            "awayTeam": {"name": away.get("teamName")},
+            "status": node.get("period"),
+            "round": node.get("matchDay"),
+            "score": {
+                "regular": {"home": home.get("score"), "away": away.get("score")},
+                "extraTime": {"home": home.get("extraScore"), "away": away.get("extraScore")},
+                "penalties": {"home": home.get("penaltyScore"), "away": away.get("penaltyScore")},
+            },
+        }
+    )
+
+
 def structured_matches(
     score_basis: ScoreBasis, directory: Mapping[str, str] | None = None
 ) -> Callable[[ObservationCollector, object], None]:
@@ -748,7 +802,13 @@ def structured_matches(
         emitted: set[str] = set()
         for document in json_documents(payload):
             for node in _walk(document):
-                match = _structured_match(node, directory)
+                context = output.context
+                if context.provenance.provider == "official_efl" and "teamData" in node:
+                    match = _efl_match_packet(
+                        node, context.competition_native_id or "", context.season_label
+                    )
+                else:
+                    match = _structured_match(node, directory)
                 if match is None or match.key in emitted or len(emitted) >= MAX_ROWS:
                     continue
                 emitted.add(match.key)
