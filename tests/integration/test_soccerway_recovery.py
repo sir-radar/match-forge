@@ -27,6 +27,7 @@ from football.product.season_identity import (
     competition_season_label,
 )
 from football.product.soccerway_recovery import recover_soccerway_results
+from football.providers.base import ProviderFetchError
 from football.providers.soccerway import SoccerwayClient, SoccerwayResponse
 from football.providers.sources.contracts import ProviderPayload
 from football.providers.sources.soccerway import DetailFeed, SoccerwayMatchDetail, SoccerwaySource
@@ -1396,7 +1397,11 @@ def test_retry_after_defers_other_soccerway_lanes(
 def test_rich_recovery_resumes_and_keeps_settled_scores(
     connection: psycopg.Connection[Any], tmp_path: Path
 ) -> None:
-    from football.product.soccerway_details import RichDetailCounts, recover_soccerway_details
+    from football.product.soccerway_details import (
+        RichDetailCounts,
+        due_soccerway_details,
+        recover_soccerway_details,
+    )
 
     now = datetime.now(UTC)
     schedule = _schedule(now)
@@ -1424,6 +1429,7 @@ def test_rich_recovery_resumes_and_keeps_settled_scores(
         def __init__(self) -> None:
             super().__init__(SoccerwaySource())
             self.requests: list[str] = []
+            self.fail_statistics_once = True
 
         def match_page(self, match_id: str) -> ProviderPayload:
             assert match_id == native
@@ -1448,6 +1454,9 @@ def test_rich_recovery_resumes_and_keeps_settled_scores(
 
         def detail_feed(self, page: ProviderPayload, family: DetailFeed) -> ProviderPayload:
             self.requests.append(family)
+            if family == "statistics" and self.fail_statistics_once:
+                self.fail_statistics_once = False
+                raise ProviderFetchError("Source feed request failed") from TimeoutError()
             feeds = {
                 "summary": "AC÷3¬BA÷1¬BB÷0",
                 "events": "AC÷1st Half¬~III÷event1¬IA÷1¬IB÷20'¬IE÷3¬IU÷/player/home/hpl/",
@@ -1483,7 +1492,7 @@ def test_rich_recovery_resumes_and_keeps_settled_scores(
         recover_soccerway_details(
             sync,
             client,
-            bounds=(kickoff, kickoff),
+            targets=due_soccerway_details(sync, (kickoff, kickoff), 1),
             limit=1,
             spent=lambda: counts.requests >= pause_after,
             counts=counts,
@@ -1500,7 +1509,18 @@ def test_rich_recovery_resumes_and_keeps_settled_scores(
         )
         connection.commit()
 
-    for _ in range(5):
+    assert run(1).fixtures == 0
+    allow_retry()
+    first_due = next(due_soccerway_details(sync, None, 1))
+    assert first_due.fixture == fixture  # Resume before untouched matches.
+    for _ in range(2):
+        assert run(1).fixtures == 0
+        allow_retry()
+    failed = run(1)
+    assert failed.fixtures == 0
+    assert failed.errors == {"RICH_FEED:statistics: Source feed request failed (TimeoutError)": 1}
+    allow_retry()
+    for _ in range(2):
         assert run(1).fixtures == 0
         allow_retry()
     assert run(1).fixtures == 1
@@ -1508,6 +1528,7 @@ def test_rich_recovery_resumes_and_keeps_settled_scores(
         "page",
         "summary",
         "events",
+        "statistics",
         "statistics",
         "lineups",
         "player_statistics",

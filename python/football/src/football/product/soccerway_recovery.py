@@ -27,7 +27,7 @@ import hashlib
 import re
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as day_time
@@ -54,7 +54,12 @@ from football.product.schedule_corroboration import (
     record_alignment,
 )
 from football.product.season_identity import SEASON_CALENDAR_SUPERSESSION_VERSION
-from football.product.soccerway_details import RichDetailCounts, recover_soccerway_details
+from football.product.soccerway_details import (
+    RichDetailCounts,
+    SoccerwayDetailTarget,
+    due_soccerway_details,
+    recover_soccerway_details,
+)
 from football.product.soccerway_discovery import ALIGNMENT_RETRY
 from football.providers.base import ProviderFetchError
 from football.providers.pitchapi import PitchApiFixture
@@ -1126,6 +1131,7 @@ def _read_upcoming_listings(
     spent: Callable[[], bool],
     clock: Callable[[], float],
     sleep: Callable[[float], None],
+    after_listing: Callable[[], None],
 ) -> None:
     pacer = run.sync.pacer
     for day in _upcoming_listing_days(run.sync):
@@ -1138,6 +1144,27 @@ def _read_upcoming_listings(
         _read_listing(run, day, forced=False)
         elapsed = clock() - pacer.waited_seconds - started
         _finish_backfill_read(run, f"fixtures-{day.isoformat()}", before, failed, elapsed, sleep)
+        after_listing()
+
+
+def _read_upcoming_schedules(
+    run: _Run,
+    targets: list[_Target],
+    competitions: dict[str, str],
+    spent: Callable[[], bool],
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    after_route: Callable[[], None],
+) -> None:
+    for target in (item for item in targets if item.upcoming):
+        if spent():
+            return
+        read = _paced_read(run, target.route, clock, sleep, fixtures=True)
+        if read is not None:
+            competitions[target.route] = read
+        after_route()
+    if run.bounds is None and not run.listings and not spent():
+        _read_upcoming_listings(run, spent, clock, sleep, after_route)
 
 
 def _read_within_budget(
@@ -1163,30 +1190,36 @@ def _read_within_budget(
             run, max_requests, deadline, clock(), yield_to_manual, attempted
         )
 
-    for target in (item for item in targets if item.upcoming):
-        if spent():
-            return competitions
-        read = _paced_read(run, target.route, clock, sleep, fixtures=True)
-        if read is not None:
-            competitions[target.route] = read
-    if run.bounds is None and not run.listings and not spent():
-        _read_upcoming_listings(run, spent, clock, sleep)
+    after_last_turn = attempted
+    backlog = due_soccerway_details(run.sync, run.bounds, MAPPING_REPAIR_LIMIT)
+
+    def rich_turn() -> None:
+        # A paid schedule or season read gives historical details a turn before
+        # the next route. Fresh routes do not trigger another backlog query.
+        nonlocal after_last_turn
+        if run.counts.attempted_requests > after_last_turn and not spent():
+            _read_rich_details(run, spent, limit=1, targets=backlog)
+        after_last_turn = run.counts.attempted_requests
+
+    _read_upcoming_schedules(run, targets, competitions, spent, clock, sleep, rich_turn)
     _read_recent_rich_details(run, spent)
+    after_last_turn = run.counts.attempted_requests
     for target in targets:
         if spent():
             break
         if yield_to_manual or run.bounds is not None:
             run.sync.progress(f"Reading Soccerway seasons ({run.counts.fetched} fixtures acquired)")
-        _read_target(run, target, competitions, clock, sleep, spent)
+        _read_target(run, target, competitions, clock, sleep, spent, rich_turn)
     if not spent():
-        _read_rich_details(run, spent, limit=MAPPING_REPAIR_LIMIT, bounds=run.bounds)
+        _read_rich_details(run, spent, limit=MAPPING_REPAIR_LIMIT, targets=backlog)
     return competitions
 
 
 def _read_recent_rich_details(run: _Run, spent: Callable[[], bool]) -> None:
     if run.bounds is None and not spent():
         now = datetime.now(UTC)
-        _read_rich_details(run, spent, limit=1, bounds=(now - timedelta(days=DAY_WINDOW), now))
+        recent = due_soccerway_details(run.sync, (now - timedelta(days=DAY_WINDOW), now), 1)
+        _read_rich_details(run, spent, limit=1, targets=recent)
 
 
 def _read_rich_details(
@@ -1194,7 +1227,7 @@ def _read_rich_details(
     spent: Callable[[], bool],
     *,
     limit: int,
-    bounds: tuple[datetime, datetime] | None,
+    targets: Iterator[SoccerwayDetailTarget],
 ) -> None:
     if run.rich_details.blocked:
         return
@@ -1207,7 +1240,7 @@ def _read_rich_details(
     recover_soccerway_details(
         run.sync,
         run.client,
-        bounds=bounds,
+        targets=targets,
         limit=limit,
         spent=spent,
         counts=run.rich_details,
@@ -1223,10 +1256,12 @@ def _read_target(
     clock: Callable[[], float],
     sleep: Callable[[float], None],
     spent: Callable[[], bool],
+    after_season: Callable[[], None],
 ) -> None:
     native = _read_current_season(run, target, competitions, clock, sleep) or competitions.get(
         target.route
     )
+    after_season()
     if native is None or spent():
         return
     for season in _archived_seasons(run, target, native, cap=None):
@@ -1234,6 +1269,7 @@ def _read_target(
             return
         if _paced_read(run, season, clock, sleep, archive=True):
             competitions[season] = native
+        after_season()
 
 
 def _backfill_budget_spent(
