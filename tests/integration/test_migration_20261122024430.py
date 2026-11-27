@@ -555,6 +555,46 @@ def test_a_name_shared_with_a_provisional_duplicate_is_identified_by_its_one_fix
     assert _state(connection, fixture_id)[:3] == ("FINISHED", 2, 1)
 
 
+@pytest.mark.parametrize(
+    ("scope_kind", "begins", "ends", "held"),
+    [
+        ("LEAGUE", None, None, False),
+        ("LEAGUE", "2026-10-09", "2026-10-09", False),
+        ("CLUB_CUP", None, None, True),
+        ("LEAGUE", "2026-10-10", None, True),
+        ("LEAGUE", None, "2026-10-08", True),
+    ],
+)
+def test_official_write_checks_competition_category_and_recorded_season_bounds(
+    connection: Connection[Any],
+    tmp_path: Path,
+    writes_allowed: None,
+    scope_kind: str,
+    begins: str | None,
+    ends: str | None,
+    held: bool,
+) -> None:
+    _, fixture_id, _, _ = _finished_with_history(connection, tmp_path)
+    _scope(connection, fixture_id)
+    connection.execute(
+        "UPDATE football.official_source_scopes SET competition_type=%s WHERE scope_code='league'",
+        (scope_kind,),
+    )
+    connection.execute(
+        """UPDATE football.seasons SET start_date=%s,end_date=%s
+           WHERE id=(SELECT season_id FROM football.matches WHERE id=%s)""",
+        (begins, ends, fixture_id),
+    )
+    result = _sync(
+        connection,
+        tmp_path,
+        _feed((OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 3, 1)),
+    )
+    assert result["official_results"]["outcomes"] == ({"HELD": 1} if held else {"CORRECT": 1})
+    assert result["official_results"]["applied"] == int(not held)
+    assert _state(connection, fixture_id)[1:3] == ((2, 1) if held else (3, 1))
+
+
 @pytest.mark.parametrize("missing_native", [False, True])
 def test_uncorroborated_native_identity_holds_the_fixture(
     connection: Connection[Any], tmp_path: Path, writes_allowed: None, missing_native: bool
