@@ -467,6 +467,16 @@ def _source_snapshot(
     return snapshot_id
 
 
+def _history_conflicts(connection: Connection[Any], fixture_id: UUID) -> bool:
+    row = connection.execute(
+        """SELECT football.product_history_fixture_conflicts(
+                   fixture_id,kickoff_at,home_team_id,away_team_id)
+             FROM football.product_effective_fixtures WHERE fixture_id=%s""",
+        (fixture_id,),
+    ).fetchone()
+    return row is not None and bool(row[0])
+
+
 def _admit_identity(
     connection: Connection[Any],
     scope: dict[str, Any],
@@ -831,6 +841,8 @@ def _record_scoped_admission(
         evidence = identity_evidence(connection, scope, target[0], result)
         if evidence is None:
             raise ValueError("An exact, verified native fixture crosswalk is required")
+        if _history_conflicts(connection, target[0]):
+            raise ValueError("Fixture shares a kickoff and team with unresolved retained history")
         return _admit_identity(connection, scope, snapshot, result, target[0], evidence)
 
 
@@ -1005,5 +1017,12 @@ def _decide_with_identity(
         )
     qualified = replace(decision, evidence=evidence)
     if decision.outcome in APPLY:
+        if _history_conflicts(connection, fixture_id):
+            return replace(
+                qualified,
+                outcome="HELD",
+                reason="Fixture shares a kickoff and team with unresolved retained history",
+                evidence=(qualified.evidence or {}) | {"identity_unverified": True},
+            )
         return _revision_conflict(connection, qualified, snapshot, result)
     return qualified

@@ -184,7 +184,10 @@ one retained final through the same gated writer. Both require `--source`,
 `--scope`, `--snapshot-id`, `--fixture-id`, and `--native-id`. Admission
 requires an enabled scope and changes only provenance and identity records.
 Fixture replay follows the canonical write gates and the fixture's review
-decisions.
+decisions. A fixture that shares a team and kickoff with unresolved
+history stays held. The history qualifier accepts an applied official result
+when its exact fixture mapping and retained observation match the canonical
+result. It records a dated decision and preserves earlier as-of reads.
 
 
 ## Official publisher discovery
