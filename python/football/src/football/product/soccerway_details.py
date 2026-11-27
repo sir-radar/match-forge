@@ -121,7 +121,7 @@ class _Match:
 
 def due_soccerway_details(
     sync: OperationalProviderSync,
-    bounds: tuple[datetime, datetime] | None,
+    bounds: tuple[datetime | None, datetime | None] | None,
     limit: int,
 ) -> Iterator[SoccerwayDetailTarget]:
     """Select a bounded batch lazily so interleaving reuses a single backlog query."""
