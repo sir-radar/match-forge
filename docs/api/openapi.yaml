@@ -232,7 +232,7 @@ paths:
                     required: [predictions, total, next_cursor, as_of]
                     properties:
                       predictions: { type: array, maxItems: 500, items: { $ref: '#/components/schemas/ExternalPrediction' } }
-                      consensus: { type: array, description: First chunk only. }
+                      consensus: { type: array, description: First chunk only., items: { $ref: '#/components/schemas/ExternalConsensus' } }
                       checkpoint: { type: string }
                       total: { type: integer, minimum: 0, description: Rows in the whole scope at `as_of`. }
                       next_cursor: { type: [string, 'null'] }
@@ -2681,7 +2681,7 @@ components:
       required: [predictions, consensus]
       properties:
         predictions: {type: array, items: {$ref: '#/components/schemas/ExternalPrediction'}}
-        consensus: {type: array, maxItems: 3, items: {$ref: '#/components/schemas/ExternalConsensus'}}
+        consensus: {type: array, items: {$ref: '#/components/schemas/ExternalConsensus'}}
         checkpoint: {type: string, description: 'predictions checkpoint read before the archive. Empty while live updates are off.'}
     ExternalPredictionPage:
       type: object
@@ -2690,7 +2690,7 @@ components:
       properties:
         predictions: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/ExternalPrediction'}}
         pagination: {$ref: '#/components/schemas/Pagination'}
-        consensus: {type: array, maxItems: 3, items: {$ref: '#/components/schemas/ExternalConsensus'}}
+        consensus: {type: array, items: {$ref: '#/components/schemas/ExternalConsensus'}}
     ExternalPredictionSourcePage:
       type: object
       additionalProperties: false

@@ -1661,7 +1661,6 @@ function parsePredictionArchive(value: unknown): ExternalPredictionArchive {
     if (count > total || count * 2 <= total) throw new Error("invalid consensus majority");
     return { id: text(item.id, "id"), fixture: text(item.fixture, "fixture"), market: text(item.market, "market"), kickoff: timestamp(item.kickoff, "kickoff"), selection: text(item.selection, "selection"), count, total, agreement: parseAgreement(item.agreement) };
   });
-  if (consensus.length > 3) throw new Error("consensus exceeds group bound");
   const checkpoint = parseCheckpoint(envelope.checkpoint);
   return { predictions, consensus, ...(checkpoint ? { checkpoint } : {}) };
 }

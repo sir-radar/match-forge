@@ -240,17 +240,22 @@ describe("PredictionsPage", () => {
     expect(table.parentElement).toHaveTextContent("250 matching selections");
   }, 20_000);
 
-  it("uses the server consensus for the filtered archive", async () => {
+  it("renders selections alongside all server consensus groups for the filtered archive", async () => {
+    const consensus = Array.from({ length: 8 }, (_, index) => ({
+      id: `fixture-${index}:RESULT_1X2`, fixture: `Verified Home ${index} vs Verified Away ${index}`,
+      market: "RESULT_1X2", kickoff: prediction.kickoff_at, selection: "HOME_WIN",
+      count: 2, total: 3, agreement: "AGREES",
+    }));
     vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
       const payload = String(input).includes("external-prediction-sources") ? { sources: [source] } : {
-        ...predictionPage([prediction], String(input)),
-        consensus: [{ id: "other:RESULT_1X2", fixture: "Verified Home vs Verified Away", market: "RESULT_1X2", kickoff: "2026-09-28T15:00:00Z", selection: "HOME_WIN", count: 2, total: 3, agreement: "AGREES" }],
+        ...predictionPage([prediction], String(input)), consensus,
       };
       return new Response(JSON.stringify(payload), { status: 200 });
     });
     render(<PredictionsPage initialDate="2026-09-28" />);
-    expect(await screen.findByText("Verified Home vs Verified Away")).toBeInTheDocument();
-    expect(screen.getByText("2 of 3 sources (67%)")).toBeInTheDocument();
+    expect(await screen.findByRole("cell", { name: "Arsenal vs Chelsea" })).toBeInTheDocument();
+    expect(screen.getAllByText("2 of 3 sources (67%)")).toHaveLength(consensus.length);
+    expect(screen.getByRole("heading", { name: "Verified Home 7 vs Verified Away 7" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Next page" })).toBeNull();
   });
 
