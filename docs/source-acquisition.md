@@ -472,9 +472,10 @@ Acquisition stores each distinct resource once
 rule, fixture and result counts, exact and date-only kickoffs, and finding
 counts. Identical bytes under the same adapter version and timezone are parsed
 into one extraction; a new verified timezone or adapter version adds a row and
-keeps the earlier ones. It
-writes no canonical football data: official precedence and corrections stay
-gated until `gate_g1` and `gate_g2` in `docs/project-status.json` are `PASS`
+keeps the earlier ones. Structured extraction records
+`MF_NORM_OFFICIAL_SCORE_CONFLICT` and keeps only the fixture when a regulation
+score disagrees with the published final total. Acquisition writes no canonical
+football data. Official precedence and corrections stay gated until `gate_g1` and `gate_g2` in `docs/project-status.json` are `PASS`
 (G2 also needs its explicit canary authorization). The page shows that gate.
 
 #### Discovery reliability

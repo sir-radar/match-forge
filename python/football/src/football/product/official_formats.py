@@ -23,7 +23,7 @@ import json
 import re
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -633,6 +633,15 @@ def _goals(node: Mapping[str, Any], home: object, away: object) -> tuple[int, in
     return None
 
 
+def _total_score(node: Mapping[str, Any]) -> tuple[int, int] | None:
+    score = node.get("score")
+    total = score.get("total") if isinstance(score, dict) else None
+    if not isinstance(total, dict):
+        return None
+    home, away = _whole(total.get("home")), _whole(total.get("away"))
+    return (home, away) if home is not None and away is not None else None
+
+
 def _moment(node: Mapping[str, Any]) -> tuple[date, str | None] | None:
     """The match day and local time (with offset when stated) from the first date key.
 
@@ -736,6 +745,20 @@ def structured_matches(
                     continue
                 emitted.add(match.key)
                 with output.record(match.key):
+                    if (
+                        score_basis == "REGULATION_90"
+                        and match.goals is not None
+                        and (total := _total_score(node)) is not None
+                        and total != match.goals
+                    ):
+                        output.finding(
+                            "OFFICIAL_SCORE_CONFLICT",
+                            match.key + "/score",
+                            "The regulation score and final total disagree",
+                            severity="WARNING",
+                            evidence={"regulation": list(match.goals), "total": list(total)},
+                        )
+                        match = replace(match, goals=None)
                     emit(output, match, score_basis)
 
     return normalize
