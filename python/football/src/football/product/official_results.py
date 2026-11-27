@@ -51,9 +51,10 @@ from football.contracts.observations_v2 import (
 from football.product import result_review
 from football.product.derived_standings import DERIVED, calculate_standings
 from football.product.domain import sha256_json, stable_id
+from football.product.fixture_same_event import resolve_official_scheduled_duplicate
 from football.product.official_source_discovery import normalize
 from football.product.resolution_cases import append_event
-from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
+from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
 WRITER = "agent:official-results"
 APPLY = frozenset({"RECOVER", "CORRECT"})
@@ -175,9 +176,13 @@ def _candidates(
     away: set[UUID],
 ) -> list[UUID]:
     rows = connection.execute(
-        """SELECT fixture_id FROM football.product_fixtures
-            WHERE competition_id=%s AND home_team_id = ANY(%s) AND away_team_id = ANY(%s)
-              AND kickoff_at >= %s AND kickoff_at < %s
+        """SELECT DISTINCT coalesce(r.representative_fixture_id,f.fixture_id) AS fixture_id
+             FROM football.product_fixtures f
+             LEFT JOIN football.fixture_identity_resolutions r
+               ON r.member_fixture_id=f.fixture_id AND r.active
+                 AND r.resolution_status='DUPLICATE_RESOLVED'
+            WHERE f.competition_id=%s AND f.home_team_id=ANY(%s) AND f.away_team_id=ANY(%s)
+              AND f.kickoff_at >= %s AND f.kickoff_at < %s
             ORDER BY fixture_id""",
         (
             competition_id,
@@ -939,6 +944,49 @@ def _record_scoped_admission(
         return _admit_identity(connection, scope, snapshot, result, target[0], evidence)
 
 
+def _record_scoped_duplicate(
+    connection: Connection[Any],
+    scope: dict[str, Any],
+    snapshot: dict[str, Any],
+    result: OfficialResult,
+    names: dict[str, set[UUID]],
+    target: tuple[UUID, str],
+) -> int:
+    with connection.transaction():
+        _require_current_scope(connection, scope)
+        acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+        identified = identify(connection, scope["competition_id"], result, names)
+        prior = connection.execute(
+            """SELECT representative_fixture_id FROM football.fixture_identity_resolutions
+               WHERE member_fixture_id=%s AND active AND resolution_status='DUPLICATE_RESOLVED'""",
+            (target[0],),
+        ).fetchone()
+        if prior == (identified,):
+            return 0
+        _checked_target(identified, target)
+        evidence = identity_evidence(connection, scope, target[0], result)
+        if evidence is None or result.score_basis != "REGULATION_90":
+            raise ValueError("Duplicate resolution requires an exact, verified regulation final")
+        proof = evidence | {
+            "official_publisher": scope["publisher_code"],
+            "official_scope": scope["scope_code"],
+            "official_snapshot_id": str(snapshot["snapshot_id"]),
+            "official_snapshot_sha256": snapshot["sha256"],
+        }
+        connection.execute("SELECT football.authorize_worker_publication()")
+        resolved = resolve_official_scheduled_duplicate(
+            connection,
+            target[0],
+            kickoff=result.kickoff_at,
+            names=(result.home, result.away),
+            score=(result.home_goals, result.away_goals),
+            authority=proof,
+        )
+        if not resolved:
+            raise ValueError("Official occurrence does not qualify the scheduled duplicate")
+        return resolved
+
+
 def reconcile_scope(
     connection: Connection[Any],
     scope: dict[str, Any],
@@ -950,6 +998,7 @@ def reconcile_scope(
     snapshot_id: str | None = None,
     target: tuple[UUID, str] | None = None,
     admit_only: bool = False,
+    duplicate_only: bool = False,
 ) -> dict[str, Any]:
     """Reconcile one official snapshot (the latest by default); apply RECOVER/CORRECT if allowed.
 
@@ -978,6 +1027,12 @@ def reconcile_scope(
     results = official_results(observations)
     if target is not None:
         result = _requested_result(results, target[1])
+        if duplicate_only:
+            return summary | {
+                "duplicates_resolved": _record_scoped_duplicate(
+                    connection, scope, snapshot, result, names, target
+                )
+            }
         if admit_only:
             summary["admitted"] = int(
                 _record_scoped_admission(connection, scope, snapshot, result, names, target)

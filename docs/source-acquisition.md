@@ -201,6 +201,14 @@ and kickoff with unresolved history stays held. The history qualifier accepts an
 when its exact fixture mapping and retained observation match the canonical
 result. It records a dated decision and preserves earlier as-of reads.
 
+Use `official-sources --source-operation resolve-duplicate` with the same
+exact identifiers to resolve a scheduled copy against an already-qualified
+regulation final. It requires the retained organizer result, the scheduled
+copy's independent exact binding and the representative's eligible history
+from a different provider. The fixtures must agree on season, kickoff,
+oriented team names and score, and pass the existing same-event contradiction
+checks. The resolution retains the provider mappings and historical forecasts.
+
 
 ## Official publisher discovery
 
