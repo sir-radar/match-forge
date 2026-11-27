@@ -31,6 +31,7 @@ from tests.integration.test_external_prediction_recovery import report_database,
 from tests.integration.test_live_context import FIXTURE, KICKOFF, OBSERVED, PROVIDER, SNAPSHOT
 from tests.integration.test_operational_provider_sync import (
     _finished_with_history,
+    api_football_verified_fixture,
     connection,
     seed_reviewed_operational_fixture,
 )
@@ -610,6 +611,72 @@ def test_uncorroborated_native_identity_holds_the_fixture(
     assert summary["outcomes"] == {"HELD": 1}
     assert summary["applied"] == 0
     assert _state(connection, fixture_id) == ("FINISHED", 2, 1, 2, 1, "pitchapi", 0)
+
+
+@pytest.mark.parametrize("block", [None, "kickoff", "team", "season", "category", "bounds"])
+def test_archived_independent_schedule_proof_allows_official_recovery(
+    connection: Connection[Any], tmp_path: Path, writes_allowed: None, block: str | None
+) -> None:
+    competition, home, _, fixture = api_football_verified_fixture(
+        connection,
+        tmp_path,
+        (19609020, "Archive League", "England"),
+        ((19609021, "Archive Home"), (19609022, "Archive Away")),
+        19609023,
+        kickoff=OPERATIONAL_KICKOFF,
+        round_name="Regular Season - 12",
+    )
+    _scope(connection, fixture)
+    assert connection.execute(
+        """SELECT count(*) FROM football.product_provider_fixture_observations
+             WHERE canonical_fixture_id=%s""",
+        (fixture,),
+    ).fetchone() == (0,)
+    kickoff = OPERATIONAL_KICKOFF
+    if block == "kickoff":
+        kickoff += timedelta(minutes=5)
+    if block == "team":
+        connection.execute(
+            """UPDATE football.team_provider_mappings
+               SET valid_to=clock_timestamp() WHERE team_id=%s""",
+            (home,),
+        )
+    if block == "season":
+        new_season = UUID(int=19609024)
+        connection.execute(
+            "INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s)",
+            (new_season, competition),
+        )
+        connection.execute(
+            "UPDATE football.matches SET season_id=%s WHERE id=%s", (new_season, fixture)
+        )
+    if block == "category":
+        connection.execute(
+            "UPDATE football.official_source_scopes SET competition_type='LEAGUE'"
+            " WHERE publisher_code='example_fa'"
+        )
+    if block == "bounds":
+        connection.execute(
+            """UPDATE football.seasons SET start_date='2026-10-10'
+                 WHERE id=(SELECT season_id FROM football.matches WHERE id=%s)""",
+            (fixture,),
+        )
+    official = _feed((kickoff, "Archive Home", "Archive Away", 3, 1))
+    summary = _sync(connection, tmp_path, official)["official_results"]
+    if block:
+        assert summary["outcomes"] == {"HELD": 1}
+        assert _state(connection, fixture)[:3] == ("SCHEDULED", None, None)
+        return
+    assert summary["outcomes"] == {"RECOVER": 1} and summary["applied"] == 1
+    assert _state(connection, fixture) == ("FINISHED", 3, 1, 3, 1, "official_example_fa", 1)
+    proof = connection.execute(
+        """SELECT d.evidence FROM football.official_result_applications a
+             JOIN football.official_result_decisions d USING (decision_id)
+            WHERE a.fixture_id=%s""",
+        (fixture,),
+    ).fetchone()
+    assert proof and len(proof[0]["corroborating_schedule_sha256"]) == 64
+    assert _sync(connection, tmp_path, official)["official_results"]["applied"] == 0
 
 
 def test_native_admission_is_scoped_and_idempotent(
