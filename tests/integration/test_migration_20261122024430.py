@@ -7,9 +7,10 @@ settlement revisions run.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -23,7 +24,7 @@ from football.product.external_source_http import Page
 from psycopg import Connection
 
 from tests.integration.test_external_prediction_recovery import report_database, settle
-from tests.integration.test_live_context import FIXTURE, KICKOFF
+from tests.integration.test_live_context import FIXTURE, KICKOFF, OBSERVED, PROVIDER, SNAPSHOT
 from tests.integration.test_operational_provider_sync import (
     _finished_with_history,
     connection,
@@ -33,7 +34,7 @@ from tests.integration.test_public_reports import PREDICTION
 
 __all__ = ["connection", "report_database"]
 
-DAY = "09/10/2026"
+OPERATIONAL_KICKOFF = datetime(2026, 10, 9, 18, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -58,21 +59,31 @@ def _scope(connection: Connection[Any], fixture_id: UUID, *, code: str = "exampl
         """INSERT INTO football.official_source_scopes
            (publisher_code,scope_code,name,url,status,reason_code,reason,evidence_urls,origin,
             adapter,source_competition_code,score_basis,competition_id,schedule_interval_hours)
-           VALUES (%s,'league','Example League','https://example-fa.org/results.csv','ENABLED',
+           VALUES (%s,'league','Example League','https://example-fa.org/results.json','ENABLED',
                    'AUTO_ADMITTED','Admitted','{https://example-fa.org/about}','ADMIN',
-                   'FOOTBALL_DATA_CSV','X1','REGULATION_90',%s,24)""",
+                   'STRUCTURED_MATCH_DATA','X1','REGULATION_90',%s,24)""",
         (code, competition[0]),
     )
 
 
-def _csv(*rows: tuple[str, str, str, int, int]) -> bytes:
-    lines = ["Div,Date,HomeTeam,AwayTeam,FTHG,FTAG"]
-    lines += [f"X1,{day},{home},{away},{h},{a}" for day, home, away, h, a in rows]
-    return ("\n".join(lines) + "\n").encode()
+def _feed(*rows: tuple[datetime, str, str, int, int], omit_native: bool = False) -> bytes:
+    return json.dumps(
+        [
+            {
+                **({} if omit_native else {"id": str(index)}),
+                "kickoff": kickoff.isoformat(),
+                "homeTeam": home,
+                "awayTeam": away,
+                "status": "FINISHED",
+                "score": {"regular": {"home": h, "away": a}},
+            }
+            for index, (kickoff, home, away, h, a) in enumerate(rows, start=1)
+        ]
+    ).encode()
 
 
 def _reader(raw: bytes) -> Callable[[str], Callable[[str], Page]]:
-    return lambda _base: lambda url: Page(url, "text/csv", raw.decode(), len(raw), 1, raw)
+    return lambda _base: lambda url: Page(url, "application/json", raw.decode(), len(raw), 1, raw)
 
 
 def _sync(connection: Connection[Any], tmp_path: Path, raw: bytes) -> dict[str, Any]:
@@ -124,7 +135,7 @@ def test_official_revision_corrects_history_and_stale_secondaries_cannot_reverse
     before = connection.execute("SELECT clock_timestamp()").fetchone()
     assert decisions_before is not None and before is not None
     _scope(connection, fixture_id)
-    official = _csv((DAY, "Operational Home", "Operational Away", 3, 1))
+    official = _feed((OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 3, 1))
 
     summary = _sync(connection, tmp_path, official)
     assert summary["official_results"]["outcomes"] == {"CORRECT": 1}
@@ -186,7 +197,11 @@ def test_official_final_recovers_a_missing_result(
     # A live 1-0 that never received its final.
     assert _state(connection, fixture_id)[0] == "LIVE"
     _scope(connection, fixture_id)
-    summary = _sync(connection, tmp_path, _csv((DAY, "Operational Home", "Operational Away", 1, 0)))
+    summary = _sync(
+        connection,
+        tmp_path,
+        _feed((OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 1, 0)),
+    )
     assert summary["official_results"]["outcomes"] == {"RECOVER": 1}
     status, home, away, history_home, history_away, provider, applied = _state(
         connection, fixture_id
@@ -207,9 +222,9 @@ def test_gated_holds_and_unknown_teams_never_change_canonical_results(
 ) -> None:
     _sync_object, fixture_id, *_rest = _finished_with_history(connection, tmp_path)
     _scope(connection, fixture_id)
-    official = _csv(
-        (DAY, "Operational Home", "Operational Away", 3, 1),
-        (DAY, "Somebody", "Operational Away", 0, 0),
+    official = _feed(
+        (OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 3, 1),
+        (OPERATIONAL_KICKOFF, "Somebody", "Operational Away", 0, 0),
     )
     planned = _sync(connection, tmp_path, official)
     assert planned["official_results"]["canonical_writes"] == "PLANNED"
@@ -263,8 +278,24 @@ def test_official_correction_revises_external_settlement_once(
     with psycopg.connect(report_database) as c:
         assert settle(c, limit=1) == 1
         _scope(c, FIXTURE)
+        c.execute(
+            """INSERT INTO football.match_provider_mappings
+              (match_id,provider_id,provider_match_id,first_seen_at,last_seen_at,mapping_method,
+               mapping_confidence,source_snapshot_id)
+            VALUES (%s,%s,'independent-schedule',%s,%s,'explicit_crosswalk',1,%s)""",
+            (FIXTURE, PROVIDER, OBSERVED, OBSERVED, SNAPSHOT),
+        )
+        c.execute(
+            """INSERT INTO football.product_provider_fixture_observations
+              (semantic_sha256,provider_code,provider_match_id,provider_competition_id,
+               canonical_fixture_id,source_snapshot_id,kickoff_at,canonical_status,
+               provider_home_team_id,provider_away_team_id,observed_at,stale_after,last_fetched_at)
+            VALUES (%s,'live_context_test','independent-schedule','test',%s,%s,%s,
+                    'SCHEDULED','home','away',clock_timestamp(),clock_timestamp(),clock_timestamp())""",
+            ("a" * 64, FIXTURE, SNAPSHOT, KICKOFF),
+        )
         c.commit()
-        official = _csv((KICKOFF.strftime("%d/%m/%Y"), "Home", "Away", 0, 1))
+        official = _feed((KICKOFF, "Home", "Away", 0, 1))
         summary = _sync(c, tmp_path, official)
         c.commit()
         assert summary["official_results"]["outcomes"] == {"CORRECT": 1}
@@ -334,7 +365,7 @@ def test_a_name_shared_with_a_provisional_duplicate_is_identified_by_its_one_fix
     # "Operational Home" now names two teams: the verified one and a provisional
     # duplicate that plays on another date. The one fixture on the official date decides.
     _duplicate_team_fixture(connection, fixture_id, 1, day_offset=30)
-    official = _csv((DAY, "Operational Home", "Operational Away", 2, 1))
+    official = _feed((OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 2, 1))
     summary = _sync(connection, tmp_path, official)
     assert summary["official_results"]["outcomes"] == {"CONFIRMED": 1}
     decided = connection.execute(
@@ -344,6 +375,143 @@ def test_a_name_shared_with_a_provisional_duplicate_is_identified_by_its_one_fix
 
     # A second fixture of the same match on that date (a split duplicate) stays ambiguous.
     _duplicate_team_fixture(connection, fixture_id, 2, day_offset=0)
-    summary = _sync(connection, tmp_path, _csv((DAY, "Operational Home", "Operational Away", 2, 2)))
+    summary = _sync(
+        connection,
+        tmp_path,
+        _feed((OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 2, 2)),
+    )
     assert summary["official_results"]["outcomes"] == {"AMBIGUOUS": 1}
     assert _state(connection, fixture_id)[:3] == ("FINISHED", 2, 1)
+
+
+@pytest.mark.parametrize("missing_native", [False, True])
+def test_uncorroborated_native_identity_holds_the_fixture(
+    connection: Connection[Any], tmp_path: Path, writes_allowed: None, missing_native: bool
+) -> None:
+    _sync_object, fixture_id, *_rest = _finished_with_history(connection, tmp_path)
+    _scope(connection, fixture_id)
+    kickoff = OPERATIONAL_KICKOFF if missing_native else OPERATIONAL_KICKOFF + timedelta(hours=1)
+    official = _feed(
+        (kickoff, "Operational Home", "Operational Away", 3, 1), omit_native=missing_native
+    )
+    summary = _sync(connection, tmp_path, official)["official_results"]
+
+    assert summary["outcomes"] == {"HELD": 1}
+    assert summary["applied"] == 0
+    assert _state(connection, fixture_id) == ("FINISHED", 2, 1, 2, 1, "pitchapi", 0)
+
+
+def test_native_admission_is_scoped_and_idempotent(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    _sync_object, fixture_id, *_rest = _finished_with_history(connection, tmp_path)
+    _scope(connection, fixture_id)
+    result = _sync(
+        connection,
+        tmp_path,
+        _feed((OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 3, 1)),
+    )
+    snapshot_id = result["official_results"]["snapshot_id"]
+    with pytest.raises(ValueError, match="requested native ID"):
+        registry.reconcile_results(
+            connection,
+            "example_fa",
+            "league",
+            tmp_path,
+            snapshot_id=snapshot_id,
+            target=(fixture_id, "other"),
+            admit_only=True,
+        )
+    for count in (1, 0):
+        summary = registry.reconcile_results(
+            connection,
+            "example_fa",
+            "league",
+            tmp_path,
+            snapshot_id=snapshot_id,
+            target=(fixture_id, "1"),
+            admit_only=True,
+        )
+        assert summary["admitted"] == count
+        assert summary["applied"] == 0
+    assert _state(connection, fixture_id) == ("FINISHED", 2, 1, 2, 1, "pitchapi", 0)
+    assert connection.execute(
+        """SELECT m.match_id,m.provider_match_id,d.disposition
+             FROM football.match_provider_mappings m
+             JOIN football.providers p ON p.id=m.provider_id
+             JOIN football.product_provider_mapping_decisions d
+              ON (d.provider_code,d.provider_match_id)=(p.code,m.provider_match_id)
+            WHERE p.code='official_example_fa'"""
+    ).fetchall() == [(fixture_id, "league:1", "AUTO_ACCEPTED")]
+
+
+def test_new_fetch_without_verified_revision_cannot_replace_official_final(
+    connection: Connection[Any], tmp_path: Path, writes_allowed: None
+) -> None:
+    _sync_object, fixture_id, *_rest = _finished_with_history(connection, tmp_path)
+    _scope(connection, fixture_id)
+    final = _feed((OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 3, 1))
+    assert _sync(connection, tmp_path, final)["official_results"]["applied"] == 1
+    contradictory = _feed((OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 2, 1))
+    for _ in range(2):
+        summary = _sync(connection, tmp_path, contradictory)["official_results"]
+        assert summary["outcomes"] == {"HELD": 1}
+        assert summary["applied"] == 0
+    assert _state(connection, fixture_id) == ("FINISHED", 3, 1, 3, 1, "official_example_fa", 1)
+
+
+def test_scoped_old_replay_cannot_replace_a_newer_confirmed_official_final(
+    connection: Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _sync_object, fixture_id, *_rest = _finished_with_history(connection, tmp_path)
+    _scope(connection, fixture_id)
+    outdated = _feed((OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 1, 1))
+    older = _sync(connection, tmp_path, outdated)["official_results"]["snapshot_id"]
+    confirmed = _feed((OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 2, 1))
+    assert _sync(connection, tmp_path, confirmed)["official_results"]["outcomes"] == {
+        "CONFIRMED": 1
+    }
+    monkeypatch.setattr(
+        registry, "canonical_writes", lambda: {"status": "ALLOWED", "reason": "test"}
+    )
+    replay = registry.reconcile_results(
+        connection,
+        "example_fa",
+        "league",
+        tmp_path,
+        snapshot_id=older,
+    )
+    assert replay["outcomes"] == {"STALE": 1}
+    assert replay["applied"] == 0
+    assert _state(connection, fixture_id) == ("FINISHED", 2, 1, 2, 1, "pitchapi", 0)
+
+
+def test_correction_in_previous_season_keeps_current_standings(
+    connection: Connection[Any], tmp_path: Path, writes_allowed: None
+) -> None:
+    _sync_object, fixture_id, *_rest = _finished_with_history(connection, tmp_path)
+    _scope(connection, fixture_id)
+    connection.execute(
+        """UPDATE football.product_competitions SET season_label='2027'
+            WHERE competition_id=(
+                SELECT competition_id FROM football.product_fixtures WHERE fixture_id=%s)""",
+        (fixture_id,),
+    )
+    connection.execute(
+        """INSERT INTO football.product_standings
+             (competition_id,team_id,position,played,won,drawn,lost,goals_for,goals_against,
+              goal_difference,points,source_provider_code,updated_at)
+           SELECT competition_id,home_team_id,1,2,2,0,0,4,1,3,6,
+                  'matchforge_results',clock_timestamp()
+             FROM football.product_fixtures WHERE fixture_id=%s""",
+        (fixture_id,),
+    )
+    official = _feed((OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 3, 1))
+
+    assert _sync(connection, tmp_path, official)["official_results"]["applied"] == 1
+    assert _state(connection, fixture_id) == ("FINISHED", 3, 1, 3, 1, "official_example_fa", 1)
+    assert connection.execute(
+        """SELECT played,points FROM football.product_standings WHERE competition_id=(
+               SELECT competition_id FROM football.product_fixtures WHERE fixture_id=%s)""",
+        (fixture_id,),
+    ).fetchall() == [(2, 6)]

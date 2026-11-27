@@ -3,13 +3,9 @@
 An admitted official scope's retained snapshot is re-parsed and each final result
 is reconciled with MatchForge's canonical fixture:
 
-* Identity: the scope's mapped competition, the official date (one day either
-  side, since a date-only kickoff is a local date), and both teams named exactly
-  as MatchForge, a provider or a team alias already names them, in the same
-  orientation. A name may belong to several teams (provisional duplicates); the
-  one fixture between the named sides on that date identifies the match. Two
-  candidate fixtures or a reversed orientation is AMBIGUOUS; nothing matching is
-  UNMATCHED. No similarity matching.
+* Identity: names and dates locate candidates. Writes require one verified canonical
+  fixture, the organizer-native ID and an exact kickoff independently corroborated
+  by a retained observation with an admitted fixture mapping.
 * Outcome: RECOVER (no canonical final yet), CORRECT (a different final, or the
   same score with an unknown basis), CONFIRMED, STALE (a later official revision
   is already in force), HELD (a review case holds it), BASIS_MISMATCH (extra time
@@ -37,7 +33,7 @@ from __future__ import annotations
 import hashlib
 from collections import defaultdict
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
@@ -216,27 +212,85 @@ def identify(
     # named sides on that date is the match, whichever of the name's teams it uses.
     # Two such fixtures (a split, duplicated match) stay ambiguous.
     found = _candidates(connection, competition_id, result, home, away)
-    if len(found) == 1:
-        return found[0]
-    if len(found) > 1:
-        return Decision(
-            "AMBIGUOUS",
-            None,
-            f"{len(found)} MatchForge fixtures match the date and teams",
-            evidence=teams | {"candidates": [str(item) for item in found]},
-        )
     reversed_ = _candidates(connection, competition_id, result, away, home)
-    if reversed_:
+    if len(found) == 1 and not reversed_:
+        return found[0]
+    if found or reversed_:
+        candidates = sorted(set(found + reversed_))
         return Decision(
             "AMBIGUOUS",
             None,
-            "MatchForge has this pairing with home and away reversed",
-            evidence=teams | {"candidates": [str(item) for item in reversed_]},
+            "Multiple candidate fixtures or a reversed home and away pairing",
+            evidence=teams | {"candidates": [str(item) for item in candidates]},
         )
     return Decision("UNMATCHED", None, f"No MatchForge fixture on {result.day}", evidence=teams)
 
 
-def _hold(connection: Connection[Any], fixture_id: UUID, goals: tuple[int, int]) -> str | None:
+def _native_key(scope: dict[str, Any], result: OfficialResult) -> str:
+    # Some organizers reuse native fixture IDs across competition resources.
+    return f"{scope['scope_code']}:{result.native_id}"
+
+
+def identity_evidence(
+    connection: Connection[Any],
+    scope: dict[str, Any],
+    fixture_id: UUID,
+    result: OfficialResult,
+) -> dict[str, Any] | None:
+    """Require independently mapped schedule evidence before binding an official ID."""
+    if not result.native_id or result.precision != "EXACT":
+        return None
+    row = connection.execute(
+        """SELECT f.competition_id, match.season_id, m.id, o.observation_id,
+                  o.source_snapshot_id, p.code
+             FROM football.product_fixtures f
+             JOIN football.matches match ON match.id=f.fixture_id
+             JOIN football.match_provider_mappings m ON m.match_id=f.fixture_id
+             JOIN football.providers p ON p.id=m.provider_id
+             JOIN football.product_provider_fixture_observations o
+               ON (o.canonical_fixture_id,o.provider_code,o.provider_match_id)
+                 =(m.match_id,p.code,m.provider_match_id)
+             JOIN football.source_snapshots source ON source.id=o.source_snapshot_id
+            WHERE f.fixture_id=%(fixture)s AND f.competition_id=%(competition)s
+              AND f.identity_status='VERIFIED' AND f.kickoff_at=%(kickoff)s
+              AND match.competition_id=f.competition_id
+              AND m.valid_to IS NULL AND m.mapping_confidence=1
+              AND (m.valid_from IS NULL OR m.valid_from<=statement_timestamp())
+              AND m.mapping_method IN ('explicit_crosswalk','manual')
+              AND left(p.code,9)<>'official_'
+              AND o.kickoff_at=f.kickoff_at AND o.observed_at<=statement_timestamp()
+              AND o.provider_home_team_id IS NOT NULL AND o.provider_away_team_id IS NOT NULL
+              AND source.provider_id=p.id AND source.status='validated'
+              AND NOT EXISTS (
+                  SELECT 1 FROM football.match_provider_mappings other
+                  JOIN football.providers op ON op.id=other.provider_id
+                  WHERE op.code=%(publisher)s AND other.provider_match_id=%(native)s
+                    AND (other.valid_to IS NOT NULL OR other.match_id<>f.fixture_id))
+            ORDER BY p.code,o.observed_at DESC,o.observation_id LIMIT 1""",
+        {
+            "fixture": fixture_id,
+            "competition": scope["competition_id"],
+            "kickoff": result.kickoff_at,
+            "publisher": f"official_{scope['publisher_code']}"[:63],
+            "native": _native_key(scope, result),
+        },
+    ).fetchone()
+    if row is None:
+        return None
+    competition, season, mapping, observation, snapshot, provider = row
+    return {
+        "competition_id": str(competition),
+        "season_id": str(season),
+        "native_id": result.native_id,
+        "kickoff_at": result.kickoff_at.isoformat(),
+        "corroborating_provider": provider,
+        "corroborating_mapping_id": str(mapping),
+        "corroborating_observation_id": str(observation),
+        "corroborating_snapshot_id": str(snapshot),
+    }
+
+
+def _hold(connection: Connection[Any], fixture_id: UUID, result: OfficialResult) -> str | None:
     """Why a review case holds this fixture's official result, if it does.
 
     The latest owner decision governs: an approval holds unless it approved this
@@ -244,6 +298,7 @@ def _hold(connection: Connection[Any], fixture_id: UUID, goals: tuple[int, int])
     anyone but this writer after that decision holds until it is decided.
     Detected provider disagreement alone never holds.
     """
+    result_review.lock_case(connection, fixture_id)
     row = connection.execute(
         """SELECT s.decision_action, s.approved,
                   EXISTS (SELECT 1 FROM football.product_result_review_revisions r
@@ -258,8 +313,10 @@ def _hold(connection: Connection[Any], fixture_id: UUID, goals: tuple[int, int])
     action, approved, registered = row
     if action == "APPROVE":
         value = (int(approved["home"]), int(approved["away"])) if approved else None
-        if value != goals:
-            return f"An approved review value {value} differs"
+        if value != (result.home_goals, result.away_goals) or (
+            approved and approved.get("score_basis") != result.score_basis
+        ):
+            return f"An approved review value or score basis {value} differs"
     elif action in {"BLOCK", "DEFER", "REQUEST_EVIDENCE"}:
         return f"The review decision is {action}"
     if registered:
@@ -271,7 +328,6 @@ def decide(
     connection: Connection[Any],
     fixture_id: UUID,
     result: OfficialResult,
-    acquired_at: datetime,
     now: datetime,
 ) -> Decision:
     status, home, away, basis, kickoff = connection.execute(
@@ -281,16 +337,6 @@ def decide(
     ).fetchone() or (None, None, None, None, None)
     canonical = (status, home, away, basis)
     goals = (result.home_goals, result.away_goals)
-    later = connection.execute(
-        """SELECT a.home_score, a.away_score FROM football.official_result_applications a
-            WHERE a.fixture_id=%s AND a.official_acquired_at > %s
-              AND (a.home_score, a.away_score) <> (%s, %s) LIMIT 1""",
-        (fixture_id, acquired_at, *goals),
-    ).fetchone()
-    if later is not None:
-        return Decision(
-            "STALE", fixture_id, f"A later official revision {later} is in force", canonical
-        )
     if result.score_basis != "REGULATION_90" or basis in {"EXTRA_TIME", "PENALTY_SHOOTOUT"}:
         if (home, away, basis) == (*goals, result.score_basis):
             return Decision(
@@ -308,7 +354,7 @@ def decide(
         )
     if status == "FINISHED" and (home, away) == goals and basis == "REGULATION_90":
         return Decision("CONFIRMED", fixture_id, "Official and MatchForge results agree", canonical)
-    if held := _hold(connection, fixture_id, goals):
+    if held := _hold(connection, fixture_id, result):
         return Decision("HELD", fixture_id, held, canonical)
     if status in _OPEN or home is None:
         if kickoff is None or kickoff > now - SETTLE_AFTER:
@@ -421,6 +467,61 @@ def _source_snapshot(
     return snapshot_id
 
 
+def _admit_identity(
+    connection: Connection[Any],
+    scope: dict[str, Any],
+    snapshot: dict[str, Any],
+    result: OfficialResult,
+    fixture_id: UUID,
+    evidence: dict[str, Any],
+) -> bool:
+    """Record the prospective crosswalk in the existing mapping and evidence stores."""
+    provider = f"official_{scope['publisher_code']}"[:63]
+    native = _native_key(scope, result)
+    source = _source_snapshot(connection, scope, snapshot)
+    inserted = connection.execute(
+        """INSERT INTO football.match_provider_mappings
+               (match_id,provider_id,provider_match_id,valid_from,first_seen_at,last_seen_at,
+                mapping_method,mapping_confidence,source_snapshot_id)
+           SELECT %s,p.id,%s,statement_timestamp(),%s,%s,'explicit_crosswalk',1,%s
+             FROM football.providers p WHERE p.code=%s
+           ON CONFLICT DO NOTHING RETURNING id""",
+        (fixture_id, native, snapshot["acquired_at"], snapshot["acquired_at"], source, provider),
+    ).fetchone()
+    if inserted is None:
+        current = connection.execute(
+            """SELECT m.match_id FROM football.match_provider_mappings m
+                 JOIN football.providers p ON p.id=m.provider_id
+                WHERE p.code=%s AND m.provider_match_id=%s AND m.valid_to IS NULL
+                  AND m.valid_from<=statement_timestamp()""",
+            (provider, native),
+        ).fetchone()
+        if current != (fixture_id,):
+            raise ValueError("Official fixture crosswalk changed during admission")
+        return False
+    proof = evidence | {
+        "official_snapshot_id": str(snapshot["snapshot_id"]),
+        "official_snapshot_sha256": snapshot["sha256"],
+    }
+    connection.execute(
+        """INSERT INTO football.product_provider_mapping_decisions
+               (semantic_sha256,provider_code,provider_match_id,candidate_fixture_id,
+                disposition,reason,evidence,source_snapshot_id,observed_at)
+           VALUES (%s,%s,%s,%s,'AUTO_ACCEPTED',
+                   'official native fixture corroborated by retained schedule',%s,%s,%s)""",
+        (
+            sha256_json([provider, native, str(fixture_id), proof]),
+            provider,
+            native,
+            fixture_id,
+            Jsonb(proof),
+            source,
+            snapshot["acquired_at"],
+        ),
+    )
+    return True
+
+
 def _observe(
     connection: Connection[Any],
     scope: dict[str, Any],
@@ -452,7 +553,7 @@ def _observe(
         (
             semantic,
             provider,
-            result.native_id or result.key,
+            _native_key(scope, result),
             scope["scope_code"],
             fixture_id,
             source_snapshot,
@@ -512,24 +613,33 @@ def _apply_history(
 
 def _apply_standings(connection: Connection[Any], fixture_id: UUID) -> int:
     row = connection.execute(
-        """SELECT f.competition_id, m.season_id FROM football.product_fixtures f
-             JOIN football.matches m ON m.id=f.fixture_id WHERE f.fixture_id=%s""",
+        """SELECT f.competition_id,m.season_id,c.season_label FROM football.product_fixtures f
+             JOIN football.matches m ON m.id=f.fixture_id
+             JOIN football.product_competitions c ON c.competition_id=f.competition_id
+            WHERE f.fixture_id=%s AND c.competition_type='LEAGUE'""",
         (fixture_id,),
     ).fetchone()
     if row is None:
+        return 0
+    competition, season, season_label = row
+    # The serving table has one season per competition. An older result still
+    # updates history but must never republish an older league table.
+    if (
+        not season_label.isdecimal()
+        or stable_id("season", competition, int(season_label)) != season
+    ):
         return 0
     sources = {
         source
         for (source,) in connection.execute(
             "SELECT DISTINCT source_provider_code FROM football.product_standings "
             "WHERE competition_id=%s",
-            (row[0],),
+            (competition,),
         )
     }
-    # Imported standings stay as published; only a derived table follows results.
-    if sources != {DERIVED}:
+    if sources - {DERIVED}:
         return 0
-    return calculate_standings(connection, row[0], row[1], datetime.now(UTC))
+    return calculate_standings(connection, competition, season, datetime.now(UTC))
 
 
 def apply(
@@ -547,11 +657,9 @@ def apply(
         "SELECT 1 FROM football.official_result_applications WHERE decision_id=%s", (decision_id,)
     ).fetchone():
         return False
-    acquire_locks(connection, (IDENTITY_ADMISSION_LOCK,))
     connection.execute("SELECT set_config('matchforge.official_result_writer','on',true)")
     provider = f"official_{scope['publisher_code']}"[:63]
     source = _source_snapshot(connection, scope, snapshot)
-    _observe(connection, scope, snapshot, source, fixture_id, result)
     status, home, away, basis = decision.canonical
     updated = connection.execute(
         """UPDATE football.product_fixtures
@@ -564,6 +672,7 @@ def apply(
     if not updated:
         connection.execute("SELECT set_config('matchforge.official_result_writer','',true)")
         return False
+    _observe(connection, scope, snapshot, source, fixture_id, result)
     history = _apply_history(connection, fixture_id, result, provider, source)
     standings = _apply_standings(connection, fixture_id)
     connection.execute(
@@ -604,7 +713,12 @@ def _review(
     decision: Decision,
 ) -> int:
     """Register the official result as evidence on each fixture a reviewer must decide."""
-    conflict = _REVIEW_CONFLICT.get(decision.outcome)
+    proof = decision.evidence or {}
+    unverified_identity = bool(proof.get("identity_unverified"))
+    unverified_final = unverified_identity or bool(proof.get("revision_unverified"))
+    conflict = (
+        "IDENTITY_UNVERIFIED" if unverified_identity else _REVIEW_CONFLICT.get(decision.outcome)
+    )
     if conflict is None or (
         decision.outcome == "NOT_APPLICABLE" and decision.canonical[0] in _OPEN
     ):
@@ -626,7 +740,9 @@ def _review(
                 "home": result.home_goals,
                 "away": result.away_goals,
                 "score_basis": result.score_basis,
-                "finality": "FINAL",
+                "finality": "UNKNOWN"
+                if unverified_final or decision.outcome == "AMBIGUOUS"
+                else "FINAL",
                 "note": "As published by the organizer in its results; appeals are not checked.",
                 "citations": [
                     {
@@ -664,6 +780,60 @@ def _snapshot(
         ).fetchone()
 
 
+_SCOPE_FIELDS = (
+    "status",
+    "competition_id",
+    "score_basis",
+    "url",
+    "adapter",
+    "kickoff_timezone",
+    "extraction",
+    "season_label",
+)
+
+
+def _require_current_scope(connection: Connection[Any], scope: dict[str, Any]) -> None:
+    current = connection.execute(
+        """SELECT status,competition_id,score_basis,url,adapter,kickoff_timezone,extraction,
+                  season_label
+             FROM football.official_source_scopes
+            WHERE publisher_code=%s AND scope_code=%s FOR SHARE""",
+        (scope["publisher_code"], scope["scope_code"]),
+    ).fetchone()
+    if scope["status"] != "ENABLED" or current != tuple(scope.get(key) for key in _SCOPE_FIELDS):
+        raise ValueError("Official source scope is disabled or changed since extraction")
+
+
+def _requested_result(results: list[OfficialResult], native_id: str) -> OfficialResult:
+    matching = [result for result in results if result.native_id == native_id]
+    if len(matching) != 1:
+        raise ValueError("Expected exactly one official final for the requested native ID")
+    return matching[0]
+
+
+def _checked_target(identified: Decision | UUID, target: tuple[UUID, str] | None) -> None:
+    if target is not None and identified != target[0]:
+        raise ValueError("Official result does not uniquely identify the requested fixture")
+
+
+def _record_scoped_admission(
+    connection: Connection[Any],
+    scope: dict[str, Any],
+    snapshot: dict[str, Any],
+    result: OfficialResult,
+    names: dict[str, set[UUID]],
+    target: tuple[UUID, str],
+) -> bool:
+    with connection.transaction():
+        _require_current_scope(connection, scope)
+        acquire_locks(connection, (IDENTITY_ADMISSION_LOCK,))
+        _checked_target(identify(connection, scope["competition_id"], result, names), target)
+        evidence = identity_evidence(connection, scope, target[0], result)
+        if evidence is None:
+            raise ValueError("An exact, verified native fixture crosswalk is required")
+        return _admit_identity(connection, scope, snapshot, result, target[0], evidence)
+
+
 def reconcile_scope(
     connection: Connection[Any],
     scope: dict[str, Any],
@@ -673,13 +843,21 @@ def reconcile_scope(
     allowed: bool,
     now: datetime | None = None,
     snapshot_id: str | None = None,
+    target: tuple[UUID, str] | None = None,
+    admit_only: bool = False,
 ) -> dict[str, Any]:
     """Reconcile one official snapshot (the latest by default); apply RECOVER/CORRECT if allowed.
 
     ``parse`` returns the observations and the extraction ID for retained bytes.
     Each official result is decided and applied in its own transaction.
     """
-    summary: dict[str, Any] = {"applied": 0, "decisions": 0, "replayed": 0, "reviews": 0}
+    summary: dict[str, Any] = {
+        "applied": 0,
+        "admitted": 0,
+        "decisions": 0,
+        "replayed": 0,
+        "reviews": 0,
+    }
     outcomes: dict[str, int] = defaultdict(int)
     if scope.get("competition_id") is None or scope.get("score_basis") is None:
         return summary | {"skipped": "The scope has no mapped competition and score basis"}
@@ -692,24 +870,140 @@ def reconcile_scope(
     observations, extraction_id = parse(raw, snapshot)
     names = team_names(connection, scope["competition_id"])
     moment = now or datetime.now(UTC)
-    for result in official_results(observations):
+    results = official_results(observations)
+    if target is not None:
+        result = _requested_result(results, target[1])
+        if admit_only:
+            summary["admitted"] = int(
+                _record_scoped_admission(connection, scope, snapshot, result, names, target)
+            )
+            return summary
+        results = [result]
+    for result in results:
         with connection.transaction():
+            if allowed:
+                _require_current_scope(connection, scope)
+                acquire_locks(connection, (IDENTITY_ADMISSION_LOCK,))
             identified = identify(connection, scope["competition_id"], result, names)
-            if isinstance(identified, Decision):
-                decision = identified
-            else:
-                decision = decide(connection, identified, result, snapshot["acquired_at"], moment)
-            decision_id, new = _record(connection, scope, snapshot, extraction_id, result, decision)
+            _checked_target(identified, target)
+            decision = (
+                identified
+                if isinstance(identified, Decision)
+                else _decide_with_identity(connection, scope, snapshot, identified, result, moment)
+            )
             outcomes[decision.outcome] += 1
-            summary["decisions" if new else "replayed"] += 1
-            if new:
-                summary["reviews"] += _review(connection, scope, snapshot, result, decision)
-            if allowed and decision.outcome in APPLY:
-                summary["applied"] += int(
-                    apply(connection, decision_id, scope, snapshot, result, decision)
-                )
+            _reconcile_decision(
+                connection, scope, snapshot, extraction_id, result, decision, allowed, summary
+            )
     return summary | {
         "outcomes": dict(outcomes),
         "snapshot_id": str(snapshot["snapshot_id"]),
         "canonical_writes": "APPLIED" if allowed else "PLANNED",
     }
+
+
+def _reconcile_decision(
+    connection: Connection[Any],
+    scope: dict[str, Any],
+    snapshot: dict[str, Any],
+    extraction_id: str,
+    result: OfficialResult,
+    decision: Decision,
+    allowed: bool,
+    summary: dict[str, Any],
+) -> None:
+    decision_id, new = _record(connection, scope, snapshot, extraction_id, result, decision)
+    summary["decisions" if new else "replayed"] += 1
+    if new:
+        summary["reviews"] += _review(connection, scope, snapshot, result, decision)
+    if allowed and decision.outcome in APPLY:
+        assert decision.fixture_id is not None and decision.evidence is not None
+        summary["admitted"] += int(
+            _admit_identity(
+                connection, scope, snapshot, result, decision.fixture_id, decision.evidence
+            )
+        )
+        summary["applied"] += int(apply(connection, decision_id, scope, snapshot, result, decision))
+
+
+def _approved_snapshot(
+    connection: Connection[Any], fixture_id: UUID, result: OfficialResult, digest: str
+) -> bool:
+    row = connection.execute(
+        """SELECT 1 FROM football.product_result_review_status s
+            WHERE s.fixture_id=%s AND s.status='RESOLVED_VERIFIED'
+              AND (s.approved->>'home',s.approved->>'away',s.approved->>'score_basis')
+                =(%s,%s,%s)
+              AND EXISTS (
+                  SELECT 1 FROM football.product_result_review_revisions r
+                  CROSS JOIN LATERAL jsonb_array_elements(r.evidence->'claims') claim
+                  CROSS JOIN LATERAL jsonb_array_elements(claim->'citations') citation
+                  WHERE r.case_id=s.case_id AND r.origin='REGISTERED'
+                    AND r.recorded_at<=s.decided_at AND claim->>'claim_id'=s.approved->>'claim_id'
+                    AND (claim->>'home',claim->>'away',claim->>'score_basis')
+                       = (s.approved->>'home',s.approved->>'away',s.approved->>'score_basis')
+                    AND claim->>'authority'='OFFICIAL' AND claim->>'finality'='FINAL'
+                    AND citation->>'sha256'=%s)""",
+        (fixture_id, str(result.home_goals), str(result.away_goals), result.score_basis, digest),
+    ).fetchone()
+    return row is not None
+
+
+def _revision_conflict(
+    connection: Connection[Any],
+    decision: Decision,
+    snapshot: dict[str, Any],
+    result: OfficialResult,
+) -> Decision:
+    """Acquisition time can order replays, but cannot establish organizer supersession."""
+    prior = connection.execute(
+        """SELECT home,away,acquired_at FROM (
+             SELECT home_score AS home,away_score AS away,official_acquired_at AS acquired_at
+               FROM football.official_result_applications WHERE fixture_id=%(fixture)s
+             UNION ALL
+             SELECT d.official_home,d.official_away,s.acquired_at
+               FROM football.official_result_decisions d
+               JOIN football.official_source_snapshots s USING(snapshot_id)
+              WHERE d.fixture_id=%(fixture)s AND d.outcome='CONFIRMED'
+                AND d.score_basis='REGULATION_90' AND d.evidence ? 'corroborating_mapping_id'
+           ) verified ORDER BY acquired_at DESC,home,away LIMIT 1""",
+        {"fixture": decision.fixture_id},
+    ).fetchone()
+    if prior is None or prior[:2] == (result.home_goals, result.away_goals):
+        return decision
+    if prior[2] >= snapshot["acquired_at"]:
+        return replace(
+            decision, outcome="STALE", reason="A newer verified official result is retained"
+        )
+    assert decision.fixture_id is not None
+    if _approved_snapshot(connection, decision.fixture_id, result, snapshot["sha256"]):
+        return decision
+    return replace(
+        decision,
+        outcome="HELD",
+        reason="The official score changed without evidence of supersession",
+        evidence=(decision.evidence or {}) | {"revision_unverified": True},
+    )
+
+
+def _decide_with_identity(
+    connection: Connection[Any],
+    scope: dict[str, Any],
+    snapshot: dict[str, Any],
+    fixture_id: UUID,
+    result: OfficialResult,
+    now: datetime,
+) -> Decision:
+    decision = decide(connection, fixture_id, result, now)
+    evidence = identity_evidence(connection, scope, fixture_id, result)
+    if evidence is None and decision.outcome in APPLY:
+        return replace(
+            decision,
+            outcome="HELD",
+            reason="An exact, verified native fixture crosswalk is required",
+            evidence={"identity_unverified": True},
+        )
+    qualified = replace(decision, evidence=evidence)
+    if decision.outcome in APPLY:
+        return _revision_conflict(connection, qualified, snapshot, result)
+    return qualified
