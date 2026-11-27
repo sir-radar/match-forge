@@ -668,13 +668,18 @@ metrics, so a failure in one never stops the others:
 
 The scheduled and date-scoped Soccerway backfill also checks verified, finished
 fixtures with exactly one active Soccerway binding. Recently finished matches
-receive a check ahead of archive results. The historical pass selects due
-fixtures across all dates, including fixtures that already have settled results.
-The existing backfill job counts page and detail requests against the same
-ceiling and honors the shared request cooldown. Rich detail checkpoints use
-`rich-match:` keys in the provider refresh state. An interrupted run can
-resume the current fixture without fetching completed detail feeds again. The
-existing result and one-time recovery ledgers retain their own checkpoints.
+receive a check ahead of archive results. Each schedule or results read that
+uses the request budget gives one due historical fixture a turn before the
+next route. The worker processes more of the same bounded batch when route
+work leaves budget. Both date ranges and Full History include settled fixtures.
+Page and detail requests share the existing ceiling and provider cooldown.
+
+Rich detail checkpoints use `rich-match:` keys in the provider refresh state.
+A fixture interrupted by the run budget gets priority when its checkpoint is
+due. It can reuse the verified match page and completed feed snapshots. A
+failed feed records its family and error and can reuse those snapshots on retry.
+An unadvertised feed uses no request. The existing result and one-time recovery
+ledgers retain their own checkpoints.
 
 The match page must agree with the retained native fixture ID, kickoff and
 ordered team IDs. It advertises statistics, lineups and player-statistic

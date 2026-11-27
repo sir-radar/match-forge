@@ -594,8 +594,18 @@ def _feed_rows(rows: list[tuple[str, str, str, datetime, int, int]]) -> str:
     return _feed(rows)
 
 
+@pytest.fixture
+def score_only_backfill(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These score-route fakes have no detail transport. Rich recovery has its
+    # own database test with a match page, all feed families and request limits.
+    monkeypatch.setattr(
+        "football.product.soccerway_recovery._read_rich_details",
+        lambda *_args, **_kwargs: None,
+    )
+
+
 def test_backfill_reads_archives_continuously_paces_itself_and_stops_on_throttling(
-    connection: psycopg.Connection[Any], tmp_path: Path
+    connection: psycopg.Connection[Any], tmp_path: Path, score_only_backfill: None
 ) -> None:
     from football.product.soccerway_recovery import archive_refresh, backfill_soccerway_history
 
@@ -734,7 +744,7 @@ def test_listing_day_outside_the_window_is_never_requested(
 
 
 def test_scoped_backfill_retains_full_evidence_and_only_writes_selected_utc_dates(
-    connection: psycopg.Connection[Any], tmp_path: Path
+    connection: psycopg.Connection[Any], tmp_path: Path, score_only_backfill: None
 ) -> None:
     from football.product.operational_support import SyncCounts
     from football.product.soccerway_recovery import _retain, _Run, backfill_soccerway_history

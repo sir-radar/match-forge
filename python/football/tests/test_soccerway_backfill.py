@@ -183,6 +183,53 @@ def test_due_schedule_gets_acquisition_budget_before_historical_routes(
     assert summary["ended"] == "REQUEST_BUDGET"
 
 
+@pytest.mark.parametrize("scoped", [False, True])
+def test_historical_details_get_a_turn_before_archive_exhausts_the_run(
+    monkeypatch: pytest.MonkeyPatch, scoped: bool
+) -> None:
+    attempted: list[str] = []
+    days = (date(2020, 1, 1), date(2020, 2, 1)) if scoped else None
+    bounds = soccerway_recovery._backfill_bounds(days)
+
+    def read(run: Any, route: str, *_args: object, **_kwargs: object) -> str:
+        attempted.append(route)
+        run.counts.attempted_requests += 1
+        return route
+
+    def details(run: Any, _spent: Any, *, limit: int, targets: Any) -> None:
+        assert limit == 1
+        assert next(targets) == bounds
+        attempted.append("rich")
+        run.counts.attempted_requests += 1
+
+    monkeypatch.setattr(soccerway_recovery, "_paced_read", read)
+    monkeypatch.setattr(soccerway_recovery, "_read_rich_details", details)
+    monkeypatch.setattr(soccerway_recovery, "_read_recent_rich_details", lambda *_: None)
+    monkeypatch.setattr(
+        soccerway_recovery, "due_soccerway_details", lambda _sync, dates, _limit: iter([dates])
+    )
+    monkeypatch.setattr(
+        soccerway_recovery, "_archived_seasons", lambda *_args, **_kwargs: ["older", "oldest"]
+    )
+    sync = cast(
+        OperationalProviderSync,
+        SimpleNamespace(pacer=RequestPacer(0), progress=lambda _phase: None),
+    )
+    run = soccerway_recovery._Run(
+        sync, SoccerwayClient(), SyncCounts(), {}, set(), {}, {}, bounds=bounds
+    )
+    soccerway_recovery._read_within_budget(
+        run,
+        [soccerway_recovery._Target("current", "current", None)],
+        3,
+        deadline=10,
+        clock=lambda: 0.0,
+        sleep=lambda _: None,
+    )
+
+    assert attempted == ["current", "rich", "older"]
+
+
 @pytest.mark.parametrize(("work_seconds", "next_interval"), [(0.5, 24.0), (9.0, 60.0)])
 def test_paced_read_measures_work_without_counting_its_own_wait(
     monkeypatch: pytest.MonkeyPatch, work_seconds: float, next_interval: float
@@ -255,7 +302,9 @@ def test_throttled_daily_listing_counts_as_one_attempt_and_uses_backoff(
     monkeypatch.setattr(soccerway_recovery, "_claim", lambda *_args, **_kwargs: datetime.now(UTC))
     monkeypatch.setattr(soccerway_recovery, "_release", lambda *_args: None)
 
-    soccerway_recovery._read_upcoming_listings(run, lambda: False, lambda: 0.0, paused.append)
+    soccerway_recovery._read_upcoming_listings(
+        run, lambda: False, lambda: 0.0, paused.append, lambda: None
+    )
 
     assert run.counts.attempted_requests == 1
     assert run.counts.successful_requests == 0

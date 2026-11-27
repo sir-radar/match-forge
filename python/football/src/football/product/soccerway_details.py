@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
+from itertools import islice
 from typing import Any
+from urllib.error import URLError
 from uuid import UUID
 
 from football.contracts.observations import ObservationProvenance, ObservationTime
@@ -55,7 +58,7 @@ LEFT JOIN football.product_provider_refresh_state state
 WHERE m.valid_to IS NULL AND m.mapping_confidence=1
   AND m.mapping_method IN ('explicit_crosswalk','manual','deterministic')
   AND f.status='FINISHED' AND f.identity_status='VERIFIED'
-  AND f.kickoff_at <= clock_timestamp()
+  AND f.kickoff_at <= statement_timestamp()
   AND (%(start)s::timestamptz IS NULL OR f.kickoff_at >= %(start)s)
   AND (%(end)s::timestamptz IS NULL OR f.kickoff_at <= %(end)s)
   AND NOT EXISTS (
@@ -97,7 +100,7 @@ class RichDetailCounts:
 
 
 @dataclass(frozen=True, slots=True)
-class _Target:
+class SoccerwayDetailTarget:
     fixture: UUID
     native_id: str
     kickoff: datetime
@@ -108,7 +111,7 @@ class _Target:
 
 @dataclass(frozen=True, slots=True)
 class _Match:
-    target: _Target
+    target: SoccerwayDetailTarget
     row: PitchApiFixture
     detail: SoccerwayMatchDetail
     page_snapshot: UUID
@@ -116,30 +119,39 @@ class _Match:
     lineup_snapshot: UUID | None = None
 
 
+def due_soccerway_details(
+    sync: OperationalProviderSync,
+    bounds: tuple[datetime, datetime] | None,
+    limit: int,
+) -> Iterator[SoccerwayDetailTarget]:
+    """Select a bounded batch lazily so interleaving reuses a single backlog query."""
+    start, end = bounds if bounds else (None, None)
+    rows = sync.connection.execute(
+        _TARGETS
+        + """ AND (state.next_attempt_at IS NULL OR state.next_attempt_at <= statement_timestamp())
+            ORDER BY (state.last_error IS DISTINCT FROM 'RICH_FIXTURE_INTERRUPTED'),
+                     state.last_attempt_at NULLS FIRST, f.kickoff_at DESC, f.fixture_id
+            LIMIT %(limit)s""",
+        {"start": start, "end": end, "limit": limit},
+    ).fetchall()
+    sync.connection.commit()
+    yield from (SoccerwayDetailTarget(*values) for values in rows)
+
+
 def recover_soccerway_details(
     sync: OperationalProviderSync,
     client: SoccerwayClient,
     *,
-    bounds: tuple[datetime, datetime] | None,
+    targets: Iterator[SoccerwayDetailTarget],
     limit: int,
     spent: Callable[[], bool],
     counts: RichDetailCounts,
     on_request: Callable[[], None],
     historical_freshness: Callable[[timedelta | None], timedelta],
 ) -> None:
-    start, end = bounds if bounds else (None, None)
-    rows = sync.connection.execute(
-        _TARGETS
-        + """ AND (state.next_attempt_at IS NULL OR state.next_attempt_at <= clock_timestamp())
-            ORDER BY state.last_attempt_at NULLS FIRST, f.kickoff_at DESC, f.fixture_id
-            LIMIT %(limit)s""",
-        {"start": start, "end": end, "limit": limit},
-    ).fetchall()
-    sync.connection.commit()
-    for values in rows:
+    for target in islice(targets, limit):
         if spent():
             break
-        target = _Target(*values)
         name = "rich-match:" + target.native_id
         claimed = sync._claim_refresh(name)
         if claimed is None:
@@ -184,7 +196,7 @@ def recover_soccerway_details(
             break
 
 
-def _previous_freshness(target: _Target) -> timedelta | None:
+def _previous_freshness(target: SoccerwayDetailTarget) -> timedelta | None:
     if target.last_success is not None and target.next_attempt is not None:
         return target.next_attempt - target.last_success
     return None
@@ -213,7 +225,7 @@ def _complete(
 def _recover_match(
     sync: OperationalProviderSync,
     client: SoccerwayClient,
-    target: _Target,
+    target: SoccerwayDetailTarget,
     spent: Callable[[], bool],
     counts: RichDetailCounts,
     on_request: Callable[[], None],
@@ -241,14 +253,14 @@ def _recover_match(
             return False
         counts.requests += 1
         on_request()
-        feed = client.detail_feed(page, family)
+        feed = _fetch_detail(partial(client.detail_feed, page, family), f"RICH_FEED:{family}")
         result = _normalize(match, feed, family, player_teams)
         if _record_feed(sync, client, match, feed, family, result, name, counts):
             if family == "lineups":
                 player_teams = _lineup_teams(result)
                 match = replace(match, lineup_snapshot=_snapshot_id(feed))
         else:
-            failure = f"Soccerway {family} response failed the source contract"
+            failure = f"RICH_FEED:{family}: response failed the source contract"
     if failure:
         raise ValueError(failure)
     return True
@@ -279,21 +291,35 @@ def _invalid_resource(result: NormalizationResult) -> bool:
     )
 
 
+def _fetch_detail(fetch: Callable[[], ProviderPayload], stage: str) -> ProviderPayload:
+    try:
+        return fetch()
+    except HistoryDeferred:
+        raise
+    except ProviderFetchError as error:
+        cause = error.__cause__
+        if isinstance(cause, URLError) and isinstance(cause.reason, OSError):
+            cause = cause.reason
+        reason = f" ({type(cause).__name__})" if cause else ""
+        raise ProviderFetchError(f"{stage}: {error}{reason}") from error
+
+
 def _match_page(
     sync: OperationalProviderSync,
     client: SoccerwayClient,
-    target: _Target,
+    target: SoccerwayDetailTarget,
     counts: RichDetailCounts,
     on_request: Callable[[], None],
 ) -> tuple[ProviderPayload, UUID]:
     key = "match/" + target.native_id
-    if target.last_error == "RICH_FIXTURE_INTERRUPTED":
+    error = target.last_error or ""
+    if error == "RICH_FIXTURE_INTERRUPTED" or error.startswith("RICH_FEED:"):
         cached = _retained_payload(sync, key)
         if cached is not None:
             return cached
     counts.requests += 1
     on_request()
-    page = client.match_page(target.native_id)
+    page = _fetch_detail(lambda: client.match_page(target.native_id), "RICH_PAGE")
     snapshot = sync._record_response(key, client.retained_detail(page))
     sync.connection.commit()
     return page, snapshot
