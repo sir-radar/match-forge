@@ -5,12 +5,17 @@
     {
       "id": "external-settlement-integrity-373",
       "handler": "verify-migration-ledger@1",
-      "classification": "MANUAL",
-      "purpose": "Verify the deployed settlement and comparison invariants and reconcile retained predictions through the existing External Predictions settlement operation on the protected database.",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify the external settlement integrity migration on the operating database before retained-history reconciliation and cross-reader verification.",
       "environment": "operating",
       "database": "football",
-      "migrations": ["20261127041536"],
-      "depends_on": []
+      "migrations": [
+        "20261127041536"
+      ],
+      "depends_on": [],
+      "issues": [
+        373
+      ]
     }
   ]
 }
