@@ -137,7 +137,9 @@ def official_results(observations: Iterable[object]) -> list[OfficialResult]:
     return results
 
 
-def team_names(connection: Connection[Any], competition_id: UUID) -> dict[str, set[UUID]]:
+def team_names(
+    connection: Connection[Any], competition_id: UUID, *, gender: str | None
+) -> dict[str, set[UUID]]:
     """Names MatchForge or its providers use for the competition's teams."""
     rows = connection.execute(
         """WITH teams AS (
@@ -165,6 +167,10 @@ def team_names(connection: Connection[Any], competition_id: UUID) -> dict[str, s
     for team_id, name in rows:
         if key := normalize(name):
             names[key].add(team_id)
+            # Some secondary feeds append W inside a women-only competition,
+            # while its organizer uses the unsuffixed club name.
+            if gender == "WOMEN" and key.endswith(" w"):
+                names[key.removesuffix(" w")].add(team_id)
     return names
 
 
@@ -897,13 +903,14 @@ _SCOPE_FIELDS = (
     "kickoff_timezone",
     "extraction",
     "season_label",
+    "gender",
 )
 
 
 def _require_current_scope(connection: Connection[Any], scope: dict[str, Any]) -> None:
     current = connection.execute(
         """SELECT status,competition_id,score_basis,url,adapter,kickoff_timezone,extraction,
-                  season_label
+                  season_label,gender
              FROM football.official_source_scopes
             WHERE publisher_code=%s AND scope_code=%s FOR SHARE""",
         (scope["publisher_code"], scope["scope_code"]),
@@ -999,11 +1006,14 @@ def reconcile_scope(
     target: tuple[UUID, str] | None = None,
     admit_only: bool = False,
     duplicate_only: bool = False,
+    newer_native_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Reconcile one official snapshot (the latest by default); apply RECOVER/CORRECT if allowed.
 
     ``parse`` returns the observations and the extraction ID for retained bytes.
-    Each official result is decided and applied in its own transaction.
+    Each official result is decided and applied in its own transaction. For
+    newest-first replays, a later fixture record takes precedence even if it
+    carries no usable final.
     """
     summary: dict[str, Any] = {
         "applied": 0,
@@ -1022,9 +1032,16 @@ def reconcile_scope(
     if hashlib.sha256(raw).hexdigest() != snapshot["sha256"]:
         raise ValueError(f"Snapshot {snapshot['snapshot_id']} bytes do not match their checksum")
     observations, extraction_id = parse(raw, snapshot)
-    names = team_names(connection, scope["competition_id"])
+    names = team_names(connection, scope["competition_id"], gender=scope.get("gender"))
     moment = now or datetime.now(UTC)
     results = official_results(observations)
+    if newer_native_ids is not None:
+        results = [result for result in results if result.native_id not in newer_native_ids]
+        newer_native_ids.update(
+            item.fixture.provider_native_id
+            for item in observations
+            if isinstance(item, FixtureObservationV2) and item.fixture.provider_native_id
+        )
     if target is not None:
         result = _requested_result(results, target[1])
         if duplicate_only:

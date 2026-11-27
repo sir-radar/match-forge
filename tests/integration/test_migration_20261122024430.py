@@ -24,6 +24,7 @@ from football.product import official_sources as registry
 from football.product import result_review
 from football.product.external_prediction_recovery import settle_pending_predictions
 from football.product.external_source_http import Page
+from football.product.official_results import team_names
 from psycopg import Connection
 
 from tests.integration.test_external_prediction_recovery import report_database, settle
@@ -124,6 +125,68 @@ def _outcomes(connection: Connection[Any]) -> list[str]:
             "ORDER BY decided_at, decision_id"
         )
     ]
+
+
+def test_official_womens_scope_finds_secondary_teams_with_w_suffix(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    _, fixture_id, _, _ = _finished_with_history(connection, tmp_path)
+    fixture = connection.execute(
+        "SELECT home_team_id,competition_id FROM football.product_fixtures WHERE fixture_id=%s",
+        (fixture_id,),
+    ).fetchone()
+    assert fixture is not None
+    home, competition = fixture
+    connection.execute(
+        "UPDATE football.product_teams SET name='Example City W' WHERE team_id=%s", (home,)
+    )
+    women = team_names(connection, competition, gender="WOMEN")
+    assert women["example city w"] == women["example city"] == {home}
+    assert "example city" not in team_names(connection, competition, gender="MEN")
+    assert "example city" not in team_names(connection, competition, gender=None)
+
+
+@pytest.mark.parametrize(
+    ("newer_id", "newer_status", "expected"),
+    [
+        ("2", "FINISHED", (3, 1)),
+        ("1", "FINISHED", (0, 0)),
+        ("1", "CANCELLED", (2, 1)),
+    ],
+)
+def test_reparse_reconciles_disjoint_windows_without_replaying_superseded_finals(
+    connection: Connection[Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    newer_id: str,
+    newer_status: str,
+    expected: tuple[int, int],
+) -> None:
+    _, fixture_id, _, _ = _finished_with_history(connection, tmp_path)
+    _scope(connection, fixture_id)
+    monkeypatch.setattr(registry, "canonical_writes", lambda: {"status": "GATED", "reason": "test"})
+    _sync(
+        connection,
+        tmp_path,
+        _feed((OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 3, 1)),
+    )
+    newer = json.loads(_feed((OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 0, 0)))
+    newer[0]["id"] = newer_id
+    newer[0]["status"] = newer_status
+    if newer_id == "2":
+        newer[0]["kickoff"] = (OPERATIONAL_KICKOFF + timedelta(days=7)).isoformat()
+    _sync(connection, tmp_path, json.dumps(newer).encode())
+    assert _state(connection, fixture_id)[1:3] == (2, 1)
+
+    monkeypatch.setattr(
+        registry, "canonical_writes", lambda: {"status": "ALLOWED", "reason": "test"}
+    )
+    first = registry.reparse_scope(connection, "example_fa", "league", tmp_path, run_id=None)
+    again = registry.reparse_scope(connection, "example_fa", "league", tmp_path, run_id=None)
+    assert first["snapshots"] == 2
+    assert first["official_results"]["applied"] == int(newer_status == "FINISHED")
+    assert again["official_results"]["applied"] == 0
+    assert _state(connection, fixture_id)[1:3] == expected
 
 
 def test_official_revision_corrects_history_and_stale_secondaries_cannot_reverse_it(
