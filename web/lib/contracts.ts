@@ -301,9 +301,13 @@ export type ExternalPrediction = {
   match_status: string;
   fixture_association?: string;
   association?: ExternalAssociation;
+  comparison_reason?: string;
   matchforge_probability: number | null;
   agreement: "AGREES" | "WEAK_SUPPORT" | "DISAGREES" | "UNABLE_TO_EVALUATE";
   settlement_state: "WON" | "LOST" | "VOID" | "PENDING";
+  settlement_revision_id?: string;
+  settlement_recorded_at?: string;
+  settlement_verification_reason?: string;
   actual_home_score: number | null;
   actual_away_score: number | null;
   result_score_basis: string | null;
@@ -839,6 +843,10 @@ export function parsePredictions(value: unknown): ExternalPrediction[] {
       ...(item.association === undefined ? {} : { association: parseAssociation(item.association) }),
       matchforge_probability: item.matchforge_probability === null ? null : probability(item.matchforge_probability, "matchforge_probability"),
       comparison_status: comparisonStatus as ExternalPrediction["comparison_status"],
+      comparison_reason: nullableText(item.comparison_reason ?? null, "comparison_reason") ?? undefined,
+      settlement_revision_id: nullableText(item.settlement_revision_id ?? null, "settlement_revision_id") ?? undefined,
+      settlement_recorded_at: nullableText(item.settlement_recorded_at ?? null, "settlement_recorded_at") ?? undefined,
+      settlement_verification_reason: nullableText(item.settlement_verification_reason ?? null, "settlement_verification_reason") ?? undefined,
       agreement: agreement as ExternalPrediction["agreement"],
       settlement_state: settlement as ExternalPrediction["settlement_state"],
       actual_home_score: item.actual_home_score === undefined ? null : nullableNumber(item.actual_home_score, "actual_home_score"),

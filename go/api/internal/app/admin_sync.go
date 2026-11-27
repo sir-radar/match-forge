@@ -198,6 +198,10 @@ type pendingPublicReportsRunner interface {
 	PendingPublicReports(context.Context) (bool, error)
 }
 
+type pendingExternalSettlementRunner interface {
+	PendingExternalSettlement(context.Context) (bool, error)
+}
+
 type unavailableSyncRunner struct{}
 
 func (unavailableSyncRunner) Start(context.Context, SyncRequest) (SyncRun, error) {
@@ -418,20 +422,18 @@ func (runner *CommandSyncRunner) PendingPublicReports(ctx context.Context) (bool
 		WHERE generation > completed_generation AND retry_at <= clock_timestamp()
 	) OR EXISTS (SELECT 1 FROM football.product_report_refresh_work
 		WHERE generation > completed_generation AND retry_at <= clock_timestamp()
-	) OR EXISTS (SELECT 1 FROM football.external_prediction_refresh_work
-        WHERE generation > completed_generation
-    )`).Scan(&pending)
-	if err != nil || pending {
-		return pending, err
-	}
-	// Coalesced catalogue days (migration 202611170200) also need a run. The
-	// table is probed first so this API still schedules against an older schema.
-	var coalesced bool
-	err = runner.pool.QueryRow(ctx, `SELECT to_regclass('football.external_context_pending_days') IS NOT NULL`).Scan(&coalesced)
-	if err != nil || !coalesced {
-		return false, err
-	}
-	err = runner.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM football.external_context_pending_days)`).Scan(&pending)
+	)`).Scan(&pending)
+	return pending, err
+}
+
+func (runner *CommandSyncRunner) PendingExternalSettlement(ctx context.Context) (bool, error) {
+	var pending bool
+	err := runner.pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM football.external_prediction_refresh_work
+		WHERE generation>completed_generation AND retry_at<=statement_timestamp()
+	) OR EXISTS (
+		SELECT 1 FROM football.external_context_pending_days
+	)`).Scan(&pending)
 	return pending, err
 }
 
@@ -1583,7 +1585,7 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		if request.FixtureID != "" {
 			args = append(args, "--fixture-id", request.FixtureID)
 		}
-	case SyncForecastRefresh:
+	case SyncForecastRefresh, SyncExternalSettlement:
 		if request.PendingOnly {
 			args = append(args, "--pending-only")
 		}

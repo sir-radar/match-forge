@@ -161,7 +161,7 @@ def refresh_contextual_association(
     effective = cursor.execute(
         """SELECT ep.effective_match_status, result.settlement_state IN ('WON','LOST','VOID')
             AS finalized FROM football.external_prediction_effective ep
-            LEFT JOIN football.external_prediction_latest_results result USING (prediction_id)
+            LEFT JOIN football.external_prediction_current_results result USING (prediction_id)
             WHERE ep.prediction_id=%s""",
         (prediction_id,),
     ).fetchone()

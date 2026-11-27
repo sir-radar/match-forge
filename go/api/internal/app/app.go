@@ -196,12 +196,7 @@ func (application *App) Run(ctx context.Context) error {
 		go application.runRivalryMaintenanceSchedule(ctx)
 	}
 	application.startSoccerwaySchedule(ctx)
-	if _, ok := application.syncRunner.(pendingForecastRefreshRunner); ok {
-		go application.runForecastRefreshSchedule(ctx)
-	}
-	if _, ok := application.syncRunner.(pendingPublicReportsRunner); ok {
-		go application.runPublicReportSchedule(ctx)
-	}
+	application.startReadModelSchedules(ctx)
 	go application.runSyncRunReaper(ctx)
 	application.recoverStorage(ctx)
 	go application.runStorageSchedule(ctx)
@@ -469,27 +464,56 @@ func (application *App) runForecastRefreshSchedule(ctx context.Context) {
 	}
 }
 
+func (application *App) startReadModelSchedules(ctx context.Context) {
+	if _, ok := application.syncRunner.(pendingForecastRefreshRunner); ok {
+		go application.runForecastRefreshSchedule(ctx)
+	}
+	if _, ok := application.syncRunner.(pendingPublicReportsRunner); ok {
+		go application.runPublicReportSchedule(ctx)
+	}
+	if runner, ok := application.syncRunner.(pendingExternalSettlementRunner); ok {
+		var wake <-chan struct{}
+		if application.events != nil {
+			wake = application.events.settlementWake
+		}
+		go application.runPendingSyncSchedule(ctx, SyncExternalSettlement, runner.PendingExternalSettlement, wake)
+	}
+}
+
 func (application *App) runPublicReportSchedule(ctx context.Context) {
 	runner := application.syncRunner.(pendingPublicReportsRunner)
+	application.runPendingSyncSchedule(ctx, SyncPublicReports, runner.PendingPublicReports, nil)
+}
+
+func (application *App) runPendingSyncSchedule(ctx context.Context, kind SyncType, check func(context.Context) (bool, error), wake <-chan struct{}) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
-	for {
-		pending, err := runner.PendingPublicReports(ctx)
-		if err != nil {
-			if ctx.Err() == nil {
-				application.logger.Warn("check pending public reports", "error", err)
-			}
-		} else if pending {
-			_, err = application.syncRunner.Start(ctx, SyncRequest{Type: SyncPublicReports})
-			if err != nil && !errors.Is(err, errSyncAlreadyRunning) {
-				application.logger.Warn("scheduled public report refresh failed to start", "error", err)
-			}
-		}
+	for ctx.Err() == nil {
+		application.startPendingSync(ctx, kind, check)
+
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-wake:
 		}
+	}
+}
+
+func (application *App) startPendingSync(ctx context.Context, kind SyncType, check func(context.Context) (bool, error)) {
+	pending, err := check(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			application.logger.Warn("check pending sync work", "type", kind, "error", err)
+		}
+		return
+	}
+	if !pending {
+		return
+	}
+	request := SyncRequest{Type: kind, PendingOnly: kind == SyncExternalSettlement}
+	if _, err = application.syncRunner.Start(ctx, request); err != nil && !errors.Is(err, errSyncAlreadyRunning) {
+		application.logger.Warn("scheduled sync failed to start", "type", kind, "error", err)
 	}
 }
 

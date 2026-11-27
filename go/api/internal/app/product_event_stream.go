@@ -29,26 +29,30 @@ const (
 	eventPruneBatch           = 5000
 )
 
+const externalSettlementChannel = "matchforge_external_settlement"
+
 type eventHub struct {
-	log           productEventLog
-	limit         int64
-	catchUp       time.Duration
-	heartbeat     time.Duration
-	lifetime      time.Duration
-	writeDeadline time.Duration
-	active        atomic.Int64
-	mu            sync.Mutex
-	waiters       map[chan struct{}]struct{}
-	closed        chan struct{}
-	closeOnce     sync.Once
-	retention     time.Duration
-	lastPrune     atomic.Int64
-	logger        interface{ Warn(string, ...any) }
+	settlementWake chan struct{}
+	log            productEventLog
+	limit          int64
+	catchUp        time.Duration
+	heartbeat      time.Duration
+	lifetime       time.Duration
+	writeDeadline  time.Duration
+	active         atomic.Int64
+	mu             sync.Mutex
+	waiters        map[chan struct{}]struct{}
+	closed         chan struct{}
+	closeOnce      sync.Once
+	retention      time.Duration
+	lastPrune      atomic.Int64
+	logger         interface{ Warn(string, ...any) }
 }
 
 func newEventHub(log productEventLog) *eventHub {
 	return &eventHub{
-		log: log, limit: defaultEventStreamLimit, catchUp: defaultEventCatchUp,
+		settlementWake: make(chan struct{}, 1),
+		log:            log, limit: defaultEventStreamLimit, catchUp: defaultEventCatchUp,
 		heartbeat: defaultEventHeartbeat, lifetime: defaultEventLifetime,
 		writeDeadline: defaultEventWriteDeadline,
 		waiters:       map[chan struct{}]struct{}{}, closed: make(chan struct{}),
@@ -110,13 +114,19 @@ func (hub *eventHub) listenOnce(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 	// A LISTEN session is never returned to the pool.
 	defer func() { _ = connection.Hijack().Close(context.Background()) }()
-	if _, err = connection.Exec(ctx, "LISTEN "+productEventsChannel); err != nil {
+	if _, err = connection.Exec(ctx, "LISTEN "+productEventsChannel+"; LISTEN "+externalSettlementChannel); err != nil {
 		return err
 	}
 	hub.wake()
+	signalLiveRecovery(hub.settlementWake)
 	for {
-		if _, err = connection.Conn().WaitForNotification(ctx); err != nil {
+		notification, err := connection.Conn().WaitForNotification(ctx)
+		if err != nil {
 			return err
+		}
+		if notification.Channel == externalSettlementChannel {
+			signalLiveRecovery(hub.settlementWake)
+			continue
 		}
 		hub.wake()
 		hub.maybePrune(ctx, pool)

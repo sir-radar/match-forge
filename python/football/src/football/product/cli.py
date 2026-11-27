@@ -353,6 +353,9 @@ def build_parser() -> argparse.ArgumentParser:
     settlement.add_argument("--from-date", type=date.fromisoformat, help="First prediction date")
     settlement.add_argument("--date", type=date.fromisoformat, help="Last prediction date")
     settlement.add_argument("--source", help="Only predictions from this source code")
+    settlement.add_argument(
+        "--pending-only", action="store_true", help="Process queued automatic work"
+    )
     match_audit = commands.add_parser(
         "external-match-audit",
         help="Read-only census of external prediction associations under the contextual policy",
@@ -1649,7 +1652,11 @@ def _run_external_settlement(args: argparse.Namespace) -> int:
     requested_at = datetime.now(UTC)
     scope = SettlementScope(from_date=args.from_date, to_date=args.date, source=args.source)
     with psycopg.connect(args.database_url) as connection:
-        if args.audit_only:
+        if args.pending_only:
+            if args.audit_only or args.date or args.from_date or args.source:
+                raise ValueError("queued settlement cannot be combined with audit or manual scope")
+            result = _run_queued_external_settlement(connection, requested_at)
+        elif args.audit_only:
             connection.read_only = True
             connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
             with connection.transaction():
@@ -1657,7 +1664,14 @@ def _run_external_settlement(args: argparse.Namespace) -> int:
                     connection, requested_at, audit_only=True, scope=scope
                 )
         else:
-            result = reconcile_external_predictions(connection, requested_at, scope=scope)
+            report = sync_run_progress(args.database_url, sync_run_id)
+
+            def progress(snapshot: dict[str, Any]) -> None:
+                report(f"{snapshot['examined']} of {snapshot['total']} predictions checked")
+
+            result = reconcile_external_predictions(
+                connection, requested_at, scope=scope, progress=progress
+            )
     failed = result["counts"].get("FAILED", 0)
     if sync_run_id is not None:
         # Job history exposes aggregate counts. The operator CLI can report exact IDs.
@@ -1673,6 +1687,32 @@ def _run_external_settlement(args: argparse.Namespace) -> int:
         )
     )
     return 1 if failed else 0
+
+
+def _run_queued_external_settlement(
+    connection: psycopg.Connection[Any], requested_at: datetime
+) -> dict[str, Any]:
+    from collections import Counter
+
+    from football.product.external_prediction_recovery import settle_pending_predictions
+
+    counts: Counter[str] = Counter()
+    revisions = settle_pending_predictions(connection, requested_at, outcomes=counts)
+    with connection.transaction():
+        pending = connection.execute(
+            """SELECT count(*),min(requested_at),count(*) FILTER (WHERE failure_count>0)
+            FROM football.external_prediction_refresh_work WHERE generation>completed_generation"""
+        ).fetchone()
+    assert pending is not None
+    return {
+        "mode": "QUEUED",
+        "examined": sum(counts.values()),
+        "counts": dict(counts),
+        "revisions": revisions,
+        "pending": pending[0],
+        "oldest_pending_at": pending[1].isoformat() if pending[1] else None,
+        "pending_with_failures": pending[2],
+    }
 
 
 def _run_external_match_audit(args: argparse.Namespace) -> int:

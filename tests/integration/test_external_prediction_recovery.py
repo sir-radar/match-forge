@@ -57,7 +57,37 @@ def settle(connection, **changes):
     return settle_pending_predictions(connection, datetime.now(UTC), **changes)
 
 
-def test_result_corrections_return_to_an_earlier_state_without_rewriting_history(report_database):
+def test_accepted_win_survives_queued_refresh_and_missing_result(report_database):
+    with psycopg.connect(report_database) as connection:
+        assert settle(connection, limit=1) == 1
+        accepted = connection.execute(
+            "SELECT result_revision_id,settlement_state "
+            "FROM football.external_prediction_current_results WHERE prediction_id=%s",
+            (PREDICTION,),
+        ).fetchone()
+        assert accepted is not None and accepted[1] == "WON"
+        connection.execute(
+            "UPDATE football.product_fixtures SET status='SCHEDULED',"
+            "home_score=NULL,away_score=NULL WHERE fixture_id=%s",
+            (FIXTURE,),
+        )
+        connection.commit()
+        read = (
+            "SELECT result_revision_id,settlement_state "
+            "FROM football.external_prediction_current_results WHERE prediction_id=%s"
+        )
+        assert connection.execute(read, (PREDICTION,)).fetchone() == accepted
+        connection.commit()
+        assert settle(connection, limit=1) == 0
+        assert connection.execute(read, (PREDICTION,)).fetchone() == accepted
+        assert connection.execute(
+            "SELECT count(*) FROM football.external_prediction_result_revisions "
+            "WHERE prediction_id=%s",
+            (PREDICTION,),
+        ).fetchone() == (1,)
+
+
+def test_unverified_score_and_terminal_changes_keep_accepted_result(report_database):
     with psycopg.connect(report_database) as c:
         original = c.execute("SELECT to_jsonb(ep) FROM football.external_predictions ep").fetchone()
         c.commit()
@@ -74,16 +104,14 @@ def test_result_corrections_return_to_an_earlier_state_without_rewriting_history
                 (status, home, away, FIXTURE),
             )
             c.commit()
-            assert settle_pending_predictions(c, KICKOFF - timedelta(days=100), limit=1) == 1
+            assert settle_pending_predictions(c, KICKOFF - timedelta(days=100), limit=1) == 0
         rows = c.execute(
             "SELECT settlement_state,revision_sequence,previous_result_revision_id FROM "
             "football.external_prediction_result_revisions WHERE prediction_id=%s ORDER BY "
             "revision_sequence",
             (PREDICTION,),
         ).fetchall()
-        assert [row[0] for row in rows] == ["WON", "LOST", "PENDING", "VOID", "WON"]
-        assert [row[1] for row in rows] == [1, 2, 3, 4, 5]
-        assert rows[0][2] is None and all(row[2] for row in rows[1:])
+        assert rows == [("WON", 1, None)]
         assert c.execute(
             "SELECT correct FROM football.external_prediction_results WHERE prediction_id=%s",
             (PREDICTION,),
@@ -94,6 +122,62 @@ def test_result_corrections_return_to_an_earlier_state_without_rewriting_history
         )
         c.commit()
         assert settle(c) == 0
+
+
+def test_verified_score_corrections_only_append_outcome_changes(report_database):
+    with psycopg.connect(report_database) as connection:
+        connection.execute(
+            "UPDATE football.product_fixtures SET kickoff_at=clock_timestamp()-interval '2 days' "
+            "WHERE fixture_id=%s",
+            (FIXTURE,),
+        )
+        correction_source = uuid4()
+        connection.execute(
+            """INSERT INTO football.source_snapshots
+               (id,provider_id,source_identity,source_revision,acquired_at,manifest_path,
+                manifest_sha256,status)
+               VALUES(%s,%s,'verified-correction-test','v1',clock_timestamp()-interval '1 day',
+                      'tests/correction.json',%s,'validated')""",
+            (correction_source, PROVIDER, "b" * 64),
+        )
+        connection.commit()
+        assert settle(connection, limit=1) == 1
+        _record_verified_score(connection, correction_source, 3, 1)
+        assert settle(connection, limit=1) == 0
+        _record_verified_score(connection, correction_source, 0, 1)
+        assert settle(connection, limit=1) == 1
+        assert settle(connection, limit=1) == 0
+        rows = connection.execute(
+            """SELECT settlement_state,result_revision_id,previous_result_revision_id,
+                      evidence->'correction'->>'source_snapshot_id'
+               FROM football.external_prediction_result_revisions
+               WHERE prediction_id=%s ORDER BY revision_sequence""",
+            (PREDICTION,),
+        ).fetchall()
+        assert [row[0] for row in rows] == ["WON", "LOST"]
+        assert rows[1][2:] == (rows[0][1], str(correction_source))
+
+
+def _record_verified_score(connection, snapshot, home, away):
+    connection.execute(
+        "UPDATE football.product_fixtures SET home_score=%s,away_score=%s WHERE fixture_id=%s",
+        (home, away, FIXTURE),
+    )
+    connection.execute(
+        """INSERT INTO football.product_match_history_decisions
+           (fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,
+            home_goals,away_goals,source_provider_code,source_snapshot_id,
+            source_kickoff_precision,eligible,reason,source_known_at)
+           SELECT fixture.fixture_id,fixture.competition_id,fixture.home_team_id,
+                  fixture.away_team_id,fixture.kickoff_at,fixture.home_score,fixture.away_score,
+                  'live_context_test',%s,'EXACT',true,
+                  'fixture correction from validated test source',snapshot.acquired_at
+           FROM football.product_fixtures fixture
+           JOIN football.source_snapshots snapshot ON snapshot.id=%s
+           WHERE fixture.fixture_id=%s""",
+        (snapshot, snapshot, FIXTURE),
+    )
+    connection.commit()
 
 
 def test_rebinding_to_a_different_fixture_cannot_change_a_final_settlement(report_database):
@@ -159,7 +243,7 @@ def test_rebinding_to_a_different_fixture_cannot_change_a_final_settlement(repor
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_late_import_uses_normal_report_worker_without_provider_sync(report_database):
+def test_late_import_settles_from_the_automatic_queue_without_provider_sync(report_database):
     row = selection()
     with psycopg.connect(report_database) as c:
         assert import_predictions(c, (row,), collected_at=KICKOFF - timedelta(hours=3)) == 1
@@ -177,10 +261,7 @@ def test_late_import_uses_normal_report_worker_without_provider_sync(report_data
             == original
         )
         c.commit()
-        result = run_pending_public_reports(
-            c, code_commit_sha="f" * 40, dependency_lock_sha256="d" * 64
-        )
-        assert result["external_settlement_revisions"] == 2
+        assert settle(c) == 2
         assert c.execute(
             "SELECT result.settlement_state FROM football.external_prediction_latest_results "
             "result JOIN football.external_predictions ep USING(prediction_id) WHERE "
@@ -359,6 +440,7 @@ def test_paginated_go_reader_and_source_aggregates_share_current_settlement_poli
             ),
             collected_at=captured,
         )
+        settle(c)
         outcome = run_pending_public_reports(
             c, code_commit_sha="f" * 40, dependency_lock_sha256="d" * 64
         )
@@ -376,9 +458,6 @@ def test_paginated_go_reader_and_source_aggregates_share_current_settlement_poli
         assert result.returncode == 0, result.stdout + result.stderr
 
     go("TestExternalPredictionReadersDatabase")
-    with psycopg.connect(report_database) as c:
-        run_pending_public_reports(c, code_commit_sha="f" * 40, dependency_lock_sha256="d" * 64)
-    go("TestExternalPredictionCorrectedMetricsDatabase")
 
 
 def test_native_mapping_failure_never_falls_back_to_team_names(report_database):
@@ -522,6 +601,7 @@ def test_same_time_conflicting_source_picks_never_create_consensus_or_accuracy_c
             source_code="tips1960",
             collected_at=captured,
         )
+        settle(c)
         run_pending_public_reports(c, code_commit_sha="f" * 40, dependency_lock_sha256="d" * 64)
         assert c.execute(
             "SELECT source_revision_conflict FROM "
@@ -619,6 +699,7 @@ def test_reviewed_capture_without_native_ids_can_bind_and_revoke_append_only(rep
             )
             assert result.returncode == 0, result.stderr
             assert f'"status": "{state}"' in result.stdout
+        settle(c)
         run_pending_public_reports(c, code_commit_sha="f" * 40, dependency_lock_sha256="d" * 64)
         assert c.execute(
             "SELECT effective_fixture_id FROM football.external_prediction_effective "
@@ -649,6 +730,7 @@ def test_reviewed_capture_without_native_ids_can_bind_and_revoke_append_only(rep
         c.commit()
         with pytest.raises(ValueError), c.transaction():
             bind_reviewed_prediction(c, prediction, mapping, reason="revoked mapping cannot bind")
+        settle(c)
         run_pending_public_reports(c, code_commit_sha="f" * 40, dependency_lock_sha256="d" * 64)
         assert c.execute(
             "SELECT effective_fixture_id FROM football.external_prediction_effective "
@@ -819,10 +901,10 @@ def test_manual_settlement_reports_conflicts_and_preserves_finalized_revision(re
             "SELECT settlement_state FROM football.external_prediction_latest_results"
         ).fetchall() == [("WON",)]
         c.commit()
-        assert settle(c) == 1  # Existing correction workflow appends the revised outcome.
+        assert settle(c) == 0
         assert c.execute(
             "SELECT settlement_state FROM football.external_prediction_latest_results"
-        ).fetchall() == [("LOST",)]
+        ).fetchall() == [("WON",)]
 
 
 def test_manual_settlement_leaves_conflicting_provider_results_pending(report_database):
@@ -1434,17 +1516,16 @@ def test_result_recovery_settles_without_internal_forecast():
         ).fetchall() == [("WON",)]
         connection.commit()
         assert finish_result_recovery(connection)["settled_external_predictions"] == 0
-        # A recovered correction re-evaluates the prediction append-only, once.
+        # An unverified score change cannot replace the accepted result.
         connection.execute(
             "UPDATE football.product_fixtures SET home_score=1 WHERE fixture_id=%s", (FIXTURE,)
         )
         connection.commit()
-        assert finish_result_recovery(connection)["settled_external_predictions"] == 1
         assert finish_result_recovery(connection)["settled_external_predictions"] == 0
         assert connection.execute(
             """SELECT settlement_state FROM football.external_prediction_result_revisions
                ORDER BY revision_sequence"""
-        ).fetchall() == [("WON",), ("LOST",)]
+        ).fetchall() == [("WON",)]
 
 
 def _seed_managed_source(c, code):
@@ -1604,6 +1685,7 @@ def test_provider_sighting_of_a_mapped_match_does_not_requeue_its_predictions(re
     with psycopg.connect(report_database) as c:
         assert import_predictions(c, (selection(),), collected_at=KICKOFF - timedelta(hours=3)) == 1
         c.commit()
+        settle(c)
         run_pending_public_reports(c, code_commit_sha="f" * 40, dependency_lock_sha256="d" * 64)
         c.commit()
 

@@ -1483,18 +1483,16 @@ Current reads select the latest observed revision per source, verified fixture
 and market. Same-time conflicts stay out of metrics and consensus. Prospective
 accuracy requires a verified source date, a selection captured strictly before
 kickoff and a current WON/LOST settlement from an explicit regulation-time
-result. Reviewed bindings made after kickoff remain retrospective. Unresolved
-picks and pending corrections are excluded from prospective metrics. Consensus
+result. Reviewed bindings made after kickoff remain retrospective. A result
+with an unresolved fixture attribution cannot count toward prospective accuracy. Consensus
 requires a strict majority across distinct eligible public sources and uses
 the full filtered population. See [reviewed bindings](cli.md#external-prediction-bindings).
 
 Imports, result revisions and mapping changes enqueue settlement and validation
-work transactionally. The public-report worker applies the validation fence
-before comparisons. Pending corrections hide stale comparison and settlement
-outputs. A repeat capture or an association refresh preserves a terminal result.
-The same verified fixture or native result can append a revision when its
-settlement-relevant outcome or qualification changes. Checkpointed retries
-preserve immutable selection and settlement history.
+work transactionally. Published comparison and settlement records remain visible
+through refresh. A verified canonical result correction can append a settlement
+revision when the market outcome changes. Checkpointed retries preserve immutable
+selection and settlement history.
 
 Settlement uses verified fixture identity and qualified results. It runs for
 fixtures with no MatchForge forecast. An exact provider ID can also use a
@@ -1723,8 +1721,9 @@ Fixture, alias, competition and resolution changes reopen affected open picks
 through the existing settlement queue. An owner review in the Resolution
 Center holds until a REVALIDATE. A revoked or superseded association keeps
 open picks pending and preserves any terminal result in settlement history.
-Current reads and performance require result evidence for the effective fixture
-or a result independently qualified by a verified native match.
+The External Predictions page displays the accepted settlement for each retained
+selection, including during refresh and evidence review. Prospective performance
+also verifies attribution to the effective fixture or a qualified native match.
 
 A contextual match settles only on a VERIFIED fixture under the existing
 result rules. It counts prospectively when the capture precedes kickoff with a
@@ -1737,7 +1736,28 @@ External Predictions displays all matching captures for the selected day in
 capture order. Older days are available through the date picker and day
 navigation. The archive API also supports cross-date queries. The existing list
 and fixture APIs still return paginated current selections.
-Consensus and source statistics still use current, prospectively eligible picks.
+Aggregate consensus counts independent prospectively eligible sources per fixture
+and market line. Individual comparisons use immutable, eligible pre-kickoff
+forecasts. Every capture can show an individual comparison or its reason for
+being unavailable, independently of its settlement outcome.
+
+#### External settlement integrity
+
+The settlement worker uses the same evaluator for automatic, manual and recovery
+runs. PostgreSQL retains accepted `WON`, `LOST` and `VOID` revisions across refresh
+and requires verified canonical evidence and a changed market outcome before
+any subsequent terminal revision. Score-only corrections remain in canonical
+history. Evidence conflicts and terminal transitions without an approved result
+stay under verification and preserve the accepted settlement. New ingestion wakes
+the durable settlement queue after commit. The scheduler also checks it on
+startup and periodically for retries or missed notifications.
+
+Historical views read persisted rows and comparison reports. The first usable
+comparison keeps its pre-kickoff forecast identity, input hash and stored report
+time. Later eligible evidence can resolve a missing comparison. Operators can
+review the read-only `football.external_settlement_integrity` census and the
+settlement runs for queue age, failures and reconciliation progress. Architecture
+V3 carries these checks forward under #513.
 
 ### Operational acquisition and historical recovery outcomes
 

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { committedChange, FakeEventSource } from "@/test-utils/fake-event-source";
 import { PredictionsPage } from "@/components/predictions-page";
@@ -61,6 +61,49 @@ describe("PredictionsPage", () => {
   // use of the tab's shared live-event manager, that manager would be created
   // disabled for every later test in this file.
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it("reads history without starting settlement and submits one explicitly selected scope", async () => {
+    let started = false;
+    const run = {
+      run_id: "settle", sync_type: "EXTERNAL_PREDICTION_SETTLEMENT", status: "SUCCEEDED",
+      requested_at: "2026-09-28T12:00:00Z", started_at: null, finished_at: null,
+      requested_date: null, error_message: null, log_path: null, parameters: {},
+      summary: { settlement: { examined: 5, total: 5, counts: { NEWLY_SETTLED: 1, ALREADY_SETTLED: 1, CORRECTED: 1, FAILED: 1, FIXTURE_IDENTITY: 1 } } },
+    };
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "POST") {
+        started = true;
+        return Response.json({ ...run, status: "QUEUED", summary: {} }, { status: 202 });
+      }
+      if (url.includes("/admin/sync-runs")) return Response.json({ runs: started ? [run] : [], coverage: null,
+        provider_configuration: { fotmob_enabled: false, pitchapi_enabled: false, operational_sync_interval: "0s" } });
+      if (url.includes("/external-settlement/preview")) return Response.json({ total: 5, settled: 2, voided: 0, pending: 3, eligible: 1, blocked: {} });
+      if (url.includes("external-prediction-sources")) return Response.json({ sources: [source] });
+      return Response.json(predictionPage([{ ...prediction, settlement_state: "WON", settlement_verification_reason: "RESULT_CONFLICT" }], url));
+    });
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    expect(await screen.findByText("Verification needed")).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: /WON/ })).toBeInTheDocument();
+    expect(vi.mocked(fetch).mock.calls.some(([input, init]) => String(input).includes("/admin/") || init?.method === "POST")).toBe(false);
+
+    const disclosure = screen.getByText("Settle predictions").closest("details")!;
+    disclosure.open = true;
+    fireEvent(disclosure, new Event("toggle"));
+    const panel = within(await screen.findByRole("region", { name: "External prediction settlement" }));
+    expect(panel.getByLabelText("From")).toHaveValue("2026-09-28");
+    fireEvent.change(panel.getByLabelText("Scope"), { target: { value: "full" } });
+    fireEvent.change(panel.getByLabelText("Source code"), { target: { value: "r2bet" } });
+    const submit = panel.getByRole("button", { name: "Settle Predictions" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+    expect(await panel.findByText(/1 newly settled · 1 unchanged · 1 corrected · 1 unresolved · 1 failed/)).toBeInTheDocument();
+    const posts = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(posts).toHaveLength(1);
+    expect(String(posts[0][0])).toContain("/v1/admin/sync/settle-external-predictions");
+    expect(posts[0][1]?.body).toBe(JSON.stringify({ source: "r2bet" }));
+  });
 
   it("renders selections whose source supplied no competition", async () => {
     const withoutCompetition = { ...prediction, id: "prediction-2", competition: "", home_team: "Everton", away_team: "Fulham" };

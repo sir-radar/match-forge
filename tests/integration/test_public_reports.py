@@ -130,6 +130,25 @@ def test_reports_retry_exactly_and_leave_forecasts_unchanged(report_database):
         )
 
 
+def test_published_comparison_keeps_original_pre_match_forecast(report_database):
+    assert build(report_database, "COMPARISON", PREDICTION)["published"] == 1
+    source = "SELECT football.public_comparison_source(%s)"
+    with psycopg.connect(report_database) as connection:
+        before = connection.execute(source, (PREDICTION,)).fetchone()
+        assert before is not None
+        later = _revision(connection, 0.5, probabilities={"home": 0.2, "away": 0.6, "draw": 0.2})
+        assert before[0]["forecast_id"] != str(later)
+        assert connection.execute(source, (PREDICTION,)).fetchone() == before
+
+    assert build(report_database, "COMPARISON", PREDICTION)["busy_or_complete"] == 1
+    with psycopg.connect(report_database) as connection:
+        assert connection.execute(
+            """SELECT count(*) FROM football.product_read_reports
+               WHERE report_kind='COMPARISON' AND scope_id=%s""",
+            (PREDICTION,),
+        ).fetchone() == (1,)
+
+
 def test_pending_context_report_worker_publishes_and_completes_current_queue(report_database):
     with psycopg.connect(report_database) as connection:
         result = run_pending_context_reports(

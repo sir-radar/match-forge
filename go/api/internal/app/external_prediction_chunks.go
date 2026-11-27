@@ -109,14 +109,14 @@ func readExternalArchiveChunk(ctx context.Context, tx pgx.Tx, filters ExternalPr
 	if chunk.AsOf.IsZero() {
 		// The snapshot covers every row in scope now, including one stamped
 		// later than this read.
-		err := tx.QueryRow(ctx, "SELECT GREATEST(transaction_timestamp(),max(ep.collected_at))"+query, args...).Scan(&chunk.AsOf)
+		err := tx.QueryRow(ctx, "SELECT GREATEST(transaction_timestamp(),max(ep.collected_at))"+externalPredictionCountScope(query, filters), args...).Scan(&chunk.AsOf)
 		if err != nil {
 			return ExternalPredictionPage{}, err
 		}
 	}
 	args = append(args, chunk.AsOf)
 	query += fmt.Sprintf(" AND ep.collected_at<=$%d", len(args))
-	if err := tx.QueryRow(ctx, "SELECT count(*)"+query, args...).Scan(&chunk.Total); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT count(*)"+externalPredictionCountScope(query, filters), args...).Scan(&chunk.Total); err != nil {
 		return ExternalPredictionPage{}, err
 	}
 	if chunk.After != nil {

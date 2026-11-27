@@ -3,11 +3,10 @@
 import Link from "next/link";
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { api } from "@/lib/api";
-import type { HistoricalCoverage, ProviderConfiguration, SettlementPreview, SyncOperationCounts, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
+import type { HistoricalCoverage, ProviderConfiguration, SyncOperationCounts, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
 import { SoccerwaySyncOperation } from "@/components/soccerway-sync-operation";
 import { LiveUpdateStatus } from "@/components/live-update-status";
 import { ResultRecoveryPanel } from "@/components/result-recovery-panel";
-import { SettlementPanel } from "@/components/settlement-panel";
 import { SyncAuditLog, type AuditFilters } from "@/components/sync-audit-log";
 import { useSyncAdminState, type CoverageState, type HistoryProvider, type SyncFilters as Filters } from "@/hooks/use-sync-admin";
 import { countLabel, formatTime, plural, runLabel, syncTypeLabel } from "@/lib/sync-labels";
@@ -37,19 +36,15 @@ const ADVANCED_ACTIONS: Action[] = [
 const AUDIT_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "SOCCERWAY_LIVE", "SOCCERWAY_BACKFILL", "MVP_SYNC", "RESULT_RECOVERY", "EXTERNAL_PREDICTION_SETTLEMENT", "PUBLIC_REPORTS", "FORECAST_REFRESH", "EXTERNAL_PREDICTIONS", "HISTORY_BACKFILL", "ALL_DATA", "OPENFOOTBALL", "FOOTBALL_DATA_UK", "RIVALRY_MAINTENANCE", "OFFICIAL_SOURCES", "STORAGE_LIFECYCLE"];
 const LIVE_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "SOCCERWAY_LIVE"];
 
-type Props = { initialDate: string; initial?: SyncRunsResponse; initialHistory?: SyncRunHistory; initialAudit?: AuditFilters; initialSettlement?: SettlementPreview };
+type Props = { initialDate: string; initial?: SyncRunsResponse; initialHistory?: SyncRunHistory; initialAudit?: AuditFilters; };
 
-export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAudit, initialSettlement }: Props) {
+export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAudit }: Props) {
   const state = useSyncAdminState(initialDate, initial);
-  const { accessDenied, active, clock, coverage, coverageState, error, filters, actionErrors, blockedReason, laneBusy, loading, operations, providerConfiguration, recover, retry, runs, setFilters, settle, start, stop, submitting, reload } = state;
-  const [waiting, setWaiting] = useState<SettlementPreview | null>(null);
+  const { active, clock, coverage, coverageState, error, filters, actionErrors, blockedReason, laneBusy, loading, operations, providerConfiguration, recover, retry, runs, setFilters, start, stop, submitting, reload } = state;
   const now = useMinuteClock(clock);
-  const settlement = runs.find((run) => run.sync_type === "EXTERNAL_PREDICTION_SETTLEMENT");
   const recovery = runs.find((run) => run.sync_type === "RESULT_RECOVERY" && !["QUEUED", "RUNNING"].includes(run.status));
   const revision = runs.filter((run) => run.status === "QUEUED" || run.status === "RUNNING").length + runs.length;
-  const settlementBlocked = loading ? "Checking sync status…"
-    : error !== null ? "Sync status is unavailable. Use Retry status before settling."
-    : blockedReason("EXTERNAL_PREDICTION_SETTLEMENT");
+
 
   return <div className="page sync-admin">
     <header className="page-heading"><div>
@@ -61,7 +56,7 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
     {Object.entries(actionErrors).filter(([key, message]) => message && key !== "SOCCERWAY_BACKFILL" && !runs.some((run) => run.run_id === key && run.sync_type === "SOCCERWAY_BACKFILL")).map(([key, message]) => <div key={key} className="sync-error" role="alert">
       <strong>{syncTypeLabel(key as SyncType) ?? "Sync"} request failed</strong><span>{message}</span></div>)}
     <Overview runs={runs} coverage={coverage} operations={operations} configuration={providerConfiguration} recovery={recovery} />
-    <Attention runs={runs} coverage={coverage} operations={operations} recovery={recovery} waiting={waiting} now={now} />
+    <Attention runs={runs} coverage={coverage} operations={operations} recovery={recovery} now={now} />
     {active.filter((run) => run.sync_type !== "SOCCERWAY_BACKFILL").map((run) => <div key={run.run_id} className="sync-status" role="status" aria-live="polite">
       <strong>{run.status === "QUEUED" ? "Queued" : "Running"}</strong><span>{runLabel(run)}</span>
       {typeof run.summary.current_phase === "string" && <span>{run.summary.current_phase}</span>}
@@ -69,10 +64,7 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
         {submitting[run.run_id] === "STOP" ? "Stopping…" : "Stop"}
       </button>
     </div>)}
-    <div className="grid gap-[14px] lg:grid-cols-2">
-      <ResultRecoveryPanel date={filters.date} latest={recovery} disabled={loading || laneBusy("RESULT_RECOVERY")} onStart={(selection) => void recover(selection)} />
-      {!accessDenied && <SettlementPanel run={settlement} disabledReason={settlementBlocked} onSettle={settle} revision={settlement ? Date.parse(settlement.finished_at ?? settlement.requested_at) : 0} onPreview={setWaiting} initialPreview={initialSettlement} />}
-    </div>
+    <ResultRecoveryPanel date={filters.date} latest={recovery} disabled={loading || laneBusy("RESULT_RECOVERY")} onStart={(selection) => void recover(selection)} />
     <nav className="coverage-panel flex flex-wrap items-center justify-between gap-3 p-3" aria-label="Official sources">
       <span>Official publishers: add or discover sources, admit them and schedule acquisition.</span>
       <Link className="font-semibold underline" prefetch={false} href="/admin/data-sync/official-sources">Official Sources</Link>
@@ -131,9 +123,9 @@ function Overview({ runs, coverage, operations, configuration, recovery }: Overv
 
 type AttentionItem = { key: string; text: string; href: string; action: string };
 
-type AttentionProps = { runs: SyncRun[]; coverage: HistoricalCoverage | null; operations: SyncOperationCounts | null; recovery?: SyncRun; waiting: SettlementPreview | null; now: number | null };
+type AttentionProps = { runs: SyncRun[]; coverage: HistoricalCoverage | null; operations: SyncOperationCounts | null; recovery?: SyncRun; now: number | null };
 
-function Attention({ runs, coverage, operations, recovery, waiting, now }: AttentionProps) {
+function Attention({ runs, coverage, operations, recovery, now }: AttentionProps) {
   const items: AttentionItem[] = [];
   const overdue = typeof recovery?.summary.overdue === "number" ? recovery.summary.overdue : 0;
   if (overdue > 0) items.push({ key: "results", text: `Check results for ${plural(overdue, "overdue fixture")}.`, href: "#result-recovery-title", action: "Retry unresolved results" });
@@ -143,7 +135,6 @@ function Attention({ runs, coverage, operations, recovery, waiting, now }: Atten
   if (review > 0) items.push({ key: "identity", text: `${review.toLocaleString("en-GB")} identity or result conflicts need review.`, href: "/admin/resolution", action: "Open Resolution Center" });
   const failed = operations?.failed ?? 0;
   if (failed > 0) items.push({ key: "failed", text: `${plural(failed, "operation")} failed in the last 24 hours.`, href: "#audit-log-title", action: "Review and retry" });
-  if (waiting && waiting.eligible > 0) items.push({ key: "settlement", text: `${plural(waiting.eligible, "prediction")} ${waiting.eligible === 1 ? "is" : "are"} ready to settle.`, href: "#settlement-title", action: "Settle predictions" });
   return <section className="coverage-panel" aria-labelledby="attention-title">
     <header><h2 id="attention-title">Needs attention</h2></header>
     {items.length === 0 ? <p className="p-3">Nothing needs attention right now.</p>

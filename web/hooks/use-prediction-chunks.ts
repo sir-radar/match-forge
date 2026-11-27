@@ -39,9 +39,14 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : "Request failed";
 }
 
-export function usePredictionChunks(scope: string) {
-  const [state, setState] = useState<PredictionChunksState>(EMPTY);
-  const read = useRef<Read | null>(null);
+export function usePredictionChunks(scope: string, initial?: ExternalPredictionChunk, initialScope?: string) {
+  const [state, setState] = useState<PredictionChunksState>(() => initial ? {
+    ...EMPTY, items: initial.predictions, consensus: initial.consensus ?? [],
+    total: initial.total, checkpoint: initial.checkpoint ?? null,
+    loading: false, hasMore: initial.next_cursor !== null,
+  } : EMPTY);
+  const read = useRef<Read | null>(initial ? { as_of: initial.as_of, next_cursor: initial.next_cursor } : null);
+  const serverScope = useRef(initial ? initialScope : undefined);
   const generation = useRef(0);
   const controller = useRef<AbortController | null>(null);
 
@@ -81,11 +86,13 @@ export function usePredictionChunks(scope: string) {
   }, [begin, readFrom]);
 
   useEffect(() => {
+    if (scope === serverScope.current) return () => controller.current?.abort();
+    serverScope.current = undefined;
     queueMicrotask(() => void load(0));
     // Aborting makes every pending result stale; a new scope starts a new read.
     const requests = controller;
     return () => requests.current?.abort();
-  }, [load]);
+  }, [load, scope]);
 
   const loadMore = useCallback(async () => {
     const position = read.current;

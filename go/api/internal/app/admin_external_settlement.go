@@ -6,7 +6,7 @@ import (
 )
 
 // SettlementPreview counts the stored settlement state of a manual settlement
-// scope before an operator starts it. It reads the latest append-only revision
+// scope before an operator starts it. It reads the accepted settlement revision
 // per prediction; the Python evaluator still decides each outcome when the job runs.
 type SettlementPreview struct {
 	FromDate string `json:"from_date,omitempty"`
@@ -30,7 +30,7 @@ WITH scoped AS (
            work.generation > work.completed_generation AS queued,
            fixture.status = 'FINISHED' AS fixture_finished
     FROM football.external_prediction_effective ep
-    LEFT JOIN football.external_prediction_latest_results result USING (prediction_id)
+    LEFT JOIN football.external_prediction_current_results result USING (prediction_id)
     LEFT JOIN football.external_prediction_refresh_work work USING (prediction_id)
     LEFT JOIN football.product_fixtures fixture ON fixture.fixture_id = ep.effective_fixture_id
     WHERE ($1::date IS NULL OR ep.prediction_date >= $1::date)

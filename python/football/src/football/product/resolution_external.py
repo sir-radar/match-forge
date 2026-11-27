@@ -78,7 +78,7 @@ def external_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
             """SELECT settlement_state,home_score,away_score,score_basis,
                 evidence->>'fixture_association' AS association,
                 evidence->>'evaluation' AS evaluation
-            FROM football.external_prediction_latest_results WHERE prediction_id=%s""",
+            FROM football.external_prediction_current_results WHERE prediction_id=%s""",
             (prediction,),
         ).fetchone()
     evidence = current["evidence"] if current else None

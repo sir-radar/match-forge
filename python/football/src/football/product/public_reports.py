@@ -266,6 +266,16 @@ def _run_scope(
     dependency: str,
 ) -> str:
     snapshot = _snapshot(connection, kind, scope, horizon)
+    if kind == "COMPARISON":
+        with connection.transaction():
+            existing = connection.execute(
+                """SELECT 1 FROM football.product_read_reports
+                WHERE report_kind=%s AND scope_id=%s AND horizon=%s AND source_fingerprint=%s
+                LIMIT 1""",
+                (kind, scope, horizon, snapshot["source_fingerprint"]),
+            ).fetchone()
+        if existing is not None:
+            return "busy_or_complete"
     inputs = {
         "report_kind": kind,
         "scope_id": str(scope),
@@ -465,7 +475,6 @@ def run_pending_public_reports(
     With a data root it first repairs recently missed history qualification so
     the context reports refreshed in this run see it.
     """
-    from football.product.external_prediction_recovery import settle_pending_predictions
     from football.product.history_requalification import maintain_history
 
     integrity: dict[str, Any] | None = None
@@ -475,7 +484,6 @@ def run_pending_public_reports(
         except (Error, ValueError, RuntimeError) as error:
             connection.rollback()
             integrity = {"error": str(error)[:500]}
-    settled = settle_pending_predictions(connection, datetime.now(UTC), limit=limit)
     context = run_pending_context_reports(
         connection,
         limit=limit,
@@ -516,7 +524,6 @@ def run_pending_public_reports(
     result = _refresh_selected(
         connection, selected, lease_duration, code_commit_sha, dependency_lock_sha256
     )
-    result["external_settlement_revisions"] = settled
     if integrity is not None:
         result["integrity"] = integrity
     result["selected"] += context["selected"]

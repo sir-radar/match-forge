@@ -95,8 +95,10 @@ coverage. Backup & Recovery reads the active run for progress and checks the
 repository again when the run ends. Market Readiness runs each report on demand.
 
 **Page responsibilities (P05).** Data Sync (`/admin/data-sync`) is the everyday
-operations page: overview, what needs attention, result recovery, external
-prediction settlement and the paginated audit log; bulk and history operations sit
+operations page for overview, what needs attention, result recovery, and the
+paginated audit log. External Predictions owns the manual settlement control.
+It loads scope counts and progress only when opened. Historical reads use
+persisted settlements and comparisons. Bulk and history operations sit
 in a collapsed Advanced section. Live Sync (`/admin/live-sync`) owns provider
 monitoring, request budgets, cooldowns, provider job history and manual provider
 fetches. Both read the same backend history (`GET /v1/admin/sync-runs/history`)
