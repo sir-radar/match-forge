@@ -462,11 +462,22 @@ def build_parser() -> argparse.ArgumentParser:
     official = commands.add_parser("official-sources")
     official.add_argument(
         "--source-operation",
-        choices=("reconcile", "inspect", "sync", "reparse", "discover"),
+        choices=(
+            "reconcile",
+            "inspect",
+            "sync",
+            "reparse",
+            "discover",
+            "admit-fixture",
+            "reconcile-fixture",
+        ),
         required=True,
     )
     official.add_argument("--source")
     official.add_argument("--scope")
+    official.add_argument("--snapshot-id", type=UUID)
+    official.add_argument("--fixture-id", type=UUID)
+    official.add_argument("--native-id")
     official.add_argument("--date", type=date.fromisoformat)
     official.add_argument("--from-date", type=date.fromisoformat)
     official.add_argument("--scheduled", action="store_true")
@@ -825,22 +836,51 @@ def _run_official_sources(args: argparse.Namespace) -> int:
     run_id = _sync_run_id()
     try:
         with psycopg.connect(args.database_url, autocommit=True) as connection:
-            result = run_official_operation(
-                connection,
-                args.source_operation,
-                data_root=args.data_root,
-                publisher=args.source,
-                scope=args.scope,
-                run_id=str(run_id) if run_id else None,
-                scheduled=args.scheduled,
-                from_date=args.from_date,
-                to_date=args.date,
-            )
+            result = _official_source_operation(connection, args, run_id)
     except (*_DATA_OPERATION_ERRORS, psycopg.Error) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True, default=str))
     return 1 if result.get("status") == "FAILED" else 0
+
+
+def _official_source_operation(
+    connection: psycopg.Connection[Any], args: argparse.Namespace, run_id: UUID | None
+) -> dict[str, Any]:
+    if args.source_operation in {"admit-fixture", "reconcile-fixture"}:
+        from football.product.official_sources import reconcile_results
+
+        if not all((args.source, args.scope, args.snapshot_id, args.fixture_id, args.native_id)):
+            raise ValueError(
+                "Admission requires source, scope, snapshot ID, fixture ID and native ID"
+            )
+        report = reconcile_results(
+            connection,
+            args.source,
+            args.scope,
+            args.data_root,
+            snapshot_id=str(args.snapshot_id),
+            target=(args.fixture_id, args.native_id),
+            admit_only=args.source_operation == "admit-fixture",
+        )
+        if skipped := report.get("skipped"):
+            raise ValueError(skipped)
+        return report
+    if any((args.snapshot_id, args.fixture_id, args.native_id)):
+        raise ValueError(
+            "Fixture and snapshot arguments are only used for admit-fixture or reconcile-fixture"
+        )
+    return run_official_operation(
+        connection,
+        args.source_operation,
+        data_root=args.data_root,
+        publisher=args.source,
+        scope=args.scope,
+        run_id=str(run_id) if run_id else None,
+        scheduled=args.scheduled,
+        from_date=args.from_date,
+        to_date=args.date,
+    )
 
 
 def _live_fotmob_client(

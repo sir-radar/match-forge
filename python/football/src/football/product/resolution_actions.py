@@ -344,6 +344,8 @@ def apply_one(
         # Domain owners acquire the same identity lock; stale previews cannot slip between checks.
         if request["case_key"].split(":", 1)[0] in {"team", "competition", "fixture"}:
             acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+        if request["case_key"].startswith("result_review:"):
+            result_review.lock_case(connection, UUID(request["case_key"].split(":", 1)[1]))
         current = recheck_preview(connection, root, request, prepared, verifier)
         if current["evidence_version"] != request["evidence_version"]:
             raise ValueError("evidence or review changed; preview again before approval")

@@ -24,6 +24,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import psycopg
 from psycopg import Connection
@@ -2080,6 +2081,8 @@ def reconcile_results(
     data_root: Path,
     *,
     snapshot_id: str | None = None,
+    target: tuple[UUID, str] | None = None,
+    admit_only: bool = False,
 ) -> dict[str, Any]:
     """Reconcile one official snapshot (the latest by default) with canonical results (G2).
 
@@ -2088,6 +2091,8 @@ def reconcile_results(
     """
     from football.product.official_results import reconcile_scope
 
+    if (target is not None and snapshot_id is None) or (admit_only and target is None):
+        raise ValueError("Scoped official reconciliation requires an exact fixture and snapshot")
     with connection.transaction():
         scope = _scope(connection, publisher, scope_code)
     adapter = ADAPTERS.get(scope["adapter"] or "")
@@ -2115,9 +2120,16 @@ def reconcile_results(
             )
         return list(result.observations), extraction
 
-    allowed = canonical_writes()["status"] == "ALLOWED"
+    allowed = scope["status"] == "ENABLED" and canonical_writes()["status"] == "ALLOWED"
     return reconcile_scope(
-        connection, scope, data_root, parse=parse, allowed=allowed, snapshot_id=snapshot_id
+        connection,
+        scope,
+        data_root,
+        parse=parse,
+        allowed=allowed,
+        snapshot_id=snapshot_id,
+        target=target,
+        admit_only=admit_only,
     )
 
 

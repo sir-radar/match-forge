@@ -218,6 +218,14 @@ def validate_evidence(value: Any) -> dict[str, Any]:
     }
 
 
+def lock_case(connection: Connection[Any], fixture_id: UUID) -> None:
+    """Serialize a decision or official correction with evidence registration."""
+    connection.execute(
+        "SELECT case_id FROM football.product_result_review_cases WHERE fixture_id=%s FOR UPDATE",
+        (fixture_id,),
+    )
+
+
 def register(
     connection: Connection[Any], fixture_id: UUID, evidence: Any, submitted_by: str
 ) -> UUID | None:
