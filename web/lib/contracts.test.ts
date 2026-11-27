@@ -116,6 +116,18 @@ describe("API contract boundary", () => {
     expect(run.history_queue).toEqual({ total: 227, pending: 184, running: 3, succeeded: 40, failed: 0 });
     expect(parseSyncRun({ ...payload, sync_type: "CONTEXT_REPORTS" }).sync_type).toBe("CONTEXT_REPORTS");
   });
+  it("checks Soccerway enrichment counts without invalidating the whole run", () => {
+    const payload = {
+      run_id: "rich", sync_type: "SOCCERWAY_BACKFILL", status: "SUCCEEDED",
+      requested_at: "2026-11-26T10:00:00Z", started_at: null, finished_at: null,
+      requested_date: null, parameters: {}, summary: {}, error_message: null, log_path: null,
+    };
+    const rich_details = { requests: 5, fixtures_checked: 0, resources: { events: 1 }, findings: { MF_NORM_STATISTIC_UNSUPPORTED: 3 }, errors: {} };
+    expect(parseSyncRun(payload).soccerway_rich_details).toBeUndefined();
+    expect(parseSyncRun({ ...payload, summary: { rich_details } }).soccerway_rich_details).toEqual(rich_details);
+    expect(parseSyncRun({ ...payload, summary: { rich_details: { ...rich_details, requests: -1 } } }).soccerway_rich_details).toBeNull();
+  });
+
   it("keeps legacy external collection summaries and validates new source counts", () => {
     const attempt = { source: "freesoccertips_eu", attempted: true, status: "PARTIAL", parsed: 3, error: "Extraction requires review" };
     const summary = { status: "COMPLETED_WITH_ERRORS", collected: 0, requested_date: "2026-11-20", failed_sources: 0, sources: [attempt] };
