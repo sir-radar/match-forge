@@ -62,7 +62,7 @@ from psycopg.types.json import Jsonb
 
 from football.product.competition_identity import competition_markers, fold
 from football.product.domain import sha256_json
-from football.product.external_match_context import name_form
+from football.product.external_match_context import match_name, name_form
 from football.product.live_resources import independent_providers
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
@@ -1041,6 +1041,97 @@ def _write(connection: Connection[Any], decision: dict[str, Any], members: list[
         ).fetchone()
         written += row is not None
     return written
+
+
+def resolve_official_scheduled_duplicate(
+    connection: Connection[Any],
+    member_id: UUID,
+    *,
+    kickoff: datetime,
+    names: tuple[str, str],
+    score: tuple[int, int],
+    authority: dict[str, Any],
+) -> int:
+    """Resolve a scheduled member confirmed by an admitted organizer occurrence.
+
+    The caller holds both identity locks and has verified the organizer record
+    and the member's independent exact schedule binding. This writes only an
+    occurrence resolution. Teams, native bindings and historical facts keep
+    their original records.
+    """
+    groups = clusters(same_event_edges(connection, fixture_ids=[member_id]))
+    for decision, group in classify_clusters(connection, groups):
+        if decision["reasons"] != ["TEAM_MERGE_REQUIRED"] or len(group) != 2:
+            continue
+        chosen = representative(group)
+        if chosen.fixture_id == member_id:
+            continue
+        member = next(item for item in group if item.fixture_id == member_id)
+        proof = _official_scheduled_proof(
+            connection, member, chosen, kickoff, names, score, authority
+        )
+        if proof is None:
+            continue
+        decision.update(representative_fixture_id=str(chosen.fixture_id), occurrence_evidence=proof)
+        return _write(connection, decision, group)
+    return 0
+
+
+def _official_scheduled_proof(
+    connection: Connection[Any],
+    member: Member,
+    chosen: Member,
+    kickoff: datetime,
+    names: tuple[str, str],
+    score: tuple[int, int],
+    authority: dict[str, Any],
+) -> dict[str, Any] | None:
+    if (
+        member.status != "SCHEDULED"
+        or member.has_history
+        or (member.home_score, member.away_score) != (None, None)
+        or chosen.status != "FINISHED"
+        or chosen.result_score_basis != "REGULATION_90"
+        or (chosen.home_score, chosen.away_score) != score
+        or member.kickoff_at != kickoff
+        or chosen.kickoff_at != kickoff
+        or not all(
+            match_name(name_form(observed), name_form(canonical)) == "EXACT"
+            for row in (member, chosen)
+            for observed, canonical in zip(names, (row.home, row.away), strict=True)
+        )
+    ):
+        return None
+    history = connection.execute(_OCCURRENCE_HISTORY, ([chosen.fixture_id],)).fetchone()
+    if history is None or not independent_providers(
+        history[1], authority["corroborating_provider"]
+    ):
+        return None
+    compatible = connection.execute(
+        """SELECT 1 FROM football.matches member
+           JOIN football.matches representative USING (competition_id, season_id)
+           WHERE member.id=%s AND representative.id=%s
+             AND NOT EXISTS (
+                SELECT 1 FROM football.product_result_quarantines q
+                WHERE q.fixture_id=member.id AND q.released_at IS NULL)
+             AND NOT EXISTS (
+                SELECT 1 FROM football.product_result_review_status s
+                WHERE s.fixture_id=member.id AND (s.decision_action IS NOT NULL OR EXISTS (
+                    SELECT 1 FROM football.product_result_review_revisions r
+                    WHERE r.case_id=s.case_id AND r.origin='REGISTERED'
+                      AND (r.submitted_by<>'agent:official-results'
+                           OR r.evidence->>'conflict'<>'IDENTITY_UNVERIFIED'))))
+        """,
+        (member.fixture_id, chosen.fixture_id),
+    ).fetchone()
+    if compatible is None:
+        return None
+    return {
+        "representative_fixture_id": str(chosen.fixture_id),
+        "qualified_history_snapshot_id": str(history[2]),
+        "qualified_history_provider": history[1],
+        "official_occurrence": authority,
+    }
 
 
 def resolve_same_event_fixtures(
