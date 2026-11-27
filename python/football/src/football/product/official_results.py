@@ -328,6 +328,13 @@ def _review_decision(
     fixture_id = decision.fixture_id
     assert fixture_id is not None
     result_review.lock_case(connection, fixture_id)
+    operator_hold = connection.execute(
+        """SELECT 1 FROM football.product_result_quarantines
+            WHERE fixture_id=%s AND reason='OPERATOR_HOLD' AND released_at IS NULL""",
+        (fixture_id,),
+    ).fetchone()
+    if operator_hold is not None:
+        return replace(decision, outcome="HELD", reason="An operator quarantine holds the fixture")
     row = connection.execute(
         """SELECT case_id, decision_action, decision_actor, approved, decided_at
              FROM football.product_result_review_status WHERE fixture_id=%s""",
@@ -762,6 +769,15 @@ def apply(
         return False
     _observe(connection, scope, snapshot, source, fixture_id, result)
     history = _apply_history(connection, fixture_id, result, provider, source)
+    # Requalify the official history before rebuilding standings. The application
+    # becomes effective in this transaction, so secondary disagreement is resolved.
+    connection.execute(
+        """UPDATE football.product_result_quarantines
+              SET released_at=clock_timestamp(), release_reason='VERIFIED_OFFICIAL_RESULT'
+            WHERE fixture_id=%s AND reason='PROVIDER_FINAL_DISAGREEMENT'
+              AND released_at IS NULL""",
+        (fixture_id,),
+    )
     standings = _apply_standings(connection, fixture_id)
     connection.execute(
         """INSERT INTO football.official_result_applications
@@ -779,8 +795,6 @@ def apply(
             standings,
         ),
     )
-    # Secondary finals no longer dispute the official result; release any quarantine.
-    connection.execute("SELECT football.refresh_result_quarantine(%s)", (fixture_id,))
     _record_automatic_review(connection, decision_id, decision, result)
     connection.execute("SELECT set_config('matchforge.official_result_writer','',true)")
     return True

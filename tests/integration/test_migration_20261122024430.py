@@ -594,6 +594,54 @@ def test_scoped_old_replay_cannot_replace_a_newer_confirmed_official_final(
     assert _state(connection, fixture_id) == ("FINISHED", 2, 1, 2, 1, "pitchapi", 0)
 
 
+def test_official_correction_includes_newly_eligible_history_in_standings(
+    connection: Connection[Any], tmp_path: Path, writes_allowed: None
+) -> None:
+    _, fixture_id, *_ = _finished_with_history(connection, tmp_path)
+    _scope(connection, fixture_id)
+    connection.execute(
+        """INSERT INTO football.product_result_quarantines (fixture_id,reason,evidence)
+           VALUES (%s,'PROVIDER_FINAL_DISAGREEMENT','{}')""",
+        (fixture_id,),
+    )
+    official = _feed((OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 0, 0))
+
+    assert _sync(connection, tmp_path, official)["official_results"]["applied"] == 1
+    assert connection.execute(
+        """SELECT standings_rows FROM football.official_result_applications
+            WHERE fixture_id=%s""",
+        (fixture_id,),
+    ).fetchone() == (2,)
+    assert connection.execute(
+        """SELECT played,drawn,goals_for,goals_against,points
+             FROM football.product_standings WHERE competition_id=(
+                 SELECT competition_id FROM football.product_fixtures WHERE fixture_id=%s)""",
+        (fixture_id,),
+    ).fetchall() == [(1, 1, 0, 0, 1), (1, 1, 0, 0, 1)]
+    assert _sync(connection, tmp_path, official)["official_results"]["applied"] == 0
+
+
+def test_official_correction_preserves_operator_quarantine(
+    connection: Connection[Any], tmp_path: Path, writes_allowed: None
+) -> None:
+    _, fixture_id, *_ = _finished_with_history(connection, tmp_path)
+    _scope(connection, fixture_id)
+    connection.execute(
+        """INSERT INTO football.product_result_quarantines (fixture_id,reason,evidence)
+           VALUES (%s,'OPERATOR_HOLD','{}')""",
+        (fixture_id,),
+    )
+    official = _feed((OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 0, 0))
+
+    assert _sync(connection, tmp_path, official)["official_results"]["outcomes"] == {"HELD": 1}
+    assert _state(connection, fixture_id) == ("FINISHED", 2, 1, 2, 1, "pitchapi", 0)
+    assert connection.execute(
+        """SELECT released_at FROM football.product_result_quarantines
+            WHERE fixture_id=%s AND reason='OPERATOR_HOLD'""",
+        (fixture_id,),
+    ).fetchone() == (None,)
+
+
 def test_correction_in_previous_season_keeps_current_standings(
     connection: Connection[Any], tmp_path: Path, writes_allowed: None
 ) -> None:
