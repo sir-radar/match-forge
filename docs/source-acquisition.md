@@ -318,7 +318,7 @@ A resource needs no code when an existing parser reads it
 | `HTML_RESULTS_TABLE` | An HTML results table | Extraction mapping |
 | `PDF_RESULTS_TABLE` | A results table in a PDF's text layer | Extraction mapping |
 | `WELEAGUE_SCORESHEET_PDF` | One WE League scoresheet: halves, final score, kickoff, document number | None |
-| `STRUCTURED_MATCH_DATA` | Matches in schema.org `SportsEvent` JSON-LD, page JSON (`__NEXT_DATA__`, `application/json` scripts) or a JSON endpoint | None |
+| `STRUCTURED_MATCH_DATA` | Matches in schema.org `SportsEvent` JSON-LD, page JSON (`__NEXT_DATA__`, `application/json` scripts), or a JSON endpoint such as an EFL club match centre | None |
 
 The two table adapters are declarative. In Map, an owner gives the scope an
 extraction mapping: the header text of the date, home, away and score (or home

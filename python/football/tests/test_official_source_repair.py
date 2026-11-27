@@ -203,6 +203,55 @@ def test_structured_events_keep_exact_offsets_and_only_finished_scores() -> None
     assert (final.home_goals, final.away_goals) == (2, 1)
 
 
+def test_structured_efl_single_match_keeps_native_fixture_and_regulation_score() -> None:
+    packet = {
+        "matchID": "g1234",
+        "matchType": "Regular",
+        "published": 1,
+        "competitionID": 11,
+        "seasonID": 2030,
+        "kickOffUTC": "2030-11-20T15:00:00.000Z",
+        "period": "FullTime",
+        "homeTeamID": "t1",
+        "awayTeamID": "t2",
+        "teamData": [
+            {"side": "Away", "teamID": "t2", "teamName": "Beta FC", "score": "1"},
+            {"side": "Home", "teamID": "t1", "teamName": "Alpha FC", "score": "0"},
+        ],
+    }
+    adapter = ADAPTERS["STRUCTURED_MATCH_DATA"]
+    raw = json.dumps({"success": True, "body": packet}).encode()
+    options = ParseOptions(score_basis="REGULATION_90")
+    result = adapter.parse(
+        raw, publisher="efl", competition="11", season="2030/31", options=options
+    )
+    [fixture] = _of(result, FixtureObservationV2)
+    [final] = _of(result, ResultObservationV2)
+    assert (fixture.fixture.provider_native_id, fixture.kickoff_precision) == ("g1234", "EXACT")
+    assert fixture.kickoff_at == datetime(2030, 11, 20, 15, tzinfo=UTC)
+    assert (final.home_goals, final.away_goals, final.score_basis) == (0, 1, "REGULATION_90")
+    for competition, season in (("10", "2030/31"), ("11", "2029/30")):
+        wrong_scope = adapter.parse(
+            raw,
+            publisher="efl",
+            competition=competition,
+            season=season,
+            options=options,
+        )
+        assert _of(wrong_scope, FixtureObservationV2) == []
+
+    for update in ({"homeTeamID": "t2"}, {"published": 0}, {"matchType": "Cup"}):
+        changed = json.dumps({"success": True, "body": packet | update}).encode()
+        refused = adapter.parse(
+            changed,
+            publisher="efl",
+            competition="11",
+            season="2030/31",
+            options=options,
+        )
+        assert _of(refused, FixtureObservationV2) == []
+
+
 def test_structured_final_with_conflicting_score_fields_keeps_only_the_fixture() -> None:
     feed = json.dumps(
         [
