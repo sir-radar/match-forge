@@ -226,7 +226,7 @@ ADAPTERS: dict[str, Adapter] = {
         configure=lambda options: official_formats.structured_matches(
             options.basis, official_formats.team_directory(options.extraction)
         ),
-        version="2",
+        version="3",
     ),
     "WELEAGUE_SCORESHEET_PDF": Adapter(
         "WELEAGUE_SCORESHEET_PDF",
@@ -2105,6 +2105,7 @@ def reconcile_results(
     snapshot_id: str | None = None,
     target: tuple[UUID, str] | None = None,
     admit_only: bool = False,
+    newer_native_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Reconcile one official snapshot (the latest by default) with canonical results (G2).
 
@@ -2155,6 +2156,7 @@ def reconcile_results(
         snapshot_id=snapshot_id,
         target=target,
         admit_only=admit_only,
+        newer_native_ids=newer_native_ids,
     )
 
 
@@ -2166,11 +2168,17 @@ def _with_results(
     data_root: Path,
     *,
     snapshot_id: str | None = None,
+    newer_native_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Add result reconciliation to an acquisition summary; a failure is reported, not raised."""
     try:
         results = reconcile_results(
-            connection, publisher, scope_code, data_root, snapshot_id=snapshot_id
+            connection,
+            publisher,
+            scope_code,
+            data_root,
+            snapshot_id=snapshot_id,
+            newer_native_ids=newer_native_ids,
         )
     except (ValueError, OSError, psycopg.Error) as error:
         _event(
@@ -2195,11 +2203,30 @@ def reparse_scope(
     *,
     run_id: str | None,
 ) -> dict[str, Any]:
-    """Re-extract retained snapshots, then reconcile the latest one's results."""
-    summary = _reextract_scope(connection, publisher, scope_code, data_root, run_id=run_id)
-    if not summary.get("snapshots"):
+    """Re-extract retained snapshots, then reconcile all retained fixture windows."""
+    summary, snapshots = _reextract_scope(
+        connection, publisher, scope_code, data_root, run_id=run_id
+    )
+    if not snapshots:
         return summary
-    return _with_results(connection, summary, publisher, scope_code, data_root)
+    newer_native_ids: set[str] = set()
+    results = []
+    for snapshot_id in snapshots:
+        reconciled = _with_results(
+            connection,
+            summary,
+            publisher,
+            scope_code,
+            data_root,
+            snapshot_id=snapshot_id,
+            newer_native_ids=newer_native_ids,
+        )
+        results.append(reconciled.get("official_results"))
+        if reconciled.get("status") == "COMPLETED_WITH_ERRORS":
+            # A failed newer snapshot may contain a revision to a result in an older one.
+            summary["status"] = "COMPLETED_WITH_ERRORS"
+            break
+    return summary | {"official_results": _merge_results(results)}
 
 
 def _reextract_scope(
@@ -2209,7 +2236,7 @@ def _reextract_scope(
     data_root: Path,
     *,
     run_id: str | None,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], list[str]]:
     """Re-extract retained snapshots under the scope's current adapter and timezone.
 
     Reads only the immutable bytes already kept; nothing is fetched. Earlier
@@ -2231,12 +2258,13 @@ def _reextract_scope(
                 "snapshots": 0,
                 "extractions_created": 0,
                 "note": "No registered adapter for this scope; nothing to re-extract",
-            }
+            }, []
         timezone = scope.get("kickoff_timezone")
         snapshots = connection.execute(
             """SELECT snapshot_id::text, raw_path, sha256, url
                FROM football.official_source_snapshots
-               WHERE publisher_code=%s AND scope_code=%s AND adapter=%s ORDER BY acquired_at""",
+               WHERE publisher_code=%s AND scope_code=%s AND adapter=%s
+               ORDER BY acquired_at DESC, snapshot_id DESC""",
             (publisher, scope_code, adapter.code),
         ).fetchall()
         created = 0
@@ -2272,7 +2300,7 @@ def _reextract_scope(
         "adapter": adapter.code,
         "extraction_version": adapter.version,
         "kickoff_timezone": timezone,
-    }
+    }, [snapshot[0] for snapshot in snapshots]
 
 
 def run_operation(

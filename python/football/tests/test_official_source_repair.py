@@ -196,6 +196,7 @@ def test_structured_events_keep_exact_offsets_and_only_finished_scores() -> None
     result = _parse("STRUCTURED_MATCH_DATA", feed)
     assert sorted(item.status for item in _of(result, FixtureObservationV2)) == [
         "FINISHED",
+        "POSTPONED",
         "SCHEDULED",
     ]
     [final] = _of(result, ResultObservationV2)

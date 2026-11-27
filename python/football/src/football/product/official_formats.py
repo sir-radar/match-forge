@@ -31,7 +31,7 @@ from bs4 import BeautifulSoup
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
-from football.contracts.observations import ScoreBasis
+from football.contracts.observations import FixtureStatus, ScoreBasis
 from football.contracts.observations_v2 import (
     FixtureObservationV2,
     ResultObservationV2,
@@ -163,6 +163,7 @@ class Match:
     native_id: str | None = None
     round: str | None = None
     halves: tuple[tuple[int, int], tuple[int, int]] | None = None
+    status: FixtureStatus | None = None
 
 
 def emit(output: ObservationCollector, match: Match, score_basis: ScoreBasis) -> None:
@@ -195,7 +196,7 @@ def emit(output: ObservationCollector, match: Match, score_basis: ScoreBasis) ->
         away_team=refs[1],
         kickoff_at=resolved.kickoff_at,
         kickoff_precision=resolved.precision,
-        status="FINISHED" if match.goals is not None else "SCHEDULED",
+        status=match.status or ("FINISHED" if match.goals is not None else "SCHEDULED"),
         season_label=context.season_label,
         round=match.round,
     )
@@ -521,7 +522,14 @@ _FINISHED = {
     "finalwhistle",
     "fulltimefinal",
 }
-_NOT_HELD = ("cancel", "postpon", "abandon", "suspend", "annul", "void")
+_NOT_HELD: dict[str, FixtureStatus] = {
+    "cancel": "CANCELLED",
+    "postpon": "POSTPONED",
+    "abandon": "ABANDONED",
+    "suspend": "SUSPENDED",
+    "annul": "CANCELLED",
+    "void": "CANCELLED",
+}
 _ISO = re.compile(
     r"(?P<day>\d{4}-\d{2}-\d{2})(?:[T ](?P<time>\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?"
     r"(?P<offset>Z|[+-]\d{2}:?\d{2})?)?"
@@ -698,14 +706,13 @@ def _structured_match(
     if home is None or away is None or moment is None or home.casefold() == away.casefold():
         return None
     status = _status(node)
-    if any(marker in status for marker in _NOT_HELD):
-        return None
+    not_held = next((value for marker, value in _NOT_HELD.items() if marker in status), None)
     native = _first(node, _ID_KEYS)
     native_id = clean(str(native))[:120] if isinstance(native, str | int) else None
     goals = _goals(node, home_value, away_value)
     finished = status.replace(" ", "") in _FINISHED or node.get("isFinished") is True
     # A result decided after 90 minutes needs a scope whose basis says so; keep the fixture.
-    if _decided_beyond_90(node):
+    if not_held is not None or _decided_beyond_90(node):
         goals = None
     day, time_text = moment
     round_value = _first(node, _ROUND_KEYS)
@@ -720,6 +727,7 @@ def _structured_match(
         goals=goals if finished else None,
         native_id=native_id,
         round=clean(str(round_value))[:80] if isinstance(round_value, str | int) else None,
+        status=not_held,
     )
 
 
