@@ -38,6 +38,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from psycopg import Connection
 from psycopg.rows import dict_row
@@ -255,10 +256,17 @@ def identity_evidence(
     """Require independently mapped schedule evidence before binding an official ID."""
     if not result.native_id or result.precision != "EXACT":
         return None
+    timezone = scope.get("kickoff_timezone")
+    kickoff_day = result.kickoff_at.astimezone(ZoneInfo(timezone) if timezone else UTC).date()
+    category = {"LEAGUE": "LEAGUE", "CLUB_CUP": "CUP"}.get(scope.get("competition_type") or "")
     row = connection.execute(
         """SELECT f.competition_id, match.season_id, admitted.*
              FROM football.product_fixtures f
              JOIN football.matches match ON match.id=f.fixture_id
+             JOIN football.seasons season ON season.id=match.season_id
+                                         AND season.competition_id=f.competition_id
+             JOIN football.product_competitions competition
+                  ON competition.competition_id=f.competition_id
              LEFT JOIN LATERAL (
                  SELECT m.id, o.observation_id, o.source_snapshot_id, p.code
                    FROM football.match_provider_mappings m
@@ -279,6 +287,9 @@ def identity_evidence(
             WHERE f.fixture_id=%(fixture)s AND f.competition_id=%(competition)s
               AND f.identity_status='VERIFIED' AND f.kickoff_at=%(kickoff)s
               AND match.competition_id=f.competition_id
+              AND (season.start_date IS NULL OR season.start_date <= %(kickoff_day)s)
+              AND (season.end_date IS NULL OR season.end_date >= %(kickoff_day)s)
+              AND (%(category)s::text IS NULL OR competition.competition_type=%(category)s)
               AND NOT EXISTS (
                   SELECT 1 FROM football.match_provider_mappings other
                   JOIN football.providers op ON op.id=other.provider_id
@@ -288,6 +299,8 @@ def identity_evidence(
             "fixture": fixture_id,
             "competition": scope["competition_id"],
             "kickoff": result.kickoff_at,
+            "kickoff_day": kickoff_day,
+            "category": category,
             "publisher": f"official_{scope['publisher_code']}"[:63],
             "native": _native_key(scope, result),
         },
@@ -972,13 +985,14 @@ _SCOPE_FIELDS = (
     "extraction",
     "season_label",
     "gender",
+    "competition_type",
 )
 
 
 def _require_current_scope(connection: Connection[Any], scope: dict[str, Any]) -> None:
     current = connection.execute(
         """SELECT status,competition_id,score_basis,url,adapter,kickoff_timezone,extraction,
-                  season_label,gender
+                  season_label,gender,competition_type
              FROM football.official_source_scopes
             WHERE publisher_code=%s AND scope_code=%s FOR SHARE""",
         (scope["publisher_code"], scope["scope_code"]),
