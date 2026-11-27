@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "verify-external-pick-adapter-registration",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify the source registration migration before qualifying FreePickz and FreeSuperTips in the deployed collector.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261127080415"],
+      "depends_on": []
+    }
+  ]
+}

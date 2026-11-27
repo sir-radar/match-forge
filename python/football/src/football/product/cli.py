@@ -1846,7 +1846,8 @@ def _summarize_collection(
             attempt.publication.inserted for attempt in attempts if attempt.publication
         ),
         "enabled_sources": sum(
-            _collection_attempted(result) or result.status == "NO_DATE_PAGE" for result in results
+            result.status != "SOURCE_DISABLED" and result.source_code != "forebet"
+            for result in results
         ),
         "attempted_sources": len(attempted),
         "successful_sources": sum(
@@ -1898,7 +1899,12 @@ def _collection_status(results: list[SourceCollection]) -> str:
     successful = sum(item.status in {"ENABLED", "NO_PREDICTIONS"} for item in attempted)
     partial = any(item.status == "PARTIAL" for item in attempted)
     if successful == len(attempted):
-        return "COMPLETED"
+        outstanding = {"NOT_YET_PUBLISHED", "SOURCE_BUSY", "SOURCE_COOLDOWN"}
+        return (
+            "COMPLETED_WITH_ERRORS"
+            if any(item.status in outstanding for item in results)
+            else "COMPLETED"
+        )
     return "COMPLETED_WITH_ERRORS" if successful or partial else "FAILED"
 
 

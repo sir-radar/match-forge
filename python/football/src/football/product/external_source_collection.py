@@ -16,7 +16,7 @@ from psycopg.types.json import Jsonb
 
 from football.product.external_prediction_sources import SourceCollection, collect_sources
 from football.product.external_predictions import PredictionPublication, retain_predictions
-from football.product.external_source_http import SourceAccessError
+from football.product.external_source_http import Page, SourceAccessError
 from football.product.external_source_jobs import (
     Sample,
     Source,
@@ -26,7 +26,14 @@ from football.product.external_source_jobs import (
 )
 
 _SKIP = frozenset(
-    {"NO_DATE_PAGE", "NOT_YET_PUBLISHED", "SOURCE_DISABLED", "SOURCE_BUSY", "SOURCE_COOLDOWN"}
+    {
+        "NO_DATE_PAGE",
+        "NOT_YET_PUBLISHED",
+        "SOURCE_DISABLED",
+        "SOURCE_BUSY",
+        "SOURCE_COOLDOWN",
+        "SOURCE_ACCESS_REVIEW",
+    }
 )
 
 
@@ -64,30 +71,50 @@ def collect_registry(
         ).fetchall()
     if requested and not codes:
         raise ValueError("Unknown automated external prediction source")
-    results: list[CollectionAttempt] = []
-    with ThreadPoolExecutor(max_workers=3) as workers:
-        # Offer every source a slot for the same date before advancing the range.
-        # Each task owns its transaction and keeps the existing per-source cooldown.
-        for ordinal in range(start.toordinal(), target.toordinal() + 1):
-            day = date.fromordinal(ordinal)
-            results.extend(
-                workers.map(
-                    lambda row, day=day: _isolated_run(
-                        database_url, row[0], day, today, bulk=requested is None
-                    ),
-                    codes,
-                )
+
+    def source_range(code: str) -> list[CollectionAttempt]:
+        # A dated archive page is a single observed snapshot for the whole range.
+        cached_pages: dict[str, Page] | None = (
+            {} if from_date and code in {"freepickz_com", "freesupertips_eu", "slybet"} else None
+        )
+        return [
+            _isolated_run(
+                database_url,
+                code,
+                date.fromordinal(ordinal),
+                today,
+                bulk=requested is None,
+                cached_pages=cached_pages,
             )
-    return results
+            for ordinal in range(start.toordinal(), target.toordinal() + 1)
+        ]
+
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        results = [
+            attempt
+            for batch in workers.map(source_range, (row[0] for row in codes))
+            for attempt in batch
+        ]
+    return sorted(
+        results, key=lambda attempt: (attempt.requested_date, attempt.outcome.source_code)
+    )
 
 
 def _isolated_run(
-    database_url: str, code: str, target: date, today: date, *, bulk: bool
+    database_url: str,
+    code: str,
+    target: date,
+    today: date,
+    *,
+    bulk: bool,
+    cached_pages: dict[str, Page] | None = None,
 ) -> CollectionAttempt:
     result = None
     try:
         with psycopg.connect(database_url, autocommit=True) as connection, connection.transaction():
-            result = _collect_locked(connection, code, target, today, bulk=bulk)
+            result = _collect_locked(
+                connection, code, target, today, bulk=bulk, cached_pages=cached_pages
+            )
     except (psycopg.Error, ValueError):
         if result is None:
             return CollectionAttempt(
@@ -115,6 +142,7 @@ def _collect_locked(
     today: date,
     *,
     bulk: bool,
+    cached_pages: dict[str, Page] | None = None,
 ) -> CollectionAttempt:
     state = connection.execute(
         """SELECT lifecycle FROM football.external_source_settings WHERE source_code=%s
@@ -131,7 +159,7 @@ def _collect_locked(
     if prior := _existing_attempt(connection, source, target, run_id):
         return prior
     started = monotonic()
-    outcome, sample = _outcome(connection, source, state[0], target, today)
+    outcome, sample = _outcome(connection, source, state[0], target, today, cached_pages)
     observed_at = datetime.now(UTC)
     attempt_id = uuid4()
     if sample is not None:
@@ -156,7 +184,7 @@ def _collect_locked(
                     source_code=code,
                     collected_at=observed_at,
                     commit=False,
-                    date_validated=source.engine == "DECLARATIVE",
+                    date_validated=source.engine == "DECLARATIVE" or outcome.date_verified,
                     collection_attempt_id=attempt_id,
                 )
         except (psycopg.Error, ValueError):
@@ -248,31 +276,41 @@ def _existing_attempt(
     )
 
 
-def _in_cooldown(connection: Connection[Any], source: Source) -> bool:
+_ACCESS_BLOCKS = frozenset({"ACCESS_DENIED", "ROBOTS_DENIED", "AUTH_REQUIRED", "PAID_ONLY"})
+
+
+def _source_circuit(connection: Connection[Any], source: Source) -> SourceCollection | None:
     latest = connection.execute(
-        """SELECT status,collected_at >= clock_timestamp()-interval '30 minutes',operational_error
+        """SELECT status,collected_at,collected_at >= clock_timestamp()-interval '30 minutes',
+                  operational_error
         FROM football.external_prediction_collection_attempts WHERE source_code=%s AND attempted
         ORDER BY collected_at DESC,attempt_id DESC LIMIT 1""",
         (source.code,),
     ).fetchone()
-    return bool(
-        latest
-        and latest[1]
-        and (
-            latest[0]
-            in {
-                "RATE_LIMITED",
-                "HTTP_ERROR",
-                "TRANSPORT_FAILED",
-                "TECHNICALLY_UNAVAILABLE",
-                "ACCESS_DENIED",
-                "ROBOTS_DENIED",
-                "AUTH_REQUIRED",
-                "PAID_ONLY",
-            }
-            or (latest[0] == "PARTIAL" and latest[2])
+    if latest is None:
+        return None
+    status, recorded, cooling, operational = latest
+    if status in _ACCESS_BLOCKS and (source.reviewed_at is None or source.reviewed_at <= recorded):
+        return SourceCollection(
+            source.code,
+            source.url,
+            "SOURCE_ACCESS_REVIEW",
+            error=f"An access review is required after {status}",
         )
-    )
+    transient = status in {
+        "RATE_LIMITED",
+        "HTTP_TRANSIENT",
+        "TRANSPORT_FAILED",
+        "TECHNICALLY_UNAVAILABLE",
+    }
+    if cooling and (transient or (status == "PARTIAL" and operational)):
+        return SourceCollection(
+            source.code,
+            source.url,
+            "SOURCE_COOLDOWN",
+            error="The source is cooling down after a failed request",
+        )
+    return None
 
 
 def _outcome(
@@ -281,33 +319,36 @@ def _outcome(
     lifecycle: str,
     target: date,
     today: date,
+    cached_pages: dict[str, Page] | None,
 ) -> tuple[SourceCollection, Sample | None]:
     if lifecycle != "ACTIVE":
         return SourceCollection(
             source.code, source.url, "SOURCE_DISABLED", error="The source is not active"
         ), None
-    if _in_cooldown(connection, source):
-        return SourceCollection(
-            source.code,
-            source.url,
-            "SOURCE_COOLDOWN",
-            error="The source is cooling down after a failed request",
-        ), None
+    if blocked := _source_circuit(connection, source):
+        return blocked, None
     if source.engine == "CUSTOM":
         (result,) = collect_sources(
-            target, requested_source=source.code, today=today, observed_at=datetime.now(UTC)
+            target,
+            requested_source=source.code,
+            today=today,
+            observed_at=datetime.now(UTC),
+            cached_pages=cached_pages,
         )
         return result, None
     try:
         sample = sample_source(source, target, today)
     except SourceAccessError as error:
-        return SourceCollection(source.code, source.url, error.code, error=str(error)), None
+        return SourceCollection(
+            source.code, source.url, error.code, error=str(error), operational_error=True
+        ), None
     except OSError:
         return SourceCollection(
             source.code,
             source.url,
             "TRANSPORT_FAILED",
             error="Source connection could not be opened",
+            operational_error=True,
         ), None
     except ValueError as error:
         return SourceCollection(
@@ -317,7 +358,9 @@ def _outcome(
 
 
 def _sample_outcome(source: Source, sample: Sample, target: date) -> SourceCollection:
-    if sample.outside_window:
+    if sample.unpublished:
+        status = "NOT_YET_PUBLISHED"
+    elif sample.outside_window:
         status = "NO_DATE_PAGE"
     elif sample.passed:
         status = "ENABLED" if sample.rows else "NO_PREDICTIONS"
@@ -359,9 +402,9 @@ def _record_attempt(
             outcome.error,
             result.configuration_version,
             elapsed_ms,
-            sample.requests if sample else None,
-            sample.response_bytes if sample else None,
-            sample.pages if sample else None,
+            sample.requests if sample else outcome.requests,
+            sample.response_bytes if sample else outcome.response_bytes,
+            sample.pages if sample else outcome.pages,
             outcome.detected,
             result.parsed if attempted(outcome) else None,
             Jsonb(outcome.rejected) if outcome.detected is not None else None,

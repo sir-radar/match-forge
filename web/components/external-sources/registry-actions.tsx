@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useState } from "react";
 import type { SourceAction } from "@/lib/external-source-actions";
-import { ActionButton, postSourceAction } from "./owner-actions";
+import { ActionButton, postFailedSourceRetry, postSourceAction } from "./owner-actions";
 
 // The actions valid for one source, shown in its row. Actions that need a
 // review of evidence open the source manager; the rest run in one click.
@@ -50,4 +51,19 @@ export function AttemptAction({ action, code, day, name }: { action: SourceActio
     default:
       return <Link className="mf-button" href={manage}>{action.label}<span className="sr-only"> for {name}</span></Link>;
   }
+}
+
+export function RetryFailedSources({ day }: { day: string }) {
+  const [message, setMessage] = useState("");
+  return <>
+    <ActionButton label="Retry failed sources" owner pendingLabel="Starting…"
+      perform={async () => {
+        setMessage("");
+        const result = await postFailedSourceRetry(day);
+        const count = result.runs?.length ?? 0;
+        setMessage(`Started ${count} source ${count === 1 ? "retry" : "retries"}.`);
+        return result;
+      }} />
+    <p role="status">{message}</p>
+  </>;
 }

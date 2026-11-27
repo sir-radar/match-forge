@@ -958,6 +958,16 @@ export function parseExternalCollectionActivity(value: unknown) {
   if (attempts.length > pagination.page_size) throw new Error("collection page exceeds row bound");
   return {
     attempts, pagination,
+    recovery: (data.recovery == null ? [] : array(data.recovery, "recovery")).map((value) => {
+      const item = object(value, "collection recovery");
+      return {
+        source_code: text(item.source_code, "source_code"),
+        prediction_date: text(item.prediction_date, "prediction_date"),
+        status: text(item.status, "status"),
+        retry_count: integer(item.retry_count, "retry_count", 0),
+        retry_at: timestamp(item.retry_at, "retry_at"),
+      };
+    }),
     read_at: timestamp(data.read_at, "read_at"), since: timestamp(data.since, "since"),
     successful: integer(data.successful, "successful", 0), partial: integer(data.partial, "partial", 0),
     failed: integer(data.failed, "failed", 0), skipped: integer(data.skipped, "skipped", 0),

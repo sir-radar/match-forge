@@ -147,6 +147,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("GET /v1/admin/external-sources/runs/{run_id}/events", application.externalSourceRunEvents)
 	mux.HandleFunc("POST /v1/admin/external-sources/runs/{run_id}/{action}", application.controlExternalSourceRun)
 	mux.HandleFunc("POST /v1/admin/external-sources/actions", application.externalSourceAction)
+	mux.HandleFunc("POST /v1/admin/external-sources/retry-failed", application.retryFailedExternalSources)
 	mux.HandleFunc("POST /v1/admin/owner-session", application.startOwnerSession)
 	mux.HandleFunc("GET /v1/admin/owner-session", application.checkOwnerSession)
 	mux.HandleFunc("POST /v1/admin/external-sources/{code}/actions", application.externalSourceAction)

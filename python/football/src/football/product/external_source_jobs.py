@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import os
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import urljoin
+from zoneinfo import ZoneInfo
 
 from psycopg import Connection
 from psycopg.types.json import Jsonb
@@ -44,6 +45,7 @@ class Sample:
     response_bytes: int | None
     outside_window: bool = False
     operational_error: bool = False
+    unpublished: bool = False
 
     @property
     def passed(self) -> bool:
@@ -96,15 +98,20 @@ def sample_source(source: Source, day: date, today: date) -> Sample:
             result.duplicates or 0,
             result.conflicts or 0,
             result.status == "NO_PREDICTIONS",
-            1,
-            None,
-            None,
-            result.status == "NO_DATE_PAGE",
-            result.operational_error,
+            result.pages or 0,
+            result.requests,
+            result.response_bytes,
+            outside_window=result.status == "NO_DATE_PAGE",
+            unpublished=result.status == "NOT_YET_PUBLISHED",
+            operational_error=result.operational_error,
         )
     if source.engine != "DECLARATIVE" or not source.rights_review:
         raise ValueError("A declarative configuration and recorded access review are required")
-    return read_samples(source, validate_config(source.configuration), day)
+    config = validate_config(source.configuration)
+    sample = read_samples(source, config, day)
+    if sample.outside_window and day >= datetime.now(ZoneInfo(config["timezone"])).date():
+        return replace(sample, outside_window=False, unpublished=True)
+    return sample
 
 
 def read_samples(source: Source, config: Config, day: date) -> Sample:
@@ -250,6 +257,8 @@ def sample_issue(sample: Sample, day: date) -> str | None:
     """Explain a sample in plain language, or return None when it is clean."""
     if sample.outside_window:
         return f"The approved source pages do not include {day.isoformat()}."
+    if sample.unpublished:
+        return f"The source has yet to publish predictions for {day.isoformat()}."
     problems = []
     if sample.rejected:
         reasons = ", ".join(

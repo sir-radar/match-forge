@@ -203,7 +203,7 @@ def retain_predictions(
             connection.execute(
                 """INSERT INTO football.external_prediction_date_reviews
                 (prediction_id,source_date,date_status,reason)
-                VALUES (%s,%s,'VERIFIED','approved declarative source date')
+                VALUES (%s,%s,'VERIFIED','validated source date')
                 ON CONFLICT(prediction_id) DO NOTHING""",
                 (prediction_id, row.prediction_date),
             )
@@ -223,18 +223,23 @@ def _retain_prediction(
     connection: Connection[Any], source_code: str, row: ImportedPrediction, observed_at: datetime
 ) -> tuple[UUID, int]:
     revision = prediction_revision_sha256(source_code, row)
+    pages = [row.source_page]
+    freepickz_pages = ["https://freepickz.com/", "https://freepickz.com/sample-page/"]
+    if source_code == "freepickz_com" and row.source_page in freepickz_pages:
+        pages = freepickz_pages
     retained = connection.execute(
         """SELECT prediction_id,revision_sha256=%s AS exact
         FROM football.external_predictions
-        WHERE source_code=%s AND prediction_date=%s AND source_page=%s AND original_date_text=%s
-          AND competition_text=%s AND home_team_text=%s AND away_team_text=%s
+        WHERE source_code=%s AND prediction_date=%s AND source_page=ANY(%s)
+          AND original_date_text=%s AND competition_text=%s
+          AND home_team_text=%s AND away_team_text=%s
           AND market=%s AND selection=%s
         ORDER BY exact DESC LIMIT 2""",
         (
             revision,
             source_code,
             row.prediction_date,
-            row.source_page,
+            pages,
             row.original_date_text,
             row.competition,
             row.home_team,

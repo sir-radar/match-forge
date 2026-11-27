@@ -352,7 +352,8 @@ func readExternalSourceMetrics(ctx context.Context, reader externalSourceReader,
         metrics.hit_rate,metrics.agreement_rate,COALESCE(metrics.prospective_count,0),
         COALESCE(metrics.retrospective_count,0),attempt.collected_at,CASE WHEN attempt.collected_at IS NULL THEN NULL
             WHEN attempt.attempted THEN attempt.status
-            WHEN attempt.status='NO_DATE_PAGE' THEN 'OUTSIDE_WINDOW' ELSE 'DISABLED' END,
+            WHEN attempt.status='NO_DATE_PAGE' THEN 'OUTSIDE_WINDOW'
+            WHEN attempt.status='SOURCE_DISABLED' THEN 'DISABLED' ELSE attempt.status END,
         attempt.error_message
     FROM football.external_prediction_sources source LEFT JOIN metrics USING(source_code)
     LEFT JOIN LATERAL (SELECT collected_at,status,error_message,attempted

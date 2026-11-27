@@ -225,7 +225,7 @@ func (application *App) startExternalSourceJob(
 		application.writeExternalSourceError(response, errSourceRequest)
 		return
 	}
-	if input.Action == "collect" && !application.externalCollectAllowed(response, request, store, code, input.Date) {
+	if input.Action == "collect" && !application.externalCollectAllowed(response, request, store, code) {
 		return
 	}
 	operation := input.Action
@@ -246,9 +246,9 @@ func (application *App) startExternalSourceJob(
 // externalCollectAllowed keeps owner retries inside the source's cooldown so a
 // rate-limited website is not requested again immediately.
 func (application *App) externalCollectAllowed(
-	response http.ResponseWriter, request *http.Request, store *PostgresProductStore, code, day string,
+	response http.ResponseWriter, request *http.Request, store *PostgresProductStore, code string,
 ) bool {
-	until, err := externalRetryBlockedUntil(request.Context(), store, code, day)
+	until, err := externalRetryBlockedUntil(request.Context(), store, code)
 	if err != nil {
 		application.writeExternalSourceError(response, err)
 		return false
@@ -257,7 +257,7 @@ func (application *App) externalCollectAllowed(
 		return true
 	}
 	application.writeJSON(response, http.StatusConflict, map[string]string{
-		"error":    "The website asked MatchForge to slow down. Retry is available after the cooldown.",
+		"error":    "The source is cooling down after a failed request.",
 		"retry_at": until.UTC().Format(time.RFC3339),
 	})
 	return false

@@ -39,21 +39,30 @@ type ExternalCollectionDay struct {
 	Failed    int    `json:"failed"`
 	Skipped   int    `json:"skipped"`
 }
+type ExternalCollectionRecovery struct {
+	SourceCode string    `json:"source_code"`
+	Date       string    `json:"prediction_date"`
+	Status     string    `json:"status"`
+	RetryCount int       `json:"retry_count"`
+	RetryAt    time.Time `json:"retry_at"`
+}
+
 type ExternalCollectionActivity struct {
-	Daily           []ExternalCollectionDay     `json:"daily"`
-	Attempts        []ExternalCollectionAttempt `json:"attempts"`
-	Pagination      Pagination                  `json:"pagination"`
-	ReadAt          time.Time                   `json:"read_at"`
-	Since           time.Time                   `json:"since"`
-	Successful      int                         `json:"successful"`
-	Partial         int                         `json:"partial"`
-	Failed          int                         `json:"failed"`
-	Skipped         int                         `json:"skipped"`
-	MedianElapsed   *float64                    `json:"median_elapsed_ms"`
-	MeasuredElapsed int                         `json:"measured_elapsed"`
-	LastSuccess     *time.Time                  `json:"last_success"`
-	ActiveRuns      []ExternalSourceRun         `json:"active_runs"`
-	LatestRun       *ExternalSourceRun          `json:"latest_run"`
+	Recovery        []ExternalCollectionRecovery `json:"recovery"`
+	Daily           []ExternalCollectionDay      `json:"daily"`
+	Attempts        []ExternalCollectionAttempt  `json:"attempts"`
+	Pagination      Pagination                   `json:"pagination"`
+	ReadAt          time.Time                    `json:"read_at"`
+	Since           time.Time                    `json:"since"`
+	Successful      int                          `json:"successful"`
+	Partial         int                          `json:"partial"`
+	Failed          int                          `json:"failed"`
+	Skipped         int                          `json:"skipped"`
+	MedianElapsed   *float64                     `json:"median_elapsed_ms"`
+	MeasuredElapsed int                          `json:"measured_elapsed"`
+	LastSuccess     *time.Time                   `json:"last_success"`
+	ActiveRuns      []ExternalSourceRun          `json:"active_runs"`
+	LatestRun       *ExternalSourceRun           `json:"latest_run"`
 }
 
 // ExternalSourceRun is the job shown above the source's attempt history.
@@ -94,6 +103,15 @@ func (store *PostgresProductStore) ExternalCollectionActivity(ctx context.Contex
 	activity.Daily, err = readExternalCollectionDays(ctx, tx, source, activity.Since, activity.ReadAt)
 	if err != nil {
 		return activity, err
+	}
+	activity.Recovery = []ExternalCollectionRecovery{}
+	// Recovery is current operational state. Historical pagination keeps its
+	// original attempt snapshot and does not attach current actions to it.
+	if asOf.IsZero() {
+		activity.Recovery, err = readExternalCollectionRecovery(ctx, tx, source, activity.ReadAt)
+		if err != nil {
+			return activity, err
+		}
 	}
 	err = readExternalSourceRuns(ctx, tx, source, &activity)
 	if err != nil {
@@ -207,4 +225,19 @@ func readExternalSourceRuns(ctx context.Context, tx pgx.Tx, source string, activ
 		}
 	}
 	return nil
+}
+
+func readExternalCollectionRecovery(ctx context.Context, tx pgx.Tx, source string, now time.Time) ([]ExternalCollectionRecovery, error) {
+	rows, err := tx.Query(ctx, externalCollectionRecovery+`
+		SELECT source_code,prediction_date::text,latest,greatest(attempts-1,0),retry_at
+		FROM recovery WHERE retry_at IS NOT NULL AND ($2='' OR source_code=$2)
+		ORDER BY retry_at,source_code,prediction_date LIMIT 100`, now, source)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ExternalCollectionRecovery, error) {
+		var item ExternalCollectionRecovery
+		err := row.Scan(&item.SourceCode, &item.Date, &item.Status, &item.RetryCount, &item.RetryAt)
+		return item, err
+	})
 }

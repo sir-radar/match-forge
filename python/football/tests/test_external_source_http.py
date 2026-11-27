@@ -60,7 +60,12 @@ def test_ipv4_is_tried_first_and_an_unreachable_address_falls_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     addresses = ("2001:db8::1", "93.184.215.14", "2001:db8::2", "93.184.215.15")
-    assert http._connect_order(addresses) == ("93.184.215.14", "93.184.215.15", "2001:db8::1")
+    assert http._connect_order(addresses) == (
+        "93.184.215.14",
+        "93.184.215.15",
+        "2001:db8::1",
+        "2001:db8::2",
+    )
     tried: list[str] = []
 
     def create_connection(target: tuple[str, int], _timeout: float) -> object:
@@ -70,7 +75,7 @@ def test_ipv4_is_tried_first_and_an_unreachable_address_falls_back(
     monkeypatch.setattr(socket, "create_connection", create_connection)
     with pytest.raises(OSError):
         http._PinnedHTTPS("example.org", addresses).connect()
-    assert tried == ["93.184.215.14", "93.184.215.15", "2001:db8::1"]
+    assert tried == ["93.184.215.14", "93.184.215.15", "2001:db8::1", "2001:db8::2"]
 
 
 @pytest.mark.parametrize("status", [401, 403, 404])
@@ -115,3 +120,22 @@ def test_a_robots_file_redirected_to_another_host_is_followed(
     with pytest.raises(SourceAccessError) as denied:
         reader("https://api.example.org/private/x")
     assert denied.value.code == "ROBOTS_DENIED"
+
+
+def test_transient_retries_and_failures_share_the_request_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    statuses = iter((404, 503, 200))
+    monkeypatch.setattr(http, "_MAX_REQUESTS", 3)
+    monkeypatch.setattr(http, "sleep", lambda _: None)
+    monkeypatch.setattr(http, "_request", lambda *_a: (next(statuses), "", "text/plain", b"pick"))
+    reader = SourceReader("https://example.org/")
+    assert reader("https://example.org/picks").body == "pick"
+    assert reader.requests == 3
+    with pytest.raises(SourceAccessError, match="request budget"):
+        reader("https://example.org/archive")
+
+
+def test_address_budget_reserves_ipv6_when_many_ipv4_addresses_are_returned() -> None:
+    addresses = tuple(f"93.184.215.{index}" for index in range(1, 8))
+    assert http._connect_order((*addresses, "2001:db8::1")) == (*addresses[:5], "2001:db8::1")
