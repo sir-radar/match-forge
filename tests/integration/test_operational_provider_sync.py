@@ -1896,6 +1896,8 @@ def api_football_verified_fixture(
     teams: tuple[tuple[int, str], tuple[int, str]],
     fixture_number: int,
     kickoff: datetime = SCOPED_KICKOFF,
+    *,
+    round_name: str | None = None,
 ) -> tuple[UUID, UUID, UUID, UUID]:
     """An API-Football VERIFIED fixture: (competition, home, away, fixture)."""
     acquired = kickoff - timedelta(days=10)
@@ -1914,6 +1916,8 @@ def api_football_verified_fixture(
         },
         "goals": {"home": None, "away": None},
     }
+    if round_name is not None:
+        row["league"]["round"] = round_name
     snapshot = api._record_response(
         f"fixtures-{fixture_number}",
         ApiResponse("/fixtures", acquired, json.dumps({"response": [row]}).encode(), (row,), None),

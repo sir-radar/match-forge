@@ -5,7 +5,7 @@ is reconciled with MatchForge's canonical fixture:
 
 * Identity: names and dates locate candidates. Writes require one verified canonical
   fixture, the organizer-native ID and an exact kickoff independently corroborated
-  by a retained observation with an admitted fixture mapping.
+  by a retained observation or a verified archived provider schedule.
 * Outcome: RECOVER (no canonical final yet), CORRECT (a different final, or the
   same score with an unknown basis), CONFIRMED, STALE (a later official revision
   is already in force), HELD (a review case holds it), BASIS_MISMATCH (extra time
@@ -52,8 +52,10 @@ from football.product import result_review
 from football.product.derived_standings import DERIVED, calculate_standings
 from football.product.domain import sha256_json, stable_id
 from football.product.fixture_same_event import resolve_official_scheduled_duplicate
+from football.product.identity_admission import RetainedEvidenceChanged, RetainedIdentityVerifier
 from football.product.official_source_discovery import normalize
 from football.product.resolution_cases import append_event
+from football.product.reviewed_schedule import trusted_api_football_fixture_schedules
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
 WRITER = "agent:official-results"
@@ -248,37 +250,40 @@ def identity_evidence(
     scope: dict[str, Any],
     fixture_id: UUID,
     result: OfficialResult,
+    verifier: RetainedIdentityVerifier | None = None,
 ) -> dict[str, Any] | None:
     """Require independently mapped schedule evidence before binding an official ID."""
     if not result.native_id or result.precision != "EXACT":
         return None
     row = connection.execute(
-        """SELECT f.competition_id, match.season_id, m.id, o.observation_id,
-                  o.source_snapshot_id, p.code
+        """SELECT f.competition_id, match.season_id, admitted.*
              FROM football.product_fixtures f
              JOIN football.matches match ON match.id=f.fixture_id
-             JOIN football.match_provider_mappings m ON m.match_id=f.fixture_id
-             JOIN football.providers p ON p.id=m.provider_id
-             JOIN football.product_provider_fixture_observations o
-               ON (o.canonical_fixture_id,o.provider_code,o.provider_match_id)
-                 =(m.match_id,p.code,m.provider_match_id)
-             JOIN football.source_snapshots source ON source.id=o.source_snapshot_id
+             LEFT JOIN LATERAL (
+                 SELECT m.id, o.observation_id, o.source_snapshot_id, p.code
+                   FROM football.match_provider_mappings m
+                   JOIN football.providers p ON p.id=m.provider_id
+                   JOIN football.product_provider_fixture_observations o
+                     ON (o.canonical_fixture_id,o.provider_code,o.provider_match_id)
+                       =(m.match_id,p.code,m.provider_match_id)
+                   JOIN football.source_snapshots source ON source.id=o.source_snapshot_id
+                  WHERE m.match_id=f.fixture_id AND m.valid_to IS NULL AND m.mapping_confidence=1
+                    AND (m.valid_from IS NULL OR m.valid_from<=statement_timestamp())
+                    AND m.mapping_method IN ('explicit_crosswalk','manual')
+                    AND left(p.code,9)<>'official_'
+                    AND o.kickoff_at=f.kickoff_at AND o.observed_at<=statement_timestamp()
+                    AND o.provider_home_team_id IS NOT NULL AND o.provider_away_team_id IS NOT NULL
+                    AND source.provider_id=p.id AND source.status='validated'
+                  ORDER BY p.code,o.observed_at DESC,o.observation_id LIMIT 1
+             ) admitted ON true
             WHERE f.fixture_id=%(fixture)s AND f.competition_id=%(competition)s
               AND f.identity_status='VERIFIED' AND f.kickoff_at=%(kickoff)s
               AND match.competition_id=f.competition_id
-              AND m.valid_to IS NULL AND m.mapping_confidence=1
-              AND (m.valid_from IS NULL OR m.valid_from<=statement_timestamp())
-              AND m.mapping_method IN ('explicit_crosswalk','manual')
-              AND left(p.code,9)<>'official_'
-              AND o.kickoff_at=f.kickoff_at AND o.observed_at<=statement_timestamp()
-              AND o.provider_home_team_id IS NOT NULL AND o.provider_away_team_id IS NOT NULL
-              AND source.provider_id=p.id AND source.status='validated'
               AND NOT EXISTS (
                   SELECT 1 FROM football.match_provider_mappings other
                   JOIN football.providers op ON op.id=other.provider_id
                   WHERE op.code=%(publisher)s AND other.provider_match_id=%(native)s
-                    AND (other.valid_to IS NOT NULL OR other.match_id<>f.fixture_id))
-            ORDER BY p.code,o.observed_at DESC,o.observation_id LIMIT 1""",
+                    AND (other.valid_to IS NOT NULL OR other.match_id<>f.fixture_id))""",
         {
             "fixture": fixture_id,
             "competition": scope["competition_id"],
@@ -290,16 +295,79 @@ def identity_evidence(
     if row is None:
         return None
     competition, season, mapping, observation, snapshot, provider = row
-    return {
+    evidence = {
         "competition_id": str(competition),
         "season_id": str(season),
         "native_id": result.native_id,
         "kickoff_at": result.kickoff_at.isoformat(),
-        "corroborating_provider": provider,
-        "corroborating_mapping_id": str(mapping),
-        "corroborating_observation_id": str(observation),
-        "corroborating_snapshot_id": str(snapshot),
     }
+    if mapping is not None:
+        return evidence | {
+            "corroborating_provider": provider,
+            "corroborating_mapping_id": str(mapping),
+            "corroborating_observation_id": str(observation),
+            "corroborating_snapshot_id": str(snapshot),
+        }
+    if verifier is None:
+        return None
+    archived = _archived_schedule(connection, verifier, fixture_id, competition, season, result)
+    return evidence | archived if archived else None
+
+
+def _archived_schedule(
+    connection: Connection[Any],
+    verifier: RetainedIdentityVerifier,
+    fixture_id: UUID,
+    competition: UUID,
+    season: UUID,
+    result: OfficialResult,
+) -> dict[str, str] | None:
+    try:
+        schedules = trusted_api_football_fixture_schedules(connection, verifier, fixture_id)
+    except RetainedEvidenceChanged:
+        # Leave this fixture held. A later run prepares the newly registered resource.
+        return None
+    if len(schedules) != 1:
+        return None
+    snapshot, schedule = schedules[0]
+    if (
+        schedule.kickoff != result.kickoff_at
+        or stable_id("season", competition, schedule.season) != season
+    ):
+        return None
+    mapping = connection.execute(
+        """SELECT m.id FROM football.match_provider_mappings m
+           JOIN football.providers p ON p.id=m.provider_id AND p.code='api_football'
+           WHERE m.match_id=%s AND m.source_snapshot_id=%s AND m.provider_match_id=%s
+             AND m.valid_to IS NULL AND m.mapping_confidence=1
+             AND (m.valid_from IS NULL OR m.valid_from<=statement_timestamp())""",
+        (fixture_id, snapshot, schedule.native_context[0]),
+    ).fetchone()
+    if mapping is None:
+        return None
+    return {
+        "corroborating_provider": "api_football",
+        "corroborating_mapping_id": str(mapping[0]),
+        "corroborating_snapshot_id": str(snapshot),
+        "corroborating_schedule_sha256": schedule.sha256,
+    }
+
+
+def _prepare_identity(
+    connection: Connection[Any],
+    scope: dict[str, Any],
+    identified: Decision | UUID,
+    result: OfficialResult,
+    root: Path,
+) -> RetainedIdentityVerifier | None:
+    if isinstance(identified, Decision) or not result.native_id or result.precision != "EXACT":
+        return None
+    if identity_evidence(connection, scope, identified, result) is not None:
+        return None
+    verifier = RetainedIdentityVerifier(root)
+    identity_evidence(connection, scope, identified, result, verifier)
+    verifier.seal()
+    return verifier
 
 
 def _corroborating_claim(
@@ -938,12 +1006,15 @@ def _record_scoped_admission(
     result: OfficialResult,
     names: dict[str, set[UUID]],
     target: tuple[UUID, str],
+    root: Path,
 ) -> bool:
+    identified = identify(connection, scope["competition_id"], result, names)
+    verifier = _prepare_identity(connection, scope, identified, result, root)
     with connection.transaction():
         _require_current_scope(connection, scope)
         acquire_locks(connection, (IDENTITY_ADMISSION_LOCK,))
         _checked_target(identify(connection, scope["competition_id"], result, names), target)
-        evidence = identity_evidence(connection, scope, target[0], result)
+        evidence = identity_evidence(connection, scope, target[0], result, verifier)
         if evidence is None:
             raise ValueError("An exact, verified native fixture crosswalk is required")
         if _history_conflicts(connection, target[0]):
@@ -958,7 +1029,10 @@ def _record_scoped_duplicate(
     result: OfficialResult,
     names: dict[str, set[UUID]],
     target: tuple[UUID, str],
+    root: Path,
 ) -> int:
+    identified = identify(connection, scope["competition_id"], result, names)
+    verifier = _prepare_identity(connection, scope, identified, result, root)
     with connection.transaction():
         _require_current_scope(connection, scope)
         acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
@@ -971,7 +1045,7 @@ def _record_scoped_duplicate(
         if prior == (identified,):
             return 0
         _checked_target(identified, target)
-        evidence = identity_evidence(connection, scope, target[0], result)
+        evidence = identity_evidence(connection, scope, target[0], result, verifier)
         if evidence is None or result.score_basis != "REGULATION_90":
             raise ValueError("Duplicate resolution requires an exact, verified regulation final")
         proof = evidence | {
@@ -1047,26 +1121,32 @@ def reconcile_scope(
         if duplicate_only:
             return summary | {
                 "duplicates_resolved": _record_scoped_duplicate(
-                    connection, scope, snapshot, result, names, target
+                    connection, scope, snapshot, result, names, target, data_root
                 )
             }
         if admit_only:
             summary["admitted"] = int(
-                _record_scoped_admission(connection, scope, snapshot, result, names, target)
+                _record_scoped_admission(
+                    connection, scope, snapshot, result, names, target, data_root
+                )
             )
             return summary
         results = [result]
     for result in results:
+        identified = identify(connection, scope["competition_id"], result, names)
+        verifier = _prepare_identity(connection, scope, identified, result, data_root)
         with connection.transaction():
             if allowed:
                 _require_current_scope(connection, scope)
                 acquire_locks(connection, (IDENTITY_ADMISSION_LOCK,))
-            identified = identify(connection, scope["competition_id"], result, names)
+                identified = identify(connection, scope["competition_id"], result, names)
             _checked_target(identified, target)
             decision = (
                 identified
                 if isinstance(identified, Decision)
-                else _decide_with_identity(connection, scope, snapshot, identified, result, moment)
+                else _decide_with_identity(
+                    connection, scope, snapshot, identified, result, moment, verifier
+                )
             )
             outcomes[decision.outcome] += 1
             _reconcile_decision(
@@ -1177,9 +1257,10 @@ def _decide_with_identity(
     fixture_id: UUID,
     result: OfficialResult,
     now: datetime,
+    verifier: RetainedIdentityVerifier | None,
 ) -> Decision:
     decision = decide(connection, fixture_id, result, now)
-    evidence = identity_evidence(connection, scope, fixture_id, result)
+    evidence = identity_evidence(connection, scope, fixture_id, result, verifier)
     if evidence is None and decision.outcome in APPLY:
         return replace(
             decision,
