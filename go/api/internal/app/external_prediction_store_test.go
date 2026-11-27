@@ -206,25 +206,14 @@ func verifyExternalPendingCorrection(t *testing.T, store *PostgresProductStore) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sources) != 1 || sources[0].SettledSelections != 0 || sources[0].SettledHitRate != nil {
-		t.Fatalf("pending correction counted obsolete settlement: %+v", sources)
+	if len(sources) != 1 || sources[0].SettledSelections != 1 || sources[0].SettledHitRate == nil || *sources[0].SettledHitRate != 1 {
+		t.Fatalf("pending correction changed accepted settlement: %+v", sources)
 	}
 	verifyExternalPendingReports(t, store)
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	if _, err := store.ExternalPredictions(cancelled, ExternalPredictionFilters{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation lost: %v", err)
-	}
-}
-
-func TestExternalPredictionCorrectedMetricsDatabase(t *testing.T) {
-	store, _ := performanceDatabaseStore(t)
-	sources, err := store.ExternalPredictionSources(context.Background(), ExternalPredictionFilters{Source: "r2bet"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(sources) != 1 || sources[0].SettledSelections != 1 || sources[0].CorrectSelections != 0 || sources[0].SettledHitRate == nil || *sources[0].SettledHitRate != 0 {
-		t.Fatalf("source accuracy ignored current correction: %+v", sources)
 	}
 }
 
@@ -238,8 +227,8 @@ func TestExternalPredictionRebindDatabase(t *testing.T) {
 		t.Fatalf("rebound prediction page: %+v, %v", page, err)
 	}
 	row := page.Predictions[0]
-	if row.MatchStatus != "MATCHED" || row.SettlementState != "PENDING" || row.ActualHomeScore != nil {
-		t.Fatalf("replacement fixture received a prior result: %+v", row)
+	if row.MatchStatus != "MATCHED" || row.SettlementState != "WON" || row.SettlementVerificationReason == nil {
+		t.Fatalf("accepted result must remain visible with verification pending: %+v", row)
 	}
 	sources, err := store.ExternalPredictionSources(ctx, filters)
 	if err != nil || len(sources) != 1 {
@@ -349,12 +338,13 @@ func verifyExternalPendingReports(t *testing.T, store *PostgresProductStore) {
 		t.Fatalf("pending selections disappeared: %+v", page.Pagination)
 	}
 	for _, prediction := range page.Predictions {
-		if prediction.ComparisonStatus != "PENDING" || prediction.MatchForgeProbability != nil {
-			t.Fatalf("pending validation exposed an obsolete comparison: %+v", prediction)
+		if prediction.ComparisonStatus != "READY" || prediction.MatchForgeProbability == nil {
+			t.Fatalf("pending validation hid a published comparison: %+v", prediction)
 		}
 	}
-	if len(page.Consensus) != 0 {
-		t.Fatalf("pending validation contributed consensus: %+v", page.Consensus)
+	all, err := store.ExternalPredictions(context.Background(), ExternalPredictionFilters{})
+	if err != nil || len(all.Consensus) != 1 {
+		t.Fatalf("settlement refresh changed external consensus: %+v, %v", all.Consensus, err)
 	}
 }
 
@@ -383,7 +373,7 @@ func TestExternalContextualAssociationDatabase(t *testing.T) {
 	}
 }
 
-// Seeded by test_new_twin_fixture_withholds_current_result_and_preserves_settlement.
+// Seeded by test_new_twin_fixture_keeps_accepted_settlement_visible.
 func TestExternalDisputedContextResultDatabase(t *testing.T) {
 	store, _ := performanceDatabaseStore(t)
 	filters := ExternalPredictionFilters{Source: "manual_import"}
@@ -392,8 +382,8 @@ func TestExternalDisputedContextResultDatabase(t *testing.T) {
 		t.Fatalf("disputed prediction page: %+v, %v", page, err)
 	}
 	item := page.Predictions[0]
-	if item.Association.Classification != "NEEDS_REVIEW" || item.SettlementState != "PENDING" || item.ActualHomeScore != nil {
-		t.Fatalf("disputed fixture exposed an old result: %+v", item)
+	if item.Association.Classification != "NEEDS_REVIEW" || item.SettlementState != "WON" || item.SettlementVerificationReason == nil {
+		t.Fatalf("disputed fixture lost its accepted result or verification reason: %+v", item)
 	}
 	verifyNoExternalResultAttribution(t, store, filters)
 }

@@ -2604,8 +2604,12 @@ components:
         association: {$ref: '#/components/schemas/ExternalAssociation'}
         matchforge_probability: {"type": ["number", "null"]}
         comparison_status: {type: string, enum: [READY, PENDING, FAILED, UNSUPPORTED, NO_FORECAST, UNMATCHED, QUARANTINED]}
+        comparison_reason: {type: string, description: "Reason an individual comparison is unavailable."}
         agreement: {"type": "string"}
-        settlement_state: {"type": "string"}
+        settlement_state: {type: string, enum: [WON, LOST, VOID, PENDING]}
+        settlement_revision_id: {type: string, format: uuid}
+        settlement_recorded_at: {type: string, format: date-time}
+        settlement_verification_reason: {type: string, description: "Outstanding verification issue beside the accepted result."}
         actual_home_score: {"type": ["integer", "null"]}
         actual_away_score: {"type": ["integer", "null"]}
         result_score_basis: {"type": ["string", "null"]}

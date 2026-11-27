@@ -19,7 +19,6 @@ const externalEligibleSQL = `(pf.identity_status='VERIFIED' AND (ep.effective_ma
     AND ep.date_status IN ('VERIFIED','NOT_APPLICABLE') AND NOT ep.source_revision_conflict
     AND ep.collected_at<pf.kickoff_at AND ep.revision_started_at<pf.kickoff_at
     AND ep.last_observed_at<=statement_timestamp()
-    AND validation.generation=validation.completed_generation
     AND (binding.evidence->>'method' IS DISTINCT FROM 'REVIEWED_VERIFIED_PROVIDER_ID'
          OR binding.decided_at<pf.kickoff_at))`
 
@@ -52,6 +51,19 @@ const externalResultFixtureSQL = `(result.settlement_state='PENDING' OR
         ),ep.fixture_id)=ep.effective_fixture_id
     END)`
 
+const externalComparisonFromSQL = `
+    CROSS JOIN LATERAL (SELECT football.public_comparison_source(ep.prediction_id) AS value) source
+    LEFT JOIN LATERAL (
+        SELECT r.record_bytes,r.record_sha256 FROM football.product_read_reports r
+        WHERE r.report_kind='COMPARISON' AND r.scope_id=ep.prediction_id AND r.horizon='LATEST'
+          AND r.source_fingerprint=encode(sha256(convert_to(source.value::text,'UTF8')),'hex')
+        ORDER BY r.source_observed_at DESC,r.registered_at DESC,r.input_sha256 LIMIT 1
+    ) comparison ON true
+    LEFT JOIN football.product_report_refresh_work report_work
+      ON report_work.report_kind='COMPARISON' AND report_work.scope_id=ep.prediction_id
+      AND report_work.horizon='LATEST'
+`
+
 const externalPredictionFromSQL = `
     FROM football.external_prediction_current ep
     JOIN football.external_prediction_sources eps ON eps.source_code=ep.source_code
@@ -63,19 +75,8 @@ const externalPredictionFromSQL = `
     LEFT JOIN football.product_teams home ON home.team_id=pf.home_team_id
     LEFT JOIN football.product_teams away ON away.team_id=pf.away_team_id
     LEFT JOIN football.external_prediction_refresh_work validation ON validation.prediction_id=ep.prediction_id
-    CROSS JOIN LATERAL (SELECT football.public_comparison_source(ep.prediction_id) AS value) source
-    LEFT JOIN LATERAL (
-        SELECT r.record_bytes,r.record_sha256 FROM football.product_read_reports r
-        WHERE r.report_kind='COMPARISON' AND r.scope_id=ep.prediction_id AND r.horizon='LATEST'
-          AND validation.generation=validation.completed_generation
-          AND r.source_fingerprint=encode(sha256(convert_to(source.value::text,'UTF8')),'hex')
-        ORDER BY r.source_observed_at DESC,r.registered_at DESC,r.input_sha256 LIMIT 1
-    ) comparison ON true
-    LEFT JOIN football.product_report_refresh_work report_work
-      ON report_work.report_kind='COMPARISON' AND report_work.scope_id=ep.prediction_id
-      AND report_work.horizon='LATEST'
+    ` + externalComparisonFromSQL + `
     LEFT JOIN football.external_prediction_current_results result ON result.prediction_id=ep.prediction_id
-      AND ` + externalResultFixtureSQL + `
     ` + rivalryJoin + `
     WHERE true`
 
@@ -93,7 +94,13 @@ const externalAssociationColumns = `CASE WHEN ep.effective_match_status='MATCHED
         home.name,away.name,pc.name,
         COALESCE(result.evidence->>'fixture_association' IN
             ('VERIFIED_CANONICAL','VERIFIED_PROVIDER_ONLY','CONTEXTUAL_MATCH'),false),
-        result.evidence->>'blocker',result.evidence->>'evaluation'`
+        result.evidence->>'blocker',result.evidence->>'evaluation',
+        result.result_revision_id::text,result.settled_at,
+        CASE WHEN result.settlement_state IN ('WON','LOST','VOID') THEN coalesce(
+            validation.verification_reason,
+            CASE WHEN validation.failure_count>0 THEN 'VERIFICATION_RETRY_PENDING' END,
+            CASE WHEN (` + externalResultFixtureSQL + `) IS NOT TRUE THEN 'SETTLEMENT_FIXTURE_CHANGED' END
+        ) END`
 
 func filteredExternalPredictions(filters ExternalPredictionFilters) (string, []any) {
 	query, args := externalPredictionFromSQL, []any{}
@@ -123,6 +130,15 @@ func filteredExternalPredictions(filters ExternalPredictionFilters) (string, []a
 		query += fmt.Sprintf(" AND strpos(lower(concat_ws(' ',ep.home_team_text,ep.away_team_text,ep.competition_text,eps.name,ep.selection)),lower($%d))>0", len(args))
 	}
 	return query, args
+}
+
+// Cardinality and snapshot time do not need report bytes unless the agreement
+// filter makes the stored comparison part of the selected population.
+func externalPredictionCountScope(query string, filters ExternalPredictionFilters) string {
+	if filters.Agreement != "" {
+		return query
+	}
+	return strings.Replace(query, externalComparisonFromSQL, "", 1)
 }
 
 func externalPagination(total, page, size int) Pagination {
@@ -155,7 +171,7 @@ func (store *PostgresProductStore) ExternalPredictions(ctx context.Context, filt
 	}
 	query, args := filteredExternalPredictions(filters)
 	var total int
-	if err := tx.QueryRow(ctx, "SELECT count(*)"+query, args...).Scan(&total); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT count(*)"+externalPredictionCountScope(query, filters), args...).Scan(&total); err != nil {
 		return ExternalPredictionPage{}, err
 	}
 	pagination := externalPagination(total, filters.Page, filters.PageSize)
@@ -197,7 +213,7 @@ func externalPredictionRows(ctx context.Context, tx pgx.Tx, query string, args [
         ep.effective_match_status,comparison.record_bytes,comparison.record_sha256,
         source.value->>'forecast_id',COALESCE(result.settlement_state,'PENDING'),
         result.home_score,result.away_score,result.score_basis,result.provider_code,
-        result.provider_updated_at,report_work.last_error,ep.source_code,pf.identity_status,
+        result.provider_updated_at,report_work.last_error,source.value->>'unavailable_reason',ep.source_code,pf.identity_status,
         result.evidence->>'fixture_association',
         ep.date_status,` + externalAssociationColumns + `,`
 	query += " ORDER BY ep.prediction_date DESC,ep.collected_at DESC,ep.prediction_id DESC"
@@ -231,14 +247,15 @@ func scanExternalPrediction(row pgx.CollectableRow) (ExternalPrediction, error) 
 		&item.Competition, &item.HomeTeam, &item.AwayTeam, &item.Market, &item.Selection,
 		&item.MatchStatus, &comparison, &digest, &forecastID, &item.SettlementState,
 		&item.ActualHomeScore, &item.ActualAwayScore, &item.ResultScoreBasis, &item.ResultProvider,
-		&item.ResultUpdatedAt, &comparisonError, &item.SourceCode, &item.FixtureIdentityStatus,
+		&item.ResultUpdatedAt, &comparisonError, &item.ComparisonReason, &item.SourceCode, &item.FixtureIdentityStatus,
 		&item.FixtureAssociation, &item.SourceDateStatus, &item.Association.Classification,
 		&item.Association.Reason, &item.Association.Basis, &item.Association.PolicyVersion,
 		&item.Association.DecidedAt, &item.Association.CandidateCount, &item.Association.Candidates,
 		&item.Association.RefreshPending, &item.Association.FixtureHomeTeam,
 		&item.Association.FixtureAwayTeam, &item.Association.FixtureCompetition,
 		&item.Association.SettlementEligible, &item.Association.SettlementBlocker,
-		&item.Association.Evaluation, &rivalry.ID, &rivalry.Name, &rivalry.Kind, &rivalry.Types,
+		&item.Association.Evaluation, &item.SettlementRevisionID, &item.SettlementRecordedAt,
+		&item.SettlementVerificationReason, &rivalry.ID, &rivalry.Name, &rivalry.Kind, &rivalry.Types,
 		&rivalry.Summary, &item.SourceRevisionConflict); err != nil {
 		return item, err
 	}
@@ -246,8 +263,17 @@ func scanExternalPrediction(row pgx.CollectableRow) (ExternalPrediction, error) 
 	if err := attachComparison(&item, forecastID, comparison, digest); err != nil {
 		return item, err
 	}
-	if item.ComparisonStatus == "PENDING" && comparisonError != nil {
-		item.ComparisonStatus = "FAILED"
+	if item.ComparisonStatus == "PENDING" {
+		reason := "COMPARISON_QUEUED"
+		if comparisonError != nil {
+			item.ComparisonStatus = "FAILED"
+			reason = "COMPARISON_RETRY_PENDING"
+		}
+		item.ComparisonReason = &reason
+	}
+	if item.ComparisonStatus == "UNSUPPORTED" {
+		reason := "MARKET_PROBABILITY_UNAVAILABLE"
+		item.ComparisonReason = &reason
 	}
 	if item.SourceDateStatus == "MISMATCH" || item.SourceDateStatus == "UNKNOWN" {
 		item.ComparisonStatus = "QUARANTINED"
@@ -257,20 +283,32 @@ func scanExternalPrediction(row pgx.CollectableRow) (ExternalPrediction, error) 
 
 func externalConsensus(ctx context.Context, tx pgx.Tx, query string, args []any) ([]ExternalConsensus, error) {
 	votes := `WITH selections AS (SELECT ep.effective_fixture_id AS fixture_id,ep.market,
+        CASE WHEN ep.market='TOTAL_GOALS' THEN coalesce(substring(ep.selection FROM '([0-9]+_[0-9]+)$'),'')
+             ELSE '' END AS line,
         ep.selection,ep.source_code,pf.kickoff_at,home.name||' vs '||away.name AS fixture,
         ` + externalAgreementSQL + ` AS agreement ` + query + `
-        AND ` + externalEligibleSQL + ` AND eps.public_predictions AND eps.adapter_status='ENABLED'
-        AND convert_from(comparison.record_bytes,'UTF8')::jsonb->>'matchforge_probability' IS NOT NULL
-        AND ((ep.market='RESULT_1X2' AND ep.selection IN ('HOME_WIN','DRAW','AWAY_WIN'))
-          OR (ep.market='DOUBLE_CHANCE' AND ep.selection IN ('HOME_OR_DRAW','DRAW_OR_AWAY'))
-          OR (ep.market='TOTAL_GOALS' AND ep.selection IN ('TOTAL_OVER_1_5','TOTAL_OVER_2_5','TOTAL_UNDER_2_5','TOTAL_UNDER_3_5'))
-          OR (ep.market='BTTS' AND ep.selection='BTTS_YES'))
-    ), counts AS (SELECT fixture_id,market,selection,count(DISTINCT source_code) AS votes,
-        min(kickoff_at) AS kickoff,min(fixture) AS fixture,min(agreement) AS agreement
-        FROM selections GROUP BY fixture_id,market,selection), totals AS (
-        SELECT *,sum(votes) OVER(PARTITION BY fixture_id,market) AS total FROM counts)
-    SELECT fixture_id::text||':'||market,fixture,market,kickoff,selection,votes,total,agreement
-    FROM totals WHERE votes>=2 AND votes*2>total ORDER BY votes DESC,fixture_id,market LIMIT 3`
+        AND ` + externalEligibleSQL + ` AND eps.public_predictions
+        AND ep.effective_fixture_id IS NOT NULL AND ep.market<>'UNMAPPED'
+    ), source_votes AS (
+        SELECT fixture_id,market,line,source_code,min(selection) AS selection,
+            min(kickoff_at) AS kickoff,min(fixture) AS fixture,
+            CASE WHEN count(DISTINCT agreement) FILTER (WHERE agreement<>'UNABLE_TO_EVALUATE')=1
+                 THEN min(agreement) FILTER (WHERE agreement<>'UNABLE_TO_EVALUATE') END AS agreement
+        FROM selections GROUP BY fixture_id,market,line,source_code
+        HAVING count(DISTINCT selection)=1
+    ), counts AS (
+        SELECT fixture_id,market,line,selection,count(*) AS votes,
+            min(kickoff) AS kickoff,min(fixture) AS fixture,
+            CASE WHEN count(DISTINCT agreement)=1 THEN min(agreement)
+                 ELSE 'UNABLE_TO_EVALUATE' END AS agreement
+        FROM source_votes GROUP BY fixture_id,market,line,selection
+    ), totals AS (
+        SELECT *,sum(votes) OVER(PARTITION BY fixture_id,market,line) AS total FROM counts
+    )
+    SELECT fixture_id::text||':'||market||CASE WHEN line='' THEN '' ELSE ':'||line END,
+        fixture,market,kickoff,selection,votes,total,agreement
+    FROM totals WHERE votes>=2 AND votes*2>total ORDER BY votes DESC,fixture_id,market,line`
+
 	// Display labels are metadata joined by verified IDs; never grouping keys.
 	rows, err := tx.Query(ctx, votes, args...)
 	if err != nil {
@@ -297,7 +335,8 @@ func readExternalSourceMetrics(ctx context.Context, reader externalSourceReader,
         ep.collected_at,ep.revision_started_at,pf.kickoff_at,
         ((binding.evidence->>'method'='REVIEWED_VERIFIED_PROVIDER_ID' AND binding.decided_at>=pf.kickoff_at)
           OR (ep.effective_match_status='CONTEXTUAL' AND context.basis='REVIEW' AND context.decided_at>=pf.kickoff_at)) AS reviewed_late,
-        result.settlement_state,` + externalAgreementSQL + ` AS agreement ` + query + `),
+        CASE WHEN ` + externalResultFixtureSQL + ` THEN result.settlement_state END AS settlement_state,
+        ` + externalAgreementSQL + ` AS agreement ` + query + `),
     metrics AS (SELECT source_code,count(*)::int AS tracked,
         count(*) FILTER(WHERE prospective AND settlement_state IN ('WON','LOST'))::int AS settled,
         count(*) FILTER(WHERE prospective AND settlement_state='WON')::int AS correct,

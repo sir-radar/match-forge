@@ -216,6 +216,43 @@ func TestPendingContextReportScheduleUsesDurableJob(t *testing.T) {
 	}
 }
 
+func TestExternalSettlementQueueWakesWithoutPublicReportWork(t *testing.T) {
+	requests := make(chan SyncRequest, 1)
+	application := NewWithSyncRunner(
+		Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		readinessStub{}, unavailableProductStore{}, scheduleRunner{requests: requests},
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	wake := make(chan struct{}, 1)
+	checked := make(chan struct{}, 1)
+	var pending atomic.Bool
+	check := func(context.Context) (bool, error) {
+		ready := pending.Load()
+		select {
+		case checked <- struct{}{}:
+		default:
+		}
+		return ready, nil
+	}
+	go application.runPendingSyncSchedule(ctx, SyncExternalSettlement, check, wake)
+	select {
+	case <-checked:
+	case <-ctx.Done():
+		t.Fatal("scheduler did not check the durable queue on startup")
+	}
+	pending.Store(true)
+	wake <- struct{}{}
+	select {
+	case request := <-requests:
+		if request.Type != SyncExternalSettlement || !request.PendingOnly {
+			t.Fatalf("automatic settlement request = %+v", request)
+		}
+	case <-ctx.Done():
+		t.Fatal("settlement was not started after the queue notification")
+	}
+}
+
 func TestHistoryThroughputRequiresAnObservedSchedulingInterval(t *testing.T) {
 	progress := []ProviderHistoryProgress{
 		{Pending: 4, Completions24Hours: 2, ObservedSeconds: 3599},

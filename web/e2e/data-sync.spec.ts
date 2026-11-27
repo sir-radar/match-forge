@@ -54,7 +54,7 @@ test("data sync is concise, accessible and free of routine provider fetch contro
   await expect(page.getByText("Check results for 687 overdue fixtures.")).toBeVisible();
   await expect(page.getByRole("link", { name: "View Live Sync" })).toBeVisible();
   await expect(page.getByRole("button", { name: /Sync FotMob|Sync PitchAPI/ })).toHaveCount(0);
-  await expect(page.getByText("3 predictions are ready to settle.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Settle Predictions", exact: true })).toHaveCount(0);
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
   await screenshots(page, info, "data-sync");
 });
@@ -89,17 +89,26 @@ test("settlement and recovery run with minimal keyboard interaction", async ({ p
     if (request.method() === "POST") posts.push({ url: request.url(), body: request.postData() });
     if (request.url().includes("/external-settlement/preview")) previews.push(request.url());
   });
-  await page.goto("/admin/data-sync");
-  const settle = page.getByRole("region", { name: "Settle predictions" });
+  await page.goto("/predictions", { waitUntil: "domcontentloaded" });
+  const disclosure = page.locator("summary").filter({ hasText: /^Settle predictions$/ });
+  await expect(disclosure).toBeVisible();
+  await expect(page.getByRole("region", { name: "Prediction filters" })).toBeVisible();
+  expect(previews).toHaveLength(0);
+  expect(posts).toHaveLength(0);
+  if (test.info().project.name === "desktop") await disclosure.press("Enter");
+  else await disclosure.tap();
+  const settle = page.getByRole("region", { name: "External prediction settlement" });
   // Counts load on the client, so they show only after hydration; a date typed
   // before then is dropped by the next state update.
   await expect(settle.getByRole("definition").first()).toBeVisible();
-  await settle.getByLabel("From").fill("2026-11-14");
-  await settle.getByLabel("To").fill("2026-11-16");
+  await settle.getByLabel("From", { exact: true }).fill("2026-11-14");
+  await settle.getByLabel("To", { exact: true }).fill("2026-11-16");
   await expect.poll(() => previews.some((url) => url.includes("from_date=2026-11-14") && url.includes("date=2026-11-16"))).toBe(true);
   await settle.getByRole("button", { name: "Settle Predictions" }).focus();
   await page.keyboard.press("Enter");
   await expect.poll(() => posts.find((post) => post.url.endsWith("/settle-external-predictions"))?.body).toBe(JSON.stringify({ from_date: "2026-11-14", date: "2026-11-16" }));
+  expect((await new AxeBuilder({ page }).include("section[aria-labelledby=settlement-title]").analyze()).violations).toEqual([]);
+  await page.goto("/admin/data-sync", { waitUntil: "domcontentloaded" });
   const recovery = page.getByRole("region", { name: "Result recovery" });
   await recovery.getByRole("button", { name: "Retry unresolved results" }).click();
   await expect.poll(() => posts.some((post) => post.url.endsWith("/sync/result-recovery"))).toBe(true);

@@ -191,18 +191,18 @@ def assert_go_context(database: str, test_name: str) -> None:
     assert served.returncode == 0, served.stdout + served.stderr
 
 
-def test_capture_after_kickoff_is_retrospective_and_correction_appends(database):
+def test_capture_after_kickoff_is_retrospective_and_unverified_correction_is_held(database):
     prediction = imported(database, pick(), KICKOFF + timedelta(hours=1))
     finish(database, 0, 1)
     settle(database)
     finish(database, 3, 1)
     settle(database)
     states = results(database, prediction)
-    assert [r["settlement_state"] for r in states] == ["LOST", "WON"]
+    assert [r["settlement_state"] for r in states] == ["LOST"]
     assert {r["evidence"]["evaluation"] for r in states} == {"RETROSPECTIVE"}
 
 
-def test_new_twin_fixture_withholds_current_result_and_preserves_settlement(database):
+def test_new_twin_fixture_keeps_accepted_settlement_visible(database):
     prediction = imported(database, pick(), datetime.now(UTC))
     finish(database, 2, 1)
     assert settle(database) == 1

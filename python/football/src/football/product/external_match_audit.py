@@ -48,7 +48,7 @@ CENSUS_FACTS = (
         AS native_reference,""",
     )
     + """JOIN football.external_prediction_effective eff USING (prediction_id)
-LEFT JOIN football.external_prediction_latest_results result USING (prediction_id)
+LEFT JOIN football.external_prediction_current_results result USING (prediction_id)
 LEFT JOIN football.external_prediction_context_current context USING (prediction_id)
 LEFT JOIN football.external_prediction_refresh_work work USING (prediction_id)
 WHERE (%(start)s::date IS NULL OR ep.prediction_date>=%(start)s)

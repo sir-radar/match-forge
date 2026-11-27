@@ -1,5 +1,6 @@
 "use client";
 
+import { ExternalSettlementControl } from "@/components/settlement-panel";
 import Link from "next/link";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { RivalryBadge } from "@/components/rivalry-badge";
@@ -13,7 +14,7 @@ import { useWindowedRows } from "@/hooks/use-windowed-rows";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { api } from "@/lib/api";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
-import type { ExternalPrediction, ExternalSource, ExternalConsensus } from "@/lib/contracts";
+import type { ExternalPrediction, ExternalSource, ExternalConsensus, ExternalPredictionChunk } from "@/lib/contracts";
 import { AssociationSummary } from "@/components/external-association";
 
 
@@ -58,7 +59,7 @@ const FILTER_LABELS: Record<keyof FacetFilters, string> = {
 const mono = "font-mono tabular-nums";
 const control = "h-8 w-full min-w-0 rounded-sm border border-[#262a34] bg-[#1c1f29] px-2 text-[10px] text-[#dfe2ef] outline-none focus:border-[#7bd0ff]";
 
-export function PredictionsPage({ initialDate }: { initialDate: string }) {
+export function PredictionsPage({ initialDate, initialArchive }: { initialDate: string; initialArchive?: ExternalPredictionChunk }) {
   const [day, setDay] = useState(initialDate);
   const [baseFilters, setFilters] = useState<FacetFilters>(EMPTY_FILTERS);
   const [rivalry, setRivalry] = useRivalryFilter();
@@ -71,7 +72,7 @@ export function PredictionsPage({ initialDate }: { initialDate: string }) {
   );
   const sources = useResource(`external-sources-${sourceQuery}`, loadSources);
   // The whole selected scope, read in bounded chunks without page controls.
-  const predictions = usePredictionChunks(predictionQuery);
+  const predictions = usePredictionChunks(predictionQuery, initialArchive, `date=${initialDate}`);
   const { retry: retrySources } = sources;
   const { refresh: refreshPredictions } = predictions;
   const refresh = useCallback(() => {
@@ -106,6 +107,7 @@ export function PredictionsPage({ initialDate }: { initialDate: string }) {
       <main id="main" tabIndex={-1} className="min-h-[calc(100vh-3.5rem)] pt-14">
         <Intro day={day} />
         <MetricStrip reviewed={reviewed} tracked={tracked} count={totalSelections} />
+        <ExternalSettlementControl day={day} source={filters.source} />
         <FiltersBar
           day={day}
           today={initialDate}
@@ -398,9 +400,10 @@ function Results({ predictions }: { predictions: Predictions }) {
                 <TD className="text-[#bbcabf]">{market(item.market)}</TD>
                 <TD><span className={`rounded-sm border border-[#353943] bg-[#1c1f29] px-2 py-0.5 font-semibold ${tone(item.agreement)}`}>{item.selection}</span></TD>
                 <TD className="text-center"><span title={item.result_score_basis ? `Score basis: ${item.result_score_basis}` : undefined}>{item.actual_home_score === null ? "—" : `${item.actual_home_score}–${item.actual_away_score}`}</span></TD>
-                <TD className="text-center"><span title={item.result_provider && item.result_updated_at ? `${item.result_provider} · ${item.result_updated_at}` : undefined}>{item.settlement_state}</span></TD>
+                <TD className="text-center"><span title={item.result_provider && item.result_updated_at ? `${item.result_provider} · ${item.result_updated_at}` : undefined}>{item.settlement_state}</span>
+                  {item.settlement_verification_reason && <small className="block text-[#bbcabf]" title={item.settlement_verification_reason}>Verification needed</small>}</TD>
                 <TD className={`text-right font-bold ${tone(item.agreement)}`}>{probability(item.matchforge_probability)}</TD>
-                <TD className="text-center"><Badge value={item.comparison_status && item.comparison_status !== "READY" ? item.comparison_status : item.agreement} /></TD>
+                <TD className="text-center"><span title={item.comparison_reason?.replaceAll("_", " ").toLowerCase()}><Badge value={item.comparison_status && item.comparison_status !== "READY" ? item.comparison_status : item.agreement} /></span></TD>
               </tr>
             ))}
             {rows.after > 0 && <tr aria-hidden="true" style={{ height: rows.after }}><td colSpan={11} /></tr>}

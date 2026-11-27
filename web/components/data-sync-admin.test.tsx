@@ -20,7 +20,6 @@ const run = (id: string, type: string, status: string, extra: object = {}) => ({
   ...base, run_id: id, sync_type: type, status, requested_at: "2026-09-30T10:00:00Z",
   started_at: "2026-09-30T10:00:01Z", finished_at: ["QUEUED", "RUNNING"].includes(status) ? null : "2026-09-30T10:01:00Z", ...extra,
 });
-const preview = { total: 10, settled: 6, voided: 0, eligible: 2, pending: 4, blocked: { MATCH_NOT_FINISHED: 2, FIXTURE_IDENTITY: 2 } };
 
 type Route = (url: string, init?: RequestInit) => Response | undefined;
 
@@ -35,7 +34,6 @@ function serve(options: { runs?: object[]; history?: object[]; status?: Response
     if (custom) return custom;
     if (url.includes("/v1/admin/sync-runs/history")) return json({ items: (options.history ?? []).map((item) => ({ retryable: false, ...item })), page_size: 25, total: (options.history ?? []).length, next_cursor: null, observed_at: "2026-09-30T10:00:00Z" });
     if (url.includes("/v1/admin/sync-runs")) return options.status?.clone() ?? json({ runs: options.runs ?? [], coverage, provider_configuration: config });
-    if (url.includes("/v1/admin/external-settlement/preview")) return json(preview);
     if (url.includes("/v1/fixtures")) return json({ groups: [] });
     return json({ error: `unexpected ${url}` }, 500);
   });
@@ -69,14 +67,6 @@ describe("DataSyncAdmin", () => {
     expect(screen.getByText(/Coverage is being calculated/)).toBeInTheDocument();
   });
 
-  it("uses the server-rendered settlement counts without requesting them on mount", async () => {
-    const { calls } = serve();
-    render(<DataSyncAdmin initialDate="2026-09-30" initialSettlement={preview} />);
-    expect(await screen.findByText("2 predictions are ready to settle.")).toBeInTheDocument();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(calls.some((call) => call.url.includes("/external-settlement/preview"))).toBe(false);
-  });
-
   it("lists what needs attention with a link to act on it", async () => {
     serve({ runs: [run("recovery", "RESULT_RECOVERY", "SUCCEEDED", { summary: { overdue: 7, runnable: 2, recovered: 1, identity_pending: 3 } })] });
     render(<DataSyncAdmin initialDate="2026-09-30" />);
@@ -84,7 +74,6 @@ describe("DataSyncAdmin", () => {
     expect(await attention.findByText("Check results for 7 overdue fixtures.")).toBeInTheDocument();
     expect(attention.getByRole("link", { name: "Retry unresolved results" })).toHaveAttribute("href", "#result-recovery-title");
     expect(attention.getByRole("link", { name: "Open Resolution Center" })).toHaveAttribute("href", "/admin/resolution");
-    expect(await attention.findByText("2 predictions are ready to settle.")).toBeInTheDocument();
   });
 
   it("starts recovery for all unresolved results, a date and a searched fixture", async () => {
@@ -105,53 +94,12 @@ describe("DataSyncAdmin", () => {
     expect(panel.queryByLabelText("Fixture ID")).toBeNull();
   });
 
-  it("previews the settlement scope and settles it with one action", async () => {
-    let started = false;
-    const finished = run("settle", "EXTERNAL_PREDICTION_SETTLEMENT", "SUCCEEDED", { summary: { settlement: { examined: 4, total: 4, counts: { NEWLY_SETTLED: 2, FIXTURE_IDENTITY: 2 } } } });
-    const { calls } = serve({
-      post: () => { started = true; return json(run("settle", "EXTERNAL_PREDICTION_SETTLEMENT", "QUEUED"), 202); },
-      extra: (url) => url.includes("/v1/admin/sync-runs") && !url.includes("history") && started ? json({ runs: [finished], coverage, provider_configuration: config }) : undefined,
-    });
+  it("leaves settlement actions on External Predictions", async () => {
+    const { calls } = serve({});
     render(<DataSyncAdmin initialDate="2026-09-30" />);
-    const panel = within((await screen.findByRole("heading", { name: "Settle predictions" })).closest("section")!);
-    expect(await panel.findByText("Ready to settle now")).toBeInTheDocument();
-    fireEvent.click(panel.getByText("Why predictions are pending"));
-    expect(panel.getByText("Fixture not identified: 2")).toBeInTheDocument();
-    fireEvent.change(panel.getByLabelText("From"), { target: { value: "2026-09-28" } });
-    fireEvent.change(panel.getByLabelText("To"), { target: { value: "2026-09-30" } });
-    await waitFor(() => expect(calls.some((call) => call.url.includes("preview?from_date=2026-09-28&date=2026-09-30"))).toBe(true));
-    const button = panel.getByRole("button", { name: "Settle Predictions" });
-    await waitFor(() => expect(button).toBeEnabled());
-    fireEvent.click(button);
-    fireEvent.click(button);
-    expect(await panel.findByText(/Settlement completed · 4 of 4 checked · 2 newly settled/)).toBeInTheDocument();
-    const posts = calls.filter((call) => call.init?.method === "POST");
-    expect(posts).toHaveLength(1);
-    expect(posts[0].url).toContain("/v1/admin/sync/settle-external-predictions");
-    expect(posts[0].init?.body).toBe(JSON.stringify({ from_date: "2026-09-28", date: "2026-09-30" }));
-  });
-
-  it("keeps settlement visible but disabled when status fails, and hides it when access is denied", async () => {
-    serve({ status: json({ error: "data synchronization failed" }, 500) });
-    const { unmount } = render(<DataSyncAdmin initialDate="2026-09-30" />);
-    expect(await screen.findByText(/data synchronization failed/)).toBeInTheDocument();
-    const button = screen.getByRole("button", { name: "Settle Predictions" });
-    expect(button).toBeDisabled();
-    expect(button).toHaveAccessibleDescription("Sync status is unavailable. Use Retry status before settling.");
-    unmount();
-    serve({ status: json({ error: "administrative access denied" }, 403) });
-    render(<DataSyncAdmin initialDate="2026-09-30" />);
-    expect(await screen.findByText(/administrative access denied/)).toBeInTheDocument();
+    await screen.findByRole("heading", { name: "Result recovery" });
     expect(screen.queryByRole("button", { name: "Settle Predictions" })).toBeNull();
-  });
-
-  it("explains a settlement request the running API release does not support", async () => {
-    serve({ post: () => new Response("404 page not found", { status: 404 }) });
-    render(<DataSyncAdmin initialDate="2026-09-30" />);
-    const button = await screen.findByRole("button", { name: "Settle Predictions" });
-    await waitFor(() => expect(button).toBeEnabled());
-    fireEvent.click(button);
-    expect(await screen.findByText(/The running API does not support this action/)).toBeInTheDocument();
+    expect(calls.some((call) => call.url.includes("/external-settlement/preview"))).toBe(false);
   });
 
   it("pages, filters and retries through the backend audit log", async () => {

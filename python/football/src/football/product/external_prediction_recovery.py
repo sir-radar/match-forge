@@ -27,7 +27,6 @@ from football.product.external_prediction_sources import ParserBrokenError, sour
 from football.product.external_predictions import ImportedPrediction, verified_r2bet_mapping
 
 SETTLEMENT_BATCH_LIMIT = 128
-FINAL_STATES = frozenset({"WON", "LOST", "VOID"})
 SETTLEABLE_ASSOCIATIONS = frozenset(
     {"VERIFIED_CANONICAL", "VERIFIED_PROVIDER_ONLY", "CONTEXTUAL_MATCH"}
 )
@@ -328,6 +327,7 @@ def settle_pending_predictions(
     requested_at: datetime,
     *,
     limit: int = SETTLEMENT_BATCH_LIMIT,
+    outcomes: Counter[str] | None = None,
 ) -> int:
     """Checkpoint each bounded selection; caller-owned transactions remain caller-owned."""
     if requested_at.utcoffset() is None:
@@ -337,14 +337,55 @@ def settle_pending_predictions(
     expand_context_pending_days(connection)
     with connection.transaction(), connection.cursor() as cursor:
         selected = cursor.execute(
-            """SELECT prediction_id FROM football.external_prediction_refresh_work
-            WHERE generation>completed_generation ORDER BY requested_at,prediction_id LIMIT %s""",
+            """WITH eligible AS MATERIALIZED (
+                SELECT work.prediction_id,work.generation,work.requested_at,
+                    ep.prediction_date >=
+                        (statement_timestamp() AT TIME ZONE 'Africa/Lagos')::date AS recent
+                FROM football.external_prediction_refresh_work work
+                JOIN football.external_predictions ep USING (prediction_id)
+                WHERE work.generation>work.completed_generation
+                  AND work.retry_at<=statement_timestamp()
+            ), ranked AS (
+                SELECT prediction_id,generation,
+                    row_number() OVER (PARTITION BY recent ORDER BY requested_at,prediction_id)
+                        AS position,recent
+                FROM eligible
+            )
+            SELECT prediction_id,generation FROM ranked
+            ORDER BY position,recent DESC LIMIT %s""",
             (limit,),
         ).fetchall()
-    return sum(
-        _process_prediction(connection, prediction_id, requested_at)[1]
-        for (prediction_id,) in selected
-    )
+    appended = 0
+    counts: Counter[str] = Counter()
+    for prediction_id, generation in selected:
+        try:
+            category, added, _ = _process_prediction(connection, prediction_id, requested_at)
+        except Error as error:
+            if _unrecoverable_settlement_error(connection, error):
+                raise
+            LOGGER.error("Automatic settlement failed for %s (%s)", prediction_id, error.sqlstate)
+            _delay_settlement_retry(connection, prediction_id, generation)
+            counts["FAILED"] += 1
+            continue
+        appended += added
+        counts[category] += 1
+    if outcomes is not None:
+        outcomes.update(counts)
+    return appended
+
+
+def _delay_settlement_retry(
+    connection: Connection[Any], prediction_id: UUID, generation: int
+) -> None:
+    with connection.transaction():
+        connection.execute("SELECT football.authorize_worker_publication()")
+        connection.execute(
+            """UPDATE football.external_prediction_refresh_work
+            SET failure_count=failure_count+1,
+                retry_at=clock_timestamp()+interval '1 minute' * (1 << least(failure_count,5))
+            WHERE prediction_id=%s AND generation=%s AND completed_generation<generation""",
+            (prediction_id, generation),
+        )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -412,7 +453,11 @@ def reconcile_external_predictions(
             category = association = "FAILED"
             associations[association] += 1
         counts[category] += 1
-        if not audit_only and category in {"NEWLY_SETTLED", "NEWLY_VOIDED"} and appended:
+        if (
+            not audit_only
+            and category in {"NEWLY_SETTLED", "NEWLY_VOIDED", "CORRECTED"}
+            and appended
+        ):
             changed.append(str(prediction_id))
         if audit_only:
             details.append(
@@ -450,7 +495,7 @@ def reconcile_external_predictions(
 _OPEN_CONTEXTUAL_BACKFILL = """
     FROM football.external_prediction_effective ep
     LEFT JOIN football.external_prediction_context_current context USING (prediction_id)
-    LEFT JOIN football.external_prediction_latest_results result USING (prediction_id)
+    LEFT JOIN football.external_prediction_current_results result USING (prediction_id)
     WHERE ep.effective_match_status<>'MATCHED'
       AND coalesce(result.settlement_state,'PENDING')='PENDING'
       AND (context.prediction_id IS NULL
@@ -573,8 +618,11 @@ def _inspect_prediction(connection: Connection[Any], prediction_id: UUID) -> tup
     with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
         row = _settlement_input(cursor, prediction_id)
         state, reason = _evaluate(row)
-        previous = _latest_result(cursor, prediction_id)
-        return _finalized_category(previous, state, row) or reason or "ELIGIBLE", _association(row)
+        accepted = _accepted_final(cursor, prediction_id)
+        if accepted is None:
+            return reason or "ELIGIBLE", _association(row)
+        category, _, _ = _verify_final(cursor, accepted, row, state, reason)
+        return category, _association(row)
 
 
 def _process_prediction(
@@ -604,41 +652,40 @@ def _process_prediction(
         )
         _review_date(connection, prediction_id)
         row = _settlement_input(cursor, prediction_id)
-        state, reason = _evaluate(row)
-        previous = _latest_result(cursor, prediction_id)
-        finalized = _finalized_category(previous, state, row)
-        if manual and finalized == "FINALIZED_NEEDS_REVIEW":
-            return finalized, 0, _association(row)
-        unchanged_pending = (
-            manual
-            and reason is not None
-            and previous is not None
-            and previous["settlement_state"] == "PENDING"
-            and (
-                not row["native_provider"]
-                or previous["evidence"].get("fixture_association") == _association(row)
-            )
-        )
-        preserve_finalized = _preserve_finalized(cursor, previous, finalized, row, reason)
-        appended = (
-            0
-            if unchanged_pending or preserve_finalized
-            else _append_settlement(
-                cursor, prediction_id, requested_at, row, state, reason, previous
-            )
-        )
-        cursor.execute(
-            """UPDATE football.external_prediction_refresh_work
-            SET completed_generation=generation,completed_at=clock_timestamp()
-            WHERE prediction_id=%s AND completed_generation<generation""",
-            (prediction_id,),
-        )
-        category = (
-            (finalized if preserve_finalized else None)
-            or reason
-            or ("NEWLY_VOIDED" if state == "VOID" else "NEWLY_SETTLED")
+        category, appended = _publish_settlement_evaluation(
+            cursor, prediction_id, requested_at, row
         )
         return category, appended, _association(row)
+
+
+def _publish_settlement_evaluation(
+    cursor: Cursor[dict[str, Any]], prediction_id: UUID, requested_at: datetime, row: dict[str, Any]
+) -> tuple[str, int]:
+    state, reason = _evaluate(row)
+    accepted = _accepted_final(cursor, prediction_id)
+    verification_reason = correction = None
+    if accepted is None:
+        category = reason or ("NEWLY_VOIDED" if state == "VOID" else "NEWLY_SETTLED")
+    else:
+        category, verification_reason, correction = _verify_final(
+            cursor, accepted, row, state, reason
+        )
+    appended = 0
+    if accepted is None or correction is not None:
+        previous = _latest_result(cursor, prediction_id)
+        appended = _append_settlement(
+            cursor, prediction_id, requested_at, row, state, reason, previous, correction
+        )
+    cursor.execute(
+        """UPDATE football.external_prediction_refresh_work
+        SET completed_generation=generation,completed_at=clock_timestamp(),
+            verification_reason=%s,failure_count=0,retry_at='-infinity'
+        WHERE prediction_id=%s AND (
+            completed_generation<generation OR verification_reason IS DISTINCT FROM %s
+        )""",
+        (verification_reason, prediction_id, verification_reason),
+    )
+    return category, appended
 
 
 def _lock_prediction(cursor: Cursor[dict[str, Any]], prediction_id: UUID, *, manual: bool) -> bool:
@@ -651,10 +698,14 @@ def _lock_prediction(cursor: Cursor[dict[str, Any]], prediction_id: UUID, *, man
         "WHERE report_kind='COMPARISON' AND scope_id=%s AND horizon='LATEST' " + lock,
         (prediction_id,),
     ).fetchone()
-    if report is None:
-        if not manual:
+    if report is None and not manual:
+        locked = cursor.execute(
+            """SELECT 1 FROM football.product_report_refresh_work
+            WHERE report_kind='COMPARISON' AND scope_id=%s AND horizon='LATEST'""",
+            (prediction_id,),
+        ).fetchone()
+        if locked is not None:
             return False
-        cursor.execute("SELECT football.enqueue_external_prediction_refresh(%s)", (prediction_id,))
     pending = "" if manual else "AND generation>completed_generation "
     work = cursor.execute(
         "SELECT generation FROM football.external_prediction_refresh_work WHERE prediction_id=%s "
@@ -714,7 +765,7 @@ def _settlement_input(cursor: Cursor[dict[str, Any]], prediction_id: UUID) -> di
             history.source_provider_code AS history_provider,
             coalesce(recovery.source_snapshot_id,history.source_snapshot_id)::text
                 AS recovery_snapshot_id,
-            EXISTS (
+            (official.source_snapshot_id IS NULL AND (EXISTS (
                 SELECT 1 FROM football.product_source_result_conflicts conflict
                 WHERE conflict.canonical_match_id=fixture.fixture_id
             ) OR EXISTS (
@@ -731,7 +782,7 @@ def _settlement_input(cursor: Cursor[dict[str, Any]], prediction_id: UUID) -> di
                 ) current_scores
                 WHERE (current_scores.home_score,current_scores.away_score)
                     IS DISTINCT FROM (fixture.home_score,fixture.away_score)
-            ) OR coalesce(native.result_conflict,false) AS result_conflict,
+            ))) OR coalesce(native.result_conflict,false) AS result_conflict,
             (identity.conflicting AND ep.match_status<>'AMBIGUOUS')
             OR EXISTS (SELECT 1 FROM football.fixture_identity_resolutions r
                 WHERE r.active AND r.member_fixture_id=fixture.fixture_id
@@ -746,6 +797,9 @@ def _settlement_input(cursor: Cursor[dict[str, Any]], prediction_id: UUID) -> di
             ON context.prediction_id=ep.prediction_id AND ep.effective_match_status='CONTEXTUAL'
         LEFT JOIN football.product_fixtures fixture
             ON fixture.fixture_id=ep.effective_fixture_id
+        LEFT JOIN LATERAL football.official_result_in_force(fixture.fixture_id) official
+            ON fixture.status='FINISHED'
+            AND (official.home_score,official.away_score)=(fixture.home_score,fixture.away_score)
         LEFT JOIN LATERAL (
             WITH evidence AS MATERIALIZED ("""
         + _PROVIDER_ONLY_RESULT
@@ -927,74 +981,51 @@ def _latest_result(cursor: Cursor[dict[str, Any]], prediction_id: UUID) -> dict[
     ).fetchone()
 
 
-def _finalized_category(
-    previous: dict[str, Any] | None,
-    state: str,
-    row: dict[str, Any],
-) -> str | None:
-    if previous is None or previous["settlement_state"] not in FINAL_STATES:
-        return None
-    if any(previous[key] != row[key] for key in ("home_score", "away_score", "fixture_status")):
-        return "FINALIZED_NEEDS_REVIEW"
-    if previous["settlement_state"] != state:
-        return "FINALIZED_NEEDS_REVIEW"
-    return "ALREADY_VOIDED" if state == "VOID" else "ALREADY_SETTLED"
+def _accepted_final(cursor: Cursor[dict[str, Any]], prediction_id: UUID) -> dict[str, Any] | None:
+    return cursor.execute(
+        "SELECT * FROM football.external_prediction_accepted_results WHERE prediction_id=%s",
+        (prediction_id,),
+    ).fetchone()
 
 
-def _preserve_finalized(
+def _verify_final(
     cursor: Cursor[dict[str, Any]],
-    previous: dict[str, Any] | None,
-    finalized: str | None,
+    accepted: dict[str, Any],
     row: dict[str, Any],
+    state: str,
     reason: str | None,
-) -> bool:
-    if finalized is None:
-        return False
-    if finalized != "FINALIZED_NEEDS_REVIEW":
-        return True
-    # Result corrections require a qualified fixture. Source and association
-    # issues need review and leave the prior result unchanged.
-    if reason not in {None, "MATCH_NOT_FINISHED", "QUALIFIED_SCORE_UNAVAILABLE"}:
-        return True
-    assert previous is not None
-    evidence = previous["evidence"]
-    if evidence.get("native_match_id"):
-        return (previous["provider_code"], evidence["native_match_id"]) != (
-            row["native_provider"],
-            row["native_identity"],
-        )
-    if row["result_fixture_id"] is None:
-        return True
-    prior_fixture_id: str | None = evidence.get("result_fixture_id")
-    if prior_fixture_id is not None:
-        return prior_fixture_id != str(row["result_fixture_id"])
-    return not _legacy_result_matches_fixture(cursor, previous, row["result_fixture_id"])
-
-
-def _legacy_result_matches_fixture(
-    cursor: Cursor[dict[str, Any]], previous: dict[str, Any], fixture_id: UUID
-) -> bool:
-    # Older revisions predate explicit result fixture evidence. Resolve the
-    # immutable binding and contextual decision used when the revision was made.
-    prior = cursor.execute(
-        """SELECT coalesce(CASE WHEN binding.binding_id IS NULL THEN ep.fixture_id
-                    ELSE binding.fixture_id END, context.fixture_id) AS fixture_id
-        FROM football.external_predictions ep
-        LEFT JOIN LATERAL (
-            SELECT b.binding_id,b.fixture_id FROM football.external_prediction_bindings b
-            WHERE b.prediction_id=ep.prediction_id AND b.decided_at<=%s
-            ORDER BY b.decided_at DESC,b.binding_id DESC LIMIT 1
-        ) binding ON true
-        LEFT JOIN football.external_prediction_context_matches context
-            ON context.prediction_id=ep.prediction_id AND context.context_match_id=%s
-        WHERE ep.prediction_id=%s""",
+) -> tuple[str, str | None, dict[str, Any] | None]:
+    unchanged = "ALREADY_VOIDED" if accepted["settlement_state"] == "VOID" else "ALREADY_SETTLED"
+    if reason is not None:
+        return unchanged, reason, None
+    if state == accepted["settlement_state"]:
+        return unchanged, None, None
+    if state == "VOID":
+        return "FINALIZED_NEEDS_REVIEW", "TERMINAL_STATUS_CHANGE", None
+    evidence = cursor.execute(
+        """SELECT football.external_settlement_correction_source(%s,%s,%s::smallint,%s::smallint)
+            AS snapshot_id""",
         (
-            previous["settled_at"],
-            previous["evidence"].get("context_match_id"),
-            previous["prediction_id"],
+            accepted["prediction_id"],
+            accepted["result_revision_id"],
+            row["home_score"],
+            row["away_score"],
         ),
     ).fetchone()
-    return prior is not None and prior["fixture_id"] == fixture_id
+    if evidence is None or evidence["snapshot_id"] is None:
+        return "FINALIZED_NEEDS_REVIEW", "CANONICAL_CORRECTION_UNVERIFIED", None
+    return (
+        "CORRECTED",
+        None,
+        {
+            "accepted_result_revision_id": str(accepted["result_revision_id"]),
+            "previous_state": accepted["settlement_state"],
+            "previous_score": [accepted["home_score"], accepted["away_score"]],
+            "previous_score_basis": accepted["score_basis"],
+            "source_snapshot_id": str(evidence["snapshot_id"]),
+            "reason": "QUALIFIED_RESULT_CORRECTION",
+        },
+    )
 
 
 def _append_settlement(
@@ -1005,6 +1036,7 @@ def _append_settlement(
     state: str,
     reason: str | None,
     previous: dict[str, Any] | None,
+    correction: dict[str, Any] | None,
 ) -> int:
     fingerprint = sha256_json(
         {
@@ -1019,13 +1051,9 @@ def _append_settlement(
                     "home_score",
                     "away_score",
                     "score_basis",
-                    "provider_code",
                 )
             },
             "binding_id": str(row["binding_id"]) if row["binding_id"] else None,
-            "provider_updated_at": row["provider_updated_at"].isoformat()
-            if row["provider_updated_at"]
-            else None,
             "settlement_state": state,
         }
         | ({"blocker": reason} if reason else {})
@@ -1080,6 +1108,7 @@ def _append_settlement(
                     if row["result_fixture_id"]
                     else None,
                     "fixture_association": _association(row),
+                    **({"correction": correction} if correction else {}),
                     **_association_evidence(row),
                 },
                 sort_keys=True,
