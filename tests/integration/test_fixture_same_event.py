@@ -16,6 +16,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from football.product import official_sources
 from football.product.fixture_same_event import (
     MIN_CORROBORATING_KICKOFFS,
     RESOLUTION_VERSION,
@@ -30,6 +31,7 @@ from football.product.resolution_cases import case_detail
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
+from tests.integration.test_migration_20261122024430 import _feed, _reader, _scope
 from tests.integration.test_team_identity_correction import isolated_database
 
 LEAGUE = UUID(int=49600)
@@ -321,13 +323,132 @@ def _seed_final_occurrence(c: Connection[Any]) -> tuple[UUID, UUID]:
     return representative, member
 
 
+@pytest.mark.parametrize(("goals", "expected"), [((5, 1), 1), ((5, 2), 0)])
+def test_scoped_official_final_resolves_only_a_matching_verified_scheduled_duplicate(
+    connection: Connection[Any], tmp_path: Path, goals: tuple[int, int], expected: int
+) -> None:
+    connection.execute(
+        """UPDATE football.product_teams SET name=CASE
+               WHEN team_id=%s THEN 'Tottenham FC'
+               WHEN team_id=%s THEN 'Tottenham' ELSE 'Ipswich' END
+           WHERE team_id=ANY(%s)""",
+        (SPURS_A, SPURS_B, [SPURS_A, SPURS_B, IPSWICH_A]),
+    )
+    chosen = _fixture(
+        connection,
+        1,
+        SPURS_A,
+        IPSWICH_A,
+        SATURDAY,
+        score=(5, 1),
+        verified=True,
+        provider=PROVIDER_A,
+    )
+    member = _fixture(connection, 2, SPURS_B, IPSWICH_A, SATURDAY, score=None, verified=True)
+    connection.execute(
+        """INSERT INTO football.match_provider_mappings
+             (match_id,provider_id,provider_match_id,first_seen_at,last_seen_at,mapping_method,
+              mapping_confidence,source_snapshot_id)
+           VALUES (%s,%s,'2',%s,%s,'explicit_crosswalk',1,%s)""",
+        (member, PROVIDER_B, SATURDAY, SATURDAY, SNAPSHOT_B),
+    )
+    _retain_occurrence(
+        connection,
+        "same_event_b",
+        member,
+        status="SCHEDULED",
+        score=(None, None),
+        away_name="Ipswich",
+    )
+    for provider, code in ((PROVIDER_A, "same_event_a"), (PROVIDER_B, "same_event_b")):
+        source = SNAPSHOTS[provider]
+        mapping = connection.execute(
+            """INSERT INTO football.team_provider_mappings (team_id,provider_id,provider_team_id,
+                   first_seen_at,last_seen_at,mapping_method,mapping_confidence,source_snapshot_id)
+               VALUES (%s,%s,'away',%s,%s,'explicit_crosswalk',1,%s) RETURNING id""",
+            (IPSWICH_A, provider, SATURDAY, SATURDAY, source),
+        ).fetchone()
+        resource = connection.execute(
+            """INSERT INTO football.source_resources (source_snapshot_id,provider_path,sha256,
+                   size_bytes,media_type,parse_status,validation_status,acquired_at)
+               VALUES (%s,'schedule.json',%s,5,'application/json','parsed','valid',%s)
+               RETURNING id""",
+            (source, "a" * 64, SATURDAY),
+        ).fetchone()
+        assert mapping and resource
+        connection.execute(
+            """INSERT INTO football.product_identity_admissions
+                   (entity_type,mapping_id,canonical_id,provider_code,provider_entity_id,
+                    disposition,reason,source_snapshot_id,
+                   source_observed_at,evidence,evidence_sha256)
+               VALUES ('team',%s,%s,%s,'away','CROSSWALK','test source IDs',%s,%s,%s,%s)""",
+            (
+                mapping[0],
+                IPSWICH_A,
+                code,
+                source,
+                SATURDAY,
+                Jsonb(
+                    {
+                        "source_resource_id": str(resource[0]),
+                        "sha256": "a" * 64,
+                        "provider_entity_id": "away",
+                    }
+                ),
+                "b" * 64,
+            ),
+        )
+    connection.execute(
+        """INSERT INTO football.product_match_history_decisions (fixture_id,competition_id,
+               home_team_id,away_team_id,kickoff_at,home_goals,away_goals,source_provider_code,
+               source_snapshot_id,source_kickoff_precision,eligible,reason,source_known_at)
+           VALUES (%s,%s,%s,%s,%s,5,1,'same_event_a',%s,'EXACT',true,'test final',%s)""",
+        (chosen, LEAGUE, SPURS_A, IPSWICH_A, SATURDAY, SNAPSHOT, SATURDAY),
+    )
+    _scope(connection, chosen)
+    report = official_sources.sync_scope(
+        connection,
+        "example_fa",
+        "league",
+        tmp_path,
+        run_id=None,
+        scheduled=True,
+        reader=_reader(_feed((SATURDAY, "Tottenham", "Ipswich", *goals))),
+    )
+    params = {"snapshot_id": report["snapshot_id"], "target": (member, "1"), "duplicate_only": True}
+    if expected:
+        for attempt in (1, 0):
+            resolved = official_sources.reconcile_results(
+                connection, "example_fa", "league", tmp_path, **params
+            )
+            assert resolved["duplicates_resolved"] == attempt
+    else:
+        with pytest.raises(ValueError, match="does not qualify the scheduled duplicate"):
+            official_sources.reconcile_results(
+                connection, "example_fa", "league", tmp_path, **params
+            )
+    assert _served(connection) == 2 - expected
+    assert connection.execute(
+        """SELECT home_goals,away_goals FROM
+           football.product_eligible_fixture_history_at(statement_timestamp(),%s::uuid[])""",
+        ([chosen, member],),
+    ).fetchall() == [(5, 1)]
+    assert connection.execute(
+        "SELECT count(*) FROM football.official_result_applications"
+    ).fetchone() == (0,)
+    assert connection.execute(
+        "SELECT match_id FROM football.match_provider_mappings WHERE provider_id=%s",
+        (PROVIDER_B,),
+    ).fetchall() == [(member,)]
+
+
 def _retain_occurrence(
     c: Connection[Any],
     provider: str,
     fixture: UUID | None,
     *,
     status: str,
-    score: tuple[int, int],
+    score: tuple[int | None, int | None],
     away_name: str = "Stabaek U19",
     native_away: str = "away",
 ) -> None:

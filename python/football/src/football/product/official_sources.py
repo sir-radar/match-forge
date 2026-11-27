@@ -2105,6 +2105,7 @@ def reconcile_results(
     snapshot_id: str | None = None,
     target: tuple[UUID, str] | None = None,
     admit_only: bool = False,
+    duplicate_only: bool = False,
     newer_native_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Reconcile one official snapshot (the latest by default) with canonical results (G2).
@@ -2114,7 +2115,9 @@ def reconcile_results(
     """
     from football.product.official_results import reconcile_scope
 
-    if (target is not None and snapshot_id is None) or (admit_only and target is None):
+    if (target is not None and snapshot_id is None) or (
+        (admit_only or duplicate_only) and target is None
+    ):
         raise ValueError("Scoped official reconciliation requires an exact fixture and snapshot")
     with connection.transaction():
         scope = _scope(connection, publisher, scope_code)
@@ -2156,6 +2159,7 @@ def reconcile_results(
         snapshot_id=snapshot_id,
         target=target,
         admit_only=admit_only,
+        duplicate_only=duplicate_only,
         newer_native_ids=newer_native_ids,
     )
 

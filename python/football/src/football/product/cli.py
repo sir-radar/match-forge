@@ -470,6 +470,7 @@ def build_parser() -> argparse.ArgumentParser:
             "discover",
             "admit-fixture",
             "reconcile-fixture",
+            "resolve-duplicate",
         ),
         required=True,
     )
@@ -847,13 +848,11 @@ def _run_official_sources(args: argparse.Namespace) -> int:
 def _official_source_operation(
     connection: psycopg.Connection[Any], args: argparse.Namespace, run_id: UUID | None
 ) -> dict[str, Any]:
-    if args.source_operation in {"admit-fixture", "reconcile-fixture"}:
+    if args.source_operation in {"admit-fixture", "reconcile-fixture", "resolve-duplicate"}:
         from football.product.official_sources import reconcile_results
 
         if not all((args.source, args.scope, args.snapshot_id, args.fixture_id, args.native_id)):
-            raise ValueError(
-                "Admission requires source, scope, snapshot ID, fixture ID and native ID"
-            )
+            raise ValueError("Provide source, scope, snapshot ID, fixture ID and native ID")
         report = reconcile_results(
             connection,
             args.source,
@@ -862,13 +861,14 @@ def _official_source_operation(
             snapshot_id=str(args.snapshot_id),
             target=(args.fixture_id, args.native_id),
             admit_only=args.source_operation == "admit-fixture",
+            duplicate_only=args.source_operation == "resolve-duplicate",
         )
         if skipped := report.get("skipped"):
             raise ValueError(skipped)
         return report
     if any((args.snapshot_id, args.fixture_id, args.native_id)):
         raise ValueError(
-            "Fixture and snapshot arguments are only used for admit-fixture or reconcile-fixture"
+            "Fixture and snapshot arguments are only used for scoped official fixture operations"
         )
     return run_official_operation(
         connection,
