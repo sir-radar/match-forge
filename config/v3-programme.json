@@ -1,0 +1,582 @@
+{
+  "contract": "MatchForgeV3ProgrammeV1",
+  "index_issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "frozen_at": "2026-11-28",
+  "statuses": [
+    "NOT_STARTED",
+    "IN_PROGRESS",
+    "DONE",
+    "PASS",
+    "PASS_WITH_WARNINGS",
+    "FAIL",
+    "BLOCKED"
+  ],
+  "authorities": {
+    "delivery": "Agents merge validated PRs (docs/evidence/owner-decision-agent-merge-2026-11-28.json); the release agent deploys",
+    "group_c": "V3-A06 APPROVED_OWNER_INTERPRETATION (#575, 27 Nov 2026); no holdout access, fit or promotion authorized",
+    "scientific_access": "Separate explicit authorization required at M10_PRE; not granted",
+    "model_promotion": "G3 and M16 with exact governance; not granted"
+  },
+  "rules": [
+    "Dependencies apply to the same bounded scope and capability, not whole upstream closure.",
+    "R06_MIN uses legacy work/events and cannot depend on R05.",
+    "R14 never depends on R15; R16 never depends on model promotion; M09 never depends on the candidates it feeds.",
+    "M10_PRE depends transitively on R11, M15 and G1.",
+    "A row is DONE only with merged PRs, its evidence and a passing verification ID; gates record PASS, PASS_WITH_WARNINGS or FAIL."
+  ],
+  "rows": [
+    {
+      "id": "R00",
+      "kind": "phase",
+      "owner_issue": "#513",
+      "inputs": [],
+      "deliverable": "Pinned operating census and reuse inventory",
+      "exit_evidence": "Read-only query receipts, source/version/writer census, incident cohorts with independent denominators",
+      "status": "DONE",
+      "prs": [
+        576
+      ],
+      "evidence": [
+        "docs/evidence/v3-r00-census-2026-11-28.json"
+      ],
+      "verification": [
+        "tests/integration/test_v3_census.py"
+      ]
+    },
+    {
+      "id": "M00",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [],
+      "deliverable": "Current model and scientific authority census",
+      "exit_evidence": "As-issued route and artifact lineage or exact blocker, frozen/consumed protocol dispositions and negative evidence",
+      "status": "DONE",
+      "prs": [
+        577
+      ],
+      "evidence": [
+        "docs/evidence/v3-m00-model-census-2026-11-28.json"
+      ],
+      "verification": [
+        "tests/integration/test_v3_census.py"
+      ]
+    },
+    {
+      "id": "R01",
+      "kind": "phase",
+      "owner_issue": "#513",
+      "inputs": [
+        "R00",
+        "M00"
+      ],
+      "deliverable": "Canonical/write/publication contracts and shared ADR with M01",
+      "exit_evidence": "Single writer and accepted truth per fact, time/basis, compatibility, role matrix, disposition of existing owners",
+      "status": "DONE",
+      "prs": [
+        579
+      ],
+      "evidence": [
+        "config/v3-ownership-matrix.json",
+        "docs/adr/0006-v3-ownership-and-roles.md"
+      ],
+      "verification": [
+        "tests/test_v3_ownership_matrix.py"
+      ]
+    },
+    {
+      "id": "M01",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "R00",
+        "M00"
+      ],
+      "deliverable": "Independent model/target/feature contracts and shared ADR with R01",
+      "exit_evidence": "Typed distributions, dependency/independence proof, scoped routes, evidence and simulation boundaries",
+      "status": "DONE",
+      "prs": [
+        579
+      ],
+      "evidence": [
+        "config/v3-ownership-matrix.json",
+        "docs/adr/0006-v3-ownership-and-roles.md"
+      ],
+      "verification": [
+        "tests/test_v3_ownership_matrix.py::test_specialist_families_never_read_each_other"
+      ]
+    },
+    {
+      "id": "G0",
+      "kind": "gate",
+      "owner_issue": "#575",
+      "inputs": [
+        "R01",
+        "M01"
+      ],
+      "deliverable": "Freeze shared requirements, decisions, graph and readiness criteria",
+      "exit_evidence": "Every binding requirement resolves to one owner and a verification ID; owner merge and separate scientific authority recorded",
+      "status": "PASS",
+      "evidence": [
+        "config/v3-programme.json",
+        "docs/evidence/owner-decision-agent-merge-2026-11-28.json"
+      ],
+      "verification": [
+        "tests/test_v3_programme.py"
+      ]
+    },
+    {
+      "id": "R02",
+      "kind": "phase",
+      "owner_issue": "#513",
+      "inputs": [
+        "G0"
+      ],
+      "deliverable": "Compatible migration, isolation, recovery and workload rehearsal",
+      "exit_evidence": "Representative restored test DB, ledger parity, database role rollout/recovery, bounded workload and exact-head proof",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "R03",
+      "kind": "phase",
+      "owner_issue": "#513",
+      "inputs": [
+        "G0"
+      ],
+      "deliverable": "Canonical identity, edition and native scope",
+      "exit_evidence": "Raced admissions and historical merge/split/reversal on true rematches and difficult negatives",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "R04",
+      "kind": "phase",
+      "owner_issue": "#513",
+      "inputs": [
+        "G0"
+      ],
+      "deliverable": "Typed observations, source eligibility and evidence authority",
+      "exit_evidence": "Replay, permissions, parser/basis/time qualification, disputed versus accepted outcomes",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "R06_MIN",
+      "kind": "receipt",
+      "owner_issue": "#513",
+      "inputs": [
+        "R02"
+      ],
+      "deliverable": "Minimum R06 platform tranche",
+      "exit_evidence": "Bounded/fenced work, quotas, committed event tranches and legacy path protection",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "G1",
+      "kind": "gate",
+      "owner_issue": "#575",
+      "inputs": [
+        "R02",
+        "R06_MIN"
+      ],
+      "deliverable": "Infrastructure and controlled activation floor",
+      "exit_evidence": "Fault/restore and mixed-use resource receipts sized to scope; actual-role proof for protected writes/access",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "R05",
+      "kind": "phase",
+      "owner_issue": "#513",
+      "inputs": [
+        "R03",
+        "R04",
+        "G1"
+      ],
+      "deliverable": "Occurrence, accepted schedule/lifecycle and result writers",
+      "exit_evidence": "Concurrent writers, precision, corrections/withdrawal, legacy compatibility and effect journal",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "R06",
+      "kind": "phase",
+      "owner_issue": "#513",
+      "inputs": [
+        "R06_MIN",
+        "R05"
+      ],
+      "deliverable": "Full work, event and dependent generation reconciliation",
+      "exit_evidence": "Lost wakeups, stale fence, retry, fairness, ordered catch-up and reset under load",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "R07",
+      "kind": "phase",
+      "owner_issue": "#513",
+      "inputs": [
+        "R05",
+        "G1"
+      ],
+      "deliverable": "Bounded evidence-based identity reconstruction",
+      "exit_evidence": "Frozen cohort dispositions, reversal and no false merge/drop",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "R08",
+      "kind": "phase",
+      "owner_issue": "#513",
+      "inputs": [
+        "R05",
+        "G1"
+      ],
+      "deliverable": "Recurring discovery and qualified missing/corrected results",
+      "exit_evidence": "Published independent coverage denominator, recovery and official federation receipts, original #486 ledger preserved",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "R09",
+      "kind": "phase",
+      "owner_issue": "#513",
+      "inputs": [
+        "R05",
+        "G1"
+      ],
+      "deliverable": "Resource-specific enrichment and publication",
+      "exit_evidence": "Verified bindings, independent per-resource families, bounded throughput and partial publication safety",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "R10",
+      "kind": "phase",
+      "owner_issue": "#513",
+      "inputs": [
+        "R05",
+        "G1"
+      ],
+      "deliverable": "Qualified derived history, strength, form, standings and features",
+      "exit_evidence": "Incremental versus full recomputation, exact scoped input receipt, cutoff and correction propagation",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "R11",
+      "kind": "phase",
+      "owner_issue": "#513",
+      "inputs": [
+        "R05",
+        "G1"
+      ],
+      "deliverable": "Settlement and scientific lineage controls",
+      "exit_evidence": "Accepted outcome-only revisions, independent external settlement, complete consensus, protected authority",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "R12",
+      "kind": "phase",
+      "owner_issue": "#513",
+      "inputs": [
+        "R02",
+        "R06_MIN"
+      ],
+      "deliverable": "Storage, database and mixed workload budget verification",
+      "exit_evidence": "Live latency and progress under admitted workload, WAL/TOAST/restore, justified optimization",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "R13",
+      "kind": "phase",
+      "owner_issue": "#513",
+      "inputs": [
+        "R05",
+        "R06_MIN"
+      ],
+      "deliverable": "Admin read/repair and public product compatibility",
+      "exit_evidence": "Bounded cold/last-good sections, read-only navigation and loaded browser workflow receipts",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "G2",
+      "kind": "gate",
+      "owner_issue": "#575",
+      "inputs": [
+        "R05",
+        "R06",
+        "R10",
+        "R11"
+      ],
+      "deliverable": "Cohort/target-specific data/readiness proof",
+      "exit_evidence": "Required R07/R08/R09 receipts apply by scope, missing scope stays explicit; repeat by version",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "R14",
+      "kind": "phase",
+      "owner_issue": "#513",
+      "inputs": [
+        "G2",
+        "R07",
+        "R08",
+        "R09",
+        "R12",
+        "R13"
+      ],
+      "deliverable": "Required scoped handoffs and integrated cutover",
+      "exit_evidence": "Frozen shadow parity baseline plus commit catch-up, privilege fencing and post-handoff rollback",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "R15",
+      "kind": "phase",
+      "owner_issue": "#513",
+      "inputs": [
+        "R14"
+      ],
+      "deliverable": "Operating reconstruction and verified versioned convergence",
+      "exit_evidence": "Measured #487/#496/#497/#501/#510/#512/#521 dispositions, #486 unchanged, safe resume, residual blockers",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "R16",
+      "kind": "phase",
+      "owner_issue": "#513",
+      "inputs": [
+        "R15"
+      ],
+      "deliverable": "Observation, retirement and football-independent extension proof",
+      "exit_evidence": "Zero legacy authoritative writes and references, recovery lineage, compatibility, bounded maintenance handoff",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "M02",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "G0",
+        "R02"
+      ],
+      "deliverable": "Market-scoped shadow registry and lifecycle",
+      "exit_evidence": "Immutable exact artifacts, deterministic scope selection, old Champion compatibility",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "M03",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "G0",
+        "R05"
+      ],
+      "deliverable": "Shared qualified facts and isolated feature views",
+      "exit_evidence": "PIT manifests with applicable R10 proof, explicit missingness and two-way independence",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "M04",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "M02",
+        "M03"
+      ],
+      "deliverable": "Independent outcome candidates",
+      "exit_evidence": "Complete normalized 1X2 and declared cold-start/native readiness, synthetic or authorized fitting",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "M05",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "M02",
+        "M03"
+      ],
+      "deliverable": "Independent goal candidates",
+      "exit_evidence": "Coherent joint score, tails and result/market marginals, no cross-inference dependency",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "M06",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "M04",
+        "M05"
+      ],
+      "deliverable": "Read-only disagreement check",
+      "exit_evidence": "Paired horizon and basis, unchanged independent distributions, no silent correction",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "M07",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "M02",
+        "M03"
+      ],
+      "deliverable": "Corners qualification and candidate",
+      "exit_evidence": "Rule and exposure identity, either approved evidence or exact support blocker",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "M08",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "M02",
+        "M03"
+      ],
+      "deliverable": "Cards qualification and candidate",
+      "exit_evidence": "Card/period/second-yellow semantics, at-risk exposure and support gate",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "M09",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "M03",
+        "R10"
+      ],
+      "deliverable": "Fact-derived hierarchy, context and cross-tier features",
+      "exit_evidence": "Identifiability/connectivity, shrinkage and time-valid ablation inputs",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "M15",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "M02",
+        "M03",
+        "R06_MIN"
+      ],
+      "deliverable": "Scoped shared execution and scientific pre-access isolation",
+      "exit_evidence": "Budget and concurrency, crash/fencing, resource-scoped R12 receipts before live workloads",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "M10_PRE",
+      "kind": "receipt",
+      "owner_issue": "#402",
+      "inputs": [
+        "G2",
+        "M03",
+        "M15"
+      ],
+      "deliverable": "Protected scientific admission readiness",
+      "exit_evidence": "Actual role isolation, immutable manifest, non-repeatable reservation, explicit authority and unchanged applicable protocol",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "M10",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "M10_PRE",
+        "M04",
+        "M05",
+        "M06"
+      ],
+      "deliverable": "Comparative evaluation, calibration, uncertainty",
+      "exit_evidence": "Synthetic early work allowed, scope controls apply to official evaluation and optional target specialists",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "M11",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "M02",
+        "M10"
+      ],
+      "deliverable": "Scoped deterministic selection and rollback policy",
+      "exit_evidence": "Shadow routing and paired guardrails, versioned decision history, no activation",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "M12",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "M02",
+        "M03"
+      ],
+      "deliverable": "Fixture bundles and read compatibility",
+      "exit_evidence": "Partial successes, immutable versions, stage/native/fallback/unsupported truth",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "M13",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "M05",
+        "M08",
+        "M12"
+      ],
+      "deliverable": "Combined-market and conditional scenario feasibility",
+      "exit_evidence": "Coherent within-distribution outputs, any cross-family or scenario model has its own evidence and authority",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "M14",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "M12",
+        "R13"
+      ],
+      "deliverable": "Health, learning and match research via existing views",
+      "exit_evidence": "Live/read isolation, maturity, provenance, diagnostic abstention, qualified scope and loaded browser interactions",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "G3",
+      "kind": "gate",
+      "owner_issue": "#575",
+      "inputs": [
+        "M10",
+        "M11",
+        "M15"
+      ],
+      "deliverable": "Scientific disposition by target/horizon/version",
+      "exit_evidence": "Applicable M07/M08/M09/M13 evidence, protected authorization, comparative scope, valid fresh prospective proof when required",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "M16",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "G3",
+        "R14",
+        "R12",
+        "M12",
+        "M14"
+      ],
+      "deliverable": "Scoped shadow/production acceptance",
+      "exit_evidence": "Earlier shadow where eligible, active switch only with exact governance, rollback and read compatibility",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "M17",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "M16",
+        "M15"
+      ],
+      "deliverable": "Bounded learning, monitoring, suspension and extension",
+      "exit_evidence": "Degradation/contamination and rollback proof, scoped drift/learning and new target adapter",
+      "status": "NOT_STARTED"
+    },
+    {
+      "id": "G4",
+      "kind": "gate",
+      "owner_issue": "#575",
+      "inputs": [
+        "R16",
+        "M17"
+      ],
+      "deliverable": "Integrated operating and product acceptance",
+      "exit_evidence": "Separate signed-off engineering, data, science and operating dispositions with protected residual work",
+      "status": "NOT_STARTED"
+    }
+  ]
+}

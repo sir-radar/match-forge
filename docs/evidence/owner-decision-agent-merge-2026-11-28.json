@@ -1,5 +1,6 @@
 {
   "decision_id": "AUTHORIZE_AGENT_MERGE_OF_VALIDATED_PRS_V1",
+  "recorded_at": "2026-11-28T05:00:00Z",
   "date": "2026-11-28",
   "decided_by": "repository owner (Claude Code session instruction, V3 programme)",
   "issue": "https://github.com/sir-radar/match-forge/issues/575",

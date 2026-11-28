@@ -1,6 +1,6 @@
 {
   "contract": "ProjectStatusV2",
-  "updated_at": "2026-11-20T22:52:19Z",
+  "updated_at": "2026-11-28T06:30:00Z",
   "official_source_federation": {
     "programme": "MATCHFORGE_OFFICIAL_SOURCE_FEDERATION_V1",
     "status": "IN_PROGRESS",
@@ -117,7 +117,8 @@
     "AUTHORIZE_UNIFIED_P05_RELEASE_AND_FOLLOW_UP_GATES_V1",
     "APPROVE_PRODUCT_TEAM_MERGE_CONTRACT_AND_THRESHOLDS_V1",
     "APPROVE_HOFFENHEIM_TEAM_MERGE_V1",
-    "APPROVE_PRODUCT_TEAM_MERGE_AUTOMATION_POLICY_V1"
+    "APPROVE_PRODUCT_TEAM_MERGE_AUTOMATION_POLICY_V1",
+    "AUTHORIZE_AGENT_MERGE_OF_VALIDATED_PRS_V1"
   ],
   "closed_routes": [
     {
@@ -4479,5 +4480,16 @@
       "original_data_deleted": false,
       "governed_backup_locations_intact": true
     }
+  },
+  "v3_programme": {
+    "programme": "MATCHFORGE_V3",
+    "status": "IN_PROGRESS",
+    "gate_g0": "PASS",
+    "index_ref": "config/v3-programme.json",
+    "contract_ref": "config/v3-ownership-matrix.json",
+    "issue": "https://github.com/sir-radar/match-forge/issues/575",
+    "owner_decision_ref": "docs/evidence/owner-decision-agent-merge-2026-11-28.json",
+    "group_c_holdout_access_authorized": false,
+    "model_promotion_authorized": false
   }
 }
