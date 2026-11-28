@@ -1,0 +1,20 @@
+{
+  "date": "2026-11-28",
+  "phase": "R11",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Disposable migrated databases in an isolated worktree cluster; operating forecast rows checked read-only",
+  "results": {
+    "accepted_outcome_only_revisions": "After a final WON, a direct writer cannot append VOID, the same state or PENDING (tests/integration/test_v3_settlement_guard.py); a verified score correction appends only the outcome change (test_external_prediction_recovery.py::test_verified_score_corrections_only_append_outcome_changes)",
+    "independent_external_settlement": "Settlement reads fixtures, observations, official results and history only; it settles without any MatchForge forecast (test_external_prediction_recovery.py tests at lines 1068 and 1470)",
+    "complete_consensus": "Consensus reports conflicting_sources: sources excluded from total because they published contradictory picks (#596)",
+    "protected_authority": "Settlement writes are granted to matchforge_worker only (R02 roles) and the transition trigger refuses unverified or non-outcome rewrites for any writer",
+    "scientific_lineage": "product_forecasts now enforce football_cutoff <= knowledge_cutoff <= created_at (35,245 of 35,245 operating rows satisfied it) and refuse TRUNCATE (#595); UPDATE and DELETE were already refused"
+  },
+  "design_note": "external_prediction_results keeps the original settlement as evidence by design; the revisions table and external_prediction_accepted_results are authoritative",
+  "limits": "Legacy forecast rows backfilled before live context revisions carry no real input lineage; M00-F03 (one forecast whose cutoff follows the current, rescheduled kickoff; 181 forecasts on unserved fixtures) remain historical facts, filtered at read time",
+  "verification": [
+    "tests/integration/test_v3_settlement_guard.py",
+    "tests/integration/test_migration_20261128100445.py",
+    "tests/integration/test_external_prediction_recovery.py"
+  ]
+}

@@ -336,7 +336,9 @@
         "tests/integration/test_v3_derived_equivalence.py",
         "tests/integration/test_form_policy_source.py"
       ],
-      "prs": []
+      "prs": [
+        598
+      ]
     },
     {
       "id": "R11",
@@ -348,14 +350,18 @@
       ],
       "deliverable": "Settlement and scientific lineage controls",
       "exit_evidence": "Accepted outcome-only revisions, independent external settlement, complete consensus, protected authority",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
       "verification": [
+        "tests/integration/test_v3_settlement_guard.py",
         "tests/integration/test_migration_20261128100445.py",
         "tests/integration/test_external_prediction_recovery.py"
       ],
       "prs": [
         595,
         596
+      ],
+      "evidence": [
+        "docs/evidence/v3-r11-settlement-lineage-2026-11-28.json"
       ]
     },
     {
