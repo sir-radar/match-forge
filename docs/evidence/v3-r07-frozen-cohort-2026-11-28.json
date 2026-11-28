@@ -1,0 +1,18 @@
+{
+  "date": "2026-11-28",
+  "phase": "R07",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Disposable migrated databases for the concurrency proof; one audit-only DRY_RUN on the operating database from release 59c4cc83 under matchforge_worker",
+  "results": {
+    "frozen_cohort": "Each run records summary.cohort (size and SHA-256 of every member's group, evidence hash and reasons) at classification (#603)",
+    "no_false_merge": "apply_merge refuses REFUSED_EVIDENCE_CHANGED when the evidence rebuilt under the identity fence differs from the classified hash; a real concurrent write between classification and apply is held (APPLY_REFUSED_EVIDENCE_CHANGED), and the previous code applied it (tests/integration/test_team_reconciliation.py::test_evidence_changed_after_classification_is_held_not_applied)",
+    "no_drop": "Operating DRY_RUN 484e6050-4c45-44e6-81c1-527b1d4593f8: cohort size 249, sha256 9cdc3bb1ed3c87c99bbcfeed9c5a15439c730584e35facc65a78a8a3764b0682, 249 outcomes for 249 distinct groups (2 ELIGIBLE, 247 HELD)",
+    "reversal": "A failed post-merge check records FAILED and REVERSED and deactivates, never deletes, the merged resolutions (test_failed_post_merge_check_reverses_and_stops); an interrupted merge is checked on the next pass",
+    "bounded": "One running pass at a time (unique index and advisory lock), batch limit and verified-backup gate; held reasons are explicit (MULTI_ID_GROUP 133, ACTIVE_FIXTURE_RESOLUTION 76, OPEN_PROVIDER_MAPPING_REVIEW 72, ...)"
+  },
+  "limits": "Unattended APPLY stays off: the owner activation switch is unset and CLEAN_SYNC_7_DAYS, NO_STRANDED_PROVISIONAL_FIXTURES (28) and VERIFIED_BACKUP (no restore rehearsal on the latest point) do not pass. The two eligible pairs are not merged.",
+  "verification": [
+    "tests/integration/test_team_reconciliation.py",
+    "tests/integration/test_team_merge.py"
+  ]
+}
