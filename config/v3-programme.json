@@ -166,7 +166,9 @@
         "tests/integration/test_team_merge_apply.py",
         "tests/integration/test_product_fixture_reconciliation.py"
       ],
-      "prs": []
+      "prs": [
+        583
+      ]
     },
     {
       "id": "R04",
@@ -177,7 +179,15 @@
       ],
       "deliverable": "Typed observations, source eligibility and evidence authority",
       "exit_evidence": "Replay, permissions, parser/basis/time qualification, disputed versus accepted outcomes",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-r04-evidence-authority-2026-11-28.json"
+      ],
+      "verification": [
+        "tests/integration/test_v3_evidence_authority.py",
+        "tests/integration/test_migration_20261122024430.py"
+      ],
+      "prs": []
     },
     {
       "id": "R06_MIN",
