@@ -34,6 +34,9 @@ def test_census_receipt_matches_migrated_catalogue_without_writing(
     # Known writers are found in runtime code and in live routines.
     assert "product_fixtures" in receipt["repository"]["writers"]
     assert db["routine_writers"]
+    # R01: the ownership matrix covers exactly the migrated catalogue.
+    matrix = json.loads(Path("config/v3-ownership-matrix.json").read_text())
+    assert set(matrix["tables"]) == {r["name"] for r in db["relations"] if r["kind"] == "r"}
     # M00: lineage is measured on the empty database and dispositions mirror project status.
     assert db["model_lineage"]["cutoffs"]["forecasts"] == 0
     status = json.loads(Path("docs/project-status.json").read_text())

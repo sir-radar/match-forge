@@ -1,0 +1,1223 @@
+{
+  "contract": "MatchForgeV3OwnershipMatrixV1",
+  "domains": {
+    "analytics": "Derived histories, standings, ratings, context and reports",
+    "core": "Canonical competitions, seasons, teams, players, matches and served product fixtures",
+    "evidence": "Immutable source registration, typed observations and provider capabilities",
+    "external_predictions": "External prediction collection and source configuration",
+    "identity": "Provider mappings, admission, merge/split and resolution decisions",
+    "operations": "Work queue, sync runs, change journal, storage and validation",
+    "results": "Accepted lifecycle, kickoff and result decisions with review history",
+    "science": "Datasets, model artifacts, forecasts, evaluations and promotions",
+    "settlement": "External prediction bindings and independent settlement revisions"
+  },
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "migration_states": [
+    "LEGACY_AUTHORITATIVE",
+    "ADDITIVE_SHADOW",
+    "BACKFILL_AND_DELTA_CATCHUP",
+    "VERIFIED_HANDOFF",
+    "NEW_AUTHORITATIVE",
+    "RETIRE_ELIGIBLE"
+  ],
+  "model_boundaries": {
+    "families": {
+      "cards": {
+        "distribution": "count",
+        "may_read": [
+          "qualified_facts"
+        ],
+        "must_not_read": [
+          "match_outcome",
+          "goals",
+          "corners"
+        ],
+        "status": "NOT_QUALIFIED",
+        "target": "cards_by_period"
+      },
+      "corners": {
+        "distribution": "count",
+        "may_read": [
+          "qualified_facts"
+        ],
+        "must_not_read": [
+          "match_outcome",
+          "goals",
+          "cards"
+        ],
+        "status": "REGISTRY_ONLY",
+        "target": "total_and_team_corners"
+      },
+      "goals": {
+        "champion_artifact_sha256": "e856dedf1879135eea547ac00d7e6243621dd6ff5c59164c6697131e22e46eb4",
+        "distribution": "joint_score_matrix",
+        "may_read": [
+          "qualified_facts",
+          "team_elo"
+        ],
+        "must_not_read": [
+          "match_outcome",
+          "corners",
+          "cards"
+        ],
+        "status": "CHAMPION_MVP",
+        "target": "home_away_goals"
+      },
+      "match_outcome": {
+        "distribution": "categorical_3",
+        "may_read": [
+          "qualified_facts",
+          "team_elo"
+        ],
+        "must_not_read": [
+          "goals",
+          "corners",
+          "cards"
+        ],
+        "status": "REGISTRY_ONLY",
+        "target": "1X2"
+      },
+      "team_elo": {
+        "distribution": "point_with_uncertainty",
+        "may_read": [
+          "qualified_facts"
+        ],
+        "must_not_read": [
+          "match_outcome",
+          "goals",
+          "corners",
+          "cards"
+        ],
+        "status": "FEATURE_PROVIDER",
+        "target": "strength_rating"
+      }
+    },
+    "rules": [
+      "Each specialist family fits and infers from qualified fact feature views only; it never reads another specialist family's predictions (two-way independence of outcome and goals).",
+      "Strength ratings (team_elo) are feature inputs and are never produced by the candidate they feed.",
+      "As-issued forecasts are immutable; corrections create new forecasts that supersede them.",
+      "Activation of any route other than the current Champion requires G3 and M16 with exact governance; no automatic promotion.",
+      "Rust simulation stays deterministic with no database, I/O or model dependency."
+    ]
+  },
+  "phases": [
+    "R01",
+    "M01"
+  ],
+  "role_rules": [
+    "No runtime session uses a superuser, CREATEROLE, CREATEDB or BYPASSRLS role.",
+    "Every runtime session sets application_name to its service name.",
+    "A table is written only by its declared writer, its listed legacy_writers until legacy_removal_phase, or its routines.",
+    "Tables with writer 'routine' are written only through owner-defined routines (SECURITY DEFINER with a fixed search_path in R02); runtimes get EXECUTE, not table writes.",
+    "matchforge_api and matchforge_worker cannot run DDL, TRUNCATE or write tables of kind 'scientific' they do not own.",
+    "The bootstrap superuser is reserved for emergency access and isolated restore."
+  ],
+  "roles": {
+    "matchforge_api": {
+      "login": true,
+      "privileges": [
+        "SELECT_ALL",
+        "WRITE_DECLARED",
+        "EXECUTE_ROUTINES"
+      ],
+      "purpose": "Go API and Admin runtime"
+    },
+    "matchforge_evaluation": {
+      "login": true,
+      "privileges": [
+        "SELECT_FEATURES",
+        "WRITE_SCIENCE"
+      ],
+      "purpose": "Scientific evaluation; protected labels denied until an M10 pre-access receipt"
+    },
+    "matchforge_migrate": {
+      "login": true,
+      "member_of": [
+        "matchforge_owner"
+      ],
+      "privileges": [
+        "DDL"
+      ],
+      "purpose": "Goose migrations run by the release agent"
+    },
+    "matchforge_owner": {
+      "login": false,
+      "privileges": [
+        "OWNER"
+      ],
+      "purpose": "Owns every football object; never used by a session"
+    },
+    "matchforge_read": {
+      "login": true,
+      "privileges": [
+        "SELECT_ALL"
+      ],
+      "purpose": "Census, benchmarks and read-only diagnostics"
+    },
+    "matchforge_recovery": {
+      "login": true,
+      "privileges": [
+        "SELECT_ALL",
+        "RESTORE_ISOLATED_ONLY"
+      ],
+      "purpose": "Backup and isolated restore"
+    },
+    "matchforge_worker": {
+      "login": true,
+      "privileges": [
+        "SELECT_ALL",
+        "WRITE_DECLARED",
+        "EXECUTE_ROUTINES"
+      ],
+      "purpose": "Python workers, operations service and CLI"
+    }
+  },
+  "source_receipts": [
+    "docs/evidence/v3-r00-census-2026-11-28.json",
+    "docs/evidence/v3-m00-model-census-2026-11-28.json"
+  ],
+  "tables": {
+    "acquired_resources": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "acquisition_jobs": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "artifact_retirement_events": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "baseline_forecasts": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "bitemporal_corrections": {
+      "domain": "analytics",
+      "kind": "derived",
+      "writer": "matchforge_worker",
+      "writer_detected": false
+    },
+    "canonical_change_sets": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "canonical_resolution_evidence": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "canonical_resource_coverage": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker",
+      "writer_detected": false
+    },
+    "canonical_resource_resolutions": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "competition_observations": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "competition_provider_mappings": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "competitions": {
+      "domain": "core",
+      "kind": "canonical",
+      "writer": "matchforge_worker"
+    },
+    "dataset_files": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "dataset_inputs": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "dataset_versions": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "dependency_edges": {
+      "domain": "analytics",
+      "kind": "derived",
+      "writer": "matchforge_worker"
+    },
+    "derived_state_events": {
+      "domain": "analytics",
+      "kind": "derived",
+      "writer": "matchforge_worker"
+    },
+    "elo_model_versions": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "event_catalog": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "event_observations": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "event_provider_mappings": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "external_context_pending_days": {
+      "domain": "operations",
+      "kind": "operational",
+      "routine_writes": true,
+      "writer": "routine"
+    },
+    "external_prediction_bindings": {
+      "domain": "settlement",
+      "kind": "accepted_fact",
+      "writer": "matchforge_worker"
+    },
+    "external_prediction_capture_evidence": {
+      "domain": "external_predictions",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "external_prediction_captures": {
+      "domain": "external_predictions",
+      "kind": "evidence",
+      "routine_writes": true,
+      "writer": "matchforge_worker"
+    },
+    "external_prediction_collection_attempts": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "external_prediction_context_matches": {
+      "domain": "external_predictions",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "external_prediction_date_reviews": {
+      "domain": "external_predictions",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "external_prediction_fixture_evidence": {
+      "domain": "external_predictions",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "external_prediction_refresh_work": {
+      "domain": "operations",
+      "kind": "operational",
+      "routine_writes": true,
+      "writer": "matchforge_worker"
+    },
+    "external_prediction_result_revisions": {
+      "domain": "settlement",
+      "kind": "accepted_fact",
+      "writer": "matchforge_worker"
+    },
+    "external_prediction_results": {
+      "domain": "settlement",
+      "kind": "accepted_fact",
+      "writer": "matchforge_worker"
+    },
+    "external_prediction_sources": {
+      "domain": "external_predictions",
+      "kind": "evidence",
+      "writer": "matchforge_api"
+    },
+    "external_predictions": {
+      "domain": "external_predictions",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "external_probability_benchmarks": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "external_source_lifecycle_events": {
+      "domain": "external_predictions",
+      "kind": "evidence",
+      "writer": "matchforge_api"
+    },
+    "external_source_reviews": {
+      "domain": "external_predictions",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "external_source_settings": {
+      "domain": "external_predictions",
+      "kind": "evidence",
+      "legacy_removal_phase": "R05",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
+      "writer": "matchforge_api"
+    },
+    "external_source_versions": {
+      "domain": "external_predictions",
+      "kind": "evidence",
+      "legacy_removal_phase": "R05",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
+      "writer": "matchforge_api"
+    },
+    "fixture_identity_ingestion_conflicts": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "fixture_identity_resolutions": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "routine_writes": true,
+      "writer": "matchforge_worker"
+    },
+    "fixture_processing_attempts": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "fixture_sources": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "forecast_artifacts": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "historical_recovery_runs": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "match_corner_labels": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "match_kickoff_claims": {
+      "domain": "results",
+      "kind": "accepted_fact",
+      "writer": "matchforge_worker"
+    },
+    "match_lifecycle_claims": {
+      "domain": "results",
+      "kind": "accepted_fact",
+      "writer": "matchforge_worker"
+    },
+    "match_observations": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "match_player_participation_observations": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "match_player_participations": {
+      "domain": "core",
+      "kind": "canonical",
+      "writer": "matchforge_worker"
+    },
+    "match_provider_mappings": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "match_team_participation_observations": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "match_team_participations": {
+      "domain": "core",
+      "kind": "canonical",
+      "writer": "matchforge_worker"
+    },
+    "matches": {
+      "domain": "core",
+      "kind": "canonical",
+      "writer": "matchforge_worker"
+    },
+    "model_artifact_files": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "model_artifact_inputs": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "model_artifacts": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "model_fit_runs": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker",
+      "writer_detected": false
+    },
+    "model_promotion_events": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "observation_contract_schemas": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "official_result_applications": {
+      "domain": "results",
+      "kind": "accepted_fact",
+      "writer": "matchforge_worker"
+    },
+    "official_result_decisions": {
+      "domain": "results",
+      "kind": "accepted_fact",
+      "writer": "matchforge_worker"
+    },
+    "official_result_refusals": {
+      "domain": "results",
+      "kind": "accepted_fact",
+      "routine_writes": true,
+      "writer": "routine"
+    },
+    "official_source_discovery_lookups": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "official_source_events": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "legacy_removal_phase": "R05",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
+      "writer": "matchforge_api"
+    },
+    "official_source_extractions": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "official_source_publishers": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "legacy_removal_phase": "R05",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
+      "writer": "matchforge_api"
+    },
+    "official_source_scopes": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "legacy_removal_phase": "R05",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
+      "writer": "matchforge_api"
+    },
+    "official_source_settings": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "legacy_removal_phase": "R05",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
+      "writer": "matchforge_api"
+    },
+    "official_source_snapshots": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "player_cards": {
+      "domain": "analytics",
+      "kind": "derived",
+      "writer": "matchforge_worker"
+    },
+    "player_observations": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "player_position_stints": {
+      "domain": "analytics",
+      "kind": "derived",
+      "writer": "matchforge_worker"
+    },
+    "player_provider_mappings": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker",
+      "writer_detected": false
+    },
+    "player_source_facts": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "players": {
+      "domain": "core",
+      "kind": "canonical",
+      "writer": "matchforge_worker",
+      "writer_detected": false
+    },
+    "post_match_evaluation_inputs": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "post_match_evaluations": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "product_availability_observations": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "product_coach_observations": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "product_competitions": {
+      "domain": "core",
+      "kind": "canonical",
+      "writer": "matchforge_worker"
+    },
+    "product_context_capabilities": {
+      "domain": "analytics",
+      "kind": "derived",
+      "writer": "matchforge_worker"
+    },
+    "product_context_report_refresh_work": {
+      "domain": "operations",
+      "kind": "operational",
+      "routine_writes": true,
+      "writer": "routine"
+    },
+    "product_context_snapshots": {
+      "domain": "analytics",
+      "kind": "derived",
+      "writer": "matchforge_worker"
+    },
+    "product_event_entities": {
+      "domain": "operations",
+      "kind": "change_journal",
+      "routine_writes": true,
+      "writer": "routine"
+    },
+    "product_event_streams": {
+      "domain": "operations",
+      "kind": "change_journal",
+      "routine_writes": true,
+      "writer": "routine"
+    },
+    "product_events": {
+      "domain": "operations",
+      "kind": "change_journal",
+      "routine_writes": true,
+      "writer": "routine"
+    },
+    "product_fixtures": {
+      "domain": "core",
+      "kind": "canonical",
+      "writer": "matchforge_worker"
+    },
+    "product_forecast_refresh_work": {
+      "domain": "operations",
+      "kind": "operational",
+      "routine_writes": true,
+      "writer": "matchforge_worker"
+    },
+    "product_forecasts": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "product_history_resource_imports": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "product_history_sync_attempts": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "product_history_sync_queue": {
+      "domain": "operations",
+      "kind": "operational",
+      "routine_writes": true,
+      "writer": "matchforge_worker"
+    },
+    "product_history_work": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "product_identity_admissions": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "routine_writes": true,
+      "writer": "matchforge_worker"
+    },
+    "product_lineup_accuracy": {
+      "domain": "analytics",
+      "kind": "derived",
+      "writer": "matchforge_worker"
+    },
+    "product_lineup_observations": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "product_lineup_players": {
+      "domain": "analytics",
+      "kind": "derived",
+      "writer": "matchforge_worker"
+    },
+    "product_live_score_discrepancies": {
+      "domain": "results",
+      "kind": "accepted_fact",
+      "writer": "matchforge_worker"
+    },
+    "product_match_history_decisions": {
+      "domain": "analytics",
+      "kind": "derived",
+      "routine_writes": true,
+      "writer": "routine"
+    },
+    "product_model_artifacts": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "product_model_evaluations": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker",
+      "writer_detected": false
+    },
+    "product_model_forecasts": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "product_provider_competition_alignments": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "product_provider_fixture_observations": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "product_provider_history_discovery": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "product_provider_history_scopes": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "routine_writes": true,
+      "writer": "matchforge_worker"
+    },
+    "product_provider_mapping_decisions": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "product_provider_refresh_state": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "product_provider_resource_observations": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "product_provider_scope_work": {
+      "domain": "operations",
+      "kind": "operational",
+      "routine_writes": true,
+      "writer": "routine"
+    },
+    "product_read_reports": {
+      "domain": "analytics",
+      "kind": "derived",
+      "writer": "matchforge_worker"
+    },
+    "product_report_refresh_work": {
+      "domain": "operations",
+      "kind": "operational",
+      "routine_writes": true,
+      "writer": "routine"
+    },
+    "product_result_quarantines": {
+      "domain": "results",
+      "kind": "accepted_fact",
+      "routine_writes": true,
+      "writer": "matchforge_worker"
+    },
+    "product_result_recovery_state": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "product_result_review_cases": {
+      "domain": "results",
+      "kind": "accepted_fact",
+      "routine_writes": true,
+      "writer": "routine"
+    },
+    "product_result_review_revisions": {
+      "domain": "results",
+      "kind": "accepted_fact",
+      "routine_writes": true,
+      "writer": "routine"
+    },
+    "product_soccerway_fixture_discovery": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "product_source_result_conflicts": {
+      "domain": "results",
+      "kind": "accepted_fact",
+      "writer": "matchforge_worker"
+    },
+    "product_standings": {
+      "domain": "analytics",
+      "kind": "derived",
+      "writer": "matchforge_worker"
+    },
+    "product_sync_run_lane_claims": {
+      "domain": "operations",
+      "kind": "operational",
+      "routine_writes": true,
+      "writer": "routine"
+    },
+    "product_sync_runs": {
+      "domain": "operations",
+      "kind": "operational",
+      "legacy_removal_phase": "R06",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
+      "routine_writes": true,
+      "writer": "matchforge_api"
+    },
+    "product_team_aliases": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "product_team_match_history": {
+      "domain": "analytics",
+      "kind": "derived",
+      "writer": "matchforge_worker"
+    },
+    "product_team_merge_decisions": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "product_team_reconciliation_activations": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "product_team_reconciliation_outcomes": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "product_team_reconciliation_runs": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "product_teams": {
+      "domain": "core",
+      "kind": "canonical",
+      "writer": "matchforge_worker"
+    },
+    "provider_mapping_history": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "routine_writes": true,
+      "writer": "routine"
+    },
+    "provider_request_budgets": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "provider_resource_authority": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "provider_resource_capabilities": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "provider_resource_coverage": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker",
+      "writer_detected": false
+    },
+    "provider_resource_cursors": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker",
+      "writer_detected": false
+    },
+    "provider_sync_runs": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "providers": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "quarantine_records": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "quarantine_reprocess_requests": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "quarantine_resolution_outcomes": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "reconciliation_conflicts": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "recovery_scope_retirements": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "resolution_decisions": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "resolution_file_recovery_work": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "resolution_parity_work": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "resolution_recovery_results": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "resolution_recovery_targets": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "resolution_recovery_work": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "resolution_review_events": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "resolution_stage_events": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "resolution_stage_settings": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "resolution_stage_work": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "resource_observation_artifacts": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "rivalry_clubs": {
+      "domain": "analytics",
+      "kind": "derived",
+      "writer": "matchforge_worker"
+    },
+    "rivalry_definitions": {
+      "domain": "analytics",
+      "kind": "derived",
+      "legacy_removal_phase": "R05",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
+      "writer": "matchforge_api"
+    },
+    "rivalry_events": {
+      "domain": "analytics",
+      "kind": "derived",
+      "legacy_removal_phase": "R05",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
+      "writer": "matchforge_api"
+    },
+    "rivalry_link_suggestions": {
+      "domain": "analytics",
+      "kind": "derived",
+      "legacy_removal_phase": "R05",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
+      "writer": "matchforge_api"
+    },
+    "rivalry_registry_imports": {
+      "domain": "analytics",
+      "kind": "derived",
+      "writer": "matchforge_worker"
+    },
+    "rivalry_team_bindings": {
+      "domain": "analytics",
+      "kind": "derived",
+      "legacy_removal_phase": "R05",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
+      "writer": "matchforge_api"
+    },
+    "runtime_model_registrations": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "season_observations": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "season_provider_mappings": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker",
+      "writer_detected": false
+    },
+    "seasons": {
+      "domain": "core",
+      "kind": "canonical",
+      "writer": "matchforge_worker"
+    },
+    "source_manifest_corrections": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "source_manifest_raw_file_bindings": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "source_resources": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "source_snapshots": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "sprint2_evaluation_runs": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
+    "storage_approvals": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_api"
+    },
+    "storage_database_evidence": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_api"
+    },
+    "storage_dispositions": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_api"
+    },
+    "storage_lifecycle_events": {
+      "domain": "operations",
+      "kind": "operational",
+      "legacy_removal_phase": "R06",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
+      "writer": "matchforge_api"
+    },
+    "storage_lifecycle_resources": {
+      "domain": "operations",
+      "kind": "operational",
+      "legacy_removal_phase": "R06",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
+      "writer": "matchforge_api"
+    },
+    "storage_lifecycle_runs": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_api"
+    },
+    "storage_maintenance_runs": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_api"
+    },
+    "storage_operations": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_api"
+    },
+    "storage_protections": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_api"
+    },
+    "storage_reservations": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_api"
+    },
+    "storage_resources": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_api"
+    },
+    "storage_reviews": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_api"
+    },
+    "team_elo_history": {
+      "domain": "analytics",
+      "kind": "derived",
+      "writer": "matchforge_worker"
+    },
+    "team_observations": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "team_provider_mappings": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "teams": {
+      "domain": "core",
+      "kind": "canonical",
+      "writer": "matchforge_worker"
+    },
+    "validation_findings": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "validation_runs": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "work_attempt_metrics": {
+      "domain": "operations",
+      "kind": "operational",
+      "routine_writes": true,
+      "writer": "routine"
+    },
+    "work_dependencies": {
+      "domain": "operations",
+      "kind": "operational",
+      "routine_writes": true,
+      "writer": "routine"
+    },
+    "work_items": {
+      "domain": "operations",
+      "kind": "operational",
+      "routine_writes": true,
+      "writer": "routine"
+    },
+    "work_lock_metrics": {
+      "domain": "operations",
+      "kind": "operational",
+      "routine_writes": true,
+      "writer": "routine"
+    }
+  }
+}
