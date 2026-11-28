@@ -102,7 +102,7 @@ func (runner *CommandSyncRunner) MarketCapabilities(ctx context.Context, scope m
 		}
 		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
 	}
-	command.Env = append(os.Environ(), "DATABASE_URL="+runner.pool.Config().ConnConfig.ConnString())
+	command.Env = workerEnvironment(runner.pool.Config().ConnConfig.ConnString())
 	var output boundedCommandOutput
 	command.Stdout = &output
 	if command.Run() != nil {
