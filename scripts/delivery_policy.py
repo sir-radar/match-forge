@@ -1,8 +1,9 @@
 """The one current PR delivery policy (Issues #446, #448 and #463).
 
 Coding agents implement, test, open and merge their validated PR (owner directive
-of 28 November 2026); the owner may also use the Merge pull request button. The release agent deploys the merged commit
-after its technical backup, migration, database and health checks. There is no
+of 28 November 2026); the owner may also use the Merge pull request button. The
+release agent deploys the merged commit after its technical backup, migration,
+database and health checks. There is no
 owner approval, passkey, SSH signature, review packet or review refresh.
 
 Every next-step message from the retired PR controller and owner tools uses
