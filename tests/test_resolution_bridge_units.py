@@ -446,6 +446,9 @@ def test_overview_returns_completed_counts_without_waiting_for_file_scan(monkeyp
                 assert counts["recoverable"] is None
             finally:
                 release_scan.set()
+        # The scan finished after the response; its answer is kept for the next read.
+        pool.shutdown(wait=True)
+        assert overview_module.LAST_GOOD["missing"] == ({"total": 5}, result["generated_at"])
 
 
 def test_work_counts_without_resolution_tables():

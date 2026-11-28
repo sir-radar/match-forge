@@ -8,8 +8,9 @@ unavailable while returning the completed counts.
 from __future__ import annotations
 
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -126,6 +127,15 @@ def section(
         return None, {k: failure[k] for k in ("code", "error", "retryable")}
 
 
+def _remember(name: str, future: Future[tuple[Any, Any]], *, generated: str) -> None:
+    if future.cancelled() or future.exception() is not None:
+        return
+    value, error = future.result()
+    with LAST_GOOD_LOCK:
+        if error is None and (name not in LAST_GOOD or LAST_GOOD[name][1] < generated):
+            LAST_GOOD[name] = (value, generated)
+
+
 def overview(connect: Callable[[], Connection[Any]], repo: Path, root: Path) -> dict[str, Any]:
     """Read each section concurrently on its own read-only connection."""
     reads: dict[str, Callable[[Connection[Any]], Any]] = {
@@ -144,7 +154,9 @@ def overview(connect: Callable[[], Connection[Any]], repo: Path, root: Path) -> 
     }
     done, pending = wait(futures, timeout=SECTION_TIMEOUT_SECONDS)
     for future in pending:
-        future.cancel()
+        if not future.cancel():
+            # Already running: keep its answer as the section's last good value.
+            future.add_done_callback(partial(_remember, futures[future], generated=generated))
     sections: dict[str, Any] = {}
     errors: dict[str, Any] = {}
     stale: dict[str, Any] = {}
@@ -160,7 +172,8 @@ def overview(connect: Callable[[], Connection[Any]], repo: Path, root: Path) -> 
         with LAST_GOOD_LOCK:
             if error is None:
                 sections[name] = value
-                LAST_GOOD[name] = (value, generated)
+                if name not in LAST_GOOD or LAST_GOOD[name][1] < generated:
+                    LAST_GOOD[name] = (value, generated)
             elif name in LAST_GOOD:
                 sections[name], checked_at = LAST_GOOD[name]
                 stale[name] = {"checked_at": checked_at, **error}
