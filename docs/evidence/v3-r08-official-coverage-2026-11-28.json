@@ -1,0 +1,259 @@
+{
+  "date": "2026-11-28",
+  "phase": "R08",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Read-only report on the operating database and retained official snapshots (python -m football.product.official_coverage)",
+  "denominator": {
+    "source": "OFFICIAL_ORGANIZER_SCHEDULE",
+    "definition": "Distinct official final results parsed from every retained official snapshot of an ENABLED official_source_scopes row (newest snapshot wins per official match key); classified by the latest official_result_decisions row: MATCHED (bound to a fixture), UNMATCHED, AMBIGUOUS, UNDECIDED",
+    "independence": "Organizer publications, not FotMob, PitchAPI or Soccerway, the providers being measured",
+    "unknown": "Competitions without an enabled official schedule are counted as unknown, never as zero or complete"
+  },
+  "results": {
+    "totals": {
+      "expected": 2299,
+      "matched": 935,
+      "unmatched": 1305,
+      "ambiguous": 59,
+      "undecided": 0,
+      "missing_lower_bound": 812
+    },
+    "competitions_measured": 18,
+    "competitions_with_unknown_denominator": 1036,
+    "seasons": [
+      {
+        "scope": "a_leagues/a_league_men",
+        "season": "2025 (calendar)",
+        "official": 57,
+        "matched": 0,
+        "unmatched": 57,
+        "ambiguous": 0,
+        "matchforge_finished": 116,
+        "missing_lower_bound": 0
+      },
+      {
+        "scope": "a_leagues/a_league_men",
+        "season": "2026 (calendar)",
+        "official": 102,
+        "matched": 0,
+        "unmatched": 102,
+        "ambiguous": 0,
+        "matchforge_finished": 25,
+        "missing_lower_bound": 77
+      },
+      {
+        "scope": "a_leagues/a_league_men",
+        "season": "2026/27",
+        "official": 29,
+        "matched": 24,
+        "unmatched": 5,
+        "ambiguous": 0,
+        "matchforge_finished": 25,
+        "missing_lower_bound": 4
+      },
+      {
+        "scope": "a_leagues/a_league_women",
+        "season": "2025 (calendar)",
+        "official": 42,
+        "matched": 0,
+        "unmatched": 42,
+        "ambiguous": 0,
+        "matchforge_finished": 95,
+        "missing_lower_bound": 0
+      },
+      {
+        "scope": "a_leagues/a_league_women",
+        "season": "2026 (calendar)",
+        "official": 74,
+        "matched": 0,
+        "unmatched": 74,
+        "ambiguous": 0,
+        "matchforge_finished": 27,
+        "missing_lower_bound": 47
+      },
+      {
+        "scope": "a_leagues/a_league_women",
+        "season": "2026/27",
+        "official": 28,
+        "matched": 26,
+        "unmatched": 2,
+        "ambiguous": 0,
+        "matchforge_finished": 27,
+        "missing_lower_bound": 1
+      },
+      {
+        "scope": "allsvenskan/allsvenskan",
+        "season": "2026",
+        "official": 232,
+        "matched": 43,
+        "unmatched": 188,
+        "ambiguous": 1,
+        "matchforge_finished": 54,
+        "missing_lower_bound": 178
+      },
+      {
+        "scope": "efl/championship",
+        "season": "2025 (calendar)",
+        "official": 178,
+        "matched": 165,
+        "unmatched": 6,
+        "ambiguous": 7,
+        "matchforge_finished": 1043,
+        "missing_lower_bound": 0
+      },
+      {
+        "scope": "efl/championship",
+        "season": "2026 (calendar)",
+        "official": 271,
+        "matched": 242,
+        "unmatched": 18,
+        "ambiguous": 11,
+        "matchforge_finished": 835,
+        "missing_lower_bound": 0
+      },
+      {
+        "scope": "efl/championship",
+        "season": "2026/27",
+        "official": 208,
+        "matched": 169,
+        "unmatched": 20,
+        "ambiguous": 19,
+        "matchforge_finished": 344,
+        "missing_lower_bound": 0
+      },
+      {
+        "scope": "ekstraklasa/ekstraklasa",
+        "season": "2026/27",
+        "official": 9,
+        "matched": 8,
+        "unmatched": 0,
+        "ambiguous": 1,
+        "matchforge_finished": 67,
+        "missing_lower_bound": 0
+      },
+      {
+        "scope": "laliga/primera",
+        "season": "2026/27",
+        "official": 13,
+        "matched": 0,
+        "unmatched": 13,
+        "ambiguous": 0,
+        "matchforge_finished": 290,
+        "missing_lower_bound": 0
+      },
+      {
+        "scope": "mls/mls",
+        "season": "2026 (calendar)",
+        "official": 19,
+        "matched": 8,
+        "unmatched": 11,
+        "ambiguous": 0,
+        "matchforge_finished": 116,
+        "missing_lower_bound": 0
+      },
+      {
+        "scope": "mls/mls",
+        "season": "2026",
+        "official": 341,
+        "matched": 54,
+        "unmatched": 283,
+        "ambiguous": 4,
+        "matchforge_finished": 103,
+        "missing_lower_bound": 238
+      },
+      {
+        "scope": "uefa/champions_league",
+        "season": "2026/27",
+        "official": 167,
+        "matched": 43,
+        "unmatched": 123,
+        "ambiguous": 1,
+        "matchforge_finished": 113,
+        "missing_lower_bound": 54
+      },
+      {
+        "scope": "uefa/conference_league",
+        "season": "2026",
+        "official": 110,
+        "matched": 36,
+        "unmatched": 69,
+        "ambiguous": 5,
+        "matchforge_finished": 78,
+        "missing_lower_bound": 32
+      },
+      {
+        "scope": "uefa/europa_league",
+        "season": "2026/27",
+        "official": 157,
+        "matched": 37,
+        "unmatched": 110,
+        "ambiguous": 10,
+        "matchforge_finished": 77,
+        "missing_lower_bound": 80
+      },
+      {
+        "scope": "uefa/nations_league",
+        "season": "2026",
+        "official": 52,
+        "matched": 46,
+        "unmatched": 6,
+        "ambiguous": 0,
+        "matchforge_finished": 97,
+        "missing_lower_bound": 0
+      },
+      {
+        "scope": "uefa/womens_champions_league",
+        "season": "2026",
+        "official": 110,
+        "matched": 10,
+        "unmatched": 100,
+        "ambiguous": 0,
+        "matchforge_finished": 39,
+        "missing_lower_bound": 71
+      },
+      {
+        "scope": "uefa/womens_europa_cup",
+        "season": "2026 (calendar)",
+        "official": 16,
+        "matched": 8,
+        "unmatched": 8,
+        "ambiguous": 0,
+        "matchforge_finished": 42,
+        "missing_lower_bound": 0
+      },
+      {
+        "scope": "uefa/womens_europa_cup",
+        "season": "2026",
+        "official": 56,
+        "matched": 16,
+        "unmatched": 40,
+        "ambiguous": 0,
+        "matchforge_finished": 26,
+        "missing_lower_bound": 30
+      },
+      {
+        "scope": "uefa/youth_league",
+        "season": "2026",
+        "official": 28,
+        "matched": 0,
+        "unmatched": 28,
+        "ambiguous": 0,
+        "matchforge_finished": 165,
+        "missing_lower_bound": 0
+      }
+    ]
+  },
+  "findings": [
+    "Missing fixtures (official results MatchForge does not hold at all, lower bound 812): largest in MLS 2026 (238), Allsvenskan 2026 (178), UEFA Women's Champions League 2026 (71), UEFA Europa League 2026/27 (80) and Champions League 2026/27 (54)",
+    "Matching failures where MatchForge holds the season: A-League Men/Women 2025-2026 (0 of 275 matched while 263 finished fixtures are held; no football.seasons row covers those kickoffs, which the official identity rule requires), La Liga 2026/27 (0/13 with 290 held) and UEFA Youth League 2026 (0/28 with 165 held), whose cause is not yet diagnosed",
+    "EFL Championship and UEFA Nations League are about 88% matched; the remainder is UNMATCHED or AMBIGUOUS decisions already in review"
+  ],
+  "receipts": {
+    "original_486_ledger": "Completed recovery ledger rows, including #486 COMPREHENSIVE_HISTORY_471, are immutable (migration 20261128105622, #601)",
+    "official_federation": "18 ENABLED official scopes with 8,101 recorded decisions"
+  },
+  "residual": "Recovering the missing fixtures and repairing season coverage is R15 (full reconstruction on operating data); this report is its baseline denominator",
+  "verification": [
+    "tests/integration/test_v3_official_coverage.py"
+  ]
+}
