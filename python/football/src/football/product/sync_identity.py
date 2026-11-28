@@ -28,7 +28,7 @@ from football.product.sync_support import (
 class ProductIdentityMixin(ProductSyncBase):
     """Resolve provider competitions, teams and matches to canonical identifiers."""
 
-    def _competition_id(self, provider_competition_id: str, snapshot_id: UUID) -> UUID:
+    def _mapped_competition_id(self, provider_competition_id: str) -> UUID | None:
         with self.connection.cursor() as cursor:
             cursor.execute(
                 """
@@ -42,8 +42,12 @@ class ProductIdentityMixin(ProductSyncBase):
                 (PROVIDER_CODE, provider_competition_id),
             )
             found = cursor.fetchone()
+        return None if found is None else cast(UUID, found[0])
+
+    def _competition_id(self, provider_competition_id: str, snapshot_id: UUID) -> UUID:
+        found = self._mapped_competition_id(provider_competition_id)
         if found is not None:
-            return cast(UUID, found[0])
+            return found
         competition_id = stable_id("competition", PROVIDER_CODE, provider_competition_id)
         with self.connection.cursor() as cursor:
             cursor.execute(
@@ -57,10 +61,12 @@ class ProductIdentityMixin(ProductSyncBase):
                     last_seen_at, mapping_method, mapping_confidence, source_snapshot_id
                 ) SELECT %s, id, %s, clock_timestamp(), clock_timestamp(),
                     'deterministic', 1.0, %s FROM football.providers WHERE code = %s
+                ON CONFLICT DO NOTHING
                 """,
                 (competition_id, provider_competition_id, snapshot_id, PROVIDER_CODE),
             )
-        return competition_id
+        # A concurrent first-seen admission may have won the provider-scope constraint.
+        return self._mapped_competition_id(provider_competition_id) or competition_id
 
     def _team_id(
         self,
@@ -179,7 +185,8 @@ class ProductIdentityMixin(ProductSyncBase):
                FROM football.providers p WHERE p.code = %s AND NOT EXISTS (
                    SELECT 1 FROM football.competition_provider_mappings m
                    WHERE m.provider_id = p.id AND m.provider_competition_id = %s
-                     AND m.valid_to IS NULL)""",
+                     AND m.valid_to IS NULL)
+               ON CONFLICT DO NOTHING""",
             (
                 competition_id,
                 code,
@@ -252,6 +259,7 @@ class ProductIdentityMixin(ProductSyncBase):
                     WHERE existing.provider_id = p.id
                       AND existing.provider_team_id = %s
                 )
+                ON CONFLICT DO NOTHING
                 """,
                 (
                     team_id,
@@ -285,6 +293,7 @@ class ProductIdentityMixin(ProductSyncBase):
                    SELECT 1 FROM football.match_provider_mappings existing
                    WHERE existing.provider_id = p.id AND existing.provider_match_id = %s
                )
+            ON CONFLICT DO NOTHING
             """,
             (
                 match_id,
@@ -334,6 +343,7 @@ class ProductIdentityMixin(ProductSyncBase):
                    SELECT 1 FROM football.match_provider_mappings existing
                    WHERE existing.provider_id = p.id AND existing.provider_match_id = %s
                )
+            ON CONFLICT DO NOTHING
             """,
             (
                 match_id,

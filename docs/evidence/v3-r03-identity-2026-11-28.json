@@ -1,0 +1,48 @@
+{
+  "date": "2026-11-28",
+  "phase": "R03",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Disposable migrated databases in an isolated worktree cluster",
+  "defect": {
+    "found": "Concurrent first-seen admission of one provider competition through ProductIdentityMixin._competition_id raised ExclusionViolation on competition_provider_mappings_scope_excl and failed the losing sync transaction",
+    "cause": "Check-then-insert with no lock and no conflict arbiter; the same window existed for the fallback competition, fallback team and match mapping inserts that use NOT EXISTS",
+    "fix": "The provider-scope exclusion constraint is the arbiter: each insert uses ON CONFLICT DO NOTHING and competition admission re-reads the winning mapping"
+  },
+  "raced_admissions": {
+    "racers": 4,
+    "competition": "one mapping, one identity",
+    "team": "one mapping, one alias, one identity",
+    "fallback_competition_and_team": "one mapping each"
+  },
+  "existing_coverage_cited": {
+    "merge_and_reversal": [
+      "tests/integration/test_team_merge.py",
+      "tests/integration/test_team_merge_apply.py"
+    ],
+    "rematches_and_difficult_negatives": [
+      "tests/integration/test_product_fixture_reconciliation.py::test_differing_teams_that_have_met_are_never_merged",
+      "tests/integration/test_fixture_same_event.py",
+      "python/football/tests/test_fixture_identity.py"
+    ],
+    "fixture_split_and_reversal": [
+      "tests/integration/test_fixture_same_event.py",
+      "tests/integration/test_product_fixture_reconciliation.py"
+    ],
+    "team_correction_and_revocation": [
+      "tests/integration/test_team_identity_correction.py"
+    ]
+  },
+  "regression_suites_passed": [
+    "test_canonical_storage",
+    "test_product_history_provider_work",
+    "test_operational_provider_sync",
+    "test_product_fixture_reconciliation",
+    "test_concurrency_stress",
+    "test_product_historical_backfill",
+    "test_lock_order"
+  ],
+  "limits": "A team split (one canonical team into two) has no contract; a wrong merge is undone by reverse_merge and a wrong native mapping by identity correction. Competition and edition merges are not modelled",
+  "verification": [
+    "tests/integration/test_v3_identity_races.py"
+  ]
+}
