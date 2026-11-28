@@ -34,6 +34,11 @@ def test_census_receipt_matches_migrated_catalogue_without_writing(
     # Known writers are found in runtime code and in live routines.
     assert "product_fixtures" in receipt["repository"]["writers"]
     assert db["routine_writers"]
+    # M00: lineage is measured on the empty database and dispositions mirror project status.
+    assert db["model_lineage"]["cutoffs"]["forecasts"] == 0
+    status = json.loads(Path("docs/project-status.json").read_text())
+    dispositions = receipt["repository"]["scientific_dispositions"]
+    assert len(dispositions["tracks"]) == len(status["evaluation_tracks"])
     privileged = all(r["superuser"] or r["bypass_rls"] for r in db["login_roles"])
     assert ("R00-F01" in {f["id"] for f in receipt["findings"]}) == privileged
 

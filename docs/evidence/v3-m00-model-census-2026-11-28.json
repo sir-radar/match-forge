@@ -1,0 +1,256 @@
+{
+  "as_issued_routes": [
+    {
+      "first_issued": "2026-10-14 09:04:00.378256+00:00",
+      "forecasts": 34713,
+      "knowledge_mode": "bitemporal",
+      "last_issued": "2026-11-28 04:07:05.782667+00:00",
+      "model_algorithm_version": "transferable-rolling-goals-poisson-v1-rolling10-v2",
+      "model_artifact_sha256": "e856dedf1879135eea547ac00d7e6243621dd6ff5c59164c6697131e22e46eb4",
+      "model_label": "MVP_FORECAST",
+      "publication_mode": "MVP_OWNER_AUTHORIZED",
+      "tracked_artifact": "docs/evaluation/pitchapi-v3-models/pitchapi-v3-reference-artifact.json"
+    },
+    {
+      "first_issued": "2026-09-30 09:51:04.219360+00:00",
+      "forecasts": 530,
+      "knowledge_mode": "bitemporal",
+      "last_issued": "2026-10-12 11:41:45.544254+00:00",
+      "model_algorithm_version": "transferable-rolling-goals-poisson-v1",
+      "model_artifact_sha256": "e856dedf1879135eea547ac00d7e6243621dd6ff5c59164c6697131e22e46eb4",
+      "model_label": "MVP_FORECAST",
+      "publication_mode": "MVP_OWNER_AUTHORIZED",
+      "tracked_artifact": "docs/evaluation/pitchapi-v3-models/pitchapi-v3-reference-artifact.json"
+    }
+  ],
+  "captured_at": "2026-11-28T04:14:29.020895+00:00",
+  "contract": "MatchForgeV3CensusV1",
+  "date": "2026-11-28",
+  "findings": [
+    {
+      "claim": "Research registry artifacts exist but no product model artifact is routed.",
+      "evidence": {
+        "model_artifacts": 5230,
+        "model_promotion_events": 5,
+        "post_match_evaluation_inputs": 0,
+        "post_match_evaluations": 0,
+        "product_forecasts": 35243,
+        "product_model_artifacts": 0,
+        "product_model_evaluations": 0,
+        "product_model_forecasts": 0,
+        "runtime_model_registrations": 0
+      },
+      "id": "M00-F01",
+      "severity": "P1"
+    },
+    {
+      "claim": "Forecasts whose cutoffs follow the current kickoff or whose fixture is not served (replay candidates; a later reschedule can explain either).",
+      "evidence": {
+        "football_after_current_kickoff": 1,
+        "forecasts": 35243,
+        "issued_after_current_kickoff": 1,
+        "knowledge_after_current_kickoff": 1,
+        "unserved_fixture": 181,
+        "with_served_fixture": 35062
+      },
+      "id": "M00-F03",
+      "severity": "P1"
+    }
+  ],
+  "forecast_cutoffs": {
+    "football_after_current_kickoff": 1,
+    "forecasts": 35243,
+    "issued_after_current_kickoff": 1,
+    "knowledge_after_current_kickoff": 1,
+    "with_served_fixture": 35062
+  },
+  "git_sha": "cb693e4f0adc97e5cd7c93d757d116f4b24c1561",
+  "group_c": {
+    "blocked_by": [
+      "G1 runtime role isolation (R00-F01/F02)",
+      "G2/R11/M15 receipts",
+      "backup-independent consumption receipt (V3-A05)",
+      "M10 pre-access receipt",
+      "separate scientific authorization"
+    ],
+    "candidates": [
+      "pb-dixon-coles-transferable-v2b",
+      "pb-negative-binomial-transferable-v2b"
+    ],
+    "holdout_access": "NOT_AUTHORIZED",
+    "interpretation": "V3-A06 APPROVED_OWNER_INTERPRETATION (#575, 27 Nov 2026)",
+    "sealed_targets": 750
+  },
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "model_tables": {
+    "model_artifacts": 5230,
+    "model_promotion_events": 5,
+    "post_match_evaluation_inputs": 0,
+    "post_match_evaluations": 0,
+    "product_forecasts": 35243,
+    "product_model_artifacts": 0,
+    "product_model_evaluations": 0,
+    "product_model_forecasts": 0,
+    "runtime_model_registrations": 0
+  },
+  "phase": "M00",
+  "promotion_events": [
+    {
+      "designation": "BASELINE_APPROVED",
+      "events": 4,
+      "role": "match_result/baseline"
+    },
+    {
+      "designation": "RETIRED",
+      "events": 1,
+      "role": "match_result/baseline"
+    }
+  ],
+  "receipt_sha256": "94ed0575139ea3568d621ee1d35a32851f4b943ce9facbba13cc3471f7556be2",
+  "registry_artifacts": [
+    {
+      "artifacts": 1303,
+      "model_family": "CORNER_NEGATIVE_BINOMIAL",
+      "status": "published"
+    },
+    {
+      "artifacts": 1303,
+      "model_family": "CORNER_POISSON",
+      "status": "published"
+    },
+    {
+      "artifacts": 1316,
+      "model_family": "DIXON_COLES_GOALS",
+      "status": "published"
+    },
+    {
+      "artifacts": 1308,
+      "model_family": "TEAM_ELO",
+      "status": "published"
+    }
+  ],
+  "scientific_dispositions": {
+    "closed_routes": [
+      {
+        "evidence_ref": "docs/evidence/dcv3-shared-match-pace-corrected-admission-2026-09-08.md",
+        "outcome": "TERMINAL_ROUTE_FAIL",
+        "route": "DCV3_SHARED_MATCH_PACE_MIXTURE_V1"
+      },
+      {
+        "evidence_ref": "docs/evidence/owner-decision-accept-pitchapi-v5-close-challenger-2026-09-27.json",
+        "outcome": "CLOSED",
+        "route": "PITCHAPI_TRANSFERABLE_NPXG_CHALLENGER_V1"
+      },
+      {
+        "disposition": "DEVELOPMENT_REJECTED_PERMANENTLY_CLOSED",
+        "evidence_ref": "docs/evidence/owner-decision-accept-dixon-coles-v2-rejection-authorize-h2h-design-2026-09-27.json",
+        "outcome": "CLOSED",
+        "route": "TRANSFERABLE_ROLLING_NPXG_FOR_AGAINST_DIXON_COLES_V2"
+      }
+    ],
+    "research_status": "MODEL_RESEARCH_PAUSED_FOR_MVP",
+    "tracks": [
+      {
+        "model_promoted": false,
+        "protocol": "MATCHFORGE_HISTORICAL_CONTEXT_CORPUS_V1",
+        "status": "COMPLETE_PARTIAL_CONTEXT_CORPUS_QUALIFIED"
+      },
+      {
+        "model_promoted": false,
+        "protected_outcomes_loaded": false,
+        "protocol": "MATCHFORGE_CONTEXT_FEATURE_EVALUATION_V1",
+        "status": "COMPLETE_DEVELOPMENT_REJECTED"
+      },
+      {
+        "evaluation_executed": true,
+        "evaluation_outcomes_loaded": true,
+        "model_promoted": false,
+        "protocol": "MATCHFORGE_H2H_INCREMENTAL_SIGNAL_RESEARCH_V1",
+        "rerun_authorized": false,
+        "status": "COMPLETE_DEVELOPMENT_REJECTED"
+      },
+      {
+        "evaluation_executed": true,
+        "evaluation_outcomes_loaded": true,
+        "model_promoted": false,
+        "protocol": "MATCHFORGE_MULTIMODEL_CHALLENGER_EVALUATION_V1",
+        "rerun_authorized": false,
+        "status": "COMPLETE_RETAIN_CHAMPION"
+      },
+      {
+        "protocol": "EVALUATION_V2",
+        "status": "AWAITING_PROVIDER_RESPONSE"
+      },
+      {
+        "protocol": "PITCHAPI_RETROSPECTIVE_EVALUATION_V1",
+        "status": "TERMINAL_FAIL_NO_EXECUTION"
+      },
+      {
+        "evaluation_executed": false,
+        "evaluation_outcomes_loaded": false,
+        "protocol": "PITCHAPI_DOMAIN_STRATIFIED_EVALUATION_V2",
+        "status": "BLOCKED_PRE_EXECUTION_MODEL_NON_TRANSFERABILITY"
+      },
+      {
+        "evaluation_executed": false,
+        "evaluation_outcomes_loaded": true,
+        "protocol": "PITCHAPI_DOMAIN_STRATIFIED_EVALUATION_V3",
+        "rerun_authorized": false,
+        "status": "TERMINAL_FAIL_RUST_PARITY"
+      },
+      {
+        "evaluation_executed": false,
+        "evaluation_outcomes_loaded": true,
+        "protocol": "PITCHAPI_DOMAIN_STRATIFIED_EVALUATION_V4",
+        "rerun_authorized": false,
+        "status": "TERMINAL_PROTOCOL_EVALUATION_FAILURE"
+      },
+      {
+        "evaluation_executed": true,
+        "evaluation_outcomes_loaded": true,
+        "model_promoted": false,
+        "protocol": "PITCHAPI_DOMAIN_STRATIFIED_EVALUATION_V5",
+        "rerun_authorized": false,
+        "status": "COMPLETE"
+      },
+      {
+        "evaluation_outcomes_loaded": true,
+        "model_promoted": false,
+        "protocol": "MATCHFORGE_FULL_COVERAGE_CHALLENGERS_V2_DEVELOPMENT_V1",
+        "rerun_authorized": false,
+        "status": "FAIL_CLOSED_PROTOCOL_VIOLATION"
+      },
+      {
+        "model_promoted": false,
+        "protocol": "MATCHFORGE_FULL_COVERAGE_CHALLENGERS_V2_REEVALUATION_V1",
+        "rerun_authorized": false,
+        "status": "DEFER_INSUFFICIENT_FRESH_DATA"
+      },
+      {
+        "model_promoted": false,
+        "protocol": "MATCHFORGE_FULL_COVERAGE_V2_FRESH_CORPUS_QUALIFICATION_V1",
+        "rerun_authorized": false,
+        "status": "FRESH_DEVELOPMENT_CORPUS_QUALIFIED"
+      },
+      {
+        "model_promoted": false,
+        "protocol": "MATCHFORGE_FULL_COVERAGE_CHALLENGERS_V2_REEVALUATION_V1_1",
+        "rerun_authorized": false,
+        "status": "FAIL_CLOSED_PROTOCOL_VIOLATION"
+      },
+      {
+        "model_promoted": false,
+        "protocol": "MATCHFORGE_FULL_COVERAGE_CHALLENGERS_V2_REEVALUATION_V1_2",
+        "rerun_authorized": false,
+        "status": "FAIL_CLOSED_PROTOCOL_VIOLATION"
+      },
+      {
+        "model_promoted": false,
+        "protocol": "MATCHFORGE_FULL_COVERAGE_CHALLENGERS_V2_REEVALUATION_V1_3",
+        "status": "PREEXECUTION_DATA_INTEGRITY_BLOCK"
+      }
+    ]
+  },
+  "scope": "Read-only model and scientific authority census; no protected outcome, holdout or label access, no fit or promotion",
+  "tool": "make v3-census (scripts/v3_census.py)"
+}
