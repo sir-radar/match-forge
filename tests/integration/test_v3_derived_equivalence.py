@@ -61,3 +61,64 @@ def test_correction_maintained_standings_equal_a_full_rebuild(
     incremental = connection.execute(STANDINGS, (competition,)).fetchall()
     assert [row[1:] for row in incremental] == [(1, 0, 1, 0, 0, 0, 1)] * 2
     assert incremental == _full_rebuild(connection, competition, season)
+
+
+HISTORY = """SELECT fixture_id,home_goals,away_goals FROM football.product_team_match_history
+             ORDER BY fixture_id"""
+
+
+def test_correction_propagates_once_and_an_unchanged_replay_changes_nothing(
+    connection: Connection[Any], tmp_path: Path, writes_allowed: None
+) -> None:
+    _, fixture_id, *_ = _finished_with_history(connection, tmp_path)
+    _scope(connection, fixture_id)
+    competition, season = _scope_ids(connection, fixture_id)
+    connection.execute(
+        """INSERT INTO football.product_result_quarantines (fixture_id,reason,evidence)
+           VALUES (%s,'PROVIDER_FINAL_DISAGREEMENT','{}')""",
+        (fixture_id,),
+    )
+    others_before = [row for row in connection.execute(HISTORY).fetchall() if row[0] != fixture_id]
+    effects_before = connection.execute(
+        "SELECT count(*) FROM football.product_fixture_effects WHERE fixture_id=%s", (fixture_id,)
+    ).fetchone()
+    feed = _feed((OPERATIONAL_KICKOFF, "Operational Home", "Operational Away", 0, 0))
+    assert _sync(connection, tmp_path, feed)["official_results"]["applied"] == 1
+
+    # The correction reaches the fixture, its team history and eligible history.
+    assert connection.execute(
+        "SELECT home_score,away_score FROM football.product_fixtures WHERE fixture_id=%s",
+        (fixture_id,),
+    ).fetchone() == (0, 0)
+    assert connection.execute(
+        "SELECT home_goals,away_goals FROM football.product_team_match_history WHERE fixture_id=%s",
+        (fixture_id,),
+    ).fetchone() == (0, 0)
+    assert connection.execute(
+        """SELECT home_goals,away_goals FROM football.product_eligible_history_at(
+               clock_timestamp()) WHERE fixture_id=%s""",
+        (fixture_id,),
+    ).fetchone() == (0, 0)
+    # No unrelated history row moved, and the score change is journalled once.
+    assert [row for row in connection.execute(HISTORY).fetchall() if row[0] != fixture_id] == (
+        others_before
+    )
+    effects = connection.execute(
+        """SELECT old_home_score,old_away_score,new_home_score,new_away_score
+           FROM football.product_fixture_effects WHERE fixture_id=%s ORDER BY effect_id""",
+        (fixture_id,),
+    ).fetchall()
+    assert effects_before is not None
+    corrected = effects[effects_before[0] :]
+    assert [row for row in corrected if row[2:] == (0, 0) and row[:2] != (0, 0)] == [(2, 1, 0, 0)]
+
+    # Replaying the same official feed applies nothing and leaves every derived row as is.
+    standings = connection.execute(STANDINGS, (competition,)).fetchall()
+    history = connection.execute(HISTORY).fetchall()
+    assert _sync(connection, tmp_path, feed)["official_results"]["applied"] == 0
+    assert connection.execute(
+        "SELECT count(*) FROM football.product_fixture_effects WHERE fixture_id=%s", (fixture_id,)
+    ).fetchone() == (len(effects),)
+    assert connection.execute(STANDINGS, (competition,)).fetchall() == standings
+    assert connection.execute(HISTORY).fetchall() == history
+    assert standings == _full_rebuild(connection, competition, season)

@@ -362,13 +362,18 @@
       ],
       "deliverable": "Qualified derived history, strength, form, standings and features",
       "exit_evidence": "Incremental versus full recomputation, exact scoped input receipt, cutoff and correction propagation",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
       "verification": [
         "tests/integration/test_v3_derived_equivalence.py",
-        "tests/integration/test_form_policy_source.py"
+        "tests/integration/test_form_policy_source.py",
+        "tests/integration/test_external_prediction_recovery.py",
+        "tests/integration/test_migration_20261128100445.py"
       ],
       "prs": [
         598
+      ],
+      "evidence": [
+        "docs/evidence/v3-r10-derived-equivalence-2026-11-28.json"
       ]
     },
     {
