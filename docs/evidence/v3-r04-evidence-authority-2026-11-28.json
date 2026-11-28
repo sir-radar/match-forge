@@ -1,0 +1,35 @@
+{
+  "date": "2026-11-28",
+  "phase": "R04",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Disposable migrated databases in an isolated worktree cluster; real official-source sync, reconciliation and history triggers",
+  "results": {
+    "replay": "Re-syncing identical official bytes records one CONFIRMED decision after the applied RECOVER, then adds no rows to snapshots, extractions, decisions, applications, observations or history",
+    "basis": "An official REGULATION_90 final against a served EXTRA_TIME result decides BASIS_MISMATCH and leaves the served score unchanged",
+    "time": "An open fixture inside SETTLE_AFTER decides NOT_APPLICABLE; the same evidence after the window decides RECOVER"
+  },
+  "existing_coverage_cited": {
+    "disputed_versus_accepted": [
+      "tests/integration/test_migration_20261121200007.py",
+      "tests/integration/test_migration_20261122024430.py",
+      "tests/integration/test_migration_20261127104415.py"
+    ],
+    "parser_and_timezone_reextraction": [
+      "tests/integration/test_migration_20261122004939.py",
+      "tests/integration/test_official_sources.py"
+    ],
+    "observation_known_time": [
+      "tests/integration/test_resource_observation_artifacts.py"
+    ],
+    "scoped_authority": [
+      "tests/integration/test_provider_resource_authority.py"
+    ],
+    "permissions": [
+      "tests/integration/test_v3_roles.py"
+    ]
+  },
+  "limits": "Permissions are proven by role grants (R02); the R04 writers have not yet run under the operating scoped roles, which is G1 actual-role proof",
+  "verification": [
+    "tests/integration/test_v3_evidence_authority.py"
+  ]
+}
