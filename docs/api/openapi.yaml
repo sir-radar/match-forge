@@ -2665,7 +2665,7 @@ components:
     ExternalConsensus:
       type: object
       additionalProperties: false
-      required: [id, fixture, market, kickoff, selection, count, total, agreement]
+      required: [id, fixture, market, kickoff, selection, count, total, agreement, conflicting_sources]
       properties:
         id: {type: string}
         fixture: {type: string}
@@ -2673,8 +2673,9 @@ components:
         kickoff: {type: string, format: date-time}
         selection: {type: string}
         count: {type: integer, minimum: 2}
-        total: {type: integer, minimum: 2}
+        total: {type: integer, minimum: 2, description: 'Sources with one pick for this fixture, market and line.'}
         agreement: {type: string}
+        conflicting_sources: {type: integer, minimum: 0, description: 'Sources excluded from total because they published contradictory picks.'}
     ExternalPredictionArchive:
       type: object
       additionalProperties: false

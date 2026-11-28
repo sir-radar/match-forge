@@ -289,13 +289,19 @@ func externalConsensus(ctx context.Context, tx pgx.Tx, query string, args []any)
         ` + externalAgreementSQL + ` AS agreement ` + query + `
         AND ` + externalEligibleSQL + ` AND eps.public_predictions
         AND ep.effective_fixture_id IS NOT NULL AND ep.market<>'UNMAPPED'
-    ), source_votes AS (
+    ), source_picks AS (
         SELECT fixture_id,market,line,source_code,min(selection) AS selection,
+            count(DISTINCT selection) AS picks,
             min(kickoff_at) AS kickoff,min(fixture) AS fixture,
             CASE WHEN count(DISTINCT agreement) FILTER (WHERE agreement<>'UNABLE_TO_EVALUATE')=1
                  THEN min(agreement) FILTER (WHERE agreement<>'UNABLE_TO_EVALUATE') END AS agreement
         FROM selections GROUP BY fixture_id,market,line,source_code
-        HAVING count(DISTINCT selection)=1
+    ), source_votes AS (
+        SELECT * FROM source_picks WHERE picks=1
+    ), conflicts AS (
+        -- Sources that published contradictory picks do not vote; they are counted, not hidden.
+        SELECT fixture_id,market,line,count(*) AS conflicting FROM source_picks WHERE picks>1
+        GROUP BY fixture_id,market,line
     ), counts AS (
         SELECT fixture_id,market,line,selection,count(*) AS votes,
             min(kickoff) AS kickoff,min(fixture) AS fixture,
@@ -306,8 +312,9 @@ func externalConsensus(ctx context.Context, tx pgx.Tx, query string, args []any)
         SELECT *,sum(votes) OVER(PARTITION BY fixture_id,market,line) AS total FROM counts
     )
     SELECT fixture_id::text||':'||market||CASE WHEN line='' THEN '' ELSE ':'||line END,
-        fixture,market,kickoff,selection,votes,total,agreement
-    FROM totals WHERE votes>=2 AND votes*2>total ORDER BY votes DESC,fixture_id,market,line`
+        fixture,market,kickoff,selection,votes,total,agreement,coalesce(conflicts.conflicting,0)
+    FROM totals LEFT JOIN conflicts USING (fixture_id,market,line)
+    WHERE votes>=2 AND votes*2>total ORDER BY votes DESC,fixture_id,market,line`
 
 	// Display labels are metadata joined by verified IDs; never grouping keys.
 	rows, err := tx.Query(ctx, votes, args...)
@@ -317,7 +324,7 @@ func externalConsensus(ctx context.Context, tx pgx.Tx, query string, args []any)
 	defer rows.Close()
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ExternalConsensus, error) {
 		var item ExternalConsensus
-		err := row.Scan(&item.ID, &item.Fixture, &item.Market, &item.Kickoff, &item.Selection, &item.Count, &item.Total, &item.Agreement)
+		err := row.Scan(&item.ID, &item.Fixture, &item.Market, &item.Kickoff, &item.Selection, &item.Count, &item.Total, &item.Agreement, &item.Conflicting)
 		return item, err
 	})
 }
