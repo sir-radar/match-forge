@@ -95,7 +95,7 @@ Every file marked *proposed* under `docs/` is a proposal, not an approval. A sta
 - [Governed commit invariants](engineering/governed-commit-invariants.md), [foundation hardening](foundation-hardening.md)
 - [Autonomous PR delivery and pause controls](ci.md#autonomous-pr-delivery)
 - [Git delivery](git-delivery.md), [PR template](pr-template.md), [review checklist](review-checklist.md), [writing style](writing-style.md), [model routing](engineering/model-routing.md), [optional code intelligence](engineering/code-intelligence.md)
-- [ADRs](adr/0001-python-managed-runtime-pin.md): [0002](adr/0002-go-127-golangci-analysis-scope.md), [0003](adr/0003-use-commit-pinned-source-acquisition.md), [0004](adr/0004-project-status-v2-owner-decisions.md), [0005](adr/0005-unified-architecture-evolution.md)
+- [ADRs](adr/0001-python-managed-runtime-pin.md): [0002](adr/0002-go-127-golangci-analysis-scope.md), [0003](adr/0003-use-commit-pinned-source-acquisition.md), [0004](adr/0004-project-status-v2-owner-decisions.md), [0005](adr/0005-unified-architecture-evolution.md), [0006](adr/0006-v3-ownership-and-roles.md)
 
 ## Current status and retained reports
 
