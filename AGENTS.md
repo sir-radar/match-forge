@@ -295,8 +295,21 @@ When a phase gate completes:
 
 1. Produce the required evidence.
 2. Record `PASS`, `PASS_WITH_WARNINGS`, or `FAIL`.
-3. Stop.
-4. Return control to the repository owner before later-phase work begins.
+3. If a standing owner authorization covers the programme (the V3 programme, #575, has one), continue with the next eligible phase in its frozen dependency graph. Otherwise stop and return control to the repository owner before later-phase work begins.
+
+### Autonomous execution
+
+Under a standing programme authorization, routine execution decisions belong to the agent: which eligible phase to start, running independent phases in parallel, architecture and implementation choices inside the approved contracts, testing, merging a validated PR, deployment and verification. Make them from the programme, the dependency graph, the evidence and engineering judgment. Do not ask the owner whether to start the next phase, merge, deploy or continue, and do not end a report with such a question.
+
+Ask the owner only when:
+
+- an essential business or product requirement is genuinely ambiguous and existing instructions do not resolve it;
+- a step needs separate scientific authorization under the approved governance contract (protected holdout or outcome access, champion promotion);
+- irreplaceable production data is at a material risk that cannot be safely mitigated;
+- a blocker needs physical intervention, credentials or permissions only the owner holds;
+- owner requirements conflict and section 1 does not reconcile them.
+
+Engineering, migration, database-protection and scientific safeguards still apply in full. A blocked phase does not stop other eligible work.
 
 Do not tune thresholds after observing authoritative results.
 
@@ -738,11 +751,9 @@ Remaining work inside this map:
 NONE
 ```
 
-After reporting map completion, stop.
+After reporting map completion, stop, unless a standing owner authorization covers the next work (see [Autonomous execution](#autonomous-execution)); then continue in that programme's dependency order.
 
-Do not begin another map, phase, ticket, provider route, refactor, cleanup, or enhancement without repository-owner authorization.
-
-A completed map is an owner handoff point, not permission to start the next logical task.
+Without such an authorization, do not begin another map, phase, ticket, provider route, refactor, cleanup, or enhancement; a completed map is an owner handoff point, not permission to start the next logical task.
 
 ---
 
