@@ -122,6 +122,9 @@
       ],
       "verification": [
         "tests/test_v3_programme.py"
+      ],
+      "prs": [
+        580
       ]
     },
     {
@@ -133,7 +136,13 @@
       ],
       "deliverable": "Compatible migration, isolation, recovery and workload rehearsal",
       "exit_evidence": "Representative restored test DB, ledger parity, database role rollout/recovery, bounded workload and exact-head proof",
-      "status": "NOT_STARTED"
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "docs/evidence/v3-r02-role-rehearsal-2026-11-28.json"
+      ],
+      "verification": [
+        "tests/integration/test_v3_roles.py"
+      ]
     },
     {
       "id": "R03",

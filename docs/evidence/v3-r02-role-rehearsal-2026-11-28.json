@@ -1,0 +1,46 @@
+{
+  "date": "2026-11-28",
+  "phase": "R02",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Disposable migrated database in an isolated worktree cluster; operating roles and data unchanged",
+  "tool": "scripts/v3_roles.py (plan/apply/rollback, --prefix)",
+  "role_contract": "config/v3-ownership-matrix.json",
+  "e2e": {
+    "test": "tests/integration/test_v3_roles.py",
+    "result": "4 passed",
+    "proves": [
+      "scoped roles have no superuser/createdb/createrole/bypassrls/replication",
+      "every football relation owned by the non-login owner",
+      "INSERT granted exactly to each table's declared writers (191 tables)",
+      "runtime roles denied CREATE, TRUNCATE and cross-domain DELETE; read role denied UPDATE; evaluation role denied results reads",
+      "migration role creates owner objects that runtimes read but cannot write",
+      "rollback restores bootstrap ownership and drops all scoped roles"
+    ]
+  },
+  "api_rehearsal": {
+    "binary": "deployed football-api at eece806f",
+    "credentials": "prefixed matchforge_api only",
+    "responses": {
+      "/readyz": 200,
+      "/version": 200,
+      "/v1/admin/sync-runs": 200,
+      "/v1/admin/resolution/overview": 200,
+      "/v1/admin/storage": 200,
+      "/v1/performance": 200,
+      "/v1/admin/work?page_size=5": 400,
+      "/v1/fixtures?page_size=5": 400
+    },
+    "note": "400s are request validation, not privilege errors",
+    "permission_errors_in_log": 0,
+    "sessions": {
+      "matchforge-api": 5
+    }
+  },
+  "remaining_for_R02": [
+    "Worker and CLI entry points under matchforge_worker (integration paths need a separate fixture-setup connection)",
+    "Representative restored copy of the operating database with ledger parity",
+    "Recovery role restore drill and mixed-version rollback",
+    "Bounded workload benchmark against R00 budgets"
+  ],
+  "operating_change": "none"
+}
