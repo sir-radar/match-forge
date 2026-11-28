@@ -489,6 +489,7 @@ def apply_merge(
     approval_reference: str,
     *,
     confirm: bool,
+    expected_evidence_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Record one approved merge and resolve its duplicate fixtures, or plan it.
 
@@ -496,6 +497,8 @@ def apply_merge(
     rebuilt there, so the evidence recorded is the evidence checked. Without
     ``confirm`` the transaction is rolled back after planning. Re-running an applied
     merge writes nothing. A merge is undone only by a REVERSED decision.
+    With ``expected_evidence_sha256`` the merge is refused when the evidence rebuilt
+    under the fence differs from the evidence the caller classified (V3 R07).
     """
     if not approval_reference.strip():
         raise ValueError("an approval reference is required")
@@ -530,6 +533,10 @@ def apply_merge(
             return result
         if not evidence["gate"]["passed"] or blocked:
             result["status"] = "REFUSED_GATE" if not evidence["gate"]["passed"] else "REFUSED_HELD"
+            transaction.force_rollback = True
+            return result
+        if expected_evidence_sha256 is not None and digest != expected_evidence_sha256:
+            result["status"] = "REFUSED_EVIDENCE_CHANGED"
             transaction.force_rollback = True
             return result
         if not confirm:

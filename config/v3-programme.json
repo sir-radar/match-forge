@@ -295,7 +295,11 @@
       ],
       "deliverable": "Bounded evidence-based identity reconstruction",
       "exit_evidence": "Frozen cohort dispositions, reversal and no false merge/drop",
-      "status": "NOT_STARTED"
+      "status": "IN_PROGRESS",
+      "verification": [
+        "tests/integration/test_team_reconciliation.py",
+        "tests/integration/test_team_merge.py"
+      ]
     },
     {
       "id": "R08",

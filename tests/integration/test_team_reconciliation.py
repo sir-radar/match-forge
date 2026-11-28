@@ -329,3 +329,45 @@ def test_a_duplicate_created_after_a_merge_blocks_clean_sync(
         )
     gate = worker._clean_sync_gate(connection, config.sync_prevention_deployed_at)
     assert not gate.passed and gate.detail["recurrences"] == 1
+
+
+def test_evidence_changed_after_classification_is_held_not_applied(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    """V3 R07: a run applies only the cohort it froze; a concurrent change is held."""
+    config = _config(tmp_path)
+    _activate(connection, config)
+    sixth_historical, sixth_operational = UUID(int=9703), UUID(int=9704)
+
+    def classify_then_change(
+        c: psycopg.Connection[Any],
+    ) -> tuple[dict[str, Any], list[worker.Classification]]:
+        found, classified = worker.classify(c)
+        # Another writer records a sixth shared match before the merge is applied.
+        for fixture, team, opponent, code in (
+            (sixth_historical, HISTORICAL, HISTORICAL_OPPONENTS[1], "hist_test"),
+            (sixth_operational, OPERATIONAL, OPERATIONAL_OPPONENTS[1], "ops_test"),
+        ):
+            _fixture(c, fixture, team, opponent, KICKOFF + timedelta(days=35), code, (2, 0))
+        c.execute(
+            "UPDATE football.product_team_match_history SET source_snapshot_id=%s "
+            "WHERE fixture_id=%s",
+            (OPS_SNAPSHOT, sixth_operational),
+        )
+        _record_history(c)
+        return found, classified
+
+    result = worker.run(connection, config, apply=True, classify_fn=classify_then_change)
+    assert result["status"] == "COMPLETED", result
+    cohort = result["summary"]["cohort"]
+    assert cohort["size"] == 1 and len(cohort["sha256"]) == 64
+    # Exactly one outcome for the frozen member, and no merge on changed evidence.
+    assert _outcomes(connection, result["run_id"]) == {"HELD": ["APPLY_REFUSED_EVIDENCE_CHANGED"]}
+    assert _decisions(connection) == []
+
+    # The next run classifies the changed evidence afresh and applies it.
+    again = worker.run(connection, _config(tmp_path / "again"), apply=True)
+    assert again["status"] == "COMPLETED", again
+    assert again["summary"]["cohort"]["sha256"] != cohort["sha256"]
+    assert list(_outcomes(connection, again["run_id"])) == ["APPLIED"]
+    assert [d for d, _ in _decisions(connection)] == ["MERGED"]

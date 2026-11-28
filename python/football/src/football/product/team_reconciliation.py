@@ -10,6 +10,7 @@ Uncertain, conflicting or multi-ID candidates are held, never guessed.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -625,14 +626,18 @@ def _apply_one(connection: Connection[Any], run_id: UUID, item: Classification) 
     published_before = published_rows(connection, (item.survivor, item.absorbed))
     reference = _approval_reference(run_id, item)
     applied = apply_merge(
-        connection, item.survivor, item.absorbed, MIN_PAIRS_PER_SEASON, reference, confirm=True
+        connection,
+        item.survivor,
+        item.absorbed,
+        MIN_PAIRS_PER_SEASON,
+        reference,
+        confirm=True,
+        expected_evidence_sha256=item.evidence_sha256,
     )
     if applied["status"] not in {"APPLIED", "ALREADY_APPLIED"}:
         # The evidence changed between classification and the locked rebuild.
         _record_outcome(connection, run_id, item, "HELD", reasons=["APPLY_" + applied["status"]])
         return None
-    if applied.get("evidence_sha256") != item.evidence_sha256:
-        item.evidence_sha256 = applied.get("evidence_sha256")
     checks = post_merge_checks(connection, item.survivor, item.absorbed, published_before)
     return _settle(connection, run_id, item, applied["status"], applied["decision_id"], checks)
 
@@ -735,6 +740,24 @@ def _summary(classifications: Sequence[Classification], found: dict[str, Any]) -
         "eligible": sum(item.eligible for item in classifications),
         "held": sum(not item.eligible for item in classifications),
         "held_reasons": dict(sorted(reasons.items())),
+        "cohort": frozen_cohort(classifications),
+    }
+
+
+def frozen_cohort(classifications: Sequence[Classification]) -> dict[str, Any]:
+    """The run's input set, fixed at classification (V3 R07).
+
+    Every member gets exactly one outcome in the run. A member whose evidence changes
+    before it is applied is held (APPLY_REFUSED_EVIDENCE_CHANGED), never applied on
+    different evidence or silently dropped; the next run classifies it afresh.
+    """
+    members = sorted(
+        (item.group_key, item.evidence_sha256 or "", ",".join(sorted(item.reasons)))
+        for item in classifications
+    )
+    return {
+        "size": len(members),
+        "sha256": hashlib.sha256(json.dumps(members).encode()).hexdigest(),
     }
 
 
