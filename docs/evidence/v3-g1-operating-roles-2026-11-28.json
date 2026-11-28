@@ -1,0 +1,42 @@
+{
+  "date": "2026-11-28",
+  "gate": "G1",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "result": "PASS_WITH_WARNINGS",
+  "release": "cb828f4f (backup verified, migration 20261128090000 applied, health verified)",
+  "cutover": {
+    "at": "2026-11-28T08:53Z",
+    "procedure": "API and operations stopped and drained (release-preflight BLOCKING_WORK quiet), scripts/v3_roles.py apply --operating in one transaction with lock_timeout 5s, scoped role URLs added to the owner-only runtime.env, api/operations/web restarted",
+    "first_attempt": "Without draining, six attempts timed out on the source_snapshots lock held by live writers and rolled back atomically; no role or ownership changed",
+    "configuration_defect_found": "Unquoted role URLs containing '&' were backgrounded by sh when runtime.env was sourced, so the API kept the bootstrap login; the values are now single-quoted and the services restarted"
+  },
+  "actual_role_proof": {
+    "objects_owned_by_matchforge_owner": 744,
+    "superuser_or_privileged_scoped_roles": 0,
+    "sessions_after_cutover": {
+      "matchforge_api/matchforge-api": 10,
+      "matchforge_worker/matchforge-worker": 5,
+      "bootstrap/matchforge-storage": 2,
+      "unnamed": 0
+    },
+    "permission_denials_in_27_minutes": 0,
+    "migration_role": "goose status and a rolled-back CREATE TABLE through MATCHFORGE_MIGRATION_DATABASE_URL run as session matchforge_migrate, current user matchforge_owner, object owner matchforge_owner",
+    "readyz": 200,
+    "web": 200
+  },
+  "fault_and_restore": {
+    "role_rollback": "rehearsed (tests/integration/test_v3_roles.py fixture finaliser; R02 restored copy)",
+    "recovery_role_backup": "tests/integration/test_v3_roles.py::test_recovery_role_takes_a_complete_backup_without_write_access",
+    "operating_revert": "restore the pre-cutover runtime.env and restart api/operations/web; roles stay inert without URLs"
+  },
+  "mixed_use_resources": "docs/evidence/v3-r02-restored-rehearsal-2026-11-28.json and docs/evidence/v3-r06-min-receipt-2026-11-28.json",
+  "warnings": [
+    "The release agent, storage management and backups still use the bootstrap superuser login, now named per purpose; V3-A01 is reduced from 19/19 unnamed superuser sessions to an admin plane only",
+    "The Restic external drive was disconnected at cutover; the release agent's verified pre-migration backup was the full restore point",
+    "Pre-existing and unrelated: PITCHAPI_SYNC fails hourly ('PitchAPI time_utc is required') and freesupertips_eu pick tables are not found"
+  ],
+  "verification": [
+    "tests/integration/test_v3_roles.py",
+    "tests/integration/test_migration_20261128090000.py"
+  ]
+}

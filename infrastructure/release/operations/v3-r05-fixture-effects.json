@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-fixture-effect-journal",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify the fixture effect journal migration; the first release migrated through the scoped matchforge_migrate role.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261128091304"
+            ],
+            "depends_on": []
+        }
+    ]
+}
