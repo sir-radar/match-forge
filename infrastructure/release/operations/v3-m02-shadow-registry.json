@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-runtime-model-scopes",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify the market-scoped shadow registry migration; no model is activated.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261128092522"
+            ],
+            "depends_on": []
+        }
+    ]
+}

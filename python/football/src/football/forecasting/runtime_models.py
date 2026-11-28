@@ -284,3 +284,112 @@ def model_registration_schema() -> dict[str, Any]:
         "required": list(properties),
         "additionalProperties": False,
     }
+
+
+MARKET_FAMILIES = ("match_outcome", "goals", "corners", "cards")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ModelScope:
+    """Which registration serves or shadows a market family (V3 M02).
+
+    A SHADOW scope is evaluated but never served. Only the current CHAMPION may
+    be SERVED, for goals, across all competitions; the database enforces both.
+    """
+
+    registration_sha256: str
+    market_family: Literal["match_outcome", "goals", "corners", "cards"]
+    competition_id: UUID | None
+    scope_role: Literal["SERVED", "SHADOW"]
+
+    def __post_init__(self) -> None:
+        if not SHA256_PATTERN.fullmatch(self.registration_sha256):
+            raise ValueError("model scopes reference an exact registration hash")
+        if self.market_family not in MARKET_FAMILIES:
+            raise ValueError("unknown market family")
+        if self.scope_role not in ("SERVED", "SHADOW"):
+            raise ValueError("unknown scope role")
+        if self.scope_role == "SERVED" and (
+            self.market_family != "goals" or self.competition_id is not None
+        ):
+            raise ValueError("only the global goals Champion may be served")
+
+    def to_bytes(self) -> bytes:
+        return (
+            canonical_json_bytes(
+                {
+                    "contract": "ModelScope",
+                    "registration_sha256": self.registration_sha256,
+                    "market_family": self.market_family,
+                    "competition_id": None
+                    if self.competition_id is None
+                    else str(self.competition_id),
+                    "scope_role": self.scope_role,
+                }
+            )
+            + b"\n"
+        )
+
+    @property
+    def sha256(self) -> str:
+        return hashlib.sha256(self.to_bytes()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class ScopeResolution:
+    served: ModelScope | None
+    shadows: tuple[ModelScope, ...]
+
+
+class PostgresModelScopes:
+    """Register and resolve market scopes; resolution never activates a model."""
+
+    def __init__(self, connection: Connection[Any]) -> None:
+        self.connection = connection
+
+    def register(self, scope: ModelScope) -> Literal["published", "verified_existing"]:
+        # The content-addressed key and the one-SERVED index arbitrate races.
+        with self.connection.transaction(), self.connection.cursor(row_factory=tuple_row) as cursor:
+            cursor.execute(
+                """INSERT INTO football.runtime_model_scopes
+                (scope_sha256,registration_sha256,market_family,competition_id,scope_role,
+                 record_bytes)
+                VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(scope_sha256) DO NOTHING""",
+                (
+                    scope.sha256,
+                    scope.registration_sha256,
+                    scope.market_family,
+                    scope.competition_id,
+                    scope.scope_role,
+                    scope.to_bytes(),
+                ),
+            )
+            inserted = cursor.rowcount
+        return "published" if inserted else "verified_existing"
+
+    def resolve(
+        self, market_family: str, competition_id: UUID | None, *, knowledge_cutoff: datetime
+    ) -> ScopeResolution:
+        """Deterministic: competition-specific scopes first, then global; ties by time, hash."""
+        if knowledge_cutoff.utcoffset() is None or market_family not in MARKET_FAMILIES:
+            raise ValueError("scope resolution needs a known market and an aware cutoff")
+        with self.connection.cursor(row_factory=tuple_row) as cursor:
+            rows = cursor.execute(
+                """SELECT registration_sha256, competition_id, scope_role
+                     FROM football.runtime_model_scopes
+                    WHERE market_family=%s AND registered_at<=%s
+                      AND (competition_id IS NULL OR competition_id=%s)
+                    ORDER BY competition_id IS NULL, registered_at, scope_sha256""",
+                (market_family, knowledge_cutoff, competition_id),
+            ).fetchall()
+        scopes = [
+            ModelScope(
+                registration_sha256=str(row[0]),
+                market_family=cast(Any, market_family),
+                competition_id=row[1],
+                scope_role=row[2],
+            )
+            for row in rows
+        ]
+        served = next((s for s in scopes if s.scope_role == "SERVED"), None)
+        return ScopeResolution(served, tuple(s for s in scopes if s.scope_role == "SHADOW"))

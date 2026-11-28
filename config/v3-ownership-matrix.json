@@ -1062,6 +1062,11 @@
       "kind": "scientific",
       "writer": "matchforge_worker"
     },
+    "runtime_model_scopes": {
+      "domain": "science",
+      "kind": "scientific",
+      "writer": "matchforge_worker"
+    },
     "season_observations": {
       "domain": "evidence",
       "kind": "evidence",

@@ -259,7 +259,9 @@
         "tests/integration/test_migration_20261128091304.py",
         "tests/integration/test_concurrency_stress.py"
       ],
-      "prs": []
+      "prs": [
+        590
+      ]
     },
     {
       "id": "R06",
@@ -419,7 +421,15 @@
       ],
       "deliverable": "Market-scoped shadow registry and lifecycle",
       "exit_evidence": "Immutable exact artifacts, deterministic scope selection, old Champion compatibility",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-m02-shadow-registry-2026-11-28.json"
+      ],
+      "verification": [
+        "tests/integration/test_migration_20261128092522.py",
+        "tests/integration/test_runtime_model_registry.py"
+      ],
+      "prs": []
     },
     {
       "id": "M03",
