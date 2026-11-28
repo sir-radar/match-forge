@@ -1,0 +1,21 @@
+{
+  "date": "2026-11-28",
+  "phase": "R10",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Disposable migrated databases; a real organizer correction (2-1 to 0-0) applied through the official-results path",
+  "results": {
+    "incremental_equals_full": "Standings maintained by the correction path equal a full calculate_standings rebuild of the same competition and season, before and after an unchanged replay (#598 and this receipt)",
+    "correction_propagation": "The corrected final reaches product_fixtures, product_team_match_history and product_eligible_history_at; no other fixture's history row changes",
+    "scoped_input_receipt": "product_fixture_effects journals the score change exactly once (old 2-1, new 0-0) for the corrected fixture only (R05 journal)",
+    "replay_idempotency": "Replaying the same official feed applies 0 results, writes no new effect and leaves standings and team history unchanged",
+    "cutoff": "Form reads cutoff-qualified history only (test_form_policy_source.py); issued forecasts cannot be rewritten or truncated (migration 20261128100445, R11), so a later correction never changes an as-issued forecast",
+    "settlement": "External settlements append only an outcome revision after a verified score correction (test_external_prediction_recovery.py::test_verified_score_corrections_only_append_outcome_changes)"
+  },
+  "limits": "Ratings and strength are not yet a derived product table (M-track), so their propagation is not covered here",
+  "verification": [
+    "tests/integration/test_v3_derived_equivalence.py",
+    "tests/integration/test_form_policy_source.py",
+    "tests/integration/test_external_prediction_recovery.py",
+    "tests/integration/test_migration_20261128100445.py"
+  ]
+}
