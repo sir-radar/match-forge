@@ -1,0 +1,31 @@
+{
+  "date": "2026-11-28",
+  "phase": "R12",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Operating API on 127.0.0.1 with the trusted web origin; 6 sequential reads (first = cold) then 4 concurrent per endpoint; R00-F08 baseline (docs/evidence/v3-r00-census-2026-11-28.json)",
+  "baseline_r00_ms": {
+    "/v1/admin/resolution/overview": {"p50": 15197.2, "p95": 24956.6},
+    "/v1/admin/external-sources/registry": {"p50": 10452.3, "p95": 12351.6},
+    "/v1/external-predictions?page_size=100": {"p50": 18933.9, "p95": 20138.4}
+  },
+  "before_fixes_ms": {
+    "/v1/admin/resolution/overview": {"warm_p50": 4.6, "after_one_minute_idle": 12844},
+    "/v1/admin/external-sources/registry": {"cold": 17414.5, "warm_p50": 13951.0, "warm_max": 16350.7, "concurrent4_max": 16283.8},
+    "/v1/external-predictions?page_size=100": {"cold": 23923.6, "warm_p50": 21606.3, "warm_max": 30017.0, "concurrent4_max": 30065.0, "errors": "504 at the 30 s deadline"}
+  },
+  "after_fixes_ms": {
+    "release": "16a829c7 (#606, #607)",
+    "/v1/admin/resolution/overview": {"cold": 16.5, "warm_p50": 2.4, "warm_max": 3.6, "concurrent4_max": 13.9, "after_150_s_idle": 32.8, "after_240_s_idle": 23.9},
+    "/v1/admin/external-sources/registry": {"cold": 7113.6, "warm_p50": 1814.4, "warm_max": 1914.7, "concurrent4_max": 2106.6},
+    "/v1/external-predictions?page_size=100": {"cold": 3122.3, "warm_p50": 2935.7, "warm_max": 3263.7, "concurrent4_max": 6150.8, "errors": "none"}
+  },
+  "root_causes": [
+    "The planner flattened the comparison-source lateral into the product_read_reports scan, so public_comparison_source() ran once per stored report row (~62,000 calls, 5.2M buffer hits for 2,293 predictions); fixed with an OFFSET 0 fence and two-phase bounded paging (#606). EXPLAIN ANALYZE of the page query: 20.6 s before, 1.97 s warm",
+    "The overview cache served stale entries only for 60 s, so an idle minute forced a ~13 s synchronous recompute; the last complete overview is now served for 15 minutes while it refreshes (#607)"
+  ],
+  "residual": [
+    "The first overview after an API restart, or after 15 minutes without a viewer, still computes for about 13-20 s; an incomplete computation is not cached",
+    "The registry's cold read is 7.1 s (source metrics over all predictions)",
+    "WAL, TOAST and restore budgets are not measured here; R12 stays IN_PROGRESS"
+  ]
+}
