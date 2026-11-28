@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "verify-fixture-read-model-refresh-function",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify the owner-defined fixture read model refresh function before workers move to the scoped matchforge_worker role.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261128090000"],
+      "depends_on": []
+    }
+  ]
+}

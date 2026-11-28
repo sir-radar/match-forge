@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -856,7 +857,11 @@ func (runner *CommandSyncRunner) runCommand(
 ) (map[string]interface{}, error) {
 	command := exec.CommandContext(ctx, args[0], args[1:]...)
 	command.Dir = runner.repoRoot
-	command.Env = append(workerEnvironment(os.Getenv("DATABASE_URL")), "MATCHFORGE_SYNC_RUN_ID="+runID)
+	environment := workerEnvironment
+	if slices.Contains(args, "scripts.manual_backup") {
+		environment = adminEnvironment
+	}
+	command.Env = append(environment(os.Getenv("DATABASE_URL")), "MATCHFORGE_SYNC_RUN_ID="+runID)
 	command.Env = append(command.Env, "PGOPTIONS="+os.Getenv("PGOPTIONS")+
 		" -c matchforge.sync_run_id="+runID+" -c matchforge.sync_worker_id="+runID)
 	isolateCommand(command)

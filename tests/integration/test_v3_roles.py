@@ -183,3 +183,19 @@ def test_recovery_role_takes_a_complete_backup_without_write_access(
             recovery.execute("INSERT INTO football.matches DEFAULT VALUES")
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             recovery.execute("SELECT nextval('public.goose_db_version_id_seq')")
+
+
+def test_worker_refreshes_the_read_model_only_through_the_owner_function(
+    provisioned: dict[str, str],
+) -> None:
+    with _connect("matchforge_worker", provisioned) as worker:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            worker.execute("REFRESH MATERIALIZED VIEW football.fixture_read_model")
+        # Rolled back so the shared test database keeps an unbuilt projection.
+        with worker.transaction(force_rollback=True):
+            worker.execute("SELECT football.refresh_fixture_read_model()")
+    with (
+        _connect("matchforge_read", provisioned) as read,
+        pytest.raises(psycopg.errors.InsufficientPrivilege),
+    ):
+        read.execute("SELECT football.refresh_fixture_read_model()")

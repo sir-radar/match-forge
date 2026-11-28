@@ -812,6 +812,47 @@
       ],
       "format": "integer",
       "description": "Longest backfill run in seconds (default 3000)."
+    },
+    "MATCHFORGE_API_DATABASE_URL": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "format": "postgres_url",
+      "secret": true,
+      "forbid_substrings": [
+        "pool_max_conns"
+      ],
+      "description": "Scoped matchforge_api URL (V3 role split, ADR 0006). When set, the API serves on it and keeps DATABASE_URL only for storage management and backups."
+    },
+    "MATCHFORGE_WORKER_DATABASE_URL": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers",
+        "release-agent"
+      ],
+      "format": "postgres_url",
+      "secret": true,
+      "forbid_substrings": [
+        "pool_max_conns"
+      ],
+      "description": "Scoped matchforge_worker URL handed to Python workers as their DATABASE_URL. Empty keeps DATABASE_URL."
+    },
+    "MATCHFORGE_MIGRATION_DATABASE_URL": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "release-agent"
+      ],
+      "format": "postgres_url",
+      "secret": true,
+      "forbid_substrings": [
+        "pool_max_conns"
+      ],
+      "description": "matchforge_migrate URL with options=-c role=matchforge_owner, used by the release agent for goose. Empty keeps DATABASE_URL."
     }
   },
   "provided_by_release": [
