@@ -146,6 +146,17 @@ def provision_statements(
             _ident(SCHEMA), sql.SQL(", ").join(_ident(role[r]) for r in RUNTIMES)
         )
     )
+    # The recovery role reads sequence state for backups; it cannot advance it.
+    out.append(
+        sql.SQL("GRANT SELECT ON ALL SEQUENCES IN SCHEMA {} TO {}").format(
+            _ident(SCHEMA), _ident(role["matchforge_recovery"])
+        )
+    )
+    out.append(
+        sql.SQL("GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO {}").format(
+            _ident(role["matchforge_recovery"])
+        )
+    )
     out.append(
         sql.SQL("GRANT SELECT ON public.goose_db_version TO {}").format(
             sql.SQL(", ").join(_ident(role[r]) for r in READERS)
@@ -203,6 +214,11 @@ def provision_statements(
         ).format(
             _ident(owner), _ident(SCHEMA), sql.SQL(", ").join(_ident(role[r]) for r in RUNTIMES)
         )
+    )
+    out.append(
+        sql.SQL(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} GRANT SELECT ON SEQUENCES TO {}"
+        ).format(_ident(owner), _ident(SCHEMA), _ident(role["matchforge_recovery"]))
     )
     return out
 

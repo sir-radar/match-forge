@@ -1,0 +1,41 @@
+{
+  "date": "2026-11-28",
+  "phase": "R02",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "One REPEATABLE READ snapshot of the operating database streamed (pg_dump --snapshot | pg_restore) into the isolated worktree cluster; operating database read only; copy and prefixed roles removed afterwards",
+  "copy": {
+    "source_migration": 20261127104415,
+    "tables": 191,
+    "rows": 21132691,
+    "count_mismatches": 0,
+    "copy_seconds": 1501
+  },
+  "api_on_scoped_roles": {
+    "binary": "deployed release, MATCHFORGE_WORKER_DATABASE_URL set",
+    "responses_ms": {
+      "/readyz": 52,
+      "/v1/admin/sync-runs": 7533,
+      "/v1/admin/work": 1662,
+      "/v1/admin/resolution/overview": 14694,
+      "/v1/admin/resolution/fixtures?page_size=20": 4159,
+      "/v1/admin/storage": 26,
+      "/v1/admin/external-sources/registry": 11846,
+      "/v1/performance": 159,
+      "/v1/external-predictions?page_size=100": 17122
+    },
+    "all_status_200": true,
+    "r00_budget_comparison": "resolution overview 14.7 s (R00-F08 25.0 s), external-sources registry 11.8 s (12.4 s); single client on a restored copy, not a load test"
+  },
+  "workers_on_scoped_roles": {
+    "server_permission_denials": 0,
+    "commands": ["history-coverage", "work-metrics", "API-dispatched queued sync runs on the copy"],
+    "refresh_forecasts": "ran 30 min under matchforge_worker without a denial, then hit the rehearsal timeout (full recompute on 21M rows)"
+  },
+  "mixed_version_finding": "A first run used a pre-#582 API binary on the scoped roles. It served reads, but its spawned workers inherited the API credentials and were denied writes on product_read_reports (4812) and FOR UPDATE on product_competitions (97). The operating rollout must therefore deploy the worker URL split before switching DATABASE_URL to matchforge_api; rolling the binary back below #582 requires rolling the roles back first",
+  "baseline_noise": "105 product_sync_run_lane_claims_pkey duplicate-key errors from lane claim contention; the operating database logs the same error (2756 in 2 h), so it is not a role effect",
+  "recovery": "tests/integration/test_v3_roles.py::test_recovery_role_takes_a_complete_backup_without_write_access dumps the database as matchforge_recovery; role rollback is verified by the module fixture",
+  "exact_head": "Releases e14c5150, 7dac03fc, 330f3217 and 54cade48 verified by the release agent (health, readiness, running commit, release ID)",
+  "verification": [
+    "tests/integration/test_v3_roles.py"
+  ]
+}

@@ -2,7 +2,9 @@
 
 import os
 import secrets
+import subprocess
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -134,3 +136,50 @@ def test_migration_role_creates_owner_objects_readable_by_runtimes(
     finally:
         with psycopg.connect(URL, autocommit=True) as conn:
             conn.execute("DROP TABLE football.r02_new_table")
+
+
+def test_recovery_role_takes_a_complete_backup_without_write_access(
+    provisioned: dict[str, str],
+) -> None:
+    database = str(psycopg.conninfo.conninfo_to_dict(URL)["dbname"])
+    dump = subprocess.run(
+        [
+            str(Path(__file__).parents[2] / "scripts/compose.sh"),
+            "exec",
+            "-T",
+            "-e",
+            f"PGPASSWORD={provisioned['matchforge_recovery']}",
+            "postgres",
+            "pg_dump",
+            "-h",
+            "127.0.0.1",
+            "-U",
+            _role("matchforge_recovery"),
+            "-Fc",
+            database,
+        ],
+        capture_output=True,
+        check=False,
+    )
+    assert dump.returncode == 0, dump.stderr.decode()
+    listing = subprocess.run(
+        [
+            str(Path(__file__).parents[2] / "scripts/compose.sh"),
+            "exec",
+            "-T",
+            "postgres",
+            "pg_restore",
+            "--list",
+        ],
+        input=dump.stdout,
+        capture_output=True,
+        check=True,
+    ).stdout.decode()
+    data = {line.split()[-2] for line in listing.splitlines() if " TABLE DATA football " in line}
+    assert data == set(MATRIX["tables"])
+    assert " TABLE DATA public goose_db_version " in listing
+    with _connect("matchforge_recovery", provisioned) as recovery:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            recovery.execute("INSERT INTO football.matches DEFAULT VALUES")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            recovery.execute("SELECT nextval('public.goose_db_version_id_seq')")
