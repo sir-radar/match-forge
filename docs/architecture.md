@@ -53,6 +53,10 @@ uv run --locked python -m scripts.capture_architecture_v2_baseline \
 
 Verification requires exact table and historical-cutoff hashes, the original dump checksum, and intact archived source bytes. Current-time views are captured for reference rather than compared at a later wall-clock time. A successful capture alone does not prove a successful restore or completion of Architecture V2.
 
+### V3 operating census
+
+`make v3-census` is the R00/M00 census for the V3 programme ([#575](https://github.com/sir-radar/match-forge/issues/575)). It opens a read-only session with statement and lock timeouts and writes one receipt to `.local/tmp/v3/census.json`: catalogue counts and owners, login roles and session attribution, write statistics, triggers, routine and repository writers per table, served lifecycle cohorts and model table counts. Findings are measurements for R01/R02 to act on, not defect claims. The repository writer scan reads literal SQL only, so it is a lower bound. The 28 November 2026 receipt is [v3-r00-census-2026-11-28.json](evidence/v3-r00-census-2026-11-28.json).
+
 ### Versioned resource observations
 
 The typed contracts in `football.contracts.observations` have a checked-in JSON Schema at `schemas/contracts/resource-observations-v1.schema.json`. Each resource has its own fields. Fixture scheduling excludes scores; results, lineups, availability, events, shots, xG, named statistics, standings and odds remain separate. An absent resource produces no observation. Within an observed resource, `null` means unreported or unknown; zero and false remain observed values. Unknown source values require an explicit mapping or quarantine before construction.
