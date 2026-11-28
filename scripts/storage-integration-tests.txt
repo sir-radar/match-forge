@@ -119,3 +119,4 @@ identity tests/integration/test_v3_identity_races.py
 feature tests/integration/test_v3_evidence_authority.py
 critical tests/integration/test_migration_20261128090000.py
 critical tests/integration/test_migration_20261128091304.py
+critical tests/integration/test_migration_20261128092522.py

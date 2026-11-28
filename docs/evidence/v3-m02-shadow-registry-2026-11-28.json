@@ -1,0 +1,18 @@
+{
+  "date": "2026-11-28",
+  "phase": "M02",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Disposable migrated databases in an isolated worktree cluster; no fit, promotion or holdout access",
+  "change": "Migration 20261128092522 adds football.runtime_model_scopes: content-addressed, immutable market scopes (match_outcome, goals, corners, cards; optional competition) with role SERVED or SHADOW. A trigger allows SERVED only for the existing CHAMPION registration, a CHECK limits SERVED to global goals, and a unique index allows one SERVED scope per market. football.forecasting.runtime_models adds ModelScope and PostgresModelScopes (register, resolve)",
+  "results": {
+    "immutable_exact_artifacts": "Scopes reference exact registration hashes; UPDATE, DELETE and TRUNCATE are refused; exact retry verifies the existing record",
+    "deterministic_scope_selection": "Competition-specific scopes resolve before global ones, then by registration time and hash; a cutoff before registration resolves nothing",
+    "old_champion_compatibility": "The Champion registration bytes equal config/models/current-champion.json; the served goals scope resolves to it; the serving path (product/domain.py, sync_forecasts.py) is unchanged",
+    "no_promotion": "A SHADOW registration registered as SERVED is refused by the database even when the Python checks are bypassed"
+  },
+  "authorization": "model_promotion_authorized and group_c_holdout_access_authorized stay false; SHADOW scopes are never served",
+  "verification": [
+    "tests/integration/test_migration_20261128092522.py",
+    "tests/integration/test_runtime_model_registry.py"
+  ]
+}
