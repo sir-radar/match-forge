@@ -1,0 +1,23 @@
+{
+  "decision_id": "AUTHORIZE_AUTONOMOUS_IDENTITY_RECONCILIATION_V1",
+  "recorded_at": "2026-11-28T21:40:00Z",
+  "date": "2026-11-28",
+  "decided_by": "repository owner (Claude Code session instruction, V3 programme)",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "V3 row R08_ID: fixture, team, competition, season and provider-mapping identity reconciliation",
+  "decision": "Replace the append-only restore of masked contradictions (#609, held) with a permanent reconciliation architecture: effective identity state separate from immutable decision history, explicit decision precedence so unrelated later reviews cannot conceal an open contradiction, durable queued reconciliation with independent retries, evidence acquisition, concurrency protection and idempotent corrections, and automatic correction when evidence establishes the identity. Resolution Center shows progress, evidence, outcomes and genuine exceptions; it is not a mandatory approval step. Agents validate, merge, deploy and verify without routine owner approval.",
+  "source_priority": "Soccerway first, then FotMob, PitchAPI, official competition sources and other verified evidence, within each source's acquisition terms in docs/source-acquisition.md. Soccerway and Flashscore remain one source family and never corroborate each other.",
+  "graph_change": "Adds R08_ID (inputs R03, R05, R06, R08) to config/v3-programme.json and makes it an input of R15. The frozen graph otherwise stands.",
+  "conditions": [
+    "Never force an uncertain mapping to clear a conflict: insufficient evidence keeps the case open with its reason, acquires more evidence and retries.",
+    "Automatic team merges apply ProductTeamMergeAutomationPolicyV1 (APPROVE_PRODUCT_TEAM_MERGE_AUTOMATION_POLICY_V1) unchanged: its thresholds, exclusions, survivor agreement, batches with a verified release backup, and reverse-and-stop on failure. This decision supplies the reconciliation worker the policy names as an activation prerequisite; the other prerequisites are verified before unattended merging starts.",
+    "Fixture duplicates use the existing fixture_identity_resolutions contract; forecasts, settlements, statistics and provider evidence are preserved and finalized settlements are not recalculated.",
+    "Every correction is a new dated decision citing its rule and evidence and is reversible by a later decision; immutable history is never updated or deleted.",
+    "V3 dependency order, migration release safety and the agent-merge conditions (AUTHORIZE_AGENT_MERGE_OF_VALIDATED_PRS_V1) apply."
+  ],
+  "not_authorized": [
+    "Multi-ID team groups beyond the approved policy: they stay explicit exceptions until separately approved group rules exist",
+    "Majority voting, provider ranking or name-only identity",
+    "Scientific access to holdouts, labels or protected outcomes; model promotion"
+  ]
+}

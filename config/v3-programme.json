@@ -481,11 +481,26 @@
       "status": "NOT_STARTED"
     },
     {
+      "id": "R08_ID",
+      "kind": "phase",
+      "owner_issue": "#575",
+      "inputs": [
+        "R03",
+        "R05",
+        "R06",
+        "R08"
+      ],
+      "deliverable": "Autonomous identity reconciliation: effective identity state separate from immutable decisions, decision precedence, durable queued reconciliation with evidence acquisition, and policy-bound automatic correction",
+      "exit_evidence": "Masked-contradiction census resolved by rule or held with an explicit reason and retry; no lower-precedence review hides an open contradiction; automatic corrections reversible and propagated without recalculating finalized settlements",
+      "status": "IN_PROGRESS"
+    },
+    {
       "id": "R15",
       "kind": "phase",
       "owner_issue": "#513",
       "inputs": [
-        "R14"
+        "R14",
+        "R08_ID"
       ],
       "deliverable": "Operating reconstruction and verified versioned convergence",
       "exit_evidence": "Measured #487/#496/#497/#501/#510/#512/#521 dispositions, #486 unchanged, safe resume, residual blockers",

@@ -1,0 +1,57 @@
+{
+  "title": "Contradictions masked by a same-pass admission review: census",
+  "recorded_on": "2026-11-28",
+  "database": "operating football database, read-only queries (default_transaction_read_only=on)",
+  "cause": {
+    "summary": "Before #605, _create_provider_scoped_fixture judged the season before its existing-mapping guard, so a native already bound to another fixture recorded REVIEW_REQUIRED 'provider season label unavailable' after its CONTRADICTORY decision at the same observed_at. decision_id is uuidv7, so the latest-decision order (observed_at DESC, decision_id DESC) used by Resolution Center fixture cases and fixture detail showed the review and hid the contradiction.",
+    "code_fix": "https://github.com/sir-radar/match-forge/pull/605 (merge 210abc1b)"
+  },
+  "census": {
+    "admission_review_decisions": 1353768,
+    "natives_whose_latest_decision_is_an_admission_review_directly_after_a_contradiction_of_the_same_observation": 2255,
+    "selected_for_restore": 842,
+    "selected_by_provider_and_contradiction": [
+      {
+        "provider": "fotmob",
+        "reason": "verified team_provider_mappings contradicts exact-name candidate",
+        "natives": 803
+      },
+      {
+        "provider": "fotmob",
+        "reason": "existing match mapping conflicts with exact fixture candidate",
+        "natives": 35
+      },
+      {
+        "provider": "pitchapi",
+        "reason": "verified team_provider_mappings contradicts exact-name candidate",
+        "natives": 4
+      }
+    ],
+    "not_selected": {
+      "bound_to_its_own_provisional_fixture": 677,
+      "no_active_native_mapping": 645,
+      "bound_elsewhere_only_after_the_masking_review": 91
+    },
+    "not_selected_reason": "For these natives the admission review was reachable when it was written, and the fixed code still writes it; their latest decision matches current behavior and is left unchanged.",
+    "skipped_for_dependent_crosswalk_correction": 0
+  },
+  "selection_rule": [
+    "The native's latest decision is REVIEW_REQUIRED with an admission-review reason (provider season label unavailable, provider competition name unavailable, or provisional competition season conflicts with the source season).",
+    "The decision immediately before it for the same native is CONTRADICTORY with the same observed_at and source snapshot, written within 60 seconds.",
+    "Exactly one active native match mapping exists, it is not the native's provider-scoped (provisional) fixture, and its row existed when the review was written.",
+    "No current CROSSWALK identity admission corrects a decision for the same candidate fixture, because revoke_correction_on_new_conflict would revoke it."
+  ],
+  "correction": {
+    "status": "SUPERSEDED_BEFORE_MERGE",
+    "superseded_by": "V3 R08_ID native identity state (migration 20261128212808) and owner decision AUTHORIZE_AUTONOMOUS_IDENTITY_RECONCILIATION_V1",
+    "held_proposal": "https://github.com/sir-radar/match-forge/pull/609 proposed appending each hidden contradiction again; it was held as draft and not applied.",
+    "dry_run": "That proposal's selection, re-checked against the operating database, would have inserted 842 rows (1.1 s)."
+  },
+  "effective_state_probe": {
+    "natives_with_decisions": 156477,
+    "latest_decision_contradictory": 827,
+    "open_contradiction_without_later_acceptance": 3295,
+    "open_contradiction_hidden_by_a_later_review": 2468,
+    "note": "Under R08_ID precedence all 3,295 become CONTRADICTED effective states and reconciliation cases; the 842 above and the 1,413 reachable-review cases are subsets of the 2,468."
+  }
+}

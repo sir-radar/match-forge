@@ -121,6 +121,50 @@ The observed three-source season example already has accepted
 `RealFixtureIdentityV1` representative decisions (see current-state supplement);
 it must become a preservation regression, not another proposed merge.
 
+### Autonomous identity reconciliation (R08_ID)
+
+Owner decision `AUTHORIZE_AUTONOMOUS_IDENTITY_RECONCILIATION_V1`
+([record](../../evidence/owner-decision-autonomous-identity-reconciliation-2026-11-28.json))
+adds row `R08_ID` to the [graph](../../../config/v3-programme.json) as an input
+of R15. The 28 November census of masked contradictions
+([evidence](../../evidence/masked-contradiction-restore-2026-11-28.json)) is
+its first population.
+
+- **History and effect are separate.** `product_provider_mapping_decisions`
+  stays append-only. A native's effective identity state is a separate row,
+  maintained in the same transaction as each decision. Readers use that row and
+  never "the latest decision".
+- **Precedence.** An acceptance (`AUTO_ACCEPTED` or `MANUAL_ACCEPTED`) and a
+  newer contradiction always take effect. A `REVIEW_REQUIRED` decision takes
+  effect unless an open contradiction exists; it is then recorded as the latest
+  decision without hiding the contradiction. An open contradiction closes only
+  through an acceptance or a reconciliation outcome that names its rule and
+  evidence.
+- **Outcomes are not decisions.** Reconciliation outcomes go in their own
+  append-only table, so writing one never grants the trust that identity
+  admission gives an `AUTO_ACCEPTED` decision. Each outcome cites the case, rule,
+  evidence digest and the corrections it caused. A later outcome can reverse it.
+- **Durable work.** Each open case is `IDENTITY_REMEDIATION` work in the shared
+  work registry, using its leases, generation fencing, retry policy and
+  dependencies, like Resolution Center recovery. A case whose evidence is
+  insufficient records why, requests targeted acquisition (Soccerway first,
+  under its acquisition terms, then FotMob, PitchAPI and official sources) and
+  retries with backoff. It is never forced to a mapping.
+- **Rules, not confidence.** Each resolver is a fixed contract:
+  - stale-schedule duplicates use `fixture_identity_resolutions`;
+  - duplicate canonical teams use `ProductTeamMergeAutomationPolicyV1` and its
+    thresholds, batches, backup and reverse-and-stop rules;
+  - native rebinding uses the existing correction writers.
+
+  A case no rule settles stays an explicit exception, with its evidence and its
+  next retry.
+- **Propagation.** Corrections go through the existing writers. These emit the
+  fixture effects, work events and dependent-generation edges that R05 and R06
+  already reconcile, so downstream consumers refresh without recomputing
+  finalized settlements.
+- **Resolution Center** shows cases, progress, evidence, outcomes and
+  exceptions. It is not an approval step.
+
 ### Team/player/context and competition-rule extensions
 
 | Contract owner | Proposed minimum extension when authorized | Required semantics and failure behavior |
