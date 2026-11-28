@@ -122,3 +122,4 @@ critical tests/integration/test_migration_20261128091304.py
 critical tests/integration/test_migration_20261128092522.py
 feature tests/integration/test_v3_work_fairness.py
 critical tests/integration/test_migration_20261128095150.py
+critical tests/integration/test_migration_20261128100445.py

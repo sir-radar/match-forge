@@ -1127,24 +1127,26 @@ def test_comparison_excludes_postkickoff_and_future_cutoff_forecast_revisions(re
         connection.commit()
         _verify_prematch_reader(report_database, eligible)
         invalid = uuid4()
-        connection.execute(
-            """INSERT INTO football.product_forecasts
-            SELECT (jsonb_populate_record(NULL::football.product_forecasts,to_jsonb(f)||
-                jsonb_build_object('forecast_id',%s::uuid,'semantic_sha256',%s::text,
-                    'payload_sha256',%s::text,'predictive_input_snapshot_sha256',%s::text,
-                    'created_at',%s::timestamptz,'football_cutoff',%s::timestamptz,
-                    'knowledge_cutoff',%s::timestamptz))).*
-            FROM football.product_forecasts f ORDER BY created_at LIMIT 1""",
-            (
-                invalid,
-                invalid.hex * 2,
-                invalid.hex * 2,
-                invalid.hex * 2,
-                KICKOFF - timedelta(minutes=1),
-                KICKOFF,
-                KICKOFF,
-            ),
-        )
+        # A forecast whose cutoffs follow its issue time cannot be stored at all.
+        with pytest.raises(psycopg.errors.CheckViolation), connection.transaction():
+            connection.execute(
+                """INSERT INTO football.product_forecasts
+                SELECT (jsonb_populate_record(NULL::football.product_forecasts,to_jsonb(f)||
+                    jsonb_build_object('forecast_id',%s::uuid,'semantic_sha256',%s::text,
+                        'payload_sha256',%s::text,'predictive_input_snapshot_sha256',%s::text,
+                        'created_at',%s::timestamptz,'football_cutoff',%s::timestamptz,
+                        'knowledge_cutoff',%s::timestamptz))).*
+                FROM football.product_forecasts f ORDER BY created_at LIMIT 1""",
+                (
+                    invalid,
+                    invalid.hex * 2,
+                    invalid.hex * 2,
+                    invalid.hex * 2,
+                    KICKOFF - timedelta(minutes=1),
+                    KICKOFF,
+                    KICKOFF,
+                ),
+            )
         assert (
             connection.execute(
                 "SELECT football.public_comparison_source(%s)->>'forecast_id'", (PREDICTION,)
