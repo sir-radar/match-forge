@@ -311,7 +311,12 @@
       ],
       "deliverable": "Recurring discovery and qualified missing/corrected results",
       "exit_evidence": "Published independent coverage denominator, recovery and official federation receipts, original #486 ledger preserved",
-      "status": "NOT_STARTED"
+      "status": "IN_PROGRESS",
+      "verification": [
+        "tests/integration/test_migration_20261128105622.py",
+        "tests/integration/test_historical_recovery.py"
+      ],
+      "prs": []
     },
     {
       "id": "R09",

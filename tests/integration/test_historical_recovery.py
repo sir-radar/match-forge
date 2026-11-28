@@ -15,13 +15,18 @@ from football.product import historical_recovery as recovery
 
 @pytest.fixture
 def connection() -> Iterator[psycopg.Connection[Any]]:
-    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+    def clear(conn: psycopg.Connection[Any]) -> None:
+        # Completed runs are permanent records; only this disposable test database
+        # bypasses that guard to start each test from an empty ledger.
+        conn.execute("SET LOCAL session_replication_role = replica")
         conn.execute("DELETE FROM football.historical_recovery_runs")
         conn.commit()
+
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        clear(conn)
         yield conn
         conn.rollback()
-        conn.execute("DELETE FROM football.historical_recovery_runs")
-        conn.commit()
+        clear(conn)
 
 
 class _Owners:
