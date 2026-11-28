@@ -1,0 +1,480 @@
+{
+  "admin_read_latency_ms": {
+    "base": "http://127.0.0.1:8080",
+    "concurrency": 1,
+    "measured_at": "2026-11-28T03:54:46Z",
+    "repeat": 5,
+    "results": [
+      {
+        "bytes": 49462,
+        "max_ms": 564.3,
+        "p50_ms": 460.5,
+        "p95_ms": 564.3,
+        "path": "/v1/admin/sync-runs",
+        "statuses": [
+          200
+        ]
+      },
+      {
+        "bytes": 19779,
+        "max_ms": 39.7,
+        "p50_ms": 31.1,
+        "p95_ms": 39.7,
+        "path": "/v1/admin/sync-runs/history?page_size=25",
+        "statuses": [
+          200
+        ]
+      },
+      {
+        "bytes": 5315,
+        "max_ms": 7648.7,
+        "p50_ms": 3077.1,
+        "p95_ms": 7648.7,
+        "path": "/v1/admin/live-sync/providers?window=24h",
+        "statuses": [
+          200
+        ]
+      },
+      {
+        "bytes": 12072,
+        "max_ms": 79.4,
+        "p50_ms": 26.9,
+        "p95_ms": 79.4,
+        "path": "/v1/admin/market-readiness/scopes",
+        "statuses": [
+          200
+        ]
+      },
+      {
+        "bytes": 13247,
+        "max_ms": 390.7,
+        "p50_ms": 280.6,
+        "p95_ms": 390.7,
+        "path": "/v1/admin/work?page_size=20",
+        "statuses": [
+          200
+        ]
+      },
+      {
+        "bytes": 4935,
+        "max_ms": 24956.6,
+        "p50_ms": 15197.2,
+        "p95_ms": 24956.6,
+        "path": "/v1/admin/resolution/overview",
+        "statuses": [
+          200
+        ]
+      },
+      {
+        "bytes": 38318,
+        "max_ms": 3980.9,
+        "p50_ms": 3351.3,
+        "p95_ms": 3980.9,
+        "path": "/v1/admin/resolution/identity?page_size=20",
+        "statuses": [
+          200
+        ]
+      },
+      {
+        "bytes": 18212,
+        "max_ms": 4607.9,
+        "p50_ms": 4261.4,
+        "p95_ms": 4607.9,
+        "path": "/v1/admin/resolution/fixtures?page_size=20",
+        "statuses": [
+          200
+        ]
+      },
+      {
+        "bytes": 16954,
+        "max_ms": 2464.5,
+        "p50_ms": 1852.8,
+        "p95_ms": 2464.5,
+        "path": "/v1/admin/resolution/results?page_size=20",
+        "statuses": [
+          200
+        ]
+      },
+      {
+        "bytes": 9518,
+        "max_ms": 12351.6,
+        "p50_ms": 10452.3,
+        "p95_ms": 12351.6,
+        "path": "/v1/admin/external-sources/registry",
+        "statuses": [
+          200
+        ]
+      },
+      {
+        "bytes": 9871,
+        "max_ms": 47.9,
+        "p50_ms": 26.9,
+        "p95_ms": 47.9,
+        "path": "/v1/admin/external-sources/activity",
+        "statuses": [
+          200
+        ]
+      },
+      {
+        "bytes": 1365,
+        "max_ms": 32.9,
+        "p50_ms": 32.1,
+        "p95_ms": 32.9,
+        "path": "/v1/admin/rivalry-overview",
+        "statuses": [
+          200
+        ]
+      },
+      {
+        "bytes": 15483,
+        "max_ms": 4.5,
+        "p50_ms": 4.3,
+        "p95_ms": 4.5,
+        "path": "/v1/admin/rivalries?page_size=20",
+        "statuses": [
+          200
+        ]
+      },
+      {
+        "bytes": 6691,
+        "max_ms": 8.9,
+        "p50_ms": 8.3,
+        "p95_ms": 8.9,
+        "path": "/v1/admin/rivalry-links",
+        "statuses": [
+          200
+        ]
+      },
+      {
+        "bytes": 2987111,
+        "max_ms": 64.0,
+        "p50_ms": 47.1,
+        "p95_ms": 64.0,
+        "path": "/v1/admin/storage",
+        "statuses": [
+          200
+        ]
+      },
+      {
+        "bytes": 11232,
+        "max_ms": 1350.9,
+        "p50_ms": 1308.5,
+        "p95_ms": 1350.9,
+        "path": "/v1/admin/backup",
+        "statuses": [
+          200
+        ]
+      },
+      {
+        "bytes": 180429,
+        "max_ms": 20138.4,
+        "p50_ms": 18933.9,
+        "p95_ms": 20138.4,
+        "path": "/v1/external-predictions?page_size=100",
+        "statuses": [
+          200
+        ]
+      },
+      {
+        "bytes": 13608,
+        "max_ms": 116.4,
+        "p50_ms": 107.3,
+        "p95_ms": 116.4,
+        "path": "/v1/performance",
+        "statuses": [
+          200
+        ]
+      }
+    ]
+  },
+  "captured_at": "2026-11-28T03:46:21.984617+00:00",
+  "contract": "MatchForgeV3CensusV1",
+  "database": {
+    "applied_migrations": 174,
+    "catalogue_counts": {
+      "foreign_keys": 308,
+      "indexes": 513,
+      "routines": 210,
+      "triggers": 392,
+      "unvalidated_constraints": 2
+    },
+    "client_sessions": [
+      {
+        "named": false,
+        "role": "football",
+        "sessions": 19
+      }
+    ],
+    "database_bytes": 21494617791,
+    "largest_relations": [
+      {
+        "name": "product_read_reports",
+        "total_bytes": 5388386304
+      },
+      {
+        "name": "product_provider_mapping_decisions",
+        "total_bytes": 3106275328
+      },
+      {
+        "name": "product_competitions",
+        "total_bytes": 2634547200
+      },
+      {
+        "name": "product_provider_resource_observations",
+        "total_bytes": 2160861184
+      },
+      {
+        "name": "event_observations",
+        "total_bytes": 2069118976
+      },
+      {
+        "name": "fixture_identity_resolutions",
+        "total_bytes": 889290752
+      }
+    ],
+    "lifecycle": {
+      "finished": 255572,
+      "finished_unknown_basis": 70476,
+      "finished_without_score": 0,
+      "live": 47,
+      "live_over_2h_before_kickoff": 0,
+      "live_over_4h_after_kickoff": 42,
+      "scheduled_over_4h_after_kickoff": 556,
+      "served_fixtures": 265425
+    },
+    "login_roles": [
+      {
+        "bypass_rls": true,
+        "create_db": true,
+        "create_role": true,
+        "name": "football",
+        "replication": true,
+        "superuser": true
+      }
+    ],
+    "max_connections": "100",
+    "migration_head": 20261127104415,
+    "model_tables": {
+      "model_artifacts": 5230,
+      "model_promotion_events": 5,
+      "post_match_evaluation_inputs": 0,
+      "post_match_evaluations": 0,
+      "product_forecasts": 34763,
+      "product_model_artifacts": 0,
+      "product_model_evaluations": 0,
+      "product_model_forecasts": 0,
+      "runtime_model_registrations": 0
+    },
+    "relations_by_kind": {
+      "materialized_view": 1,
+      "sequence": 13,
+      "table": 191,
+      "view": 26
+    },
+    "server_version": "PostgreSQL 18.6 (Debian 18.6-1.pgdg12+2)",
+    "shared_buffers": "128MB",
+    "stats_reset": null,
+    "wal_bytes": 167772160,
+    "work_mem": "4MB"
+  },
+  "date": "2026-11-28",
+  "deployed_sha": "e50fc847ab6a6d1c41bd23bfc28bc1025282e42b",
+  "findings": [
+    {
+      "claim": "Every login role is privileged; grants cannot enforce write ownership.",
+      "evidence": {
+        "login_roles": [
+          "football"
+        ]
+      },
+      "id": "R00-F01",
+      "severity": "P0"
+    },
+    {
+      "claim": "Football relations are owned by a privileged login role.",
+      "evidence": {
+        "owners": [
+          "football"
+        ]
+      },
+      "id": "R00-F02",
+      "severity": "P0"
+    },
+    {
+      "claim": "Client sessions without application_name cannot be attributed to a writer.",
+      "evidence": {
+        "total": 19,
+        "unnamed": 19
+      },
+      "id": "R00-F03",
+      "severity": "P1"
+    },
+    {
+      "claim": "Unvalidated constraints remain.",
+      "evidence": {
+        "count": 2
+      },
+      "id": "R00-F04",
+      "severity": "P2"
+    },
+    {
+      "claim": "Tables written from more than one runtime or from both code and routines.",
+      "evidence": {
+        "examples": {
+          "external_prediction_captures": [
+            "python"
+          ],
+          "external_prediction_refresh_work": [
+            "python"
+          ],
+          "external_source_settings": [
+            "go",
+            "python"
+          ],
+          "external_source_versions": [
+            "go",
+            "python"
+          ],
+          "fixture_identity_resolutions": [
+            "python"
+          ],
+          "official_source_events": [
+            "go",
+            "python"
+          ],
+          "official_source_publishers": [
+            "go",
+            "python"
+          ],
+          "official_source_scopes": [
+            "go",
+            "python"
+          ],
+          "official_source_settings": [
+            "go",
+            "python"
+          ],
+          "product_forecast_refresh_work": [
+            "python"
+          ],
+          "product_history_sync_queue": [
+            "python"
+          ],
+          "product_identity_admissions": [
+            "python"
+          ],
+          "product_provider_history_scopes": [
+            "python"
+          ],
+          "product_provider_mapping_decisions": [
+            "python",
+            "sql"
+          ],
+          "product_result_quarantines": [
+            "python"
+          ],
+          "product_sync_runs": [
+            "go",
+            "python"
+          ],
+          "rivalry_definitions": [
+            "go",
+            "python"
+          ],
+          "rivalry_events": [
+            "go",
+            "python"
+          ],
+          "rivalry_link_suggestions": [
+            "go",
+            "python"
+          ],
+          "rivalry_team_bindings": [
+            "go",
+            "python"
+          ]
+        },
+        "tables": 22
+      },
+      "id": "R00-F05",
+      "severity": "P1"
+    },
+    {
+      "claim": "Heavily updated tables with under 1% HOT updates since statistics reset.",
+      "evidence": {
+        "tables": [
+          "external_prediction_refresh_work",
+          "product_report_refresh_work"
+        ]
+      },
+      "id": "R00-F06",
+      "severity": "P2"
+    },
+    {
+      "claim": "Served LIVE rows outside a plausible match window (reconciliation candidates).",
+      "evidence": {
+        "live": 47,
+        "live_over_2h_before_kickoff": 0,
+        "live_over_4h_after_kickoff": 42,
+        "served_fixtures": 265425
+      },
+      "id": "R00-F07",
+      "severity": "P1"
+    },
+    {
+      "claim": "Research registry artifacts exist but no product model artifact is routed.",
+      "evidence": {
+        "model_artifacts": 5230,
+        "model_promotion_events": 5,
+        "post_match_evaluation_inputs": 0,
+        "post_match_evaluations": 0,
+        "product_forecasts": 34763,
+        "product_model_artifacts": 0,
+        "product_model_evaluations": 0,
+        "product_model_forecasts": 0,
+        "runtime_model_registrations": 0
+      },
+      "id": "M00-F01",
+      "severity": "P1"
+    },
+    {
+      "claim": "Admin reads exceed the 8 s client deadline used by the #575 audit (sequential, 5 repeats).",
+      "evidence": {
+        "endpoints": [
+          {
+            "p50_ms": 15197.2,
+            "p95_ms": 24956.6,
+            "path": "/v1/admin/resolution/overview"
+          },
+          {
+            "p50_ms": 10452.3,
+            "p95_ms": 12351.6,
+            "path": "/v1/admin/external-sources/registry"
+          },
+          {
+            "p50_ms": 18933.9,
+            "p95_ms": 20138.4,
+            "path": "/v1/external-predictions?page_size=100"
+          }
+        ]
+      },
+      "id": "R00-F08",
+      "severity": "P1"
+    }
+  ],
+  "git_sha": "e50fc847ab6a6d1c41bd23bfc28bc1025282e42b",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "phases": [
+    "R00",
+    "M00"
+  ],
+  "receipt_sha256": "993e84770aa124454ad89361729dec53227a0604aeb3389c34cf171fdbe708a1",
+  "repository": {
+    "known_tables": 191,
+    "tables_with_routine_writers": 26,
+    "tables_with_runtime_writers": 165,
+    "writer_scan_limit": "Literal SQL only; composed identifiers are not counted (lower bound)"
+  },
+  "scope": "Read-only census of the operating database and repository; no writes",
+  "tool": "make v3-census (scripts/v3_census.py)"
+}
