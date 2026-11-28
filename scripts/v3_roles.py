@@ -256,9 +256,18 @@ def _secrets(matrix: Mapping[str, Any]) -> dict[str, str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("plan", "apply", "rollback"))
-    parser.add_argument("--prefix", required=True, help="role name prefix, e.g. mf_rehearsal_")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--prefix", help="role name prefix, e.g. mf_rehearsal_")
+    target.add_argument(
+        "--operating", action="store_true", help="the unprefixed operating roles (G1 rollout)"
+    )
+    parser.add_argument(
+        "--lock-timeout", default="5s", help="fail instead of queueing behind live work"
+    )
     args = parser.parse_args(argv)
-    if not args.prefix.endswith("_") or not args.prefix.isidentifier():
+    if args.operating:
+        args.prefix = ""
+    elif not args.prefix.endswith("_") or not args.prefix.isidentifier():
         parser.error("--prefix must be an identifier ending in _")
     matrix = load_matrix()
     url = os.environ["DATABASE_URL"]
@@ -277,6 +286,7 @@ def main(argv: list[str] | None = None) -> int:
             for statement in statements:
                 sys.stdout.write(statement.as_string(conn) + ";\n")
             return 0
+        conn.execute(sql.SQL("SET lock_timeout = {}").format(sql.Literal(args.lock_timeout)))
         run(conn, statements)
     return 0
 
