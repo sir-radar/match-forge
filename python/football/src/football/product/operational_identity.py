@@ -1087,6 +1087,21 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
     ) -> UUID | None:
         """Create a fixture only when its competition season is known."""
         acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
+        existing_mapping = self.connection.execute(
+            """SELECT mapping.match_id
+                 FROM football.match_provider_mappings mapping
+                 JOIN football.providers provider ON provider.id=mapping.provider_id
+                WHERE provider.code=%s AND mapping.provider_match_id=%s
+                  AND mapping.valid_to IS NULL""",
+            (self.provider_code, row.provider_match_id),
+        ).fetchone()
+        provisional_id = self._provider_scoped_identity(
+            "match_provider_mappings", row.provider_match_id
+        )
+        if existing_mapping is not None and existing_mapping[0] != provisional_id:
+            # A native bound elsewhere is never admitted here; recording an admission
+            # review would supersede the decision that explains why it stayed unbound.
+            return None
         season_label, season_source = self._season_with_source(row, season_label)
         season_label = self._usable_provider_season_label(row, snapshot_id, season_label)
         if season_label is None:
@@ -1119,19 +1134,6 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             metadata = cursor.fetchone()
         season_label = self._usable_provider_season_label(row, snapshot_id, season_label, metadata)
         if season_label is None:
-            return None
-        existing_mapping = self.connection.execute(
-            """SELECT mapping.match_id
-                 FROM football.match_provider_mappings mapping
-                 JOIN football.providers provider ON provider.id=mapping.provider_id
-                WHERE provider.code=%s AND mapping.provider_match_id=%s
-                  AND mapping.valid_to IS NULL""",
-            (self.provider_code, row.provider_match_id),
-        ).fetchone()
-        provisional_id = self._provider_scoped_identity(
-            "match_provider_mappings", row.provider_match_id
-        )
-        if existing_mapping is not None and existing_mapping[0] != provisional_id:
             return None
         self._load_geographic_scopes()
         assert self._geographic_scopes is not None
