@@ -60,8 +60,9 @@ Its result is named `Scheduled verification`.
 
 ## Autonomous PR delivery
 
-> Retired on 21 November 2026 (Issues #446, #448, #463). The owner merges in
-> GitHub and the release agent deploys the merge; see
+> Retired on 21 November 2026 (Issues #446, #448, #463). The coding agent merges
+> its validated PR in GitHub (owner directive of 28 November 2026) and the
+> release agent deploys the merge; see
 > [Merging](git-delivery.md#merging) and AGENTS.md
 > [Pull request delivery](../AGENTS.md#pull-request-delivery). The sections
 > below describe retired tooling as history. They are not instructions: no PR
@@ -387,8 +388,8 @@ Never manually repeat an uncertain merge or remove a held lock file.
 
 ### Owner manual merge
 
-Retired (Issue #446). The owner merges with GitHub's **Merge pull request**
-button; `make owner-merge` now only prints the current delivery policy.
+Retired (Issue #446). The coding agent merges validated PRs, and the owner
+may use GitHub's **Merge pull request** button; `make owner-merge` now only prints the current delivery policy.
 `make owner-merge-status PR=<n>` still reads the audit record of a merge made
 earlier through this fallback.
 
@@ -873,7 +874,7 @@ When GitHub refuses to start a required job for billing, the controller
 reports `CI_BUDGET_BLOCKED` and keeps the check pending. Match the
 annotation to the latest run and exact attempt. An executed test failure
 remains a failure. There is no automatic Actions rerun. The release agent does
-not read CI; the owner's merge authorizes a release (#448).
+not read CI; the verified merge of a PR authorizes a release (#448).
 
 Failed standalone browser jobs retain traces and screenshots for three days.
 Disposable integration jobs retain test names, timings and result categories

@@ -1,7 +1,7 @@
 """Issue #463: retired PR approval and review steps never come back as instructions.
 
-The current policy (Issues #446 and #448) is: agents open PRs, the owner merges
-with GitHub's Merge pull request button, and the release agent deploys after its
+The current policy (Issues #446 and #448, owner directive of 28 November 2026)
+is: agents open and merge their validated PRs, and the release agent deploys after its
 technical checks. These tests fail if any maintained file, Make target or
 generated next step asks for an owner approval or a review refresh again, or if
 the release agent starts depending on the retired approval code.
@@ -113,7 +113,8 @@ def test_agent_guidance_states_the_current_policy() -> None:
     for fact in (
         "#446",
         "#448",
-        "**Merge pull request**",
+        "gh pr merge --merge",
+        "--admin",
         "release agent",
         "make migration-safety-check",
         "Never ask the owner",
@@ -136,7 +137,7 @@ def test_retired_make_targets_print_the_policy_and_never_block(target: str) -> N
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == delivery_policy.RETIRED_COMMAND.format(command=f"make {target}")
-    assert "Merge pull request" in result.stdout
+    assert "gh pr merge --merge" in result.stdout
 
 
 def test_make_help_names_no_retired_step() -> None:
@@ -149,7 +150,7 @@ def test_make_help_names_no_retired_step() -> None:
         timeout=60,
     )
     assert not RETIRED.search(result.stdout)
-    assert "Merge pull request" in result.stdout
+    assert "gh pr merge --merge" in result.stdout
 
 
 @pytest.mark.parametrize("risk", ["HIGH", "LOW"])
