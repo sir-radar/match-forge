@@ -21,7 +21,7 @@ def _ancestors(row_id: str) -> set[str]:
 
 def test_graph_has_all_phases_gates_and_receipts_and_is_acyclic() -> None:
     kinds = [row["kind"] for row in ROWS.values()]
-    assert (kinds.count("phase"), kinds.count("gate"), kinds.count("receipt")) == (35, 5, 2)
+    assert (kinds.count("phase"), kinds.count("gate"), kinds.count("receipt")) == (36, 5, 2)
     for row_id, row in ROWS.items():
         assert set(row["inputs"]) <= set(ROWS), row_id
         assert row_id not in _ancestors(row_id), f"cycle through {row_id}"
