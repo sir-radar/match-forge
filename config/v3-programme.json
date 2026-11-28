@@ -405,7 +405,15 @@
       ],
       "deliverable": "Storage, database and mixed workload budget verification",
       "exit_evidence": "Live latency and progress under admitted workload, WAL/TOAST/restore, justified optimization",
-      "status": "NOT_STARTED"
+      "status": "IN_PROGRESS",
+      "prs": [
+        593,
+        606,
+        607
+      ],
+      "evidence": [
+        "docs/evidence/v3-r12-admin-latency-2026-11-28.json"
+      ]
     },
     {
       "id": "R13",
