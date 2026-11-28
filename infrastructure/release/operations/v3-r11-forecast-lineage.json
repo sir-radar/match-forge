@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-forecast-lineage-guards",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify the forecast cutoff-order constraint and truncate guard.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261128100445"
+            ],
+            "depends_on": []
+        }
+    ]
+}

@@ -343,7 +343,12 @@
       ],
       "deliverable": "Settlement and scientific lineage controls",
       "exit_evidence": "Accepted outcome-only revisions, independent external settlement, complete consensus, protected authority",
-      "status": "NOT_STARTED"
+      "status": "IN_PROGRESS",
+      "verification": [
+        "tests/integration/test_migration_20261128100445.py",
+        "tests/integration/test_external_prediction_recovery.py"
+      ],
+      "prs": []
     },
     {
       "id": "R12",
@@ -373,7 +378,9 @@
         "tests/test_resolution_bridge_units.py",
         "tests/integration/test_resolution_views.py"
       ],
-      "prs": []
+      "prs": [
+        594
+      ]
     },
     {
       "id": "G2",
