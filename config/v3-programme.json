@@ -317,12 +317,17 @@
       ],
       "deliverable": "Recurring discovery and qualified missing/corrected results",
       "exit_evidence": "Published independent coverage denominator, recovery and official federation receipts, original #486 ledger preserved",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
       "verification": [
-        "tests/integration/test_migration_20261128105622.py",
-        "tests/integration/test_historical_recovery.py"
+        "tests/integration/test_v3_official_coverage.py",
+        "tests/integration/test_migration_20261128105622.py"
       ],
-      "prs": []
+      "prs": [
+        601
+      ],
+      "evidence": [
+        "docs/evidence/v3-r08-official-coverage-2026-11-28.json"
+      ]
     },
     {
       "id": "R09",
@@ -400,7 +405,15 @@
       ],
       "deliverable": "Storage, database and mixed workload budget verification",
       "exit_evidence": "Live latency and progress under admitted workload, WAL/TOAST/restore, justified optimization",
-      "status": "NOT_STARTED"
+      "status": "IN_PROGRESS",
+      "prs": [
+        593,
+        606,
+        607
+      ],
+      "evidence": [
+        "docs/evidence/v3-r12-admin-latency-2026-11-28.json"
+      ]
     },
     {
       "id": "R13",

@@ -127,3 +127,4 @@ critical tests/integration/test_migration_20261128100445.py
 feature tests/integration/test_v3_derived_equivalence.py
 feature tests/integration/test_v3_settlement_guard.py
 critical tests/integration/test_migration_20261128105622.py
+feature tests/integration/test_v3_official_coverage.py
