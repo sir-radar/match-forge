@@ -1,0 +1,18 @@
+{
+  "date": "2026-11-28",
+  "phase": "R09",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Disposable migrated databases for the isolation proof; operating database read-only after release 59c4cc83 (deployed 14:18Z)",
+  "results": {
+    "independent_families": "Each FotMob or PitchAPI resource family stores in its own savepoint; an unstorable family (statistics with NUL, rejected by JSONB) does not roll back the lineups and events beside it (#602)",
+    "fixture_isolation": "A fixture whose payload cannot be split fails alone; the other fixtures in the run are stored",
+    "partial_publication_safety": "A partly stored or failed fixture keeps failed_requests > 0, last_error DETAIL_REQUEST_FAILED and no last_success_at, so it is never marked fresh; it retries on its own schedule without refetching healthy fixtures",
+    "verified_bindings": "Families bind to the fixture resolved for the observation (_resolve_fixture); unresolved observations keep canonical_fixture_id null",
+    "bounded_throughput": "Live and bulk detail limits per cycle are unchanged (test_operational_refresh.py)",
+    "operating_progress": "From 14:18Z to 20:05Z: 523 FotMob and 359 PitchAPI fixture detail refreshes, 0 with failed families; FotMob families observed: MATCH_DETAILS/EVENTS/SHOTS 600, H2H 589, LINEUPS 361, STATISTICS 214, PLAYER_RATINGS 189, MOMENTUM 120; PitchAPI 358-359 per family. PITCHAPI_SYNC: 35 SUCCEEDED, 0 failed after #600"
+  },
+  "verification": [
+    "tests/integration/test_v3_family_isolation.py",
+    "tests/integration/test_operational_refresh.py"
+  ]
+}

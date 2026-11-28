@@ -295,10 +295,16 @@
       ],
       "deliverable": "Bounded evidence-based identity reconstruction",
       "exit_evidence": "Frozen cohort dispositions, reversal and no false merge/drop",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
       "verification": [
         "tests/integration/test_team_reconciliation.py",
         "tests/integration/test_team_merge.py"
+      ],
+      "prs": [
+        603
+      ],
+      "evidence": [
+        "docs/evidence/v3-r07-frozen-cohort-2026-11-28.json"
       ]
     },
     {
@@ -328,10 +334,17 @@
       ],
       "deliverable": "Resource-specific enrichment and publication",
       "exit_evidence": "Verified bindings, independent per-resource families, bounded throughput and partial publication safety",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
       "verification": [
         "tests/integration/test_v3_family_isolation.py",
         "tests/integration/test_operational_refresh.py"
+      ],
+      "prs": [
+        602,
+        600
+      ],
+      "evidence": [
+        "docs/evidence/v3-r09-resource-families-2026-11-28.json"
       ]
     },
     {
