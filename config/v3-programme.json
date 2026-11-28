@@ -226,7 +226,19 @@
       ],
       "deliverable": "Infrastructure and controlled activation floor",
       "exit_evidence": "Fault/restore and mixed-use resource receipts sized to scope; actual-role proof for protected writes/access",
-      "status": "NOT_STARTED"
+      "status": "PASS_WITH_WARNINGS",
+      "evidence": [
+        "docs/evidence/v3-g1-operating-roles-2026-11-28.json"
+      ],
+      "verification": [
+        "tests/integration/test_v3_roles.py",
+        "tests/integration/test_migration_20261128090000.py"
+      ],
+      "prs": [
+        587,
+        588,
+        589
+      ]
     },
     {
       "id": "R05",
@@ -239,7 +251,15 @@
       ],
       "deliverable": "Occurrence, accepted schedule/lifecycle and result writers",
       "exit_evidence": "Concurrent writers, precision, corrections/withdrawal, legacy compatibility and effect journal",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-r05-fixture-effects-2026-11-28.json"
+      ],
+      "verification": [
+        "tests/integration/test_migration_20261128091304.py",
+        "tests/integration/test_concurrency_stress.py"
+      ],
+      "prs": []
     },
     {
       "id": "R06",

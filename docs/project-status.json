@@ -4485,6 +4485,8 @@
     "programme": "MATCHFORGE_V3",
     "status": "IN_PROGRESS",
     "gate_g0": "PASS",
+    "gate_g1": "PASS_WITH_WARNINGS",
+    "gate_g1_evidence_ref": "docs/evidence/v3-g1-operating-roles-2026-11-28.json",
     "index_ref": "config/v3-programme.json",
     "contract_ref": "config/v3-ownership-matrix.json",
     "issue": "https://github.com/sir-radar/match-forge/issues/575",
