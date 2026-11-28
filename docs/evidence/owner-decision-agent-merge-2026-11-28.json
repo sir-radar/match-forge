@@ -1,0 +1,21 @@
+{
+  "decision_id": "AUTHORIZE_AGENT_MERGE_OF_VALIDATED_PRS_V1",
+  "date": "2026-11-28",
+  "decided_by": "repository owner (Claude Code session instruction, V3 programme)",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Permanent, repository-wide: every coding agent, session and worktree",
+  "decision": "Coding agents merge their own validated PRs without requesting owner approval: implement, validate, merge, deploy, verify, continue.",
+  "supersedes": "Owner-only native merge of Issues #446/#448 (21 November 2026); the remainder of those decisions (no approval ceremony, release agent deployment) stands.",
+  "conditions": [
+    "Merge the exact PR head after integrating the latest main.",
+    "Relevant checks pass, or each failure is shown to be pre-existing and unrelated; no newly introduced regression.",
+    "Use gh pr merge --merge; never --admin, never bypass branch protection, a conflict or a failing required check.",
+    "Keep migration safety, release safety checks and engineering quality gates.",
+    "Verify the deployed SHA and health after the release agent deploys."
+  ],
+  "not_authorized": [
+    "Scientific access to holdouts, labels or protected outcomes",
+    "Protected operating actions with their own authorization",
+    "Model promotion or active routing changes"
+  ]
+}

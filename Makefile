@@ -35,8 +35,8 @@ HEAVY = uv run --no-project --quiet python -I $(CURDIR)/scripts/host_resources.p
 help:
 	@printf '%s\n' \
 	  'Delivery (AGENTS.md, "Pull request delivery"; Issues #446, #448):' \
-	  '  Agents implement, test and open a PR. The owner merges it with GitHub'"'"'s' \
-	  '  Merge pull request button. The release agent deploys the merged commit after' \
+	  '  Agents implement, test, open and merge their validated PR (gh pr merge --merge).' \
+	  '  The release agent deploys the merged commit after' \
 	  '  its backup, migration, database and health checks. No approval or review refresh.' \
 	  '  make migration-safety-check      classify migration changes before opening a PR' \
 	  '  make services-status             API, web and release agent, and the deployed SHA'

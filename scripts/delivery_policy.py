@@ -1,8 +1,9 @@
 """The one current PR delivery policy (Issues #446, #448 and #463).
 
-Coding agents implement, test and open a PR. The owner merges it with GitHub's
-native Merge pull request button. The release agent deploys the merged commit
-after its technical backup, migration, database and health checks. There is no
+Coding agents implement, test, open and merge their validated PR (owner directive
+of 28 November 2026); the owner may also use the Merge pull request button. The
+release agent deploys the merged commit after its technical backup, migration,
+database and health checks. There is no
 owner approval, passkey, SSH signature, review packet or review refresh.
 
 Every next-step message from the retired PR controller and owner tools uses
@@ -10,8 +11,8 @@ these strings, so none of them can ask for a retired command again.
 """
 
 MERGE_ON_GITHUB = (
-    "The owner merges on GitHub with the Merge pull request button; no owner approval, "
-    "passkey, review packet or review refresh is needed (Issues #446, #448)."
+    "The coding agent merges the validated PR on GitHub (gh pr merge --merge); no owner "
+    "approval, passkey, review packet or review refresh is needed (Issues #446, #448)."
 )
 CONFLICT_REPAIR = (
     "PR author: fetch main, resolve only the conflicts, run focused tests and push normally."

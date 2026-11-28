@@ -288,7 +288,7 @@ def status(launch_agents: Path, config_path: Path = DEFAULT_CONFIG) -> int:
         except (OpsError, OSError, subprocess.SubprocessError):
             print(f"  {label}: launchd status unavailable.")
             failed = True
-    print("Releases (deployed after the owner merges a PR on GitHub):")
+    print("Releases (deployed after a PR is merged on GitHub):")
     try:
         print("\n".join(release_summary(config_path)))
     except (OSError, ValueError, KeyError, TypeError) as error:

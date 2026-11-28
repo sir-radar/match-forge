@@ -94,7 +94,7 @@ facts: a `BLOCKED` sync never hides or undoes a successful merge.
 ## Owner manual merge fallback
 
 Retired by [Issue #446](https://github.com/sir-radar/match-forge/issues/446).
-The owner merges with GitHub's **Merge pull request** button ([Merging](#merging)).
+The coding agent merges its validated PR, and the owner may merge with GitHub's **Merge pull request** button ([Merging](#merging)).
 `make owner-merge` now only prints that policy; `make owner-merge-status PR=<number>`
 still reads the record of a merge made earlier through the fallback.
 
@@ -355,10 +355,14 @@ Use `docs/pr-template.md`.
 
 ## Merging
 
-The owner merges PRs with GitHub's native **Merge pull request** button
-([Issue #446](https://github.com/sir-radar/match-forge/issues/446), owner
-decision of 21 November 2026). The agent opens the PR and reports its local
-test results; it never merges. No owner signature, passkey, review packet,
+The coding agent merges its own validated PR with `gh pr merge --merge`
+([standing owner directive of 28 November 2026](evidence/owner-decision-agent-merge-2026-11-28.json),
+superseding the owner-only merge of
+[Issue #446](https://github.com/sir-radar/match-forge/issues/446)). It merges
+only an exact head integrated with the latest `main` whose checks pass or whose
+failures are shown to be pre-existing and unrelated; never with `--admin`, past
+a conflict or a failing required check. It then verifies the deployment. The
+owner may also merge with the **Merge pull request** button. No owner signature, passkey, review packet,
 `make owner-approve`, `make pr-review-refresh`, `make ci-window` or running
 GitHub controller is needed to merge. Those Make targets are retired and only
 print this policy ([Issue #463](https://github.com/sir-radar/match-forge/issues/463));

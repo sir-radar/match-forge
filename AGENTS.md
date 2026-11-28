@@ -561,31 +561,42 @@ evidence, operational requirements and actionable follow-ups. Fix blocking
 defects first. After committing, fetch and integrate the latest `origin/main`
 once in the task worktree, rerun affected checks, and persist the final
 assessment for the exact integrated head. Publish it after opening the PR.
-The owner merges PRs in GitHub ([Merging](docs/git-delivery.md#merging));
-agents never merge.
+The coding agent merges its own validated PR ([Merging](docs/git-delivery.md#merging)).
 
 ### Pull request delivery
 
 This is the one current delivery policy (owner decisions in Issues
 [#446](https://github.com/sir-radar/match-forge/issues/446) and
-[#448](https://github.com/sir-radar/match-forge/issues/448); enforced by
-[#463](https://github.com/sir-radar/match-forge/issues/463)):
+[#448](https://github.com/sir-radar/match-forge/issues/448), enforced by
+[#463](https://github.com/sir-radar/match-forge/issues/463), and the standing
+[agent merge directive](docs/evidence/owner-decision-agent-merge-2026-11-28.json)
+of 28 November 2026): implement → validate → merge → deploy → verify → continue.
 
 1. The coding agent implements the change, runs the relevant local tests,
    reports their real results and opens a PR. Its body says `Closes #N` for each
    Issue the PR completes and `Refs #N` for partial or evidence-gated work
    ([Issue closure](docs/git-delivery.md#issue-closure)).
-2. The owner decides whether and when to merge, using GitHub's native
-   **Merge pull request** button.
+2. When the PR's exact head is integrated with the latest `main` and its
+   checks pass (or every failure is shown to be pre-existing and unrelated),
+   the coding agent merges it with `gh pr merge --merge`, without asking. It
+   never uses `--admin`, bypasses branch protection or merges a PR with a
+   failing required check, a conflict or a newly introduced regression. The
+   owner may still merge with GitHub's **Merge pull request** button.
 3. The launchd release agent detects the merged commit and deploys it after its
    technical checks: source and SHA identity, migration classification, backup,
-   database protection, API and web health, and rollback.
+   database protection, API and web health, and rollback. The agent then verifies
+   the deployed SHA and health (`/version`, `/readyz`, the release ledger) before
+   continuing; a `BLOCKED` release is an engineering blocker to fix.
+
+Merge authority does not extend to scientific access (holdouts, protected
+outcomes), protected operating actions or model promotion; those keep their
+separate formal authorizations.
 
 Never ask the owner or an agent to run `make owner-approve`,
 `make pr-review-refresh`, `make owner-merge` or `make ci-window`, to use
 Admin → Approvals, or to provide a passkey, SSH signature or review packet.
 Those steps are retired; the Make targets now only print this policy. Do not add
-a replacement approval, required CI check, controller or auto-merge.
+a replacement approval step, controller or manual merge gate.
 Historical issues, evidence and older comments that ask for them are records,
 not instructions.
 
