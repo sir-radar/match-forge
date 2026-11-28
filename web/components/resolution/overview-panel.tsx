@@ -26,6 +26,7 @@ export async function OverviewPanel() {
       <p className="mf-muted text-xs">Case snapshot · checked {checkedAt(overview.generated_at)}</p>
     </div>
     {!!unavailable.length && <p role="status" className="mf-notice mf-notice-warning">Some counts are unavailable ({unavailable.join(", ")}). Other figures are from this snapshot.</p>}
+    {Object.entries(overview.stale).map(([name, item]) => <p key={name} role="status" className="mf-notice mf-notice-warning">{name} counts are from an earlier check ({checkedAt(item.checked_at)}); the latest read did not finish.</p>)}
     <dl className="grid grid-cols-2 gap-px bg-[var(--high)] md:grid-cols-4">
       {overview.categories.map((category) => <div key={category.key} className="grid gap-1 bg-[var(--container)] p-3">
         <dt className="mf-muted text-xs">{category.label}</dt>

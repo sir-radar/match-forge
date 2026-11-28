@@ -281,7 +281,9 @@
         "go/api/internal/app/product_event_reconciliation_database_test.go",
         "tests/integration/test_v3_work_fairness.py"
       ],
-      "prs": []
+      "prs": [
+        592
+      ]
     },
     {
       "id": "R07",
@@ -365,7 +367,13 @@
       ],
       "deliverable": "Admin read/repair and public product compatibility",
       "exit_evidence": "Bounded cold/last-good sections, read-only navigation and loaded browser workflow receipts",
-      "status": "NOT_STARTED"
+      "status": "IN_PROGRESS",
+      "evidence": [],
+      "verification": [
+        "tests/test_resolution_bridge_units.py",
+        "tests/integration/test_resolution_views.py"
+      ],
+      "prs": []
     },
     {
       "id": "G2",

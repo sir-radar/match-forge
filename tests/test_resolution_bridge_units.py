@@ -362,6 +362,33 @@ class FakeConnection:
         return False
 
 
+@pytest.fixture(autouse=True)
+def fresh_last_good(monkeypatch):
+    monkeypatch.setattr(overview_module, "LAST_GOOD", {})
+
+
+def test_overview_keeps_a_failed_sections_last_good_counts_labelled_stale(monkeypatch, tmp_path):
+    monkeypatch.setattr(overview_module, "missing_counts", lambda connection, root: {"total": 2})
+    monkeypatch.setattr(
+        overview_module,
+        "migration_counts",
+        lambda connection, repo: {"parity": {"BLOCKED": 1}, "cutover": {"BLOCKED": 13}},
+    )
+    monkeypatch.setattr(overview_module, "work_counts", lambda connection: {"RUNNING": 4})
+    first = overview_module.overview(lambda: FakeConnection(), tmp_path, tmp_path)
+    assert first["stale"] == {} and "work" in first["sections"]
+    monkeypatch.setattr(
+        overview_module,
+        "work_counts",
+        lambda connection: (_ for _ in ()).throw(pg_errors.QueryCanceled("slow")),
+    )
+    second = overview_module.overview(lambda: FakeConnection(), tmp_path, tmp_path)
+    assert "work" not in second["errors"]
+    assert second["sections"]["work"] == first["sections"]["work"]
+    assert second["stale"]["work"]["checked_at"] == first["generated_at"]
+    assert second["stale"]["work"]["code"] == "timeout"
+
+
 def test_overview_reports_failed_sections_without_zeroes(monkeypatch, tmp_path):
     monkeypatch.setattr(overview_module, "missing_counts", lambda connection, root: {"total": 2})
     monkeypatch.setattr(
