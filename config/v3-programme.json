@@ -157,7 +157,16 @@
       ],
       "deliverable": "Canonical identity, edition and native scope",
       "exit_evidence": "Raced admissions and historical merge/split/reversal on true rematches and difficult negatives",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-r03-identity-2026-11-28.json"
+      ],
+      "verification": [
+        "tests/integration/test_v3_identity_races.py",
+        "tests/integration/test_team_merge_apply.py",
+        "tests/integration/test_product_fixture_reconciliation.py"
+      ],
+      "prs": []
     },
     {
       "id": "R04",
