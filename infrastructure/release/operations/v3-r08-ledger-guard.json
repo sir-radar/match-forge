@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-recovery-ledger-guard",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify that completed recovery ledger rows, including the #486 COMPREHENSIVE_HISTORY_471 run, are immutable.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261128105622"
+            ],
+            "depends_on": []
+        }
+    ]
+}
