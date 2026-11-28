@@ -1,0 +1,36 @@
+{
+  "date": "2026-11-28",
+  "gate": "G2",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "result": "PASS_WITH_WARNINGS",
+  "inputs": {
+    "R05": "DONE: permanent occurrence identity, fixture effect journal (#590)",
+    "R06": "DONE: change processing and scalable operations (#592)",
+    "R10": "DONE: incremental equals full, correction propagates once, unchanged replay changes nothing (#598, #610)",
+    "R11": "DONE: immutable as-issued forecasts, revisioned settlement, complete consensus (#595, #596, #599)"
+  },
+  "scoped_receipts": {
+    "R07_identity": {
+      "evidence": "docs/evidence/v3-r07-frozen-cohort-2026-11-28.json",
+      "applies_to": "Team-merge candidates of ProductTeamMergeAutomationPolicyV1: 249 frozen groups, 2 eligible, 247 held with explicit reasons; unattended apply off behind the owner switch",
+      "not_covered": "Held groups (MULTI_ID_GROUP 133, ACTIVE_FIXTURE_RESOLUTION 76, OPEN_PROVIDER_MAPPING_REVIEW 72, ...) remain unmerged identities"
+    },
+    "R08_coverage": {
+      "evidence": "docs/evidence/v3-r08-official-coverage-2026-11-28.json",
+      "applies_to": "18 competitions with an enabled official schedule, measured per season: 2,299 official results, 935 matched",
+      "not_covered": "1,036 competitions have an unknown denominator; at least 812 official results are not held (MLS 2026 238, Allsvenskan 2026 178, UEL 2026/27 80, UWCL 2026 71, UCL 2026/27 54); A-League 2025-26 is unmatched (season mapping); La Liga 2026/27 and UEFA Youth League 2026 unmatched for an undiagnosed reason"
+    },
+    "R09_resources": {
+      "evidence": "docs/evidence/v3-r09-resource-families-2026-11-28.json",
+      "applies_to": "FotMob and PitchAPI detail families (match details, events, shots, lineups, statistics, ratings, momentum, H2H) stored independently with partial-publication safety",
+      "not_covered": "Soccerway families are counted but were not part of the isolation proof; per-family availability varies (FotMob STATISTICS 214 of 600 refreshed fixtures)"
+    }
+  },
+  "readiness_rule": "Downstream model and evaluation work (M-track) may treat a competition season as measured only where an R08 row exists; elsewhere coverage is UNKNOWN and must be reported as such. Identity merges outside R07 eligibility are not assumed. Resource availability is per family, never inferred from MATCH_DETAILS.",
+  "repeat_by_version": "Re-run python -m football.product.official_coverage, the team-reconciliation DRY_RUN and the R09 refresh-state queries for each new data version; results are compared by scope, not in aggregate",
+  "warnings": [
+    "Large known coverage gaps in the measured scopes (at least 812 results); recovery is R15",
+    "Most competitions have no independent denominator",
+    "G1 warnings carry forward: admin plane (release agent, storage, backups) still uses the bootstrap superuser; the external Restic drive is disconnected"
+  ]
+}

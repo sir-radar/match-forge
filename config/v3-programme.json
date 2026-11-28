@@ -453,7 +453,16 @@
       ],
       "deliverable": "Cohort/target-specific data/readiness proof",
       "exit_evidence": "Required R07/R08/R09 receipts apply by scope, missing scope stays explicit; repeat by version",
-      "status": "NOT_STARTED"
+      "status": "PASS_WITH_WARNINGS",
+      "evidence": [
+        "docs/evidence/v3-g2-data-readiness-2026-11-28.json"
+      ],
+      "verification": [
+        "tests/integration/test_v3_official_coverage.py",
+        "tests/integration/test_team_reconciliation.py",
+        "tests/integration/test_v3_family_isolation.py",
+        "tests/integration/test_v3_derived_equivalence.py"
+      ]
     },
     {
       "id": "R14",
