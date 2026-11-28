@@ -1067,6 +1067,11 @@
       "kind": "scientific",
       "writer": "matchforge_worker"
     },
+    "science_access_boundaries": {
+      "domain": "operations",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
     "season_observations": {
       "domain": "evidence",
       "kind": "evidence",

@@ -32,8 +32,16 @@ MATRIX_PATH = ROOT / "config/v3-ownership-matrix.json"
 SCHEMA = "football"
 RUNTIMES = ("matchforge_api", "matchforge_worker")
 READERS = ("matchforge_api", "matchforge_worker", "matchforge_read", "matchforge_recovery")
-# Outcome-bearing domains stay closed to the evaluation role until an M10 pre-access receipt.
-EVALUATION_DENIED_DOMAINS = {"results", "settlement"}
+# The evaluation role is deny-by-default (V3 M15): outcomes live in core, analytics,
+# evidence and results tables alike, so it reads only its own science tables and reaches
+# qualified facts solely through the boundary-checked science routine.
+EVALUATION_READABLE_DOMAINS = {"science"}
+# Outcome-free metadata the evaluation role must still read: the authoritative-database
+# marker that every database-isolation guard checks before it trusts a connection.
+EVALUATION_METADATA_TABLES = ("storage_protections",)
+SCIENCE_ROUTINES = (
+    "science_qualified_history(uuid, uuid, timestamp with time zone, timestamp with time zone)",
+)
 Statement = sql.Composed | sql.SQL
 
 
@@ -168,30 +176,16 @@ def provision_statements(
                 _table(table), sql.SQL(", ").join(_ident(role[w]) for w in writers(entry))
             )
         )
-        if entry["domain"] not in EVALUATION_DENIED_DOMAINS:
-            out.append(
-                sql.SQL("GRANT SELECT ON {} TO {}").format(
-                    _table(table), _ident(role["matchforge_evaluation"])
-                )
-            )
         if entry["domain"] == "science":
             out.append(
                 sql.SQL("GRANT INSERT ON {} TO {}").format(
                     _table(table), _ident(role["matchforge_evaluation"])
                 )
             )
-    # Views and the materialized view are read models.
-    out.append(
-        sql.SQL(
-            "DO $$ DECLARE r record; BEGIN FOR r IN SELECT c.relname FROM pg_class c"
-            " JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = {} AND"
-            " c.relkind IN ('v','m') LOOP"
-            " EXECUTE format('GRANT SELECT ON %I.%I TO %I', {}, r.relname, {});"
-            " END LOOP; END $$"
-        ).format(
-            sql.Literal(SCHEMA), sql.Literal(SCHEMA), sql.Literal(role["matchforge_evaluation"])
-        )
-    )
+    # Views and the materialized view are read models. The evaluation role reads one only
+    # if nothing it depends on, directly or through other views, is an outcome-bearing table
+    # or a function (function bodies are not tracked as dependencies); all others are revoked.
+    out.extend(evaluation_access_statements(matrix, role["matchforge_evaluation"]))
     # Objects created by later migrations get read access; writes need a matrix entry.
     out.append(
         sql.SQL(
@@ -220,6 +214,84 @@ def provision_statements(
             "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} GRANT SELECT ON SEQUENCES TO {}"
         ).format(_ident(owner), _ident(SCHEMA), _ident(role["matchforge_recovery"]))
     )
+    return out
+
+
+def science_tables(matrix: Mapping[str, Any]) -> list[str]:
+    """Tables the evaluation role may read: its science domain plus outcome-free metadata."""
+    readable = {
+        t for t, e in matrix["tables"].items() if e["domain"] in EVALUATION_READABLE_DOMAINS
+    }
+    return sorted(readable | set(EVALUATION_METADATA_TABLES))
+
+
+EVALUATION_VIEW_SQL = """
+DO $$ DECLARE r record; BEGIN
+FOR r IN
+  WITH RECURSIVE views AS (
+    SELECT c.oid, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = {schema} AND c.relkind IN ('v', 'm')
+  ), edges AS (
+    SELECT w.ev_class AS view_oid, d.refclassid, d.refobjid FROM pg_rewrite w
+    JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = w.oid
+    WHERE d.refobjid <> w.ev_class
+  ), closure(view_oid, refclassid, refobjid) AS (
+    SELECT e.view_oid, e.refclassid, e.refobjid FROM edges e JOIN views v ON v.oid = e.view_oid
+    UNION
+    SELECT c.view_oid, e.refclassid, e.refobjid FROM closure c
+    JOIN edges e ON c.refclassid = 'pg_class'::regclass AND e.view_oid = c.refobjid
+  )
+  SELECT v.relname, coalesce(bool_or(
+      (cl.refclassid = 'pg_class'::regclass AND dc.relkind IN ('r', 'p')
+       AND NOT (dn.nspname = {schema} AND dc.relname = ANY({allowed})))
+      OR (cl.refclassid = 'pg_proc'::regclass AND pn.nspname = {schema})
+    ), false) AS blocked
+  FROM views v
+  LEFT JOIN closure cl ON cl.view_oid = v.oid
+  LEFT JOIN pg_class dc ON cl.refclassid = 'pg_class'::regclass AND dc.oid = cl.refobjid
+  LEFT JOIN pg_namespace dn ON dn.oid = dc.relnamespace
+  LEFT JOIN pg_proc p ON cl.refclassid = 'pg_proc'::regclass AND p.oid = cl.refobjid
+  LEFT JOIN pg_namespace pn ON pn.oid = p.pronamespace
+  GROUP BY v.relname
+LOOP
+  IF r.blocked THEN
+    EXECUTE format('REVOKE SELECT ON %I.%I FROM %I', {schema}, r.relname, {role});
+  ELSE
+    EXECUTE format('GRANT SELECT ON %I.%I TO %I', {schema}, r.relname, {role});
+  END IF;
+END LOOP; END $$
+"""
+
+
+def evaluation_view_statement(matrix: Mapping[str, Any], role: str) -> sql.Composed:
+    """Grant or revoke the evaluation role's read of every view by its dependency closure."""
+    return sql.SQL(EVALUATION_VIEW_SQL).format(
+        schema=sql.Literal(SCHEMA),
+        allowed=sql.Literal(science_tables(matrix)),
+        role=sql.Literal(role),
+    )
+
+
+def evaluation_access_statements(matrix: Mapping[str, Any], role: str) -> list[Statement]:
+    """The evaluation role's complete read access: science tables, science-only views and
+    the science routine. Re-applying it revokes anything granted earlier."""
+    out: list[Statement] = [
+        sql.SQL("REVOKE SELECT ON ALL TABLES IN SCHEMA {} FROM {}").format(
+            _ident(SCHEMA), _ident(role)
+        ),
+        sql.SQL("REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA {} FROM {}").format(
+            _ident(SCHEMA), _ident(role)
+        ),
+    ]
+    for table in science_tables(matrix):
+        out.append(sql.SQL("GRANT SELECT ON {} TO {}").format(_table(table), _ident(role)))
+    out.append(evaluation_view_statement(matrix, role))
+    for routine in SCIENCE_ROUTINES:
+        out.append(
+            sql.SQL("GRANT EXECUTE ON FUNCTION {}.{} TO {}").format(
+                _ident(SCHEMA), sql.SQL(routine), _ident(role)
+            )
+        )
     return out
 
 
@@ -255,7 +327,7 @@ def _secrets(matrix: Mapping[str, Any]) -> dict[str, str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan", "apply", "rollback"))
+    parser.add_argument("action", choices=("plan", "apply", "rollback", "evaluation-access"))
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--prefix", help="role name prefix, e.g. mf_rehearsal_")
     target.add_argument(
@@ -275,6 +347,9 @@ def main(argv: list[str] | None = None) -> int:
         bootstrap = str(conn.execute("SELECT current_user").fetchone()[0])  # type: ignore[index]
         if args.action == "rollback":
             statements = rollback_statements(matrix, args.prefix, bootstrap)
+        elif args.action == "evaluation-access":
+            # Re-derive only the evaluation role's grants; no ownership or table changes.
+            statements = evaluation_access_statements(matrix, args.prefix + "matchforge_evaluation")
         else:
             secrets = (
                 _secrets(matrix)
