@@ -1,7 +1,7 @@
 # ADR 0006: V3 write ownership, database roles and model boundaries
 
 Date: 28 November 2026.
-Status: **PROPOSED for G0 freeze**. R01/M01 shared contract of the V3 programme ([#575](https://github.com/sir-radar/match-forge/issues/575)).
+Status: **ACCEPTED — frozen at G0 (28 November 2026)**. R01/M01 shared contract of the V3 programme ([#575](https://github.com/sir-radar/match-forge/issues/575)).
 
 ## Context
 

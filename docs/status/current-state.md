@@ -25,6 +25,7 @@ MVP implementation is complete and live settlement evidence is still pending. Ma
 | H2H incremental signal, context feature evaluation, multimodel challengers | `COMPLETE_DEVELOPMENT_REJECTED`, `COMPLETE_DEVELOPMENT_REJECTED`, `COMPLETE_RETAIN_CHAMPION` | H2H stays display-only with zero model weight. |
 | StatsBomb Evaluation V2 | `AWAITING_PROVIDER_RESPONSE`; independent and unchanged | Do not merge its result into PitchAPI V5. |
 | Full-coverage V2 re-evaluation | `V1_1` and `V1_2` `FAIL_CLOSED_PROTOCOL_VIOLATION`; `V1_3` `PREEXECUTION_DATA_INTEGRITY_BLOCK` with no logical executions | Next action is an owner decision. Do not run V2A/V2B or relabel these results. |
+| V3 programme (#575) | `IN_PROGRESS`; `gate_g0` `PASS`; R00, M00, R01, M01 done ([graph](../../config/v3-programme.json)) | Follow the graph's dependency order; Group C holdout access and model promotion are not authorized. |
 | Production capability | No enablement is recorded in `docs/project-status.json` | Do not infer production enablement from a roadmap, proposal, or research decision. |
 
 ## Rust simulation
