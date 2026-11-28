@@ -273,7 +273,15 @@
       ],
       "deliverable": "Full work, event and dependent generation reconciliation",
       "exit_evidence": "Lost wakeups, stale fence, retry, fairness, ordered catch-up and reset under load",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-r06-reconciliation-2026-11-28.json"
+      ],
+      "verification": [
+        "go/api/internal/app/product_event_reconciliation_database_test.go",
+        "tests/integration/test_v3_work_fairness.py"
+      ],
+      "prs": []
     },
     {
       "id": "R07",
@@ -429,7 +437,9 @@
         "tests/integration/test_migration_20261128092522.py",
         "tests/integration/test_runtime_model_registry.py"
       ],
-      "prs": []
+      "prs": [
+        591
+      ]
     },
     {
       "id": "M03",
