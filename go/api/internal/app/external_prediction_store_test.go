@@ -58,7 +58,7 @@ func verifyExternalConsensus(t *testing.T, page ExternalPredictionPage) {
 		t.Fatalf("invalid consensus groups: %+v", page.Consensus)
 	}
 	item := page.Consensus[0]
-	if item.Count != 2 || item.Total != 2 || item.Market != "RESULT_1X2" {
+	if item.Count != 2 || item.Total != 2 || item.Market != "RESULT_1X2" || item.Conflicting != 0 {
 		t.Fatalf("invalid independent-source consensus: %+v", item)
 	}
 }

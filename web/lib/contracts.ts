@@ -1644,7 +1644,7 @@ function parseComparisonStatus(value: unknown): ExternalPrediction["comparison_s
   return status as ExternalPrediction["comparison_status"];
 }
 
-export type ExternalConsensus = { id: string; fixture: string; market: string; kickoff: string; selection: string; count: number; total: number; agreement: ExternalPrediction["agreement"] };
+export type ExternalConsensus = { id: string; fixture: string; market: string; kickoff: string; selection: string; count: number; total: number; agreement: ExternalPrediction["agreement"]; conflicting_sources: number };
 export type ExternalPredictionArchive = { predictions: ExternalPrediction[]; consensus: ExternalConsensus[]; checkpoint?: string };
 export type ExternalPredictionPage = ExternalPredictionArchive & { pagination: Pagination };
 
@@ -1669,7 +1669,7 @@ function parsePredictionArchive(value: unknown): ExternalPredictionArchive {
     const item = object(entry, "consensus item");
     const count = integer(item.count, "count", 2), total = integer(item.total, "total", 2);
     if (count > total || count * 2 <= total) throw new Error("invalid consensus majority");
-    return { id: text(item.id, "id"), fixture: text(item.fixture, "fixture"), market: text(item.market, "market"), kickoff: timestamp(item.kickoff, "kickoff"), selection: text(item.selection, "selection"), count, total, agreement: parseAgreement(item.agreement) };
+    return { id: text(item.id, "id"), fixture: text(item.fixture, "fixture"), market: text(item.market, "market"), kickoff: timestamp(item.kickoff, "kickoff"), selection: text(item.selection, "selection"), count, total, agreement: parseAgreement(item.agreement), conflicting_sources: integer(item.conflicting_sources, "conflicting_sources", 0) };
   });
   const checkpoint = parseCheckpoint(envelope.checkpoint);
   return { predictions, consensus, ...(checkpoint ? { checkpoint } : {}) };

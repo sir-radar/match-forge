@@ -161,10 +161,12 @@ describe("API contract boundary", () => {
 
   it("rejects single-source or minority consensus claims", () => {
     const pagination = { page: 1, page_size: 20, total_items: 0, total_pages: 0 };
-    const consensus = { id: "f:RESULT_1X2", fixture: "Home vs Away", market: "RESULT_1X2", kickoff: "2026-01-01T12:00:00Z", selection: "HOME_WIN", count: 1, total: 1, agreement: "AGREES" };
+    const consensus = { id: "f:RESULT_1X2", fixture: "Home vs Away", market: "RESULT_1X2", kickoff: "2026-01-01T12:00:00Z", selection: "HOME_WIN", count: 1, total: 1, agreement: "AGREES", conflicting_sources: 0 };
     expect(() => parsePredictionPage({ predictions: [], pagination, consensus: [consensus] })).toThrow(/count/);
     expect(() => parsePredictionPage({ predictions: [], pagination, consensus: [{ ...consensus, count: 2, total: 4 }] })).toThrow(/majority/);
     expect(parsePredictionPage({ predictions: [], pagination, consensus: [] }).consensus).toEqual([]);
+    expect(() => parsePredictionPage({ predictions: [], pagination, consensus: [{ ...consensus, count: 2, total: 3, conflicting_sources: -1 }] })).toThrow(/conflicting_sources/);
+    expect(parsePredictionPage({ predictions: [], pagination, consensus: [{ ...consensus, count: 2, total: 3, conflicting_sources: 2 }] }).consensus[0].conflicting_sources).toBe(2);
   });
 
 });

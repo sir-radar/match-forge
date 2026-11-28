@@ -244,7 +244,7 @@ describe("PredictionsPage", () => {
     const consensus = Array.from({ length: 8 }, (_, index) => ({
       id: `fixture-${index}:RESULT_1X2`, fixture: `Verified Home ${index} vs Verified Away ${index}`,
       market: "RESULT_1X2", kickoff: prediction.kickoff_at, selection: "HOME_WIN",
-      count: 2, total: 3, agreement: "AGREES",
+      count: 2, total: 3, agreement: "AGREES", conflicting_sources: index === 0 ? 1 : 0,
     }));
     vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
       const payload = String(input).includes("external-prediction-sources") ? { sources: [source] } : {
@@ -254,7 +254,8 @@ describe("PredictionsPage", () => {
     });
     render(<PredictionsPage initialDate="2026-09-28" />);
     expect(await screen.findByRole("cell", { name: "Arsenal vs Chelsea" })).toBeInTheDocument();
-    expect(screen.getAllByText("2 of 3 sources (67%)")).toHaveLength(consensus.length);
+    expect(screen.getAllByText(/^2 of 3 sources \(67%\)/)).toHaveLength(consensus.length);
+    expect(screen.getAllByText(/1 excluded for contradictory picks/)).toHaveLength(1);
     expect(screen.getByRole("heading", { name: "Verified Home 7 vs Verified Away 7" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Next page" })).toBeNull();
   });

@@ -712,6 +712,8 @@ type ExternalConsensus struct {
 	Count     int       `json:"count"`
 	Total     int       `json:"total"`
 	Agreement string    `json:"agreement"`
+	// Sources excluded from Total because they published contradictory picks.
+	Conflicting int `json:"conflicting_sources"`
 }
 
 type ExternalPrediction struct {
