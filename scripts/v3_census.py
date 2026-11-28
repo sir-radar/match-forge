@@ -204,6 +204,75 @@ MODEL_TABLES = (
 )
 
 
+FORECAST_ROUTES = """
+SELECT model_label, model_algorithm_version, publication_mode, knowledge_mode,
+       model_artifact_sha256, count(*) AS forecasts,
+       min(created_at) AS first_issued, max(created_at) AS last_issued
+FROM football.product_forecasts GROUP BY 1, 2, 3, 4, 5 ORDER BY 6 DESC
+"""
+FORECAST_CUTOFFS = """
+SELECT count(*) AS forecasts,
+  count(p.fixture_id) AS with_served_fixture,
+  count(*) FILTER (WHERE f.created_at > p.kickoff_at) AS issued_after_current_kickoff,
+  count(*) FILTER (WHERE f.knowledge_cutoff > p.kickoff_at) AS knowledge_after_current_kickoff,
+  count(*) FILTER (WHERE f.football_cutoff > p.kickoff_at) AS football_after_current_kickoff
+FROM football.product_forecasts f
+LEFT JOIN football.product_serving_fixtures p ON p.fixture_id = f.fixture_id
+"""
+ARTIFACTS = """
+SELECT model_family, status, count(*) AS artifacts FROM football.model_artifacts
+GROUP BY 1, 2 ORDER BY 1, 2
+"""
+PROMOTIONS = """
+SELECT role, designation, count(*) AS events FROM football.model_promotion_events
+GROUP BY 1, 2 ORDER BY 1, 2
+"""
+TRACK_FIELDS = (
+    "status",
+    "protected_outcomes_loaded",
+    "evaluation_outcomes_loaded",
+    "evaluation_executed",
+    "model_promoted",
+    "rerun_authorized",
+)
+
+
+def tracked_artifacts(root: Path) -> dict[str, str]:
+    """Map SHA-256 to path for tracked evaluation artifacts, the as-issued lineage targets."""
+    return {
+        hashlib.sha256(path.read_bytes()).hexdigest(): path.relative_to(root).as_posix()
+        for path in sorted((root / "docs/evaluation").rglob("*.json"))
+    }
+
+
+def scientific_dispositions(root: Path) -> dict[str, Any]:
+    status = json.loads((root / "docs/project-status.json").read_text())
+    return {
+        "tracks": [
+            {"protocol": t.get("evaluation_protocol_id")}
+            | {k: t[k] for k in TRACK_FIELDS if k in t}
+            for t in status.get("evaluation_tracks", [])
+        ],
+        "closed_routes": status.get("closed_routes", []),
+        "research_status": status.get("mvp_product", {}).get("research_status"),
+    }
+
+
+def model_lineage(conn: psycopg.Connection[Any], root: Path) -> dict[str, Any] | None:
+    if not _existing(conn, "product_forecasts"):
+        return None
+    tracked = tracked_artifacts(root)
+    routes = _rows(conn, FORECAST_ROUTES)
+    for route in routes:
+        route["tracked_artifact"] = tracked.get(route["model_artifact_sha256"])
+    return {
+        "routes": routes,
+        "cutoffs": _one(conn, FORECAST_CUTOFFS),
+        "artifacts": _rows(conn, ARTIFACTS),
+        "promotions": _rows(conn, PROMOTIONS),
+    }
+
+
 def _wal_bytes(conn: psycopg.Connection[Any]) -> int | str:
     try:
         return int(_one(conn, "SELECT coalesce(sum(size),0) AS b FROM pg_ls_waldir()")["b"])
@@ -360,6 +429,40 @@ def derive_findings(db: Mapping[str, Any], repo: Mapping[str, Any]) -> list[dict
                 **models,
             )
         )
+    findings.extend(_model_findings(db.get("model_lineage")))
+    return findings
+
+
+def _model_findings(lineage: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    if not lineage:
+        return []
+    findings = []
+    untracked = [r for r in lineage["routes"] if not r["tracked_artifact"]]
+    if untracked:
+        findings.append(
+            _finding(
+                "M00-F02",
+                "P1",
+                "As-issued forecasts cite an artifact that is not a tracked evaluation file.",
+                routes=[
+                    {k: r[k] for k in ("model_algorithm_version", "forecasts")} for r in untracked
+                ],
+            )
+        )
+    cut = lineage["cutoffs"]
+    late = cut["knowledge_after_current_kickoff"] or cut["issued_after_current_kickoff"]
+    unserved = cut["forecasts"] - cut["with_served_fixture"]
+    if late or unserved:
+        findings.append(
+            _finding(
+                "M00-F03",
+                "P1",
+                "Forecasts whose cutoffs follow the current kickoff or whose fixture is not served "
+                "(replay candidates; a later reschedule can explain either).",
+                unserved_fixture=unserved,
+                **cut,
+            )
+        )
     return findings
 
 
@@ -374,9 +477,13 @@ def census(url: str | None, root: Path = ROOT) -> dict[str, Any]:
     db: dict[str, Any] | None = None
     if url:
         with open_read_only(url) as conn:
-            db = database_census(conn)
+            db = database_census(conn) | {"model_lineage": model_lineage(conn, root)}
         tables |= {r["name"] for r in db["relations"] if r["kind"] in ("r", "p")}
-    repo = {"writers": repository_writers(root, tables), "known_tables": len(tables)}
+    repo = {
+        "writers": repository_writers(root, tables),
+        "known_tables": len(tables),
+        "scientific_dispositions": scientific_dispositions(root),
+    }
     receipt: dict[str, Any] = {
         "contract": CONTRACT,
         "captured_at": datetime.now(UTC).isoformat(),
