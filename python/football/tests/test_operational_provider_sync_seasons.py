@@ -14,6 +14,7 @@ def test_provider_scoped_fixture_requires_a_known_season(
     tmp_path: Path, season_label: str | None
 ) -> None:
     connection = MagicMock()
+    connection.execute.return_value.fetchone.return_value = None  # no native mapping
     sync = OperationalProviderSync(connection, tmp_path, provider_code="pitchapi")
     sync._record_mapping_decision = MagicMock()  # type: ignore[method-assign]
     snapshot_id = uuid4()
@@ -59,6 +60,7 @@ def test_known_source_season_does_not_reuse_unknown_provisional_competition(
         None,
         ("Unknown", "PROVISIONAL", "Japan"),
     ]
+    connection.execute.return_value.fetchone.return_value = None  # no native mapping
     sync = OperationalProviderSync(connection, tmp_path, provider_code="pitchapi")
     sync._record_mapping_decision = MagicMock()  # type: ignore[method-assign]
     sync._load_geographic_scopes = MagicMock()  # type: ignore[method-assign]
