@@ -4,9 +4,11 @@ from datetime import timedelta
 from uuid import UUID
 
 import psycopg
+import pytest
 from football.product.external_prediction_recovery import expand_context_pending_days
 
 from tests.integration.test_external_contextual_matching import (
+    _seed_fixture,
     database,  # noqa: F401  (pytest fixture)
     imported,
     pick,
@@ -20,8 +22,25 @@ from tests.integration.test_live_context import (
     KICKOFF,
     SEASON,
 )
+from tests.integration.test_team_identity_correction import isolated_database
 
 EXTRA_FIXTURES = [UUID(int=8300 + index) for index in range(5)]
+# 20261127041536 refuses rollback (settlement protections roll forward only), so the
+# rollback rehearsal starts from the last version that can still go down.
+BEFORE_ROLL_FORWARD_ONLY = "20261126114850"
+
+
+@pytest.fixture
+def rollbackable_database():
+    with isolated_database(BEFORE_ROLL_FORWARD_ONLY) as url:
+        with psycopg.connect(url) as c:
+            _seed_fixture(c)
+            c.execute(
+                "UPDATE football.product_fixtures SET identity_status='VERIFIED' "
+                "WHERE fixture_id=%s",
+                (FIXTURE,),
+            )
+        yield url
 
 
 def _pending_days(url: str) -> list:
@@ -153,22 +172,23 @@ def test_unfinished_fixture_writes_do_not_queue_performance_reports(database):  
     assert _performance_generation(database) == finished + 2
 
 
-def test_rollback_replays_pending_days_and_reapply_restores_coalescing(database):  # noqa: F811
+def test_rollback_replays_pending_days_and_reapply_restores_coalescing(rollbackable_database):
     import subprocess
     from pathlib import Path
 
+    url = rollbackable_database
     prediction = imported(
-        database, pick(home_team="Nobody", away_team="Nowhere"), KICKOFF - timedelta(hours=5)
+        url, pick(home_team="Nobody", away_team="Nowhere"), KICKOFF - timedelta(hours=5)
     )
-    with psycopg.connect(database) as c:
+    with psycopg.connect(url) as c:
         expand_context_pending_days(c)
-    before = refresh_generation(database, prediction)
-    _insert_fixture(database, EXTRA_FIXTURES[0], KICKOFF)
+    before = refresh_generation(url, prediction)
+    _insert_fixture(url, EXTRA_FIXTURES[0], KICKOFF)
     migrations = Path(__file__).resolve().parents[2] / "infrastructure/migrations"
 
     def goose(*command: str) -> None:
         subprocess.run(
-            ["goose", "-dir", str(migrations), "postgres", database, *command],
+            ["goose", "-dir", str(migrations), "postgres", url, *command],
             check=True,
             capture_output=True,
             timeout=120,
@@ -176,18 +196,18 @@ def test_rollback_replays_pending_days_and_reapply_restores_coalescing(database)
 
     goose("down-to", "202611170100")
     # Down hands the still pending day to the restored direct trigger.
-    assert refresh_generation(database, prediction) == before + 1
-    with psycopg.connect(database) as c:
+    assert refresh_generation(url, prediction) == before + 1
+    with psycopg.connect(url) as c:
         assert c.execute(
             "SELECT to_regclass('football.external_context_pending_days')"
         ).fetchone() == (None,)
         assert expand_context_pending_days(c) == 0  # new code tolerates the old schema
-    _insert_fixture(database, EXTRA_FIXTURES[1], KICKOFF)
-    assert refresh_generation(database, prediction) == before + 2  # direct path again
-    goose("up")
-    _insert_fixture(database, EXTRA_FIXTURES[2], KICKOFF)
-    assert refresh_generation(database, prediction) == before + 2
-    assert _pending_days(database) == [KICKOFF.date()]
+    _insert_fixture(url, EXTRA_FIXTURES[1], KICKOFF)
+    assert refresh_generation(url, prediction) == before + 2  # direct path again
+    goose("up-to", BEFORE_ROLL_FORWARD_ONLY)
+    _insert_fixture(url, EXTRA_FIXTURES[2], KICKOFF)
+    assert refresh_generation(url, prediction) == before + 2
+    assert _pending_days(url) == [KICKOFF.date()]
 
 
 def _alias(url: str, provider_team_id: str, team: UUID) -> None:
