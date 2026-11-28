@@ -319,7 +319,11 @@
       ],
       "deliverable": "Resource-specific enrichment and publication",
       "exit_evidence": "Verified bindings, independent per-resource families, bounded throughput and partial publication safety",
-      "status": "NOT_STARTED"
+      "status": "IN_PROGRESS",
+      "verification": [
+        "tests/integration/test_v3_family_isolation.py",
+        "tests/integration/test_operational_refresh.py"
+      ]
     },
     {
       "id": "R10",

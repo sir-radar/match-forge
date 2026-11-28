@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
+
+import psycopg
 
 from football.product.competition_geography import (
     refresh_competition_geography,
@@ -37,6 +40,8 @@ from football.providers.pitchapi import (
     PitchApiResponse,
 )
 
+LOGGER = logging.getLogger(__name__)
+
 
 class OperationalDetailMixin(OperationalObservationMixin):
     """Fetch calendars and prioritized match details for live sync runs."""
@@ -50,24 +55,56 @@ class OperationalDetailMixin(OperationalObservationMixin):
         snapshot = self._record_response(f"match-{row.provider_match_id}-details", response)
         fixture_id = self._resolve_fixture(row)
         resources = _fotmob_resources(response.data)
-        for resource_type, payload in resources.items():
-            self._store_resource(
-                row.provider_match_id,
-                fixture_id,
-                resource_type,
-                payload,
-                response,
-                snapshot,
-                eligibility="ELIGIBLE",
-            )
-            self._store_normalized_resource(row, resource_type, payload, response, snapshot)
+        stored = sum(
+            self._store_family(row, fixture_id, resource_type, payload, response, snapshot)
+            for resource_type, payload in resources.items()
+        )
         self.connection.commit()
+        failed = len(resources) - stored
         return DetailCounts(
             attempted_requests=1,
             successful_requests=1,
-            resources=len(resources),
-            fresh_until=_cache_fresh_until(response),
+            failed_requests=failed,
+            resources=stored,
+            fresh_until=None if failed else _cache_fresh_until(response),
         )
+
+    def _store_family(
+        self,
+        row: FixtureObservation,
+        fixture_id: UUID | None,
+        resource_type: str,
+        payload: Mapping[str, Any] | list[Any],
+        response: FotmobResponse | PitchApiResponse,
+        snapshot: UUID,
+    ) -> bool:
+        """Store one resource family in its own savepoint (V3 R09).
+
+        A malformed family is skipped and reported; it never rolls back or blocks
+        the other families of the fixture, or other fixtures in the run.
+        """
+        try:
+            with self.connection.transaction():
+                self._store_resource(
+                    row.provider_match_id,
+                    fixture_id,
+                    resource_type,
+                    payload,
+                    response,
+                    snapshot,
+                    eligibility="ELIGIBLE",
+                )
+                self._store_normalized_resource(row, resource_type, payload, response, snapshot)
+        except (TypeError, ValueError, KeyError, AttributeError, psycopg.DataError) as error:
+            LOGGER.warning(
+                "resource family %s for %s %s was not stored: %s",
+                resource_type,
+                self.provider_code,
+                row.provider_match_id,
+                error,
+            )
+            return False
+        return True
 
     def _pitchapi_details(self, client: PitchApiClient, row: PitchApiFixture) -> DetailCounts:
         fixture_id = self._resolve_fixture(row)
@@ -97,21 +134,16 @@ class OperationalDetailMixin(OperationalObservationMixin):
             except (OSError, RuntimeError, ValueError):
                 failed += 1
                 continue
-            successful += 1
-            resources += 1
             snapshot = self._record_response(
                 f"match-{row.provider_match_id}-{endpoint or 'details'}", response
             )
-            self._store_resource(
-                row.provider_match_id,
-                fixture_id,
-                resource_type,
-                response.data,
-                response,
-                snapshot,
-                eligibility="ELIGIBLE",
-            )
-            self._store_normalized_resource(row, resource_type, response.data, response, snapshot)
+            if self._store_family(
+                row, fixture_id, resource_type, response.data, response, snapshot
+            ):
+                successful += 1
+                resources += 1
+            else:
+                failed += 1
             self.connection.commit()
         return DetailCounts(attempted, successful, failed, resources)
 
@@ -193,7 +225,18 @@ class OperationalDetailMixin(OperationalObservationMixin):
                 continue
             used_live += int(is_live)
             used_bulk += int(not is_live)
-            item = cast(DetailCounts, detail(row))
+            try:
+                item = cast(DetailCounts, detail(row))
+            except (TypeError, ValueError, KeyError, AttributeError) as error:
+                # A payload that cannot be split into families fails this fixture only.
+                self.connection.rollback()
+                LOGGER.warning(
+                    "details for %s %s were not stored: %s",
+                    self.provider_code,
+                    row.provider_match_id,
+                    error,
+                )
+                item = DetailCounts(attempted_requests=1, failed_requests=1)
             self._complete_refresh(name, claimed, item)
             scope = recovery_counts if row.provider_match_id in recovery_ids else acquisition_counts
             if scope is not None:
