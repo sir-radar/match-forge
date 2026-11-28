@@ -346,6 +346,21 @@ kickoff and round. The dated mapping and resolution keep the original fixture,
 observations and forecast references. Serving uses the existing representative
 view.
 
+### Contradictions masked by an admission review
+
+Readers take a native's latest mapping decision, ordered by `observed_at` and
+then `decision_id`. Before #605, a native already bound to another fixture
+could record `CONTRADICTORY` and then, in the same pass, `REVIEW_REQUIRED`
+`provider season label unavailable`. Creating a provider-scoped fixture was
+refused anyway, but the later review hid the contradiction. Ingestion now checks
+the binding before any admission review. Migration `20261128204921` appends the
+hidden contradiction again for the 842 natives selected read-only on
+28 November 2026 ([evidence](evidence/masked-contradiction-restore-2026-11-28.json)).
+Its evidence cites both originals (`restores_decision_id` and
+`supersedes_decision_id`); no row is changed. Each row is skipped if the
+native has a newer decision, if its binding has changed, or if a `CROSSWALK`
+correction depends on the candidate.
+
 ### Fixtures split by an unlinked team
 
 When one provider knows a team under another name (OL Lyonnes and Lyon,
