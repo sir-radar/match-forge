@@ -70,6 +70,7 @@ identity tests/integration/test_history_diagnostics_api.py
 feature tests/integration/test_api_football_budget.py
 recovery tests/integration/test_operational_recovery.py
 feature tests/integration/test_operational_refresh.py
+feature tests/integration/test_v3_family_isolation.py
 feature tests/integration/test_product_forecast_worklist.py
 feature tests/integration/test_product_score_bucket_upgrade.py
 feature tests/integration/test_product_analytics.py
