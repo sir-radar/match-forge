@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"football-forecasting/go/api/internal/storage"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var storageResourceID = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -27,7 +28,23 @@ func storageManagerFor(runner SyncRunner, logger interface {
 	if !ok || command.pool == nil {
 		return nil
 	}
-	manager := &storage.Manager{Pool: command.pool, Repository: command.storageWorkspace(), Logger: command.logger}
+	pool := command.pool
+	// Database lifecycle management needs CREATEDB, pg_monitor and file reads that
+	// the scoped API role does not hold; it gets its own small pool when configured.
+	if url := os.Getenv(adminDatabaseURLEnv); url != "" {
+		config, err := pgxpool.ParseConfig(url)
+		if err != nil {
+			logger.Error("admin database URL invalid; storage management disabled", "error", err)
+			return nil
+		}
+		config.MaxConns = 2
+		config.ConnConfig.RuntimeParams["application_name"] = "matchforge-storage"
+		if pool, err = pgxpool.NewWithConfig(context.Background(), config); err != nil {
+			logger.Error("admin database pool unavailable; storage management disabled", "error", err)
+			return nil
+		}
+	}
+	manager := &storage.Manager{Pool: pool, Repository: command.storageWorkspace(), Logger: command.logger}
 	if path := os.Getenv("MATCHFORGE_STORAGE_POLICY"); path != "" {
 		policy, err := storage.LoadPolicy(path)
 		if err != nil {

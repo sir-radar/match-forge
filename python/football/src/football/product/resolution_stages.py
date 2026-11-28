@@ -159,7 +159,7 @@ def projection_trial(connection: Connection[Any], claim: WorkClaim) -> dict[str,
             before = projection_digest(connection, "product_serving_fixtures")
             if not before["rows"]:
                 raise ValueError("projection rehearsal requires a nonempty retained fixture scope")
-            connection.execute("REFRESH MATERIALIZED VIEW football.fixture_read_model")
+            connection.execute("SELECT football.refresh_fixture_read_model()")
             connection.execute(
                 "UPDATE football.resolution_stage_settings SET route='V2',generation=generation+1, "
                 "trial_work_id=%s,trial_lease_token=%s,trial_generation=%s WHERE stage=8",

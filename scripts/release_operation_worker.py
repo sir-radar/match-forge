@@ -778,10 +778,15 @@ class Worker:
         python = str(release / ".venv/bin/python")
         argv = operations.command(operation)
         environment = {
-            **os.environ,
-            **self.environment,
-            "PYTHONPATH": str(release / "python/football/src"),
+            name: value
+            for name, value in {**os.environ, **self.environment}.items()
+            if not (name.startswith("MATCHFORGE_") and name.endswith("_DATABASE_URL"))
         }
+        # V3 role split: product jobs run on the worker role when one is configured.
+        environment["DATABASE_URL"] = (
+            self.environment.get("MATCHFORGE_WORKER_DATABASE_URL") or environment["DATABASE_URL"]
+        )
+        environment["PYTHONPATH"] = str(release / "python/football/src")
         with log.open("ab") as output:
             os.chmod(log, 0o600)
             process = subprocess.Popen(

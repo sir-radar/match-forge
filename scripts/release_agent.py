@@ -708,7 +708,9 @@ class PostgresDatabase:
                     "-dir",
                     str(release / "infrastructure/migrations"),
                     "postgres",
-                    self.environment["DATABASE_URL"],
+                    # V3 role split: the migrate role owns schema changes when configured.
+                    self.environment.get("MATCHFORGE_MIGRATION_DATABASE_URL")
+                    or self.environment["DATABASE_URL"],
                     "up",
                 ],
                 check=True,

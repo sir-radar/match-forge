@@ -59,7 +59,15 @@ Verification requires exact table and historical-cutoff hashes, the original dum
 
 ### V3 database roles
 
-`scripts/v3_roles.py` provisions the roles of [ADR 0006](adr/0006-v3-ownership-and-roles.md) from `config/v3-ownership-matrix.json`. `plan` prints the SQL, `apply` runs it in one transaction, and `rollback` returns ownership to the bootstrap role. `--prefix` namespaces every role, so a rehearsal never creates or alters the operating roles. Passwords come from `MATCHFORGE_DB_PASSWORD_<ROLE>`. Ownership moves object by object in the target database only; `REASSIGN OWNED` would also move shared objects such as other databases. The API spawns Python workers with `MATCHFORGE_WORKER_DATABASE_URL` as their `DATABASE_URL` when it is set, so workers never inherit the API role. The operating rollout waits for the remaining R02 receipts and G1 ([roles](evidence/v3-r02-role-rehearsal-2026-11-28.json), [workers](evidence/v3-r02-worker-rehearsal-2026-11-28.json)).
+`scripts/v3_roles.py` provisions the roles of [ADR 0006](adr/0006-v3-ownership-and-roles.md) from `config/v3-ownership-matrix.json`. `plan` prints the SQL, `apply` runs it in one transaction, and `rollback` returns ownership to the bootstrap role. `--prefix` namespaces every role, so a rehearsal never creates or alters the operating roles. Passwords come from `MATCHFORGE_DB_PASSWORD_<ROLE>`. Ownership moves object by object in the target database only; `REASSIGN OWNED` would also move shared objects such as other databases. In `runtime.env`, `DATABASE_URL` stays the operations login used by the release agent and its checks. Three optional URLs move the rest onto scoped roles; empty keeps `DATABASE_URL`:
+
+| Variable | Role | Used by |
+| --- | --- | --- |
+| `MATCHFORGE_API_DATABASE_URL` | `matchforge_api` | The API process (`start_release.sh` swaps it in and keeps the operations URL as `MATCHFORGE_ADMIN_DATABASE_URL` for storage management and backups only) |
+| `MATCHFORGE_WORKER_DATABASE_URL` | `matchforge_worker` | Python workers spawned by the API or the operation worker |
+| `MATCHFORGE_MIGRATION_DATABASE_URL` | `matchforge_migrate`, with `options=-c role=matchforge_owner` | Goose in the release agent |
+
+Each child process receives exactly one `DATABASE_URL` and no other role URL; the web server and linked worktrees receive none. Workers refresh the fixture read model through the owner-defined `football.refresh_fixture_read_model()`. Rehearsals: [roles](evidence/v3-r02-role-rehearsal-2026-11-28.json), [workers](evidence/v3-r02-worker-rehearsal-2026-11-28.json), [restored copy](evidence/v3-r02-restored-rehearsal-2026-11-28.json).
 
 ### Versioned resource observations
 

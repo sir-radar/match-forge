@@ -89,9 +89,22 @@ case "$service" in
         esac
         MATCHFORGE_MIGRATION_VERSION=$(.venv/bin/python -m scripts.release_schema_guard)
         export MATCHFORGE_MIGRATION_VERSION
+        # V3 role split (ADR 0006): runtime.env's DATABASE_URL is the operations
+        # login. The API serves on its scoped role when one is configured and
+        # keeps the operations URL only for storage management and backups.
+        if [ -n "${MATCHFORGE_API_DATABASE_URL:-}" ]; then
+            MATCHFORGE_ADMIN_DATABASE_URL=$DATABASE_URL
+            DATABASE_URL=$MATCHFORGE_API_DATABASE_URL
+            export MATCHFORGE_ADMIN_DATABASE_URL DATABASE_URL
+        fi
+        unset MATCHFORGE_API_DATABASE_URL MATCHFORGE_MIGRATION_DATABASE_URL
         exec .build/bin/football-api
         ;;
     web)
+        # The web server talks to the API only; it gets no database credentials.
+        for name in $(env | sed -n 's/^\([A-Z0-9_]*DATABASE_URL\)=.*/\1/p'); do
+            unset "$name"
+        done
         cd web
         # Keep the production server as the process the operator starts and stops.
         exec ./node_modules/.bin/next start --hostname 127.0.0.1

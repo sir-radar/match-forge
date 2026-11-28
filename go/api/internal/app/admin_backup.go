@@ -124,7 +124,7 @@ func (runner *CommandSyncRunner) inspectBackup(ctx context.Context, preview bool
 		action = "preview"
 	}
 	command := exec.CommandContext(ctx, ".tools/bin/uv", "run", "--locked", "python", "-m", "scripts.manual_backup", action, "--admin")
-	command.Dir, command.Env = runner.repoRoot, os.Environ()
+	command.Dir, command.Env = runner.repoRoot, adminEnvironment(os.Getenv("DATABASE_URL"))
 	isolateCommand(command)
 	output, err := command.Output()
 	if err != nil {

@@ -83,5 +83,9 @@ matchforge_compose_env() {
 			DATABASE_URL=$(printf '%s\n' "$DATABASE_URL" | sed "s#@[^/@]*/#@127.0.0.1:$POSTGRES_PORT/#")
 			export DATABASE_URL
 		fi
+		# Operating role URLs (V3 role split) never reach a worktree's processes.
+		for matchforge_url_name in $(env | sed -n 's/^\(MATCHFORGE_[A-Z0-9_]*_DATABASE_URL\)=.*/\1/p'); do
+			unset "$matchforge_url_name"
+		done
 	fi
 }
