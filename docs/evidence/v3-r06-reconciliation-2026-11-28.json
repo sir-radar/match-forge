@@ -1,0 +1,35 @@
+{
+  "date": "2026-11-28",
+  "phase": "R06",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Disposable migrated databases in an isolated worktree cluster",
+  "new_receipts": {
+    "lost_wakeup": "go/api/internal/app/product_event_reconciliation_database_test.go TestProductEventStreamDatabaseCatchUpDeliversChangesMissedByNotify: the LISTEN session is terminated and a fixture change commits inside the reconnect window; the stream still delivers it through the committed-log catch-up",
+    "reset_under_load": "TestProductEventStreamDatabaseResetUnderConcurrentPublishers: three publishers commit 45 changes while retention pruning runs five times; the retained log stays gapless, a client behind the window receives an explicit retention_gap reset and then live changes",
+    "fairness": "tests/integration/test_v3_work_fairness.py: with newer work arriving throughout, claims at one priority drain strictly oldest-available first; no item is starved by a flood"
+  },
+  "existing_coverage_cited": {
+    "stale_fence": [
+      "tests/integration/test_work_orchestration.py",
+      "tests/integration/test_worker_publication_fencing.py",
+      "go/api/internal/app/product_events_database_test.go"
+    ],
+    "retry": [
+      "tests/integration/test_work_orchestration.py",
+      "tests/integration/test_concurrency_stress.py"
+    ],
+    "dependent_generations_not_lost": [
+      "tests/integration/test_concurrency_stress.py",
+      "tests/integration/test_product_forecast_worklist.py"
+    ],
+    "ordered_catch_up": [
+      "go/api/internal/app/product_events_database_test.go",
+      "go/api/internal/app/product_event_stream_test.go"
+    ]
+  },
+  "limits": "Priority is strict by design (a higher-priority flood delays lower priorities); R00-F06 low HOT updates on the report and settlement refresh queues come from attempt bookkeeping in indexed columns and remain a P2 optimization for R12",
+  "verification": [
+    "go/api/internal/app/product_event_reconciliation_database_test.go",
+    "tests/integration/test_v3_work_fairness.py"
+  ]
+}
