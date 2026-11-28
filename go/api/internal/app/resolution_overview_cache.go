@@ -14,8 +14,13 @@ import (
 // previews and approvals continue to read the owners directly.
 const resolutionOverviewRefresh = 30 * time.Second
 
+// A cold overview takes about 13 s to compute. Between visits a viewer gets the
+// last complete overview (with its snapshot time) while it refreshes in the
+// background, instead of waiting whenever no one looked in the last minute (V3 R12).
+const resolutionOverviewStaleLimit = 15 * time.Minute
+
 var resolutionOverviewPolicy = cachePolicy{
-	Name: "resolution-overview", Version: 1, MinAge: resolutionOverviewRefresh, MaxAge: 2 * resolutionOverviewRefresh,
+	Name: "resolution-overview", Version: 1, MinAge: resolutionOverviewRefresh, MaxAge: resolutionOverviewStaleLimit,
 	MaxBytes: 64 << 10, Timeout: resolutionDeadline,
 }
 
