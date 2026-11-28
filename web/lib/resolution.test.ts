@@ -22,6 +22,8 @@ describe("resolution contract", () => {
     const overview = parseOverview({ generated_at: "2026-11-14T10:00:00Z", scope: "s", categories: [{ key: "k", label: "l", count: null, description: "d" }], priorities: [], errors: { fixtures: { code: "timeout", error: "slow", retryable: true } } });
     expect(overview.categories[0].count).toBeNull();
     expect(() => parseOverview({ generated_at: "invalid", scope: "s", categories: [], priorities: [], errors: {} })).toThrow("invalid overview timestamp");
+    expect(parseOverview({ generated_at: "2026-11-14T10:00:00Z", scope: "s", categories: [], priorities: [], errors: {}, stale: { fixtures: { checked_at: "2026-11-14T09:59:00Z", code: "timeout", error: "slow", retryable: true } } }).stale).toEqual({ fixtures: { checked_at: "2026-11-14T09:59:00Z", code: "timeout" } });
+    expect(() => parseOverview({ generated_at: "2026-11-14T10:00:00Z", scope: "s", categories: [], priorities: [], errors: {}, stale: { fixtures: { checked_at: "never", code: "timeout" } } })).toThrow("invalid stale section timestamp");
     expect(() => parseOverview({ generated_at: "x", scope: "s", categories: [], priorities: [{ priority: 1, tab: "nope", filters: {}, count: 1, title: "t", action: "a", why: "w" }], errors: {} })).toThrow("unknown tab");
   });
 });

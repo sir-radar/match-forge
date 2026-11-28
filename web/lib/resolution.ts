@@ -21,7 +21,7 @@ export type Guidance = { problem: string; owner: string; recommended: GuidedActi
 export type CaseDetail = RecordValue & { case_key: string; status: string; evidence_version: string; guidance: Guidance };
 export type OverviewCategory = { key: string; label: string; count: number | null; description: string };
 export type OverviewPriority = { priority: number; tab: ResolutionView; filters: Record<string, string>; count: number; title: string; action: string; why: string };
-export type Overview = { generated_at: string; scope: string; categories: OverviewCategory[]; priorities: OverviewPriority[]; errors: Record<string, { code: string; error: string; retryable: boolean }> };
+export type Overview = { generated_at: string; scope: string; categories: OverviewCategory[]; priorities: OverviewPriority[]; errors: Record<string, { code: string; error: string; retryable: boolean }>; stale: Record<string, { checked_at: string; code: string }> };
 
 export const resolutionViews = ["identity", "fixtures", "external", "missing", "results", "parity", "cutover", "history"] as const;
 export type ResolutionView = (typeof resolutionViews)[number];
@@ -140,7 +140,13 @@ export function parseOverview(value: unknown): Overview {
   const errors = Object.fromEntries(Object.entries(record(data.errors)).map(([key, entry]) => { const error = record(entry); return [key, { code: string(error.code, "code"), error: string(error.error, "error"), retryable: Boolean(error.retryable) }]; }));
   const generated_at = string(data.generated_at, "generated_at");
   if (!Number.isFinite(Date.parse(generated_at))) fail("invalid overview timestamp");
-  return { generated_at, scope: string(data.scope, "scope"), categories, priorities, errors };
+  // Sections whose latest read failed show their last good counts, labelled stale.
+  const stale = Object.fromEntries(Object.entries(data.stale === undefined ? {} : record(data.stale)).map(([key, entry]) => {
+    const item = record(entry), checked_at = string(item.checked_at, "checked_at");
+    if (!Number.isFinite(Date.parse(checked_at))) fail("invalid stale section timestamp");
+    return [key, { checked_at, code: string(item.code, "code") }];
+  }));
+  return { generated_at, scope: string(data.scope, "scope"), categories, priorities, errors, stale };
 }
 
 function parsePreview(value: unknown): Preview {

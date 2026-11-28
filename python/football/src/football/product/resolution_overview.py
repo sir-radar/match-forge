@@ -11,6 +11,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 import psycopg
@@ -29,6 +30,11 @@ SECTION_TIMEOUT_SECONDS = 15
 # Work already running at the response deadline can finish on this pool. Reuse it
 # across requests so repeated reads cannot start unbounded file scans or queries.
 OVERVIEW_EXECUTOR = ThreadPoolExecutor(max_workers=7, thread_name_prefix="resolution-overview")
+# The last value each section answered with in this serving process, with when it
+# was read. A section that fails or is slow shows that value, labelled stale,
+# rather than nothing (V3 R13 bounded last-good sections).
+LAST_GOOD: dict[str, tuple[Any, str]] = {}
+LAST_GOOD_LOCK = Lock()
 
 
 def status_counts(connection: Connection[Any], cte: str, closed: bool = False) -> dict[str, int]:
@@ -141,24 +147,31 @@ def overview(connect: Callable[[], Connection[Any]], repo: Path, root: Path) -> 
         future.cancel()
     sections: dict[str, Any] = {}
     errors: dict[str, Any] = {}
+    stale: dict[str, Any] = {}
     for future, name in futures.items():
         if future not in done:
-            errors[name] = {
+            error: dict[str, Any] | None = {
                 "code": "timeout",
                 "error": "This overview section did not finish in time. Retry to check again.",
                 "retryable": True,
             }
-            continue
-        value, error = future.result()
-        if error is None:
-            sections[name] = value
         else:
-            errors[name] = error
+            value, error = future.result()
+        with LAST_GOOD_LOCK:
+            if error is None:
+                sections[name] = value
+                LAST_GOOD[name] = (value, generated)
+            elif name in LAST_GOOD:
+                sections[name], checked_at = LAST_GOOD[name]
+                stale[name] = {"checked_at": checked_at, **error}
+            else:
+                errors[name] = error
     return {
         "generated_at": generated,
         "scope": "ALL_CURRENT_CASES; each section is read in its own snapshot at generated_at",
         "sections": sections,
         "errors": errors,
+        "stale": stale,
         "categories": categories(sections),
         "priorities": priorities(sections),
     }
