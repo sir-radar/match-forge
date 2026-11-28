@@ -136,16 +136,18 @@
       ],
       "deliverable": "Compatible migration, isolation, recovery and workload rehearsal",
       "exit_evidence": "Representative restored test DB, ledger parity, database role rollout/recovery, bounded workload and exact-head proof",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
       "evidence": [
         "docs/evidence/v3-r02-role-rehearsal-2026-11-28.json",
-        "docs/evidence/v3-r02-worker-rehearsal-2026-11-28.json"
+        "docs/evidence/v3-r02-worker-rehearsal-2026-11-28.json",
+        "docs/evidence/v3-r02-restored-rehearsal-2026-11-28.json"
       ],
       "verification": [
         "tests/integration/test_v3_roles.py"
       ],
       "prs": [
-        581
+        581,
+        582
       ]
     },
     {
@@ -187,7 +189,9 @@
         "tests/integration/test_v3_evidence_authority.py",
         "tests/integration/test_migration_20261122024430.py"
       ],
-      "prs": []
+      "prs": [
+        584
+      ]
     },
     {
       "id": "R06_MIN",
@@ -198,7 +202,19 @@
       ],
       "deliverable": "Minimum R06 platform tranche",
       "exit_evidence": "Bounded/fenced work, quotas, committed event tranches and legacy path protection",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-r06-min-receipt-2026-11-28.json"
+      ],
+      "verification": [
+        "tests/integration/test_work_orchestration.py",
+        "tests/integration/test_worker_publication_fencing.py",
+        "tests/integration/test_api_football_budget.py",
+        "tests/integration/test_affected_only_enqueue.py"
+      ],
+      "prs": [
+        585
+      ]
     },
     {
       "id": "G1",
