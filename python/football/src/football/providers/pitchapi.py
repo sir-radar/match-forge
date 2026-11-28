@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
@@ -27,6 +28,11 @@ from football.providers.native.reader import NativeRecordError, native_record
 _BASE_URL = "https://api.pitchapi.dev"
 _ID = re.compile(r"^[mltp]_[A-Za-z0-9]{6}$")
 _RETRYABLE = frozenset((408, 429, 500, 502, 503, 504))
+# Statuses for which PitchAPI may not have announced a kickoff yet (time_utc null).
+_UNSCHEDULED_STATUSES = frozenset(
+    ("scheduled", "upcoming", "not_started", "postponed", "cancelled")
+)
+LOGGER = logging.getLogger(__name__)
 
 
 class PitchApiPayloadError(ValueError):
@@ -293,6 +299,7 @@ def normalize_pitchapi_matches(response: PitchApiResponse) -> tuple[PitchApiFixt
     default_league_name = league.get("name") if isinstance(league, Mapping) else None
     result: list[PitchApiFixture] = []
     seen: set[str] = set()
+    unscheduled = 0
     for value in rows:
         if not isinstance(value, Mapping):
             raise PitchApiPayloadError("PitchAPI match row must be an object")
@@ -300,6 +307,12 @@ def normalize_pitchapi_matches(response: PitchApiResponse) -> tuple[PitchApiFixt
         if match_id in seen:
             raise PitchApiPayloadError("duplicate PitchAPI match ID")
         seen.add(match_id)
+        if value.get("time_utc") is None and value.get("status") in _UNSCHEDULED_STATUSES:
+            # PitchAPI lists fixtures whose kickoff is not announced yet with a null
+            # time_utc. They cannot be placed in time, so they are left out until the
+            # provider publishes a kickoff; the rest of the listing is still used.
+            unscheduled += 1
+            continue
         row_league = value.get("league")
         league_id = row_league.get("id") if isinstance(row_league, Mapping) else default_league
         league_name = (
@@ -342,6 +355,12 @@ def normalize_pitchapi_matches(response: PitchApiResponse) -> tuple[PitchApiFixt
                     else "UNKNOWN"
                 ),
             )
+        )
+    if unscheduled:
+        LOGGER.info(
+            "PitchAPI %s: left out %d match(es) without an announced kickoff",
+            response.path,
+            unscheduled,
         )
     return tuple(result)
 

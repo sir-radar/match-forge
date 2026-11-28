@@ -98,6 +98,42 @@ def test_nullable_scores_invalid_content_and_mixed_ids_fail_closed() -> None:
         )
 
 
+def test_match_without_announced_kickoff_is_left_out_not_fatal() -> None:
+    # Observed 2026-11-27: PitchAPI lists not-yet-scheduled fixtures with time_utc null.
+    payload = listing()
+    data = payload["data"]
+    assert isinstance(data, dict)
+    matches = data["matches"]
+    assert isinstance(matches, list)
+    matches.append(
+        {
+            "id": "m_4Wqg90",
+            "time_utc": None,
+            "status": "not_started",
+            "home_team": {"id": "t_2ABlQe", "name": "Recoleta"},
+            "away_team": {"id": "t_2N8mZ5", "name": "Sportivo Luqueno"},
+            "score_home": None,
+            "score_away": None,
+        }
+    )
+    rows = normalize_pitchapi_matches(
+        PitchApiClient("secret", transport=StubTransport(payload)).matches_by_date(
+            date(2026, 10, 9)
+        )
+    )
+    assert [row.provider_match_id for row in rows] == ["m_B8x2K9"]
+
+    # A started or finished match must still carry a kickoff; that stays a payload error.
+    matches[1]["status"] = "finished"
+    matches[1]["score_home"] = matches[1]["score_away"] = 1
+    with pytest.raises(PitchApiPayloadError, match="time_utc is required"):
+        normalize_pitchapi_matches(
+            PitchApiClient("secret", transport=StubTransport(payload)).matches_by_date(
+                date(2026, 10, 9)
+            )
+        )
+
+
 def test_observed_not_started_status_maps_to_scheduled() -> None:
     row = normalize_pitchapi_matches(
         PitchApiClient(
