@@ -534,7 +534,14 @@
       ],
       "deliverable": "Shared qualified facts and isolated feature views",
       "exit_evidence": "PIT manifests with applicable R10 proof, explicit missingness and two-way independence",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-m03-feature-views-2026-11-28.json"
+      ],
+      "verification": [
+        "python/football/tests/test_v3_family_views.py",
+        "tests/integration/test_v3_family_views_pit.py"
+      ]
     },
     {
       "id": "M04",
