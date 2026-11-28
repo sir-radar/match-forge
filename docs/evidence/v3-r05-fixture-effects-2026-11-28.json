@@ -1,0 +1,26 @@
+{
+  "date": "2026-11-28",
+  "phase": "R05",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Disposable migrated databases in an isolated worktree cluster",
+  "change": "Migration 20261128091304 adds football.product_fixture_effects, an append-only effect journal filled by an owner-defined AFTER UPDATE trigger on product_fixtures. Every applied change to status, kickoff, score or score basis is journalled once with session role, application name, sync run and transaction, whichever of the seven writer modules applied it",
+  "results": {
+    "journal_semantics": "No-op and untracked-column updates add nothing; a lifecycle change adds one row naming the session role; UPDATE, DELETE and TRUNCATE on the journal are refused",
+    "racing_result_writers": "The official-source reconciliation and a concurrent operational finish of the same LIVE fixture produce exactly one LIVE-to-FINISHED effect (1-0) and a consistent final fixture"
+  },
+  "existing_coverage_cited": {
+    "concurrent_writers_and_fencing": [
+      "tests/integration/test_concurrency_stress.py",
+      "tests/integration/test_lock_order.py"
+    ],
+    "corrections_and_reschedule": [
+      "tests/integration/test_migration_20261122024430.py",
+      "tests/integration/test_result_recovery.py"
+    ],
+    "legacy_compatibility": "Migration declared previous_build_compatible; writers unchanged"
+  },
+  "limits": "Kickoff precision stays a contract field (EXACT or DATE_ONLY) without a fixture column; withdrawal has no specified meaning in the redesign documents; the ten R05 legacy writer tables (external/official source settings and rivalry registry) are admin tables still written by worker CLI paths and are re-scheduled to R13 (admin read/repair)",
+  "verification": [
+    "tests/integration/test_migration_20261128091304.py"
+  ]
+}
