@@ -856,7 +856,7 @@ func (runner *CommandSyncRunner) runCommand(
 ) (map[string]interface{}, error) {
 	command := exec.CommandContext(ctx, args[0], args[1:]...)
 	command.Dir = runner.repoRoot
-	command.Env = append(os.Environ(), "MATCHFORGE_SYNC_RUN_ID="+runID)
+	command.Env = append(workerEnvironment(os.Getenv("DATABASE_URL")), "MATCHFORGE_SYNC_RUN_ID="+runID)
 	command.Env = append(command.Env, "PGOPTIONS="+os.Getenv("PGOPTIONS")+
 		" -c matchforge.sync_run_id="+runID+" -c matchforge.sync_worker_id="+runID)
 	isolateCommand(command)

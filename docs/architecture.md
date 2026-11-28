@@ -59,7 +59,7 @@ Verification requires exact table and historical-cutoff hashes, the original dum
 
 ### V3 database roles
 
-`scripts/v3_roles.py` provisions the roles of [ADR 0006](adr/0006-v3-ownership-and-roles.md) from `config/v3-ownership-matrix.json`. `plan` prints the SQL, `apply` runs it in one transaction, and `rollback` returns ownership to the bootstrap role. `--prefix` namespaces every role, so a rehearsal never creates or alters the operating roles. Passwords come from `MATCHFORGE_DB_PASSWORD_<ROLE>`. Ownership moves object by object in the target database only; `REASSIGN OWNED` would also move shared objects such as other databases. The operating rollout waits for the remaining R02 receipts and G1 ([rehearsal](evidence/v3-r02-role-rehearsal-2026-11-28.json)).
+`scripts/v3_roles.py` provisions the roles of [ADR 0006](adr/0006-v3-ownership-and-roles.md) from `config/v3-ownership-matrix.json`. `plan` prints the SQL, `apply` runs it in one transaction, and `rollback` returns ownership to the bootstrap role. `--prefix` namespaces every role, so a rehearsal never creates or alters the operating roles. Passwords come from `MATCHFORGE_DB_PASSWORD_<ROLE>`. Ownership moves object by object in the target database only; `REASSIGN OWNED` would also move shared objects such as other databases. The API spawns Python workers with `MATCHFORGE_WORKER_DATABASE_URL` as their `DATABASE_URL` when it is set, so workers never inherit the API role. The operating rollout waits for the remaining R02 receipts and G1 ([roles](evidence/v3-r02-role-rehearsal-2026-11-28.json), [workers](evidence/v3-r02-worker-rehearsal-2026-11-28.json)).
 
 ### Versioned resource observations
 

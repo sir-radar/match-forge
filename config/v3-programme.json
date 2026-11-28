@@ -138,10 +138,14 @@
       "exit_evidence": "Representative restored test DB, ledger parity, database role rollout/recovery, bounded workload and exact-head proof",
       "status": "IN_PROGRESS",
       "evidence": [
-        "docs/evidence/v3-r02-role-rehearsal-2026-11-28.json"
+        "docs/evidence/v3-r02-role-rehearsal-2026-11-28.json",
+        "docs/evidence/v3-r02-worker-rehearsal-2026-11-28.json"
       ],
       "verification": [
         "tests/integration/test_v3_roles.py"
+      ],
+      "prs": [
+        581
       ]
     },
     {
