@@ -1,0 +1,60 @@
+{
+  "date": "2026-11-28",
+  "phase": "M03",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Library football.forecasting.family_views; unit and disposable-DB tests; read-only receipt on the operating database",
+  "design": {
+    "shared_facts": "load_qualified_facts reads finished matches of either team qualified by football.product_eligible_history_at(knowledge_cutoff), kicked off before the football cutoff (exact or date-only), plus eligible NORMALIZED_STATISTICS observed by the knowledge cutoff; nothing else",
+    "isolated_views": "build_view(family, facts) is a pure function of the fact set; each family reads only its may_read sources from config/v3-ownership-matrix.json (team_elo, match_outcome, goals, corners, cards)",
+    "manifest": "contract, family, sources, team IDs, both cutoffs, fact_count, facts_sha256 and view_sha256",
+    "missingness": "Every feature has an explicit state: OBSERVED, PARTIAL, NOT_COLLECTED, NO_HISTORY or CONFLICTING_HISTORY (a rating the Elo contract cannot order is withheld, never guessed)",
+    "reuse": "RETAIN product_eligible_history_at, TeamEloModel and the Champion's FixtureFeatureSnapshotV1 (unchanged); EXTEND with per-family views for the candidates"
+  },
+  "results": {
+    "two_way_independence": "No view reads a forecast, prediction, registry, settlement or report table, or another family's output; changing statistics changes only corners and cards views, changing goals changes only outcome, goals and Elo views (python/football/tests/test_v3_family_views.py)",
+    "pit_and_r10": "Around a real organizer correction (2-1 to 0-0), facts and views at the earlier knowledge cutoff are byte-identical after the quarantine and the correction, the later cutoff sees 0-0, and a football cutoff at kickoff excludes the match (tests/integration/test_v3_family_views_pit.py)",
+    "operating_receipt": {
+      "knowledge_cutoff": "2026-11-28T21:36:20.967545+00:00",
+      "fixtures": 200,
+      "reproducible_fact_sets": 200,
+      "seconds": 367.7,
+      "facts_per_fixture": {
+        "min": 0,
+        "median": 97,
+        "max": 1456
+      },
+      "missingness_by_family": {
+        "cards": {
+          "NOT_COLLECTED": 740,
+          "PARTIAL": 836,
+          "NO_HISTORY": 24
+        },
+        "corners": {
+          "NOT_COLLECTED": 336,
+          "PARTIAL": 452,
+          "NO_HISTORY": 12
+        },
+        "goals": {
+          "OBSERVED": 1180,
+          "CONFLICTING_HISTORY": 2,
+          "NO_HISTORY": 18
+        },
+        "match_outcome": {
+          "OBSERVED": 1180,
+          "CONFLICTING_HISTORY": 2,
+          "NO_HISTORY": 18
+        },
+        "team_elo": {
+          "OBSERVED": 392,
+          "CONFLICTING_HISTORY": 2,
+          "NO_HISTORY": 6
+        }
+      }
+    }
+  },
+  "residual": "A view load costs about 0.9 s per fixture on the operating database because the eligible-history function is evaluated per call; M04/M05 batch fitting needs a bulk loader (the forecast publisher already batches for this reason)",
+  "verification": [
+    "python/football/tests/test_v3_family_views.py",
+    "tests/integration/test_v3_family_views_pit.py"
+  ]
+}
