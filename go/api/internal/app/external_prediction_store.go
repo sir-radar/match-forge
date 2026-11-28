@@ -51,12 +51,18 @@ const externalResultFixtureSQL = `(result.settlement_state='PENDING' OR
         ),ep.fixture_id)=ep.effective_fixture_id
     END)`
 
+// OFFSET 0 keeps the source subquery from being flattened into the report scan:
+// the comparison source is computed once per prediction and its fingerprint is an
+// index key, instead of being recomputed for every stored report row (V3 R12).
 const externalComparisonFromSQL = `
-    CROSS JOIN LATERAL (SELECT football.public_comparison_source(ep.prediction_id) AS value) source
+    CROSS JOIN LATERAL (
+        SELECT value,encode(sha256(convert_to(value::text,'UTF8')),'hex') AS fingerprint
+        FROM (SELECT football.public_comparison_source(ep.prediction_id) AS value OFFSET 0) computed
+    ) source
     LEFT JOIN LATERAL (
         SELECT r.record_bytes,r.record_sha256 FROM football.product_read_reports r
         WHERE r.report_kind='COMPARISON' AND r.scope_id=ep.prediction_id AND r.horizon='LATEST'
-          AND r.source_fingerprint=encode(sha256(convert_to(source.value::text,'UTF8')),'hex')
+          AND r.source_fingerprint=source.fingerprint
         ORDER BY r.source_observed_at DESC,r.registered_at DESC,r.input_sha256 LIMIT 1
     ) comparison ON true
     LEFT JOIN football.product_report_refresh_work report_work
@@ -216,25 +222,59 @@ func externalPredictionRows(ctx context.Context, tx pgx.Tx, query string, args [
         result.provider_updated_at,report_work.last_error,source.value->>'unavailable_reason',ep.source_code,pf.identity_status,
         result.evidence->>'fixture_association',
         ep.date_status,` + externalAssociationColumns + `,`
-	query += " ORDER BY ep.prediction_date DESC,ep.collected_at DESC,ep.prediction_id DESC"
 	columns += rivalryColumns + ","
 	if page == nil {
 		columns += "COALESCE(current_selection.source_revision_conflict,false)"
-		if limit > 0 {
-			args = append(args, limit)
-			query += fmt.Sprintf(" LIMIT $%d", len(args))
-		}
 	} else {
 		columns += "ep.source_revision_conflict"
-		args = append(args, page.PageSize, (page.Page-1)*page.PageSize)
-		query += fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(args)-1, len(args))
 	}
+	bound := ""
+	var boundArgs []any
+	switch {
+	case page != nil:
+		bound, boundArgs = " LIMIT $%d OFFSET $%d", []any{page.PageSize, (page.Page - 1) * page.PageSize}
+	case limit > 0:
+		bound, boundArgs = " LIMIT $%d", []any{limit}
+	}
+	if bound != "" {
+		// Choose the bounded rows first without the per-row comparison laterals,
+		// then read the expensive columns for those rows only (V3 R12).
+		ids, err := externalBoundedIDs(ctx, tx, query, args, bound, boundArgs)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, ids)
+		query += fmt.Sprintf(" AND ep.prediction_id=ANY($%d::uuid[])", len(args))
+	}
+	query += externalRowOrder
 	rows, err := tx.Query(ctx, columns+query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	return pgx.CollectRows(rows, scanExternalPrediction)
+}
+
+const externalRowOrder = " ORDER BY ep.prediction_date DESC,ep.collected_at DESC,ep.prediction_id DESC"
+
+// externalBoundedIDs returns the prediction IDs of one bounded slice in row order.
+// The comparison laterals are dropped unless a filter reads the stored comparison.
+func externalBoundedIDs(ctx context.Context, tx pgx.Tx, query string, args []any, bound string, boundArgs []any) ([]string, error) {
+	scope := strings.Replace(query, externalComparisonFromSQL, "", 1)
+	if strings.Contains(scope, "comparison.") || strings.Contains(scope, "source.value") {
+		scope = query
+	}
+	args = append(append([]any{}, args...), boundArgs...)
+	placeholders := make([]any, len(boundArgs))
+	for index := range boundArgs {
+		placeholders[index] = len(args) - len(boundArgs) + index + 1
+	}
+	statement := "SELECT ep.prediction_id::text" + scope + externalRowOrder + fmt.Sprintf(bound, placeholders...)
+	rows, err := tx.Query(ctx, statement, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 func scanExternalPrediction(row pgx.CollectableRow) (ExternalPrediction, error) {
