@@ -199,3 +199,74 @@ def test_worker_refreshes_the_read_model_only_through_the_owner_function(
         pytest.raises(psycopg.errors.InsufficientPrivilege),
     ):
         read.execute("SELECT football.refresh_fixture_read_model()")
+
+
+def test_evaluation_role_reads_only_science_and_the_boundary_checked_routine(
+    provisioned: dict[str, str],
+) -> None:
+    """M15: deny-by-default label isolation, including views (they run as their owner)."""
+    evaluation = _role("matchforge_evaluation")
+    science = set(v3_roles.science_tables(MATRIX))
+    with psycopg.connect(URL) as conn:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                """SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                   WHERE n.nspname = 'football' AND c.relkind IN ('r', 'p')
+                     AND has_table_privilege(%s, c.oid, 'SELECT')""",
+                (evaluation,),
+            ).fetchall()
+        }
+        outcome_views = conn.execute(
+            """SELECT DISTINCT c.relname FROM pg_class c
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+               JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+               WHERE n.nspname = 'football' AND c.relkind IN ('v', 'm')
+                 AND has_table_privilege(%s, c.oid, 'SELECT')
+                 AND a.attname ~ '(score|goals|result|settlement|outcome|correct|won)'""",
+            (evaluation,),
+        ).fetchall()
+    assert tables <= science and "product_fixtures" not in tables
+    assert outcome_views == []
+    with _connect("matchforge_evaluation", provisioned) as conn:
+        for relation in (
+            "product_fixtures",
+            "product_team_match_history",
+            "product_eligible_match_history",
+        ):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                conn.execute(f"SELECT 1 FROM football.{relation} LIMIT 1")
+        args = ("00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002")
+        # No boundary is authorized yet: every call is refused.
+        with pytest.raises(psycopg.errors.InsufficientPrivilege, match="no scientific access"):
+            conn.execute(
+                "SELECT * FROM football.science_qualified_history(%s, %s, now(), now())", args
+            )
+    with psycopg.connect(URL, autocommit=True) as admin:
+        boundary = admin.execute(
+            """INSERT INTO football.science_access_boundaries
+                   (label_cutoff, authorization_reference)
+               VALUES (now() - interval '30 days', 'test-only') RETURNING boundary_id"""
+        ).fetchone()
+        assert boundary is not None
+        try:
+            with _connect("matchforge_evaluation", provisioned) as conn:
+                conn.execute(
+                    "SELECT * FROM football.science_qualified_history("
+                    "%s, %s, now() - interval '31 days', now() - interval '31 days')",
+                    args,
+                ).fetchall()
+                with pytest.raises(psycopg.errors.InsufficientPrivilege, match="must not follow"):
+                    conn.execute(
+                        "SELECT * FROM football.science_qualified_history(%s, %s, now(), now())",
+                        args,
+                    )
+            # A recorded boundary can never be edited.
+            with pytest.raises(psycopg.errors.RaiseException):
+                admin.execute("UPDATE football.science_access_boundaries SET label_cutoff = now()")
+        finally:
+            admin.execute("ALTER TABLE football.science_access_boundaries DISABLE TRIGGER USER")
+            admin.execute(
+                "DELETE FROM football.science_access_boundaries WHERE boundary_id = %s", boundary
+            )
+            admin.execute("ALTER TABLE football.science_access_boundaries ENABLE TRIGGER USER")

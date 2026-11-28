@@ -626,7 +626,10 @@
       ],
       "deliverable": "Scoped shared execution and scientific pre-access isolation",
       "exit_evidence": "Budget and concurrency, crash/fencing, resource-scoped R12 receipts before live workloads",
-      "status": "NOT_STARTED"
+      "status": "IN_PROGRESS",
+      "verification": [
+        "tests/integration/test_v3_roles.py::test_evaluation_role_reads_only_science_and_the_boundary_checked_routine"
+      ]
     },
     {
       "id": "M10_PRE",

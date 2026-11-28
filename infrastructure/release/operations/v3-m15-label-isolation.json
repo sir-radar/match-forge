@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-science-access-boundary",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify that migration 20261128215037 created the empty science access boundary table and the boundary-checked science routine.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261128215037"
+            ],
+            "depends_on": []
+        }
+    ]
+}
