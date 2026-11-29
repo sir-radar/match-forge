@@ -6,11 +6,11 @@
             "id": "verify-r13-single-writer-routines",
             "handler": "verify-migration-ledger@1",
             "classification": "AUTOMATIC",
-            "purpose": "Verify that migration 20261129005713 created the owner routines that carry each R13 table's second-runtime writes, before the runtime table grants are re-derived.",
+            "purpose": "Verify that migration 20261129012729 created the owner routines that carry each R13 table's second-runtime writes, before the runtime table grants are re-derived.",
             "environment": "operating",
             "database": "football",
             "migrations": [
-                "20261129005713"
+                "20261129012729"
             ],
             "depends_on": []
         }
