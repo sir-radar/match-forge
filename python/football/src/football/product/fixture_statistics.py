@@ -25,6 +25,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import UUID
@@ -72,6 +73,7 @@ class SourceResource:
     provider_path: str
     sha256: str
     archive: bool
+    acquired_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,7 +188,7 @@ def classify_binding(row: StatisticsRow, binding: Binding | None) -> str:
 
 RESOURCES_SQL = """
 SELECT r.id, r.source_snapshot_id, r.provider_path, r.sha256,
-       r.media_type = 'application/zip'
+       r.media_type = 'application/zip', r.acquired_at
 FROM football.source_resources r
 JOIN football.source_snapshots s ON s.id = r.source_snapshot_id
 JOIN football.providers p ON p.id = s.provider_id
@@ -232,12 +234,27 @@ def retained_bytes(data_root: Path, resource: SourceResource) -> bytes | None:
     return None
 
 
+def resource_members(resource: SourceResource, payload: bytes) -> list[str]:
+    """The CSV members of a resource: archive member names, or the CSV path itself."""
+    if not resource.archive:
+        return [resource.provider_path]
+    return [name for name, _ in csv_members(payload)]
+
+
 def resource_rows(
-    resource: SourceResource, payload: bytes, *, division: str | None = None
+    resource: SourceResource,
+    payload: bytes,
+    *,
+    division: str | None = None,
+    member: str | None = None,
 ) -> list[StatisticsRow]:
     hint = None if resource.archive else PurePosixPath(resource.provider_path).stem.upper()
     sources: Iterable[tuple[str, bytes]] = (
-        ((f"{resource.provider_path}!{name}", body) for name, body in csv_members(payload))
+        (
+            (f"{resource.provider_path}!{name}", body)
+            for name, body in csv_members(payload)
+            if member is None or name == member
+        )
         if resource.archive
         else ((resource.provider_path, payload),)
     )
@@ -280,8 +297,13 @@ def publish_resource(
     *,
     division: str | None = None,
     season: str | None = None,
+    member: str | None = None,
 ) -> None:
-    """Publish one registered resource in one transaction; its failures stay its own."""
+    """Publish one registered resource (or one CSV member) in one transaction.
+
+    Its failures stay its own: missing, altered or unreadable bytes are counted, and
+    nothing of that resource is published.
+    """
     summary.resources += 1
     payload = retained_bytes(data_root, resource)
     if payload is None:
@@ -291,7 +313,7 @@ def publish_resource(
         summary.resources_checksum_mismatch += 1
         return
     try:
-        rows = resource_rows(resource, payload, division=division)
+        rows = resource_rows(resource, payload, division=division, member=member)
     except (ValueError, UnicodeDecodeError, OSError):
         summary.resources_unreadable += 1
         return

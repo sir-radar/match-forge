@@ -47,30 +47,31 @@ def _resource(
     root: Path,
     payload: bytes,
     acquired_at: datetime,
+    path: str = PATH,
 ) -> tuple[Any, list[Any]]:
     digest = hashlib.sha256(payload).hexdigest()
     manifest = publish_manifest(
         root,
         provider="football_data_uk",
-        source_identity=f"https://www.football-data.co.uk/{PATH}",
+        source_identity=f"https://www.football-data.co.uk/{path}",
         source_revision=digest,
         acquired_at=acquired_at,
-        resources=[(PATH, f"football_data_uk/2016-2017/{digest}.csv", payload)],
+        resources=[(path, f"football_data_uk/2016-2017/{digest}.csv", payload)],
     )
     snapshot = store.ensure_snapshot(
-        source_identity=f"https://www.football-data.co.uk/{PATH}",
+        source_identity=f"https://www.football-data.co.uk/{path}",
         source_revision=digest,
         acquired_at=acquired_at,
         manifest_path=manifest,
     )
     store.record_resource(
         snapshot_id=snapshot,
-        provider_path=PATH,
+        provider_path=path,
         payload=payload,
         media_type="text/csv",
         acquired_at=acquired_at,
     )
-    return snapshot, parse_csv_resource(payload, source_path=PATH, season="2016-2017")
+    return snapshot, parse_csv_resource(payload, source_path=path, season="2016-2017")
 
 
 @pytest.fixture

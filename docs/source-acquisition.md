@@ -1121,6 +1121,20 @@ never map anything on their own.
 Since 23 November 2026 the home page no longer embeds the public feed header
 (`window.environment`); the client signs feeds with a competition results page.
 
+### Historical count-statistics recovery
+
+V3 R09_STATS recovers full-match corners, cards and the referee from evidence
+MatchForge already holds; it downloads nothing
+([statistics_recovery.py](../python/football/src/football/product/statistics_recovery.py)).
+
+| Aspect | Behaviour |
+| --- | --- |
+| Run type and lane | `STATISTICS_RECOVERY` on the `STATISTICS` lane only, every `MATCHFORGE_STATISTICS_RECOVERY_INTERVAL` (default `30m`, `0` turns it off). It never holds or waits for a live, result-recovery, bulk or Soccerway lane. |
+| Durable work | One R06 `NORMALIZATION` work item per retained Football-Data.co.uk resource and CSV member (competition, season and revision), semantic key `statistics:football_data_uk:<sha256>:<member>`. Revisions become available at their acquisition time, so the first availability of a fact is kept. A run claims only these items, at most 20 within 600 s. |
+| Failures | Missing or altered retained bytes block the item until new evidence (`STATISTICS_EVIDENCE_UNAVAILABLE`); an unreadable member fails alone (`STATISTICS_PAYLOAD_MALFORMED`); database errors retry with backoff. Other items continue. |
+| Publication | Typed observations through `football.publish_fixture_statistic_observations` for qualified bindings only; see [the receipt](evidence/v3-r09-stats-football-data-observations-2026-11-29.json). |
+| Reconciliation | Each run then projects up to 2,000 new FotMob, PitchAPI and Soccerway observations and decides up to 2,000 qualified fixtures ([rules](evidence/v3-r09-stats-reconciliation-2026-11-29.json)). |
+
 ### Operational provider transport
 
 FotMob's Python adapter uses ordinary `www.fotmob.com/api/data/` JSON endpoints.

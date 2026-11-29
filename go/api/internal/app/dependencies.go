@@ -64,6 +64,7 @@ var syncSchemaProbes = map[SyncType]string{
 	SyncManualBackup:        "SELECT EXISTS(SELECT 1 FROM public.goose_db_version WHERE version_id=202611100300 AND is_applied)",
 	SyncResultRecovery:      "SELECT to_regclass('football.product_result_recovery_candidates') IS NOT NULL",
 	SyncRivalryMaintenance:  "SELECT to_regclass('football.rivalry_definitions') IS NOT NULL",
+	SyncStatisticsRecovery:  "SELECT EXISTS(SELECT 1 FROM public.goose_db_version WHERE version_id=20261129072913 AND is_applied)",
 	SyncOfficialSources:     "SELECT to_regclass('football.official_source_scopes') IS NOT NULL",
 	SyncSoccerwayLive:       soccerwaySyncProbe,
 	SyncSoccerwayBackfill:   soccerwaySyncProbe,
