@@ -450,14 +450,26 @@
       ],
       "deliverable": "Storage, database and mixed workload budget verification",
       "exit_evidence": "Live latency and progress under admitted workload, WAL/TOAST/restore, justified optimization",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
       "prs": [
         593,
         606,
-        607
+        607,
+        626,
+        648,
+        655
       ],
       "evidence": [
-        "docs/evidence/v3-r12-admin-latency-2026-11-28.json"
+        "docs/evidence/v3-r12-admin-latency-2026-11-28.json",
+        "docs/evidence/v3-r12-storage-budgets-2026-11-29.json"
+      ],
+      "verification": [
+        "tests/integration/test_migration_20261128095150.py",
+        "tests/integration/test_migration_20261129013937.py",
+        "tests/integration/test_external_prediction_recovery.py::test_paginated_go_reader_and_source_aggregates_share_current_settlement_policy",
+        "go/api/internal/app/resolution_center_test.go::TestIncompleteWarmOverviewIsRetriedSoon",
+        "go/api/internal/app/resolution_center_test.go::TestOverviewComputationOutlivesTheViewerDeadline",
+        "go/api/internal/app/resolution_center_test.go::TestExternalSourceAggregateKeyIgnoresPaging"
       ]
     },
     {

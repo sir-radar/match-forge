@@ -1,0 +1,345 @@
+{
+  "date": "2026-11-29",
+  "phase": "R12",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Operating database read only (default_transaction_read_only, catalog and statistics views, EXPLAIN ANALYZE of read queries) under the normal admitted workload: live sync, history and recovery workers, release agent. No VACUUM, ANALYZE or load on the operating database. Restore figures are the release agent's isolated, network-isolated restore rehearsals of its encrypted Restic points (backup-catalog.json), not a new restore.",
+  "baseline": {
+    "r00_census": "docs/evidence/v3-r00-census-2026-11-28.json",
+    "r02_restored_copy": "docs/evidence/v3-r02-restored-rehearsal-2026-11-28.json",
+    "admin_latency": "docs/evidence/v3-r12-admin-latency-2026-11-28.json",
+    "r00_budgets": "R00 recorded database size (21.5 GB), WAL directory (160 MiB) and the largest relations; it set no numeric WAL, TOAST or restore budget. Recovery RPO/RTO targets remain an owner-scoped recovery decision (docs/architecture/unified-redesign-2026-11-10/README.md), so the comparison below is against R00's recorded figures and the host limits, not an approved target."
+  },
+  "wal_and_checkpoints": {
+    "settings": {
+      "wal_level": "replica",
+      "max_wal_size_mb": 1024,
+      "min_wal_size_mb": 80,
+      "checkpoint_timeout_s": 300,
+      "checkpoint_completion_target": 0.9,
+      "wal_compression": "off",
+      "full_page_writes": "on",
+      "archive_mode": "off",
+      "synchronous_commit": "on"
+    },
+    "wal_directory": {
+      "files": 8,
+      "bytes": 134217728,
+      "r00_bytes": 167772160
+    },
+    "window_15_min": {
+      "window_seconds": 901,
+      "wal_bytes": 42338360,
+      "wal_mb_per_minute": 2.82,
+      "wal_gb_per_day_at_this_rate": 4.06,
+      "wal_records": 44282,
+      "full_page_images": 6352,
+      "fpi_share_of_records": 0.143,
+      "wal_buffers_full": 0,
+      "checkpoints_timed": 3,
+      "checkpoints_requested": 0,
+      "checkpoint_buffers_written": 197,
+      "checkpoint_write_ms": 38326,
+      "checkpoint_sync_ms": 414,
+      "bgwriter_buffers_clean": 5807,
+      "buffers_alloc": 31273540,
+      "commits": 13108,
+      "rows_inserted": 2178,
+      "rows_updated": 8209,
+      "rows_deleted": 379,
+      "blocks_read": 112113408,
+      "blocks_hit": 258473143,
+      "temp_bytes": 9685375568
+    },
+    "cumulative_since_2026_11_22": {
+      "since": "2026-11-22T00:28:26.870923+00:00",
+      "wal_bytes": 70412494588,
+      "wal_records": 154380095,
+      "wal_fpi": 10565244,
+      "checkpoints_timed": 1493,
+      "checkpoints_requested": 92,
+      "wal_gb_per_day": 11.7,
+      "requested_checkpoint_share": 0.058
+    },
+    "busiest_tables_in_window": [
+      {
+        "table": "work_lock_metrics",
+        "inserted": 18,
+        "updated": 4652,
+        "hot_updated": 4593,
+        "deleted": 0
+      },
+      {
+        "table": "work_items",
+        "inserted": 286,
+        "updated": 831,
+        "hot_updated": 257,
+        "deleted": 0
+      },
+      {
+        "table": "product_provider_fixture_observations",
+        "inserted": 33,
+        "updated": 983,
+        "hot_updated": 758,
+        "deleted": 0
+      },
+      {
+        "table": "product_events",
+        "inserted": 182,
+        "updated": 183,
+        "hot_updated": 6,
+        "deleted": 355
+      },
+      {
+        "table": "product_sync_runs",
+        "inserted": 193,
+        "updated": 359,
+        "hot_updated": 55,
+        "deleted": 0
+      },
+      {
+        "table": "product_event_streams",
+        "inserted": 0,
+        "updated": 225,
+        "hot_updated": 220,
+        "deleted": 0
+      },
+      {
+        "table": "work_attempt_metrics",
+        "inserted": 108,
+        "updated": 109,
+        "hot_updated": 105,
+        "deleted": 0
+      },
+      {
+        "table": "product_sync_run_lane_claims",
+        "inserted": 193,
+        "updated": 0,
+        "hot_updated": 0,
+        "deleted": 16
+      }
+    ],
+    "assessment": "WAL stays well inside max_wal_size: the steady admitted workload writes 2.8 MB/min (4.1 GB/day) and every checkpoint in the window was timed; 92 of 1,585 checkpoints since 22 Nov (5.8 %) were requested, all by bursts (migrations, backfills, release dumps) that exceed 1 GB between timed checkpoints. The 11.7 GB/day cumulative rate includes those bursts. The WAL directory (128 MiB) is below R00's 160 MiB. No change is justified."
+  },
+  "buffer_and_temp_pressure": {
+    "shared_buffers_mb": 128,
+    "work_mem_mb": 4,
+    "database_bytes": 21494617791,
+    "window_15_min": {
+      "blocks_read": 112113408,
+      "blocks_hit": 258473143,
+      "hit_ratio": 0.697,
+      "buffers_allocated": 31273540,
+      "temp_bytes": 9685375568
+    },
+    "assessment": "A 128 MB buffer pool for a 21 GB database turns most reads into operating-system cache reads (hit ratio 0.70) and 4 MB work_mem spills sorts and hashes to temporary files (9.7 GB in 15 min, including this measurement's own EXPLAIN runs). This is the main source of cold-versus-warm latency differences. Raising shared_buffers needs a PostgreSQL restart and must fit the host's RAM, whose swap is nearly full; it is recorded as a follow-up for an owner-sized memory budget, not changed here."
+  },
+  "toast_and_bloat": {
+    "method": "pg_relation_size of heap, TOAST and indexes; pg_stat_user_tables live/dead tuples; pg_column_size of the stored (compressed) values for the TOAST-heavy tables",
+    "largest_tables": [
+      {
+        "table": "product_read_reports",
+        "heap_mb": 1062,
+        "toast_mb": 4037,
+        "index_mb": 337,
+        "total_mb": 5483,
+        "live_rows": 824700,
+        "stored_row_bytes_mb": 4779,
+        "assessment": "Live data (4.8 GB stored) accounts for almost all of it; append-only reports, no bloat"
+      },
+      {
+        "table": "product_provider_mapping_decisions",
+        "heap_mb": 1779,
+        "toast_mb": 0,
+        "index_mb": 1848,
+        "total_mb": 3628,
+        "rows": 3939692,
+        "dead_pct": 5.0,
+        "assessment": "Append-only; indexes exceed the heap after the R12 covering index (#593). Growth is real data"
+      },
+      {
+        "table": "product_competitions",
+        "heap_mb": 93,
+        "toast_mb": 2390,
+        "index_mb": 1,
+        "total_mb": 2513,
+        "live_rows": 1662,
+        "stored_source_roles_kb": 384,
+        "assessment": "Bloat: 1,662 rows with 384 kB of live jsonb occupy 2.5 GB, left by earlier repeated rewrites of source_roles. The size is unchanged since R00 (2,634,547,200 bytes), so the space is being reused and no longer grows (zz_storage_skip_unchanged_competition). Reclaiming it needs VACUUM FULL or a rewrite, which takes an ACCESS EXCLUSIVE lock and is not run on the operating database here; recorded as a follow-up maintenance operation"
+      },
+      {
+        "table": "product_provider_resource_observations",
+        "heap_mb": 336,
+        "toast_mb": 1633,
+        "index_mb": 113,
+        "total_mb": 2101,
+        "live_rows": 514061,
+        "stored_payload_mb": 1668,
+        "assessment": "Live payloads (1.67 GB stored); no bloat"
+      },
+      {
+        "table": "work_items",
+        "heap_mb": 389,
+        "toast_mb": 0,
+        "index_mb": 226,
+        "total_mb": 615,
+        "live_rows": 921680,
+        "dead_pct": 12.9,
+        "assessment": "Queue churn inside autovacuum's 20 % threshold; vacuumed 2026-11-27"
+      }
+    ],
+    "legacy_tables": "event_observations, event_provider_mappings and event_catalog (3.1 GB together) have no statistics (never analysed since the last statistics loss) and no writes in the window"
+  },
+  "restore": {
+    "source": ".local/release-agent/backup-catalog.json (11 restore rehearsals since 2026-11-18; every one PASS, network isolated, table count and applied migrations equal to the operating database)",
+    "latest": {
+      "captured_at": "2026-11-28T21:57:40Z",
+      "release_id": "r20261128T215417-8bfef013",
+      "archive_bytes": 47688228708,
+      "mode": "STAGED_PARALLEL",
+      "jobs": 4,
+      "dump_and_upload_seconds": 446.5,
+      "stage_and_checksum_seconds": 231.7,
+      "restore_seconds": 904.1,
+      "restore_mb_per_second": 52.7,
+      "football_tables": 193,
+      "applied_migrations_match": true
+    },
+    "since_2026_11_26": {
+      "rehearsals": 6,
+      "restore_seconds_median": 893.3,
+      "restore_seconds_max": 1108.9,
+      "restore_mb_per_second_median": 49.2
+    },
+    "release_backup_seconds": {
+      "dump_and_upload_median_recent": 446.5,
+      "checksum_read_back": [
+        185.6,
+        182.7,
+        189.5
+      ]
+    },
+    "end_to_end_seconds": "dump 450 + staged checksum 230 + parallel restore 900: about 26 minutes from a release point to a verified restored database",
+    "growth": "The archive grew from 30.6 GB (2026-11-18) to 47.7 GB (2026-11-28), about 1.7 GB/day, faster than the database itself; restore time has stayed at 15 min because throughput rose with parallel restore. R02's snapshot-stream copy took 1,501 s for 21.1 M rows",
+    "assessment": "Restore is rehearsed on every release point and passes. No approved RTO exists to compare against; the figures are recorded for the owner's recovery decision."
+  },
+  "cold_reads": {
+    "before": {
+      "release": "96459778 / 6e85d33b",
+      "/v1/admin/resolution/overview": "first read after restart or 15 idle minutes 13-20 s; 25 s deadline (504) during a release backup on 2026-11-29",
+      "/v1/admin/external-sources/registry": "cold 7.1 s, 8.5 s during a release backup; warm 1.8 s"
+    },
+    "root_causes": [
+      "Overview fixtures section: a recursive skip-scan over 3,939,692 mapping decisions to find each native's latest decision, 156,477 index probes and about 700,000 buffer reads, 7.7 s warm and 13.4 s cold (EXPLAIN ANALYZE, read only)",
+      "Registry aggregates: public_comparison_source() per prediction (2.5 s warm), the current-comparison lookup on the first-published index instead of product_read_report_current_idx (0.8 s) and a nested loop over the materialized results (1.7 s), all from a row estimate of 8 for 2,293 predictions",
+      "No warm-up: Redis may hold no overview after a restart, and an incomplete overview (a section past its 15 s limit with no last good value) is never cached"
+    ],
+    "optimizations": [
+      {
+        "pr": 626,
+        "change": "football.native_latest_mapping_decisions read model (migration 20261129013937, owner-defined trigger, backfill of 156,970 natives; 0 mismatches against native_identity_states.latest_decision_id after deploy); the fixtures section reads it",
+        "justification": "Removes the skip-scan; the section measured 2.8-4.2 s in production at load average 12-15 (13.4 s before)"
+      },
+      {
+        "pr": 626,
+        "change": "Registry aggregates split from the live source rows and served from the stale-while-refresh read cache (MinAge 30 s, MaxAge 15 min); overview and registry warmed 20 s after start and every 5 minutes",
+        "justification": "Registry warm p50 57 ms (1.8 s before); overview reads served from cache in 4 ms"
+      },
+      {
+        "pr": 648,
+        "change": "Aggregate cache key without paging; separate deadlines per warmed read; an incomplete warmed overview retried after 30 s",
+        "justification": "After the 66c70cd4 restart the first registry read still took 5.1 s (key mismatch) and the first overviews were incomplete for about 10 minutes"
+      },
+      {
+        "pr": 655,
+        "change": "The detached overview computation has its own 60 s deadline; viewers still wait at most 25 s",
+        "justification": "The bridge kills a Python worker when its context ends; a fresh worker's start-up plus the 15 s section limit exceeded the viewer's 25 s, so every warm-up after a restart killed its worker and its late sections' last good values"
+      }
+    ],
+    "after_626_ms": {
+      "release": "66c70cd4",
+      "/v1/admin/resolution/overview": {
+        "cached": 4.5,
+        "recompute_under_load": 15302,
+        "note": "The timing burst (40 overview reads, each starting 7 sections) saturated the 7-worker section pool; incomplete results were not cached until one computation completed"
+      },
+      "/v1/admin/external-sources/registry": {
+        "first": 5069.6,
+        "warm_p50": 57.2,
+        "warm_max": 68.6,
+        "concurrent4_max": 129.4
+      },
+      "/v1/external-predictions?page_size=100": {
+        "first": 3263.8,
+        "warm_p50": 3684.0,
+        "concurrent4_max": 4179.0
+      }
+    },
+    "coordination": "R08_ID replaces the fixtures section's latest-decision status with native_identity_states' effective state; native_latest_mapping_decisions stays a literal latest-decision read model",
+    "after_648_655_ms": {
+      "release_04fa17dd": {
+        "restart": "2026-11-29T12:50:38Z",
+        "/v1/admin/resolution/overview": {
+          "first_read_5_min_after_restart": 48.8
+        },
+        "/v1/admin/external-sources/registry": {
+          "read_while_aggregates_refresh": [
+            5133.8,
+            1171.0
+          ],
+          "warm": [
+            213.2,
+            486.3
+          ]
+        }
+      },
+      "release_eba65d89": {
+        "restart": "2026-11-29T13:15:18Z",
+        "load_average": "14-17",
+        "/v1/admin/external-sources/registry": {
+          "first_read_2_min_after_restart": 1065.5,
+          "warm_p50": 107.7,
+          "warm_max": 191.6,
+          "concurrent4_max": 290.6
+        },
+        "/v1/admin/resolution/overview": {
+          "2_to_4_min_after_restart": {
+            "first": 15196.4,
+            "warm_p50": 21032.8,
+            "warm_max": 25695.2,
+            "statuses": [
+              200,
+              504
+            ]
+          },
+          "first_complete_cached": "2026-11-29T13:19:59Z",
+          "after_cached": [
+            32.1,
+            8.6,
+            2.9
+          ]
+        },
+        "/v1/external-predictions?page_size=100": {
+          "first": 4386.1,
+          "warm_p50": 4193.2,
+          "warm_max": 6546.9
+        }
+      }
+    },
+    "residual": [
+      "After an API restart the overview is cached only once a complete computation exists. The retained-file 'missing' section's first in-service run took about 56 s (warm-up 13:15:41, last good 13:16:37; 2-3 s standalone), and last good values are kept per Python worker process. A viewer in the first few minutes after a restart can therefore still wait 15-25 s. Follow-up: keep section last good values across worker processes (or a maintained read model for the missing-files counts)",
+      "/v1/external-predictions?page_size=100 stays at 3-4.4 s (R00 18.9 s); not changed here",
+      "shared_buffers 128 MB and work_mem 4 MB need an owner-sized memory budget (see buffer_and_temp_pressure)",
+      "product_competitions holds about 2.5 GB of dead TOAST; reclaiming it needs a maintenance window (VACUUM FULL or rewrite)"
+    ],
+    "r00_comparison": {
+      "/v1/admin/resolution/overview": "R00-F08 p50 15.2 s / p95 25.0 s -> cached 3-49 ms, including idle periods (5-minute refresh) and after the first complete computation following a restart",
+      "/v1/admin/external-sources/registry": "R00-F08 p50 10.5 s / p95 12.4 s -> 1.07 s first read after restart, 108 ms warm p50",
+      "/v1/external-predictions?page_size=100": "R00-F08 p50 18.9 s / p95 20.1 s -> 4.2 s warm p50 under load average 14-17"
+    }
+  },
+  "exit_evidence": {
+    "live_latency_and_progress_under_admitted_workload": "cold_reads and docs/evidence/v3-r12-admin-latency-2026-11-28.json; measured on the operating API during live sync and release work",
+    "wal_toast_restore": "wal_and_checkpoints, toast_and_bloat, restore",
+    "justified_optimization": "cold_reads.optimizations (#593, #606, #607, #626, #648, #655), each with its measured cause and effect"
+  }
+}
