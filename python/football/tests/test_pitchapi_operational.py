@@ -224,3 +224,19 @@ def test_transport_retries_rate_limit_and_honors_retry_after(
     assert result.content_type == "application/json"
     assert calls == 2
     assert delays == [0.25]
+
+
+def test_canceled_spelling_maps_and_an_unknown_status_is_left_out_not_fatal() -> None:
+    # Observed 2026-11-28: PitchAPI sent "canceled"; one row aborted every listing.
+    payload = listing(status="canceled", home_score=None)
+    data = payload["data"]
+    assert isinstance(data, dict)
+    matches = data["matches"]
+    assert isinstance(matches, list)
+    matches.append({**matches[0], "id": "m_Unk001", "status": "delayed"})
+    rows = normalize_pitchapi_matches(
+        PitchApiClient("secret", transport=StubTransport(payload)).matches_by_date(
+            date(2026, 10, 9)
+        )
+    )
+    assert [(row.provider_match_id, row.status) for row in rows] == [("m_B8x2K9", "CANCELLED")]
