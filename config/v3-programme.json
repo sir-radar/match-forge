@@ -632,7 +632,13 @@
       ],
       "deliverable": "Read-only disagreement check",
       "exit_evidence": "Paired horizon and basis, unchanged independent distributions, no silent correction",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-m06-family-disagreement-2026-11-29.json"
+      ],
+      "verification": [
+        "python/football/tests/test_v3_family_disagreement.py"
+      ]
     },
     {
       "id": "M07",
