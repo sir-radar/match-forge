@@ -174,7 +174,9 @@ def _feed(rows: list[tuple[str, str, str, datetime, int, int]], *, other: bool =
     if other:
         # A competition MatchForge does not hold: it must never become a review case.
         body += "ZA÷ELSEWHERE: Other Cup¬ZEE÷OthCup01¬ZB÷998¬ZL÷/elsewhere/other-cup/¬~"
-        body += "AA÷Other001¬AD÷1795273200¬AB÷3¬AC÷3¬AE÷Unknown One¬AF÷Unknown Two"
+        # Dated with the feed's newest match: a fixed date ages out of the recovery window.
+        kickoff = int(max(row[3] for row in rows).timestamp())
+        body += f"AA÷Other001¬AD÷{kickoff}¬AB÷3¬AC÷3¬AE÷Unknown One¬AF÷Unknown Two"
         body += "¬PX÷u1¬PY÷u2¬AG÷1¬AH÷1¬AT÷1¬AU÷1¬~"
     return header + body
 
