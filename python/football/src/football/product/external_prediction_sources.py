@@ -554,7 +554,7 @@ def _published_date(label: str, *, archive: bool = False) -> date:
 
 
 def _pick_table_date(cells: list[str], *, supertips: bool) -> str | None:
-    if supertips and len(cells) == 4 and cells[2:] == ["Predictions", "Odds"]:
+    if supertips and cells[2:] in (["Predictions"], ["Predictions", "Odds"]):
         return cells[1].removesuffix(" Free Super Tips")
     if not supertips and len(cells) == 3 and cells[1:] == ["Game", "Pickz"]:
         return cells[0]

@@ -473,6 +473,19 @@ def test_transport_failure_with_valid_source_fallback_is_operational_partial() -
             "TOTAL_GOALS",
             "TOTAL_OVER_2_5",
         ),
+        (
+            "freesupertips_eu",
+            "https://freesupertips.eu/next-days-predictions/",
+            """
+            <table><tr><th></th><th>29 Sep 26 Free Super Tips</th><th>Predictions</th></tr>
+            <tr><td></td><td>Other – Fixture</td><td>1</td></tr></table>
+            <table><tr><th></th><th>30 Sep 26 Free Super Tips</th><th>Predictions</th></tr>
+            <tr><td></td><td>Home – Away</td><td>BTTS Yes</td></tr></table>
+        """,
+            "BTTS Yes",
+            "BTTS",
+            "BTTS_YES",
+        ),
     ],
 )
 def test_new_source_extracts_dated_pick_and_preserves_original_text(
