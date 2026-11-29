@@ -103,11 +103,13 @@ In-play fixture rows add `score_availability`: status `LIVE`, `HALF_TIME`,
 `SUSPENDED` or `INTERRUPTED`, between kickoff and four hours after it (the
 window in which `lifecycle_state` is `LIVE` or, for a paused match,
 `AWAITING_RESULT`). `AVAILABLE` means a verified score is held, 0–0 included.
-The other codes explain a missing score: `IDENTITY_REVIEW_REQUIRED`,
-`SOURCE_NOT_COVERED`, `AWAITING_PROVIDER_UPDATE` and
-`SOURCE_FRESHNESS_UNKNOWN`. Show the explanation instead of a generic "Score
-unavailable"; never show a score the API did not send. After that window the
-lifecycle state and `recovery_blocker` explain a missing result instead.
+When a live score is missing, show FRO (Final result only) in the fixture
+row and Live Match tab. This covers `SOURCE_NOT_COVERED`,
+`AWAITING_PROVIDER_UPDATE`, `SOURCE_FRESHNESS_UNKNOWN` and older in-play
+fixtures without a score diagnosis. Show the review message for
+`IDENTITY_REVIEW_REQUIRED`. After the in-play window, the lifecycle state and
+`recovery_blocker` explain a missing result. Display numeric scores only when
+the API sends both values.
 
 `GET /v1/fixtures/{fixture_id}/context` serves `home_form` and `away_form` from
 the `form.default_window` of `form-policy-v1`: the last 5 official results,
