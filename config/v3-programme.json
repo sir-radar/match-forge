@@ -569,7 +569,13 @@
       ],
       "deliverable": "Independent outcome candidates",
       "exit_evidence": "Complete normalized 1X2 and declared cold-start/native readiness, synthetic or authorized fitting",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-m04-outcome-candidate-2026-11-29.json"
+      ],
+      "verification": [
+        "python/football/tests/test_v3_outcome_candidate.py"
+      ]
     },
     {
       "id": "M05",
