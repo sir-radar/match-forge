@@ -135,3 +135,4 @@ feature tests/integration/test_v3_science_session.py
 critical tests/integration/test_migration_20261129010950.py
 critical tests/integration/test_migration_20261129012729.py
 critical tests/integration/test_migration_20261129013937.py
+identity tests/integration/test_v3_effective_resolution_cases.py

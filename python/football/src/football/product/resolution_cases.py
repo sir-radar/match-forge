@@ -118,6 +118,30 @@ NATIVE_LATEST = """latest AS (
     WHERE (%(provider)s='' OR provider_code=%(provider)s)
 )"""
 
+# V3 R08_ID: each native's effective identity state decides whether it is
+# contradicted. The latest decision is shown, except while a contradiction is
+# open (a later review never hides it) or after reconciliation closed it. Only
+# CONTRADICTED states reach the decision table, so the read stays as narrow as
+# the latest-decision read model it builds on.
+NATIVE_EFFECTIVE = """latest AS (
+    SELECT l.provider_code,l.provider_match_id,
+           CASE WHEN s.state='RECONCILED' THEN 'RESOLVED'
+                ELSE coalesce(e.disposition,l.disposition) END AS disposition,
+           coalesce(e.reason,l.reason) AS reason,
+           CASE WHEN e.decision_id IS NULL THEN l.candidate_fixture_id
+                ELSE e.candidate_fixture_id END AS candidate_fixture_id,
+           coalesce(e.source_snapshot_id,l.source_snapshot_id) AS source_snapshot_id,
+           coalesce(e.decision_id,l.decision_id) AS decision_id,
+           coalesce(e.observed_at,l.observed_at) AS observed_at
+    FROM football.native_latest_mapping_decisions l
+    LEFT JOIN football.native_identity_states s
+      ON s.provider_code=l.provider_code AND s.provider_match_id=l.provider_match_id
+    LEFT JOIN football.product_provider_mapping_decisions e
+      ON s.state='CONTRADICTED' AND e.decision_id=s.open_contradiction_id
+     AND e.decision_id<>l.decision_id
+    WHERE (%(provider)s='' OR l.provider_code=%(provider)s)
+)"""
+
 # Schemas before the read model: advance by native key using the match index and
 # return its latest decision in that same probe.
 LATEST_BY_SKIP_SCAN = """latest AS (
@@ -246,9 +270,19 @@ def native_latest_ready(connection: Connection[Any]) -> bool:
     return bool(row and row[0])
 
 
+def native_state_ready(connection: Connection[Any]) -> bool:
+    row = connection.execute(
+        "SELECT to_regclass('football.native_identity_states') IS NOT NULL"
+    ).fetchone()
+    return bool(row and row[0])
+
+
 def fixture_cases(connection: Connection[Any]) -> str:
     discovery = FIXTURE_DISCOVERY_CASES if fixture_discovery_ready(connection) else ""
-    latest = NATIVE_LATEST if native_latest_ready(connection) else LATEST_BY_SKIP_SCAN
+    if not native_latest_ready(connection):
+        latest = LATEST_BY_SKIP_SCAN
+    else:
+        latest = NATIVE_EFFECTIVE if native_state_ready(connection) else NATIVE_LATEST
     return FIXTURE_CASES.replace("{latest_cte}", latest).replace("{discovery_cases}", discovery)
 
 
@@ -533,16 +567,32 @@ def fixture_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
     ).fetchone()
     if row is None:
         raise case_not_found("fixture identity case not found")
+    state = (
+        connection.execute(
+            """SELECT s.state,to_jsonb(d) FROM football.native_identity_states s
+               JOIN football.product_provider_mapping_decisions d
+                 ON d.decision_id=s.effective_decision_id
+               WHERE s.provider_code=%s AND s.provider_match_id=%s""",
+            (provider, identifier),
+        ).fetchone()
+        if native_state_ready(connection)
+        else None
+    )
     observation = connection.execute(
         """SELECT to_jsonb(o) FROM football.product_provider_fixture_observations o
            WHERE provider_code=%s AND provider_match_id=%s AND observed_at<=transaction_timestamp()
            ORDER BY observed_at DESC,observation_id DESC LIMIT 1""",
         (provider, identifier),
     ).fetchone()
+    # The effective decision governs (V3 R08_ID); the latest one is kept for context.
+    effective = state[1] if state else row[0]
+    status = "RESOLVED" if state and state[0] == "RECONCILED" else effective["disposition"]
     return {
         "case_key": key,
-        "status": row[0]["disposition"],
-        "decision": row[0],
+        "status": status,
+        "identity_state": state[0] if state else None,
+        "decision": effective,
+        "latest_decision": row[0],
         "observation": observation[0] if observation else None,
         "proposed_action": "Review native IDs and fixture context before choosing a target.",
     }
