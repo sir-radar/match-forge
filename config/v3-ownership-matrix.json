@@ -1074,6 +1074,7 @@
       "writer": "matchforge_owner"
     },
     "science_evaluation_reservations": {
+      "direct_writes": false,
       "domain": "operations",
       "kind": "evidence",
       "writer": "routine"

@@ -382,6 +382,7 @@ def test_grants_rederive_runtime_writes_from_the_matrix(provisioned: dict[str, s
 
 POST_G1_TABLES = {
     "science_access_boundaries": set(),
+    "science_evaluation_reservations": set(),
     "native_identity_states": set(),
     "native_latest_mapping_decisions": set(),
     "product_fixture_effects": set(),
