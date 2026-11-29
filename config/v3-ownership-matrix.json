@@ -1073,6 +1073,11 @@
       "kind": "evidence",
       "writer": "matchforge_owner"
     },
+    "science_evaluation_reservations": {
+      "domain": "operations",
+      "kind": "evidence",
+      "writer": "routine"
+    },
     "season_observations": {
       "domain": "evidence",
       "kind": "evidence",

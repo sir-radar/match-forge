@@ -751,7 +751,13 @@
       ],
       "deliverable": "Protected scientific admission readiness",
       "exit_evidence": "Actual role isolation, immutable manifest, non-repeatable reservation, explicit authority and unchanged applicable protocol",
-      "status": "NOT_STARTED"
+      "status": "IN_PROGRESS",
+      "evidence": [
+        "docs/evidence/v3-m10-pre-admission-readiness-2026-11-29.json"
+      ],
+      "verification": [
+        "tests/integration/test_migration_20261129071048.py"
+      ]
     },
     {
       "id": "M10",
