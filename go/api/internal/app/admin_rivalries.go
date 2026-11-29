@@ -414,7 +414,8 @@ func changeRivalryInTx(ctx context.Context, tx pgx.Tx, id string, input rivalryA
 	}
 	var before json.RawMessage
 	var status string
-	err := tx.QueryRow(ctx, `SELECT to_jsonb(d),review_status FROM football.rivalry_definitions d WHERE rivalry_id=$1 FOR UPDATE`, id).Scan(&before, &status)
+	// The worker owns the rivalry registry (V3 R13); Admin writes through owner routines.
+	err := tx.QueryRow(ctx, `SELECT * FROM football.rivalry_admin_lock($1)`, id).Scan(&before, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errProductNotFound
 	}
@@ -427,8 +428,7 @@ func changeRivalryInTx(ctx context.Context, tx pgx.Tx, id string, input rivalryA
 	if err := applyRivalryChange(ctx, tx, id, input, transition.to); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO football.rivalry_events (subject_type,subject_id,action,actor,reason,before,after)
-		SELECT 'RIVALRY',$1,$2,$3,$4,$5,to_jsonb(d) FROM football.rivalry_definitions d WHERE rivalry_id=$1`,
+	_, err = tx.Exec(ctx, `SELECT football.rivalry_admin_record_change($1,$2,$3,$4,$5)`,
 		id, strings.ToUpper(input.Action), rivalryAdminActor, input.Reason, before)
 	return err
 }
@@ -444,9 +444,7 @@ func applyRivalryChange(ctx context.Context, tx pgx.Tx, id string, input rivalry
 			return err
 		}
 	}
-	_, err := tx.Exec(ctx, `UPDATE football.rivalry_definitions SET
-		review_status=COALESCE(NULLIF($2,''),review_status),reviewed_by=$3,reviewed_at=clock_timestamp(),
-		review_hint=NULL,revision=revision+1,updated_at=clock_timestamp() WHERE rivalry_id=$1`, id, status, rivalryAdminActor)
+	_, err := tx.Exec(ctx, `SELECT football.rivalry_admin_review($1,$2,$3)`, id, status, rivalryAdminActor)
 	return err
 }
 
@@ -457,7 +455,7 @@ func addRivalryReference(ctx context.Context, tx pgx.Tx, id, raw string) error {
 	}
 	reference := map[string]string{"kind": "ADMIN_REFERENCE", "url": link.String(), "retrieved_at": time.Now().UTC().Format("2006-01-02")}
 	encoded, _ := json.Marshal([]map[string]string{reference})
-	_, err = tx.Exec(ctx, `UPDATE football.rivalry_definitions SET source_references=source_references||$2::jsonb WHERE rivalry_id=$1`, id, encoded)
+	_, err = tx.Exec(ctx, `SELECT football.rivalry_admin_add_references($1,$2)`, id, encoded)
 	return err
 }
 
@@ -472,19 +470,7 @@ func updateRivalryFields(ctx context.Context, tx pgx.Tx, id string, changes riva
 	if changes.CompetitionScope != nil {
 		scope = changes.CompetitionScope
 	}
-	_, err := tx.Exec(ctx, `UPDATE football.rivalry_definitions SET
-		name=COALESCE($2,name),
-		-- A corrected type sets the badge and scope unless a label is given.
-		display_kind=COALESCE($3,CASE WHEN $4::text[] IS NULL THEN display_kind
-			WHEN $4::text[] && ARRAY['SAME_CITY','REGIONAL'] THEN 'DERBY' ELSE 'RIVALRY' END),
-		geographic_scope=CASE WHEN $4::text[] IS NULL OR geographic_scope='INTERNATIONAL' THEN geographic_scope
-			WHEN 'SAME_CITY'=ANY($4::text[]) THEN 'CITY' WHEN 'REGIONAL'=ANY($4::text[]) THEN 'REGION'
-			ELSE 'NATIONAL' END,
-		rivalry_types=COALESCE($4::text[],rivalry_types),competition_scope=COALESCE($5::text[],competition_scope),
-		valid_from=COALESCE($6::date,valid_from),
-		valid_to=CASE WHEN $8 THEN NULL ELSE COALESCE($7::date,valid_to) END,
-		summary=COALESCE($9,summary),notes=COALESCE($10,notes)
-		WHERE rivalry_id=$1`, id, changes.Name, changes.Kind, types, scope,
+	_, err := tx.Exec(ctx, `SELECT football.rivalry_admin_update_fields($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, id, changes.Name, changes.Kind, types, scope,
 		changes.ValidFrom, changes.ValidTo, changes.ClearValidTo, changes.Summary, changes.Notes)
 	return err
 }
@@ -537,18 +523,7 @@ func (store *PostgresProductStore) changeRivalryBinding(ctx context.Context, inp
 	if !rivalryClubPattern.MatchString(input.ClubKey) || !canonicalIDPattern.MatchString(input.TeamID) {
 		return fmt.Errorf("%w: club_key or team_id is malformed", errRivalryRequest)
 	}
-	statement, ok := map[string]string{
-		"bind": `INSERT INTO football.rivalry_team_bindings (club_key,team_id,status,method,evidence,decided_by)
-			VALUES ($1,$2,'ACTIVE','ADMIN',jsonb_build_object('reason',$3::text),$4)
-			ON CONFLICT (club_key,team_id) DO UPDATE SET status='ACTIVE',method='ADMIN',
-			evidence=EXCLUDED.evidence,decided_by=EXCLUDED.decided_by,decided_at=clock_timestamp()`,
-		"reject": `INSERT INTO football.rivalry_team_bindings (club_key,team_id,status,method,evidence,decided_by)
-			VALUES ($1,$2,'REJECTED','ADMIN',jsonb_build_object('reason',$3::text),$4)
-			ON CONFLICT (club_key,team_id) DO UPDATE SET status='REJECTED',method='ADMIN',
-			evidence=EXCLUDED.evidence,decided_by=EXCLUDED.decided_by,decided_at=clock_timestamp()`,
-		"release": `DELETE FROM football.rivalry_team_bindings WHERE club_key=$1 AND team_id=$2`,
-	}[input.Action]
-	if !ok {
+	if input.Action != "bind" && input.Action != "reject" && input.Action != "release" {
 		return fmt.Errorf("%w: action must be bind, reject or release", errRivalryRequest)
 	}
 	tx, err := store.pool.Begin(ctx)
@@ -556,26 +531,16 @@ func (store *PostgresProductStore) changeRivalryBinding(ctx context.Context, inp
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	args := []any{input.ClubKey, input.TeamID}
-	if input.Action != "release" {
-		args = append(args, input.Reason, rivalryAdminActor)
-	}
-	tag, err := tx.Exec(ctx, statement, args...)
-	if err != nil {
+	// The worker owns the rivalry registry (V3 R13). The routine changes the binding,
+	// clears the team's suggestions and records the event, so a decided team is not
+	// suggested again; the next maintenance pass agrees.
+	var affected int64
+	if err = tx.QueryRow(ctx, `SELECT football.rivalry_admin_decide_binding($1,$2,$3,$4,$5)`,
+		input.Action, input.ClubKey, input.TeamID, input.Reason, rivalryAdminActor).Scan(&affected); err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
+	if affected == 0 {
 		return errProductNotFound
-	}
-	// A decided team is not suggested again; the next maintenance pass agrees.
-	if _, err = tx.Exec(ctx, `DELETE FROM football.rivalry_link_suggestions WHERE team_id=$1`, input.TeamID); err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO football.rivalry_events (subject_type,subject_id,action,actor,reason,after)
-		VALUES ('BINDING',$1,$2,$3,$4,jsonb_build_object('action',$5::text))`,
-		input.ClubKey+"|"+input.TeamID, strings.ToUpper(input.Action), rivalryAdminActor, input.Reason, input.Action)
-	if err != nil {
-		return err
 	}
 	return tx.Commit(ctx)
 }

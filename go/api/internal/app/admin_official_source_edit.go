@@ -829,9 +829,8 @@ func officialRecordedState(ctx context.Context, db officialQuerier, publisher, s
 func writeOfficialEdit(ctx context.Context, transaction pgx.Tx, publisher, scope string, current officialCurrent, next officialSourceState, plan officialEditPlan, actor, note string) error {
 	if officialChanged(plan.Changes, officialPublisherFields) {
 		website, _ := url.Parse(next.Website)
-		if _, err := transaction.Exec(ctx, `UPDATE football.official_source_publishers SET publisher_name=$2, website=$3,
-			canonical_domain=$4, region=$5, country_code=$6, terms_url=$7, ownership_evidence_urls=$8, updated_at=statement_timestamp()
-			WHERE publisher_code=$1`, publisher, next.PublisherName, next.Website, officialDomain(website), next.Region,
+		// The worker owns the registry tables (V3 R13); Admin writes through owner routines.
+		if _, err := transaction.Exec(ctx, `SELECT football.official_source_admin_edit_publisher($1,$2,$3,$4,$5,$6,$7,$8)`, publisher, next.PublisherName, next.Website, officialDomain(website), next.Region,
 			nullable(next.CountryCode), nullable(next.TermsURL), next.OwnershipEvidenceURLs); err != nil {
 			return err
 		}
@@ -878,14 +877,8 @@ func writeOfficialEdit(ctx context.Context, transaction pgx.Tx, publisher, scope
 		status, reasonCode = plan.Impact.StatusAfter, "SOURCE_REVISED"
 		reason = "Revised by Admin (revision " + strconv.Itoa(plan.NextRevision) + "). Re-inspection verifies the resource, format and mapping before acquisition."
 	}
-	if _, err := transaction.Exec(ctx, `UPDATE football.official_source_scopes SET
-		name=$3, competition_type=$4, gender=$5, age_category=$6, season_label=$7, score_basis=$8, acquisition_method=$9,
-		source_competition_code=$10, competition_id=$11::uuid, url=$12, resources=$13, evidence_urls=$14,
-		kickoff_timezone=$15, kickoff_timezone_evidence=$16::jsonb, extraction=$17::jsonb,
-		adapter=CASE WHEN $18 THEN NULL ELSE adapter END,
-		status=$19, reason_code=CASE WHEN $20='' THEN reason_code ELSE $20 END, reason=CASE WHEN $21='' THEN reason ELSE $21 END,
-		revision=revision+1, updated_at=statement_timestamp()
-		WHERE publisher_code=$1 AND scope_code=$2`,
+	if _, err := transaction.Exec(ctx, `SELECT football.official_source_admin_edit_scope(
+		$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
 		publisher, scope, next.Name, nullable(next.CompetitionType), nullable(next.Gender), nullable(next.AgeCategory),
 		nullable(next.SeasonLabel), nullable(next.ScoreBasis), nullable(next.AcquisitionMethod), nullable(next.SourceCompetitionCode),
 		nullable(next.CompetitionID), primary.URL, kinds, evidence, nullable(next.KickoffTimezone), timezoneEvidence, extraction,

@@ -1,0 +1,22 @@
+{
+  "date": "2026-11-29",
+  "phase": "M15",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Operating database after release 3d08c45c (#615, migration 20261128215037); grants re-derived with scripts/v3_roles.py evaluation-access --operating (no ownership or table change)",
+  "defect": "The evaluation role was denied only the results and settlement domains and granted SELECT on every view. Outcomes also live in core, analytics and evidence tables, and views run as their owner, so final scores were readable through 11 views and many tables. No session had used the role, so nothing was read.",
+  "before": {"readable_relations": 205},
+  "after": {
+    "readable_tables": 24,
+    "readable_views": 0,
+    "outcome_bearing_views": 0,
+    "product_fixtures_readable": false,
+    "science_routine_executable": true,
+    "science_access_boundaries": 0
+  },
+  "pre_access_isolation": "Qualified history reaches the evaluation role only through football.science_qualified_history(), which refuses every call while football.science_access_boundaries is empty; only the separate M10_PRE scientific authorization may record a boundary, and recorded boundaries are immutable",
+  "remaining_for_m15": "Budget and concurrency, crash/fencing and resource-scoped R12 receipts for scientific workloads before live workloads",
+  "verification": [
+    "tests/integration/test_v3_roles.py::test_evaluation_role_reads_only_science_and_the_boundary_checked_routine",
+    "tests/integration/test_migration_20261128215037.py"
+  ]
+}

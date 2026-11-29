@@ -431,9 +431,11 @@ def _record_review(
     config: Config | None,
     run_id: str | None,
 ) -> int | None:
+    # Admin owns the source lifecycle (V3 R13); the worker locks and changes it only
+    # through the owner routines.
     settings = connection.execute(
-        """SELECT candidate_version,lifecycle FROM football.external_source_settings
-           WHERE source_code=%s FOR UPDATE""",
+        """SELECT source_candidate_version, source_lifecycle
+           FROM football.external_source_lock(%s, false)""",
         (source.code,),
     ).fetchone()
     if settings is None:
@@ -467,22 +469,11 @@ def _adopt_detected(
 ) -> int:
     """Make a changed detected mapping the candidate. The approved revision is kept."""
     row = connection.execute(
-        """INSERT INTO football.external_source_versions
-           (source_code,version,configuration,origin,evidence)
-           SELECT %s,coalesce(max(version),0)+1,%s,'DETECTED',%s
-           FROM football.external_source_versions WHERE source_code=%s
-           RETURNING version""",
-        (code, Jsonb(config), str(evidence.get("explanation", "")), code),
+        "SELECT football.external_source_adopt_detected(%s, %s, %s)",
+        (code, Jsonb(config), str(evidence.get("explanation", ""))),
     ).fetchone()
-    if row is None:
+    if row is None or row[0] is None:
         raise ValueError("The repaired mapping was not saved")
-    connection.execute(
-        """UPDATE football.external_source_settings SET candidate_version=%s,
-           lifecycle=CASE WHEN lifecycle IN ('DRAFT','CUSTOM_ADAPTER_REQUIRED')
-                          THEN 'CONFIGURING' ELSE lifecycle END
-           WHERE source_code=%s""",
-        (row[0], code),
-    )
     evidence["adopted"] = True
     return int(row[0])
 
@@ -496,20 +487,11 @@ def _save_detected(
     if config is None:
         if "explanation" in evidence:
             connection.execute(
-                """UPDATE football.external_source_settings SET lifecycle='CUSTOM_ADAPTER_REQUIRED'
-                   WHERE source_code=%s""",
-                (code,),
+                "SELECT football.external_source_require_custom_adapter(%s)", (code,)
             )
         return None
-    connection.execute(
-        """INSERT INTO football.external_source_versions
-           (source_code,version,configuration,origin,evidence)
-           VALUES (%s,1,%s,'DETECTED',%s)""",
+    row = connection.execute(
+        "SELECT football.external_source_save_detected(%s, %s, %s)",
         (code, Jsonb(config), evidence.get("explanation", "")),
-    )
-    connection.execute(
-        """UPDATE football.external_source_settings SET candidate_version=1,lifecycle='CONFIGURING'
-           WHERE source_code=%s""",
-        (code,),
-    )
-    return 1
+    ).fetchone()
+    return int(row[0]) if row else 1

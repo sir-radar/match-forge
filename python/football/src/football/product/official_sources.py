@@ -331,12 +331,9 @@ def reconcile_catalog(connection: Connection[Any], path: Path = CATALOG_PATH) ->
     with connection.transaction():
         for source in catalog["sources"]:
             _reconcile_publisher(connection, source, summary)
-        connection.execute(
-            """UPDATE football.official_source_settings
-               SET catalog_sha256=%s, catalog_reconciled_at=statement_timestamp(),
-                   updated_at=statement_timestamp()""",
-            (digest,),
-        )
+        # Admin owns the discovery settings (V3 R13); the worker records the catalog
+        # digest through the owner routine.
+        connection.execute("SELECT football.official_source_record_catalog(%s)", (digest,))
     return summary
 
 

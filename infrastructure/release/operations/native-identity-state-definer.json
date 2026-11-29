@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-native-identity-state-definer",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify that migration 20261129010950 made the native identity state routines owner-defined so scoped runtimes can record mapping decisions.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261129010950"
+            ],
+            "depends_on": []
+        }
+    ]
+}
