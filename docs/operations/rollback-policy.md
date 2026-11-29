@@ -772,7 +772,7 @@ reads the list from the candidate it deploys, so adding an entry ships with the
 next merge and needs no new agent code or bootstrap re-pin (#441). An entry
 whose PR number differs from the merged PR, or an invalid list, blocks the
 release. Entries: PR #451 (`8dc1d354`), PR #453 (`a9c607d6`), PR #449
-(`e3108fb5`) and PR #473 (`6f3269b3`).
+(`e3108fb5`), PR #473 (`6f3269b3`) and PR #632 (`81a14f9b`).
 
 Declare `AUTOMATIC` for a handler that expressly permits automatic execution.
 Declare `APPROVAL_REQUIRED` for separately authorized writes and `MANUAL` when an
