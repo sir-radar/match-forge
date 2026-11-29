@@ -87,6 +87,7 @@ def test_a_later_admission_review_never_hides_an_open_contradiction(
                VALUES (%s,%s,'m1',%s,'CLOSED','test_rule_v1',%s)""",
             (sha256_json(evidence), PROVIDER, contradiction, Jsonb(evidence)),
         )
+        c.commit()
         assert _status(c, "m1") == "REVIEW_REQUIRED"
         _decide(c, snapshot, "m3", "CONTRADICTORY", CONTRADICTION, 5)
         m3 = c.execute(
@@ -102,5 +103,6 @@ def test_a_later_admission_review_never_hides_an_open_contradiction(
                VALUES (%s,%s,'m3',%s,'CLOSED','test_rule_v1',%s)""",
             (sha256_json(evidence), PROVIDER, m3[0], Jsonb(evidence)),
         )
+        c.commit()
         assert _status(c, "m3") == "RESOLVED"
         assert resolution_cases.fixture_detail(c, f"fixture:{PROVIDER}:m3")["status"] == "RESOLVED"
