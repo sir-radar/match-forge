@@ -1,0 +1,49 @@
+{
+  "date": "2026-11-29",
+  "phase": "R09_STATS",
+  "step": "1 of 5: retained Football-Data.co.uk statistics as typed observations",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "authority": "docs/evidence/owner-decision-continuous-statistics-recovery-2026-11-29.json",
+  "change": {
+    "migration": "infrastructure/migrations/20261129022904_fixture_statistic_observations.sql",
+    "table": "football.fixture_statistic_observations (append-only typed evidence keyed on football.matches; provider definition and original fields kept; lineage to a source resource or a stored resource observation)",
+    "writer": "football.publish_fixture_statistic_observations(jsonb), owner-defined SECURITY DEFINER; known_at is read from the lineage (source_resources.acquired_at), never supplied by the caller",
+    "publisher": "python/football/src/football/product/fixture_statistics.py (python -m football.product.fixture_statistics publish-football-data)"
+  },
+  "design_decisions": {
+    "new_typed_table_not_normalized_statistics": "135,283 Football-Data-mapped matches are eligible qualified history, but only 27,784 of them have a product fixture, and product_provider_resource_observations.canonical_fixture_id references product_fixtures. Adding Football-Data rows to NORMALIZED_STATISTICS would also change which provider the feature reader (DISTINCT ON canonical_fixture_id, latest known_at) picks, which the owner decision forbids. Readers move to reconciled facts in a later step.",
+    "qualified_binding": "Active full-confidence match_provider_mappings row for the exact provider match ID the score import created, latest product_match_history_decisions row eligible (ProductIdentityTrustV1), and the row's score equal and date within one day of that history; otherwise UNBOUND, UNQUALIFIED or BINDING_MISMATCH and nothing is published",
+    "missing_versus_zero": "A blank field publishes no row; a half-missing pair (PARTIAL) and an invalid value (MALFORMED) publish nothing for that metric only; 0 is published as 0",
+    "idempotency": "Semantic hash over provider, match, metric, period, definition and values (not the carrying revision); resources are published oldest acquisition first, so a later identical download writes nothing and the first availability time is kept; a changed value is new evidence with the later known_at"
+  },
+  "dry_run_operating_read_only": {
+    "measured_at": "2026-11-29T03:20:00Z",
+    "resources": 73,
+    "resources_missing_bytes": 0,
+    "resources_checksum_mismatch": 0,
+    "rows_across_revisions": 281293,
+    "bindings": {
+      "QUALIFIED": 154441,
+      "UNQUALIFIED": 124410,
+      "UNBOUND": 2403,
+      "BINDING_MISMATCH": 39
+    },
+    "observations_offered": 320361,
+    "metrics_on_qualified_rows": {
+      "corners": {"OFFERED": 89765, "MISSING": 64676},
+      "yellow_cards": {"OFFERED": 93885, "MISSING": 60556},
+      "red_cards": {"OFFERED": 93883, "MISSING": 60556, "PARTIAL": 2},
+      "referee": {"OFFERED": 42828, "MISSING": 111613}
+    },
+    "note": "Counts are rows across retained revisions (the current season is re-downloaded); distinct observations are fewer after semantic deduplication. Unregistered retained bytes: none. Three registered resources (two CSVs and notes.txt) have no retained bytes and are not statistics resources in the selection (pending or not parsed)."
+  },
+  "not_done_here": [
+    "Operating publication runs through the durable R06 recovery job (step 3) under the deployed worker role, not by hand",
+    "Cross-provider definition reconciliation and dispositions (step 2)",
+    "UNQUALIFIED rows (124,410) stay unpublished until R07/R08_ID identity qualifies them; they are not guessed"
+  ],
+  "verification": [
+    "tests/integration/test_migration_20261129022904.py",
+    "python/football/tests/test_fixture_statistics.py"
+  ]
+}
