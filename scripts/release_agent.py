@@ -679,7 +679,8 @@ class PostgresDatabase:
         from psycopg.rows import dict_row
 
         return psycopg.connect(
-            self.environment["DATABASE_URL"],
+            self.environment.get("MATCHFORGE_RELEASE_READ_DATABASE_URL")
+            or self.environment["DATABASE_URL"],
             row_factory=dict_row,
             connect_timeout=5,
             options="-c default_transaction_read_only=on -c statement_timeout=15000",

@@ -108,6 +108,13 @@ and the full evidence stay in the protected operator release records.
 
 ## Automated releases
 
+Set `MATCHFORGE_RELEASE_READ_DATABASE_URL` in the operating release agent's
+runtime environment to use `matchforge_read` for migration inventory, the
+busy-work preflight and recovery observations. These connections are
+read-only and use `application_name=matchforge-release-agent`. Goose uses
+`MATCHFORGE_MIGRATION_DATABASE_URL`. Backup capture and restoration keep their
+existing recovery paths.
+
 `scripts/release_agent.py` releases every merge into `main` without manual
 approval, commands or restarts. A launchd job runs one cycle a minute. A file
 lock serializes cycles, and the state, append-only ledger and logs live in

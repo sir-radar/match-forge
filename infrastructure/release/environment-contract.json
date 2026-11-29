@@ -841,6 +841,19 @@
       ],
       "description": "Scoped matchforge_worker URL handed to Python workers as their DATABASE_URL. Empty keeps DATABASE_URL."
     },
+    "MATCHFORGE_RELEASE_READ_DATABASE_URL": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "release-agent"
+      ],
+      "format": "postgres_url",
+      "secret": true,
+      "forbid_substrings": [
+        "pool_max_conns"
+      ],
+      "description": "Scoped matchforge_read URL for release preflight, migration inventory and recovery observations. Empty keeps DATABASE_URL."
+    },
     "MATCHFORGE_MIGRATION_DATABASE_URL": {
       "scope": "runtime",
       "requirement": "optional",
