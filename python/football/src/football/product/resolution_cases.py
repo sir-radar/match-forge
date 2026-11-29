@@ -109,14 +109,18 @@ def identity_cases(connection: Connection[Any]) -> str:
     return MAPPING_CASES.replace("), filtered AS (", ALIGNMENT_CASES + "), filtered AS (", 1)
 
 
-# Advance by native key using the match index and return its latest decision in
-# that same probe. The status filter must still run after finding the latest row.
-# A review or contradiction is RESOLVED once the native's latest observation is bound
-# to a VERIFIED fixture, directly or through the representative of a resolved
-# duplicate, that is not quarantined: the case has no remaining action.
-FIXTURE_CASES = (
-    """
-WITH RECURSIVE latest AS (
+# Each native's latest decision, kept by a trigger in the decision's own
+# transaction (V3 R12). The snapshot sees a decision and its row together.
+NATIVE_LATEST = """latest AS (
+    SELECT provider_code,provider_match_id,disposition,reason,candidate_fixture_id,
+           source_snapshot_id,decision_id,observed_at
+    FROM football.native_latest_mapping_decisions
+    WHERE (%(provider)s='' OR provider_code=%(provider)s)
+)"""
+
+# Schemas before the read model: advance by native key using the match index and
+# return its latest decision in that same probe.
+LATEST_BY_SKIP_SCAN = """latest AS (
     (SELECT provider_code,provider_match_id,disposition,reason,candidate_fixture_id,
             source_snapshot_id,decision_id,observed_at
      FROM football.product_provider_mapping_decisions
@@ -135,7 +139,17 @@ WITH RECURSIVE latest AS (
                                     AND d.provider_match_id>latest.provider_match_id))
         ORDER BY d.provider_code,d.provider_match_id,d.observed_at DESC,d.decision_id DESC LIMIT 1
     ) next
-), native AS MATERIALIZED (
+)"""
+
+
+# {latest_cte} is one of the two above. The status filter must still run after
+# finding the latest row.
+# A review or contradiction is RESOLVED once the native's latest observation is bound
+# to a VERIFIED fixture, directly or through the representative of a resolved
+# duplicate, that is not quarantined: the case has no remaining action.
+FIXTURE_CASES = (
+    """
+WITH RECURSIVE {latest_cte}, native AS MATERIALIZED (
     -- Materialized so each native's status is computed once, not again per reference.
     SELECT 'fixture:'||provider_code||':'||provider_match_id AS case_key,'fixture' AS kind,
            provider_code AS provider,provider_match_id AS name,
@@ -225,9 +239,17 @@ def fixture_discovery_ready(connection: Connection[Any]) -> bool:
     return bool(row and row[0])
 
 
+def native_latest_ready(connection: Connection[Any]) -> bool:
+    row = connection.execute(
+        "SELECT to_regclass('football.native_latest_mapping_decisions') IS NOT NULL"
+    ).fetchone()
+    return bool(row and row[0])
+
+
 def fixture_cases(connection: Connection[Any]) -> str:
     discovery = FIXTURE_DISCOVERY_CASES if fixture_discovery_ready(connection) else ""
-    return FIXTURE_CASES.replace("{discovery_cases}", discovery)
+    latest = NATIVE_LATEST if native_latest_ready(connection) else LATEST_BY_SKIP_SCAN
+    return FIXTURE_CASES.replace("{latest_cte}", latest).replace("{discovery_cases}", discovery)
 
 
 # History rows carry light columns only; the full source record is attached to
