@@ -15,7 +15,8 @@
     "delivery": "Agents merge validated PRs (docs/evidence/owner-decision-agent-merge-2026-11-28.json); the release agent deploys",
     "group_c": "V3-A06 APPROVED_OWNER_INTERPRETATION (#575, 27 Nov 2026); no holdout access, fit or promotion authorized",
     "scientific_access": "Separate explicit authorization required at M10_PRE; not granted",
-    "model_promotion": "G3 and M16 with exact governance; not granted"
+    "model_promotion": "G3 and M16 with exact governance; not granted",
+    "identity_reconciliation": "R08_ID autonomous identity reconciliation: AUTHORIZE_AUTONOMOUS_IDENTITY_RECONCILIATION_V1, SCOPE_DUPLICATE_CAUSED_CONTRADICTIONS_V1 (ProductTeamMergeAutomationPolicyV1.1) and APPROVE_PRODUCT_TEAM_CONTINUITY_MERGE_V1; applies to all existing and future team identity conflicts without per-merge approval"
   },
   "rules": [
     "Dependencies apply to the same bounded scope and capability, not whole upstream closure.",

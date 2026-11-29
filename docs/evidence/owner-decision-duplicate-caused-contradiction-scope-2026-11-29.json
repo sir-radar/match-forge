@@ -1,0 +1,33 @@
+{
+  "decision_id": "SCOPE_DUPLICATE_CAUSED_CONTRADICTIONS_V1",
+  "recorded_at": "2026-11-29T01:00:00Z",
+  "date": "2026-11-29",
+  "decided_by": "repository owner (Claude Code session instruction, V3 programme)",
+  "source": "Owner reply in the Claude Code session, 29 November 2026: \"Proceed with Option 1 — narrow scope\", answering whether team-mapping contradictions caused by the candidate pair itself should stop holding that pair's merge.",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "depends_on": [
+    "APPROVE_PRODUCT_TEAM_MERGE_AUTOMATION_POLICY_V1",
+    "AUTHORIZE_AUTONOMOUS_IDENTITY_RECONCILIATION_V1"
+  ],
+  "amends": "ProductTeamMergeAutomationPolicyV1 (APPROVE_PRODUCT_TEAM_MERGE_AUTOMATION_POLICY_V1), exclusion 'Unresolved fixture identity' only; V1.1 is otherwise identical to V1",
+  "decision": "A contradiction caused exclusively by the candidate identity pair under reconciliation does not block that pair's automatic correction when independent verified evidence establishes that both records are the same entity. For team pairs: an open CONTRADICTORY provider-mapping decision whose only conflict is a verified team mapping to one ID of the pair against a fixture of the other ID is evidence of that duplicate and does not hold the merge.",
+  "permanent": "This is a standing rule of the R08_ID reconciliation architecture for existing and future identity conflicts, not a one-time exception.",
+  "evidence_required": "The pair must still pass every other policy rule: the census at 5 shared matches, the preview gate at 3 pairs per season, two IDs only, no earlier merge decision, a shared name word, survivor agreement, and every other exclusion. Soccerway and verified official sources are consulted first for additional evidence.",
+  "preserved": [
+    "Every unrelated contradiction, including one that also involves any third identity, still holds the pair",
+    "Competition, season and team category boundaries (women's, youth, reserve) never merge across",
+    "Historical records, forecasts, settlements and provider mappings are kept; corrections only append decisions",
+    "Batches with a verified release backup, the before/after checks and reverse-and-stop on failure"
+  ],
+  "census_at_decision": {
+    "duplicate_team_pairs": 225,
+    "contradictions_explained": 2910,
+    "pairs_in_multi_id_groups": 52
+  },
+  "policy_version": "ProductTeamMergeAutomationPolicyV1.1",
+  "also_given": {
+    "where": "The owner's main V3 session on 2026-11-29, relayed to this session",
+    "quote": "Proceed with Option 1. I authorize the narrowly scoped team-merge policy change. Contradictions caused exclusively by the candidate duplicate team pair must not prevent its automatic merge when independent, verified evidence establishes that both records represent the same team. Automatically investigate and reconcile all 225 candidate team pairs and their associated 2,910 contradictions. Prioritize Soccerway and verified official sources. Preserve evidence thresholds, team category boundaries, survivor validation, verified backups, historical integrity and automatic reversal safeguards. Never merge genuinely distinct teams or suppress unrelated contradictions. Implement this as a permanent architectural policy for existing and future conflicts. Record this owner decision in the relevant governance documents so subsequent agents do not request the same authorization again."
+  },
+  "standing": "Recorded so later agents apply V1.1 without asking for this authorization again."
+}

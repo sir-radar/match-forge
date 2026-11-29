@@ -165,7 +165,11 @@ A worker may apply a merge without a per-merge decision only when every rule hol
    pair is never merged again automatically.
 5. **Names.** The normalized names share at least one word apart from generic
    words such as "FC" or "Club". This only adds a hold: a shared name never
-   qualifies a pair on its own.
+   qualifies a pair on its own. Since 29 November 2026
+   ([decision](../evidence/owner-decision-team-continuity-merge-2026-11-29.json))
+   name similarity is supporting evidence only. It is recorded, never required,
+   and no longer holds a pair, so renaming, abbreviations, translations and
+   aliases are accommodated.
 
 #### Exclusions
 
@@ -173,7 +177,13 @@ Any one of these holds the pair for review:
 
 - **Unresolved fixture identity.** A paired fixture, or an upcoming fixture of
   either ID, is `PROVISIONAL` or has an open `REVIEW_REQUIRED` or `CONTRADICTORY`
-  provider-mapping decision.
+  provider-mapping decision. Since 29 November 2026
+  ([decision](../evidence/owner-decision-duplicate-caused-contradiction-scope-2026-11-29.json)),
+  this exclusion does not count a `CONTRADICTORY` decision whose only conflict is
+  a verified team mapping to one ID of the pair against a fixture of the other ID.
+  That contradiction is evidence of the duplicate. Every other rule still applies.
+  The amended policy is `ProductTeamMergeAutomationPolicyV1.1`; it is otherwise
+  identical to V1, and agents apply it without asking for this authorization again.
 - **Missing eligible results.**
   - A paired match has no eligible history copy.
   - A finished paired fixture has no score.
@@ -225,6 +235,39 @@ or if every check abstains, the pair is held. There is no UUID tie-break.
 Every automatic decision records the policy version and evidence digest in its
 `approval_reference`. Candidates outside these rules stay in the Resolution Center
 for review.
+
+### Continuity contract: `ProductTeamContinuityMergeV1`
+
+The owner approved this contract on 29 November 2026, alongside
+`ProductTeamMergeAutomationPolicyV1.1`
+([decision](../evidence/owner-decision-team-continuity-merge-2026-11-29.json)).
+It covers one club recorded under two IDs over consecutive periods. Those IDs
+share no stored match, so the shared-match gate cannot see them. A pair merges
+automatically only when every rule holds:
+
+1. **Two IDs, in sequence.** The histories (eligible history and serving
+   fixtures) never overlap in time, the IDs never meet and never play on the same
+   day, and neither ID is in another candidate pair.
+2. **Boundary.** The last 3 matches of the earlier ID and the first 3 of the
+   later share a competition, in the same or consecutive seasons.
+3. **Provider continuity.** One provider's single team ID is mapped to one side.
+   Its observed matches align with at least 5 verified fixtures of the other side
+   on kickoff (within 15 minutes), orientation and opponent. No other canonical
+   team claims those fixtures.
+4. **Independent corroboration.** A second source family confirms the same
+   alignment across the boundary, Soccerway or a verified official source first.
+   Soccerway and Flashscore are one family. One provider alone never suffices.
+5. **Category.** Women's, youth and reserve markers agree. Competition and season
+   boundaries are never crossed.
+6. **V1.1 rules.** Every exclusion, the survivor checks, the batches with a
+   verified backup, the before and after checks and automatic reversal apply.
+   The later ID survives only when it holds every verified upcoming fixture.
+
+A pair that fails any rule, including interleaved and same-day pairs, stays an
+explicit exception with its reason. Reconciliation acquires more evidence and
+retries. It never forces a merge where identity is uncertain or where the
+evidence shows two distinct teams. Both contracts apply to every existing and
+future team identity conflict, without per-merge approval.
 
 ### Owner decisions
 
