@@ -383,6 +383,7 @@ def test_grants_rederive_runtime_writes_from_the_matrix(provisioned: dict[str, s
 POST_G1_TABLES = {
     "science_access_boundaries": set(),
     "native_identity_states": set(),
+    "native_latest_mapping_decisions": set(),
     "product_fixture_effects": set(),
     "runtime_model_scopes": {"matchforge_worker"},
     "identity_reconciliation_outcomes": {"matchforge_worker"},
