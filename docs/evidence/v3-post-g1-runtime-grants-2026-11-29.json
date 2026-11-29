@@ -1,0 +1,63 @@
+{
+  "date": "2026-11-29",
+  "phase": "G1 follow-up to R13",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "prs": [638, 647],
+  "release": "r20261129T072845-66c70cd4 (includes #638 merge 095c19fe; migrations 20261129013937, 20261129022904, 20261129071415 applied; DEPLOYED 08:23:13Z; health, readiness, running commit and release ID verified 08:23:36Z). #647 (e92e9ebd) changes only the matrix and a test; the grants below were applied from it.",
+  "audit": {
+    "method": "Read-only, as the bootstrap login: has_table_privilege(INSERT, UPDATE, DELETE) for matchforge_api and matchforge_worker on every matrix table, compared with scripts.v3_roles.writers(entry). Now `scripts/v3_roles.py grants-check --operating`.",
+    "tables_in_matrix": 196,
+    "drift_before": "Only the five post-G1 tables, and neither runtime held any write on them. After #638 deployed, a sixth table, native_latest_mapping_decisions (R12, migration 20261129013937), showed drift because the matrix would grant both runtimes."
+  },
+  "reconciliation": {
+    "science_access_boundaries": {
+      "written_by": "Only the separate M10_PRE scientific authorization (M15 pre-access isolation); no runtime code writes it; 0 rows",
+      "matrix": "writer matchforge_owner (was matchforge_worker)",
+      "operating_grant": "none; unchanged"
+    },
+    "native_identity_states": {
+      "written_by": "SECURITY DEFINER refresh_native_identity_state(_trigger) on mapping decisions and reconciliation outcomes (migration 20261129010950)",
+      "matrix": "writer routine, direct_writes false",
+      "operating_grant": "none; unchanged"
+    },
+    "product_fixture_effects": {
+      "written_by": "SECURITY DEFINER journal_product_fixture_effect trigger on product_fixtures (migration 20261128091304)",
+      "matrix": "writer routine, direct_writes false",
+      "operating_grant": "none; unchanged"
+    },
+    "native_latest_mapping_decisions": {
+      "written_by": "SECURITY DEFINER record_native_latest_mapping_decision trigger on mapping decisions (migration 20261129013937)",
+      "matrix": "writer routine, direct_writes false (#647)",
+      "operating_grant": "none; unchanged"
+    },
+    "runtime_model_scopes": {
+      "written_by": "Worker package PostgresModelScopes.register, sibling of runtime_model_registrations (worker-written); immutable by trigger",
+      "matrix": "writer matchforge_worker; unchanged",
+      "operating_grant": "matchforge_worker INSERT, UPDATE, DELETE added"
+    },
+    "identity_reconciliation_outcomes": {
+      "written_by": "Worker-side R08_ID reconciliation (no runtime writer deployed yet; 0 rows); append-only by trigger, and its state refresh runs as definer",
+      "matrix": "writer matchforge_worker; unchanged",
+      "operating_grant": "matchforge_worker INSERT, UPDATE, DELETE added"
+    }
+  },
+  "operating_grants": {
+    "applied_at": "2026-11-29T08:26:59Z",
+    "procedure": "`scripts/v3_roles.py grants --operating` from merged main e92e9ebd: the full re-derive of every matrix table (REVOKE then GRANT per table, 392 statements) in one transaction as the bootstrap login with lock_timeout 5s",
+    "grants_check_before": {
+      "identity_reconciliation_outcomes": {"grant:matchforge_worker": ["INSERT", "UPDATE", "DELETE"]},
+      "runtime_model_scopes": {"grant:matchforge_worker": ["INSERT", "UPDATE", "DELETE"]}
+    },
+    "grants_check_after": {},
+    "science_boundary": "No runtime holds INSERT, UPDATE or DELETE on science_access_boundaries; recording a boundary stays with the M10_PRE authorization"
+  },
+  "runtime_after_change": "08:26:59–08:37:32Z: 0 permission-denied lines in the operating Postgres log; at 08:37Z matchforge-api held 13 and matchforge-worker 9 sessions. No provider sync run started in that window, so no new provider write path was exercised.",
+  "tooling": {
+    "writers()": "Returns no runtime for writer matchforge_owner or for a routine table with direct_writes false; provisioning and `grants` then only revoke",
+    "grants-check": "Read-only; prints per-table grant/revoke drift and exits 1 on any. Run it before `grants --operating`."
+  },
+  "verification": [
+    "tests/test_v3_ownership_matrix.py (4 passed)",
+    "tests/integration/test_v3_roles.py through the disposable-database harness (10 passed, on #638 and again on #647)"
+  ]
+}
