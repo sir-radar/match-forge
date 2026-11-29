@@ -181,9 +181,10 @@ def test_historical_recovery_outcome_does_not_change_current_acquisition(
         ).fetchone() == (True, "RECOVERY_FIXTURES_MISSING")
 
 
-def test_fotmob_daily_sync_defers_unresolved_history_identity_conflict(
+def test_fotmob_final_commits_while_history_identity_conflict_is_held_once(
     recovery_connection: psycopg.Connection[object], tmp_path: Path
 ) -> None:
+    """LC-03: the identity guard holds history but no longer rolls back the final."""
     connection = recovery_connection
     fotmob, _, survivor, _, _, _, kickoff, _ = seed_stale_provisional_link(connection, tmp_path)
     observed = kickoff + timedelta(hours=2)
@@ -209,39 +210,76 @@ def test_fotmob_daily_sync_defers_unresolved_history_identity_conflict(
         (snapshot,),
     ).fetchone()
     raw = (tmp_path / manifest[0]).read_bytes()
-    response = FotmobResponse("/matches", observed, manifest[1], raw, json.loads(raw))
 
-    result = fotmob._sync_dates(
-        kickoff.date(),
-        kickoff.date(),
-        fetch=lambda _day: response,
-        normalize=normalize_daily_matches,
-        detail=lambda _row: DetailCounts(),
-        details_limit=0,
-        live_details_limit=0,
-        competition_id=None,
-    )
+    def sync(minutes: int) -> dict[str, object]:
+        # Each poll is a new response (and snapshot) carrying the same final.
+        payload = json.loads(raw) | {"poll": minutes}
+        body = json.dumps(payload).encode()
+        response = FotmobResponse(
+            "/matches",
+            observed + timedelta(minutes=minutes),
+            hashlib.sha256(body).hexdigest(),
+            body,
+            payload,
+        )
+        return fotmob._sync_dates(
+            kickoff.date(),
+            kickoff.date(),
+            fetch=lambda _day: response,
+            normalize=normalize_daily_matches,
+            detail=lambda _row: DetailCounts(),
+            details_limit=0,
+            live_details_limit=0,
+            competition_id=None,
+        )
 
+    def state() -> tuple[object, ...]:
+        row = connection.execute(
+            """SELECT f.status, f.home_score, f.away_score,
+                      (SELECT count(*) FROM football.product_team_match_history h
+                        WHERE h.fixture_id = f.fixture_id),
+                      (SELECT count(*) FROM football.product_provider_fixture_observations o
+                        WHERE o.provider_code = 'fotmob' AND o.provider_match_id = %s
+                          AND o.canonical_status = 'FINISHED'
+                          AND o.canonical_fixture_id IS NULL),
+                      (SELECT count(*) FILTER (WHERE d.reason = 'historical admission held')
+                         || '/' || count(*) FILTER (WHERE d.reason = 'historical admission failed')
+                         FROM football.product_provider_mapping_decisions d
+                        WHERE d.provider_code = 'fotmob' AND d.provider_match_id = %s),
+                      (SELECT count(*) FROM football.fixture_identity_ingestion_conflicts c
+                        WHERE c.provider_code = 'fotmob' AND c.provider_match_id = %s)
+                 FROM football.product_fixtures f WHERE f.fixture_id = %s""",
+            (final.provider_match_id,) * 3 + (survivor,),
+        ).fetchone()
+        assert row is not None
+        return tuple(row)
+
+    result = sync(0)
     assert result["status"] == "COMPLETED"
     assert result["failed"] == 0 and result["failure_reasons"] == {}
     assert result["deferred_reasons"] == {"IDENTITY_CONFLICT_BLOCKED": 1}
     assert result["current_acquisition"]["deferred_reasons"] == result["deferred_reasons"]
     assert result["historical_recovery"]["deferred_reasons"] == {}
-    assert connection.execute(
-        "SELECT status FROM football.product_fixtures WHERE fixture_id=%s", (survivor,)
-    ).fetchone() == ("SCHEDULED",)
-    assert connection.execute(
-        "SELECT count(*) FROM football.product_team_match_history WHERE fixture_id=%s", (survivor,)
-    ).fetchone() == (0,)
-    assert connection.execute(
-        """SELECT d.disposition, o.canonical_fixture_id
-           FROM football.product_provider_mapping_decisions d
-           JOIN football.product_provider_fixture_observations o
-             USING (source_snapshot_id, provider_code, provider_match_id)
-           WHERE d.source_snapshot_id=%s AND d.provider_match_id=%s
-             AND d.reason='historical admission failed'""",
-        (snapshot, final.provider_match_id),
-    ).fetchone() == ("REVIEW_REQUIRED", None)
+    # The final is accepted and linked; only its history admission is held, once.
+    assert state() == ("FINISHED", 2, 2, 0, 0, "1/0", 1)
+
+    # Later polls retry the admission but record nothing new: no retry storm.
+    for minutes in (5, 10, 15):
+        assert sync(minutes)["deferred_reasons"] == {"IDENTITY_CONFLICT_BLOCKED": 1}
+    assert state() == ("FINISHED", 2, 2, 0, 0, "1/0", 1)
+
+    # Identity review resolves the twin into this fixture: the next poll admits history.
+    connection.execute(
+        """INSERT INTO football.fixture_identity_resolutions
+           (canonical_real_fixture_id, member_fixture_id, representative_fixture_id,
+            resolution_status, resolution_reason, evidence_json, evidence_sha256,
+            resolution_version, created_at)
+           VALUES (%s, %s, %s, 'DUPLICATE_RESOLVED', 'Reviewed twin', '{}', %s, 'test',
+                   clock_timestamp())""",
+        (survivor, competing_fixture, survivor, uuid4().hex * 2),
+    )
+    assert sync(20)["deferred_reasons"] == {}
+    assert state() == ("FINISHED", 2, 2, 1, 0, "1/0", 1)
 
 
 def test_killed_worker_reclaims_committed_checkpoint_and_fences_old_owner(
