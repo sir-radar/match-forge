@@ -378,3 +378,40 @@ def test_grants_rederive_runtime_writes_from_the_matrix(provisioned: dict[str, s
                 "SELECT has_table_privilege(%s, 'football.rivalry_events', 'INSERT')", (role,)
             ).fetchone() == (expected,)
     test_every_table_grants_writes_exactly_to_its_declared_writers(provisioned)
+
+
+POST_G1_TABLES = {
+    "science_access_boundaries": set(),
+    "native_identity_states": set(),
+    "product_fixture_effects": set(),
+    "runtime_model_scopes": {"matchforge_worker"},
+    "identity_reconciliation_outcomes": {"matchforge_worker"},
+}
+
+
+def test_definer_and_owner_written_tables_grant_no_runtime_writes(
+    provisioned: dict[str, str],
+) -> None:
+    """Tables written only by definer routines or an owner authorization (M10_PRE) give no
+    runtime a direct write, and `grants-check` reports drift until `grants` removes it."""
+    api, worker = _role("matchforge_api"), _role("matchforge_worker")
+    with psycopg.connect(URL, autocommit=True) as conn:
+        for table, expected in POST_G1_TABLES.items():
+            assert set(v3_roles.writers(MATRIX["tables"][table])) == expected, table
+            for runtime in v3_roles.RUNTIMES:
+                for privilege in v3_roles.WRITE_PRIVILEGES:
+                    assert conn.execute(
+                        "SELECT has_table_privilege(%s, %s, %s)",
+                        (_role(runtime), f"football.{table}", privilege),
+                    ).fetchone() == (runtime in expected,), (table, runtime, privilege)
+        assert v3_roles.write_grant_drift(conn, MATRIX, PREFIX) == {}
+        conn.execute(f"GRANT INSERT ON football.science_access_boundaries TO {worker}")
+        conn.execute(f"REVOKE DELETE ON football.runtime_model_scopes FROM {worker}")
+        conn.execute(f"GRANT UPDATE ON football.native_identity_states TO {api}")
+        assert v3_roles.write_grant_drift(conn, MATRIX, PREFIX) == {
+            "native_identity_states": {"revoke:matchforge_api": ["UPDATE"]},
+            "runtime_model_scopes": {"grant:matchforge_worker": ["DELETE"]},
+            "science_access_boundaries": {"revoke:matchforge_worker": ["INSERT"]},
+        }
+        v3_roles.run(conn, v3_roles.write_grant_statements(MATRIX, PREFIX))
+        assert v3_roles.write_grant_drift(conn, MATRIX, PREFIX) == {}
