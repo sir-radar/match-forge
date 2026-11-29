@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -39,6 +39,8 @@ SHARED_DECISION = "SCOPE_DUPLICATE_CAUSED_CONTRADICTIONS_V1"
 CONTINUITY_CONTRACT = "ProductTeamContinuityMergeV1"
 CONTINUITY_DECISION = "APPROVE_PRODUCT_TEAM_CONTINUITY_MERGE_V1"
 OUTCOME_RULE = "team_identity_merge_resolved_v1"
+GROUP_CONTRACT = "ProductTeamGroupMergeV1"
+GROUP_DECISION = "APPROVE_TEAM_GROUP_MERGE_QUARANTINE_SCOPE_AND_SURVIVOR_TIEBREAK_V1"
 TEAM_CONTRADICTION = "verified team_provider_mappings contradicts exact-name candidate"
 
 MIN_SHARED_MATCHES = 5  # census threshold, owner-approved 17 November 2026
@@ -46,6 +48,9 @@ MIN_PAIRS_PER_SEASON = 3  # preview gate, owner-approved 17 November 2026
 BOUNDARY_MATCHES = 3
 MIN_PROVIDER_ALIGNED = 5
 MIN_CORROBORATION_ALIGNED = 3  # Soccerway team admission minimum (schedule corroboration)
+# Beyond this a connected chain of candidate pairs is held: it more likely links
+# distinct clubs than one club under many IDs.
+MAX_GROUP_SIZE = 8
 # Providers whose trusted mappings feed scheduled and live sync.
 SYNC_PROVIDERS = ("fotmob", "pitchapi", "soccerway", "api_football")
 _FAMILY = {"soccerway": "livesport", "flashscore": "livesport"}
@@ -115,6 +120,9 @@ class PairEvaluation:
     evidence: dict[str, Any] = field(default_factory=dict)
     evidence_sha256: str | None = None
     natives: int = 0
+    superseded: frozenset[str] = frozenset()
+    group: str | None = None
+    group_teams: tuple[UUID, ...] = ()
 
     @property
     def eligible(self) -> bool:
@@ -130,6 +138,8 @@ class PairEvaluation:
             "absorbed_team_id": str(self.absorbed) if self.absorbed else None,
             "evidence_sha256": self.evidence_sha256,
             "contradicted_natives": self.natives,
+            "group": self.group,
+            "superseded_quarantines": sorted(self.superseded),
         }
 
 
@@ -211,15 +221,52 @@ def _upcoming_verified(connection: Connection[Any], team: UUID) -> int:
     return int(row[0]) if row else 0
 
 
-def _exclusions(connection: Connection[Any], teams: tuple[UUID, UUID]) -> list[str]:
-    """V1.1 exclusions shared by both contracts."""
+# A fixture quarantined as an impossible schedule because the pair played one
+# match twice: a twin at the same competition and kickoff with the same opponent
+# on the same side and the other ID of the pair.
+_EXPLAINED_QUARANTINES = """
+SELECT f.fixture_id::text
+FROM football.fixture_identity_resolutions r
+JOIN football.product_fixtures f ON f.fixture_id=r.member_fixture_id
+WHERE r.active AND r.resolution_status='IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'
+  AND (f.home_team_id = ANY(%(teams)s) OR f.away_team_id = ANY(%(teams)s))
+  AND EXISTS (
+      SELECT 1 FROM football.product_fixtures g
+      WHERE g.fixture_id<>f.fixture_id AND g.competition_id=f.competition_id
+        AND g.kickoff_at=f.kickoff_at
+        AND ((g.away_team_id=f.away_team_id AND g.home_team_id<>f.home_team_id
+              AND g.home_team_id = ANY(%(teams)s) AND f.home_team_id = ANY(%(teams)s))
+          OR (g.home_team_id=f.home_team_id AND g.away_team_id<>f.away_team_id
+              AND g.away_team_id = ANY(%(teams)s) AND f.away_team_id = ANY(%(teams)s))))
+"""
+
+
+def explained_quarantines(connection: Connection[Any], teams: Sequence[UUID]) -> frozenset[str]:
+    """Quarantines the duplicate itself caused (the owner's quarantine scope rule).
+
+    ``teams`` are the IDs of one club: a pair, or every member of a group.
+    """
+    rows = connection.execute(_EXPLAINED_QUARANTINES, {"teams": list(teams)}).fetchall()
+    return frozenset(row[0] for row in rows)
+
+
+def _exclusions(
+    connection: Connection[Any],
+    teams: tuple[UUID, UUID],
+    group_decisions: Iterable[UUID] = (),
+    club: Sequence[UUID] = (),
+) -> list[str]:
+    """V1.1 exclusions shared by every contract; ``club`` is the group's IDs."""
     a, b = teams
     reasons: list[str] = []
+    explained = explained_quarantines(connection, club or teams)
+    own = [str(decision) for decision in group_decisions]
     for team in teams:
         merged = connection.execute(
             """SELECT 1 FROM football.product_team_merge_decisions
-               WHERE %s IN (survivor_team_id,absorbed_team_id) LIMIT 1""",
-            (team,),
+               WHERE %s IN (survivor_team_id,absorbed_team_id)
+                 AND decision_id::text <> ALL(%s) LIMIT 1""",
+            (team, own),
         ).fetchone()
         if merged:
             reasons.append(f"EARLIER_MERGE_DECISION:{team}")
@@ -235,8 +282,9 @@ def _exclusions(connection: Connection[Any], teams: tuple[UUID, UUID]) -> list[s
             """SELECT r.resolution_status FROM football.fixture_identity_resolutions r
                JOIN football.product_fixtures f ON f.fixture_id=r.member_fixture_id
                WHERE r.active AND %s IN (f.home_team_id,f.away_team_id)
-                 AND r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED') LIMIT 1""",
-            (team,),
+                 AND r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
+                 AND f.fixture_id::text <> ALL(%s) LIMIT 1""",
+            (team, list(explained)),
         ).fetchone()
         if held:
             reasons.append(f"ACTIVE_RESOLUTION:{held[0]}:{team}")
@@ -269,16 +317,46 @@ def _exclusions(connection: Connection[Any], teams: tuple[UUID, UUID]) -> list[s
     return reasons
 
 
-def _survivor(
-    connection: Connection[Any], teams: tuple[UUID, UUID]
-) -> tuple[UUID | None, list[str]]:
-    """Survivor checks: each names the same ID or abstains; no tie-break."""
+def _tiebreak_profile(connection: Connection[Any], team: UUID) -> tuple[int, int, float, int]:
+    """Verified identity, eligible history, continuous span (days), dependents."""
+    history = connection.execute(
+        """SELECT count(*), coalesce(extract(epoch FROM max(kickoff_at)-min(kickoff_at))/86400, 0)
+           FROM football.product_eligible_history_at(statement_timestamp())
+           WHERE %s IN (home_team_id,away_team_id)""",
+        (team,),
+    ).fetchone()
+    dependents = connection.execute(
+        """SELECT (SELECT count(*) FROM football.product_fixtures
+                   WHERE %(t)s IN (home_team_id,away_team_id))
+                + (SELECT count(*) FROM football.product_forecasts fc
+                   JOIN football.product_fixtures f ON f.fixture_id=fc.fixture_id
+                   WHERE %(t)s IN (f.home_team_id,f.away_team_id))""",
+        {"t": team},
+    ).fetchone()
+    assert history is not None and dependents is not None
+    verified = 0 if _provider_scoped(team, connection) else 1
+    return verified, int(history[0]), float(history[1]), int(dependents[0])
+
+
+def _tiebreak(connection: Connection[Any], teams: Sequence[UUID]) -> UUID | None:
+    """APPROVE_TEAM_GROUP_MERGE_QUARANTINE_SCOPE_AND_SURVIVOR_TIEBREAK_V1, in order."""
+    profiles = {team: _tiebreak_profile(connection, team) for team in teams}
+    candidates = list(teams)
+    for index in range(4):
+        best = max(profiles[team][index] for team in candidates)
+        candidates = [team for team in candidates if profiles[team][index] == best]
+        if len(candidates) == 1:
+            return candidates[0]
+    return None
+
+
+def _survivor(connection: Connection[Any], teams: Sequence[UUID]) -> tuple[UUID | None, list[str]]:
+    """Survivor checks name the same ID or abstain; all abstaining uses the tie-break."""
     votes: list[UUID] = []
-    reasons: list[str] = []
     upcoming = {team: _upcoming_verified(connection, team) for team in teams}
-    if all(upcoming.values()):
-        return None, ["SPLIT_UPCOMING_SCHEDULE"]
     holders = [team for team, count in upcoming.items() if count]
+    if len(holders) > 1:
+        return None, ["SPLIT_UPCOMING_SCHEDULE"]
     if holders:
         votes.append(holders[0])
     feeding = {
@@ -298,10 +376,11 @@ def _survivor(
     if len(with_feeds) == 1:
         votes.append(with_feeds[0])
     if not votes:
-        return None, ["SURVIVOR_ALL_ABSTAIN"]
+        chosen = _tiebreak(connection, teams)
+        return (chosen, []) if chosen else (None, ["SURVIVOR_TIE"])
     if len(set(votes)) > 1:
         return None, ["SURVIVOR_CHECKS_DISAGREE"]
-    return votes[0], reasons
+    return votes[0], []
 
 
 def _provider_scoped(team: UUID, connection: Connection[Any]) -> bool:
@@ -455,12 +534,17 @@ def evaluate_continuity(
 
 
 def evaluate_shared(
-    connection: Connection[Any], teams: tuple[UUID, UUID], names: dict[UUID, str]
+    connection: Connection[Any],
+    teams: tuple[UUID, UUID],
+    names: dict[UUID, str],
+    survivor: UUID | None = None,
+    club: tuple[UUID, ...] = (),
 ) -> PairEvaluation:
     """``ProductTeamMergeAutomationPolicyV1.1`` through the ``ProductTeamMergeV1`` gate."""
     result = PairEvaluation(teams, contract=SHARED_POLICY)
-    survivor, reasons = _survivor(connection, teams)
-    result.reasons.extend(reasons)
+    if survivor is None:
+        survivor, reasons = _survivor(connection, teams)
+        result.reasons.extend(reasons)
     if survivor is None:
         return result
     absorbed = teams[1] if survivor == teams[0] else teams[0]
@@ -469,7 +553,8 @@ def evaluate_shared(
     planned = team_merge.preview(connection, survivor, absorbed, MIN_PAIRS_PER_SEASON)
     evidence = planned["evidence"]
     result.reasons.extend(evidence["gate"]["failures"])
-    blocked, _ = team_merge._blocking_resolutions(connection, evidence["pairs"])
+    result.superseded = explained_quarantines(connection, club or teams)
+    blocked, _ = team_merge._blocking_resolutions(connection, evidence["pairs"], result.superseded)
     result.reasons.extend(blocked)
     markers = {str(team): sorted(category(names.get(team, ""))) for team in teams}
     if markers[str(teams[0])] != markers[str(teams[1])]:
@@ -502,42 +587,147 @@ def _same_day(connection: Connection[Any], teams: tuple[UUID, UUID]) -> bool:
     return bool(row and row[0])
 
 
+def _components(
+    pairs: Iterable[tuple[UUID, UUID]],
+) -> list[tuple[set[UUID], list[tuple[UUID, UUID]]]]:
+    """Connected groups of candidate pairs (union-find)."""
+    parent: dict[UUID, UUID] = {}
+
+    def find(team: UUID) -> UUID:
+        parent.setdefault(team, team)
+        while parent[team] != team:
+            parent[team] = parent[parent[team]]
+            team = parent[team]
+        return team
+
+    edges = sorted(pairs)
+    for left, right in edges:
+        parent[find(left)] = find(right)
+    groups: dict[UUID, tuple[set[UUID], list[tuple[UUID, UUID]]]] = {}
+    for left, right in edges:
+        teams, members = groups.setdefault(find(left), (set(), []))
+        teams.update((left, right))
+        members.append((left, right))
+    return sorted(groups.values(), key=lambda group: sorted(group[0]))
+
+
+def _finish(
+    connection: Connection[Any],
+    result: PairEvaluation,
+    group: str | None,
+    club: tuple[UUID, ...] = (),
+) -> None:
+    result.group_teams = club
+    if result.contract:
+        result.reasons.extend(_exclusions(connection, result.teams, (), club))
+    if result.contract == CONTINUITY_CONTRACT and result.evidence:
+        result.evidence["gate"] = {
+            "passed": not result.reasons,
+            "failures": sorted(set(result.reasons)),
+        }
+        result.evidence_sha256 = _sha256(result.evidence)
+    result.group = group
+    result.status = "ELIGIBLE" if result.contract and not result.reasons else "HELD"
+
+
+def _evaluate_pair(
+    connection: Connection[Any],
+    pair: tuple[UUID, UUID],
+    names: dict[UUID, str],
+    survivor: UUID | None = None,
+    club: tuple[UUID, ...] = (),
+) -> PairEvaluation:
+    if _same_day(connection, pair):
+        return PairEvaluation(pair, reasons=["SAME_DAY_IN_DIFFERENT_COMPETITIONS"])
+    if _shares_stored_matches(connection, pair):
+        return evaluate_shared(connection, pair, names, survivor, club)
+    result = evaluate_continuity(connection, pair, names)
+    if "CONTINUITY_HISTORIES_OVERLAP" in result.reasons:
+        result.reasons.append("INTERLEAVED_WITHOUT_SHARED_MATCHES")
+    if survivor is not None and result.survivor not in (None, survivor):
+        result.reasons.append("CONTINUITY_SURVIVOR_DIFFERS_FROM_GROUP")
+    return result
+
+
+def _group_holds(
+    connection: Connection[Any], ordered: list[UUID], names: dict[UUID, str]
+) -> tuple[list[str], UUID | None]:
+    """Group-wide holds and the one survivor every member is validated against."""
+    if len(ordered) > MAX_GROUP_SIZE:
+        return [f"GROUP_TOO_LARGE:{len(ordered)}"], None
+    if len({tuple(sorted(category(names.get(team, "")))) for team in ordered}) > 1:
+        return ["GROUP_CATEGORY_MARKERS_DIFFER"], None
+    holds: list[str] = []
+    for index, left in enumerate(ordered):
+        for right in ordered[index + 1 :]:
+            meets = connection.execute(
+                """SELECT count(*) FROM football.product_fixtures
+                   WHERE (home_team_id,away_team_id) IN ((%(a)s,%(b)s),(%(b)s,%(a)s))""",
+                {"a": left, "b": right},
+            ).fetchone()
+            if meets and meets[0]:
+                holds.append(f"GROUP_MEMBERS_MEET:{left}:{right}")
+            elif _same_day(connection, (left, right)):
+                holds.append(f"GROUP_MEMBERS_SAME_DAY:{left}:{right}")
+    survivor, reasons = _survivor(connection, ordered)
+    return holds + reasons, survivor
+
+
+def evaluate_group(
+    connection: Connection[Any],
+    teams: set[UUID],
+    natives: dict[tuple[UUID, UUID], int],
+    names: dict[UUID, str],
+) -> list[PairEvaluation]:
+    """``ProductTeamGroupMergeV1``: every member against one survivor, all or none."""
+    group = _sha256(sorted(str(team) for team in teams))[:16]
+    ordered = sorted(teams)
+    shared, survivor = _group_holds(connection, ordered, names)
+    if shared or survivor is None:
+        return [
+            PairEvaluation(pair, reasons=[*shared, "GROUP_HELD"], natives=count, group=group)
+            for pair, count in sorted(natives.items())
+        ]
+    members: list[PairEvaluation] = []
+    for member in ordered:
+        if member == survivor:
+            continue
+        pair = team_merge._team_pair(survivor, member)
+        result = _evaluate_pair(connection, pair, names, survivor, tuple(ordered))
+        _finish(connection, result, group, tuple(ordered))
+        result.natives = natives.get(pair, 0)
+        members.append(result)
+    if any(not item.eligible for item in members):
+        for item in members:
+            item.status = "HELD"
+            item.reasons.append("GROUP_MEMBER_HELD")
+    # Natives on in-group pairs not checked against the survivor stay counted.
+    covered = {item.teams for item in members}
+    extra = sum(count for pair, count in natives.items() if pair not in covered)
+    if members:
+        members[0].natives += extra
+    return members
+
+
 def evaluate(
     connection: Connection[Any],
     pairs: dict[tuple[UUID, UUID], int],
     census: dict[str, Any],
 ) -> list[PairEvaluation]:
-    """Classify every candidate pair under the contract its evidence fits."""
-    membership = Counter(team for pair in pairs for team in pair)
-    census_pairs = {
-        team_merge._team_pair(*map(UUID, candidate["teams"]))
-        for candidate in census.get("candidates", [])
-    }
-    census_membership = Counter(team for pair in census_pairs for team in pair)
+    """Classify every candidate pair or group under the contract its evidence fits."""
     names = _names(connection, {team for pair in pairs for team in pair})
     results: list[PairEvaluation] = []
-    for pair, natives in sorted(pairs.items()):
-        if any(membership[team] > 1 or census_membership[team] > 1 for team in pair):
-            result = PairEvaluation(pair, reasons=["MULTI_ID_GROUP"])
-        elif _same_day(connection, pair):
-            result = PairEvaluation(pair, reasons=["SAME_DAY_IN_DIFFERENT_COMPETITIONS"])
-        elif _shares_stored_matches(connection, pair):
-            result = evaluate_shared(connection, pair, names)
+    for teams, members in _components(pairs):
+        if len(teams) == 2:
+            (pair,) = members
+            result = _evaluate_pair(connection, pair, names)
+            _finish(connection, result, None)
+            result.natives = pairs[pair]
+            results.append(result)
         else:
-            result = evaluate_continuity(connection, pair, names)
-            if "CONTINUITY_HISTORIES_OVERLAP" in result.reasons:
-                result.reasons.append("INTERLEAVED_WITHOUT_SHARED_MATCHES")
-        if result.contract:
-            result.reasons.extend(_exclusions(connection, pair))
-        result.natives = natives
-        if result.contract == CONTINUITY_CONTRACT and result.evidence:
-            result.evidence["gate"] = {
-                "passed": not result.reasons,
-                "failures": sorted(set(result.reasons)),
-            }
-            result.evidence_sha256 = _sha256(result.evidence)
-        result.status = "ELIGIBLE" if result.contract and not result.reasons else "HELD"
-        results.append(result)
+            results.extend(
+                evaluate_group(connection, teams, {pair: pairs[pair] for pair in members}, names)
+            )
     return results
 
 
@@ -560,13 +750,25 @@ def plan(connection: Connection[Any]) -> dict[str, Any]:
 
 def _approval(evaluation: PairEvaluation) -> str:
     decision = SHARED_DECISION if evaluation.contract == SHARED_POLICY else CONTINUITY_DECISION
-    return f"{evaluation.contract}:{decision}:{evaluation.evidence_sha256}"
+    reference = f"{evaluation.contract}:{decision}:{evaluation.evidence_sha256}"
+    if evaluation.group:
+        return f"{GROUP_CONTRACT}:{GROUP_DECISION}:{evaluation.group}:{reference}"
+    return reference
 
 
-def apply(connection: Connection[Any], evaluation: PairEvaluation) -> dict[str, Any]:
-    """Apply one eligible pair; the evidence is rebuilt under the identity fence."""
+def apply(
+    connection: Connection[Any],
+    evaluation: PairEvaluation,
+    group_decisions: Sequence[UUID] | None = None,
+) -> dict[str, Any]:
+    """Apply one eligible pair; the evidence is rebuilt under the identity fence.
+
+    Inside a group (``group_decisions`` is the group's merges so far) each member
+    is re-validated after the earlier members, so no planned digest is expected.
+    """
     if not evaluation.eligible or evaluation.survivor is None or evaluation.absorbed is None:
         raise ValueError("only an eligible evaluation can be applied")
+    in_group = group_decisions is not None
     if evaluation.contract == SHARED_POLICY:
         return team_merge.apply_merge(
             connection,
@@ -575,13 +777,18 @@ def apply(connection: Connection[Any], evaluation: PairEvaluation) -> dict[str, 
             MIN_PAIRS_PER_SEASON,
             _approval(evaluation),
             confirm=True,
-            expected_evidence_sha256=evaluation.evidence_sha256,
+            expected_evidence_sha256=None if in_group else evaluation.evidence_sha256,
+            superseded_quarantines=explained_quarantines(
+                connection, evaluation.group_teams or evaluation.teams
+            ),
         )
     with connection.transaction() as transaction:
         acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
         names = _names(connection, evaluation.teams)
         rebuilt = evaluate_continuity(connection, evaluation.teams, names)
-        rebuilt.reasons.extend(_exclusions(connection, evaluation.teams))
+        rebuilt.reasons.extend(
+            _exclusions(connection, evaluation.teams, group_decisions or (), evaluation.group_teams)
+        )
         rebuilt.evidence["gate"] = {
             "passed": not rebuilt.reasons,
             "failures": sorted(set(rebuilt.reasons)),
@@ -596,7 +803,7 @@ def apply(connection: Connection[Any], evaluation: PairEvaluation) -> dict[str, 
         if rebuilt.reasons:
             transaction.force_rollback = True
             return result | {"status": "REFUSED_GATE", "failures": rebuilt.evidence["gate"]}
-        if digest != evaluation.evidence_sha256:
+        if not in_group and digest != evaluation.evidence_sha256:
             transaction.force_rollback = True
             return result | {"status": "REFUSED_EVIDENCE_CHANGED"}
         row = connection.execute(
@@ -741,28 +948,87 @@ def reopen(connection: Connection[Any], decision_id: UUID, reason: str) -> int:
     return len(rows)
 
 
+class _GroupRefused(Exception):
+    """A group member failed re-validation, so the whole group rolls back."""
+
+
+def _units(evaluations: list[PairEvaluation]) -> list[list[PairEvaluation]]:
+    """Eligible pairs alone and eligible groups whole, in plan order."""
+    units: list[list[PairEvaluation]] = []
+    groups: dict[str, list[PairEvaluation]] = {}
+    for item in evaluations:
+        if not item.eligible:
+            continue
+        if item.group is None:
+            units.append([item])
+        elif item.group not in groups:
+            groups[item.group] = [item]
+            units.append(groups[item.group])
+        else:
+            groups[item.group].append(item)
+    return units
+
+
+def _apply_unit(connection: Connection[Any], unit: list[PairEvaluation]) -> list[dict[str, Any]]:
+    """Apply a pair, or every member of a group atomically (one transaction)."""
+    if unit[0].group is None:
+        return [apply(connection, unit[0])]
+    results: list[dict[str, Any]] = []
+    decisions: list[UUID] = []
+    try:
+        with connection.transaction():
+            for member in unit:
+                result = apply(connection, member, decisions)
+                results.append(result)
+                if result.get("status") not in {"APPLIED", "ALREADY_APPLIED"}:
+                    raise _GroupRefused
+                decisions.append(UUID(result["decision_id"]))
+    except _GroupRefused:
+        return [result | {"applied": False, "group_rolled_back": True} for result in results]
+    return results
+
+
 def run_batch(
     connection: Connection[Any], evaluations: list[PairEvaluation], limit: int
 ) -> dict[str, Any]:
-    """Apply up to ``limit`` eligible pairs; a failed check reverses and stops."""
+    """Apply up to ``limit`` merges; a group is never split. A failed check reverses
+    every merge of that unit and stops."""
     applied: list[dict[str, Any]] = []
-    for evaluation in [item for item in evaluations if item.eligible][:limit]:
+    count = 0
+    for unit in _units(evaluations):
+        if count and count + len(unit) > limit:
+            break
         before = snapshot(connection)
-        result = apply(connection, evaluation)
-        record = evaluation.record() | {"apply": result}
-        if result.get("status") not in {"APPLIED", "ALREADY_APPLIED"}:
-            applied.append(record)
+        results = _apply_unit(connection, unit)
+        # A rolled-back group returns results only up to the refused member.
+        records = [
+            member.record() | {"apply": result}
+            for member, result in zip(unit, results, strict=False)
+        ]
+        if not all(result.get("status") in {"APPLIED", "ALREADY_APPLIED"} for result in results):
+            applied.extend(records)
             continue
-        decision = UUID(result["decision_id"])
-        assert evaluation.survivor is not None and evaluation.absorbed is not None
-        failures = verify(connection, evaluation.survivor, evaluation.absorbed, before)
+        count += len(unit)
+        failures = [
+            failure
+            for member in unit
+            if member.survivor is not None and member.absorbed is not None
+            for failure in verify(connection, member.survivor, member.absorbed, before)
+        ]
         if failures:
-            reason = f"{evaluation.contract} after-merge check failed: {', '.join(failures)}"
-            team_merge.reverse_merge(connection, evaluation.absorbed, reason, confirm=True)
-            reopen(connection, decision, reason)
-            applied.append(record | {"failures": failures, "reversed": True})
+            contract = GROUP_CONTRACT if unit[0].group else unit[0].contract
+            reason = f"{contract} after-merge check failed: {', '.join(sorted(set(failures)))}"
+            for member, result in reversed(list(zip(unit, results, strict=True))):
+                assert member.absorbed is not None
+                team_merge.reverse_merge(connection, member.absorbed, reason, confirm=True)
+                reopen(connection, UUID(result["decision_id"]), reason)
+            connection.commit()
+            applied.extend(record | {"failures": failures, "reversed": True} for record in records)
             return {"applied": applied, "stopped": reason}
-        record["closed_contradictions"] = close_resolved_contradictions(connection, decision)
+        for record, result in zip(records, results, strict=True):
+            record["closed_contradictions"] = close_resolved_contradictions(
+                connection, UUID(result["decision_id"])
+            )
         connection.commit()
-        applied.append(record)
+        applied.extend(records)
     return {"applied": applied, "stopped": None}

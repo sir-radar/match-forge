@@ -146,3 +146,4 @@ critical tests/integration/test_migration_20261129124243.py
 identity tests/integration/test_v3_team_identity_reconciliation.py
 critical tests/integration/test_migration_20261129131559.py
 identity tests/integration/test_v3_effective_resolution_cases.py
+identity tests/integration/test_v3_team_group_merge.py
