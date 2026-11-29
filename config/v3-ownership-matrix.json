@@ -401,6 +401,12 @@
       "kind": "identity_decision",
       "writer": "matchforge_worker"
     },
+    "fixture_statistic_observations": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "routine_writes": true,
+      "writer": "matchforge_worker"
+    },
     "forecast_artifacts": {
       "domain": "science",
       "kind": "scientific",
