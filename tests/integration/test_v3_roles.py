@@ -237,8 +237,8 @@ def test_evaluation_role_reads_only_science_and_the_boundary_checked_routine(
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 conn.execute(f"SELECT 1 FROM football.{relation} LIMIT 1")
         args = ("00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002")
-        # No boundary is authorized yet: every call is refused.
-        with pytest.raises(psycopg.errors.InsufficientPrivilege, match="no scientific access"):
+        # Data after the authorized boundary (2025-06-30) is refused.
+        with pytest.raises(psycopg.errors.InsufficientPrivilege, match="scientific access"):
             conn.execute(
                 "SELECT * FROM football.science_qualified_history(%s, %s, now(), now())", args
             )
