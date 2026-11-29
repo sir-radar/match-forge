@@ -8,7 +8,7 @@ from pathlib import Path
 
 import psycopg
 
-MIGRATION = Path("infrastructure/migrations/20261129072141_record_scientific_access_boundary.sql")
+MIGRATION = Path("infrastructure/migrations/20261129073141_record_scientific_access_boundary.sql")
 
 
 def test_owner_boundary_is_recorded_once_and_replay_adds_nothing() -> None:

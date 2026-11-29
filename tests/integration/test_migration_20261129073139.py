@@ -27,7 +27,7 @@ def _manifest(until: datetime, prereg: str = "m10pre-test-1") -> ProtocolManifes
 def test_reservations_follow_the_recorded_boundary_happen_once_and_cannot_be_bypassed(
     provisioned: dict[str, str],
 ) -> None:
-    """Against the owner's recorded boundary (data up to 2025-06-30, migration 20261129072141)."""
+    """Against the owner's recorded boundary (data up to 2025-06-30, migration 20261129073141)."""
     reservation = None
     try:
         with _connect("matchforge_evaluation", provisioned) as evaluation:

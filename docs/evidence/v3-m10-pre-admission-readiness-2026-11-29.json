@@ -7,12 +7,12 @@
   "exit_evidence": {
     "actual_role_isolation": "DONE in M15: the evaluation role reads only science tables and the isolation marker, no outcome table or view (docs/evidence/v3-m15-label-isolation-2026-11-29.json), and science runs only through science_session (docs/evidence/v3-m15-science-execution-2026-11-29.json)",
     "immutable_manifest": "football.forecasting.science_admission.ProtocolManifest: target, preregistration, metrics, data window and configuration hashes, bound by SHA-256 and stored with the reservation",
-    "non_repeatable_reservation": "football.reserve_science_evaluation() (migration 20261129071048) inserts into the append-only football.science_evaluation_reservations, unique per target and preregistration; a repeat, a direct insert and any edit are refused",
+    "non_repeatable_reservation": "football.reserve_science_evaluation() (migration 20261129073139) inserts into the append-only football.science_evaluation_reservations, unique per target and preregistration; a repeat, a direct insert and any edit are refused",
     "explicit_authority": "MISSING: only a recorded football.science_access_boundaries row (the owner's separate scientific authorization, with its label cutoff) lets a reservation or a qualified-history read succeed; none exists",
     "unchanged_applicable_protocol": "Each reservation stores the exact manifest; a changed protocol is a new preregistration and a new reservation"
   },
   "verification": [
-    "tests/integration/test_migration_20261129071048.py",
+    "tests/integration/test_migration_20261129073139.py",
     "tests/integration/test_v3_roles.py::test_evaluation_role_reads_only_science_and_the_boundary_checked_routine",
     "tests/integration/test_v3_science_session.py"
   ]

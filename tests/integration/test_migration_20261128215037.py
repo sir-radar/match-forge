@@ -17,7 +17,7 @@ def test_boundary_is_empty_refusing_append_only_and_not_public() -> None:
         psycopg.connect(os.environ["TEST_DATABASE_URL"]) as c,
         c.transaction(force_rollback=True),
     ):
-        # The only boundary is the owner's M10_PRE authorization (migration 20261129072141).
+        # The only boundary is the owner's M10_PRE authorization (migration 20261129073141).
         assert c.execute(
             "SELECT label_cutoff, authorization_reference FROM football.science_access_boundaries"
         ).fetchall() == [
