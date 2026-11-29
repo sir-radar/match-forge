@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "v3-r08-id-team-reconciliation",
+      "handler": "team-identity-reconciliation@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Merge duplicate canonical teams under ProductTeamMergeAutomationPolicyV1.1 and ProductTeamContinuityMergeV1 in backup-gated batches, then keep re-planning new conflicts.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261128212808", "20261129131559"],
+      "depends_on": [],
+      "issues": [575]
+    }
+  ]
+}
