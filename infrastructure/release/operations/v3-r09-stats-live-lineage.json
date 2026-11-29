@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-r09-stats-live-lineage",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify that migration 20261129124243 replaced the statistic publication routine so repeated live captures are typed and the scheduled projection advances.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261129124243"
+            ],
+            "depends_on": []
+        }
+    ]
+}
