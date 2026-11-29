@@ -6,6 +6,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import psycopg
 import pytest
@@ -360,3 +361,77 @@ def test_kickoff_verification_keeps_blockers_and_waits_for_refresh(
     checks["forecast_refresh"] = True
     assert worker.verify_reviewed_kickoffs(operation["id"], cases, [], progress, state["running"])
     assert progress["status"] == "COMPLETED"
+
+
+class FakeWritableConnection(FakeConnection):
+    def execute(self, *_: object) -> None:
+        return None
+
+    def commit(self) -> None:
+        return None
+
+
+def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V3 R08_ID: 3 merges first, then 10, each batch after its own verified backup."""
+    from football.product import team_identity_reconciliation as team_identity
+
+    from scripts import release_operation_worker as module
+
+    operation = ledger_operation(id="team-identity")
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    monkeypatch.setattr(worker, "connect", lambda **_: FakeWritableConnection())
+    monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
+    monkeypatch.setattr(worker, "require_reviewed_target", lambda running, op: None)
+    backups: list[int] = []
+
+    def backup(key: str, identity: dict[str, Any], progress: dict[str, Any]) -> None:
+        assert "backup_evidence" not in progress, "each batch needs a fresh backup"
+        backups.append(1)
+        progress["backup_evidence"] = {"snapshot_id": f"s{len(backups)}"}
+
+    monkeypatch.setattr(worker, "backup", backup)
+    pairs = [team_identity.PairEvaluation((UUID(int=n), UUID(int=n + 100))) for n in range(12)]
+    for pair in pairs:
+        pair.status, pair.contract = "ELIGIBLE", team_identity.CONTINUITY_CONTRACT
+
+    def planned(db: object) -> dict[str, Any]:
+        return {
+            "planned_at": "t",
+            "pairs": len(pairs),
+            "eligible": len(pairs),
+            "counts": {},
+            "held_reasons": {},
+            "evaluations": list(pairs),
+        }
+
+    limits: list[int] = []
+
+    def run_batch(db: object, eligible: list[Any], limit: int) -> dict[str, Any]:
+        limits.append(limit)
+        applied = [{"apply": {"applied": True}, "closed_contradictions": 2}] * min(limit, 2)
+        return {"applied": applied, "stopped": None}
+
+    monkeypatch.setattr(team_identity, "plan", planned)
+    monkeypatch.setattr(team_identity, "run_batch", run_batch)
+    progress: dict[str, Any] = {}
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])
+    assert limits == [3, 10] and len(backups) == 2
+    assert progress["merged"] == 4 and progress["status"] == "RUNNING"
+    assert [batch["backup"] for batch in progress["batches"]] == ["s1", "s2"]
+
+    monkeypatch.setattr(
+        team_identity,
+        "run_batch",
+        lambda db, eligible, limit: {"applied": [], "stopped": "after-merge check failed"},
+    )
+    with pytest.raises(Block, match="after-merge check failed"):
+        worker.reconcile_team_identities(operation, progress, state["running"])
+
+    pairs.clear()
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])
+    assert progress["status"] == "WAITING_FOR_PREREQUISITES"
+    assert progress["next_attempt_at"]

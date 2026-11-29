@@ -270,9 +270,17 @@ def test_preview_refuses_conflicts_meetings_shared_providers_and_thin_seasons(
 ) -> None:
     # Four fixtures a side: a threshold of 5 asks for all four, which all pair.
     assert preview(connection, OPERATIONAL, HISTORICAL, 5)["evidence"]["gate"]["passed"]
-    # One copy moved an hour: only three of the four pair, so the season is thin.
+    # A copy an hour off on the same date with the same score is the same match
+    # (V3 R08_ID date-and-score pairing): all four still pair.
     connection.execute(
         "UPDATE football.product_fixtures SET kickoff_at=kickoff_at+interval '1 hour' "
+        "WHERE fixture_id=%s",
+        (_fixture_id("operational", 3),),
+    )
+    assert preview(connection, OPERATIONAL, HISTORICAL, 5)["evidence"]["gate"]["passed"]
+    # One copy moved to another date: only three of the four pair, so the season is thin.
+    connection.execute(
+        "UPDATE football.product_fixtures SET kickoff_at=kickoff_at+interval '1 day' "
         "WHERE fixture_id=%s",
         (_fixture_id("operational", 3),),
     )
