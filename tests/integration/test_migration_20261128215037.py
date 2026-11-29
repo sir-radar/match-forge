@@ -32,14 +32,14 @@ def test_boundary_is_empty_refusing_append_only_and_not_public() -> None:
                    'football.science_qualified_history(uuid,uuid,timestamptz,timestamptz)',
                    'EXECUTE')"""
         ).fetchone() == (False,)
-        with pytest.raises(psycopg.errors.InsufficientPrivilege), c.transaction():
-            c.execute(CALL, (*TEAMS, "2030-01-01Z", "2030-01-01Z"))
-        c.execute(
-            """INSERT INTO football.science_access_boundaries (label_cutoff,authorization_reference)
-               VALUES ('2030-01-01Z','test')"""
-        )
-        assert c.execute(CALL, (*TEAMS, "2029-12-01Z", "2029-12-01Z")).fetchall() == []
-        for cutoffs in (("2030-02-01Z", "2030-02-01Z"), ("2029-12-02Z", "2029-12-01Z")):
+        # Match dates are bounded by the authorization; knowledge time only by now
+        # (retrospective reconstruction).
+        assert c.execute(CALL, (*TEAMS, "2025-01-01Z", "now")).fetchall() == []
+        for cutoffs in (
+            ("2025-07-02Z", "now"),  # match dates after the boundary
+            ("2025-01-01Z", "2999-01-01Z"),  # knowledge from the future
+            ("2025-01-02Z", "2025-01-01Z"),  # knowledge before the football cutoff
+        ):
             with pytest.raises(psycopg.errors.InsufficientPrivilege), c.transaction():
                 c.execute(CALL, (*TEAMS, *cutoffs))
         for statement in (

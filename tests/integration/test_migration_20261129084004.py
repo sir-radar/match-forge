@@ -31,7 +31,8 @@ def test_evaluation_reads_windows_and_history_only_up_to_the_boundary(
                 evaluation, datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 7, 2, tzinfo=UTC)
             ),
             lambda: qualified_facts_many(
-                evaluation, [(*TEAMS, BOUNDARY, datetime(2025, 7, 2, tzinfo=UTC))]
+                evaluation,
+                [(*TEAMS, BOUNDARY, datetime(2999, 1, 1, tzinfo=UTC))],  # future knowledge
             ),
             lambda: qualified_facts_many(
                 evaluation,

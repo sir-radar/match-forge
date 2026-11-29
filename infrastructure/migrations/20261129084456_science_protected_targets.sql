@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Adds the protected-target firewall for scientific access (Group C sealed holdout, 750 targets) and replaces the three boundary-checked science routines so they never return a protected match as a label or as history. No runtime table changes; only the evaluation role calls these routines."}
+-- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Bounds science access by match date (knowledge time only by now; retrospective reconstruction) and adds the protected-target firewall for scientific access (Group C sealed holdout, 750 targets) and replaces the three boundary-checked science routines so they never return a protected match as a label or as history. No runtime table changes; only the evaluation role calls these routines."}
 -- +goose Up
 -- V3 M10_PRE/M15: Group C (V3-A06, MATCHFORGE_FULL_COVERAGE_V2_REPLACEMENT_HOLDOUT_V2,
 -- target_manifest_sha256 0cbdda69bf819311efe613c0d5a2f6523ceb7061622cf5f6d84ab792557c80a0) stays sealed. Its 750 targets kicked
@@ -2299,6 +2299,33 @@ $$;
 REVOKE ALL ON FUNCTION football.science_is_protected(uuid, uuid, uuid, timestamptz) FROM PUBLIC;
 
 -- +goose StatementBegin
+CREATE OR REPLACE FUNCTION football.science_boundary_check(football_cutoff timestamptz, knowledge_cutoff timestamptz)
+RETURNS void LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, football AS $$
+DECLARE
+    boundary timestamptz;
+BEGIN
+    -- The authorization bounds match dates (labels and features). MatchForge acquired its
+    -- history long after these matches, so knowledge time is bounded only by now; such
+    -- evaluations are retrospective reconstructions and must be labelled so.
+    SELECT label_cutoff INTO boundary FROM football.science_access_boundaries
+    ORDER BY boundary_id DESC LIMIT 1;
+    IF boundary IS NULL THEN
+        RAISE EXCEPTION 'no scientific access boundary is authorized (M10_PRE)'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF football_cutoff > boundary THEN
+        RAISE EXCEPTION 'match dates must not follow the scientific access boundary %', boundary
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF knowledge_cutoff > statement_timestamp() OR football_cutoff > knowledge_cutoff THEN
+        RAISE EXCEPTION 'the knowledge cutoff must lie between the football cutoff and now'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+END;
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
 CREATE OR REPLACE FUNCTION football.science_qualified_history(
     home_team uuid, away_team uuid, football_cutoff timestamptz, knowledge_cutoff timestamptz
 ) RETURNS TABLE (
@@ -2306,20 +2333,8 @@ CREATE OR REPLACE FUNCTION football.science_qualified_history(
     away_team_id uuid, home_goals smallint, away_goals smallint
 )
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, football AS $$
-DECLARE
-    boundary timestamptz;
 BEGIN
-    SELECT label_cutoff INTO boundary FROM football.science_access_boundaries
-    ORDER BY boundary_id DESC LIMIT 1;
-    IF boundary IS NULL THEN
-        RAISE EXCEPTION 'no scientific access boundary is authorized (M10_PRE)'
-            USING ERRCODE = 'insufficient_privilege';
-    END IF;
-    IF football_cutoff > boundary OR knowledge_cutoff > boundary
-       OR football_cutoff > knowledge_cutoff THEN
-        RAISE EXCEPTION 'cutoffs must not follow the scientific access boundary %', boundary
-            USING ERRCODE = 'insufficient_privilege';
-    END IF;
+    PERFORM football.science_boundary_check(football_cutoff, knowledge_cutoff);
     RETURN QUERY
     SELECT h.fixture_id, h.kickoff_at, h.known_at, h.home_team_id, h.away_team_id,
            h.home_goals, h.away_goals
@@ -2343,13 +2358,12 @@ RETURNS TABLE (
 )
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, football AS $$
 BEGIN
-    PERFORM football.science_boundary_check(window_until, window_until);
+    PERFORM football.science_boundary_check(window_until, statement_timestamp());
     RETURN QUERY
     SELECT h.fixture_id, h.competition_id, h.kickoff_at, h.known_at, h.home_team_id,
            h.away_team_id, h.home_goals, h.away_goals
-    FROM football.product_eligible_history_at(window_until) h
+    FROM football.product_eligible_history_at(statement_timestamp()) h
     WHERE h.kickoff_at >= window_from AND h.kickoff_at < window_until
-      AND h.known_at <= window_until
       AND NOT football.science_is_protected(h.fixture_id, h.home_team_id, h.away_team_id, h.kickoff_at)
     ORDER BY h.kickoff_at, h.fixture_id;
 END;

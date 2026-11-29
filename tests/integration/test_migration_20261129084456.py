@@ -49,11 +49,12 @@ def test_every_group_c_identity_is_protected_and_every_science_routine_excludes_
             "science_qualified_history_many",
         ):
             definition = c.execute(
-                "SELECT pg_get_functiondef(p.oid) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
-                "WHERE n.nspname='football' AND p.proname=%s",
+                "SELECT pg_get_functiondef(p.oid) FROM pg_proc p "
+                "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='football' AND p.proname=%s",
                 (routine,),
             ).fetchone()
             assert definition is not None and "science_is_protected" in definition[0], routine
         assert c.execute(
-            "SELECT has_function_privilege('public', 'football.science_is_protected(uuid,uuid,uuid,timestamptz)', 'EXECUTE')"
+            "SELECT has_function_privilege('public', "
+            "'football.science_is_protected(uuid,uuid,uuid,timestamptz)', 'EXECUTE')"
         ).fetchone() == (False,)
