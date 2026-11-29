@@ -65,9 +65,11 @@ class QualifiedFact:
     away_goals: int
     # metric -> (home, away); a metric absent here was not collected for this match.
     statistics: Mapping[str, tuple[float | None, float | None]] = field(default_factory=dict)
+    # The match's competition (M09 context); None when the caller did not load it.
+    competition_id: UUID | None = None
 
     def record(self) -> dict[str, Any]:
-        return {
+        record = {
             "fixture_id": str(self.fixture_id),
             "kickoff_at": self.kickoff_at.isoformat(),
             "known_at": self.known_at.isoformat(),
@@ -77,6 +79,9 @@ class QualifiedFact:
             "away_goals": self.away_goals,
             "statistics": {key: list(value) for key, value in sorted(self.statistics.items())},
         }
+        if self.competition_id is not None:
+            record["competition_id"] = str(self.competition_id)
+        return record
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,7 +230,8 @@ def build_view(family: str, facts: QualifiedFacts) -> FamilyFeatureView:
 
 # Fact tables only: no forecast, prediction, registry or settlement table is read.
 FACT_SQL = """
-SELECT fixture_id, kickoff_at, known_at, home_team_id, away_team_id, home_goals, away_goals
+SELECT fixture_id, kickoff_at, known_at, home_team_id, away_team_id, home_goals, away_goals,
+       competition_id
 FROM football.product_eligible_history_at(%(knowledge)s)
 WHERE ((source_kickoff_precision = 'EXACT' AND kickoff_at < %(football)s)
        OR (source_kickoff_precision = 'DATE_ONLY' AND kickoff_at::date < %(football)s::date))
@@ -286,7 +292,8 @@ def load_qualified_facts(
             home_goals=home_goals,
             away_goals=away_goals,
             statistics=statistics.get(fixture, {}),
+            competition_id=competition,
         )
-        for fixture, kickoff, known, home, away, home_goals, away_goals in rows
+        for fixture, kickoff, known, home, away, home_goals, away_goals, competition in rows
     )
     return QualifiedFacts(home_team_id, away_team_id, football_cutoff, knowledge_cutoff, facts)

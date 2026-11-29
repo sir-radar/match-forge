@@ -1,0 +1,26 @@
+{
+  "date": "2026-11-29",
+  "phase": "M09",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "football.forecasting.competition_context over M03 point-in-time fact sets (now carrying competition_id); unit tests and a read-only operating receipt",
+  "features": {
+    "connectivity": "Competitions linked by teams that play in both; component size, bridging teams and identifiable (relative strength defined only inside a connected component with a bridge)",
+    "shrinkage": "Competition goal rate shrunk toward its parent (geographic scope or country from product_competitions) with empirical-Bayes weight k=50 by default; thin competitions borrow strength",
+    "ablation": "Features grouped as connectivity and shrinkage in the manifest so M10 can remove each group in time-valid ablations",
+    "missingness": "NO_HISTORY when a competition has no qualified match before the cutoff; the shrunk rate then equals the parent rate"
+  },
+  "time_validity": "Built only from an M03 QualifiedFacts set, so every input was known before the knowledge cutoff and kicked off before the football cutoff; the manifest binds both cutoffs and facts_sha256",
+  "independence": "Imports no candidate or disagreement module; it feeds M04/M05 and never reads them (programme rule: M09 never depends on the candidates it feeds)",
+  "operating_receipt": {
+    "fixtures": 30,
+    "identifiable": 26,
+    "missingness_states": {
+      "OBSERVED": 210
+    },
+    "mean_shrinkage_shift": 0.0412
+  },
+  "verification": [
+    "python/football/tests/test_v3_competition_context.py",
+    "python/football/tests/test_v3_family_views.py"
+  ]
+}

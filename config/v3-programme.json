@@ -705,7 +705,14 @@
       ],
       "deliverable": "Fact-derived hierarchy, context and cross-tier features",
       "exit_evidence": "Identifiability/connectivity, shrinkage and time-valid ablation inputs",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-m09-competition-context-2026-11-29.json"
+      ],
+      "verification": [
+        "python/football/tests/test_v3_competition_context.py",
+        "python/football/tests/test_v3_family_views.py"
+      ]
     },
     {
       "id": "M15",
