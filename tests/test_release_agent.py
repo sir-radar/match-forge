@@ -41,6 +41,28 @@ from scripts.release_agent import (
 from scripts.release_environment import fingerprint
 from scripts.release_schema_guard import problem
 
+
+@pytest.mark.parametrize("scoped_url", ["", "postgresql://matchforge_read@database/football"])
+def test_release_observations_use_read_only_credentials(
+    monkeypatch: pytest.MonkeyPatch, scoped_url: str
+) -> None:
+    bootstrap_url = "postgresql://football@database/football"
+    database = PostgresDatabase(
+        {"DATABASE_URL": bootstrap_url, "MATCHFORGE_RELEASE_READ_DATABASE_URL": scoped_url},
+        Path(".tools"),
+    )
+    expected = object()
+
+    def connect(url: str, **settings: Any) -> object:
+        assert url == (scoped_url or bootstrap_url)
+        assert settings["application_name"] == "matchforge-release-agent"
+        assert "default_transaction_read_only=on" in settings["options"]
+        return expected
+
+    monkeypatch.setattr("psycopg.connect", connect)
+    assert database.connect() is expected
+
+
 ADDITIVE = (
     '-- matchforge-release: {"effect": "ADDITIVE_MIGRATION", '
     '"previous_build_compatible": true, "reason": "Adds a reporting table."}\n'
