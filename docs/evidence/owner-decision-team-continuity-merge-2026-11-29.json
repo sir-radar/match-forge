@@ -1,0 +1,29 @@
+{
+  "decision_id": "APPROVE_PRODUCT_TEAM_CONTINUITY_MERGE_V1",
+  "recorded_at": "2026-11-29T02:00:00Z",
+  "date": "2026-11-29",
+  "decided_by": "repository owner (Claude Code session instruction, V3 programme)",
+  "source": "Owner reply in the Claude Code session, 29 November 2026: \"I approve ProductTeamContinuityMergeV1 alongside ProductTeamMergeAutomationPolicyV1.1\", answering the proposed continuity contract.",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "depends_on": [
+    "APPROVE_PRODUCT_TEAM_MERGE_AUTOMATION_POLICY_V1",
+    "SCOPE_DUPLICATE_CAUSED_CONTRADICTIONS_V1",
+    "AUTHORIZE_AUTONOMOUS_IDENTITY_RECONCILIATION_V1"
+  ],
+  "approved": {
+    "contracts": ["ProductTeamMergeAutomationPolicyV1.1 (shared-match evidence)", "ProductTeamContinuityMergeV1 (historical continuity evidence)"],
+    "continuity_contract": [
+      "Two IDs only; their histories never overlap in time, the IDs never meet and never play on the same day",
+      "At the boundary, the last 3 matches of the earlier ID and the first 3 of the later share a competition in the same or consecutive seasons",
+      "Provider continuity: one provider's single team ID is mapped to one side and its matches align with at least 5 verified fixtures of the other side (kickoff within 15 minutes, orientation, opponent), with no other team claiming them",
+      "Independent corroboration from a second source family, Soccerway or a verified official source first, confirms the identity across the boundary; one provider alone never suffices",
+      "Women's, youth and reserve category markers agree; competition and season boundaries are never crossed",
+      "Every V1.1 exclusion, survivor check, batch with a verified backup and automatic reversal applies"
+    ],
+    "name_rule": "Team-name similarity is supporting evidence only, for both contracts. It is recorded in the evidence and never required: renaming, abbreviations, translations and aliases are accommodated. This replaces the V1 shared-name-word hold.",
+    "uncertain_pairs": "Interleaved and same-day pairs, and any pair failing a rule, stay explicit exceptions with their reason; reconciliation acquires more evidence and retries, and never forces a merge where identity is uncertain or evidence shows distinct teams.",
+    "scope": "All existing and future team identity conflicts across MatchForge, not only the 225 pairs of the 28 November census",
+    "operation": "Automatic implementation, test, merge, deployment, production application and verification without routine approval; only genuinely consequential decisions are escalated"
+  },
+  "standing": "Recorded permanently in the policy, the R08_ID design and config/v3-programme.json authorities so later agents apply it without asking again."
+}
