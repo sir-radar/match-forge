@@ -416,6 +416,11 @@
       "kind": "operational",
       "writer": "matchforge_worker"
     },
+    "identity_reconciliation_outcomes": {
+      "domain": "identity",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
     "match_corner_labels": {
       "domain": "science",
       "kind": "scientific",
@@ -491,6 +496,11 @@
       "domain": "science",
       "kind": "scientific",
       "writer": "matchforge_worker"
+    },
+    "native_identity_states": {
+      "domain": "identity",
+      "kind": "derived",
+      "writer": "routine"
     },
     "observation_contract_schemas": {
       "domain": "evidence",
