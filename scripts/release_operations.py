@@ -117,7 +117,7 @@ HANDLERS = {
     # restore rehearsal. A failed after-merge check reverses that merge and blocks.
     TEAM_IDENTITY_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
-        ("20261128212808", "20261129090503"),
+        ("20261128212808", "20261129131559"),
         "football",
         (
             "python/football/src/football/product/team_identity_reconciliation.py",
