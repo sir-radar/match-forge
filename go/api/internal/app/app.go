@@ -199,6 +199,9 @@ func (application *App) Run(ctx context.Context) error {
 	if application.config.RivalryMaintenanceInterval > 0 {
 		go application.runRivalryMaintenanceSchedule(ctx)
 	}
+	if application.config.StatisticsRecoveryInterval > 0 {
+		go application.runStatisticsRecoverySchedule(ctx)
+	}
 	application.startSoccerwaySchedule(ctx)
 	application.startReadModelSchedules(ctx)
 	go application.runSyncRunReaper(ctx)
@@ -434,6 +437,24 @@ func (application *App) runRivalryMaintenanceSchedule(ctx context.Context) {
 		_, err := application.syncRunner.Start(ctx, SyncRequest{Type: SyncRivalryMaintenance})
 		if err != nil && !errors.Is(err, errSyncAlreadyRunning) && ctx.Err() == nil {
 			application.logger.Warn("scheduled rivalry maintenance failed to start", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// runStatisticsRecoverySchedule runs one bounded R09_STATS recovery step per tick on
+// the STATISTICS lane; a busy lane waits for the next tick, and no other lane waits for it.
+func (application *App) runStatisticsRecoverySchedule(ctx context.Context) {
+	ticker := time.NewTicker(application.config.StatisticsRecoveryInterval)
+	defer ticker.Stop()
+	for {
+		_, err := application.syncRunner.Start(ctx, SyncRequest{Type: SyncStatisticsRecovery})
+		if err != nil && !errors.Is(err, errSyncAlreadyRunning) && ctx.Err() == nil {
+			application.logger.Warn("scheduled statistics recovery failed to start", "error", err)
 		}
 		select {
 		case <-ctx.Done():

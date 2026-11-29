@@ -1,0 +1,16 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-science-bulk-access",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify that migration 20261129084004 created the boundary-checked science match window and bulk history routines.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": ["20261129084004"],
+            "depends_on": []
+        }
+    ]
+}

@@ -418,6 +418,8 @@ func (store *PostgresProductStore) readExternalSourceMetrics(ctx context.Context
 }
 
 func (store *PostgresProductStore) cachedExternalSourceAggregates(ctx context.Context, filters ExternalPredictionFilters, codes []string) (map[string]externalSourceAggregate, error) {
+	// Paging selects the codes; it does not change any source's aggregates.
+	filters.Page, filters.PageSize = 0, 0
 	scope, err := json.Marshal(struct {
 		Filters ExternalPredictionFilters
 		Codes   []string

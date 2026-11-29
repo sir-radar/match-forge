@@ -1,0 +1,20 @@
+{
+  "decision_id": "AUTHORIZE_SCIENTIFIC_ACCESS_M10_PRE_V1",
+  "recorded_at": "2026-11-29T07:40:00Z",
+  "date": "2026-11-29",
+  "decided_by": "repository owner (Claude Code session instruction, V3 programme)",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "question": "Authorize protected scientific access with a data cutoff of 30 June 2025?",
+  "answer": "Yes, cutoff 2025-06-30",
+  "scope": "V3 M10_PRE explicit authority: the evaluation role may read qualified facts and reserve protected evaluations through football.science_qualified_history() and football.reserve_science_evaluation() for data up to and including 2025-06-30 (label cutoff 2025-06-30T23:59:59Z)",
+  "conditions": [
+    "Every evaluation is frozen in a ProtocolManifest and reserved once (non-repeatable) before access.",
+    "Access runs only as matchforge_evaluation through science_session, within its budgets and the host slot gate (M15).",
+    "Point-in-time correctness, temporal training/evaluation separation and reproducible manifests apply unchanged."
+  ],
+  "not_authorized": [
+    "Group C holdout access, fitting or inspection (V3-A06) stays NOT_AUTHORIZED",
+    "Any data after 2025-06-30",
+    "Model promotion or production activation (G3, M16)"
+  ]
+}

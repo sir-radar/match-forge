@@ -237,8 +237,8 @@ def test_evaluation_role_reads_only_science_and_the_boundary_checked_routine(
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 conn.execute(f"SELECT 1 FROM football.{relation} LIMIT 1")
         args = ("00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002")
-        # No boundary is authorized yet: every call is refused.
-        with pytest.raises(psycopg.errors.InsufficientPrivilege, match="no scientific access"):
+        # Data after the authorized boundary (2025-06-30) is refused.
+        with pytest.raises(psycopg.errors.InsufficientPrivilege, match="scientific access"):
             conn.execute(
                 "SELECT * FROM football.science_qualified_history(%s, %s, now(), now())", args
             )
@@ -383,6 +383,7 @@ def test_grants_rederive_runtime_writes_from_the_matrix(provisioned: dict[str, s
 POST_G1_TABLES = {
     "science_access_boundaries": set(),
     "native_identity_states": set(),
+    "native_latest_mapping_decisions": set(),
     "product_fixture_effects": set(),
     "runtime_model_scopes": {"matchforge_worker"},
     "identity_reconciliation_outcomes": {"matchforge_worker"},

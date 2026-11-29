@@ -511,6 +511,7 @@
       "writer": "routine"
     },
     "native_latest_mapping_decisions": {
+      "direct_writes": false,
       "domain": "identity",
       "kind": "derived",
       "writer": "routine"
@@ -1071,6 +1072,11 @@
       "domain": "operations",
       "kind": "evidence",
       "writer": "matchforge_owner"
+    },
+    "science_evaluation_reservations": {
+      "domain": "operations",
+      "kind": "evidence",
+      "writer": "routine"
     },
     "season_observations": {
       "domain": "evidence",

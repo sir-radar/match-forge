@@ -46,6 +46,8 @@ type Config struct {
 	ResultRecoveryInterval  time.Duration
 	// RivalryMaintenanceInterval is zero (off) unless configured.
 	RivalryMaintenanceInterval time.Duration
+	// StatisticsRecoveryInterval schedules R09_STATS recovery; zero turns it off.
+	StatisticsRecoveryInterval time.Duration
 	// LiveSyncMaxRuntime bounds one FotMob or PitchAPI run; zero disables it.
 	LiveSyncMaxRuntime time.Duration
 	FotMobEnabled      bool
@@ -108,6 +110,10 @@ func ConfigFromEnv(version string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	statisticsRecovery, err := statisticsRecoveryIntervalFromEnv()
+	if err != nil {
+		return Config{}, err
+	}
 	repoRoot, err := resolveRepoRoot(os.Getenv("MATCHFORGE_REPO_ROOT"))
 	if err != nil {
 		return Config{}, err
@@ -132,6 +138,7 @@ func ConfigFromEnv(version string) (Config, error) {
 		HistorySyncInterval:        historySyncInterval,
 		ResultRecoveryInterval:     resultRecoveryInterval,
 		RivalryMaintenanceInterval: rivalryInterval,
+		StatisticsRecoveryInterval: statisticsRecovery,
 		LiveSyncMaxRuntime:         liveSyncMaxRuntime,
 		FotMobEnabled:              fotMobEnabled,
 		PitchAPIEnabled:            pitchAPIEnabled,
@@ -210,6 +217,19 @@ func optionalScheduleIntervals() (time.Duration, time.Duration, time.Duration, e
 	// The live sync run deadline is zero (off) unless configured.
 	liveDeadline, err := optionalDurationFromEnv("MATCHFORGE_LIVE_SYNC_MAX_RUNTIME")
 	return resultRecovery, rivalry, liveDeadline, err
+}
+
+// statisticsRecoveryInterval is the default STATISTICS_RECOVERY schedule (V3 R09_STATS):
+// routine recovery runs without Admin approval under the owner decision.
+const statisticsRecoveryInterval = 30 * time.Minute
+
+// statisticsRecoveryIntervalFromEnv reads MATCHFORGE_STATISTICS_RECOVERY_INTERVAL;
+// "0" turns the schedule off.
+func statisticsRecoveryIntervalFromEnv() (time.Duration, error) {
+	if strings.TrimSpace(os.Getenv("MATCHFORGE_STATISTICS_RECOVERY_INTERVAL")) == "0" {
+		return 0, nil
+	}
+	return durationFromEnv("MATCHFORGE_STATISTICS_RECOVERY_INTERVAL", statisticsRecoveryInterval)
 }
 
 // soccerwayBackfillInterval is the default SOCCERWAY_BACKFILL schedule (#505).
