@@ -20,6 +20,11 @@
       "sha": "6f3269b3d3217f2f3e284e7fe26c4e6f14caaab1",
       "pull_request": 473,
       "reason": "Official Sources editing (#470): Go API, Python worker, web and docs only. No migration, data change or post-deployment operation; revision history uses the existing immutable event table."
+    },
+    {
+      "sha": "81a14f9be952ec785e3e1a5b40c750e855991114",
+      "pull_request": 632,
+      "reason": "Reviewed code-only parser fix for the optional FreeSuperTips Odds column. It requires no migration, backfill or post-deployment operation. PR #632 omitted its NONE declaration."
     }
   ]
 }
