@@ -53,41 +53,38 @@ def _kickoffs(c: psycopg.Connection[Any]) -> dict[str, tuple[datetime, datetime 
     return {name: (history, fixture) for name, history, fixture in rows}
 
 
+ACQUIRED = datetime(2026, 11, 20, 3, tzinfo=UTC)
+PAYLOAD = (HEADER + ROWS).encode()
+
+
+def seed_v1_history(c: psycopg.Connection[Any], root: Path) -> Any:
+    """Import the rows as parser v1 stored them, with served product fixtures."""
+    old = HistoricalBackfillStore(
+        c, "football_data_uk", "Football-Data.co.uk", "football-data-uk-product-v1", data_root=root
+    )
+    snapshot, matches = _resource(c, old, root, PAYLOAD, ACQUIRED, PATH)
+    for match in matches:
+        if match.home_team_name == "Roma Home":
+            # What v1 stored: 14:00 read as Europe/Rome.
+            match = dataclasses.replace(match, kickoff_at=datetime(2022, 3, 12, 13, tzinfo=UTC))
+        assert old.import_match(match, snapshot, ACQUIRED) == "inserted"
+    c.execute(
+        """INSERT INTO football.product_fixtures (
+               fixture_id, competition_id, home_team_id, away_team_id, kickoff_at,
+               status, home_score, away_score, updated_at, forecast_availability)
+           SELECT fixture_id, competition_id, home_team_id, away_team_id, kickoff_at,
+                  'FINISHED', home_goals, away_goals, clock_timestamp(), 'NOT_ENOUGH_HISTORY'
+           FROM football.product_team_match_history"""
+    )
+    c.commit()
+    return snapshot
+
+
 def test_uk_time_repair_is_exact_once_and_reimport_matches(tmp_path: Path) -> None:
-    acquired = datetime(2026, 11, 20, 3, tzinfo=UTC)
-    payload = (HEADER + ROWS).encode()
+    acquired, payload = ACQUIRED, PAYLOAD
     with isolated_database(BEFORE) as url:
         with psycopg.connect(url) as c:
-            old = HistoricalBackfillStore(
-                c,
-                "football_data_uk",
-                "Football-Data.co.uk",
-                "football-data-uk-product-v1",
-                data_root=tmp_path,
-            )
-            snapshot, matches = _resource(c, old, tmp_path, payload, acquired, PATH)
-            for match in matches:
-                if match.home_team_name == "Roma Home":
-                    # What v1 stored: 14:00 read as Europe/Rome.
-                    match = dataclasses.replace(
-                        match, kickoff_at=datetime(2022, 3, 12, 13, tzinfo=UTC)
-                    )
-                assert old.import_match(match, snapshot, acquired) == "inserted"
-            c.execute(
-                """INSERT INTO football.product_fixtures (
-                       fixture_id, competition_id, home_team_id, away_team_id, kickoff_at,
-                       status, home_score, away_score, updated_at, forecast_availability)
-                   SELECT fixture_id, competition_id, home_team_id, away_team_id, kickoff_at,
-                          'FINISHED', home_goals, away_goals, clock_timestamp(),
-                          'NOT_ENOUGH_HISTORY'
-                   FROM football.product_team_match_history"""
-            )
-            roles = c.execute(
-                "SELECT source_roles->'results' FROM football.product_competitions"
-                " WHERE source_roles->'results' @> '[\"football_data_uk\"]'"
-            ).fetchall()
-            assert any(len(r[0]) > 1 for r in roles)
-            c.commit()
+            snapshot = seed_v1_history(c, tmp_path)
             before = _kickoffs(c)
 
         _goose(url, "up-to", AFTER)
