@@ -431,15 +431,21 @@
       ],
       "deliverable": "Admin read/repair and public product compatibility",
       "exit_evidence": "Bounded cold/last-good sections, read-only navigation and loaded browser workflow receipts",
-      "status": "IN_PROGRESS",
-      "evidence": [],
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-r13-admin-single-writers-2026-11-29.json"
+      ],
       "verification": [
         "tests/test_resolution_bridge_units.py",
-        "tests/integration/test_resolution_views.py"
+        "tests/integration/test_resolution_views.py",
+        "tests/test_v3_ownership_matrix.py",
+        "tests/integration/test_v3_roles.py",
+        "tests/integration/test_migration_20261129012729.py"
       ],
       "prs": [
         594,
-        597
+        597,
+        618
       ]
     },
     {

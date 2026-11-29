@@ -1,0 +1,104 @@
+{
+  "date": "2026-11-29",
+  "phase": "R13",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "owner_issue": "https://github.com/sir-radar/match-forge/issues/513",
+  "prs": [594, 597, 618],
+  "release": "6e85d33b (backup 92c66f7c6702 verified 02:05Z; migration 20261129012729 applied; DEPLOYED 02:09:16Z; health, readiness, commit and release ID verified 02:09:35Z)",
+  "single_writers": {
+    "decision": "ADR 0006 allows one domain writer per table. The runtime that owns most of a table's writes became its writer; the other runtime reaches it only through owner-defined SECURITY DEFINER routines with search_path pg_catalog, football (matrix routine_writes).",
+    "matchforge_worker": [
+      "official_source_scopes",
+      "official_source_publishers",
+      "official_source_events",
+      "rivalry_definitions",
+      "rivalry_events",
+      "rivalry_link_suggestions",
+      "rivalry_team_bindings"
+    ],
+    "matchforge_api": [
+      "official_source_settings",
+      "external_source_settings",
+      "external_source_versions"
+    ],
+    "routines": "22 routines in migration 20261129012729: official_source_admin_* and rivalry_admin_* for Admin, official_source_record_catalog and external_source_lock/save_detected/adopt_detected/require_custom_adapter for the worker. Row locks that need write privilege are taken inside the routines and held by the caller's transaction.",
+    "admin_semantics": "Admin stays synchronous; owner approval, revision checks and audit events are unchanged (Go DB tests below).",
+    "legacy_writers_remaining_for_r13": 0
+  },
+  "operating_grants": {
+    "applied_at": "2026-11-29T02:10:01Z",
+    "procedure": "scripts.v3_roles.write_grant_statements limited to the ten R13 tables, in one transaction as the bootstrap login with lock_timeout 5s; no draining was needed",
+    "result": {
+      "external_source_settings": ["matchforge_api"],
+      "external_source_versions": ["matchforge_api"],
+      "official_source_settings": ["matchforge_api"],
+      "official_source_events": ["matchforge_worker"],
+      "official_source_publishers": ["matchforge_worker"],
+      "official_source_scopes": ["matchforge_worker"],
+      "rivalry_definitions": ["matchforge_worker"],
+      "rivalry_events": ["matchforge_worker"],
+      "rivalry_link_suggestions": ["matchforge_worker"],
+      "rivalry_team_bindings": ["matchforge_worker"]
+    },
+    "why_not_all_tables": "A full re-derive would also add direct runtime writes to five tables created after the G1 rollout that hold none in operation (science_access_boundaries, runtime_model_scopes, native_identity_states, identity_reconciliation_outcomes, product_fixture_effects). Some of them are deliberately written only through definer routines or by a separate authorization, so they were left unchanged and are reported as a follow-up."
+  },
+  "operating_proof": {
+    "denied_as_real_roles": [
+      "matchforge_worker UPDATE official_source_settings: InsufficientPrivilege",
+      "matchforge_api UPDATE official_source_scopes: InsufficientPrivilege",
+      "matchforge_api SELECT rivalry_definitions FOR UPDATE: InsufficientPrivilege"
+    ],
+    "routine_write_as_worker": "official-sources --source-operation reconcile as matchforge_worker: 111 scopes refreshed, 0 conflicts; catalog_sha256 fa1eed76… recorded through official_source_record_catalog at 02:18:19Z",
+    "runtime_after_change": "02:10–02:25Z: OFFICIAL_SOURCES 7 succeeded, 120 official_source_events written by the worker; SOCCERWAY_LIVE 3 succeeded; EXTERNAL_PREDICTION_SETTLEMENT succeeded. PITCHAPI_SYNC failures are the pre-existing unsupported 'canceled' status fixed separately by #620.",
+    "permission_denials_in_postgres_log": "0 from runtimes; the 3 logged are the probes above"
+  },
+  "admin_browser_receipts": {
+    "browser": "Claude desktop built-in browser against the operating web (127.0.0.1:3000) serving 6e85d33b, read-only (no owner action unlocked or submitted)",
+    "cold_load_after_deploy_ms": {
+      "/admin/data-sync": 15148,
+      "/admin/data-sync/official-sources": 10031,
+      "/admin/rivalries": 1235,
+      "/admin/external-sources": 1142,
+      "/admin/resolution": 15251,
+      "/admin/live-sync": 16219,
+      "/admin/market-readiness": 19649,
+      "/admin/storage": 29579,
+      "/admin/backup": 11022,
+      "/admin/releases": 4941,
+      "/admin/approvals": 2504
+    },
+    "read_only_navigation_ms": {
+      "method": "Admin navigation links clicked in order in one document (no reload); time to the section settling with no 'Loading' text",
+      "/admin/data-sync": 2280,
+      "/admin/live-sync": 6121,
+      "/admin/resolution": 22338,
+      "/admin/market-readiness": 357,
+      "/admin/external-sources": 2167,
+      "/admin/rivalries": 2983,
+      "/admin/storage": 361,
+      "/admin/backup": 557,
+      "/admin/releases": 570
+    },
+    "failed_browser_fetches": 0,
+    "sections_never_settling": 0,
+    "bounded_sections_observed": [
+      "Storage: the backup status check timed out within its deadline and the page showed 'The backup status check timed out…' while every other section loaded (external Restic drive disconnected)",
+      "Releases: backup storage 'Unavailable — releases continue' with the drive DISCONNECTED",
+      "Live Sync: provider errors shown per provider ('Listings unavailable', PitchAPI canceled status) without blocking other providers",
+      "Resolution: sections keep the last good counts, labelled stale, and a late section replaces them when it finishes (#594, #597)"
+    ]
+  },
+  "verification": [
+    "tests/test_v3_ownership_matrix.py",
+    "tests/integration/test_v3_roles.py",
+    "tests/integration/test_migration_20261129012729.py",
+    "go/api/internal/app/admin_official_routines_test.go",
+    "tests/integration/test_official_sources.py",
+    "tests/integration/test_rivalries.py",
+    "tests/integration/test_external_source_jobs.py"
+  ],
+  "warnings": [
+    "The Resolution Center's first view after an API restart still settles in 15–22 s (the R12 cold-overview residual); it is bounded and shows last good counts meanwhile",
+    "Operating grants drift from the matrix for five post-G1 tables (see operating_grants.why_not_all_tables); not changed here"
+  ]
+}
