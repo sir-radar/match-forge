@@ -1,0 +1,46 @@
+{
+  "decision_id": "AUTHORIZE_COMPREHENSIVE_DATA_RECONCILIATION_AND_CLEANUP_V1",
+  "recorded_at": "2026-11-29T15:40:00Z",
+  "date": "2026-11-29",
+  "decided_by": "repository owner (Claude Code session instruction, V3 programme)",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Comprehensive reconciliation, remediation and permanent integrity of all MatchForge football data domains (identities, results, kickoffs, statuses, coverage, provider mappings, live scores, quarantines, external predictions and settlements, standings, form, aggregated statistics, scientific datasets and forecast lineage) and of the tables, columns, indexes, routines, code, tests and documentation that hold or process them",
+  "decision": "Run as part of the existing V3 programme (#513, #402, #557, #572-#575), not as a new programme or new phases. Every defect, improvement and reconciliation operation maps to its existing R00-R16 or M00-M17 owner and respects the dependency graph and the G0-G4 gates. Evidence-backed deletion, consolidation, replacement and restructuring of useless, duplicate, redundant, obsolete and orphaned data and schema objects is authorized without further owner approval within the conditions below. Breaking changes and replacement of inadequate legacy components are authorized through their responsible phases.",
+  "source_priority": "Soccerway first, then verified official sources, then other reliable providers; verified official-result authority (R04) always wins over acquisition priority.",
+  "acceptance": {
+    "gate": "G4 (and R15 for operating convergence, R16 for retirement)",
+    "requirements": [
+      "Zero safely resolvable data inconsistencies remain",
+      "Zero confirmed useless, redundant or duplicate records remain eligible for safe removal",
+      "Every unresolved case has a documented reason, evidence requirement and recovery path where feasible, and sits in actionable quarantine with automated reassessment",
+      "For every defect class: existing inconsistencies repaired, architectural root cause eliminated, recurrence prevented or automatically contained, and production verification passed; a zero affected-record count alone never resolves a class",
+      "Permanent prevention (constraints, unique indexes, foreign keys, controlled transitions) and automated, idempotent reconciliation operate in production",
+      "Verified historical, referential and settlement integrity and scientific validity, with end-to-end regression tests and independent production verification",
+      "A quantified before-and-after report: resolved, deleted, consolidated, outstanding, quarantined and prevented defects, storage reclaimed and performance change"
+    ],
+    "post_v3": "The post-V3 scientific improvement programme (#651) does not start before this acceptance passes."
+  },
+  "conditions": [
+    "Determine actual usefulness, dependencies, retention requirements and future scientific and analytical value before deletion; current non-use alone never makes data useless.",
+    "Consolidate duplicates into verified canonical survivors and migrate every legitimate reference before removing the redundant record.",
+    "Use dependency analysis, verified recoverable backups, transactions and migrations for destructive operations; verify referential integrity, downstream correctness and recoverability afterwards.",
+    "Never fabricate data, force uncertain resolutions or erase legitimate differences between teams, competitions, categories, seasons and provider observations.",
+    "Reuse the existing canonical writers, queues, registries and reconciliation mechanisms; replace an inadequate one through its responsible phase instead of building a parallel system.",
+    "Team identity mutations (held pairs, group merges, aliases, quarantine scope, survivor selection) stay with the R08_ID session; other sessions investigate overlaps but delegate those mutations."
+  ],
+  "protected": [
+    "The authoritative production database is never deleted, replaced or reset",
+    "The #486 COMPREHENSIVE_HISTORY_471 completion ledger and other protected recovery and completion ledgers",
+    "The frozen pre-V3 MatchForge copy",
+    "Unique historical evidence, provider provenance, audit trails, accepted settlements, forecast lineage and sealed scientific holdouts (Group C)"
+  ],
+  "not_authorized": [
+    "Scientific experiments beyond AUTHORIZE_SCIENTIFIC_ACCESS_M10_PRE_V1, production model promotion, or starting #651"
+  ],
+  "supplement": {
+    "decision_id": "AUTHORIZE_V3_ISSUE_RECONCILIATION_AND_CLOSURE_V1",
+    "recorded_at": "2026-11-29T15:55:00Z",
+    "decision": "Comprehensive GitHub issue reconciliation joins the V3 acceptance register. Every open V3 issue, including the 32-issue closure matrix in #557, the parent and companion specifications, later issues and newly discovered defects, is mapped to its responsible phase and execution session; remaining actionable requirements are resolved architecturally; implementation, recurrence prevention and production outcome are verified independently; fully resolved issues are closed automatically without owner approval; genuinely blocked or explicitly deferred issues stay open with documented reasons and recovery paths. V3 is not complete until every material, safely actionable obligation is resolved and G4 passes.",
+    "acceptance_gate": "G4"
+  }
+}

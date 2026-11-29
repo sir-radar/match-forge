@@ -16,7 +16,9 @@
     "group_c": "V3-A06 APPROVED_OWNER_INTERPRETATION (#575, 27 Nov 2026); no holdout access, fit or promotion authorized",
     "scientific_access": "AUTHORIZE_SCIENTIFIC_ACCESS_M10_PRE_V1 (2026-11-29): protected access for data up to 2025-06-30 through the boundary-checked science routines; Group C, later data and promotion not authorized (docs/evidence/owner-decision-scientific-access-2026-11-29.json)",
     "model_promotion": "G3 and M16 with exact governance; not granted",
-    "identity_reconciliation": "R08_ID autonomous identity reconciliation: AUTHORIZE_AUTONOMOUS_IDENTITY_RECONCILIATION_V1, SCOPE_DUPLICATE_CAUSED_CONTRADICTIONS_V1 (ProductTeamMergeAutomationPolicyV1.1) and APPROVE_PRODUCT_TEAM_CONTINUITY_MERGE_V1; applies to all existing and future team identity conflicts without per-merge approval"
+    "identity_reconciliation": "R08_ID autonomous identity reconciliation: AUTHORIZE_AUTONOMOUS_IDENTITY_RECONCILIATION_V1, SCOPE_DUPLICATE_CAUSED_CONTRADICTIONS_V1 (ProductTeamMergeAutomationPolicyV1.1) and APPROVE_PRODUCT_TEAM_CONTINUITY_MERGE_V1; applies to all existing and future team identity conflicts without per-merge approval",
+    "data_integrity": "AUTHORIZE_COMPREHENSIVE_DATA_RECONCILIATION_AND_CLEANUP_V1 (2026-11-29): evidence-backed reconciliation, consolidation and deletion of useless, duplicate, redundant and obsolete data and schema objects through the owning phases; protected ledgers, the pre-V3 copy, unique evidence, settlements, lineage and holdouts preserved; acceptance is part of R15, R16 and G4 (docs/evidence/owner-decision-data-integrity-programme-2026-11-29.json)",
+    "issue_closure": "AUTHORIZE_V3_ISSUE_RECONCILIATION_AND_CLOSURE_V1 (2026-11-29): agents close fully resolved V3 issues after independent verification of implementation, recurrence prevention and production outcome, without owner approval; blocked or deferred issues stay open with reason and recovery path (docs/evidence/owner-decision-data-integrity-programme-2026-11-29.json)"
   },
   "rules": [
     "Dependencies apply to the same bounded scope and capability, not whole upstream closure.",
@@ -562,7 +564,7 @@
         "R09_STATS"
       ],
       "deliverable": "Operating reconstruction and verified versioned convergence",
-      "exit_evidence": "Measured #487/#496/#497/#501/#510/#512/#521 dispositions, #486 unchanged, safe resume, residual blockers",
+      "exit_evidence": "Measured #487/#496/#497/#501/#510/#512/#521 dispositions, #486 unchanged, safe resume, residual blockers; data-integrity census per defect class with repaired, root cause eliminated, recurrence prevented and production-verified outcomes; zero safely resolvable inconsistencies; every residual case quarantined with reason, evidence requirement and reassessment",
       "status": "NOT_STARTED"
     },
     {
@@ -573,7 +575,7 @@
         "R15"
       ],
       "deliverable": "Observation, retirement and football-independent extension proof",
-      "exit_evidence": "Zero legacy authoritative writes and references, recovery lineage, compatibility, bounded maintenance handoff",
+      "exit_evidence": "Zero legacy authoritative writes and references, recovery lineage, compatibility, bounded maintenance handoff; governed retention and automated cleanup with zero confirmed useless, redundant or duplicate records eligible for safe removal; quantified deletion, consolidation and reclaimed storage",
       "status": "NOT_STARTED"
     },
     {
@@ -914,7 +916,7 @@
         "M17"
       ],
       "deliverable": "Integrated operating and product acceptance",
-      "exit_evidence": "Separate signed-off engineering, data, science and operating dispositions with protected residual work",
+      "exit_evidence": "Separate signed-off engineering, data, science and operating dispositions with protected residual work; independently verified before-and-after data-integrity report (AUTHORIZE_COMPREHENSIVE_DATA_RECONCILIATION_AND_CLEANUP_V1); #651 starts only after this passes; every open V3 issue (#557 closure matrix, parent and companion specifications, later and newly discovered issues) mapped to its phase and session, resolved issues closed after independent verification, blocked or deferred issues open with reason and recovery path (AUTHORIZE_V3_ISSUE_RECONCILIATION_AND_CLOSURE_V1)",
       "status": "NOT_STARTED"
     }
   ]
