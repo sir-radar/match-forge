@@ -23,7 +23,14 @@ from typing import Any
 
 import pytest
 
-from scripts.release_agent import Config, ResticBackups, ResticDestination, Retry, docker_cpus
+from scripts.release_agent import (
+    Block,
+    Config,
+    ResticBackups,
+    ResticDestination,
+    Retry,
+    docker_cpus,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 RESTIC = ROOT / ".tools/bin/restic"
@@ -68,6 +75,69 @@ def test_backup_capture_times_out_while_dump_pipe_is_open(
         backups.capture(target, "football", "p.dump", "r1")
     assert len(children) == 2
     assert all(child.returncode is not None for child in children)
+
+
+@needs_restic
+def test_backup_capture_uses_the_recovery_login_when_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = secrets.token_hex(16)
+    role_env = tmp_path / "db-roles.env"
+    role_env.write_text(f"MATCHFORGE_DB_PASSWORD_RECOVERY={token}\n")
+    role_env.chmod(0o600)
+    backups, _, repo, password = setup(tmp_path, backup_role_env=role_env)
+    restic(repo, password, "init")
+    identity = json.loads(restic(repo, password, "cat", "config"))["id"]
+    target = ResticDestination(
+        "local", str(repo), {"RESTIC_PASSWORD_FILE": str(password)}, identity
+    )
+
+    popen = subprocess.Popen
+    dump_checked = False
+
+    def check_dump(command: list[str], **options: Any) -> subprocess.Popen[bytes]:
+        nonlocal dump_checked
+        if "pg_dump" in command:
+            dump_checked = True
+            assert command[1:8] == [
+                "exec",
+                "-T",
+                "-e",
+                "PGPASSWORD",
+                "-e",
+                "PGAPPNAME",
+                "postgres",
+            ]
+            assert command[8:] == [
+                "pg_dump",
+                "--username",
+                "matchforge_recovery",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "5432",
+                "--dbname",
+                "football",
+                "--format=custom",
+                "--compress=0",
+            ]
+            assert all(token not in arg for arg in command)
+            assert options["env"]["PGPASSWORD"] == token
+            assert options["env"]["PGAPPNAME"] == "matchforge-release-backup"
+            command = [sys.executable, "-c", "print('archive bytes')"]
+        return popen(command, **options)
+
+    monkeypatch.setattr("scripts.release_agent.subprocess.Popen", check_dump)
+    digest, size, snapshot = backups.capture(target, "football", "p.dump", "r1")
+    assert dump_checked and size > 0
+    assert digest == hashlib.sha256(b"archive bytes\n").hexdigest()
+    assert snapshot
+
+
+def test_backup_capture_refuses_missing_configured_recovery_credentials(tmp_path: Path) -> None:
+    backups, target, _, _ = setup(tmp_path, backup_role_env=tmp_path / "missing.env")
+    with pytest.raises(Block, match="Could not read the release backup role environment"):
+        backups.capture(target, "football", "p.dump", "r1")
 
 
 class Observed:
