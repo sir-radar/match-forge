@@ -5,15 +5,21 @@
 `rollback` returns ownership to the bootstrap role and drops the scoped roles.
 `grants` re-derives only the runtime roles' table write grants from the matrix, for
 an existing rollout whose writers changed (for example V3 R13 removing legacy writers).
+`grants-check` compares the live runtime write grants with the matrix, read-only, and
+exits 1 on any difference; run it before `grants` to see what a re-derive would change.
 `--prefix` namespaces the roles (for example `mf_rehearsal_`) so a rehearsal on a
 restored copy or a disposable database never touches the operating roles, which
 are created only when G1 authorizes the operating rollout.
 
 Writes follow the matrix: each table grants INSERT/UPDATE/DELETE to its writer
 and listed legacy writers. Routine-owned tables grant writes to both runtimes
-until R05/R06 move them behind owner-defined routines. No scoped role can run
-DDL, TRUNCATE or own objects except the non-login owner, and the migration role
-acts only through owner membership.
+until R05/R06 move them behind owner-defined routines; a routine table marked
+`"direct_writes": false` is already written only by owner-defined (SECURITY DEFINER)
+routines or triggers and grants no runtime writes. A table whose writer is
+`matchforge_owner` is written only by a separately authorized owner action (for
+example the M10_PRE science access boundary) and grants no runtime writes. No
+scoped role can run DDL, TRUNCATE or own objects except the non-login owner, and
+the migration role acts only through owner membership.
 """
 
 from __future__ import annotations
@@ -52,8 +58,11 @@ def load_matrix(path: Path = MATRIX_PATH) -> dict[str, Any]:
 
 
 def writers(entry: Mapping[str, Any]) -> list[str]:
+    """The runtime roles granted direct INSERT/UPDATE/DELETE on a table."""
+    if entry["writer"] == "matchforge_owner":
+        return []
     if entry["writer"] == "routine":
-        return list(RUNTIMES)
+        return [] if entry.get("direct_writes") is False else list(RUNTIMES)
     return sorted({entry["writer"], *entry.get("legacy_writers", [])})
 
 
@@ -173,11 +182,12 @@ def provision_statements(
         )
     )
     for table, entry in sorted(matrix["tables"].items()):
-        out.append(
-            sql.SQL("GRANT INSERT, UPDATE, DELETE ON {} TO {}").format(
-                _table(table), sql.SQL(", ").join(_ident(role[w]) for w in writers(entry))
+        if writers(entry):
+            out.append(
+                sql.SQL("GRANT INSERT, UPDATE, DELETE ON {} TO {}").format(
+                    _table(table), sql.SQL(", ").join(_ident(role[w]) for w in writers(entry))
+                )
             )
-        )
         if entry["domain"] == "science":
             out.append(
                 sql.SQL("GRANT INSERT ON {} TO {}").format(
@@ -231,12 +241,46 @@ def write_grant_statements(matrix: Mapping[str, Any], prefix: str) -> list[State
         out.append(
             sql.SQL("REVOKE INSERT, UPDATE, DELETE ON {} FROM {}").format(_table(table), runtimes)
         )
-        out.append(
-            sql.SQL("GRANT INSERT, UPDATE, DELETE ON {} TO {}").format(
-                _table(table), sql.SQL(", ").join(_ident(prefix + w) for w in writers(entry))
+        if writers(entry):
+            out.append(
+                sql.SQL("GRANT INSERT, UPDATE, DELETE ON {} TO {}").format(
+                    _table(table), sql.SQL(", ").join(_ident(prefix + w) for w in writers(entry))
+                )
             )
-        )
     return out
+
+
+WRITE_PRIVILEGES = ("INSERT", "UPDATE", "DELETE")
+
+
+def write_grant_drift(
+    conn: psycopg.Connection[Any], matrix: Mapping[str, Any], prefix: str
+) -> dict[str, dict[str, list[str]]]:
+    """Per table, the runtime write privileges a `grants` run would add or revoke."""
+    drift: dict[str, dict[str, list[str]]] = {}
+    for table, entry in sorted(matrix["tables"].items()):
+        expected = set(writers(entry))
+        changes: dict[str, list[str]] = {}
+        for runtime in RUNTIMES:
+            held = [
+                p
+                for p in WRITE_PRIVILEGES
+                if conn.execute(
+                    "SELECT has_table_privilege(%s, %s, %s)",
+                    (prefix + runtime, f"{SCHEMA}.{table}", p),
+                ).fetchone()
+                == (True,)
+            ]
+            wanted = list(WRITE_PRIVILEGES) if runtime in expected else []
+            add = [p for p in wanted if p not in held]
+            revoke = [p for p in held if p not in wanted]
+            if add:
+                changes[f"grant:{runtime}"] = add
+            if revoke:
+                changes[f"revoke:{runtime}"] = revoke
+        if changes:
+            drift[table] = changes
+    return drift
 
 
 def science_tables(matrix: Mapping[str, Any]) -> list[str]:
@@ -351,7 +395,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "action",
-        choices=("plan", "apply", "rollback", "evaluation-access", "grants", "grants-plan"),
+        choices=(
+            "plan",
+            "apply",
+            "rollback",
+            "evaluation-access",
+            "grants",
+            "grants-plan",
+            "grants-check",
+        ),
     )
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--prefix", help="role name prefix, e.g. mf_rehearsal_")
@@ -370,6 +422,11 @@ def main(argv: list[str] | None = None) -> int:
     url = os.environ["DATABASE_URL"]
     with psycopg.connect(url, autocommit=True, application_name="matchforge-v3-roles") as conn:
         bootstrap = str(conn.execute("SELECT current_user").fetchone()[0])  # type: ignore[index]
+        if args.action == "grants-check":
+            # Read-only: report what a `grants` run would change; exit 1 on any drift.
+            drift = write_grant_drift(conn, matrix, args.prefix)
+            sys.stdout.write(json.dumps(drift, indent=2, sort_keys=True) + "\n")
+            return 1 if drift else 0
         if args.action == "rollback":
             statements = rollback_statements(matrix, args.prefix, bootstrap)
         elif args.action in ("grants", "grants-plan"):

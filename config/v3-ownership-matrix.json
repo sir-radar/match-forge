@@ -108,7 +108,8 @@
     "No runtime session uses a superuser, CREATEROLE, CREATEDB or BYPASSRLS role.",
     "Every runtime session sets application_name to its service name.",
     "A table is written only by its declared writer, its listed legacy_writers until legacy_removal_phase, or its routines.",
-    "Tables with writer 'routine' are written only through owner-defined routines (SECURITY DEFINER with a fixed search_path in R02); runtimes get EXECUTE, not table writes.",
+    "Tables with writer 'routine' are written only through owner-defined routines (SECURITY DEFINER with a fixed search_path in R02); runtimes get EXECUTE, not table writes. A routine table with direct_writes false already holds no runtime write grant.",
+    "Tables with writer 'matchforge_owner' are written only by a separately authorized owner action (science_access_boundaries: the M10_PRE scientific authorization); no runtime holds a write grant.",
     "matchforge_api and matchforge_worker cannot run DDL, TRUNCATE or write tables of kind 'scientific' they do not own.",
     "The bootstrap superuser is reserved for emergency access and isolated restore."
   ],
@@ -492,6 +493,7 @@
       "writer": "matchforge_worker"
     },
     "native_identity_states": {
+      "direct_writes": false,
       "domain": "identity",
       "kind": "derived",
       "writer": "routine"
@@ -653,6 +655,7 @@
       "writer": "routine"
     },
     "product_fixture_effects": {
+      "direct_writes": false,
       "domain": "core",
       "kind": "change_journal",
       "routine_writes": true,
@@ -1055,7 +1058,7 @@
     "science_access_boundaries": {
       "domain": "operations",
       "kind": "evidence",
-      "writer": "matchforge_worker"
+      "writer": "matchforge_owner"
     },
     "season_observations": {
       "domain": "evidence",
