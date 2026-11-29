@@ -1,0 +1,304 @@
+{
+  "date": "2026-11-29",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "original_receipts": {
+    "G1": "docs/evidence/v3-g1-operating-roles-2026-11-28.json",
+    "G2": "docs/evidence/v3-g2-data-readiness-2026-11-28.json"
+  },
+  "reassessment": {
+    "G1": {
+      "result": "PASS_WITH_WARNINGS",
+      "reason": "External copying and the original PitchAPI and FreeSuperTips defects are verified. Storage, governed globals capture, scoped production backup verification and permission drift remain open."
+    },
+    "G2": {
+      "result": "PASS_WITH_WARNINGS",
+      "reason": "Independent denominators, missing results, unresolved identities, and scoped resource qualification remain incomplete."
+    }
+  },
+  "read_only_operating_baseline": {
+    "sha": "40f61083e369f277b96952b967d23ead942416a1",
+    "release_id": "r20261129T024428-40f61083",
+    "goose_revision": 20261129012729,
+    "api_readiness": "ready",
+    "scientific_outcomes_read": false
+  },
+  "warning_resolution_prs": {
+    "632": "81a14f9be952ec785e3e1a5b40c750e855991114",
+    "633": "965ba0ea44a07e023cf74d09366a5efc5e5e2046",
+    "634": "6aa4d6c34d466a86ceac5fa94b3343e7b5316d87",
+    "635": "ddb9ce4a03ab00ed115a1cb4e25c0e5bd44d142a"
+  },
+  "warnings": {
+    "G1-W01": {
+      "disposition": "IN_PROGRESS",
+      "phase": "R02/G1",
+      "prs": [
+        634,
+        635
+      ],
+      "evidence": "matchforge_read passed operating Goose, busy-work, and recovery observations. matchforge_recovery has read access to football relation and sequence state, including the Goose table and sequence, and zero direct football relation writes.",
+      "verification": "117 release and environment tests passed with one opt-in skip. Backup suites passed 15 tests with three opt-in skips. Real disposable PostgreSQL dump as matchforge_recovery, encrypted checksum verification, and isolated restore passed with Goose ledger parity.",
+      "remaining": "Bootstrap-backed storage administration and governed globals capture. The next scheduled database-only point will exercise the complete production capture with matchforge_recovery.",
+      "resume": "Verify the next ordinary scheduled point uses the scoped role. Coordinate the remaining storage and governed recovery privileges with their existing owners.",
+      "operating_role_proof": {
+        "release_observation": {
+          "role": "matchforge_read",
+          "application_name": "matchforge-release-agent",
+          "transaction_read_only": true,
+          "goose_revision": 20261129012729
+        },
+        "scope_backup_smoke": {
+          "role": "matchforge_recovery",
+          "application_name": "matchforge-release-backup",
+          "schema_archive": "PASS",
+          "archive_entries": 2222
+        }
+      },
+      "affected_files": [
+        "scripts/release_agent.py",
+        "scripts/capture_architecture_v2_baseline.py"
+      ],
+      "affected_relations": [
+        "public.goose_db_version",
+        "football.storage_protections"
+      ]
+    },
+    "G1-W02": {
+      "disposition": "AWAITING_EXISTING_WORKSTREAM",
+      "phase": "R13/M15/R08_ID",
+      "coordination": "fix/v3-post-g1-runtime-grants",
+      "affected_relations": [
+        "science_access_boundaries",
+        "runtime_model_scopes",
+        "native_identity_states",
+        "identity_reconciliation_outcomes",
+        "product_fixture_effects"
+      ],
+      "evidence": "All five relations are owned by matchforge_owner and have no direct API or worker writes. Evaluation SELECT covers 24 tables and zero views. Worker has EXECUTE on the boundary-checked science routine via the current grants.",
+      "resume": "Verify deployed grants, default privileges and routine caller restrictions after the existing PR. Preserve scientific admission.",
+      "affected_files": [
+        "config/v3-ownership-matrix.json",
+        "scripts/v3_roles.py"
+      ]
+    },
+    "G1-W03": {
+      "disposition": "VERIFIED_RESOLVED",
+      "phase": "R02/R12 recovery",
+      "evidence": "NTC was absent, then remounted and recognized by the enrolled-destination check. Every retained release point was copied and verified against its full archive checksum and Goose table of contents.",
+      "remaining": "The governed point excludes 159 file dependencies. PITR is disabled and full operating RTO is unmeasured. The verified external copies cover database-only release points.",
+      "resume": "Continue existing retention and verification. Full governed restoration remains a distinct recovery scope with exclusions.",
+      "scope": "External drive reconnection and verified database-only release point synchronization.",
+      "copy": {
+        "status": "COMPLETED",
+        "copies_verified": 18,
+        "latest": {
+          "release_id": "r20261129T013123-6e85d33b",
+          "verified_at": "2026-11-29T02:05:01Z",
+          "scope": "DATABASE_ONLY"
+        },
+        "rehearsed_archive": {
+          "release_id": "r20261128T215417-8bfef013",
+          "verified_at": "2026-11-28T22:08:59Z",
+          "restore_rehearsal": {
+            "applied_migrations_match": true,
+            "duration_seconds": 904.1,
+            "fallback": null,
+            "football_tables": 193,
+            "jobs": 4,
+            "mode": "STAGED_PARALLEL",
+            "network_isolated": true,
+            "server_settings": "DISPOSABLE_BULK_LOAD",
+            "status": "PASS"
+          }
+        }
+      },
+      "affected_files": [
+        "scripts/release_agent.py",
+        "docs/operations/rollback-policy.md"
+      ],
+      "affected_relations": []
+    },
+    "G1-W04": {
+      "disposition": "VERIFIED_RESOLVED",
+      "phase": "R09",
+      "prs": [
+        600,
+        620
+      ],
+      "verification": "Ten PitchAPI operational adapter tests passed.",
+      "evidence": "Nine successful production runs and zero recurrences of null-time or unsupported-status failures since deployment of 40f61083 through 04:35:41Z. Other errors included provider response deadline, failed sub-operation, and shared lease loss. Run 64e6d338-2100-45f2-bc6b-0a8c9afd1311 recorded 85 successful requests and one body deadline failure.",
+      "resume": "Continue watching recurring production runs and diagnose residual failure classes with their run summaries.",
+      "scope": "Original unscheduled kickoff and canceled/unknown status defects.",
+      "remaining": "Three provider response body deadline failures and one shared worker lease loss occurred after deployment. Those are separate runtime conditions.",
+      "latest_operating_runs": {
+        "CANCELLED": 1,
+        "FAILED": 4,
+        "RUNNING": 1,
+        "SUCCEEDED": 16
+      },
+      "latest_original_errors": 0,
+      "affected_files": [
+        "python/football/src/football/providers/pitchapi.py"
+      ],
+      "affected_relations": [
+        "football.product_sync_runs"
+      ]
+    },
+    "G1-W05": {
+      "disposition": "VERIFIED_RESOLVED",
+      "phase": "External prediction collection",
+      "prs": [
+        632,
+        633
+      ],
+      "evidence": "FreeSuperTips removed an optional Odds column from valid dated tables. Fixed transport replay yielded 50 date-verified picks across three dates with zero row rejections.",
+      "verification": "30 adapter tests, four isolated PostgreSQL integration tests, and six release-repair tests passed.",
+      "resume": "Let normal fixture and result changes requeue held or pending picks. Preserve finalized historical settlements.",
+      "scope": "FreeSuperTips.eu collection and downstream processing under the existing eligibility rules.",
+      "production": {
+        "attempt_id": "d34af827-4e9c-4a86-b94d-49ab621756e1",
+        "collected_at": "2026-11-29 05:41:35.526395+00:00",
+        "parsed": 22,
+        "publication": {
+          "captures": 22,
+          "existing": 0,
+          "fixture_evidence": 0,
+          "inserted": 22,
+          "persistence_failures": 0
+        },
+        "release_id": "r20261129T053802-ddb9ce4a",
+        "status": "ENABLED",
+        "verified_date": "2026-11-29",
+        "contextual_associations": {
+          "unique_same_day": 18,
+          "multiple_candidates": 1,
+          "weak_corroboration": 1,
+          "no_corresponding_fixture": 2
+        },
+        "comparison_ready": 16,
+        "missing_prematch_forecast": 2,
+        "consensus_eligible_inputs": 18,
+        "consensus_groups_for_date": 0,
+        "settlement_refresh_complete": 22,
+        "pending_results": 22,
+        "api_rows": 22
+      },
+      "remaining": "Four picks are held by the existing evidence policy. The date had no multi-source consensus group. Pending settlements remain subject to verified results.",
+      "affected_files": [
+        "python/football/src/football/product/external_prediction_sources.py"
+      ],
+      "affected_relations": [
+        "football.external_prediction_collection_attempts",
+        "football.external_prediction_capture_evidence",
+        "football.external_prediction_context_matches"
+      ]
+    },
+    "G2-W01": {
+      "disposition": "AWAITING_EXISTING_WORKSTREAM",
+      "phase": "R08/R15",
+      "latest": {
+        "competitions_measured": 18,
+        "unknown_denominator": 1036,
+        "expected_finals": 2304,
+        "matched": 939,
+        "unmatched": 1306,
+        "ambiguous": 59
+      },
+      "resume": "Extend R08 organizer inventories with qualified Soccerway discovery and independent corroboration. Keep unknown scopes explicit.",
+      "affected_files": [
+        "python/football/src/football/product/official_coverage.py"
+      ],
+      "affected_relations": [
+        "football.official_source_scopes",
+        "football.official_source_snapshots"
+      ]
+    },
+    "G2-W02": {
+      "disposition": "AWAITING_EXISTING_WORKSTREAM",
+      "phase": "R15",
+      "latest_missing_lower_bound": 812,
+      "examples": {
+        "MLS 2026": 238,
+        "Allsvenskan 2026": 177,
+        "UEFA Europa League 2026/27": 80,
+        "UEFA Women's Champions League 2026": 71,
+        "UEFA Champions League 2026/27": 54
+      },
+      "resume": "Use R15 after R14, R08_ID and R09_STATS, then verify replay, derived propagation, and the preserved #486 ledger.",
+      "affected_files": [
+        "python/football/src/football/product/official_coverage.py"
+      ],
+      "affected_relations": [
+        "football.official_result_decisions",
+        "football.product_fixtures"
+      ]
+    },
+    "G2-W03": {
+      "disposition": "AWAITING_EXISTING_WORKSTREAM",
+      "phase": "R08/R08_ID/R15",
+      "evidence": "A-League Men and Women 2025-26 lack season coverage and remain in calendar buckets. La Liga 2026/27 0/13 matched, with 12 unmatched team names and one date/fixture miss. Youth League 2026 0/28 with team name misses throughout.",
+      "resume": "Verify owner-registered edition mappings and independently evidenced aliases with age and team-category scope, then replay through the existing path.",
+      "affected_files": [
+        "python/football/src/football/product/official_results.py"
+      ],
+      "affected_relations": [
+        "football.seasons",
+        "football.official_result_decisions"
+      ]
+    },
+    "G2-W04": {
+      "disposition": "AWAITING_EXISTING_WORKSTREAM",
+      "phase": "R08_ID",
+      "prs": [
+        624
+      ],
+      "latest": {
+        "accepted": 101494,
+        "contradicted": 3295,
+        "review_required": 51795,
+        "reconciliation_outcomes": 0
+      },
+      "resume": "Verify actual automatic corrections, explicit holds, reversibility, and downstream propagation after the existing workstream lands.",
+      "affected_files": [
+        "python/football/src/football/product/team_merge.py"
+      ],
+      "affected_relations": [
+        "football.native_identity_states",
+        "football.identity_reconciliation_outcomes"
+      ]
+    },
+    "G2-W05": {
+      "disposition": "AWAITING_EXISTING_WORKSTREAM",
+      "phase": "R09_STATS/M07_M08_V2",
+      "latest_soccerway_bound_available": {
+        "match_details": 490,
+        "normalized_events": 364,
+        "normalized_statistics": 327,
+        "lineups": 249,
+        "player_ratings": 146
+      },
+      "evidence": "These resources span 20-28 November 2026 and none advertise point-in-time eligibility. Existing R09 operating isolation receipt covers FotMob and PitchAPI. Existing M07/M08 are SUPPORT_BLOCKED.",
+      "resume": "Verify Soccerway per-family isolation and retry, accepted fact provenance, and scoped resource qualification through the existing workstreams.",
+      "historical_source_sample": {
+        "source": "https://ara.soccerway.com/match/club-brugge-2m8F0HVJ/real-madrid-SlAdQJK4/",
+        "date": "2026-04-20",
+        "observed": "The match page exposes stats, lineup and player-statistics sections. A Soccerway player match log retains an appearance for this match. This discovery does not measure payload or historical coverage."
+      },
+      "affected_files": [
+        "docs/evidence/v3-r09-resource-families-2026-11-28.json"
+      ],
+      "affected_relations": [
+        "football.product_provider_resource_observations",
+        "football.product_provider_refresh_state"
+      ]
+    }
+  },
+  "verified_warning_release": {
+    "deployed_at": "2026-11-29T05:40:17Z",
+    "migration_version": 20261129012729,
+    "release_id": "r20261129T053802-ddb9ce4a",
+    "sha": "ddb9ce4a03ab00ed115a1cb4e25c0e5bd44d142a",
+    "verified": true
+  },
+  "coverage_remeasured_at": "2026-11-29T05:40:24.752425+00:00"
+}
