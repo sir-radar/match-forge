@@ -17,7 +17,7 @@ from football.contracts.observations_v2 import (
 )
 from football.contracts.observations_v3 import PeriodScoreObservationV3, RefereeObservationV3
 from football.product import kickoff_time
-from football.product.football_data_uk import _DIVISIONS, _TIMEZONES, _parse_date, csv_members
+from football.product.football_data_uk import _DIVISIONS, _UK_TIME, _parse_date, csv_members
 from football.product.openfootball import _COUNTRIES, _kickoff, _team_name
 from football.product.openfootball import _TIMEZONES as OPENFOOTBALL_TIMEZONES
 from football.providers.football_data_uk_csv import _read_csv
@@ -170,7 +170,7 @@ def _csv_fixture(
     context = output.context
     zone = context.kickoff_timezone
     if zone is None and not context.verified_timezone_only:
-        zone = _TIMEZONES.get(country or "")
+        zone = _UK_TIME if division in _DIVISIONS else None
     resolved = kickoff_time.resolve(day.date(), row.get("Time"), zone)
     kickoff, precision = resolved.kickoff_at, resolved.precision
     if resolved.issue is not None:
