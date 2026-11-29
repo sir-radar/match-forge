@@ -1,0 +1,13 @@
+{
+  "date": "2026-11-29",
+  "phase": "M13",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "football.forecasting.combined_markets; unit tests over the goals family's joint score matrix",
+  "contract": "combined-markets-v1",
+  "results": {
+    "within_distribution": "Result with total goals, both teams to score with result, double chance and their complements are sums over cells of one joint score matrix (GoalForecastPayloadV1), so combined, marginal and complementary prices agree within 1e-12; single-market prices match the payload's own over 2.5 and BTTS within 1e-6",
+    "cross_family": "Combinations that need cards or corners are refused as NOT_FEASIBLE: there is no joint distribution, and corners and cards are SUPPORT_BLOCKED (docs/evidence/v3-m07-m08-count-market-qualification-2026-11-29.json); any cross-family or scenario model needs its own evidence and authority",
+    "authority": "Combined prices inherit the served/shadow stage of the distribution they are computed from (M12); computing them grants no serving authority"
+  },
+  "verification": ["python/football/tests/test_v3_combined_markets.py"]
+}
