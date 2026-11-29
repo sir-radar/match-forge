@@ -580,7 +580,13 @@
       ],
       "deliverable": "Independent goal candidates",
       "exit_evidence": "Coherent joint score, tails and result/market marginals, no cross-inference dependency",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-m05-goals-candidate-2026-11-29.json"
+      ],
+      "verification": [
+        "python/football/tests/test_v3_goals_candidate.py"
+      ]
     },
     {
       "id": "M06",
