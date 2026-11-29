@@ -1,0 +1,20 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-data-integrity-kickoffs-roles",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify that the competition source-role set trigger, the kickoff same-event queue and the Football-Data UK-time kickoff repair are applied to the operating database.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261129155636",
+                "20261129155700",
+                "20261129155821"
+            ],
+            "depends_on": []
+        }
+    ]
+}
