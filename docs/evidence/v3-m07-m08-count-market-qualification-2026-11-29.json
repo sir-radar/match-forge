@@ -1,0 +1,84 @@
+{
+  "date": "2026-11-29",
+  "phases": [
+    "M07",
+    "M08"
+  ],
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Read-only measurement on the operating database: eligible NORMALIZED_STATISTICS full-match counts of verified finished fixtures; verdicts from football.forecasting.count_market_qualification (count-market-qualification-v1)",
+  "measured": {
+    "finished_verified_fixtures": 249098,
+    "corners": {
+      "fixtures_with_counts": 2748,
+      "fotmob_pitchapi_pairs": 732,
+      "exact_agreements": 614,
+      "mean_abs_difference": 0.809
+    },
+    "yellow_cards": {
+      "fixtures_with_counts": 2520,
+      "fotmob_pitchapi_pairs": 714,
+      "exact_agreements": 597,
+      "mean_abs_difference": 0.391
+    },
+    "red_cards": {
+      "fixtures_with_counts": 2520,
+      "fotmob_pitchapi_pairs": 714,
+      "exact_agreements": 696,
+      "mean_abs_difference": 0.028
+    },
+    "kickoff_range": [
+      "2026-08-25",
+      "2026-11-29"
+    ]
+  },
+  "verdicts": {
+    "corners": {
+      "market": "corners",
+      "criteria": "count-market-qualification-v1",
+      "verdict": "SUPPORT_BLOCKED",
+      "exact_agreement": 0.8388,
+      "history_days": 96,
+      "fixtures_with_counts": 2748,
+      "unmet": [
+        "exact_agreement 0.8388 < 0.98",
+        "fixtures 2748 < 20000",
+        "history_days 96 < 730"
+      ]
+    },
+    "yellow_cards": {
+      "market": "yellow_cards",
+      "criteria": "count-market-qualification-v1",
+      "verdict": "SUPPORT_BLOCKED",
+      "exact_agreement": 0.8361,
+      "history_days": 96,
+      "fixtures_with_counts": 2520,
+      "unmet": [
+        "exact_agreement 0.8361 < 0.98",
+        "fixtures 2520 < 20000",
+        "history_days 96 < 730"
+      ]
+    },
+    "red_cards": {
+      "market": "red_cards",
+      "criteria": "count-market-qualification-v1",
+      "verdict": "SUPPORT_BLOCKED",
+      "exact_agreement": 0.9748,
+      "history_days": 96,
+      "fixtures_with_counts": 2520,
+      "unmet": [
+        "exact_agreement 0.9748 < 0.98",
+        "fixtures 2520 < 20000",
+        "history_days 96 < 730"
+      ]
+    }
+  },
+  "findings": [
+    "Rule identity is not established: FotMob and PitchAPI disagree on 16.1% of corner counts and 16.4% of yellow-card counts for the same match, consistent with different counting rules (taken versus awarded corners; second-yellow handling) rather than noise",
+    "Support is not established: counts exist only for matches since 2026-08-25 (96 days) and for about 1.1% of verified finished fixtures, so no out-of-time evaluation is possible",
+    "Red cards agree on 97.5% of pairs but still lack history and coverage"
+  ],
+  "unblock": "Re-run qualify() when providers' counting rules are reconciled per metric (or one rule is chosen per provider methodology), and when at least two seasons and 20,000 fixtures with counts exist; the existing corner candidate (football.forecasting.corner) stays REGISTRY_ONLY and cards NOT_QUALIFIED in config/v3-ownership-matrix.json",
+  "verification": [
+    "python/football/tests/test_v3_count_market_qualification.py"
+  ]
+}

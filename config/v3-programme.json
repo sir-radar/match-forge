@@ -604,7 +604,14 @@
       ],
       "deliverable": "Corners qualification and candidate",
       "exit_evidence": "Rule and exposure identity, either approved evidence or exact support blocker",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "disposition": "SUPPORT_BLOCKED",
+      "evidence": [
+        "docs/evidence/v3-m07-m08-count-market-qualification-2026-11-29.json"
+      ],
+      "verification": [
+        "python/football/tests/test_v3_count_market_qualification.py"
+      ]
     },
     {
       "id": "M08",
@@ -616,7 +623,14 @@
       ],
       "deliverable": "Cards qualification and candidate",
       "exit_evidence": "Card/period/second-yellow semantics, at-risk exposure and support gate",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "disposition": "SUPPORT_BLOCKED",
+      "evidence": [
+        "docs/evidence/v3-m07-m08-count-market-qualification-2026-11-29.json"
+      ],
+      "verification": [
+        "python/football/tests/test_v3_count_market_qualification.py"
+      ]
     },
     {
       "id": "M09",
