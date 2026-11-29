@@ -68,7 +68,8 @@ def _decide(
 
 def _counts(connection: Connection[Any], latest: str) -> dict[str, int]:
     cte = resolution_cases.fixture_cases(connection)
-    cte = cte.replace(resolution_cases.NATIVE_LATEST, latest)
+    # fixture_cases reads the effective state (V3 R08_ID); compare the latest-decision CTEs.
+    cte = cte.replace(resolution_cases.NATIVE_EFFECTIVE, latest)
     return resolution_overview.status_counts(connection, cte)
 
 
