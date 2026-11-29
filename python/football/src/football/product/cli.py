@@ -2008,8 +2008,8 @@ def _run_external_import(args: argparse.Namespace) -> int:
         with psycopg.connect(args.database_url) as connection:
             if args.source and args.source != "manual_import":
                 active = connection.execute(
-                    """SELECT lifecycle='ACTIVE' FROM football.external_source_settings
-                       WHERE source_code=%s FOR UPDATE""",
+                    """SELECT source_lifecycle='ACTIVE'
+                       FROM football.external_source_lock(%s, false)""",
                     (args.source,),
                 ).fetchone()
                 if not active or not active[0]:

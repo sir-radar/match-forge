@@ -270,3 +270,111 @@ def test_evaluation_role_reads_only_science_and_the_boundary_checked_routine(
                 "DELETE FROM football.science_access_boundaries WHERE boundary_id = %s", boundary
             )
             admin.execute("ALTER TABLE football.science_access_boundaries ENABLE TRIGGER USER")
+
+
+R13_TABLES = {
+    "official_source_scopes": "matchforge_worker",
+    "official_source_events": "matchforge_worker",
+    "official_source_publishers": "matchforge_worker",
+    "official_source_settings": "matchforge_api",
+    "external_source_settings": "matchforge_api",
+    "external_source_versions": "matchforge_api",
+    "rivalry_definitions": "matchforge_worker",
+    "rivalry_events": "matchforge_worker",
+    "rivalry_link_suggestions": "matchforge_worker",
+    "rivalry_team_bindings": "matchforge_worker",
+}
+
+
+def test_r13_tables_have_one_writer_and_the_other_runtime_uses_owner_routines(
+    provisioned: dict[str, str],
+) -> None:
+    """R13: no legacy writer is left; the other runtime is denied direct writes and row
+    locks, and its owner routines write and lock on its behalf."""
+    for table, writer in R13_TABLES.items():
+        entry = MATRIX["tables"][table]
+        assert entry["writer"] == writer and "legacy_writers" not in entry, table
+        other = "matchforge_api" if writer == "matchforge_worker" else "matchforge_worker"
+        with _connect(other, provisioned) as conn:
+            for statement in (
+                f"DELETE FROM football.{table}",
+                f"UPDATE football.{table} SET {_first_column(table)} = {_first_column(table)}",
+                f"SELECT 1 FROM football.{table} LIMIT 1 FOR UPDATE",
+            ):
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    conn.execute(statement)
+    with _connect("matchforge_api", provisioned) as api, api.transaction(force_rollback=True):
+        api.execute(
+            "SELECT football.official_source_admin_create_publisher("
+            "'r13_probe','R13 probe','EUROPE','GB','https://r13.example','r13.example',"
+            "ARRAY['https://r13.example/about'],NULL)"
+        )
+        api.execute(
+            "SELECT football.official_source_admin_propose_scope("
+            "'r13_probe','league','League','https://r13.example/league','Proposed by Admin.',"
+            "ARRAY['https://r13.example/a'],NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)"
+        )
+        locked = api.execute(
+            "SELECT * FROM football.official_source_admin_lock_scope('r13_probe','league')"
+        ).fetchone()
+        assert locked == ("INSPECTION_REQUIRED", 1, None, None)
+        api.execute(
+            "SELECT football.official_source_admin_set_status("
+            "'r13_probe','league','MAPPING_REQUIRED','ADMIN_MAPPING','Map it.')"
+        )
+        api.execute(
+            "SELECT football.official_source_admin_record_event("
+            "'r13_probe','league','MAP','INSPECTION_REQUIRED','MAPPING_REQUIRED','admin','r','{}')"
+        )
+        assert api.execute(
+            "SELECT status, revision FROM football.official_source_scopes"
+            " WHERE publisher_code='r13_probe'"
+        ).fetchone() == ("MAPPING_REQUIRED", 2)
+        team = "00000000-0000-0000-0000-0000000000a1"
+        assert api.execute(
+            "SELECT football.rivalry_admin_decide_binding('release','club',%s,'','admin')", (team,)
+        ).fetchone() == (0,)
+        assert api.execute("SELECT * FROM football.rivalry_admin_lock('absent')").fetchone() is None
+        # The API still writes the tables it owns directly.
+        api.execute("UPDATE football.official_source_settings SET discovery_enabled = false")
+    with (
+        _connect("matchforge_worker", provisioned) as worker,
+        worker.transaction(force_rollback=True),
+    ):
+        worker.execute("SELECT football.official_source_record_catalog(%s)", ("a" * 64,))
+        assert worker.execute(
+            "SELECT catalog_sha256 FROM football.official_source_settings"
+        ).fetchone() == ("a" * 64,)
+        assert (
+            worker.execute("SELECT * FROM football.external_source_lock('absent', true)").fetchone()
+            is None
+        )
+        worker.execute(
+            "INSERT INTO football.rivalry_events (subject_type,subject_id,action,actor)"
+            " VALUES ('RIVALRY','r13','PROBE','worker')"
+        )
+
+
+def _first_column(table: str) -> str:
+    with psycopg.connect(URL) as conn:
+        row = conn.execute(
+            "SELECT attname FROM pg_attribute WHERE attrelid = %s::regclass AND attnum > 0"
+            " AND NOT attisdropped AND attidentity = '' AND attgenerated = ''"
+            " ORDER BY attnum LIMIT 1",
+            (f"football.{table}",),
+        ).fetchone()
+    assert row is not None
+    return str(row[0])
+
+
+def test_grants_rederive_runtime_writes_from_the_matrix(provisioned: dict[str, str]) -> None:
+    """`scripts/v3_roles.py grants` revokes a stale legacy write and keeps every writer."""
+    api, worker = _role("matchforge_api"), _role("matchforge_worker")
+    with psycopg.connect(URL, autocommit=True) as conn:
+        conn.execute(f"GRANT INSERT, UPDATE, DELETE ON football.rivalry_events TO {api}")
+        v3_roles.run(conn, v3_roles.write_grant_statements(MATRIX, PREFIX))
+        for role, expected in ((api, False), (worker, True)):
+            assert conn.execute(
+                "SELECT has_table_privilege(%s, 'football.rivalry_events', 'INSERT')", (role,)
+            ).fetchone() == (expected,)
+    test_every_table_grants_writes_exactly_to_its_declared_writers(provisioned)
