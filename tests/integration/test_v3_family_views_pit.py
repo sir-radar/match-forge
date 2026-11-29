@@ -7,7 +7,11 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-from football.forecasting.family_views import build_view, load_qualified_facts
+from football.forecasting.family_views import (
+    build_view,
+    load_qualified_facts,
+    load_qualified_facts_many,
+)
 from psycopg import Connection
 
 from tests.integration.test_migration_20261122024430 import (
@@ -60,5 +64,19 @@ def test_views_are_point_in_time_and_reproducible_across_a_correction(
             build_view(family, corrected).manifest["view_sha256"]
             != build_view(family, first).manifest["view_sha256"]
         )
+    # The bulk loader returns exactly the same fact sets, one eligibility pass per cutoff.
+    many = load_qualified_facts_many(
+        connection,
+        [
+            (home, away, football_cutoff, before[0]),
+            (home, away, football_cutoff, after[0]),
+            (home, away, kickoff, after[0]),
+        ],
+    )
+    assert [m.sha256 for m in many] == [
+        first.sha256,
+        corrected.sha256,
+        load_qualified_facts(connection, home, away, kickoff, after[0]).sha256,
+    ]
     # A football cutoff at kickoff excludes the match itself.
     assert load_qualified_facts(connection, home, away, kickoff, after[0]).facts == ()
