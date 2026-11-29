@@ -152,12 +152,23 @@ its first population.
   retries with backoff. It is never forced to a mapping.
 - **Rules, not confidence.** Each resolver is a fixed contract:
   - stale-schedule duplicates use `fixture_identity_resolutions`;
-  - duplicate canonical teams use `ProductTeamMergeAutomationPolicyV1` and its
-    thresholds, batches, backup and reverse-and-stop rules;
+  - duplicate canonical teams sharing stored matches use
+    `ProductTeamMergeAutomationPolicyV1.1`. One club recorded under two IDs over
+    consecutive periods uses `ProductTeamContinuityMergeV1`
+    ([decision](../../evidence/owner-decision-team-continuity-merge-2026-11-29.json)).
+    Both keep their thresholds, batches, backup and reverse-and-stop rules, and
+    treat name similarity as supporting evidence only;
   - native rebinding uses the existing correction writers.
 
   A case no rule settles stays an explicit exception, with its evidence and its
   next retry.
+- **Contradictions caused by the candidate.** This is a standing rule
+  ([decision](../../evidence/owner-decision-duplicate-caused-contradiction-scope-2026-11-29.json)).
+  A contradiction caused only by the identity pair under reconciliation is
+  evidence for that pair. It does not block the pair's correction once
+  independent verified evidence passes the resolver's contract. A contradiction
+  that involves any other identity still blocks it. Competition, season and
+  team-category boundaries are never crossed.
 - **Propagation.** Corrections go through the existing writers. These emit the
   fixture effects, work events and dependent-generation edges that R05 and R06
   already reconcile, so downstream consumers refresh without recomputing
