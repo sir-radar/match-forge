@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "DATA_MUTATION", "previous_build_compatible": true, "reason": "Adds a read model holding each native's latest mapping decision, a trigger that upserts it from every new decision, and a backfill of one row per native (about 156,000 rows from 3.9 million decisions). Mapping decisions stay append-only and unchanged; the previous build's decision inserts succeed and only also maintain the new row, and the previous build never reads it."}
+-- matchforge-release: {"effect": "DATA_MUTATION", "previous_build_compatible": true, "reason": "Adds a read model holding each native's latest mapping decision, a trigger that upserts it from every new decision, and a backfill of one row per native (about 156,000 rows from 3.9 million decisions). Mapping decisions stay append-only and unchanged; the previous build's decision inserts succeed and only also maintain the new row through an owner-defined (SECURITY DEFINER) trigger function, so the scoped worker role needs no write grant; the previous build never reads it. The backfill blocks decision inserts for about 15 s."}
 -- +goose Up
 
 -- V3 R12: the Resolution overview's fixtures section found each native's latest
@@ -25,8 +25,10 @@ CREATE TABLE football.native_latest_mapping_decisions (
 );
 
 -- +goose StatementBegin
+-- Owner-defined with a fixed search_path (ADR 0006): the scoped runtime roles
+-- insert decisions but have no write grant on the read model.
 CREATE FUNCTION football.record_native_latest_mapping_decision() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, football AS $$
 BEGIN
     INSERT INTO football.native_latest_mapping_decisions AS latest (
         provider_code, provider_match_id, decision_id, disposition, reason,

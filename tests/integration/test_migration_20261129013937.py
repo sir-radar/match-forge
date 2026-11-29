@@ -23,10 +23,13 @@ from football.product.sync import ProductSync
 from psycopg import Connection
 
 from tests.integration.test_team_identity_correction import isolated_database
+from tests.integration.test_v3_roles import URL, _connect, _role, provisioned
+
+__all__ = ["provisioned"]
 
 MIGRATION = (
     Path(__file__).resolve().parents[2]
-    / "infrastructure/migrations/20261129005403_native_latest_mapping_decision.sql"
+    / "infrastructure/migrations/20261129013937_native_latest_mapping_decision.sql"
 )
 PROVIDER = "fotmob"
 OBSERVED = datetime(2026, 11, 1, 12, tzinfo=UTC)
@@ -116,3 +119,31 @@ def test_backfill_rebuilds_the_read_model_from_history(database: tuple[str, UUID
         c.execute(up.replace("-- +goose StatementBegin", "").replace("-- +goose StatementEnd", ""))
         assert c.execute(LATEST, (PROVIDER, "b1")).fetchone() == expected
         c.rollback()
+
+
+def test_scoped_worker_maintains_the_read_model_without_a_table_grant(
+    provisioned: dict[str, str], tmp_path: Path
+) -> None:
+    """An invoker trigger would fail every worker decision insert (see migration 20261129010950).
+
+    The operating worker has no grant on tables created after the roles were
+    provisioned, so the grant is revoked here as well.
+    """
+    worker_role = _role("matchforge_worker")
+    table = "football.native_latest_mapping_decisions"
+    with psycopg.connect(URL, autocommit=True) as admin:
+        admin.execute(f'REVOKE INSERT, UPDATE, DELETE ON {table} FROM "{worker_role}"')
+    try:
+        with (
+            _connect("matchforge_worker", provisioned) as worker,
+            worker.transaction(force_rollback=True),
+        ):
+            sync = ProductSync(worker, cast(Any, object()), tmp_path / "w", tmp_path / "unused")
+            response = ApiResponse("/leagues", OBSERVED, b'{"response":[]}', (), None)
+            snapshot = sync._record_response("competitions", response)
+            decision = _decide(worker, snapshot, "r12-worker-probe", "REVIEW_REQUIRED", 1)
+            latest = worker.execute(LATEST, (PROVIDER, "r12-worker-probe")).fetchone()
+            assert latest is not None and latest[0] == decision
+    finally:
+        with psycopg.connect(URL, autocommit=True) as admin:
+            admin.execute(f'GRANT INSERT, UPDATE, DELETE ON {table} TO "{worker_role}"')
