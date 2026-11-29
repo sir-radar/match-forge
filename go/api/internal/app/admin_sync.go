@@ -67,7 +67,9 @@ const (
 	SyncManualBackup        SyncType = "MANUAL_BACKUP"
 	SyncStorageLifecycle    SyncType = "STORAGE_LIFECYCLE"
 	SyncRivalryMaintenance  SyncType = "RIVALRY_MAINTENANCE"
-	SyncOfficialSources     SyncType = "OFFICIAL_SOURCES"
+	// SyncStatisticsRecovery runs one bounded R09_STATS step on its own STATISTICS lane.
+	SyncStatisticsRecovery SyncType = "STATISTICS_RECOVERY"
+	SyncOfficialSources    SyncType = "OFFICIAL_SOURCES"
 	// Soccerway's tertiary live polling and its historical backfill (#492) each
 	// run on their own lane, independent of RESULT_RECOVERY.
 	SyncSoccerwayLive     SyncType = "SOCCERWAY_LIVE"
@@ -1560,6 +1562,7 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		SyncHistoryBackfill:     "backfill-history",
 		SyncResultRecovery:      "recover-results",
 		SyncRivalryMaintenance:  "rivalry-maintenance",
+		SyncStatisticsRecovery:  "recover-statistics",
 		SyncForecastRefresh:     "refresh-forecasts",
 		SyncContextReports:      "refresh-context-reports",
 		SyncPublicReports:       "refresh-public-reports",

@@ -236,6 +236,18 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
     )
+    statistics = commands.add_parser(
+        "recover-statistics",
+        help="one bounded historical count-statistics recovery step (V3 R09_STATS)",
+    )
+    statistics.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
+    statistics.add_argument("--max-items", type=int, default=60)
+    statistics.add_argument("--max-seconds", type=float, default=600.0)
+    statistics.add_argument("--live-limit", type=int, default=2_000)
     refresh = commands.add_parser("refresh-forecasts")
     refresh.add_argument("--pending-only", action="store_true")
     context_reports = commands.add_parser(
@@ -518,6 +530,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in {
         "refresh-competition-geography",
         "rivalry-maintenance",
+        "recover-statistics",
         "result-quarantine",
         "official-sources",
         "historical-recovery",
@@ -528,6 +541,7 @@ def main(argv: list[str] | None = None) -> int:
             "historical-recovery": _run_historical_recovery,
             "refresh-competition-geography": _run_competition_geography,
             "rivalry-maintenance": _run_rivalry_maintenance,
+            "recover-statistics": _run_statistics_recovery,
             "result-quarantine": _run_result_quarantine,
             "result-review": _run_result_review,
         }[args.command](args)
@@ -804,6 +818,22 @@ def _run_rivalry_maintenance(args: argparse.Namespace) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True))
+    return 1 if result["status"] == "COMPLETED_WITH_ERRORS" else 0
+
+
+def _run_statistics_recovery(args: argparse.Namespace) -> int:
+    from football.product import statistics_recovery
+
+    try:
+        limits = statistics_recovery.RecoveryLimits(
+            args.max_items, args.max_seconds, args.live_limit
+        )
+        with psycopg.connect(args.database_url, autocommit=True) as connection:
+            result = statistics_recovery.run(connection, args.data_root, limits)
+    except _DATA_OPERATION_ERRORS as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True, default=str))
     return 1 if result["status"] == "COMPLETED_WITH_ERRORS" else 0
 
 
