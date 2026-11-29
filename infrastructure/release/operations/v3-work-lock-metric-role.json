@@ -1,0 +1,19 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-work-lock-metric-role",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify that 20261129155821 (Football-Data UK-time kickoff repair) applied once the owner role can read its own session statistics, and that 20261129203735 makes lock observation tolerate hidden backend start times.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261129155821",
+                "20261129203735"
+            ],
+            "depends_on": []
+        }
+    ]
+}

@@ -144,6 +144,9 @@ def provision_statements(
             _ident(owner), _ident(role["matchforge_migrate"])
         )
     )
+    # Migrations run as the migrate login with role=owner. Without stats access that
+    # session cannot read its own pg_stat_activity row, and lock-observing triggers fail.
+    out.append(sql.SQL("GRANT pg_read_all_stats TO {} WITH INHERIT TRUE").format(_ident(owner)))
     # The bootstrap role must stay able to manage, restore and roll back owner objects.
     out.append(sql.SQL("GRANT {} TO {}").format(_ident(owner), _ident(bootstrap)))
     out.append(sql.SQL("ALTER SCHEMA {} OWNER TO {}").format(_ident(SCHEMA), _ident(owner)))
