@@ -173,7 +173,11 @@ Any one of these holds the pair for review:
 
 - **Unresolved fixture identity.** A paired fixture, or an upcoming fixture of
   either ID, is `PROVISIONAL` or has an open `REVIEW_REQUIRED` or `CONTRADICTORY`
-  provider-mapping decision.
+  provider-mapping decision. Since 29 November 2026
+  ([decision](../evidence/owner-decision-duplicate-caused-contradiction-scope-2026-11-29.json)),
+  this exclusion does not count a `CONTRADICTORY` decision whose only conflict is
+  a verified team mapping to one ID of the pair against a fixture of the other ID.
+  That contradiction is evidence of the duplicate. Every other rule still applies.
 - **Missing eligible results.**
   - A paired match has no eligible history copy.
   - A finished paired fixture has no score.

@@ -158,6 +158,13 @@ its first population.
 
   A case no rule settles stays an explicit exception, with its evidence and its
   next retry.
+- **Contradictions caused by the candidate.** This is a standing rule
+  ([decision](../../evidence/owner-decision-duplicate-caused-contradiction-scope-2026-11-29.json)).
+  A contradiction caused only by the identity pair under reconciliation is
+  evidence for that pair. It does not block the pair's correction once
+  independent verified evidence passes the resolver's contract. A contradiction
+  that involves any other identity still blocks it. Competition, season and
+  team-category boundaries are never crossed.
 - **Propagation.** Corrections go through the existing writers. These emit the
   fixture effects, work events and dependent-generation edges that R05 and R06
   already reconcile, so downstream consumers refresh without recomputing
