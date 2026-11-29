@@ -391,10 +391,29 @@
       ],
       "deliverable": "Continuous historical count-statistics recovery: provider availability inventory, normalized corners and cards facts from retained and newly acquired evidence through the canonical writer, durable resumable recovery jobs, and scoped statistical coverage over the R08 denominator",
       "exit_evidence": "Verified provider availability; idempotent, isolated, resumable recovery; missing versus zero versus disputed dispositions; definition reconciliation without averaging; real availability times; coverage per competition, season and resource; live workloads not starved",
-      "status": "IN_PROGRESS",
+      "status": "DONE",
       "authority": "docs/evidence/owner-decision-continuous-statistics-recovery-2026-11-29.json",
       "evidence": [
-        "docs/evidence/v3-r09-stats-availability-2026-11-29.json"
+        "docs/evidence/v3-r09-stats-availability-2026-11-29.json",
+        "docs/evidence/v3-r09-stats-football-data-observations-2026-11-29.json",
+        "docs/evidence/v3-r09-stats-reconciliation-2026-11-29.json",
+        "docs/evidence/v3-r09-stats-provider-depth-2026-11-29.json",
+        "docs/evidence/v3-r09-stats-receipt-2026-11-29.json"
+      ],
+      "verification": [
+        "tests/integration/test_migration_20261129022904.py",
+        "tests/integration/test_migration_20261129071415.py",
+        "tests/integration/test_migration_20261129072913.py",
+        "tests/integration/test_migration_20261129124243.py",
+        "tests/integration/test_v3_statistics_coverage.py"
+      ],
+      "prs": [
+        639,
+        642,
+        643,
+        645,
+        646,
+        656
       ]
     },
     {

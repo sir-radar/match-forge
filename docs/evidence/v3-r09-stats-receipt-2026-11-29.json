@@ -1,0 +1,126 @@
+{
+  "date": "2026-11-29",
+  "phase": "R09_STATS",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "authority": "docs/evidence/owner-decision-continuous-statistics-recovery-2026-11-29.json",
+  "scope": "Operating database after releases 66c70cd4 (#639, #642), 6b411f42 (#643, #645), e9744d01 (#646) and eba65d89 (#656, migration 20261129124243); read-only queries",
+  "prs": [
+    639,
+    642,
+    643,
+    645,
+    646,
+    656
+  ],
+  "operating_results": {
+    "schedule": "STATISTICS_RECOVERY ran every 30 minutes from 09:42Z: 10 of 10 runs SUCCEEDED, longest 251 s (bound 600 s), on the STATISTICS lane only",
+    "durable_work": "1,128 R06 NORMALIZATION items (73 retained resources x CSV members) enqueued once; every later run re-enqueues the same keys and creates nothing; 600 SUCCEEDED, 528 PENDING, 0 failed or retried at 13:20Z, draining 60 per run newest season first",
+    "football_data_observations": "29,661 FINAL observations on 9,094 qualified Football-Data matches (kickoffs 2024-07-26 to 2026-11-25 so far); known_at 2026-09-30 to 2026-11-27, the acquisition times of the archives; 0 rows with known_at on the kickoff day",
+    "live_projection": "After #656, 8,000 event and 5,748 statistics observations written per run (equal to offered); before it the projection re-selected the same 2,000 captures every run (written 2,908 falling to 104). Typed so far: FotMob 8,152 FINAL / 16,870 PROVISIONAL, PitchAPI 1,261 FINAL / 114 PROVISIONAL",
+    "decisions": {
+      "corners": {
+        "ACCEPTED": 216,
+        "SINGLE_SOURCE": 3656,
+        "DISPUTED": 9,
+        "NOT_COMPARABLE": 1
+      },
+      "yellow_cards": {
+        "ACCEPTED": 184,
+        "SINGLE_SOURCE": 3952,
+        "DISPUTED": 130,
+        "NOT_COMPARABLE": 1
+      },
+      "red_cards": {
+        "ACCEPTED": 220,
+        "SINGLE_SOURCE": 4037,
+        "DISPUTED": 9,
+        "NOT_COMPARABLE": 1
+      },
+      "second_yellow_red_cards": {
+        "SINGLE_SOURCE": 760,
+        "NOT_COMPARABLE": 1
+      },
+      "straight_red_cards": {
+        "SINGLE_SOURCE": 760,
+        "NOT_COMPARABLE": 1
+      }
+    },
+    "live_workloads_not_starved": "Runs overlapping the recovery windows: FOTMOB_SYNC 6 succeeded, PITCHAPI_SYNC 7, RESULT_RECOVERY 5, OFFICIAL_SOURCES 8, SOCCERWAY_LIVE 4, SOCCERWAY_BACKFILL 4; average start wait of live and result-recovery runs since 09:40Z 0.0-0.2 s; no lane shared",
+    "coverage_report": {
+      "command": "python -m football.product.statistics_coverage",
+      "measured_at": "2026-11-29T12:57:49.814242+00:00",
+      "verified_fixtures": 358126,
+      "totals": {
+        "corners": {
+          "accepted": 216,
+          "single_source": 1899,
+          "disputed": 9,
+          "not_comparable": 1,
+          "no_final_evidence": 356001,
+          "share_with_value": 0.0059
+        },
+        "yellow_cards": {
+          "accepted": 184,
+          "single_source": 2000,
+          "disputed": 130,
+          "not_comparable": 1,
+          "no_final_evidence": 355811,
+          "share_with_value": 0.0061
+        },
+        "red_cards": {
+          "accepted": 220,
+          "single_source": 2085,
+          "disputed": 9,
+          "not_comparable": 1,
+          "no_final_evidence": 355811,
+          "share_with_value": 0.0064
+        },
+        "second_yellow_red_cards": {
+          "accepted": 0,
+          "single_source": 759,
+          "disputed": 0,
+          "not_comparable": 1,
+          "no_final_evidence": 357366,
+          "share_with_value": 0.0021
+        },
+        "straight_red_cards": {
+          "accepted": 0,
+          "single_source": 759,
+          "disputed": 0,
+          "not_comparable": 1,
+          "no_final_evidence": 357366,
+          "share_with_value": 0.0021
+        }
+      },
+      "competition_seasons": 1183,
+      "competition_seasons_with_corner_values": 121,
+      "official_denominator": {
+        "scope_seasons": 22,
+        "competitions_measured": 18,
+        "competitions_with_unknown_denominator": 1038
+      },
+      "note": "Measured mid-backlog (before the post-fix projection and with 528 Football-Data items pending); shares grow as the scheduled runs drain. Unknown official denominators stay unknown."
+    }
+  },
+  "exit_evidence": {
+    "verified_provider_availability": "docs/evidence/v3-r09-stats-provider-depth-2026-11-29.json and docs/evidence/v3-r09-stats-availability-2026-11-29.json",
+    "idempotent_isolated_resumable": "Semantic keys and hashes (re-runs write nothing); a resource whose bytes no longer match blocks alone; leases and retries through R06 (tests/integration/test_migration_20261129072913.py); 0 failures in operation",
+    "missing_zero_disputed": "No row for a missing field; 0 is published; DISPUTED and NOT_COMPARABLE carry no value",
+    "definition_reconciliation_without_averaging": "docs/evidence/v3-r09-stats-reconciliation-2026-11-29.json",
+    "real_availability_times": "known_at from source_resources.acquired_at or the resource observation's known_at, set by the owner routine",
+    "coverage_per_competition_season_resource": "statistics_coverage report above",
+    "live_not_starved": "Own STATISTICS lane; overlapping live runs above"
+  },
+  "limits": [
+    "Football-Data history uses its own canonical teams and matches, so most Football-Data facts are SINGLE_SOURCE until R07/R08_ID unifies identities; 124,410 Football-Data rows wait for qualified identity and are not published",
+    "Readers are unchanged: M07_M08_V2 must adopt football.fixture_statistic_facts_at and exclude DISPUTED and NOT_COMPARABLE facts",
+    "API-Football and official statistics depth are untested; Soccerway before 2019 is unmeasured"
+  ],
+  "verification": [
+    "tests/integration/test_migration_20261129022904.py",
+    "tests/integration/test_migration_20261129071415.py",
+    "tests/integration/test_migration_20261129072913.py",
+    "tests/integration/test_migration_20261129124243.py",
+    "tests/integration/test_v3_statistics_coverage.py"
+  ]
+}
