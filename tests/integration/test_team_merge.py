@@ -10,6 +10,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from football.product import team_merge
 from football.product.team_merge import census, football_season, preview
 from psycopg.errors import RaiseException
 from psycopg.types.json import Jsonb
@@ -270,17 +271,10 @@ def test_preview_refuses_conflicts_meetings_shared_providers_and_thin_seasons(
 ) -> None:
     # Four fixtures a side: a threshold of 5 asks for all four, which all pair.
     assert preview(connection, OPERATIONAL, HISTORICAL, 5)["evidence"]["gate"]["passed"]
-    # A copy an hour off on the same date with the same score is the same match
-    # (V3 R08_ID date-and-score pairing): all four still pair.
+    # One copy moved an hour against a split opponent: a date-level pair needs the
+    # same opponent (V3 R08_ID), so only three of the four pair and the season is thin.
     connection.execute(
         "UPDATE football.product_fixtures SET kickoff_at=kickoff_at+interval '1 hour' "
-        "WHERE fixture_id=%s",
-        (_fixture_id("operational", 3),),
-    )
-    assert preview(connection, OPERATIONAL, HISTORICAL, 5)["evidence"]["gate"]["passed"]
-    # One copy moved to another date: only three of the four pair, so the season is thin.
-    connection.execute(
-        "UPDATE football.product_fixtures SET kickoff_at=kickoff_at+interval '1 day' "
         "WHERE fixture_id=%s",
         (_fixture_id("operational", 3),),
     )
@@ -343,6 +337,37 @@ def test_census_counts_consistent_duplicates_and_ignores_coincidences(
     # sides yet; the coincidence never is.
     assert result["consistent_fixture_pairs"] == 0
     assert census(connection, 2)["candidate_team_pairs"] == 1
+    connection.rollback()
+
+
+def test_date_level_pairs_need_the_same_opponent(connection: psycopg.Connection[Any]) -> None:
+    """V3 R08_ID: same date and score pair a shifted copy only against the same opponent."""
+    shifted = _fixture_id("operational", 3)
+    connection.execute(
+        "UPDATE football.product_fixtures SET kickoff_at=kickoff_at+interval '1 hour' "
+        "WHERE fixture_id=%s",
+        (shifted,),
+    )
+    assert preview(connection, OPERATIONAL, HISTORICAL, 5)["evidence"]["gate"]["failures"]
+    # The same opponent on both copies: the shifted copy is the same match again.
+    connection.execute(
+        "UPDATE football.product_fixtures SET away_team_id=%s WHERE fixture_id=%s",
+        (HISTORICAL_OPPONENTS[3], shifted),
+    )
+    assert preview(connection, OPERATIONAL, HISTORICAL, 5)["evidence"]["gate"]["passed"]
+    # Two different matches of one matchday with the same score are a coincidence.
+    _fixture(
+        connection,
+        UUID(int=9402),
+        THIRD,
+        OPERATIONAL_OPPONENTS[2],
+        KICKOFF + timedelta(hours=3),
+        "ops_test",
+        (2, 0),
+    )
+    _record_history(connection)
+    rows = connection.execute(team_merge._HISTORY_PAIRS, (None,)).fetchall()
+    assert all(THIRD not in (row[3], row[4], row[5], row[6]) for row in rows)
     connection.rollback()
 
 
