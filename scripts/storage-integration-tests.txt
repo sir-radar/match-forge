@@ -133,3 +133,4 @@ feature tests/integration/test_v3_family_views_pit.py
 critical tests/integration/test_migration_20261128215037.py
 feature tests/integration/test_v3_science_session.py
 critical tests/integration/test_migration_20261129010950.py
+critical tests/integration/test_migration_20261129005713.py
