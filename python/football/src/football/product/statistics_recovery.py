@@ -59,7 +59,7 @@ _SEASON = re.compile(r"/(\d{2})(\d{2})/")
 
 @dataclass(frozen=True, slots=True)
 class RecoveryLimits:
-    max_items: int = 20
+    max_items: int = 60
     max_seconds: float = 600.0
     live_limit: int = 2_000
 

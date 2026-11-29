@@ -245,7 +245,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
     )
-    statistics.add_argument("--max-items", type=int, default=20)
+    statistics.add_argument("--max-items", type=int, default=60)
     statistics.add_argument("--max-seconds", type=float, default=600.0)
     statistics.add_argument("--live-limit", type=int, default=2_000)
     refresh = commands.add_parser("refresh-forecasts")
