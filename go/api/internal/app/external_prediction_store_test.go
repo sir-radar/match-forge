@@ -70,7 +70,9 @@ func verifyExternalSourceMetrics(t *testing.T, store *PostgresProductStore, coun
 	if err != nil {
 		t.Fatal(err)
 	}
-	if counter.queries.Load() != 1 {
+	// One aggregate statement (cacheable) and one for the live source rows,
+	// whatever the number of sources or predictions (V3 R12).
+	if counter.queries.Load() != 2 {
 		t.Fatalf("source aggregation uses %d queries", counter.queries.Load())
 	}
 	if len(sources) != 1 {

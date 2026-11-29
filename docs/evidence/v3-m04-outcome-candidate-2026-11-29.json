@@ -1,0 +1,21 @@
+{
+  "date": "2026-11-29",
+  "phase": "M04",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "football.forecasting.outcome_candidate; unit tests on synthetic data only (no protected outcome, no M10_PRE access)",
+  "candidate": {
+    "contract": "outcome-candidate-ordered-logit-v1",
+    "model": "Ordered logit over AWAY < DRAW < HOME with an L2 penalty, maximum likelihood (SciPy L-BFGS-B)",
+    "inputs": "match_outcome FamilyFeatureView only (M03): Elo difference / 400, goals-for and goals-against form differences",
+    "output": "MatchResultProbabilitiesV1, normalized to one",
+    "readiness": "NATIVE when every input is OBSERVED; COLD_START otherwise, when missing inputs contribute nothing and probabilities fall back to the fitted base rates",
+    "artifact": "SHA-256 over contract, coefficients, thresholds and the training set's view hashes and labels; identical training reproduces it"
+  },
+  "results": {
+    "synthetic_recovery": "6,000 synthetic matches from a known ordered logit (beta 1.2, 0.5, -0.4; thresholds -0.8, 0.4): coefficients and thresholds recovered within 0.12",
+    "independence": "Refuses any view that is not match_outcome; reads no goals, corners or cards view or prediction",
+    "cold_start": "A view whose Elo is NO_HISTORY predicts the same probabilities as a neutral view and is labelled COLD_START"
+  },
+  "not_done_here": "Fitting on real outcomes and any comparison with the Champion need the separate M10_PRE scientific authorization and M10; no promotion (G3, M16)",
+  "verification": ["python/football/tests/test_v3_outcome_candidate.py"]
+}

@@ -53,14 +53,14 @@ func (store *PostgresProductStore) ExternalSourceRegistry(ctx context.Context, s
 		return ExternalSourceRegistry{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	registry, err := readExternalSourceRegistry(ctx, tx, search, filters)
+	registry, err := store.readExternalSourceRegistry(ctx, tx, search, filters)
 	if err != nil {
 		return registry, err
 	}
 	return registry, tx.Commit(ctx)
 }
 
-func readExternalSourceRegistry(ctx context.Context, tx pgx.Tx, search string, filters ExternalPredictionFilters) (ExternalSourceRegistry, error) {
+func (store *PostgresProductStore) readExternalSourceRegistry(ctx context.Context, tx pgx.Tx, search string, filters ExternalPredictionFilters) (ExternalSourceRegistry, error) {
 	registry := ExternalSourceRegistry{Sources: []ExternalPredictionSource{}, Runtime: map[string]ExternalSourceRuntime{}}
 	var total int
 	err := tx.QueryRow(ctx, `SELECT count(*),count(*) FILTER (WHERE adapter_status='ENABLED'),
@@ -86,7 +86,7 @@ func readExternalSourceRegistry(ctx context.Context, tx pgx.Tx, search string, f
 	if err != nil {
 		return registry, err
 	}
-	registry.Sources, err = readExternalSourceMetrics(ctx, tx, filters, codes)
+	registry.Sources, err = store.readExternalSourceMetrics(ctx, tx, filters, codes)
 	if err != nil {
 		return registry, err
 	}

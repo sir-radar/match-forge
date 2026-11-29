@@ -1,0 +1,21 @@
+{
+  "date": "2026-11-29",
+  "phase": "M05",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "football.forecasting.goals_candidate; unit tests on synthetic data only (no protected outcome, no M10_PRE access)",
+  "candidate": {
+    "contract": "goals-candidate-log-linear-poisson-v1",
+    "model": "Log-linear Poisson per side on the M03 goals view: intercept, home advantage, log goals-for, log opponent goals-against and Elo difference; L2-penalised maximum likelihood with an analytic gradient",
+    "independence": "No team-identity parameters, so it is independent of the Dixon-Coles Champion; it refuses any view other than goals and reads no other family's prediction",
+    "output": "GoalForecastPayloadV1 from the existing score-matrix and market builders: joint score matrix 0-9 plus a 10+ tail bucket, over/under, BTTS and clean sheets; result_marginals() gives the matrix-implied 1X2",
+    "readiness": "NATIVE when every input is OBSERVED; COLD_START otherwise, when missing inputs take the training means"
+  },
+  "results": {
+    "synthetic_recovery": "8,000 synthetic matches from a known log-linear Poisson: all five coefficients recovered within 0.08",
+    "coherent_joint_score": "The score matrix sums to one including its tail bucket",
+    "marginals": "Matrix-implied home and away win probabilities equal the Skellam probabilities of the same rates within 1e-6; over 2.5 and clean sheets agree with the matrix and rates",
+    "no_cross_inference": "Goals-view only; no outcome, corners or cards input"
+  },
+  "not_done_here": "Fitting on real outcomes, calibration and comparison with the Champion need M10_PRE authorization and M10; no promotion (G3, M16)",
+  "verification": ["python/football/tests/test_v3_goals_candidate.py"]
+}

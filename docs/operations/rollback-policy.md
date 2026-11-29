@@ -108,6 +108,13 @@ and the full evidence stay in the protected operator release records.
 
 ## Automated releases
 
+Set `MATCHFORGE_RELEASE_READ_DATABASE_URL` in the operating release agent's
+runtime environment to use `matchforge_read` for migration inventory, the
+busy-work preflight and recovery observations. These connections are
+read-only and use `application_name=matchforge-release-agent`. Goose uses
+`MATCHFORGE_MIGRATION_DATABASE_URL`. Backup capture and restoration keep their
+existing recovery paths.
+
 `scripts/release_agent.py` releases every merge into `main` without manual
 approval, commands or restarts. A launchd job runs one cycle a minute. A file
 lock serializes cycles, and the state, append-only ledger and logs live in
@@ -504,6 +511,13 @@ SHA-256 and lists the archive, which must include the Goose ledger. The point
 covers the database only and records the governed recovery point and its
 documented exclusions for files.
 
+Set `backup_role_env` in the release agent configuration to the absolute path
+of the owner-only V3 role environment file. The release agent uses
+`MATCHFORGE_DB_PASSWORD_RECOVERY` from that file to connect as
+`matchforge_recovery` for database-only dumps. PostgreSQL logs identify these
+sessions as `matchforge-release-backup`. Configured credentials must be readable
+and valid for the backup to pass.
+
 When a restore rehearsal is required, the agent reads the snapshot back only
 once. It hashes the stream while writing it to an owner-only staged file in
 `.local/release-agent/tmp/`, rejects it unless the SHA-256 and size match the
@@ -765,7 +779,7 @@ reads the list from the candidate it deploys, so adding an entry ships with the
 next merge and needs no new agent code or bootstrap re-pin (#441). An entry
 whose PR number differs from the merged PR, or an invalid list, blocks the
 release. Entries: PR #451 (`8dc1d354`), PR #453 (`a9c607d6`), PR #449
-(`e3108fb5`) and PR #473 (`6f3269b3`).
+(`e3108fb5`), PR #473 (`6f3269b3`) and PR #632 (`81a14f9b`).
 
 Declare `AUTOMATIC` for a handler that expressly permits automatic execution.
 Declare `APPROVAL_REQUIRED` for separately authorized writes and `MANUAL` when an

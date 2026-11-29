@@ -378,6 +378,26 @@
       ]
     },
     {
+      "id": "R09_STATS",
+      "kind": "phase",
+      "owner_issue": "#575",
+      "inputs": [
+        "R04",
+        "R05",
+        "R06",
+        "R08",
+        "R09",
+        "R10"
+      ],
+      "deliverable": "Continuous historical count-statistics recovery: provider availability inventory, normalized corners and cards facts from retained and newly acquired evidence through the canonical writer, durable resumable recovery jobs, and scoped statistical coverage over the R08 denominator",
+      "exit_evidence": "Verified provider availability; idempotent, isolated, resumable recovery; missing versus zero versus disputed dispositions; definition reconciliation without averaging; real availability times; coverage per competition, season and resource; live workloads not starved",
+      "status": "IN_PROGRESS",
+      "authority": "docs/evidence/owner-decision-continuous-statistics-recovery-2026-11-29.json",
+      "evidence": [
+        "docs/evidence/v3-r09-stats-availability-2026-11-29.json"
+      ]
+    },
+    {
       "id": "R11",
       "kind": "phase",
       "owner_issue": "#513",
@@ -431,15 +451,21 @@
       ],
       "deliverable": "Admin read/repair and public product compatibility",
       "exit_evidence": "Bounded cold/last-good sections, read-only navigation and loaded browser workflow receipts",
-      "status": "IN_PROGRESS",
-      "evidence": [],
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-r13-admin-single-writers-2026-11-29.json"
+      ],
       "verification": [
         "tests/test_resolution_bridge_units.py",
-        "tests/integration/test_resolution_views.py"
+        "tests/integration/test_resolution_views.py",
+        "tests/test_v3_ownership_matrix.py",
+        "tests/integration/test_v3_roles.py",
+        "tests/integration/test_migration_20261129012729.py"
       ],
       "prs": [
         594,
-        597
+        597,
+        618
       ]
     },
     {
@@ -501,7 +527,8 @@
       "owner_issue": "#513",
       "inputs": [
         "R14",
-        "R08_ID"
+        "R08_ID",
+        "R09_STATS"
       ],
       "deliverable": "Operating reconstruction and verified versioned convergence",
       "exit_evidence": "Measured #487/#496/#497/#501/#510/#512/#521 dispositions, #486 unchanged, safe resume, residual blockers",
@@ -569,7 +596,13 @@
       ],
       "deliverable": "Independent outcome candidates",
       "exit_evidence": "Complete normalized 1X2 and declared cold-start/native readiness, synthetic or authorized fitting",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-m04-outcome-candidate-2026-11-29.json"
+      ],
+      "verification": [
+        "python/football/tests/test_v3_outcome_candidate.py"
+      ]
     },
     {
       "id": "M05",
@@ -581,7 +614,13 @@
       ],
       "deliverable": "Independent goal candidates",
       "exit_evidence": "Coherent joint score, tails and result/market marginals, no cross-inference dependency",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-m05-goals-candidate-2026-11-29.json"
+      ],
+      "verification": [
+        "python/football/tests/test_v3_goals_candidate.py"
+      ]
     },
     {
       "id": "M06",
@@ -593,7 +632,13 @@
       ],
       "deliverable": "Read-only disagreement check",
       "exit_evidence": "Paired horizon and basis, unchanged independent distributions, no silent correction",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-m06-family-disagreement-2026-11-29.json"
+      ],
+      "verification": [
+        "python/football/tests/test_v3_family_disagreement.py"
+      ]
     },
     {
       "id": "M07",
@@ -605,7 +650,14 @@
       ],
       "deliverable": "Corners qualification and candidate",
       "exit_evidence": "Rule and exposure identity, either approved evidence or exact support blocker",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "disposition": "SUPPORT_BLOCKED",
+      "evidence": [
+        "docs/evidence/v3-m07-m08-count-market-qualification-2026-11-29.json"
+      ],
+      "verification": [
+        "python/football/tests/test_v3_count_market_qualification.py"
+      ]
     },
     {
       "id": "M08",
@@ -617,7 +669,31 @@
       ],
       "deliverable": "Cards qualification and candidate",
       "exit_evidence": "Card/period/second-yellow semantics, at-risk exposure and support gate",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "disposition": "SUPPORT_BLOCKED",
+      "evidence": [
+        "docs/evidence/v3-m07-m08-count-market-qualification-2026-11-29.json"
+      ],
+      "verification": [
+        "python/football/tests/test_v3_count_market_qualification.py"
+      ]
+    },
+    {
+      "id": "M07_M08_V2",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "M02",
+        "M03",
+        "M07",
+        "M08",
+        "M09",
+        "R09_STATS"
+      ],
+      "deliverable": "Scoped, versioned count-market qualification lifecycle: SUPPORT_BLOCKED emits deduplicated recovery work, automatic reassessment on new accepted evidence, scope-specific dispositions in the M02 registry",
+      "exit_evidence": "Versioned scope-specific criteria fixed before protected evaluation; recovery work per unmet criterion; positive case (a blocked scope qualifies after recovery) and negative cases (insufficient, disputed, contaminated or unauthorized data cannot qualify); original M07/M08 receipts preserved",
+      "status": "NOT_STARTED",
+      "authority": "docs/evidence/owner-decision-continuous-statistics-recovery-2026-11-29.json"
     },
     {
       "id": "M09",
@@ -629,7 +705,14 @@
       ],
       "deliverable": "Fact-derived hierarchy, context and cross-tier features",
       "exit_evidence": "Identifiability/connectivity, shrinkage and time-valid ablation inputs",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-m09-competition-context-2026-11-29.json"
+      ],
+      "verification": [
+        "python/football/tests/test_v3_competition_context.py",
+        "python/football/tests/test_v3_family_views.py"
+      ]
     },
     {
       "id": "M15",

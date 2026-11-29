@@ -41,6 +41,28 @@ from scripts.release_agent import (
 from scripts.release_environment import fingerprint
 from scripts.release_schema_guard import problem
 
+
+@pytest.mark.parametrize("scoped_url", ["", "postgresql://matchforge_read@database/football"])
+def test_release_observations_use_read_only_credentials(
+    monkeypatch: pytest.MonkeyPatch, scoped_url: str
+) -> None:
+    bootstrap_url = "postgresql://football@database/football"
+    database = PostgresDatabase(
+        {"DATABASE_URL": bootstrap_url, "MATCHFORGE_RELEASE_READ_DATABASE_URL": scoped_url},
+        Path(".tools"),
+    )
+    expected = object()
+
+    def connect(url: str, **settings: Any) -> object:
+        assert url == (scoped_url or bootstrap_url)
+        assert settings["application_name"] == "matchforge-release-agent"
+        assert "default_transaction_read_only=on" in settings["options"]
+        return expected
+
+    monkeypatch.setattr("psycopg.connect", connect)
+    assert database.connect() is expected
+
+
 ADDITIVE = (
     '-- matchforge-release: {"effect": "ADDITIVE_MIGRATION", '
     '"previous_build_compatible": true, "reason": "Adds a reporting table."}\n'
@@ -1385,6 +1407,7 @@ def test_reviewed_undeclared_merge_is_the_only_exemption() -> None:
         "e3108fb54177340a794864e9fe6b03c81d93a930": 449,
         # PR #473 merged without a declaration; #475 added this reviewed entry.
         "6f3269b3d3217f2f3e284e7fe26c4e6f14caaab1": 473,
+        "81a14f9be952ec785e3e1a5b40c750e855991114": 632,
     }
 
 

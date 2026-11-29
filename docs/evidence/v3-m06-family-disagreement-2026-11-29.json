@@ -1,0 +1,18 @@
+{
+  "date": "2026-11-29",
+  "phase": "M06",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "football.forecasting.family_disagreement; unit tests with real M03 views and synthetic-fit M04/M05 candidates",
+  "check": {
+    "contract": "family-disagreement-v1",
+    "pairing": "Compares a match_outcome view with a goals view only when both have the same facts_sha256, football and knowledge cutoffs and home/away teams (same horizon and basis), and each prediction's view_sha256 equals its view's",
+    "metrics": "Total variation, maximum absolute difference and Jensen-Shannon divergence between the outcome candidate's 1X2 and the goals candidate's matrix-implied 1X2",
+    "read_only": "Neither distribution is adjusted, blended or corrected; the report repeats both unchanged together with both artifact hashes and readiness labels"
+  },
+  "results": {
+    "unchanged_distributions": "Both predictions are equal before and after the comparison",
+    "identical_inputs": "Identical distributions report zero total variation and zero Jensen-Shannon divergence",
+    "refusals": "Different knowledge cutoffs, a prediction made from another view's content, and swapped families are refused"
+  },
+  "verification": ["python/football/tests/test_v3_family_disagreement.py"]
+}

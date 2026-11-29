@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -370,10 +371,80 @@ func externalConsensus(ctx context.Context, tx pgx.Tx, query string, args []any)
 }
 
 func (store *PostgresProductStore) ExternalPredictionSources(ctx context.Context, filters ExternalPredictionFilters) ([]ExternalPredictionSource, error) {
-	return readExternalSourceMetrics(ctx, store.pool, filters, nil)
+	return store.readExternalSourceMetrics(ctx, store.pool, filters, nil)
 }
 
-func readExternalSourceMetrics(ctx context.Context, reader externalSourceReader, filters ExternalPredictionFilters, codes []string) ([]ExternalPredictionSource, error) {
+// externalSourceAggregate is one source's selection counts and rates over all of
+// its predictions in the filtered population.
+type externalSourceAggregate struct {
+	Tracked       int      `json:"tracked"`
+	Settled       int      `json:"settled"`
+	Correct       int      `json:"correct"`
+	HitRate       *float64 `json:"hit_rate"`
+	AgreementRate *float64 `json:"agreement_rate"`
+	Prospective   int      `json:"prospective"`
+	Retrospective int      `json:"retrospective"`
+}
+
+// sourceAggregateCache returns the cached aggregates for key, or computes them.
+type sourceAggregateCache func(ctx context.Context, key []string,
+	compute func(context.Context) (json.RawMessage, error)) (json.RawMessage, error)
+
+// readExternalSourceMetrics reads each source's attributes and latest collection
+// in the caller's snapshot and attaches its aggregates. The aggregates scan every
+// prediction and compute its current comparison (about 5 s on the operating
+// database, V3 R12), so a store with a cache reads them from it: they are
+// refreshed in the background and at most a few minutes old.
+func (store *PostgresProductStore) readExternalSourceMetrics(ctx context.Context, reader externalSourceReader, filters ExternalPredictionFilters, codes []string) ([]ExternalPredictionSource, error) {
+	var aggregates map[string]externalSourceAggregate
+	var err error
+	if store.aggregates == nil {
+		aggregates, err = readExternalSourceAggregates(ctx, reader, filters, codes)
+	} else {
+		aggregates, err = store.cachedExternalSourceAggregates(ctx, filters, codes)
+	}
+	if err != nil {
+		return nil, err
+	}
+	sources, err := readExternalSourceRows(ctx, reader, filters, codes)
+	for index := range sources {
+		aggregate := aggregates[sources[index].Code]
+		item := &sources[index]
+		item.TrackedSelections, item.SettledSelections, item.CorrectSelections = aggregate.Tracked, aggregate.Settled, aggregate.Correct
+		item.SettledHitRate, item.AgreementRate = aggregate.HitRate, aggregate.AgreementRate
+		item.ProspectiveSelections, item.RetrospectiveSelections = aggregate.Prospective, aggregate.Retrospective
+	}
+	return sources, err
+}
+
+func (store *PostgresProductStore) cachedExternalSourceAggregates(ctx context.Context, filters ExternalPredictionFilters, codes []string) (map[string]externalSourceAggregate, error) {
+	scope, err := json.Marshal(struct {
+		Filters ExternalPredictionFilters
+		Codes   []string
+	}{filters, codes})
+	if err != nil {
+		return nil, err
+	}
+	raw, err := store.aggregates(ctx, []string{string(scope)}, func(computeCtx context.Context) (json.RawMessage, error) {
+		tx, err := store.pool.BeginTx(computeCtx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Rollback(computeCtx) }()
+		aggregates, err := readExternalSourceAggregates(computeCtx, tx, filters, codes)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(aggregates)
+	})
+	if err != nil {
+		return nil, err
+	}
+	var aggregates map[string]externalSourceAggregate
+	return aggregates, json.Unmarshal(raw, &aggregates)
+}
+
+func readExternalSourceAggregates(ctx context.Context, reader externalSourceReader, filters ExternalPredictionFilters, codes []string) (map[string]externalSourceAggregate, error) {
 	query, args := filteredExternalPredictions(filters)
 	if codes != nil {
 		query = addExternalSourceScope(query, &args, "ep", codes)
@@ -383,26 +454,44 @@ func readExternalSourceMetrics(ctx context.Context, reader externalSourceReader,
         ((binding.evidence->>'method'='REVIEWED_VERIFIED_PROVIDER_ID' AND binding.decided_at>=pf.kickoff_at)
           OR (ep.effective_match_status='CONTEXTUAL' AND context.basis='REVIEW' AND context.decided_at>=pf.kickoff_at)) AS reviewed_late,
         CASE WHEN ` + externalResultFixtureSQL + ` THEN result.settlement_state END AS settlement_state,
-        ` + externalAgreementSQL + ` AS agreement ` + query + `),
-    metrics AS (SELECT source_code,count(*)::int AS tracked,
-        count(*) FILTER(WHERE prospective AND settlement_state IN ('WON','LOST'))::int AS settled,
-        count(*) FILTER(WHERE prospective AND settlement_state='WON')::int AS correct,
-        avg((settlement_state='WON')::int) FILTER(WHERE prospective AND settlement_state IN ('WON','LOST'))::float8 AS hit_rate,
-        avg((agreement='AGREES')::int) FILTER(WHERE prospective AND agreement<>'UNABLE_TO_EVALUATE')::float8 AS agreement_rate,
-        count(*) FILTER(WHERE prospective)::int AS prospective_count,
-        count(*) FILTER(WHERE collected_at>=kickoff_at OR revision_started_at>=kickoff_at OR reviewed_late)::int AS retrospective_count
-        FROM filtered GROUP BY source_code)
-    SELECT source.source_code,source.name,source.base_url,source.public_predictions,
+        ` + externalAgreementSQL + ` AS agreement ` + query + `)
+    SELECT source_code,count(*)::int,
+        count(*) FILTER(WHERE prospective AND settlement_state IN ('WON','LOST'))::int,
+        count(*) FILTER(WHERE prospective AND settlement_state='WON')::int,
+        avg((settlement_state='WON')::int) FILTER(WHERE prospective AND settlement_state IN ('WON','LOST'))::float8,
+        avg((agreement='AGREES')::int) FILTER(WHERE prospective AND agreement<>'UNABLE_TO_EVALUATE')::float8,
+        count(*) FILTER(WHERE prospective)::int,
+        count(*) FILTER(WHERE collected_at>=kickoff_at OR revision_started_at>=kickoff_at OR reviewed_late)::int
+        FROM filtered GROUP BY source_code`
+	rows, err := reader.Query(ctx, statement, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	aggregates := map[string]externalSourceAggregate{}
+	for rows.Next() {
+		var code string
+		var item externalSourceAggregate
+		if err := rows.Scan(&code, &item.Tracked, &item.Settled, &item.Correct, &item.HitRate,
+			&item.AgreementRate, &item.Prospective, &item.Retrospective); err != nil {
+			return nil, err
+		}
+		aggregates[code] = item
+	}
+	return aggregates, rows.Err()
+}
+
+func readExternalSourceRows(ctx context.Context, reader externalSourceReader, filters ExternalPredictionFilters, codes []string) ([]ExternalPredictionSource, error) {
+	args := []any{}
+	statement := `SELECT source.source_code,source.name,source.base_url,source.public_predictions,
         source.prediction_date_available,source.login_required,source.paid_content,
         source.automated_access_status,source.adapter_status,source.known_issues,source.checked_at,
-        COALESCE(metrics.tracked,0),COALESCE(metrics.settled,0),COALESCE(metrics.correct,0),
-        metrics.hit_rate,metrics.agreement_rate,COALESCE(metrics.prospective_count,0),
-        COALESCE(metrics.retrospective_count,0),attempt.collected_at,CASE WHEN attempt.collected_at IS NULL THEN NULL
+        attempt.collected_at,CASE WHEN attempt.collected_at IS NULL THEN NULL
             WHEN attempt.attempted THEN attempt.status
             WHEN attempt.status='NO_DATE_PAGE' THEN 'OUTSIDE_WINDOW'
             WHEN attempt.status='SOURCE_DISABLED' THEN 'DISABLED' ELSE attempt.status END,
         attempt.error_message
-    FROM football.external_prediction_sources source LEFT JOIN metrics USING(source_code)
+    FROM football.external_prediction_sources source
     LEFT JOIN LATERAL (SELECT collected_at,status,error_message,attempted
         FROM football.external_prediction_collection_attempts attempt
         WHERE attempt.source_code=source.source_code
@@ -430,9 +519,7 @@ func readExternalSourceMetrics(ctx context.Context, reader externalSourceReader,
 		var item ExternalPredictionSource
 		err := row.Scan(&item.Code, &item.Name, &item.URL, &item.PublicPredictions, &item.PredictionDate,
 			&item.LoginRequired, &item.PaidContent, &item.AutomatedAccessStatus, &item.AdapterStatus,
-			&item.KnownIssues, &item.CheckedAt, &item.TrackedSelections, &item.SettledSelections,
-			&item.CorrectSelections, &item.SettledHitRate, &item.AgreementRate, &item.ProspectiveSelections,
-			&item.RetrospectiveSelections, &item.LastCollectionAt, &item.LastCollectionStatus, &item.CollectionError)
+			&item.KnownIssues, &item.CheckedAt, &item.LastCollectionAt, &item.LastCollectionStatus, &item.CollectionError)
 		return item, err
 	})
 }

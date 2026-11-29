@@ -51,6 +51,9 @@ func NewWithSyncRunner(
 		cache: newReadCache(config.RedisAddress, logger),
 	}
 	application.storage = storageManagerFor(syncRunner, logger)
+	if store, ok := product.(*PostgresProductStore); ok {
+		store.aggregates = application.externalSourceAggregates
+	}
 	if store, ok := product.(*PostgresProductStore); ok && config.EventStreamsEnabled {
 		application.eventPool = store.pool
 		application.events = newEventHub(postgresEventLog{pool: store.pool})
@@ -206,6 +209,7 @@ func (application *App) Run(ctx context.Context) error {
 		// Open streams never go idle; end them so Shutdown can finish.
 		server.RegisterOnShutdown(application.events.close)
 	}
+	go application.keepAdminReadsWarm(ctx)
 	stopRecovery := application.startResolutionRecovery(ctx)
 	defer stopRecovery()
 

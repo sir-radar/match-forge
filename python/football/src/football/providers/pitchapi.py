@@ -299,7 +299,7 @@ def normalize_pitchapi_matches(response: PitchApiResponse) -> tuple[PitchApiFixt
     default_league_name = league.get("name") if isinstance(league, Mapping) else None
     result: list[PitchApiFixture] = []
     seen: set[str] = set()
-    unscheduled = 0
+    left_out: dict[str, int] = {}
     for value in rows:
         if not isinstance(value, Mapping):
             raise PitchApiPayloadError("PitchAPI match row must be an object")
@@ -307,11 +307,8 @@ def normalize_pitchapi_matches(response: PitchApiResponse) -> tuple[PitchApiFixt
         if match_id in seen:
             raise PitchApiPayloadError("duplicate PitchAPI match ID")
         seen.add(match_id)
-        if value.get("time_utc") is None and value.get("status") in _UNSCHEDULED_STATUSES:
-            # PitchAPI lists fixtures whose kickoff is not announced yet with a null
-            # time_utc. They cannot be placed in time, so they are left out until the
-            # provider publishes a kickoff; the rest of the listing is still used.
-            unscheduled += 1
+        if reason := _left_out(value):
+            left_out[reason] = left_out.get(reason, 0) + 1
             continue
         row_league = value.get("league")
         league_id = row_league.get("id") if isinstance(row_league, Mapping) else default_league
@@ -356,13 +353,27 @@ def normalize_pitchapi_matches(response: PitchApiResponse) -> tuple[PitchApiFixt
                 ),
             )
         )
-    if unscheduled:
-        LOGGER.info(
-            "PitchAPI %s: left out %d match(es) without an announced kickoff",
-            response.path,
-            unscheduled,
+    if left_out:
+        LOGGER.warning(
+            "PitchAPI %s: left out matches %s", response.path, dict(sorted(left_out.items()))
         )
     return tuple(result)
+
+
+def _left_out(value: Mapping[str, Any]) -> str | None:
+    """Why one listed match is left out while the rest of the listing is used, or None.
+
+    PitchAPI lists fixtures whose kickoff is not announced with a null time_utc; they
+    cannot be placed in time until it publishes one. A status this client cannot map
+    (it once sent 'canceled' for 'cancelled') is never guessed; that match waits for a
+    mapping instead of aborting every other match of the listing.
+    """
+    status = value.get("status")
+    if value.get("time_utc") is None and status in _UNSCHEDULED_STATUSES:
+        return "NO_ANNOUNCED_KICKOFF"
+    if isinstance(status, str) and status.strip().casefold() not in _STATUSES:
+        return f"UNSUPPORTED_STATUS:{status.strip().casefold()}"
+    return None
 
 
 LIVE_MATCH_MIN_INTERVAL = timedelta(seconds=10)
@@ -500,26 +511,29 @@ class PitchApiLiveBudget:
 
 
 def _status(value: str) -> str:
-    values = {
-        "scheduled": "SCHEDULED",
-        "upcoming": "SCHEDULED",
-        "not_started": "SCHEDULED",
-        "live": "LIVE",
-        "started": "LIVE",
-        "half_time": "HALF_TIME",
-        "halftime": "HALF_TIME",
-        "finished": "FINISHED",
-        "postponed": "POSTPONED",
-        "cancelled": "CANCELLED",
-        "abandoned": "ABANDONED",
-        "suspended": "SUSPENDED",
-        "interrupted": "INTERRUPTED",
-        "awarded": "AWARDED",
-    }
     try:
-        return values[value]
+        return _STATUSES[value]
     except KeyError as error:
         raise PitchApiPayloadError(f"unsupported PitchAPI match status: {value}") from error
+
+
+_STATUSES = {
+    "scheduled": "SCHEDULED",
+    "upcoming": "SCHEDULED",
+    "not_started": "SCHEDULED",
+    "live": "LIVE",
+    "started": "LIVE",
+    "half_time": "HALF_TIME",
+    "halftime": "HALF_TIME",
+    "finished": "FINISHED",
+    "postponed": "POSTPONED",
+    "cancelled": "CANCELLED",
+    "canceled": "CANCELLED",
+    "abandoned": "ABANDONED",
+    "suspended": "SUSPENDED",
+    "interrupted": "INTERRUPTED",
+    "awarded": "AWARDED",
+}
 
 
 def _resource_id(value: Any, prefix: str) -> str:

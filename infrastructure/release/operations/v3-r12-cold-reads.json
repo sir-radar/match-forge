@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-native-latest-mapping-decision",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify that migration 20261129013937 created the native latest mapping decision read model, its trigger and the one-row-per-native backfill.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261129013937"
+            ],
+            "depends_on": []
+        }
+    ]
+}
