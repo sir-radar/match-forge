@@ -34,6 +34,7 @@ SETTLED = SUCCESS | {"CANCELLED", "SUPERSEDED"}
 LEDGER_HANDLER = "verify-migration-ledger@1"
 FIXTURE_KICKOFF_HANDLER = "reviewed-fixture-kickoffs@1"
 RESULT_REVIEW_HANDLER = "register-result-review-seeds@1"
+TEAM_IDENTITY_HANDLER = "team-identity-reconciliation@1"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -109,6 +110,24 @@ HANDLERS = {
         3,
         "Verify each reviewed evidence document is registered in the result review ledger.",
         "Check the exact seed documents and their fixture IDs before retrying.",
+    ),
+    # V3 R08_ID: merges duplicate canonical teams under the owner-approved
+    # ProductTeamMergeAutomationPolicyV1.1 and ProductTeamContinuityMergeV1, in
+    # batches of at most 3 and then 10, each after a verified release backup with a
+    # restore rehearsal. A failed after-merge check reverses that merge and blocks.
+    TEAM_IDENTITY_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261128212808", "20261129013926"),
+        "football",
+        (
+            "python/football/src/football/product/team_identity_reconciliation.py",
+            "python/football/src/football/product/team_merge.py",
+        ),
+        10,
+        "Each applied merge passed the policy's after-merge checks and closed the"
+        " contradictions it explains; held pairs are recorded with their reasons.",
+        "A failed check reversed that merge and reopened its contradictions; review the"
+        " recorded failure, then retry the operation from Admin.",
     ),
     "external-contextual-backfill@1": Handler(
         frozenset({"APPROVAL_REQUIRED", "MANUAL"}),

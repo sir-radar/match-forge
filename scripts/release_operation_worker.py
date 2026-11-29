@@ -18,6 +18,7 @@ from uuid import UUID
 
 import psycopg
 from football.product import result_review
+from football.product import team_identity_reconciliation as team_identity
 from football.product.external_prediction_matching import POLICY_VERSION
 from football.product.external_prediction_recovery import (
     contextual_backfill_plan,
@@ -556,6 +557,8 @@ class Worker:
             return self.recover_reviewed_kickoffs(operation, progress, running)
         if handler == operations.RESULT_REVIEW_HANDLER:
             return self.register_reviewed_results(operation, progress, running)
+        if handler == operations.TEAM_IDENTITY_HANDLER:
+            return self.reconcile_team_identities(operation, progress, running)
         if handler == operations.LEDGER_HANDLER:
             with self.connect() as db:
                 return self.verify_migration_ledger(
@@ -694,6 +697,76 @@ class Worker:
             return self.complete(
                 key, progress, running, f"Verified {len(cases)} kickoff corrections and refreshes."
             )
+        self.save(key, progress)
+        return False
+
+    def reconcile_team_identities(
+        self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        """V3 R08_ID: plan, back up, merge one policy batch, verify; then re-evaluate.
+
+        The operation stays open as standing reconciliation: with nothing eligible it
+        waits and re-plans, so later identity conflicts are settled the same way.
+        """
+        key = operation["id"]
+        with self.connect() as db:
+            db.execute("SET statement_timeout = '45min'")
+            identity = operating_identity(db)
+            planned = team_identity.plan(db)
+        evaluations = planned.pop("evaluations")
+        eligible = [item for item in evaluations if item.eligible]
+        directory = self.directory / "operation-evidence" / key
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(
+            directory / "team-identity-plan.json",
+            planned | {"evaluations": [item.record() for item in evaluations]},
+        )
+        progress["plan"] = {k: planned[k] for k in ("planned_at", "pairs", "eligible", "counts")}
+        if not eligible:
+            progress.update(
+                status="WAITING_FOR_PREREQUISITES",
+                reason=f"No eligible team pair; {planned['pairs']} held with their reasons "
+                "(team-identity-plan.json). Re-evaluates as evidence arrives.",
+                next_attempt_at=iso(self.now() + timedelta(hours=6)),
+            )
+            self.save(key, progress)
+            return False
+        limit = 3 if not progress.get("merged") else 10
+        self.backup(key, identity, progress)
+        self.require_reviewed_target(running, operation)
+        with self.connect(read_only=False) as db:
+            db.execute("SET statement_timeout = '45min'")
+            db.execute("SET lock_timeout = '30s'")
+            if operating_identity(db) != identity:
+                raise Block("The operating database changed after the team identity plan.")
+            result = team_identity.run_batch(db, eligible, limit)
+            db.commit()
+        applied = [row for row in result["applied"] if row["apply"].get("applied")]
+        progress["merged"] = (
+            progress.get("merged", 0)
+            + len(applied)
+            - sum(1 for row in applied if row.get("reversed"))
+        )
+        batches = progress.setdefault("batches", [])
+        batches.append(
+            {
+                "at": iso(self.now()),
+                "backup": (progress.get("backup_evidence") or {}).get("snapshot_id"),
+                "applied": len(applied),
+                "closed_contradictions": sum(
+                    row.get("closed_contradictions", 0) for row in applied
+                ),
+            }
+        )
+        write_private(directory / f"team-identity-batch-{len(batches)}.json", result)
+        # The next batch needs a release backup captured after this batch's decisions.
+        progress.pop("backup_evidence", None)
+        if result["stopped"]:
+            raise Block(
+                f"{result['stopped']}. The merge was reversed; the worker stays stopped "
+                "until the recorded failure is reviewed."
+            )
+        progress.update(status="RUNNING", reason=f"Merged {progress['merged']} team pairs so far.")
         self.save(key, progress)
         return False
 
