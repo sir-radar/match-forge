@@ -274,3 +274,66 @@ func TestExternalSourceAggregatesAreComputedOncePerScope(t *testing.T) {
 		t.Fatalf("computed %d times, want once per scope", computed)
 	}
 }
+
+func TestExternalSourceAggregateKeyIgnoresPaging(t *testing.T) {
+	var keys []string
+	store := &PostgresProductStore{aggregates: func(_ context.Context, key []string,
+		_ func(context.Context) (json.RawMessage, error),
+	) (json.RawMessage, error) {
+		keys = append(keys, strings.Join(key, ","))
+		return json.RawMessage(`{}`), nil
+	}}
+	codes := []string{"r2bet"}
+	// The warm-up reads the default page; the registry page asks for page 1 of 100.
+	for _, filters := range []ExternalPredictionFilters{{}, {Page: 1, PageSize: 100}} {
+		if _, err := store.cachedExternalSourceAggregates(context.Background(), filters, codes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(keys) != 2 || keys[0] != keys[1] {
+		t.Fatalf("paging changed the aggregate key: %q", keys)
+	}
+}
+
+type sequenceOverviewStub struct {
+	syncRunnerStub
+	results chan resolutionResult
+	calls   chan struct{}
+}
+
+func (runner *sequenceOverviewStub) Resolution(context.Context, resolutionRequest) (resolutionResult, error) {
+	runner.calls <- struct{}{}
+	return <-runner.results, nil
+}
+
+func TestIncompleteWarmOverviewIsRetriedSoon(t *testing.T) {
+	delay, interval, retry := adminReadWarmDelay, adminReadWarmInterval, adminReadWarmRetry
+	adminReadWarmDelay, adminReadWarmInterval, adminReadWarmRetry = 0, time.Hour, 10*time.Millisecond
+	t.Cleanup(func() { adminReadWarmDelay, adminReadWarmInterval, adminReadWarmRetry = delay, interval, retry })
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	runner := &sequenceOverviewStub{results: make(chan resolutionResult, 2), calls: make(chan struct{}, 4)}
+	runner.results <- resolutionResult{StatusCode: http.StatusOK, Data: json.RawMessage(
+		`{"generated_at":"` + at + `","errors":{"missing":{"code":"timeout"}}}`)}
+	runner.results <- resolutionResult{StatusCode: http.StatusOK, Data: json.RawMessage(
+		`{"generated_at":"` + at + `","errors":{},"stale":{"missing":{}},"categories":[]}`)}
+	application := NewWithSyncRunner(Config{AllowedOrigin: "http://127.0.0.1:3000"},
+		quietLogger(), readinessStub{}, unavailableProductStore{}, runner)
+	application.cache = newReadCache("", quietLogger())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { application.keepAdminReadsWarm(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	for range 2 {
+		select {
+		case <-runner.calls:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the incomplete warm-up was not retried")
+		}
+	}
+	select {
+	case <-runner.calls:
+		t.Fatal("warmed again after a complete overview instead of waiting the interval")
+	case <-time.After(100 * time.Millisecond):
+	}
+}

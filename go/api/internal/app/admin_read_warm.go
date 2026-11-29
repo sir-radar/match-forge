@@ -14,6 +14,10 @@ import (
 var (
 	adminReadWarmDelay    = 20 * time.Second
 	adminReadWarmInterval = resolutionOverviewStaleLimit / 3
+	// After a restart a slow overview section has no last good value yet, so the
+	// first overview is incomplete and not cached. The section keeps running and
+	// records its late result; the retry then completes from it.
+	adminReadWarmRetry = resolutionOverviewRefresh
 )
 
 // External source aggregates scan every prediction and compute its current
@@ -47,23 +51,34 @@ func (application *App) keepAdminReadsWarm(ctx context.Context) {
 			return
 		case <-timer.C:
 		}
-		application.warmAdminReads(ctx)
-		timer.Reset(adminReadWarmInterval)
+		if application.warmAdminReads(ctx) {
+			timer.Reset(adminReadWarmInterval)
+		} else {
+			timer.Reset(adminReadWarmRetry)
+		}
 	}
 }
 
-func (application *App) warmAdminReads(ctx context.Context) {
-	readCtx, cancel := context.WithTimeout(ctx, resolutionDeadline)
-	defer cancel()
+// warmAdminReads reports whether the overview is now cached complete.
+func (application *App) warmAdminReads(ctx context.Context) bool {
+	complete := true
+	// Each read has its own deadline: a slow overview must not use up the registry's.
 	if runner, ok := application.syncRunner.(resolutionRunner); ok {
-		if _, err := application.executeResolution(readCtx, runner, resolutionRequest{Operation: "read", View: "overview"}); err != nil && ctx.Err() == nil {
+		readCtx, cancel := context.WithTimeout(ctx, resolutionDeadline)
+		result, err := application.executeResolution(readCtx, runner, resolutionRequest{Operation: "read", View: "overview"})
+		complete = err == nil && completeResolutionOverview(result)
+		if err != nil && ctx.Err() == nil {
 			application.logger.Warn("warm resolution overview", "error", err)
 		}
+		cancel()
 	}
 	if _, ok := application.product.(*PostgresProductStore); ok {
+		readCtx, cancel := context.WithTimeout(ctx, resolutionDeadline)
 		// The registry's default page: no date, every source on one page.
 		if _, err := application.product.ExternalSourceRegistry(readCtx, "", ExternalPredictionFilters{}); err != nil && ctx.Err() == nil {
 			application.logger.Warn("warm external source registry", "error", err)
 		}
+		cancel()
 	}
+	return complete
 }
