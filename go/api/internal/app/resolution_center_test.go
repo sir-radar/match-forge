@@ -199,3 +199,78 @@ func TestReadCacheRedisResolutionOverviewLeavesCasesFresh(t *testing.T) {
 		t.Fatalf("bridge calls: %s", got)
 	}
 }
+
+type countingOverviewStub struct {
+	syncRunnerStub
+	result resolutionResult
+	calls  chan string
+}
+
+func (runner *countingOverviewStub) Resolution(_ context.Context, request resolutionRequest) (resolutionResult, error) {
+	runner.calls <- request.View
+	return runner.result, nil
+}
+
+func TestResolutionOverviewIsWarmBeforeTheFirstViewer(t *testing.T) {
+	delay, interval := adminReadWarmDelay, adminReadWarmInterval
+	adminReadWarmDelay, adminReadWarmInterval = 0, time.Hour
+	t.Cleanup(func() { adminReadWarmDelay, adminReadWarmInterval = delay, interval })
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	runner := &countingOverviewStub{calls: make(chan string, 4), result: resolutionResult{StatusCode: http.StatusOK,
+		Data: json.RawMessage(`{"generated_at":"` + at + `","errors":{},"categories":[],"sections":{},"priorities":[]}`)}}
+	application := NewWithSyncRunner(Config{AllowedOrigin: "http://127.0.0.1:3000"},
+		quietLogger(), readinessStub{}, unavailableProductStore{}, runner)
+	application.cache = newReadCache("", quietLogger())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { application.keepAdminReadsWarm(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	if view := <-runner.calls; view != "overview" {
+		t.Fatalf("warm-up computed %q", view)
+	}
+	// The computation stores its entry just after the bridge returns.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		application.cache.mu.Lock()
+		warmed := len(application.cache.local) == 1
+		application.cache.mu.Unlock()
+		if warmed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("warm-up did not store the overview")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	response := httptest.NewRecorder()
+	application.Handler().ServeHTTP(response, localAdminTestRequest(http.MethodGet, "/v1/admin/resolution/overview", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"categories"`) {
+		t.Fatalf("overview: %d %s", response.Code, response.Body)
+	}
+	select {
+	case view := <-runner.calls:
+		t.Fatalf("the first viewer waited for a computation (%s)", view)
+	default:
+	}
+}
+
+func TestExternalSourceAggregatesAreComputedOncePerScope(t *testing.T) {
+	application := NewWithSyncRunner(Config{AllowedOrigin: "http://127.0.0.1:3000"},
+		quietLogger(), readinessStub{}, unavailableProductStore{}, unavailableSyncRunner{})
+	application.cache = newReadCache("", quietLogger())
+	computed := 0
+	compute := func(context.Context) (json.RawMessage, error) {
+		computed++
+		return json.RawMessage(`{"r2bet":{"tracked":3}}`), nil
+	}
+	for _, scope := range []string{"a", "a", "b"} {
+		value, err := application.externalSourceAggregates(context.Background(), []string{scope}, compute)
+		if err != nil || string(value) != `{"r2bet":{"tracked":3}}` {
+			t.Fatalf("%s: %s %v", scope, value, err)
+		}
+	}
+	if computed != 2 {
+		t.Fatalf("computed %d times, want once per scope", computed)
+	}
+}
