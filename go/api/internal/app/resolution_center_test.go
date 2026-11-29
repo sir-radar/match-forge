@@ -337,3 +337,28 @@ func TestIncompleteWarmOverviewIsRetriedSoon(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+type deadlineOverviewStub struct {
+	syncRunnerStub
+	remaining chan time.Duration
+}
+
+func (runner *deadlineOverviewStub) Resolution(ctx context.Context, _ resolutionRequest) (resolutionResult, error) {
+	deadline, _ := ctx.Deadline()
+	runner.remaining <- time.Until(deadline)
+	return resolutionResult{StatusCode: http.StatusOK, Data: json.RawMessage(`{}`)}, nil
+}
+
+func TestOverviewComputationOutlivesTheViewerDeadline(t *testing.T) {
+	runner := &deadlineOverviewStub{remaining: make(chan time.Duration, 1)}
+	application := NewWithSyncRunner(Config{AllowedOrigin: "http://127.0.0.1:3000"},
+		quietLogger(), readinessStub{}, unavailableProductStore{}, runner)
+	application.cache = newReadCache("", quietLogger())
+	ctx, cancel := context.WithTimeout(context.Background(), resolutionDeadline)
+	defer cancel()
+	_, _ = application.executeResolution(ctx, runner, resolutionRequest{Operation: "read", View: "overview"})
+	// A fresh worker's start-up must not be cut off at the viewer's deadline.
+	if remaining := <-runner.remaining; remaining <= resolutionDeadline {
+		t.Fatalf("overview computation deadline %s is not beyond the viewer's %s", remaining, resolutionDeadline)
+	}
+}

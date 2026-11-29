@@ -19,9 +19,16 @@ const resolutionOverviewRefresh = 30 * time.Second
 // background, instead of waiting whenever no one looked in the last minute (V3 R12).
 const resolutionOverviewStaleLimit = 15 * time.Minute
 
+// The computation runs detached from the viewer, who still waits at most
+// resolutionDeadline. A fresh Python worker after a restart needs its start-up
+// plus the 15 s section limit; at the viewer's 25 s deadline the bridge killed
+// it, and with it the late sections' last good values, so every warm-up after
+// a restart was incomplete again (V3 R12, release 4d652538).
+const resolutionOverviewComputeDeadline = 60 * time.Second
+
 var resolutionOverviewPolicy = cachePolicy{
 	Name: "resolution-overview", Version: 1, MinAge: resolutionOverviewRefresh, MaxAge: resolutionOverviewStaleLimit,
-	MaxBytes: 64 << 10, Timeout: resolutionDeadline,
+	MaxBytes: 64 << 10, Timeout: resolutionOverviewComputeDeadline,
 }
 
 type uncachedResolutionOverview struct{ resolutionResult }

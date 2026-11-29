@@ -142,5 +142,6 @@ feature tests/integration/test_v3_statistics_coverage.py
 critical tests/integration/test_migration_20261129073139.py
 critical tests/integration/test_migration_20261129073141.py
 critical tests/integration/test_migration_20261129084004.py
+critical tests/integration/test_migration_20261129124243.py
 identity tests/integration/test_v3_team_identity_reconciliation.py
 critical tests/integration/test_migration_20261129090503.py
