@@ -378,6 +378,26 @@
       ]
     },
     {
+      "id": "R09_STATS",
+      "kind": "phase",
+      "owner_issue": "#575",
+      "inputs": [
+        "R04",
+        "R05",
+        "R06",
+        "R08",
+        "R09",
+        "R10"
+      ],
+      "deliverable": "Continuous historical count-statistics recovery: provider availability inventory, normalized corners and cards facts from retained and newly acquired evidence through the canonical writer, durable resumable recovery jobs, and scoped statistical coverage over the R08 denominator",
+      "exit_evidence": "Verified provider availability; idempotent, isolated, resumable recovery; missing versus zero versus disputed dispositions; definition reconciliation without averaging; real availability times; coverage per competition, season and resource; live workloads not starved",
+      "status": "IN_PROGRESS",
+      "authority": "docs/evidence/owner-decision-continuous-statistics-recovery-2026-11-29.json",
+      "evidence": [
+        "docs/evidence/v3-r09-stats-availability-2026-11-29.json"
+      ]
+    },
+    {
       "id": "R11",
       "kind": "phase",
       "owner_issue": "#513",
@@ -507,7 +527,8 @@
       "owner_issue": "#513",
       "inputs": [
         "R14",
-        "R08_ID"
+        "R08_ID",
+        "R09_STATS"
       ],
       "deliverable": "Operating reconstruction and verified versioned convergence",
       "exit_evidence": "Measured #487/#496/#497/#501/#510/#512/#521 dispositions, #486 unchanged, safe resume, residual blockers",
@@ -650,6 +671,23 @@
       "verification": [
         "python/football/tests/test_v3_count_market_qualification.py"
       ]
+    },
+    {
+      "id": "M07_M08_V2",
+      "kind": "phase",
+      "owner_issue": "#402",
+      "inputs": [
+        "M02",
+        "M03",
+        "M07",
+        "M08",
+        "M09",
+        "R09_STATS"
+      ],
+      "deliverable": "Scoped, versioned count-market qualification lifecycle: SUPPORT_BLOCKED emits deduplicated recovery work, automatic reassessment on new accepted evidence, scope-specific dispositions in the M02 registry",
+      "exit_evidence": "Versioned scope-specific criteria fixed before protected evaluation; recovery work per unmet criterion; positive case (a blocked scope qualifies after recovery) and negative cases (insufficient, disputed, contaminated or unauthorized data cannot qualify); original M07/M08 receipts preserved",
+      "status": "NOT_STARTED",
+      "authority": "docs/evidence/owner-decision-continuous-statistics-recovery-2026-11-29.json"
     },
     {
       "id": "M09",

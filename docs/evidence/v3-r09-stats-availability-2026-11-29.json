@@ -1,0 +1,261 @@
+{
+  "date": "2026-11-29",
+  "phase": "R09_STATS",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Read-only inventory: retained Football-Data.co.uk archives under the data root (already acquired, checksum-registered) and the operating database",
+  "baseline_m07_m08": {
+    "verified_finished_fixtures": 249098,
+    "fixtures_with_corner_counts": 2748,
+    "history": "2026-08-25 to 2026-11-29",
+    "fotmob_pitchapi_exact_agreement": {
+      "corners": 0.8388,
+      "yellow_cards": 0.8361,
+      "red_cards": 0.9748
+    },
+    "receipt": "docs/evidence/v3-m07-m08-count-market-qualification-2026-11-29.json"
+  },
+  "verified_available": {
+    "football_data_uk_retained": {
+      "role": "historical recovery (full-match corners, yellow and red cards, referee) for the divisions it covers",
+      "definitions": "full-match home and away corners (HC, AC), yellow cards (HY, AY), red cards (HR, AR); second-yellow handling and taken-versus-awarded corners to be reconciled against FotMob/PitchAPI on overlapping matches before acceptance",
+      "totals": {
+        "matches": 278318,
+        "corners": 166742,
+        "yellow": 172607,
+        "red": 172606,
+        "referee": 92434
+      },
+      "divisions": {
+        "B1": {
+          "matches": 10303,
+          "corners": 4157,
+          "yellow": 4158,
+          "red": 4158,
+          "referee": 0,
+          "seasons_with_corners": 10,
+          "first_season": "2017-2018",
+          "last_season": "2026-2027"
+        },
+        "D1": {
+          "matches": 11304,
+          "corners": 8855,
+          "yellow": 8855,
+          "red": 8855,
+          "referee": 611,
+          "seasons_with_corners": 26,
+          "first_season": "2000-2001",
+          "last_season": "2026-2027"
+        },
+        "D2": {
+          "matches": 11720,
+          "corners": 5055,
+          "yellow": 5218,
+          "red": 5218,
+          "referee": 608,
+          "seasons_with_corners": 13,
+          "first_season": "2000-2001",
+          "last_season": "2026-2027"
+        },
+        "E0": {
+          "matches": 14232,
+          "corners": 11408,
+          "yellow": 11408,
+          "red": 11408,
+          "referee": 11408,
+          "seasons_with_corners": 27,
+          "first_season": "2000-2001",
+          "last_season": "2026-2027"
+        },
+        "E1": {
+          "matches": 20994,
+          "corners": 17129,
+          "yellow": 17129,
+          "red": 17129,
+          "referee": 16577,
+          "seasons_with_corners": 27,
+          "first_season": "2000-2001",
+          "last_season": "2026-2027"
+        },
+        "E2": {
+          "matches": 20651,
+          "corners": 16786,
+          "yellow": 16787,
+          "red": 16787,
+          "referee": 16235,
+          "seasons_with_corners": 27,
+          "first_season": "2000-2001",
+          "last_season": "2026-2027"
+        },
+        "E3": {
+          "matches": 20687,
+          "corners": 17001,
+          "yellow": 17002,
+          "red": 17002,
+          "referee": 16451,
+          "seasons_with_corners": 27,
+          "first_season": "2000-2001",
+          "last_season": "2026-2027"
+        },
+        "EC": {
+          "matches": 14549,
+          "corners": 9251,
+          "yellow": 14549,
+          "red": 14548,
+          "referee": 13975,
+          "seasons_with_corners": 12,
+          "first_season": "2005-2006",
+          "last_season": "2026-2027"
+        },
+        "F1": {
+          "matches": 13223,
+          "corners": 8652,
+          "yellow": 9032,
+          "red": 9032,
+          "referee": 0,
+          "seasons_with_corners": 21,
+          "first_season": "2006-2007",
+          "last_season": "2026-2027"
+        },
+        "F2": {
+          "matches": 13031,
+          "corners": 4882,
+          "yellow": 4882,
+          "red": 4882,
+          "referee": 0,
+          "seasons_with_corners": 10,
+          "first_season": "2017-2018",
+          "last_season": "2026-2027"
+        },
+        "G1": {
+          "matches": 8052,
+          "corners": 3200,
+          "yellow": 3200,
+          "red": 3200,
+          "referee": 0,
+          "seasons_with_corners": 10,
+          "first_season": "2017-2018",
+          "last_season": "2026-2027"
+        },
+        "I1": {
+          "matches": 13363,
+          "corners": 9606,
+          "yellow": 9615,
+          "red": 9616,
+          "referee": 760,
+          "seasons_with_corners": 22,
+          "first_season": "2005-2006",
+          "last_season": "2026-2027"
+        },
+        "I2": {
+          "matches": 13952,
+          "corners": 5112,
+          "yellow": 5112,
+          "red": 5112,
+          "referee": 0,
+          "seasons_with_corners": 10,
+          "first_season": "2017-2018",
+          "last_season": "2026-2027"
+        },
+        "N1": {
+          "matches": 11743,
+          "corners": 4399,
+          "yellow": 4399,
+          "red": 4399,
+          "referee": 0,
+          "seasons_with_corners": 10,
+          "first_season": "2017-2018",
+          "last_season": "2026-2027"
+        },
+        "P1": {
+          "matches": 10825,
+          "corners": 4315,
+          "yellow": 4315,
+          "red": 4315,
+          "referee": 0,
+          "seasons_with_corners": 10,
+          "first_season": "2017-2018",
+          "last_season": "2026-2027"
+        },
+        "SC0": {
+          "matches": 8143,
+          "corners": 7061,
+          "yellow": 7063,
+          "red": 7063,
+          "referee": 6835,
+          "seasons_with_corners": 27,
+          "first_season": "2000-2001",
+          "last_season": "2026-2027"
+        },
+        "SC1": {
+          "matches": 6792,
+          "corners": 3002,
+          "yellow": 3009,
+          "red": 3009,
+          "referee": 3012,
+          "seasons_with_corners": 12,
+          "first_season": "2000-2001",
+          "last_season": "2026-2027"
+        },
+        "SC2": {
+          "matches": 6244,
+          "corners": 3003,
+          "yellow": 3004,
+          "red": 3004,
+          "referee": 3003,
+          "seasons_with_corners": 12,
+          "first_season": "2000-2001",
+          "last_season": "2026-2027"
+        },
+        "SC3": {
+          "matches": 6199,
+          "corners": 2957,
+          "yellow": 2959,
+          "red": 2959,
+          "referee": 2959,
+          "seasons_with_corners": 12,
+          "first_season": "2000-2001",
+          "last_season": "2026-2027"
+        },
+        "SP1": {
+          "matches": 14592,
+          "corners": 9868,
+          "yellow": 9868,
+          "red": 9868,
+          "referee": 0,
+          "seasons_with_corners": 22,
+          "first_season": "2005-2006",
+          "last_season": "2026-2027"
+        },
+        "SP2": {
+          "matches": 16081,
+          "corners": 6440,
+          "yellow": 6440,
+          "red": 6440,
+          "referee": 0,
+          "seasons_with_corners": 10,
+          "first_season": "2017-2018",
+          "last_season": "2026-2027"
+        },
+        "T1": {
+          "matches": 11638,
+          "corners": 4603,
+          "yellow": 4603,
+          "red": 4602,
+          "referee": 0,
+          "seasons_with_corners": 10,
+          "first_season": "2017-2018",
+          "last_season": "2026-2027"
+        }
+      },
+      "status_in_matchforge": "retained and imported for scores only; statistics never published"
+    }
+  },
+  "untested_assumptions": [
+    "Soccerway historical match statistics and incidents for past seasons (Soccerway is the primary discovery and enrichment provider; depth per competition not yet measured)",
+    "FotMob historical match details (stats) for past seasons per league",
+    "API-Football fixture statistics depth under the current request budget",
+    "Official competition sources publishing match statistics or disciplinary records"
+  ],
+  "independence": "Football-Data.co.uk is one source; it never corroborates itself, and agreement with FotMob/PitchAPI is measured, not assumed",
+  "next": "R09_STATS: publish football-data statistics as typed observations through R04 and the R05 canonical writer for qualified fixture bindings, reconcile definitions on overlapping matches, inventory Soccerway/FotMob historical depth, and report coverage per scope over the R08 denominator"
+}

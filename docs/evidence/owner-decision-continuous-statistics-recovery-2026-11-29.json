@@ -1,0 +1,22 @@
+{
+  "decision_id": "AUTHORIZE_CONTINUOUS_STATISTICS_RECOVERY_V1",
+  "recorded_at": "2026-11-29T02:30:00Z",
+  "date": "2026-11-29",
+  "decided_by": "repository owner (Claude Code session instruction, V3 programme)",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "Continuous historical data recovery, statistical normalization and scoped qualification for corners, yellow cards, red cards and future count markets",
+  "decision": "SUPPORT_BLOCKED must become an actionable recovery condition rather than a permanent endpoint, implemented through the existing V3 architecture (R04 evidence, R05 publication, R06 durable work, R08 coverage denominators, R09 resource enrichment, R10 qualified history, R15 reconstruction, M02/M03/M09 scoped registry, facts and hierarchy, M10/M11 evaluation and selection), not a separate pipeline. The system identifies unmet qualification criteria, recovers available evidence, normalizes and reconciles it, reassesses versioned scope-specific qualification and initiates the governed scientific workflow. Routine acquisition, reconciliation and qualification run automatically without manual Admin approval.",
+  "source_priority": "Soccerway first for discovery, recovery and enrichment, supplemented by FotMob, PitchAPI, API-Football, Football-Data.co.uk, official sources and other reliable datasets, each with an explicit role; acquisition priority never overrides R04 evidence authority, and sources sharing an upstream dataset never corroborate each other.",
+  "graph_change": "Adds R09_STATS (inputs R04, R05, R06, R08, R09, R10; an input of R15) and M07_M08_V2 (inputs M02, M03, M07, M08, M09, R09_STATS). The original M07/M08 SUPPORT_BLOCKED receipts stay; improvements produce new qualification versions. The frozen graph otherwise stands.",
+  "conditions": [
+    "Never average conflicting provider statistics or choose a provider only to satisfy a threshold; unresolved disagreements keep a disputed disposition and are excluded from affected scientific datasets.",
+    "Missing statistics are never zero; unknown coverage stays unknown (G2 rule).",
+    "Recovered evidence keeps its real availability time; no availability timestamp is manufactured for point-in-time features.",
+    "Scope-specific qualification thresholds are versioned and justified before any candidate is evaluated on protected data; thresholds are never lowered to make a scope qualify.",
+    "The #486 COMPREHENSIVE_HISTORY_471 completion record stays immutable; statistics recovery runs as scoped incremental or historical jobs.",
+    "Historical acquisition must not starve live synchronization, current enrichment or official-result recovery."
+  ],
+  "not_authorized": [
+    "Protected scientific access, real-data fitting, sealed holdout inspection or model promotion; M10_PRE, M15, Group C isolation, G3 and M16 apply unchanged"
+  ]
+}
