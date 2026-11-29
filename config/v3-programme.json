@@ -643,7 +643,14 @@
       "exit_evidence": "Budget and concurrency, crash/fencing, resource-scoped R12 receipts before live workloads",
       "status": "IN_PROGRESS",
       "verification": [
-        "tests/integration/test_v3_roles.py::test_evaluation_role_reads_only_science_and_the_boundary_checked_routine"
+        "tests/integration/test_v3_roles.py::test_evaluation_role_reads_only_science_and_the_boundary_checked_routine",
+        "tests/integration/test_migration_20261128215037.py"
+      ],
+      "prs": [
+        615
+      ],
+      "evidence": [
+        "docs/evidence/v3-m15-label-isolation-2026-11-29.json"
       ]
     },
     {
