@@ -1,0 +1,15 @@
+{
+  "date": "2026-11-29",
+  "phase": "M12",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "football.forecasting.fixture_bundle; unit tests",
+  "contract": "fixture-prediction-bundle-v1",
+  "results": {
+    "read_compatibility": "SERVED entries come only from the current Champion and repeat its payload unchanged; existing readers and the public API are not changed",
+    "stage_truth": "Independent candidates appear only as SHADOW entries with their readiness (NATIVE or COLD_START); no route other than the Champion is served before G3 and M16",
+    "partial_success": "A family whose prediction fails yields a FAILED entry with its reason; the Champion and the other families are unaffected",
+    "unsupported_truth": "Markets without qualified support (corners and cards, SUPPORT_BLOCKED by docs/evidence/v3-m07-m08-count-market-qualification-2026-11-29.json) are UNSUPPORTED with their reason; a served market without a Champion payload is UNSUPPORTED, never filled",
+    "immutable_versions": "The bundle version is the SHA-256 of its canonical entries; identical inputs reproduce it, any change yields a new version, and entries are frozen"
+  },
+  "verification": ["python/football/tests/test_v3_fixture_bundle.py"]
+}

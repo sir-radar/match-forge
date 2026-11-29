@@ -789,7 +789,13 @@
       ],
       "deliverable": "Fixture bundles and read compatibility",
       "exit_evidence": "Partial successes, immutable versions, stage/native/fallback/unsupported truth",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-m12-fixture-bundles-2026-11-29.json"
+      ],
+      "verification": [
+        "python/football/tests/test_v3_fixture_bundle.py"
+      ]
     },
     {
       "id": "M13",
