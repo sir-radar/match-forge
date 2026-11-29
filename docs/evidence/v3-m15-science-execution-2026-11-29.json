@@ -1,0 +1,18 @@
+{
+  "date": "2026-11-29",
+  "phase": "M15",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "scope": "football.forecasting.science_session on disposable databases with the real scoped roles; operating label isolation from docs/evidence/v3-m15-label-isolation-2026-11-29.json",
+  "results": {
+    "isolation": "A scientific session refuses any login that is not matchforge_evaluation (session and current user equal, no superuser or BYPASSRLS); under it no outcome table or view is readable and qualified facts come only from football.science_qualified_history(), which refuses every call until M10_PRE records an access boundary",
+    "budget": "Each session sets statement_timeout 15min, idle_in_transaction_session_timeout 2min, work_mem 128MB and application_name matchforge-science:<label>",
+    "concurrency": "Each session holds a slot of the host-wide heavy-job gate (the flock files of scripts/host_resources.py, MATCHFORGE_HEAVY_SLOTS); when the host is full a job waits and is refused after its budget instead of overrunning",
+    "crash_and_fencing": "A job killed with SIGKILL releases its slot through the kernel; statement and idle-transaction timeouts stop a stuck session from holding locks; scientific writes stay append-only in science tables",
+    "resource_scope": "Science shares the same host slots as builds, tests and release backups; live scientific workloads are admitted only through science_session"
+  },
+  "verification": [
+    "tests/integration/test_v3_science_session.py",
+    "tests/integration/test_v3_roles.py::test_evaluation_role_reads_only_science_and_the_boundary_checked_routine",
+    "tests/integration/test_migration_20261128215037.py"
+  ]
+}
