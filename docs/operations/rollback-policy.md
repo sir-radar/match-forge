@@ -511,6 +511,13 @@ SHA-256 and lists the archive, which must include the Goose ledger. The point
 covers the database only and records the governed recovery point and its
 documented exclusions for files.
 
+Set `backup_role_env` in the release agent configuration to the absolute path
+of the owner-only V3 role environment file. The release agent uses
+`MATCHFORGE_DB_PASSWORD_RECOVERY` from that file to connect as
+`matchforge_recovery` for database-only dumps. PostgreSQL logs identify these
+sessions as `matchforge-release-backup`. Configured credentials must be readable
+and valid for the backup to pass.
+
 When a restore rehearsal is required, the agent reads the snapshot back only
 once. It hashes the stream while writing it to an owner-only staged file in
 `.local/release-agent/tmp/`, rejects it unless the SHA-256 and size match the

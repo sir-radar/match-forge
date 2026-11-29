@@ -220,15 +220,21 @@ def capture_duplicates(connection: psycopg.Connection[Any]) -> dict[str, Any]:
     }
 
 
-def compose_command(program: str, *args: str) -> list[str]:
+def compose_command(
+    program: str,
+    *args: str,
+    username: str | None = None,
+    forward_env: tuple[str, ...] = (),
+) -> list[str]:
     return [
         str(ROOT / "scripts/compose.sh"),
         "exec",
         "-T",
+        *(part for name in forward_env for part in ("-e", name)),
         "postgres",
         program,
         "--username",
-        os.environ["POSTGRES_USER"],
+        username or os.environ["POSTGRES_USER"],
         *args,
     ]
 

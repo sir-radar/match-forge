@@ -269,6 +269,7 @@ class Config:
     # Parallel restore workers for rehearsals; 1 keeps the serial streamed restore.
     restore_jobs: int = 4
     backup_destinations: tuple[dict[str, Any], ...] = ()
+    backup_role_env: Path | None = None
     protected_paths: tuple[Path, ...] = ()
     backup_schedule_hours: int = 24
     restore_rehearsal_days: int = 7
@@ -298,6 +299,9 @@ class Config:
             restore_reserve_bytes=int(value.get("restore_reserve_bytes", 20 * 1024**3)),
             restore_jobs=max(1, int(value.get("restore_jobs", 4))),
             backup_destinations=tuple(value.get("backup_destinations", ())),
+            backup_role_env=Path(value["backup_role_env"])
+            if value.get("backup_role_env")
+            else None,
             protected_paths=tuple(Path(p) for p in value.get("protected_paths", ())),
             backup_schedule_hours=int(value.get("backup_schedule_hours", 24)),
             restore_rehearsal_days=int(value.get("restore_rehearsal_days", 7)),
@@ -309,6 +313,7 @@ class Config:
             config.releases_root,
             config.runtime_env,
             *config.protected_paths,
+            *((config.backup_role_env,) if config.backup_role_env else ()),
             *((config.ci_window,) if config.ci_window else ()),
         )
         if not all(p.is_absolute() for p in paths) or set(config.services) != {"api", "web"}:
@@ -1542,20 +1547,49 @@ class ResticBackups:
             catalog["checks"][target.repository_id] = iso(now)
         self.save_catalog(catalog)
 
+    def release_dump(self, database: str) -> tuple[list[str], dict[str, str]]:
+        dump_args = ("--dbname", database, "--format=custom", "--compress=0")
+        environment = {**os.environ, **self.environment}
+        if self.config.backup_role_env is None:
+            return self.compose("pg_dump", *dump_args), environment
+
+        from scripts.capture_architecture_v2_baseline import compose_command
+
+        try:
+            password = load_environment(self.config.backup_role_env).get(
+                "MATCHFORGE_DB_PASSWORD_RECOVERY"
+            )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise Block("Could not read the release backup role environment.") from None
+        if not password:
+            raise Block("The release backup role environment has no recovery password.")
+
+        environment.update(PGPASSWORD=password, PGAPPNAME="matchforge-release-backup")
+        command = compose_command(
+            "pg_dump",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "5432",
+            *dump_args,
+            username="matchforge_recovery",
+            forward_env=("PGPASSWORD", "PGAPPNAME"),
+        )
+        return command, environment
+
     def capture(
         self, target: ResticDestination, database: str, filename: str, release_id: str
     ) -> tuple[str, int, str]:
+        dump_command, dump_environment = self.release_dump(database)
         # Buffer outputs in files: a full pipe would stall the stream being written.
         with self.scratch() as report, contextlib.ExitStack() as children:
             dump = children.enter_context(
                 subprocess.Popen(
-                    self.compose(
-                        "pg_dump", "--dbname", database, "--format=custom", "--compress=0"
-                    ),
+                    dump_command,
                     cwd=ROOT,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
-                    env={**os.environ, **self.environment},
+                    env=dump_environment,
                     start_new_session=True,
                 )
             )
