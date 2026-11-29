@@ -96,11 +96,12 @@ def scoped(tmp_path: Path) -> Iterator[tuple[str, str, Path, datetime]]:
         with psycopg.connect(url, autocommit=True) as admin:
             bootstrap = str(admin.execute("SELECT current_user").fetchone()[0])  # type: ignore[index]
             v3_roles.run(admin, v3_roles.provision_statements(matrix, PREFIX, bootstrap, passwords))
-            # The operating state: a new table has no runtime write grant.
-            admin.execute(
-                "REVOKE INSERT, UPDATE, DELETE ON football.fixture_statistic_observations"
-                f' FROM "{PREFIX}matchforge_worker"'
-            )
+            # Definer-only (direct_writes false): no runtime holds a table write grant.
+            assert admin.execute(
+                "SELECT has_table_privilege(%s, 'football.fixture_statistic_observations',"
+                " 'INSERT')",
+                (f"{PREFIX}matchforge_worker",),
+            ).fetchone() == (False,)
         worker = make_conninfo(
             url, user=f"{PREFIX}matchforge_worker", password=passwords["matchforge_worker"]
         )
@@ -145,6 +146,10 @@ def test_worker_publishes_qualified_statistics_idempotently(
     ]
     assert {r[7] for r in rows} == {acquired}
     assert {r[6] for r in rows} == {"FULL_MATCH"}
+    with psycopg.connect(url) as c:
+        assert c.execute(
+            "SELECT DISTINCT capture_state FROM football.fixture_statistic_observations"
+        ).fetchall() == [("FINAL",)]
     assert rows[0][5] == "football_data_uk:HC/AC" and rows[0][8] == {"HC": "7", "AC": "3"}
     with psycopg.connect(worker) as c:
         again = publish_football_data_statistics(c, root)
@@ -236,6 +241,7 @@ def test_rows_are_append_only_and_lineage_must_match_the_provider(
             "provider_match_id": row[1],
             "metric": "corners",
             "period": "FULL_MATCH",
+            "capture_state": "FINAL",
             "definition": "fotmob:corners",
             "home_value": 1,
             "away_value": 1,

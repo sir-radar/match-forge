@@ -314,6 +314,8 @@ def publish_resource(
                     "provider_code": PROVIDER_CODE,
                     "provider_match_id": row.provider_match_id,
                     "period": PERIOD,
+                    # A post-match archive publishes final counts only.
+                    "capture_state": "FINAL",
                     "definition": definition(item["metric"]),
                     "source_snapshot_id": str(resource.snapshot_id),
                     "source_resource_id": str(resource.resource_id),

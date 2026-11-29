@@ -14,7 +14,9 @@
     "new_typed_table_not_normalized_statistics": "135,283 Football-Data-mapped matches are eligible qualified history, but only 27,784 of them have a product fixture, and product_provider_resource_observations.canonical_fixture_id references product_fixtures. Adding Football-Data rows to NORMALIZED_STATISTICS would also change which provider the feature reader (DISTINCT ON canonical_fixture_id, latest known_at) picks, which the owner decision forbids. Readers move to reconciled facts in a later step.",
     "qualified_binding": "Active full-confidence match_provider_mappings row for the exact provider match ID the score import created, latest product_match_history_decisions row eligible (ProductIdentityTrustV1), and the row's score equal and date within one day of that history; otherwise UNBOUND, UNQUALIFIED or BINDING_MISMATCH and nothing is published",
     "missing_versus_zero": "A blank field publishes no row; a half-missing pair (PARTIAL) and an invalid value (MALFORMED) publish nothing for that metric only; 0 is published as 0",
-    "idempotency": "Semantic hash over provider, match, metric, period, definition and values (not the carrying revision); resources are published oldest acquisition first, so a later identical download writes nothing and the first availability time is kept; a changed value is new evidence with the later known_at"
+    "idempotency": "Semantic hash over provider, match, metric, period, definition and values (not the carrying revision); resources are published oldest acquisition first, so a later identical download writes nothing and the first availability time is kept; a changed value is new evidence with the later known_at",
+    "capture_state": "Each observation is FINAL (captured after the provider reported the match finished, or a post-match archive) or PROVISIONAL (in play). Measured: FotMob vs PitchAPI exact corner agreement is 96.2% on 579 pairs when both are FINAL and 36.5% otherwise, so the M07/M08 disagreement is mostly in-play captures; reconciliation compares FINAL observations only. Football-Data rows are FINAL.",
+    "definer_only": "Matrix writer routine with direct_writes false (#638 convention): no runtime holds a table write grant; the worker writes only through the owner routine."
   },
   "dry_run_operating_read_only": {
     "measured_at": "2026-11-29T03:20:00Z",
@@ -30,10 +32,23 @@
     },
     "observations_offered": 320361,
     "metrics_on_qualified_rows": {
-      "corners": {"OFFERED": 89765, "MISSING": 64676},
-      "yellow_cards": {"OFFERED": 93885, "MISSING": 60556},
-      "red_cards": {"OFFERED": 93883, "MISSING": 60556, "PARTIAL": 2},
-      "referee": {"OFFERED": 42828, "MISSING": 111613}
+      "corners": {
+        "OFFERED": 89765,
+        "MISSING": 64676
+      },
+      "yellow_cards": {
+        "OFFERED": 93885,
+        "MISSING": 60556
+      },
+      "red_cards": {
+        "OFFERED": 93883,
+        "MISSING": 60556,
+        "PARTIAL": 2
+      },
+      "referee": {
+        "OFFERED": 42828,
+        "MISSING": 111613
+      }
     },
     "note": "Counts are rows across retained revisions (the current season is re-downloaded); distinct observations are fewer after semantic deduplication. Unregistered retained bytes: none. Three registered resources (two CSVs and notes.txt) have no retained bytes and are not statistics resources in the selection (pending or not parsed)."
   },

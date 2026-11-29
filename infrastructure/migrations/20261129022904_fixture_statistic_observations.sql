@@ -13,6 +13,8 @@
 --   lineage (when MatchForge acquired the bytes), so no availability time is
 --   manufactured from a match date.
 -- * A missing statistic has no row. Zero is a value; absence is never zero.
+-- * capture_state separates a final count from an in-play capture: a provisional
+--   count is never compared or accepted as a final one.
 -- * Rows are append-only and idempotent by a semantic hash that excludes the
 --   carrying revision, so republishing the same facts from the same or a later
 --   download writes nothing, and the first availability time is kept.
@@ -26,6 +28,9 @@ CREATE TABLE football.fixture_statistic_observations (
         'corners', 'yellow_cards', 'red_cards', 'second_yellow_red_cards',
         'straight_red_cards', 'referee')),
     period text NOT NULL CHECK (period IN ('FULL_MATCH', 'REGULATION_90', 'FIRST_HALF')),
+    -- FINAL: captured after the provider itself reported the match finished (or a
+    -- post-match publication such as an archive); PROVISIONAL: captured in play.
+    capture_state text NOT NULL CHECK (capture_state IN ('FINAL', 'PROVISIONAL')),
     definition text NOT NULL CHECK (definition <> ''),
     home_value smallint CHECK (home_value BETWEEN 0 AND 99),
     away_value smallint CHECK (away_value BETWEEN 0 AND 99),
@@ -61,17 +66,17 @@ CREATE TRIGGER fixture_statistic_observations_no_truncate
 CREATE FUNCTION football.fixture_statistic_lineage(p_rows jsonb)
 RETURNS TABLE (
     fixture_id uuid, provider_code text, provider_match_id text, metric text, period text,
-    definition text, home_value smallint, away_value smallint, text_value text,
+    capture_state text, definition text, home_value smallint, away_value smallint, text_value text,
     original jsonb, source_snapshot_id uuid, source_resource_id uuid,
     resource_observation_id uuid, parser_version text, known_at timestamptz
 ) LANGUAGE sql STABLE SET search_path = pg_catalog, football AS $$
     SELECT r.fixture_id, r.provider_code, r.provider_match_id, r.metric, r.period,
-           r.definition, r.home_value, r.away_value, r.text_value, r.original,
+           r.capture_state, r.definition, r.home_value, r.away_value, r.text_value, r.original,
            r.source_snapshot_id, r.source_resource_id, r.resource_observation_id,
            r.parser_version, coalesce(sr.acquired_at, ro.known_at)
     FROM jsonb_to_recordset(p_rows) AS r(
         fixture_id uuid, provider_code text, provider_match_id text, metric text,
-        period text, definition text, home_value smallint, away_value smallint,
+        period text, capture_state text, definition text, home_value smallint, away_value smallint,
         text_value text, original jsonb, source_snapshot_id uuid, source_resource_id uuid,
         resource_observation_id uuid, parser_version text)
     JOIN football.source_snapshots s ON s.id = r.source_snapshot_id
@@ -109,13 +114,13 @@ BEGIN
     END IF;
     INSERT INTO football.fixture_statistic_observations (
         semantic_sha256, fixture_id, provider_code, provider_match_id, metric, period,
-        definition, home_value, away_value, text_value, original, source_snapshot_id,
+        capture_state, definition, home_value, away_value, text_value, original, source_snapshot_id,
         source_resource_id, resource_observation_id, known_at, parser_version)
     SELECT encode(sha256(convert_to(concat_ws('|', b.provider_code, b.fixture_id::text,
-               b.metric, b.period, b.definition, coalesce(b.home_value::text, ''),
+               b.metric, b.period, b.capture_state, b.definition, coalesce(b.home_value::text, ''),
                coalesce(b.away_value::text, ''), coalesce(b.text_value, '')), 'UTF8')), 'hex'),
            b.fixture_id, b.provider_code, b.provider_match_id, b.metric, b.period,
-           b.definition, b.home_value, b.away_value, b.text_value, b.original,
+           b.capture_state, b.definition, b.home_value, b.away_value, b.text_value, b.original,
            b.source_snapshot_id, b.source_resource_id, b.resource_observation_id,
            b.known_at, b.parser_version
     FROM football.fixture_statistic_lineage(p_rows) b

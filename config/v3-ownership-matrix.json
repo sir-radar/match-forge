@@ -402,10 +402,10 @@
       "writer": "matchforge_worker"
     },
     "fixture_statistic_observations": {
+      "direct_writes": false,
       "domain": "evidence",
       "kind": "evidence",
-      "routine_writes": true,
-      "writer": "matchforge_worker"
+      "writer": "routine"
     },
     "forecast_artifacts": {
       "domain": "science",
