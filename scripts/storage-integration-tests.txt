@@ -138,3 +138,4 @@ critical tests/integration/test_migration_20261129013937.py
 critical tests/integration/test_migration_20261129022904.py
 critical tests/integration/test_migration_20261129071415.py
 critical tests/integration/test_migration_20261129072913.py
+feature tests/integration/test_v3_statistics_coverage.py
