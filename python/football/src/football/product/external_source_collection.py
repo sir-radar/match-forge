@@ -144,10 +144,9 @@ def _collect_locked(
     bulk: bool,
     cached_pages: dict[str, Page] | None = None,
 ) -> CollectionAttempt:
+    # Admin owns the source lifecycle (V3 R13); the row lock is taken by the owner routine.
     state = connection.execute(
-        """SELECT lifecycle FROM football.external_source_settings WHERE source_code=%s
-        FOR UPDATE SKIP LOCKED""",
-        (code,),
+        "SELECT source_lifecycle FROM football.external_source_lock(%s, true)", (code,)
     ).fetchone()
     if state is None or (bulk and _active_source_job(connection, code)):
         return CollectionAttempt(
