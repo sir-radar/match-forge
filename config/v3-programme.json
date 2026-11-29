@@ -808,7 +808,13 @@
       ],
       "deliverable": "Combined-market and conditional scenario feasibility",
       "exit_evidence": "Coherent within-distribution outputs, any cross-family or scenario model has its own evidence and authority",
-      "status": "NOT_STARTED"
+      "status": "DONE",
+      "evidence": [
+        "docs/evidence/v3-m13-combined-markets-2026-11-29.json"
+      ],
+      "verification": [
+        "python/football/tests/test_v3_combined_markets.py"
+      ]
     },
     {
       "id": "M14",

@@ -1,0 +1,51 @@
+{
+  "date": "2026-11-29",
+  "phase": "R09_STATS",
+  "step": "2 of 5: definition reconciliation across Football-Data, FotMob, PitchAPI and Soccerway",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "authority": "docs/evidence/owner-decision-continuous-statistics-recovery-2026-11-29.json",
+  "change": {
+    "migration": "infrastructure/migrations/20261129071415_fixture_statistic_decisions.sql",
+    "table": "football.fixture_statistic_decisions (append-only; latest decision per fixture, metric and period is effective)",
+    "writer": "football.decide_fixture_statistics(jsonb), owner-defined; every cited observation must be FINAL and of the same fixture, metric and period; known_at is the latest availability of the cited evidence",
+    "reader": "football.fixture_statistic_facts_at(knowledge_time): the effective decision as known at that time",
+    "module": "python/football/src/football/product/fixture_statistic_reconciliation.py (rule count-statistics-reconciliation-v1)"
+  },
+  "definitions": {
+    "capture_state": "FINAL only when captured after the same provider reported the match FINISHED; Football-Data archives are FINAL. PROVISIONAL captures are typed (lineage kept) and never decide.",
+    "corners": "Full-match corners per provider (football_data_uk:HC/AC, <provider>:statistics.corners). Taken-versus-awarded cannot be told apart from the payloads; it is tested by agreement: Football-Data vs PitchAPI 101 of 102 exact on paired matches, FotMob vs PitchAPI 96.2% of 579 FINAL pairs. Remaining differences are DISPUTED, never resolved by preference.",
+    "yellow_cards": "Every yellow card shown to a player, including the second yellow of a dismissal. Football-Data HY equals FotMob Yellow + YellowRed events on 6 of 8 second-yellow team sides measured (and 216 of 286 sides overall); FotMob card events give fotmob:events.player_cards.",
+    "red_cards": "Every dismissal: straight red plus second yellow. Football-Data HR equals FotMob Red + YellowRed on 281 of 286 sides.",
+    "second_yellow_red_cards_and_straight_red_cards": "Only FotMob card events separate them (card YellowRed vs Red); SINGLE_SOURCE until a second independent source exists.",
+    "staff_cards": "Cards without a player (coaches, staff) are excluded from event-derived counts and reported as staff_cards_excluded in the observation's original fields.",
+    "regulation_versus_extra_time": "Full-match counts of a match with extra time or a shootout (product fixture score basis, or extra-time periods in the provider's statistics) are NOT_COMPARABLE with no value.",
+    "independence": "Providers sharing an upstream feed (soccerway, flashscore) are one family and never corroborate. A family whose own definitions disagree (for example FotMob statistics against FotMob card events) is FAMILY_DEFINITIONS_DISAGREE and DISPUTED.",
+    "no_averaging": "ACCEPTED needs at least two independent families with one value; any independent disagreement is DISPUTED without a value, even two against one."
+  },
+  "dry_run_operating_read_only": {
+    "measured_at": "2026-11-29T07:40:00Z",
+    "scope": "Live-provider stored observations only; Football-Data observations are not yet published in operation",
+    "typed_observations": {
+      "statistics_final": 12665,
+      "statistics_provisional": 25276,
+      "events_final": 13664,
+      "events_provisional": 28364
+    },
+    "fixtures_with_final_counts": 3186,
+    "fixtures_not_qualified_history": 262,
+    "dispositions": {
+      "corners": {"ACCEPTED": 599, "SINGLE_SOURCE": 1758, "DISPUTED": 26, "NOT_COMPARABLE": 9},
+      "yellow_cards": {"ACCEPTED": 505, "SINGLE_SOURCE": 2069, "DISPUTED": 327, "NOT_COMPARABLE": 9},
+      "red_cards": {"ACCEPTED": 571, "SINGLE_SOURCE": 2114, "DISPUTED": 23, "NOT_COMPARABLE": 9},
+      "second_yellow_red_cards": {"SINGLE_SOURCE": 2006, "NOT_COMPARABLE": 6},
+      "straight_red_cards": {"SINGLE_SOURCE": 2006, "NOT_COMPARABLE": 6}
+    },
+    "yellow_disputes": "297 of 327 are FotMob statistics against FotMob's own card timeline (23% of FINAL fixtures with both); 220 of those have no second yellow, so the gap is not the second-yellow rule alone and stays disputed"
+  },
+  "identity_limit": "Football-Data history uses its own canonical teams and matches (for example 'Liverpool FC' against FotMob 'Liverpool'): of 2,553 Football-Data 2026/27 matches, 2 carry a FotMob and 24 a PitchAPI match mapping. Football-Data facts therefore decide mostly as SINGLE_SOURCE on Football-Data matches until R07/R08_ID unifies the identities; R09_STATS does not pair or merge them. A measurement-only pairing (same UTC date, same score, normalized names; never written) gave the 217 paired fixtures used above.",
+  "readers": "No reader changes here; feature and model code (owned by the forecasting session) keeps reading NORMALIZED_STATISTICS until M07_M08_V2 adopts fixture_statistic_facts_at with DISPUTED and NOT_COMPARABLE facts excluded",
+  "verification": [
+    "tests/integration/test_migration_20261129071415.py",
+    "python/football/tests/test_fixture_statistic_reconciliation.py"
+  ]
+}

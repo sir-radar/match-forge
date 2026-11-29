@@ -21,6 +21,17 @@ def test_every_migrated_table_has_exactly_one_declared_owner() -> None:
             assert entry["writer"] not in entry["legacy_writers"], name
 
 
+def test_tables_without_direct_runtime_writes_are_declared_explicitly() -> None:
+    """direct_writes false is only for definer-routine tables; owner-written tables are the
+    separately authorized science access boundary."""
+    tables = MATRIX["tables"]
+    for name, entry in tables.items():
+        if "direct_writes" in entry:
+            assert entry["writer"] == "routine" and entry["direct_writes"] is False, name
+    owner_written = {n for n, e in tables.items() if e["writer"] == "matchforge_owner"}
+    assert owner_written == {"science_access_boundaries"}
+
+
 def test_runtime_writers_are_declared_owners_or_scheduled_legacy_writers() -> None:
     tables = MATRIX["tables"]
     undeclared = {

@@ -1,4 +1,4 @@
-"""Migration 20261129065455: continuity merges beside ProductTeamMergeV1.
+"""Migration 20261129073950: continuity merges beside ProductTeamMergeV1.
 
 The previous build's ProductTeamMergeV1 decisions still pass the guard; a
 continuity decision needs evidence of its own contract with a passed gate.
