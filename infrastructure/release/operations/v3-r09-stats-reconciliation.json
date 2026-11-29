@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-r09-stats-decision-table",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify that migration 20261129071415 created the append-only count-statistics decision table, its owner-defined decision routine and point-in-time reader before reconciliation runs under the worker role.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261129071415"
+            ],
+            "depends_on": []
+        }
+    ]
+}

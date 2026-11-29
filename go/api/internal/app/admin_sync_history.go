@@ -58,7 +58,7 @@ var (
 	historySyncTypes = []SyncType{SyncMVP, SyncOpenFootball, SyncFootballDataUK, SyncHistoryBackfill, SyncForecastRefresh,
 		SyncContextReports, SyncPublicReports, SyncExternalPredictions, SyncExternalSettlement, SyncFotMob, SyncPitchAPI,
 		SyncAllData, SyncStorageLifecycle, SyncResultRecovery, SyncRivalryMaintenance,
-		SyncSoccerwayLive, SyncSoccerwayBackfill}
+		SyncSoccerwayLive, SyncSoccerwayBackfill, SyncStatisticsRecovery}
 )
 
 func parseSyncRunHistoryFilters(request *http.Request) (SyncRunHistoryFilters, error) {

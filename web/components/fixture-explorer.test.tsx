@@ -420,13 +420,22 @@ describe("FixtureExplorer", () => {
     }
   });
 
-  it("explains why an in-play fixture has no score instead of a generic message", async () => {
-    const uncovered = { ...fixture, status: "LIVE", home_score: null, away_score: null, score_availability: "SOURCE_NOT_COVERED" };
-    const unknownCode = { ...fixture, id: "fixture-unknown-code", status: "LIVE", home_score: null, away_score: null, score_availability: "SOMETHING_NEW" };
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(String(input).includes("/fixtures?") ? { groups: [{ competition, fixtures: [uncovered, unknownCode] }] } : liveMatch), { status: 200 })));
+  it.each(["SOURCE_NOT_COVERED", "AWAITING_PROVIDER_UPDATE", "SOURCE_FRESHNESS_UNKNOWN", "SOMETHING_NEW"])("shows FRO in the row and live tab when a live score is missing (%s)", async (availability) => {
+    const missing = { ...fixture, status: "LIVE", lifecycle_state: "LIVE", score_availability: availability };
+    const live = { ...liveMatch, status: "LIVE", home_score: null, away_score: null, score_source: null, availability: { ...liveMatch.availability, score: false } };
+    const original = fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, options?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/fixtures?")) return new Response(JSON.stringify({ groups: [{ competition, fixtures: [missing] }] }));
+      if (url.endsWith("/live")) return new Response(JSON.stringify(live));
+      return original(input, options);
+    }));
     render(<FixtureExplorer initialDate="2026-09-29" />);
-    expect(await screen.findByText("No live score source for this match")).toBeInTheDocument();
-    expect(screen.getByText("Score unavailable")).toBeInTheDocument();
+    const row = await screen.findByRole("button", { name: /Arsenal.*Chelsea.*Final result only/s });
+    expect(screen.getByText("FRO", { selector: ".score abbr" })).toHaveAttribute("title", "Final result only");
+    fireEvent.click(row);
+    fireEvent.click(await screen.findByRole("tab", { name: "Live Match" }));
+    expect(await screen.findByText("FRO", { selector: ".live-score abbr" })).toHaveAttribute("title", "Final result only");
   });
 
   it("classifies live, missing-score, overdue, finished and recovered fixtures by the served lifecycle", async () => {
@@ -440,8 +449,7 @@ describe("FixtureExplorer", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(String(input).includes("/fixtures?") ? { groups: [{ competition, fixtures }] } : liveMatch), { status: 200 })));
     render(<FixtureExplorer initialDate="2026-09-29" />);
     expect(await screen.findByText("2–1")).toBeInTheDocument();
-    expect(screen.getByText("Awaiting score from provider")).toBeInTheDocument();
-    expect(screen.queryByText("No live score source for this match")).not.toBeInTheDocument();
+    expect(screen.getByText("FRO")).toBeInTheDocument();
     expect(screen.getByText("Checking final")).toBeInTheDocument();
     expect(screen.getByText("3–0")).toBeInTheDocument();
     expect(screen.getByText("4–4")).toBeInTheDocument();

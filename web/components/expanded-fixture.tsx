@@ -8,6 +8,7 @@ import { EmptyState, ResourceError, ResourceLoading } from "@/components/resourc
 import { percent, ProbabilityBar } from "@/components/probability-bar";
 import { ForecastHistory } from "@/components/forecast-history";
 import { Icon } from "@/components/icon";
+import { MissingLiveScore } from "@/components/missing-live-score";
 import { TableScroll } from "@/components/table-scroll";
 import { ForecastReading, MarketExplorer } from "@/components/market-explorer";
 import type { InterpretationResponse } from "@/lib/interpretation";
@@ -154,7 +155,9 @@ function LiveMatchPanel({ fixture, live }: { fixture: Fixture; live: LiveMatch |
 
 function LiveScorePanel({ fixture, live }: { fixture: Fixture; live: LiveMatch }) {
   const scoreState = fixture.status === "FINISHED" && fixture.home_score !== null && fixture.away_score !== null ? fixture : live;
-  const score = scoreState.home_score === null || scoreState.away_score === null ? "Score unavailable" : `${scoreState.home_score}–${scoreState.away_score}`;
+  const score = scoreState.home_score === null || scoreState.away_score === null
+    ? <MissingLiveScore fixture={fixture} status={scoreState.status} fallback="Score unavailable" />
+    : `${scoreState.home_score}–${scoreState.away_score}`;
   const clock = liveScoreStatus(fixture, scoreState);
   const homeGoals = live.events.filter((event) => event.type === "GOAL" && !event.disallowed && event.team_side === "HOME");
   const awayGoals = live.events.filter((event) => event.type === "GOAL" && !event.disallowed && event.team_side === "AWAY");

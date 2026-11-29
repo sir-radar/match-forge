@@ -7,6 +7,7 @@ import { useResource } from "@/hooks/use-resource";
 import { EmptyState, ResourceError, ResourceLoading } from "@/components/resource-state";
 import { ProbabilityBar } from "@/components/probability-bar";
 import { ExpandedFixture } from "@/components/expanded-fixture";
+import { MissingLiveScore } from "@/components/missing-live-score";
 import { DISPLAY_TIME_ZONE, dayLabel, validDay } from "@/lib/display-date";
 import { useFixtureDay } from "@/hooks/use-fixture-day";
 import { LiveUpdateStatus } from "@/components/live-update-status";
@@ -181,17 +182,6 @@ function delayed(fixture: Fixture, now: number) {
   return fixture.stale_after !== null && Date.parse(fixture.stale_after) < now;
 }
 
-const MISSING_SCORE_TEXT: Record<string, string> = {
-  AWAITING_PROVIDER_UPDATE: "Awaiting score from provider",
-  SOURCE_NOT_COVERED: "No live score source for this match",
-  IDENTITY_REVIEW_REQUIRED: "Score held for identity review",
-  SOURCE_FRESHNESS_UNKNOWN: "Live score not checked recently",
-};
-
-function missingScoreText(fixture: Fixture) {
-  return (fixture.score_availability && MISSING_SCORE_TEXT[fixture.score_availability]) || "Score unavailable";
-}
-
 function hasPreviousLiveScore(fixture: Fixture): boolean {
   return Boolean(pendingResultLabel(fixture) && fixture.last_successful_update)
     && fixture.recovery_blocker !== "IDENTITY_BLOCKED"
@@ -202,7 +192,7 @@ function fixtureScore(fixture: Fixture) {
   const active = isActive(fixture);
   const displayScore = active || hasPreviousLiveScore(fixture) || ["FINISHED", "SUSPENDED", "INTERRUPTED"].includes(fixture.status);
   if (displayScore && fixture.home_score !== null && fixture.away_score !== null) return `${fixture.home_score}–${fixture.away_score}`;
-  return active ? missingScoreText(fixture) : "";
+  return <MissingLiveScore fixture={fixture} />;
 }
 
 function Scorers({ fixture, side }: { fixture: Fixture; side: "HOME" | "AWAY" }) {

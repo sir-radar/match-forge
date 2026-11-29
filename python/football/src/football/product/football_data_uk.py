@@ -182,6 +182,59 @@ def _rolling_row_suffix(payload: bytes, source_path: str) -> str:
     return f"@sha256:{hashlib.sha256(payload).hexdigest()}"
 
 
+def csv_rows(payload: bytes) -> Iterable[tuple[int, dict[str, str]]]:
+    """Each CSV row with its 1-based file line, the index in provider match IDs."""
+    try:
+        text = payload.decode("utf-8-sig", errors="strict")
+    except UnicodeDecodeError:
+        text = payload.decode("cp1252", errors="strict")
+    return enumerate(csv.DictReader(io.StringIO(text)), start=2)
+
+
+@dataclass(frozen=True, slots=True)
+class StatisticsRow:
+    """One played match row with its provider match ID and original statistic fields."""
+
+    provider_match_id: str
+    division: str
+    day: datetime
+    home_goals: int
+    away_goals: int
+    fields: dict[str, str]
+
+
+def parse_statistics_csv(
+    payload: bytes, *, source_path: str, division_hint: str | None = None
+) -> list[StatisticsRow]:
+    """Rows as `parse_csv_resource` identifies them, keeping the raw statistic fields."""
+    row_suffix = _rolling_row_suffix(payload, source_path)
+    parsed: list[StatisticsRow] = []
+    for index, row in csv_rows(payload):
+        division = (row.get("Div") or division_hint or "").strip().upper()
+        home_goals = _score(row.get("FTHG"))
+        away_goals = _score(row.get("FTAG"))
+        if not division or home_goals is None or away_goals is None:
+            continue
+        try:
+            day = _parse_date((row.get("Date") or "").strip())
+        except ValueError:
+            continue
+        fields = {
+            key.strip(): value
+            for key, value in row.items()
+            if isinstance(key, str) and key.strip() in STATISTIC_COLUMNS and value is not None
+        }
+        parsed.append(
+            StatisticsRow(
+                f"{source_path}#{index}{row_suffix}", division, day, home_goals, away_goals, fields
+            )
+        )
+    return parsed
+
+
+STATISTIC_COLUMNS = frozenset({"HC", "AC", "HY", "AY", "HR", "AR", "Referee"})
+
+
 def parse_csv_resource(
     payload: bytes,
     *,
@@ -190,14 +243,9 @@ def parse_csv_resource(
     country_hint: str | None = None,
     division_hint: str | None = None,
 ) -> list[HistoricalMatch]:
-    try:
-        text = payload.decode("utf-8-sig", errors="strict")
-    except UnicodeDecodeError:
-        text = payload.decode("cp1252", errors="strict")
-    reader = csv.DictReader(io.StringIO(text))
     row_suffix = _rolling_row_suffix(payload, source_path)
     parsed: list[HistoricalMatch] = []
-    for index, row in enumerate(reader, start=2):
+    for index, row in csv_rows(payload):
         division = (row.get("Div") or division_hint or "").strip().upper()
         home = (row.get("HomeTeam") or "").strip()
         away = (row.get("AwayTeam") or "").strip()

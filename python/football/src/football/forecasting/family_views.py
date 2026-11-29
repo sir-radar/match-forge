@@ -297,3 +297,94 @@ def load_qualified_facts(
         for fixture, kickoff, known, home, away, home_goals, away_goals, competition in rows
     )
     return QualifiedFacts(home_team_id, away_team_id, football_cutoff, knowledge_cutoff, facts)
+
+
+BULK_FACT_SQL = """
+WITH requests AS (
+    SELECT * FROM unnest(%(index)s::int[], %(home)s::uuid[], %(away)s::uuid[],
+                         %(football)s::timestamptz[]) AS r(index, home, away, football)
+), history AS MATERIALIZED (
+    SELECT * FROM football.product_eligible_history_at(%(knowledge)s)
+    WHERE known_at <= %(knowledge)s
+      AND (home_team_id = ANY(%(teams)s::uuid[]) OR away_team_id = ANY(%(teams)s::uuid[]))
+)
+SELECT r.index, h.fixture_id, h.kickoff_at, h.known_at, h.home_team_id, h.away_team_id,
+       h.home_goals, h.away_goals, h.competition_id
+FROM requests r JOIN history h
+  ON (h.home_team_id IN (r.home, r.away) OR h.away_team_id IN (r.home, r.away))
+ AND ((h.source_kickoff_precision = 'EXACT' AND h.kickoff_at < r.football)
+      OR (h.source_kickoff_precision = 'DATE_ONLY' AND h.kickoff_at::date < r.football::date))
+ORDER BY r.index, h.kickoff_at, h.fixture_id
+"""
+
+
+def load_qualified_facts_many(
+    connection: Any,
+    requests: Sequence[tuple[UUID, UUID, datetime, datetime]],
+) -> list[QualifiedFacts]:
+    """The same fact sets as load_qualified_facts for many (home, away, football cutoff,
+    knowledge cutoff) requests, in request order.
+
+    Eligibility is evaluated once per distinct knowledge cutoff, never once for all: a
+    later evaluation could reflect corrections that were not yet known at an earlier
+    cutoff, which would leak them into earlier fixtures' features.
+    """
+    groups: dict[datetime, list[int]] = {}
+    for index, (_, _, _, knowledge) in enumerate(requests):
+        groups.setdefault(knowledge, []).append(index)
+    rows_by_request: dict[int, list[tuple[Any, ...]]] = {i: [] for i in range(len(requests))}
+    for knowledge, indexes in groups.items():
+        teams = sorted({str(t) for i in indexes for t in requests[i][:2]})
+        rows = connection.execute(
+            BULK_FACT_SQL,
+            {
+                "index": indexes,
+                "home": [str(requests[i][0]) for i in indexes],
+                "away": [str(requests[i][1]) for i in indexes],
+                "football": [requests[i][2] for i in indexes],
+                "knowledge": knowledge,
+                "teams": teams,
+            },
+        ).fetchall()
+        fixtures = sorted({str(row[1]) for row in rows})
+        statistics = {
+            fixture: _full_match_statistics(payload)
+            for fixture, payload in connection.execute(
+                STATISTICS_SQL, {"fixtures": fixtures, "knowledge": knowledge}
+            ).fetchall()
+        }
+        for index, *fact in rows:
+            fixture, kickoff, known, home, away, home_goals, away_goals, competition = fact
+            rows_by_request[index].append(
+                (
+                    fixture,
+                    kickoff,
+                    known,
+                    home,
+                    away,
+                    home_goals,
+                    away_goals,
+                    competition,
+                    statistics.get(fixture, {}),
+                )
+            )
+    result = []
+    for index, (home_team, away_team, football, knowledge) in enumerate(requests):
+        facts = []
+        for row in rows_by_request[index]:
+            fixture, kickoff, known, home, away, home_goals, away_goals, competition, stats = row
+            facts.append(
+                QualifiedFact(
+                    fixture_id=fixture,
+                    kickoff_at=kickoff,
+                    known_at=known,
+                    home_team_id=home,
+                    away_team_id=away,
+                    home_goals=home_goals,
+                    away_goals=away_goals,
+                    statistics=stats,
+                    competition_id=competition,
+                )
+            )
+        result.append(QualifiedFacts(home_team, away_team, football, knowledge, tuple(facts)))
+    return result

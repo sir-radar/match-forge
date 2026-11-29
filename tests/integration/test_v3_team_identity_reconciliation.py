@@ -1,0 +1,326 @@
+"""V3 R08_ID: automatic team identity reconciliation under the approved contracts.
+
+One club recorded under two IDs in consecutive seasons (``ProductTeamContinuityMergeV1``)
+merges only with provider continuity, independent corroboration, a shared boundary
+and agreeing category markers; the contradictions it explains close as outcomes,
+and a failed after-merge check reverses the merge and reopens them.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+import psycopg
+import pytest
+from football.product import team_identity_reconciliation as reconciliation
+from football.product.domain import sha256_json
+
+from tests.integration.test_team_identity_correction import isolated_database
+
+COMPETITION = UUID(int=9700)
+SEASON = UUID(int=9701)
+EARLY = UUID(int=9702)  # e.g. openfootball's "Southampton FC" until one season
+LATE = UUID(int=9703)  # e.g. API-Football's "Southampton" from the next season
+OPPONENTS = [UUID(int=9710 + n) for n in range(8)]
+PROVIDER_A = UUID(int=9720)  # one source family: maps its team ID to EARLY
+PROVIDER_B = UUID(int=9721)  # an independent family: maps its team ID to LATE
+SNAPSHOT_A = UUID(int=9722)
+SNAPSHOT_B = UUID(int=9723)
+EARLY_KICKOFF = datetime(2023, 8, 12, 14, tzinfo=UTC)
+LATE_KICKOFF = datetime(2024, 8, 17, 14, tzinfo=UTC)
+
+
+def _fixture_id(team: UUID, n: int) -> UUID:
+    return UUID(int=team.int * 100 + n)
+
+
+def _team(c: psycopg.Connection[Any], team: UUID, name: str) -> None:
+    c.execute("INSERT INTO football.teams (id) VALUES (%s)", (team,))
+    c.execute(
+        "INSERT INTO football.product_teams (team_id,name,updated_at) VALUES (%s,%s,%s)",
+        (team, name, EARLY_KICKOFF),
+    )
+
+
+def _mapping(c: psycopg.Connection[Any], team: UUID, provider: UUID, native: str) -> None:
+    snapshot = SNAPSHOT_A if provider == PROVIDER_A else SNAPSHOT_B
+    c.execute(
+        """INSERT INTO football.team_provider_mappings (team_id,provider_id,provider_team_id,
+               first_seen_at,last_seen_at,mapping_method,mapping_confidence,source_snapshot_id)
+           VALUES (%s,%s,%s,%s,%s,'deterministic',1,%s)""",
+        (team, provider, native, EARLY_KICKOFF, EARLY_KICKOFF, snapshot),
+    )
+
+
+def _fixture(
+    c: psycopg.Connection[Any],
+    fixture: UUID,
+    home: UUID,
+    away: UUID,
+    kickoff: datetime,
+    *,
+    finished: bool = True,
+) -> None:
+    c.execute(
+        "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+        (fixture, COMPETITION, SEASON),
+    )
+    c.execute(
+        """INSERT INTO football.product_fixtures (fixture_id,competition_id,home_team_id,
+               away_team_id,kickoff_at,status,home_score,away_score,result_score_basis,
+               forecast_availability,updated_at,identity_status)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'NOT_ENOUGH_HISTORY',%s,'VERIFIED')""",
+        (
+            fixture,
+            COMPETITION,
+            home,
+            away,
+            kickoff,
+            "FINISHED" if finished else "SCHEDULED",
+            1 if finished else None,
+            0 if finished else None,
+            "REGULATION_90" if finished else "UNKNOWN",
+            kickoff - timedelta(days=1),
+        ),
+    )
+
+
+def _observe(
+    c: psycopg.Connection[Any],
+    provider: str,
+    native_match: str,
+    home_native: str,
+    away_native: str,
+    kickoff: datetime,
+) -> None:
+    snapshot = SNAPSHOT_A if provider == "cont_a" else SNAPSHOT_B
+    semantic = sha256_json([provider, native_match, kickoff.isoformat()])
+    c.execute(
+        """INSERT INTO football.product_provider_fixture_observations (
+               semantic_sha256,provider_code,provider_match_id,provider_competition_id,
+               provider_home_team_id,provider_away_team_id,source_snapshot_id,kickoff_at,
+               canonical_status,observed_at,stale_after,last_fetched_at)
+           VALUES (%s,%s,%s,'league',%s,%s,%s,%s,'FINISHED',%s,%s,%s)""",
+        (
+            semantic,
+            provider,
+            native_match,
+            home_native,
+            away_native,
+            snapshot,
+            kickoff,
+            kickoff + timedelta(hours=3),
+            kickoff + timedelta(days=1),
+            kickoff + timedelta(hours=3),
+        ),
+    )
+
+
+def _seed(c: psycopg.Connection[Any], *, corroborated: bool = True, late_name: str) -> None:
+    c.execute(
+        """CREATE OR REPLACE FUNCTION football.product_mapping_trusted(
+               kind text, mapping_key uuid, canonical_key uuid)
+           RETURNS boolean LANGUAGE sql STABLE AS 'SELECT true'"""
+    )
+    c.execute(
+        """INSERT INTO football.providers (id,code,name,source_type)
+           VALUES (%s,'cont_a','Continuity A','http_api'),
+                  (%s,'cont_b','Continuity B','http_api')""",
+        (PROVIDER_A, PROVIDER_B),
+    )
+    for snapshot, provider in ((SNAPSHOT_A, PROVIDER_A), (SNAPSHOT_B, PROVIDER_B)):
+        c.execute(
+            """INSERT INTO football.source_snapshots (id,provider_id,source_identity,
+                   source_revision,acquired_at,manifest_path,manifest_sha256,status)
+               VALUES (%s,%s,'continuity-test','v1',%s,'tests/continuity.json',%s,'validated')""",
+            (snapshot, provider, EARLY_KICKOFF, "d" * 64),
+        )
+    c.execute("INSERT INTO football.competitions (id) VALUES (%s)", (COMPETITION,))
+    c.execute(
+        "INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s)", (SEASON, COMPETITION)
+    )
+    c.execute(
+        """INSERT INTO football.product_competitions (competition_id,name,country,continent,
+               competition_type,season_label,availability_status,source_roles,updated_at)
+           VALUES (%s,'Continuity League','Test','Other','LEAGUE','2024','NOT_ENOUGH_HISTORY',
+                   '{}'::jsonb,%s)""",
+        (COMPETITION, EARLY_KICKOFF),
+    )
+    _team(c, EARLY, "Southampton FC")
+    _team(c, LATE, late_name)
+    for n, opponent in enumerate(OPPONENTS):
+        _team(c, opponent, f"Opponent {n}")
+        _mapping(c, opponent, PROVIDER_A, f"oa{n}")
+        _mapping(c, opponent, PROVIDER_B, f"ob{n}")
+    _mapping(c, EARLY, PROVIDER_A, "ta")
+    _mapping(c, LATE, PROVIDER_B, "tb")
+    for n in range(6):
+        early = EARLY_KICKOFF + timedelta(days=7 * n)
+        late = LATE_KICKOFF + timedelta(days=7 * n)
+        _fixture(c, _fixture_id(EARLY, n), EARLY, OPPONENTS[n], early)
+        _fixture(c, _fixture_id(LATE, n), LATE, OPPONENTS[n], late)
+        # Provider A's single team ID plays LATE's matches (provider continuity) ...
+        _observe(c, "cont_a", f"a-late-{n}", "ta", f"oa{n}", late)
+        # ... and provider B's single team ID played EARLY's (independent corroboration).
+        if corroborated and n < 4:
+            _observe(c, "cont_b", f"b-early-{n}", "tb", f"ob{n}", early)
+    upcoming = datetime.now(UTC) + timedelta(days=10)
+    _fixture(c, _fixture_id(LATE, 9), LATE, OPPONENTS[7], upcoming, finished=False)
+
+
+def _contradict(c: psycopg.Connection[Any], n: int) -> UUID:
+    """Provider A's native for LATE's match n contradicts its mapping to EARLY."""
+    row = c.execute(
+        """INSERT INTO football.product_provider_mapping_decisions (semantic_sha256,provider_code,
+               provider_match_id,candidate_fixture_id,disposition,reason,evidence,
+               source_snapshot_id,observed_at)
+           VALUES (%s,'cont_a',%s,%s,'CONTRADICTORY',%s,'{}',%s,%s) RETURNING decision_id""",
+        (
+            sha256_json(["contradiction", n]),
+            f"a-late-{n}",
+            _fixture_id(LATE, n),
+            reconciliation.TEAM_CONTRADICTION,
+            SNAPSHOT_A,
+            LATE_KICKOFF + timedelta(days=7 * n, hours=3),
+        ),
+    ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def _state(c: psycopg.Connection[Any], n: int) -> str:
+    row = c.execute(
+        """SELECT state FROM football.native_identity_states
+           WHERE provider_code='cont_a' AND provider_match_id=%s""",
+        (f"a-late-{n}",),
+    ).fetchone()
+    assert row is not None
+    return str(row[0])
+
+
+@pytest.fixture
+def database() -> Iterator[str]:
+    with isolated_database() as url:
+        yield url
+
+
+def _seeded(url: str, **options: Any) -> psycopg.Connection[Any]:
+    connection = psycopg.connect(url)
+    _seed(connection, late_name=options.pop("late_name", "Southampton"), **options)
+    for n in range(3):
+        _contradict(connection, n)
+    connection.commit()
+    return connection
+
+
+def _evaluation(c: psycopg.Connection[Any]) -> reconciliation.PairEvaluation:
+    census = {"candidates": []}
+    pairs = reconciliation.discover(c, census)
+    assert set(pairs) == {tuple(sorted((EARLY, LATE)))}
+    (evaluation,) = reconciliation.evaluate(c, pairs, census)
+    return evaluation
+
+
+def test_continuity_pair_merges_and_closes_the_contradictions_it_explains(database: str) -> None:
+    with _seeded(database) as c:
+        assert [_state(c, n) for n in range(3)] == ["CONTRADICTED"] * 3
+        assert c.execute(
+            "SELECT football.native_contradiction_explained_by('cont_a','a-late-0',%s,%s)",
+            (EARLY, LATE),
+        ).fetchone() == (True,)
+        evaluation = _evaluation(c)
+        assert evaluation.contract == reconciliation.CONTINUITY_CONTRACT
+        assert evaluation.reasons == [] and evaluation.eligible
+        assert (evaluation.survivor, evaluation.absorbed) == (LATE, EARLY)
+        assert evaluation.evidence["name_support"]["shared_words"] == ["southampton"]
+        families = {row["family"] for row in evaluation.evidence["provider_continuity"]}
+        assert families == {"cont_a", "cont_b"}
+
+        result = reconciliation.run_batch(c, [evaluation], 3)
+
+        assert result["stopped"] is None
+        (applied,) = result["applied"]
+        assert applied["apply"]["status"] == "APPLIED"
+        assert applied["closed_contradictions"] == 3
+        decision = c.execute(
+            """SELECT contract,survivor_team_id,absorbed_team_id,approval_reference
+               FROM football.product_team_merge_decisions WHERE disposition='MERGED'"""
+        ).fetchone()
+        assert decision[:3] == (reconciliation.CONTINUITY_CONTRACT, LATE, EARLY)
+        assert decision[3].startswith(
+            f"{reconciliation.CONTINUITY_CONTRACT}:{reconciliation.CONTINUITY_DECISION}:"
+        )
+        assert [_state(c, n) for n in range(3)] == ["RECONCILED"] * 3
+        # Decisions stay append-only: every contradiction is still recorded.
+        assert c.execute(
+            """SELECT count(*) FROM football.product_provider_mapping_decisions
+               WHERE disposition='CONTRADICTORY'"""
+        ).fetchone() == (3,)
+        # Re-planning finds nothing left to merge for this pair.
+        assert reconciliation.discover(c, {"candidates": []}) == {}
+
+
+def test_one_provider_alone_never_merges(database: str) -> None:
+    with _seeded(database, corroborated=False) as c:
+        evaluation = _evaluation(c)
+        assert "CONTINUITY_NO_INDEPENDENT_CORROBORATION" in evaluation.reasons
+        assert not evaluation.eligible
+        assert reconciliation.run_batch(c, [evaluation], 3) == {"applied": [], "stopped": None}
+        assert [_state(c, n) for n in range(3)] == ["CONTRADICTED"] * 3
+
+
+def test_category_markers_and_renames(database: str) -> None:
+    with _seeded(database, late_name="Southampton Women") as c:
+        assert "CATEGORY_MARKERS_DIFFER" in _evaluation(c).reasons
+    with isolated_database() as url, _seeded(url, late_name="The Saints") as c:
+        # A rename shares no word: names are supporting evidence only, never required.
+        evaluation = _evaluation(c)
+        assert evaluation.evidence["name_support"]["shared_words"] == []
+        assert evaluation.eligible
+
+
+def test_overlapping_histories_are_held_as_interleaved(database: str) -> None:
+    with _seeded(database) as c:
+        _fixture(c, _fixture_id(EARLY, 50), EARLY, OPPONENTS[6], LATE_KICKOFF + timedelta(days=3))
+        c.commit()
+        evaluation = _evaluation(c)
+        assert {"CONTINUITY_HISTORIES_OVERLAP", "INTERLEAVED_WITHOUT_SHARED_MATCHES"} <= set(
+            evaluation.reasons
+        )
+
+
+def test_failed_after_merge_check_reverses_and_reopens(
+    database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _seeded(database) as c:
+        evaluation = _evaluation(c)
+        monkeypatch.setattr(reconciliation, "verify", lambda *args: ["SURVIVOR_MATCH_TWICE:1"])
+        result = reconciliation.run_batch(c, [evaluation], 3)
+        c.commit()
+        assert result["stopped"] and result["applied"][0]["reversed"]
+        assert c.execute(
+            """SELECT disposition FROM football.product_team_merge_decisions
+               ORDER BY decided_at,decision_id"""
+        ).fetchall() == [("MERGED",), ("REVERSED",)]
+        assert [_state(c, n) for n in range(3)] == ["CONTRADICTED"] * 3
+
+
+def test_a_contradiction_involving_a_third_team_is_not_explained(database: str) -> None:
+    with _seeded(database) as c:
+        third = UUID(int=9790)
+        _team(c, third, "Third Club")
+        c.execute(
+            """UPDATE football.product_fixtures SET away_team_id=%s WHERE fixture_id=%s""",
+            (third, _fixture_id(LATE, 0)),
+        )
+        assert c.execute(
+            "SELECT football.native_contradiction_explained_by('cont_a','a-late-0',%s,%s)",
+            (EARLY, LATE),
+        ).fetchone() == (False,)
+        assert c.execute(
+            "SELECT football.native_contradiction_explained_by('cont_a','a-late-1',%s,%s)",
+            (EARLY, LATE),
+        ).fetchone() == (True,)

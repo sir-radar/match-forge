@@ -401,6 +401,18 @@
       "kind": "identity_decision",
       "writer": "matchforge_worker"
     },
+    "fixture_statistic_decisions": {
+      "direct_writes": false,
+      "domain": "results",
+      "kind": "accepted_fact",
+      "writer": "routine"
+    },
+    "fixture_statistic_observations": {
+      "direct_writes": false,
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "routine"
+    },
     "forecast_artifacts": {
       "domain": "science",
       "kind": "scientific",
@@ -499,6 +511,7 @@
       "writer": "routine"
     },
     "native_latest_mapping_decisions": {
+      "direct_writes": false,
       "domain": "identity",
       "kind": "derived",
       "writer": "routine"
@@ -1059,6 +1072,12 @@
       "domain": "operations",
       "kind": "evidence",
       "writer": "matchforge_owner"
+    },
+    "science_evaluation_reservations": {
+      "direct_writes": false,
+      "domain": "operations",
+      "kind": "evidence",
+      "writer": "routine"
     },
     "season_observations": {
       "domain": "evidence",

@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-r09-stats-recovery-sync-type",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify that migration 20261129072913 allows the STATISTICS_RECOVERY sync type on its own STATISTICS lane before the API schedules the first bounded statistics recovery step.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261129072913"
+            ],
+            "depends_on": []
+        }
+    ]
+}

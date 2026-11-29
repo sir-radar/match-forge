@@ -1121,6 +1121,32 @@ never map anything on their own.
 Since 23 November 2026 the home page no longer embeds the public feed header
 (`window.environment`); the client signs feeds with a competition results page.
 
+### Historical count-statistics recovery
+
+V3 R09_STATS recovers full-match corners, cards and the referee from evidence
+MatchForge already holds; it downloads nothing
+([statistics_recovery.py](../python/football/src/football/product/statistics_recovery.py)).
+
+| Aspect | Behaviour |
+| --- | --- |
+| Run type and lane | `STATISTICS_RECOVERY` on the `STATISTICS` lane only, every `MATCHFORGE_STATISTICS_RECOVERY_INTERVAL` (default `30m`, `0` turns it off). It never holds or waits for a live, result-recovery, bulk or Soccerway lane. |
+| Durable work | One R06 `NORMALIZATION` work item per retained Football-Data.co.uk resource and CSV member (competition, season and revision), semantic key `statistics:football_data_uk:<sha256>:<member>`. Revisions become available at their acquisition time, so the first availability of a fact is kept. A run claims only these items, at most 60 within 600 s. |
+| Failures | Missing or altered retained bytes block the item until new evidence (`STATISTICS_EVIDENCE_UNAVAILABLE`); an unreadable member fails alone (`STATISTICS_PAYLOAD_MALFORMED`); database errors retry with backoff. Other items continue. |
+| Publication | Typed observations through `football.publish_fixture_statistic_observations` for qualified bindings only; see [the receipt](evidence/v3-r09-stats-football-data-observations-2026-11-29.json). |
+| Reconciliation | Each run then projects up to 2,000 new FotMob, PitchAPI and Soccerway observations and decides up to 2,000 qualified fixtures ([rules](evidence/v3-r09-stats-reconciliation-2026-11-29.json)). |
+
+#### Measured historical statistics depth
+
+Measured on 29 November 2026 ([receipt](evidence/v3-r09-stats-provider-depth-2026-11-29.json));
+verified availability is kept apart from untested assumptions.
+
+| Provider | Verified | Unknown |
+| --- | --- | --- |
+| Football-Data.co.uk | Retained corners, cards and referee for 22 divisions since 2000/01 | Divisions not in the archives |
+| Soccerway | Corners and cards for every sampled 2019-2021 match and one competition through 2026; three sampled competitions summary only | Before 2019; unsampled competitions |
+| FotMob | Premier League corners 2010-2024 samples, statistics-block yellow cards from 2018; three sampled competitions without statistics | Unsampled competitions and seasons |
+| API-Football, official sources | Nothing measured | All depth (no statistics capability port; budget owned by R12) |
+
 ### Operational provider transport
 
 FotMob's Python adapter uses ordinary `www.fotmob.com/api/data/` JSON endpoints.

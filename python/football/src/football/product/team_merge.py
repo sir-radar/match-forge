@@ -23,19 +23,27 @@ CONTRACT = "ProductTeamMergeV1"
 
 # Eligible history rows recording one real match twice: same competition, exact
 # kickoff and score, different source provider, and at least one split side.
+# Two copies record the same match on an equal kickoff, or on the same date with an
+# equal recorded score: date-only sources store a placeholder time and some
+# providers carry shifted kickoffs. This is the fixture identity rule
+# ``verified_competition_team_ids_unique_kickoff_or_date_score`` (V3 R08_ID); the
+# preview still checks side and score per pair and the thresholds are unchanged.
 _HISTORY_PAIRS = """
 WITH eligible AS MATERIALIZED (
     SELECT fixture_id,competition_id,kickoff_at,home_team_id,away_team_id,
            home_goals,away_goals,source_provider_code
     FROM football.product_eligible_history_at(COALESCE(%s, statement_timestamp()))
-    WHERE source_kickoff_precision='EXACT'
+    WHERE source_kickoff_precision IN ('EXACT','DATE_ONLY')
 )
 SELECT a.fixture_id AS left_fixture,b.fixture_id AS right_fixture,a.competition_id,
        a.home_team_id AS left_home,b.home_team_id AS right_home,
-       a.away_team_id AS left_away,b.away_team_id AS right_away,a.kickoff_at
+       a.away_team_id AS left_away,b.away_team_id AS right_away,a.kickoff_at::date
 FROM eligible a
 JOIN eligible b
-  ON b.competition_id=a.competition_id AND b.kickoff_at=a.kickoff_at
+  ON b.competition_id=a.competition_id
+ AND (b.kickoff_at=a.kickoff_at
+      OR (b.kickoff_at::date=a.kickoff_at::date
+          AND a.home_goals IS NOT NULL AND a.away_goals IS NOT NULL))
  AND b.fixture_id>a.fixture_id
  AND (b.home_goals,b.away_goals) IS NOT DISTINCT FROM (a.home_goals,a.away_goals)
  AND b.source_provider_code<>a.source_provider_code
@@ -179,7 +187,11 @@ SELECT a.fixture_id AS absorbed_fixture,s.fixture_id AS survivor_fixture,
                  ORDER BY h.decided_at DESC,h.decision_id DESC LIMIT 1), false)
            AS survivor_in_history
 FROM absorbed a
-JOIN survivor s ON s.competition_id=a.competition_id AND s.kickoff_at=a.kickoff_at
+JOIN survivor s ON s.competition_id=a.competition_id
+ AND (s.kickoff_at=a.kickoff_at
+      OR (s.kickoff_at::date=a.kickoff_at::date
+          AND (s.home_score,s.away_score) IS NOT DISTINCT FROM (a.home_score,a.away_score)
+          AND a.home_score IS NOT NULL AND a.away_score IS NOT NULL))
 ORDER BY a.kickoff_at,a.fixture_id,s.fixture_id
 """
 

@@ -84,6 +84,29 @@ test("fixture expands inline", async ({ page }) => {
   await page.screenshot({ path: `test-results/${test.info().project.name}-expanded.png`, fullPage: true });
 });
 
+test("FRO is visible in the fixture row and live tab with an expanded accessible name", async ({ page }) => {
+  const finalResultOnly = { ...fixture, status: "LIVE", lifecycle_state: "LIVE", score_availability: "SOURCE_NOT_COVERED" };
+  await page.route("http://127.0.0.1:8080/v1/fixtures?**", (route) => route.fulfill({
+    json: { groups: [{ competition, fixtures: [finalResultOnly] }] },
+  }));
+  await page.route(`http://127.0.0.1:8080/v1/fixtures/${fixture.id}/live`, (route) => route.fulfill({
+    json: {
+      fixture_id: fixture.id, home: fixture.home, away: fixture.away, status: "LIVE",
+      home_score: null, away_score: null, match_minute: null, added_time: null, period: null,
+      events: [], statistics: [], score_source: null, event_source: null, statistics_source: null,
+      availability: { score: false, events: false, statistics: false }, partial: true,
+    },
+  }));
+  await page.goto("/");
+  const row = page.getByRole("button", { name: /Arsenal.*Chelsea.*Final result only/ });
+  await expect(row.getByText("FRO", { exact: true })).toBeVisible();
+  await row.press("Enter");
+  const liveTab = page.getByRole("tabpanel", { name: "Live Match" });
+  await expect(liveTab.getByText("FRO", { exact: true })).toBeVisible();
+  const accessibility = await new AxeBuilder({ page }).analyze();
+  expect(accessibility.violations).toEqual([]);
+});
+
 test("recent form states its order and traces awarded results", async ({ page }) => {
   const awarded = { kickoff_at: "2026-09-20T15:00:00Z", opponent: "Brentford FC", venue: "AWAY", goals_for: 3, goals_against: 0, result: "W", fixture_id: "awarded-1", result_class: "AWARDED", score_basis: "UNKNOWN", competition_scope: "LEAGUE", verification: "CANONICAL_RESULT" };
   const played = { ...duplicateForm, fixture_id: "played-1", result_class: "PLAYED", score_basis: "REGULATION_90", competition_scope: "LEAGUE", verification: "QUALIFIED_HISTORY" };

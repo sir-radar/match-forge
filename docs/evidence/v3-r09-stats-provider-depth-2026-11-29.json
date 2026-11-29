@@ -1,0 +1,453 @@
+{
+  "date": "2026-11-29",
+  "phase": "R09_STATS",
+  "step": "4 of 5: measured historical statistics depth by provider",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "authority": "docs/evidence/owner-decision-continuous-statistics-recovery-2026-11-29.json",
+  "method": {
+    "soccerway": "For each kickoff year 2019-2026, three retained FINISHED Soccerway fixture observations from distinct competitions (deterministic md5 order). One public match page per match; the statistics feed only when the page advertises it. Existing SoccerwayClient, one request at least every 2.1 s, no login or protection bypass (docs/source-acquisition.md Soccerway terms). Nothing was written; response SHA-256 recorded below.",
+    "fotmob": "Two retained FINISHED FotMob fixture observations for each of 2010, 2014, 2018, 2020, 2022 and 2024 (10 distinct matches), one matchDetails request each at least 3 s apart through the existing FotmobClient under the recorded owner decision; statistics normalized with live_resources.normalize_statistics. Nothing was written.",
+    "football_data_uk": "Retained archives, full inventory: docs/evidence/v3-r09-stats-availability-2026-11-29.json"
+  },
+  "verified_available": {
+    "football_data_uk": "Corners for 166,742 matches, cards for 172,607, referee for 92,434, 22 divisions since 2000/01 (retained, checksum-registered; published by the STATISTICS_RECOVERY work)",
+    "soccerway": {
+      "finding": "Statistics with corners and cards were advertised and served for every sampled 2019-2021 match (9 of 9, competitions COuk57Ci, Opdcd08Q, 6oug4RRc) and for competition COuk57Ci in every year 2019-2026; the samples from three other competitions (tde9j9n4, djqrpSVo, j9S62l8j, 2022-2026) advertise a summary only. Soccerway depth is competition-specific. Before 2019 it is not measured: MatchForge retains no older Soccerway native match IDs.",
+      "by_year": {
+        "2019": {
+          "sampled": 3,
+          "statistics_advertised": 3,
+          "corners_and_cards": 3
+        },
+        "2020": {
+          "sampled": 3,
+          "statistics_advertised": 3,
+          "corners_and_cards": 3
+        },
+        "2021": {
+          "sampled": 3,
+          "statistics_advertised": 3,
+          "corners_and_cards": 3
+        },
+        "2022": {
+          "sampled": 3,
+          "statistics_advertised": 2,
+          "corners_and_cards": 2
+        },
+        "2023": {
+          "sampled": 3,
+          "statistics_advertised": 1,
+          "corners_and_cards": 1
+        },
+        "2024": {
+          "sampled": 3,
+          "statistics_advertised": 1,
+          "corners_and_cards": 1
+        },
+        "2025": {
+          "sampled": 3,
+          "statistics_advertised": 1,
+          "corners_and_cards": 1
+        },
+        "2026": {
+          "sampled": 3,
+          "statistics_advertised": 1,
+          "corners_and_cards": 1
+        }
+      },
+      "samples": [
+        {
+          "year": 2019,
+          "competition": "COuk57Ci",
+          "native": "xK4TyQmg",
+          "feeds": [
+            "events",
+            "lineups",
+            "statistics",
+            "summary"
+          ],
+          "statistics_sha256": "06d98d6d8aec5383bd3b3da126f3f2b518f7d33a8be2ee221d90bcc23e1d63b9",
+          "corners": true,
+          "yellow": true
+        },
+        {
+          "year": 2019,
+          "competition": "Opdcd08Q",
+          "native": "48gNY2SE",
+          "feeds": [
+            "events",
+            "lineups",
+            "statistics",
+            "summary"
+          ],
+          "statistics_sha256": "6956beb582e071988b23d7fcff933fc9da943e1dffaea695c15785f25e0190dd",
+          "corners": true,
+          "yellow": true
+        },
+        {
+          "year": 2019,
+          "competition": "6oug4RRc",
+          "native": "WnNzaiRm",
+          "feeds": [
+            "events",
+            "lineups",
+            "statistics",
+            "summary"
+          ],
+          "statistics_sha256": "e45e483f47987a6975200978119ea4fae061e5ed211ff33936c0170dbf2c1dc3",
+          "corners": true,
+          "yellow": true
+        },
+        {
+          "year": 2020,
+          "competition": "COuk57Ci",
+          "native": "SCmKOvPd",
+          "feeds": [
+            "events",
+            "lineups",
+            "statistics",
+            "summary"
+          ],
+          "statistics_sha256": "c77f7820fcf08964b663ce7565f2a76f478d4739700028bb494df3d7238790b0",
+          "corners": true,
+          "yellow": true
+        },
+        {
+          "year": 2020,
+          "competition": "Opdcd08Q",
+          "native": "viBEpsQa",
+          "feeds": [
+            "events",
+            "lineups",
+            "statistics",
+            "summary"
+          ],
+          "statistics_sha256": "9f4e897593b0b2d9292497449568591eaec5cc5983c51d7896094219cc530558",
+          "corners": true,
+          "yellow": true
+        },
+        {
+          "year": 2020,
+          "competition": "6oug4RRc",
+          "native": "rTHMNplH",
+          "feeds": [
+            "events",
+            "lineups",
+            "statistics",
+            "summary"
+          ],
+          "statistics_sha256": "27970d2b28444d59c18a6033ad732a14b474fc207592a514f4bda84702424e5c",
+          "corners": true,
+          "yellow": true
+        },
+        {
+          "year": 2021,
+          "competition": "COuk57Ci",
+          "native": "MV8c1IFl",
+          "feeds": [
+            "events",
+            "lineups",
+            "statistics",
+            "summary"
+          ],
+          "statistics_sha256": "1f6de6f8e20c02a00acff3cef954565b9446ec060df51c49332cdf63f6685211",
+          "corners": true,
+          "yellow": true
+        },
+        {
+          "year": 2021,
+          "competition": "Opdcd08Q",
+          "native": "SUpt0BQG",
+          "feeds": [
+            "events",
+            "lineups",
+            "statistics",
+            "summary"
+          ],
+          "statistics_sha256": "1c371e63a939e392b26d8f06cfc61e720a7d832db23a596eb87db7705cc54863",
+          "corners": true,
+          "yellow": true
+        },
+        {
+          "year": 2021,
+          "competition": "6oug4RRc",
+          "native": "SxytRwrN",
+          "feeds": [
+            "events",
+            "lineups",
+            "statistics",
+            "summary"
+          ],
+          "statistics_sha256": "f29e4d3c9b012a602953d8460431dabc9bacd4218e8cc53d66ef7683f76ea026",
+          "corners": true,
+          "yellow": true
+        },
+        {
+          "year": 2022,
+          "competition": "COuk57Ci",
+          "native": "02PPlolb",
+          "feeds": [
+            "events",
+            "lineups",
+            "statistics",
+            "summary"
+          ],
+          "statistics_sha256": "5b0cae16f597a2472f0c32d03db47d39589316a9a5f67fc739c9b8767220fd96",
+          "corners": true,
+          "yellow": true
+        },
+        {
+          "year": 2022,
+          "competition": "tde9j9n4",
+          "native": "OOYGfYbG",
+          "feeds": [
+            "summary"
+          ]
+        },
+        {
+          "year": 2022,
+          "competition": "Opdcd08Q",
+          "native": "0KzBSMn6",
+          "feeds": [
+            "events",
+            "lineups",
+            "statistics",
+            "summary"
+          ],
+          "statistics_sha256": "6de96de52dbc9e7d2613674d08149fe6752e4a4c806b5a2590598f7b1210f696",
+          "corners": true,
+          "yellow": true
+        },
+        {
+          "year": 2023,
+          "competition": "djqrpSVo",
+          "native": "OK0traEB",
+          "feeds": [
+            "summary"
+          ]
+        },
+        {
+          "year": 2023,
+          "competition": "COuk57Ci",
+          "native": "n5MtIh23",
+          "feeds": [
+            "events",
+            "lineups",
+            "statistics",
+            "summary"
+          ],
+          "statistics_sha256": "6b215ec07144aeb1251f0cc86686fed0be9dfc075112d91a7fc639b64a1c4c58",
+          "corners": true,
+          "yellow": true
+        },
+        {
+          "year": 2023,
+          "competition": "j9S62l8j",
+          "native": "Que1eosk",
+          "feeds": [
+            "summary"
+          ]
+        },
+        {
+          "year": 2024,
+          "competition": "djqrpSVo",
+          "native": "b3I1E9be",
+          "feeds": [
+            "summary"
+          ]
+        },
+        {
+          "year": 2024,
+          "competition": "COuk57Ci",
+          "native": "YgdA438p",
+          "feeds": [
+            "events",
+            "lineups",
+            "statistics",
+            "summary"
+          ],
+          "statistics_sha256": "0f67c8fbe86160c36e962430628aa9cf0d74501cec1ca77963fba88efe153b19",
+          "corners": true,
+          "yellow": true
+        },
+        {
+          "year": 2024,
+          "competition": "j9S62l8j",
+          "native": "rgJE4Jfq",
+          "feeds": [
+            "summary"
+          ]
+        },
+        {
+          "year": 2025,
+          "competition": "djqrpSVo",
+          "native": "xGpP2DJ5",
+          "feeds": [
+            "summary"
+          ]
+        },
+        {
+          "year": 2025,
+          "competition": "COuk57Ci",
+          "native": "080PLtRQ",
+          "feeds": [
+            "events",
+            "lineups",
+            "player_statistics",
+            "statistics",
+            "summary"
+          ],
+          "statistics_sha256": "b499a36090eb4722fee13d22028870db5c67ae4d92495aea077bba4e43366e69",
+          "corners": true,
+          "yellow": true
+        },
+        {
+          "year": 2025,
+          "competition": "j9S62l8j",
+          "native": "nFixeYHD",
+          "feeds": [
+            "summary"
+          ]
+        },
+        {
+          "year": 2026,
+          "competition": "djqrpSVo",
+          "native": "GbZQJKCm",
+          "feeds": [
+            "summary"
+          ]
+        },
+        {
+          "year": 2026,
+          "competition": "COuk57Ci",
+          "native": "fuDgXrPQ",
+          "feeds": [
+            "events",
+            "lineups",
+            "player_statistics",
+            "statistics",
+            "summary"
+          ],
+          "statistics_sha256": "fc6520e4a5269c34fad1f677e8e7c5e37c3cbde6c09e40f261736ec7f43fdc3f",
+          "corners": true,
+          "yellow": true
+        },
+        {
+          "year": 2026,
+          "competition": "j9S62l8j",
+          "native": "fknbyZHP",
+          "feeds": [
+            "summary"
+          ]
+        }
+      ]
+    },
+    "fotmob": {
+      "finding": "Premier League (FotMob league 47) full-match corners in every sample from 2010 to 2018; yellow cards in the statistics block only from the 2018 sample (card events were not measured here). The 2024 league 9471 sample has corners without cards. Four 2020-2022 samples from three other competitions have no statistics block. FotMob depth is competition-specific, not season-wide.",
+      "samples": [
+        {
+          "year": 2010,
+          "competition": "47",
+          "native": "840010",
+          "sha256": "27f835cad20cc3ff8d9a14467c0dd80c6ad8f8cbb9947197861deae676aabc4f",
+          "statistics": true,
+          "corners": true,
+          "yellow_cards": false
+        },
+        {
+          "year": 2014,
+          "competition": "47",
+          "native": "1474974",
+          "sha256": "08710d792ef0354aa038cedc0401e6d25505c75f26fd6ed8df0c2654362d3624",
+          "statistics": true,
+          "corners": true,
+          "yellow_cards": false
+        },
+        {
+          "year": 2014,
+          "competition": "47",
+          "native": "1724032",
+          "sha256": "ee844dc19ef2bbea2b3994f8a5ce1f1533329000f5fc09e55f7429c5475628f5",
+          "statistics": true,
+          "corners": true,
+          "yellow_cards": false
+        },
+        {
+          "year": 2018,
+          "competition": "47",
+          "native": "2782133",
+          "sha256": "7f77dace774089c7d8687c458f07d64aabfc4e8e92b1fd64fc51bf82119ba4f6",
+          "statistics": true,
+          "corners": true,
+          "yellow_cards": true
+        },
+        {
+          "year": 2018,
+          "competition": "47",
+          "native": "2523065",
+          "sha256": "3dc06d4517e0eb4fa78a25fdf4926fd79f4294748060e1f6468ae7a013003f78",
+          "statistics": true,
+          "corners": true,
+          "yellow_cards": true
+        },
+        {
+          "year": 2020,
+          "competition": "9136",
+          "native": "3256192",
+          "sha256": "de262f35c7fa79bf6521f70559a247e022f1f816b13d05c64200ba94fb3e7027",
+          "statistics": false,
+          "corners": false,
+          "yellow_cards": false
+        },
+        {
+          "year": 2020,
+          "competition": "9136",
+          "native": "3263428",
+          "sha256": "6562f4ba3859f281bc1e21f76d52e1f4aa06d5e9e7bc289e1b72a67c4e0f8a63",
+          "statistics": false,
+          "corners": false,
+          "yellow_cards": false
+        },
+        {
+          "year": 2022,
+          "competition": "439",
+          "native": "3801390",
+          "sha256": "76006abbac39799022dce6def82f1e2dbfad3f1370ffc99e878d1fe518872d7f",
+          "statistics": false,
+          "corners": false,
+          "yellow_cards": false
+        },
+        {
+          "year": 2022,
+          "competition": "9195",
+          "native": "3946966",
+          "sha256": "316c26968dbb3a51f2d97557853a921317530f654ca7d0049c34e48767cfe318",
+          "statistics": false,
+          "corners": false,
+          "yellow_cards": false
+        },
+        {
+          "year": 2024,
+          "competition": "9471",
+          "native": "4619846",
+          "sha256": "9e0967f4d5c283a687fa73e45f7f76c5676a62bc213afa667aa80eaf0ea88bce",
+          "statistics": true,
+          "corners": true,
+          "yellow_cards": false
+        }
+      ]
+    },
+    "retained_operating": {
+      "soccerway_statistics_observations": "345 fixtures, all 2026 kickoffs (post-match details since 2026-11-26)",
+      "fotmob_pitchapi_statistics": "Since 2026-08-25 only (M07/M08 receipt)"
+    }
+  },
+  "untested_assumptions": {
+    "api_football": "Fixture statistics are not a MatchForge capability port, and the request budget is owned by the separate R12 budgets work; no request was made. Depth stays unknown.",
+    "official_sources": "Registered official scopes publish results; no official statistics or disciplinary feed is registered. Not tested; stays unknown.",
+    "soccerway_before_2019": "No retained native IDs; unknown",
+    "fotmob_other_competitions": "Only the sampled competitions are known"
+  },
+  "acquisition_added": "None. Soccerway post-match details already acquire statistics within its terms through SOCCERWAY_BACKFILL (rich-match checks reach older verified fixtures as budget allows); no new provider, endpoint or rate was added.",
+  "independence": "Soccerway and Flashscore are one family; Football-Data.co.uk is one source; agreement is measured, not assumed (docs/evidence/v3-r09-stats-reconciliation-2026-11-29.json)"
+}
