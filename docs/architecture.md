@@ -1441,6 +1441,12 @@ clocks separately from HTTP acquisition. Re-fetching a body changes fetch freshn
 not its original observation time. Missing provider clocks stay unknown. Future
 provider timestamp claims cannot establish ordering. Unordered lifecycle changes
 remain held, and terminal score corrections retain the existing review gate.
+One exception is ordered: a provider's later final for the same provider match
+replaces its earlier final once that provider stopped reporting the earlier one,
+no independent provider's latest final disagrees, no review decision or registered
+evidence holds the fixture and no official result is in force
+(`football.product.result_supersession`). Each provider sync also applies it to
+open provider-final quarantines, which then release.
 Serving binds canonical status/scores and prefers advanced match clocks before
 transport tie-breaks. Current or unknown-clock score disagreements are visible as
 partial coverage. The optional live-source ordering metadata describes available

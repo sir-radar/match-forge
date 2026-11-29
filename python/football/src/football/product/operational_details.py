@@ -29,6 +29,7 @@ from football.product.operational_support import (
     _fotmob_resources,
     _newer_calendar_row,
 )
+from football.product.result_supersession import supersede_provider_finals
 from football.providers.fotmob import (
     FotmobClient,
     FotmobLiveScore,
@@ -399,6 +400,10 @@ class OperationalDetailMixin(OperationalObservationMixin):
         self.progress("Reconciling duplicate fixtures")
         with self.connection.transaction():
             reconcile_product_fixtures(self.connection)
+        # Finals this provider superseded before the rule existed, or whose
+        # blocking disagreement has since gone, are replaced on every sync.
+        with self.connection.transaction():
+            supersede_provider_finals(self.connection, self.provider_code)
         live_snapshots = None
         if live_poll is not None:
             self.progress("Polling live snapshots")

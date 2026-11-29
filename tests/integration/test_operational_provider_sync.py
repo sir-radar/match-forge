@@ -30,6 +30,7 @@ from football.product.operational_support import SyncCounts, _fotmob_season_rows
 from football.product.provider_history_scopes import claim_scope, enqueue_seasons
 from football.product.resolution_guidance import native_fixture_guidance
 from football.product.result_quarantine import preview, reconcile
+from football.product.result_supersession import supersede_provider_finals
 from football.product.sync import ProductSync
 from football.providers.fotmob import FotmobResponse, normalize_daily_matches
 from football.providers.pitchapi import PitchApiFixture, PitchApiResponse
@@ -2280,11 +2281,18 @@ def _quarantine_state(connection: Connection[Any], fixture_id: UUID) -> tuple[bo
     return bool(row[0]), bool(row[1])
 
 
-def test_same_provider_correction_waits_for_independent_agreement(
+def test_same_provider_correction_waits_while_another_provider_disagrees(
     connection: Connection[Any], tmp_path: Path
 ) -> None:
     sync, fixture_id, snapshot_id, finished = _finished_with_history(connection, tmp_path)
     decisions = _result_state(connection, fixture_id)[6]
+    # An independent provider reports the same 2-1 final.
+    fotmob = OperationalProviderSync(
+        connection, tmp_path, provider_code="fotmob", minimum_interval_seconds=0
+    )
+    assert fotmob._store_observation(
+        replace(finished, provider_match_id="9000001"), snapshot_id, fixture_id
+    )
     corrected = replace(
         finished,
         away_score=2,
@@ -2303,8 +2311,8 @@ def test_same_provider_correction_waits_for_independent_agreement(
     )
     assert sync._store_observation(corrected, corrected_snapshot, fixture_id)
 
-    # Uncorroborated: the fixture and history keep the first final, and repeated
-    # snapshots of the same correction record one review conflict, not one each.
+    # A cross-provider disagreement: the fixture and history keep the first final,
+    # and repeated snapshots of the same correction record one review conflict.
     for snapshot in (corrected_snapshot, snapshot_id, corrected_snapshot):
         assert sync._update_canonical_fixture(corrected, fixture_id, snapshot) == 0
     # The disputed final leaves forecast-eligible history through one appended decision.
@@ -2318,16 +2326,6 @@ def test_same_provider_correction_waits_for_independent_agreement(
         decisions + 1,
         1,
     )
-    assert _quarantine_state(connection, fixture_id) == (True, False)
-
-    # A second provider that still reports the superseded score blocks the correction.
-    fotmob = OperationalProviderSync(
-        connection, tmp_path, provider_code="fotmob", minimum_interval_seconds=0
-    )
-    assert fotmob._store_observation(
-        replace(finished, provider_match_id="9000001"), snapshot_id, fixture_id
-    )
-    assert sync._update_canonical_fixture(corrected, fixture_id, corrected_snapshot) == 0
     assert _quarantine_state(connection, fixture_id) == (True, False)
 
     # Once it independently publishes the corrected final, fixture and history follow,
@@ -2408,34 +2406,46 @@ def test_history_follows_a_fixture_corrected_by_another_provider(
     assert correct_stale_history(connection, fixture_id) == 0
 
 
-def test_single_provider_premature_final_is_quarantined_until_providers_agree(
+def test_single_provider_premature_final_is_superseded_by_its_later_final(
     connection: Connection[Any], tmp_path: Path
 ) -> None:
-    """FotMob-only pattern seen on 21 October: FT 0-3, then 0-4, then 3-5."""
+    """FotMob-only pattern seen on 21 October: FT 0-3, then 0-4, then 3-5 (LC-11)."""
     sync, fixture_id, snapshot_id, finished = _finished_with_history(connection, tmp_path)
     before = connection.execute("SELECT clock_timestamp()").fetchone()[0]
     assert _quarantine_state(connection, fixture_id) == (False, True)
-    # A first final that rises again: the fixture keeps the premature score, so
-    # history must stop using it until another provider settles the result.
+    # Each later final from the same provider match replaces the one before it,
+    # and team history follows on the provider's own row.
     for minutes, home, away in ((5, 2, 3), (44, 3, 5)):
         later = replace(
             finished,
             home_score=home,
             away_score=away,
+            source_updated_at=None,
             observed_at=finished.observed_at + timedelta(minutes=minutes),
         )
         assert sync._store_observation(later, snapshot_id, fixture_id)
-        assert sync._update_canonical_fixture(later, fixture_id, snapshot_id) == 0
-    assert _quarantine_state(connection, fixture_id) == (True, False)
-    evidence = connection.execute(
-        """SELECT evidence FROM football.product_result_quarantines
-            WHERE fixture_id = %s AND released_at IS NULL""",
+        assert sync._update_canonical_fixture(later, fixture_id, snapshot_id) == 1
+        assert _result_state(connection, fixture_id)[:5] == (home, away, home, away, "pitchapi")
+    # The quarantine each new final opened is released, not deleted.
+    assert _quarantine_state(connection, fixture_id) == (False, True)
+    assert connection.execute(
+        """SELECT count(*), count(released_at) FROM football.product_result_quarantines
+            WHERE fixture_id = %s""",
         (fixture_id,),
-    ).fetchone()[0]
-    assert evidence["fixture_score"] == [2, 1]
-    assert [(f["provider"], f["home"], f["away"]) for f in evidence["disagreeing_finals"]] == [
-        ("pitchapi", 2, 3)
-    ]
+    ).fetchone() == (2, 2)
+    assert connection.execute(
+        """SELECT count(*) FROM football.product_provider_mapping_decisions
+            WHERE candidate_fixture_id = %s AND reason = 'SAME_PROVIDER_FINAL_SUPERSEDED'""",
+        (fixture_id,),
+    ).fetchone() == (2,)
+    # Re-ingesting the latest final and replaying an earlier one change nothing:
+    # the provider stopped reporting 2-1 before it reported 3-5.
+    assert sync._update_canonical_fixture(later, fixture_id, snapshot_id) == 0
+    assert sync._store_observation(finished, snapshot_id, fixture_id) is False
+    assert sync._update_canonical_fixture(finished, fixture_id, snapshot_id) == 0
+    assert _result_state(connection, fixture_id)[:2] == (3, 5)
+    with connection.transaction():
+        assert supersede_provider_finals(connection, "pitchapi") == 0
     # An earlier knowledge cutoff still sees the value it saw.
     assert connection.execute(
         """SELECT home_goals, away_goals FROM football.product_eligible_history_at(%s)
@@ -2450,6 +2460,48 @@ def test_single_provider_premature_final_is_quarantined_until_providers_agree(
         connection.execute(
             "DELETE FROM football.product_result_quarantines WHERE fixture_id = %s", (fixture_id,)
         )
+
+
+def _stored_superseding_final(
+    connection: Connection[Any], tmp_path: Path
+) -> tuple[UUID, PitchApiFixture]:
+    """A later same-provider final stored without the writer, as legacy rows were."""
+    sync, fixture_id, snapshot_id, finished = _finished_with_history(connection, tmp_path)
+    revised = replace(
+        finished,
+        away_score=3,
+        source_updated_at=None,
+        observed_at=finished.observed_at + timedelta(minutes=45),
+    )
+    assert sync._store_observation(revised, snapshot_id, fixture_id)
+    assert _quarantine_state(connection, fixture_id) == (True, False)
+    return fixture_id, revised
+
+
+def test_scheduled_pass_repairs_a_final_its_provider_superseded(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    """LC-11 repair: finals superseded before the rule existed are replaced on sync."""
+    fixture_id, _revised = _stored_superseding_final(connection, tmp_path)
+    with connection.transaction():
+        assert supersede_provider_finals(connection, "pitchapi") == 1
+        assert supersede_provider_finals(connection, "pitchapi") == 0
+    assert _result_state(connection, fixture_id)[:5] == (2, 3, 2, 3, "pitchapi")
+    assert _quarantine_state(connection, fixture_id) == (False, True)
+
+
+def test_registered_review_evidence_holds_a_same_provider_supersession(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    fixture_id, _revised = _stored_superseding_final(connection, tmp_path)
+    connection.execute(
+        "SELECT football.register_result_review_evidence(%s, %s::jsonb, 'owner:test')",
+        (fixture_id, json.dumps({"claims": [], "note": "owner review"})),
+    )
+    with connection.transaction():
+        assert supersede_provider_finals(connection, "pitchapi") == 0
+    assert _result_state(connection, fixture_id)[:4] == (2, 1, 2, 1)
+    assert _quarantine_state(connection, fixture_id) == (True, False)
 
 
 def test_reconcile_opens_quarantines_for_disputes_recorded_before_detection(
