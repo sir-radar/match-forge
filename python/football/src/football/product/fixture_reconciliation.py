@@ -15,6 +15,8 @@ from football.product.fixture_same_event import resolve_same_event_fixtures, syn
 from football.product.identity_crosswalks import OPERATIONAL_TEAM_CROSSWALKS
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
+KICKOFF_REASSESSMENT_BATCH = 500
+
 
 def reconcile_product_fixtures(
     connection: Connection[Any], *, fixture_ids: tuple[UUID, ...] | None = None
@@ -206,6 +208,13 @@ def reconcile_product_fixtures(
         else:
             start, end = sync_window(datetime.now(UTC))
             same_event = resolve_same_event_fixtures(connection, start=start, end=end)
+            # Kickoffs corrected outside the window (history repairs, reschedules) are
+            # queued by a trigger in the changing transaction and reassessed here.
+            claimed = cursor.execute(
+                "SELECT football.claim_fixture_same_event(%s)", (KICKOFF_REASSESSMENT_BATCH,)
+            ).fetchone()
+            if claimed is not None and claimed[0]:
+                same_event += resolve_same_event_fixtures(connection, fixture_ids=claimed[0])
         if fixture_ids is not None:
             repaired = cursor.execute(
                 "SELECT football.reconcile_unknown_season_fixtures(%s::uuid[])",
