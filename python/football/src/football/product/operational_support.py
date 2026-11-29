@@ -176,6 +176,12 @@ def _fotmob_resources(payload: Mapping[str, Any] | list[Any]) -> dict[str, Any]:
     return resources
 
 
+# A provider's own cancellation is revised when the same provider match later reports
+# the fixture postponed, rescheduled or played: FotMob reported postponements and
+# abandonments as cancelled (#521). FINISHED, ABANDONED and AWARDED stay terminal.
+CANCELLATION_REVISIONS = frozenset({"POSTPONED", "SCHEDULED", "FINISHED"})
+
+
 def _valid_transition(current: str, incoming: str) -> bool:
     terminal = {"FINISHED", "CANCELLED", "ABANDONED", "AWARDED"}
     if current in terminal:
