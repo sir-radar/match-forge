@@ -121,25 +121,26 @@ NATIVE_LATEST = """latest AS (
 # V3 R08_ID: each native's effective identity state decides whether it is
 # contradicted. The latest decision is shown, except while a contradiction is
 # open (a later review never hides it) or after reconciliation closed it. Only
-# CONTRADICTED states reach the decision table, so the read stays as narrow as
-# the latest-decision read model it builds on.
+# CONTRADICTED and RECONCILED states (about 3,300, through their state index)
+# reach the decision table; every other native is read from the latest-decision
+# read model, so the read stays as narrow as that model.
 NATIVE_EFFECTIVE = """latest AS (
-    SELECT l.provider_code,l.provider_match_id,
-           CASE WHEN s.state='RECONCILED' THEN 'RESOLVED'
-                ELSE coalesce(e.disposition,l.disposition) END AS disposition,
-           coalesce(e.reason,l.reason) AS reason,
-           CASE WHEN e.decision_id IS NULL THEN l.candidate_fixture_id
-                ELSE e.candidate_fixture_id END AS candidate_fixture_id,
-           coalesce(e.source_snapshot_id,l.source_snapshot_id) AS source_snapshot_id,
-           coalesce(e.decision_id,l.decision_id) AS decision_id,
-           coalesce(e.observed_at,l.observed_at) AS observed_at
+    SELECT l.provider_code,l.provider_match_id,l.disposition,l.reason,l.candidate_fixture_id,
+           l.source_snapshot_id,l.decision_id,l.observed_at
     FROM football.native_latest_mapping_decisions l
-    LEFT JOIN football.native_identity_states s
-      ON s.provider_code=l.provider_code AND s.provider_match_id=l.provider_match_id
-    LEFT JOIN football.product_provider_mapping_decisions e
-      ON s.state='CONTRADICTED' AND e.decision_id=s.open_contradiction_id
-     AND e.decision_id<>l.decision_id
     WHERE (%(provider)s='' OR l.provider_code=%(provider)s)
+      AND NOT EXISTS (
+          SELECT 1 FROM football.native_identity_states s
+          WHERE s.state IN ('CONTRADICTED','RECONCILED')
+            AND s.provider_code=l.provider_code AND s.provider_match_id=l.provider_match_id)
+    UNION ALL
+    SELECT s.provider_code,s.provider_match_id,
+           CASE WHEN s.state='RECONCILED' THEN 'RESOLVED' ELSE e.disposition END,
+           e.reason,e.candidate_fixture_id,e.source_snapshot_id,e.decision_id,e.observed_at
+    FROM football.native_identity_states s
+    JOIN football.product_provider_mapping_decisions e ON e.decision_id=s.effective_decision_id
+    WHERE s.state IN ('CONTRADICTED','RECONCILED')
+      AND (%(provider)s='' OR s.provider_code=%(provider)s)
 )"""
 
 # Schemas before the read model: advance by native key using the match index and
