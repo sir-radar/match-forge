@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-r09-stats-observation-table",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify that migration 20261129022904 created the append-only typed count-statistics observation table and its owner-defined publication routine before Football-Data statistics are published under the worker role.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261129022904"
+            ],
+            "depends_on": []
+        }
+    ]
+}
