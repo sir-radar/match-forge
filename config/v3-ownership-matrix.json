@@ -496,6 +496,11 @@
       "kind": "derived",
       "writer": "routine"
     },
+    "native_latest_mapping_decisions": {
+      "domain": "identity",
+      "kind": "derived",
+      "writer": "routine"
+    },
     "observation_contract_schemas": {
       "domain": "evidence",
       "kind": "evidence",

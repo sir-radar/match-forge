@@ -49,7 +49,8 @@ const recoverySignalSQL = `
 	FROM football.product_result_recovery_state s WHERE s.fixture_id = pf.fixture_id`
 
 type PostgresProductStore struct {
-	pool *pgxpool.Pool
+	pool       *pgxpool.Pool
+	aggregates sourceAggregateCache
 }
 
 func NewPostgresProductStore(pool *pgxpool.Pool) *PostgresProductStore {
