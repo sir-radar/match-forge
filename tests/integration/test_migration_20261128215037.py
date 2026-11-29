@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from datetime import UTC, datetime
 
 import psycopg
 import pytest
@@ -16,9 +17,16 @@ def test_boundary_is_empty_refusing_append_only_and_not_public() -> None:
         psycopg.connect(os.environ["TEST_DATABASE_URL"]) as c,
         c.transaction(force_rollback=True),
     ):
-        assert c.execute("SELECT count(*) FROM football.science_access_boundaries").fetchone() == (
-            0,
-        )
+        # The only boundary is the owner's M10_PRE authorization (migration 20261129072141).
+        assert c.execute(
+            "SELECT label_cutoff, authorization_reference FROM football.science_access_boundaries"
+        ).fetchall() == [
+            (
+                datetime(2025, 6, 30, 23, 59, 59, tzinfo=UTC),
+                "AUTHORIZE_SCIENTIFIC_ACCESS_M10_PRE_V1 "
+                "docs/evidence/owner-decision-scientific-access-2026-11-29.json",
+            )
+        ]
         assert c.execute(
             """SELECT has_function_privilege('public',
                    'football.science_qualified_history(uuid,uuid,timestamptz,timestamptz)',
@@ -39,5 +47,7 @@ def test_boundary_is_empty_refusing_append_only_and_not_public() -> None:
             "DELETE FROM football.science_access_boundaries",
             "TRUNCATE football.science_access_boundaries",
         ):
-            with pytest.raises(psycopg.errors.RaiseException), c.transaction():
+            # The immutability trigger refuses, or (TRUNCATE) the reservations foreign key.
+            refused = (psycopg.errors.RaiseException, psycopg.errors.FeatureNotSupported)
+            with pytest.raises(refused), c.transaction():
                 c.execute(statement)

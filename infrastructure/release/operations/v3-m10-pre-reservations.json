@@ -6,10 +6,13 @@
             "id": "verify-science-evaluation-reservations",
             "handler": "verify-migration-ledger@1",
             "classification": "AUTOMATIC",
-            "purpose": "Verify that migration 20261129071048 created the empty append-only science evaluation reservations and the boundary-checked reservation routine.",
+            "purpose": "Verify that migrations 20261129071048 and 20261129072141 created the append-only science evaluation reservations, the boundary-checked reservation routine and the owner-authorized access boundary (data up to 2025-06-30).",
             "environment": "operating",
             "database": "football",
-            "migrations": ["20261129071048"],
+            "migrations": [
+                "20261129071048",
+                "20261129072141"
+            ],
             "depends_on": []
         }
     ]
