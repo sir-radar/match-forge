@@ -50,6 +50,9 @@ EVALUATION_METADATA_TABLES = ("storage_protections",)
 SCIENCE_ROUTINES = (
     "science_qualified_history(uuid, uuid, timestamp with time zone, timestamp with time zone)",
     "reserve_science_evaluation(text, text, text, jsonb, timestamp with time zone)",
+    "science_match_window(timestamp with time zone, timestamp with time zone)",
+    "science_qualified_history_many(integer[], uuid[], uuid[], timestamp with time zone[], "
+    "timestamp with time zone)",
 )
 Statement = sql.Composed | sql.SQL
 
