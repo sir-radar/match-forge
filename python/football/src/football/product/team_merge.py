@@ -25,7 +25,8 @@ CONTRACT = "ProductTeamMergeV1"
 # kickoff and score, different source provider, and at least one split side.
 # Two copies record the same match on an equal kickoff, or on the same date with an
 # equal recorded score: date-only sources store a placeholder time and some
-# providers carry shifted kickoffs. This is the fixture identity rule
+# providers carry shifted kickoffs, provided one side is the same team. This is the
+# fixture identity rule
 # ``verified_competition_team_ids_unique_kickoff_or_date_score`` (V3 R08_ID); the
 # preview still checks side and score per pair and the thresholds are unchanged.
 _HISTORY_PAIRS = """
@@ -43,7 +44,10 @@ JOIN eligible b
   ON b.competition_id=a.competition_id
  AND (b.kickoff_at=a.kickoff_at
       OR (b.kickoff_at::date=a.kickoff_at::date
-          AND a.home_goals IS NOT NULL AND a.away_goals IS NOT NULL))
+          AND a.home_goals IS NOT NULL AND a.away_goals IS NOT NULL
+          -- A date-level pair needs one identical side: two different matches of
+          -- one matchday with the same score are a coincidence, not a duplicate.
+          AND (b.home_team_id=a.home_team_id OR b.away_team_id=a.away_team_id)))
  AND b.fixture_id>a.fixture_id
  AND (b.home_goals,b.away_goals) IS NOT DISTINCT FROM (a.home_goals,a.away_goals)
  AND b.source_provider_code<>a.source_provider_code
@@ -191,7 +195,9 @@ JOIN survivor s ON s.competition_id=a.competition_id
  AND (s.kickoff_at=a.kickoff_at
       OR (s.kickoff_at::date=a.kickoff_at::date
           AND (s.home_score,s.away_score) IS NOT DISTINCT FROM (a.home_score,a.away_score)
-          AND a.home_score IS NOT NULL AND a.away_score IS NOT NULL))
+          AND a.home_score IS NOT NULL AND a.away_score IS NOT NULL
+          -- Only with the same opponent; a split opponent needs an equal kickoff.
+          AND s.opponent=a.opponent))
 ORDER BY a.kickoff_at,a.fixture_id,s.fixture_id
 """
 
