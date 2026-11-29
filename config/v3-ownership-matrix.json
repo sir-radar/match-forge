@@ -370,19 +370,13 @@
     "external_source_settings": {
       "domain": "external_predictions",
       "kind": "evidence",
-      "legacy_removal_phase": "R13",
-      "legacy_writers": [
-        "matchforge_worker"
-      ],
+      "routine_writes": true,
       "writer": "matchforge_api"
     },
     "external_source_versions": {
       "domain": "external_predictions",
       "kind": "evidence",
-      "legacy_removal_phase": "R13",
-      "legacy_writers": [
-        "matchforge_worker"
-      ],
+      "routine_writes": true,
       "writer": "matchforge_api"
     },
     "fixture_identity_ingestion_conflicts": {
@@ -531,11 +525,8 @@
     "official_source_events": {
       "domain": "evidence",
       "kind": "evidence",
-      "legacy_removal_phase": "R13",
-      "legacy_writers": [
-        "matchforge_worker"
-      ],
-      "writer": "matchforge_api"
+      "routine_writes": true,
+      "writer": "matchforge_worker"
     },
     "official_source_extractions": {
       "domain": "evidence",
@@ -545,28 +536,19 @@
     "official_source_publishers": {
       "domain": "evidence",
       "kind": "evidence",
-      "legacy_removal_phase": "R13",
-      "legacy_writers": [
-        "matchforge_worker"
-      ],
-      "writer": "matchforge_api"
+      "routine_writes": true,
+      "writer": "matchforge_worker"
     },
     "official_source_scopes": {
       "domain": "evidence",
       "kind": "evidence",
-      "legacy_removal_phase": "R13",
-      "legacy_writers": [
-        "matchforge_worker"
-      ],
-      "writer": "matchforge_api"
+      "routine_writes": true,
+      "writer": "matchforge_worker"
     },
     "official_source_settings": {
       "domain": "evidence",
       "kind": "evidence",
-      "legacy_removal_phase": "R13",
-      "legacy_writers": [
-        "matchforge_worker"
-      ],
+      "routine_writes": true,
       "writer": "matchforge_api"
     },
     "official_source_snapshots": {
@@ -1029,29 +1011,20 @@
     "rivalry_definitions": {
       "domain": "analytics",
       "kind": "derived",
-      "legacy_removal_phase": "R13",
-      "legacy_writers": [
-        "matchforge_worker"
-      ],
-      "writer": "matchforge_api"
+      "routine_writes": true,
+      "writer": "matchforge_worker"
     },
     "rivalry_events": {
       "domain": "analytics",
       "kind": "derived",
-      "legacy_removal_phase": "R13",
-      "legacy_writers": [
-        "matchforge_worker"
-      ],
-      "writer": "matchforge_api"
+      "routine_writes": true,
+      "writer": "matchforge_worker"
     },
     "rivalry_link_suggestions": {
       "domain": "analytics",
       "kind": "derived",
-      "legacy_removal_phase": "R13",
-      "legacy_writers": [
-        "matchforge_worker"
-      ],
-      "writer": "matchforge_api"
+      "routine_writes": true,
+      "writer": "matchforge_worker"
     },
     "rivalry_registry_imports": {
       "domain": "analytics",
@@ -1061,11 +1034,8 @@
     "rivalry_team_bindings": {
       "domain": "analytics",
       "kind": "derived",
-      "legacy_removal_phase": "R13",
-      "legacy_writers": [
-        "matchforge_worker"
-      ],
-      "writer": "matchforge_api"
+      "routine_writes": true,
+      "writer": "matchforge_worker"
     },
     "runtime_model_registrations": {
       "domain": "science",

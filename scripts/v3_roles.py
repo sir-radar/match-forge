@@ -3,6 +3,8 @@
 
 `plan` prints the SQL. `apply` runs it in one transaction on the target database.
 `rollback` returns ownership to the bootstrap role and drops the scoped roles.
+`grants` re-derives only the runtime roles' table write grants from the matrix, for
+an existing rollout whose writers changed (for example V3 R13 removing legacy writers).
 `--prefix` namespaces the roles (for example `mf_rehearsal_`) so a rehearsal on a
 restored copy or a disposable database never touches the operating roles, which
 are created only when G1 authorizes the operating rollout.
@@ -217,6 +219,26 @@ def provision_statements(
     return out
 
 
+def write_grant_statements(matrix: Mapping[str, Any], prefix: str) -> list[Statement]:
+    """Revoke every runtime table write, then grant each table's declared writers again.
+
+    Run in one transaction, so no table is ever left without its writer. Writes to a
+    table's other runtime then go only through its owner routines.
+    """
+    runtimes = sql.SQL(", ").join(_ident(prefix + r) for r in RUNTIMES)
+    out: list[Statement] = []
+    for table, entry in sorted(matrix["tables"].items()):
+        out.append(
+            sql.SQL("REVOKE INSERT, UPDATE, DELETE ON {} FROM {}").format(_table(table), runtimes)
+        )
+        out.append(
+            sql.SQL("GRANT INSERT, UPDATE, DELETE ON {} TO {}").format(
+                _table(table), sql.SQL(", ").join(_ident(prefix + w) for w in writers(entry))
+            )
+        )
+    return out
+
+
 def science_tables(matrix: Mapping[str, Any]) -> list[str]:
     """Tables the evaluation role may read: its science domain plus outcome-free metadata."""
     readable = {
@@ -327,7 +349,10 @@ def _secrets(matrix: Mapping[str, Any]) -> dict[str, str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan", "apply", "rollback", "evaluation-access"))
+    parser.add_argument(
+        "action",
+        choices=("plan", "apply", "rollback", "evaluation-access", "grants", "grants-plan"),
+    )
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--prefix", help="role name prefix, e.g. mf_rehearsal_")
     target.add_argument(
@@ -347,6 +372,9 @@ def main(argv: list[str] | None = None) -> int:
         bootstrap = str(conn.execute("SELECT current_user").fetchone()[0])  # type: ignore[index]
         if args.action == "rollback":
             statements = rollback_statements(matrix, args.prefix, bootstrap)
+        elif args.action in ("grants", "grants-plan"):
+            # Re-derive only the runtime table write grants; no ownership or role changes.
+            statements = write_grant_statements(matrix, args.prefix)
         elif args.action == "evaluation-access":
             # Re-derive only the evaluation role's grants; no ownership or table changes.
             statements = evaluation_access_statements(matrix, args.prefix + "matchforge_evaluation")
@@ -357,7 +385,7 @@ def main(argv: list[str] | None = None) -> int:
                 else {n: "<secret>" for n, s in matrix["roles"].items() if s["login"]}
             )
             statements = provision_statements(matrix, args.prefix, bootstrap, secrets)
-        if args.action == "plan":
+        if args.action in ("plan", "grants-plan"):
             for statement in statements:
                 sys.stdout.write(statement.as_string(conn) + ";\n")
             return 0

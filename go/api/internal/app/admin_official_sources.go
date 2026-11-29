@@ -838,10 +838,8 @@ func nullable(value string) any {
 
 func insertOfficialProposal(ctx context.Context, transaction pgx.Tx, proposal officialProposal, plan officialPlan, actor string) error {
 	if plan.PublisherAction == "CREATE" {
-		if _, err := transaction.Exec(ctx, `INSERT INTO football.official_source_publishers
-			(publisher_code, publisher_name, region, country_code, website, canonical_domain,
-			 ownership_evidence_urls, terms_url, origin)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'ADMIN')`,
+		// The worker owns the registry tables (V3 R13); Admin writes through owner routines.
+		if _, err := transaction.Exec(ctx, `SELECT football.official_source_admin_create_publisher($1,$2,$3,$4,$5,$6,$7,$8)`,
 			plan.PublisherCode, proposal.PublisherName, proposal.Region, nullable(proposal.CountryCode),
 			proposal.Website, plan.CanonicalDomain, nonNil(proposal.OwnershipEvidenceURLs), nullable(proposal.TermsURL)); err != nil {
 			return err
@@ -851,21 +849,15 @@ func insertOfficialProposal(ctx context.Context, transaction pgx.Tx, proposal of
 			return err
 		}
 	} else if len(proposal.OwnershipEvidenceURLs) > 0 {
-		if _, err := transaction.Exec(ctx, `UPDATE football.official_source_publishers
-			SET ownership_evidence_urls=ARRAY(SELECT DISTINCT unnest(ownership_evidence_urls || $2::text[])),
-			    updated_at=statement_timestamp() WHERE publisher_code=$1`,
+		if _, err := transaction.Exec(ctx, `SELECT football.official_source_admin_add_publisher_evidence($1,$2)`,
 			plan.PublisherCode, proposal.OwnershipEvidenceURLs); err != nil {
 			return err
 		}
 	}
 	evidence := append(nonNil(proposal.EvidenceURLs), proposal.OwnershipEvidenceURLs...)
 	reason := "Proposed by Admin. Access, format and official ownership are not yet verified."
-	if _, err := transaction.Exec(ctx, `INSERT INTO football.official_source_scopes
-		(publisher_code, scope_code, name, url, status, reason_code, reason, evidence_urls,
-		 competition_type, gender, age_category, season_label, score_basis, acquisition_method,
-		 competition_id, source_competition_code, origin, revision)
-		VALUES ($1,$2,$3,$4,'INSPECTION_REQUIRED','ADMIN_PROPOSAL',$5,
-		 ARRAY(SELECT DISTINCT unnest($6::text[])),$7,$8,$9,$10,$11,$12,$13::uuid,$14,'ADMIN',1)`,
+	if _, err := transaction.Exec(ctx, `SELECT football.official_source_admin_propose_scope(
+		$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
 		plan.PublisherCode, plan.ScopeCode, proposal.ScopeName, proposal.URL, reason, evidence,
 		nullable(proposal.CompetitionType), nullable(proposal.Gender), nullable(proposal.AgeCategory),
 		nullable(proposal.SeasonLabel), nullable(proposal.ScoreBasis), nullable(proposal.AcquisitionMethod),
@@ -892,9 +884,7 @@ func recordOfficialEvent(ctx context.Context, transaction pgx.Tx, publisher, sco
 	if err != nil {
 		return err
 	}
-	_, err = transaction.Exec(ctx, `INSERT INTO football.official_source_events
-		(publisher_code, scope_code, action, from_status, to_status, actor, reason, details)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)`,
+	_, err = transaction.Exec(ctx, `SELECT football.official_source_admin_record_event($1,$2,$3,$4,$5,$6,$7,$8)`,
 		publisher, nullable(scope), action, nullable(from), nullable(to), actor, reason, encoded)
 	return err
 }
@@ -1142,8 +1132,7 @@ func (store *PostgresProductStore) applyOfficialAction(
 	var status string
 	var revision int
 	var adapter, competition *string
-	err = transaction.QueryRow(ctx, `SELECT status, revision, adapter, competition_id::text FROM football.official_source_scopes
-		WHERE publisher_code=$1 AND scope_code=$2 FOR UPDATE`, publisher, scope).Scan(&status, &revision, &adapter, &competition)
+	err = transaction.QueryRow(ctx, `SELECT * FROM football.official_source_admin_lock_scope($1,$2)`, publisher, scope).Scan(&status, &revision, &adapter, &competition)
 	if err != nil {
 		return "", err
 	}
@@ -1173,21 +1162,13 @@ func (store *PostgresProductStore) applyOfficialAction(
 			extraction = input.Extraction
 			details["extraction"] = input.Extraction
 		}
-		_, err = transaction.Exec(ctx, `UPDATE football.official_source_scopes SET
-			competition_id=$3::uuid, source_competition_code=$4, score_basis=$5, season_label=$6,
-			extraction=CASE WHEN $11 THEN $10::jsonb ELSE extraction END,
-			evidence_urls=ARRAY(SELECT DISTINCT unnest(evidence_urls || $7::text[])),
-			status=$8, schedule_interval_hours=CASE WHEN $8 IN ('ENABLED','PAUSED') THEN schedule_interval_hours END,
-			reason_code='ADMIN_MAPPING', reason=$9, revision=revision+1, updated_at=statement_timestamp()
-			WHERE publisher_code=$1 AND scope_code=$2`,
+		_, err = transaction.Exec(ctx, `SELECT football.official_source_admin_map_scope($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
 			publisher, scope, nullable(input.CompetitionID), nullable(input.SourceCompetitionCode),
 			nullable(input.ScoreBasis), nullable(input.SeasonLabel), nonNil(input.EvidenceURLs), next,
 			"Admin mapped the scope. "+officialMappingNext(next), extraction, len(input.Extraction) > 0)
 	case "enable", "schedule":
 		details["interval_hours"] = input.IntervalHours
-		_, err = transaction.Exec(ctx, `UPDATE football.official_source_scopes SET status=$3,
-			schedule_interval_hours=$4, reason_code=$5, reason=$6, revision=revision+1, updated_at=statement_timestamp()
-			WHERE publisher_code=$1 AND scope_code=$2`, publisher, scope, next, input.IntervalHours,
+		_, err = transaction.Exec(ctx, `SELECT football.official_source_admin_schedule_scope($1,$2,$3,$4,$5,$6)`, publisher, scope, next, input.IntervalHours,
 			officialReasonCode(next), officialStatusReason(next, input.IntervalHours))
 	case "timezone":
 		var previous *string
@@ -1204,22 +1185,13 @@ func (store *PostgresProductStore) applyOfficialAction(
 				"recorded_by": actor, "note": strings.TrimSpace(input.Note),
 			}
 		}
-		_, err = transaction.Exec(ctx, `UPDATE football.official_source_scopes SET
-			kickoff_timezone=$3,
-			kickoff_timezone_evidence=CASE WHEN $4::jsonb IS NULL THEN NULL
-			  ELSE $4::jsonb || jsonb_build_object('recorded_at', statement_timestamp()) END,
-			revision=revision+1, updated_at=statement_timestamp()
-			WHERE publisher_code=$1 AND scope_code=$2`,
+		_, err = transaction.Exec(ctx, `SELECT football.official_source_admin_set_timezone($1,$2,$3,$4)`,
 			publisher, scope, nullable(input.KickoffTimezone), evidence)
 	case "inspect", "run", "backfill":
 		details["from_date"], details["date"] = input.FromDate, input.Date
 	default:
 		// Resume keeps the stored interval, so its reason is built from that column.
-		_, err = transaction.Exec(ctx, `UPDATE football.official_source_scopes SET status=$3,
-			reason_code=$4, reason=CASE WHEN $3='ENABLED'
-			    THEN 'Acquired automatically every ' || schedule_interval_hours || ' hours.' ELSE $5 END,
-			revision=revision+1, updated_at=statement_timestamp()
-			WHERE publisher_code=$1 AND scope_code=$2`, publisher, scope, next,
+		_, err = transaction.Exec(ctx, `SELECT football.official_source_admin_set_status($1,$2,$3,$4,$5)`, publisher, scope, next,
 			officialReasonCode(next), strings.TrimSpace(officialStatusReason(next, 0)+" "+input.Note))
 	}
 	if err != nil {
