@@ -178,6 +178,8 @@ Any one of these holds the pair for review:
   this exclusion does not count a `CONTRADICTORY` decision whose only conflict is
   a verified team mapping to one ID of the pair against a fixture of the other ID.
   That contradiction is evidence of the duplicate. Every other rule still applies.
+  The amended policy is `ProductTeamMergeAutomationPolicyV1.1`; it is otherwise
+  identical to V1, and agents apply it without asking for this authorization again.
 - **Missing eligible results.**
   - A paired match has no eligible history copy.
   - A finished paired fixture has no score.
