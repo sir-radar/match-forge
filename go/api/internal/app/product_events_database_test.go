@@ -171,7 +171,7 @@ func updateConcurrently(t *testing.T, pool *pgxpool.Pool, kickoff time.Time, fix
 	for _, fixture := range ids {
 		group.Go(func() {
 			for score := range updates {
-				_, err := pool.Exec(context.Background(), `UPDATE football.product_fixtures SET home_score=$2 WHERE fixture_id=$1`, fixture, score)
+				_, err := pool.Exec(context.Background(), `UPDATE football.product_fixtures SET status='LIVE',home_score=$2,away_score=0 WHERE fixture_id=$1`, fixture, score)
 				errs <- err
 			}
 		})
@@ -278,7 +278,7 @@ func TestProductEventsDatabaseRetentionPrunesOnlyTheLog(t *testing.T) {
 	scope := dayScope(kickoff)
 	fixture := eventFixture(t, pool, "Retention", kickoff)
 	for score := range 4 {
-		mustExec(t, pool, `UPDATE football.product_fixtures SET home_score=$2 WHERE fixture_id=$1`, fixture, score)
+		mustExec(t, pool, `UPDATE football.product_fixtures SET status='LIVE',home_score=$2,away_score=0 WHERE fixture_id=$1`, fixture, score)
 	}
 	mustExec(t, pool, `UPDATE football.product_events SET published_at=published_at-interval '3 days'
 		WHERE scope=$1 AND stream_offset<=3`, scope)

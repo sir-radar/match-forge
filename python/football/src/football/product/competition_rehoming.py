@@ -25,6 +25,7 @@ from psycopg import Connection
 from football.product.fixture_reconciliation import reconcile_product_fixtures
 
 BATCH_SIZE = 200
+RECONCILE_CHUNK = 32
 
 _PENDING = """
 SELECT r.redirect_id, r.competition_id
@@ -66,8 +67,10 @@ def run(
             moved: dict[str, Any] = row[0]
             fixtures = tuple(UUID(value) for value in moved["fixtures"])
             connection.commit()
-            if fixtures:
-                totals["resolved"] += reconcile_product_fixtures(connection, fixture_ids=fixtures)
+            # Scoped reconciliation takes at most RECONCILE_CHUNK fixtures at a time.
+            for start in range(0, len(fixtures), RECONCILE_CHUNK):
+                chunk = fixtures[start : start + RECONCILE_CHUNK]
+                totals["resolved"] += reconcile_product_fixtures(connection, fixture_ids=chunk)
                 connection.commit()
             totals["fixtures"] += len(fixtures)
             totals["history"] += int(moved["history"])
