@@ -1,0 +1,21 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-kickoff-repair-set-based",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify the set-based kickoff repair 20261130041139 and its statement-level refresh triggers are applied after the governed supersession of 20261129155821.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261129203735",
+                "20261130032019",
+                "20261130041138",
+                "20261130041139"
+            ],
+            "depends_on": []
+        }
+    ]
+}
