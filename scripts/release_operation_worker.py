@@ -816,10 +816,19 @@ class Worker:
             # Then move redirected copies' fixtures to their root and retire the
             # copies (COMP-01), in committed batches inside a bounded share of the
             # worker's time, so the plan below already sees one competition.
+            # A failed move is recorded and retried next cycle; it never stalls the
+            # team plan (each committed batch stays moved).
             left = self.timeout - (time.monotonic() - self.started) - 2400
-            progress["competition_rehoming"] = competition_rehoming.run(
-                db, min(REHOMING_BUDGET, timedelta(seconds=max(left, 60)))
-            ) | {"at": iso(self.now())}
+            try:
+                progress["competition_rehoming"] = competition_rehoming.run(
+                    db, min(REHOMING_BUDGET, timedelta(seconds=max(left, 60)))
+                ) | {"at": iso(self.now())}
+            except psycopg.Error as error:
+                db.rollback()
+                progress["competition_rehoming"] = {
+                    "error": f"{type(error).__name__}: {error}"[:500],
+                    "at": iso(self.now()),
+                }
             # Then provisional admission: confirm new clubs and propose crosswalks,
             # which the plan evaluates as ordinary candidate pairs.
             assessed = team_admission.assess_due(db, self.now())
