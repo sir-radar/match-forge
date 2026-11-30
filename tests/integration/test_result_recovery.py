@@ -1122,6 +1122,10 @@ def test_recovery_stops_at_the_horizon_and_wakes_for_new_evidence(
             for item in due_fixtures(recovery_connection, "api_football", RecoveryRequest(4))
         ]
 
+    [case] = results_page(recovery_connection, {})["items"]
+    assert case["fixture_id"] == str(fixture)
+    assert case["status"] == "PROVIDER_WINDOW_EXPIRED"
+
     # Not scheduled again automatically.
     assert due() == []
     assert world.run(window_days=1)["selected_dates"] == 0

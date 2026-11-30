@@ -33,6 +33,7 @@ from psycopg import Connection
 from football.product.domain import normalize_team_name
 from football.product.result_recovery import (
     _EXACT_MAPPING,
+    EXHAUSTED_WINDOW_DETAIL,
     OUTSIDE_WINDOW,
     RECOVERY_PROVIDERS,
     RESULT_UNAVAILABLE,
@@ -184,8 +185,8 @@ def alternate_evidence(fixture: Unresolved) -> Evidence | None:
 
 def _window_expired(states: Sequence[Mapping[str, Any]]) -> bool:
     return bool(states) and all(
-        s["outcome"] == "PROVIDER_UNAVAILABLE"
-        and str(s.get("detail") or "").startswith(OUTSIDE_WINDOW)
+        s["outcome"] in {"PROVIDER_UNAVAILABLE", RESULT_UNAVAILABLE}
+        and str(s.get("detail") or "").startswith((OUTSIDE_WINDOW, EXHAUSTED_WINDOW_DETAIL))
         for s in states
     )
 

@@ -15,7 +15,12 @@ from typing import Any
 
 from psycopg import Connection
 
-from football.product.result_recovery import _EXACT_MAPPING, RECOVERY_PROVIDERS
+from football.product.result_recovery import (
+    _EXACT_MAPPING,
+    EXHAUSTED_WINDOW_DETAIL,
+    OUTSIDE_WINDOW,
+    RECOVERY_PROVIDERS,
+)
 from football.product.result_review import REVIEW_ROWS
 
 # One classification per fixture, most decisive first. Keys are stable codes.
@@ -29,8 +34,8 @@ CLASSIFICATION = """CASE
     WHEN 'IDENTITY_UNRESOLVED'=ANY(s.outcomes) THEN 'IDENTITY_NOT_VERIFIED'
     WHEN s.checked=0 THEN 'NOT_YET_CHECKED'
     WHEN s.checked<cardinality(routed.providers) THEN 'RECHECK_DUE'
-    WHEN s.exhausted THEN 'GENUINELY_UNAVAILABLE'
     WHEN s.window_expired THEN 'PROVIDER_WINDOW_EXPIRED'
+    WHEN s.exhausted THEN 'GENUINELY_UNAVAILABLE'
     WHEN s.basis_unavailable THEN 'GENUINELY_UNAVAILABLE'
     WHEN s.next_check_at<=statement_timestamp() THEN 'RECHECK_DUE'
     WHEN 'PROVIDER_RATE_LIMITED'=ANY(s.outcomes) THEN 'RATE_LIMITED'
@@ -67,8 +72,9 @@ running AS MATERIALIZED (
     LEFT JOIN LATERAL (
         SELECT array_agg(outcome ORDER BY provider_code) AS outcomes,count(*) AS checked,
                max(last_checked_at) AS last_checked_at,min(next_check_at) AS next_check_at,
-               bool_and(outcome='PROVIDER_UNAVAILABLE' AND
-                        coalesce(detail LIKE 'OUTSIDE_PROVIDER_DATE_WINDOW%%',false))
+               bool_and(outcome IN ('PROVIDER_UNAVAILABLE','RESULT_UNAVAILABLE')
+                        AND (starts_with(coalesce(detail,''),'{OUTSIDE_WINDOW}')
+                             OR starts_with(coalesce(detail,''),'{EXHAUSTED_WINDOW_DETAIL}')))
                    AS window_expired,
                bool_and(outcome='SCORE_BASIS_UNAVAILABLE') AS basis_unavailable,
                -- Every provider reached the recovery horizon without a final.
