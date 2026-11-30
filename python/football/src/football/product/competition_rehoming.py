@@ -25,6 +25,8 @@ from psycopg import Connection
 from football.product.fixture_reconciliation import reconcile_product_fixtures
 
 BATCH_SIZE = 200
+# reconcile_product_fixtures accepts 1 to 32 fixture IDs per scoped call.
+RESOLVER_CHUNK = 32
 
 _PENDING = """
 SELECT r.redirect_id, r.competition_id
@@ -66,9 +68,20 @@ def run(
             moved: dict[str, Any] = row[0]
             fixtures = tuple(UUID(value) for value in moved["fixtures"])
             connection.commit()
-            if fixtures:
-                totals["resolved"] += reconcile_product_fixtures(connection, fixture_ids=fixtures)
-                connection.commit()
+            # The scoped resolver takes at most 32 fixtures per call; one it refuses
+            # (an oversized neighborhood) stays in the same-event queue the routine
+            # filled, which the scheduled reconciliation drains.
+            for start in range(0, len(fixtures), RESOLVER_CHUNK):
+                try:
+                    totals["resolved"] += reconcile_product_fixtures(
+                        connection, fixture_ids=fixtures[start : start + RESOLVER_CHUNK]
+                    )
+                    connection.commit()
+                except ValueError:
+                    connection.rollback()
+                    totals["queued"] = totals.get("queued", 0) + len(
+                        fixtures[start : start + RESOLVER_CHUNK]
+                    )
             totals["fixtures"] += len(fixtures)
             totals["history"] += int(moved["history"])
             totals["retired"] += int(bool(moved["retired"]))

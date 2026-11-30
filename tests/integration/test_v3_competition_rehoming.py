@@ -10,13 +10,19 @@ from __future__ import annotations
 
 from datetime import timedelta
 from typing import Any
+from uuid import UUID
 
 import psycopg
 import pytest
 from football.product import competition_redirects, competition_rehoming
 from psycopg.errors import RaiseException
 
-from tests.integration.test_team_merge import COMPETITION, _fixture_id
+from tests.integration.test_team_merge import (
+    COMPETITION,
+    HISTORICAL_OPPONENTS,
+    KICKOFF,
+    _fixture_id,
+)
 from tests.integration.test_team_merge_apply import connection as connection  # noqa: F401
 from tests.integration.test_v3_competition_redirects import COPY, _copy
 
@@ -104,3 +110,39 @@ def test_a_fixture_waiting_in_the_same_event_queue_is_left_for_later(
     assert (totals["fixtures"], totals["retired"]) == (0, 0)
     assert _competition(connection, "product_fixtures") == COPY
     assert not _retired(connection)
+
+
+def test_a_batch_larger_than_one_scoped_resolver_call_moves_whole(
+    connection: psycopg.Connection[Any],
+) -> None:
+    """The scoped resolver takes at most 32 fixtures per call; a batch of 200 is
+    reassessed in chunks (30 November 2026: a larger batch raised ValueError)."""
+    _copy(connection)
+    copy_season = UUID(int=9989999)
+    connection.execute(
+        "INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s)", (copy_season, COPY)
+    )
+    for n in range(40):
+        fixture = UUID(int=9990000 + n)
+        connection.execute(
+            "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+            (fixture, COPY, copy_season),
+        )
+        connection.execute(
+            """INSERT INTO football.product_fixtures (fixture_id,competition_id,home_team_id,
+                   away_team_id,kickoff_at,status,forecast_availability,updated_at)
+               VALUES (%s,%s,%s,%s,%s,'SCHEDULED','NOT_ENOUGH_HISTORY',%s)""",
+            (
+                fixture,
+                COPY,
+                HISTORICAL_OPPONENTS[0],
+                HISTORICAL_OPPONENTS[1],
+                KICKOFF + timedelta(days=400 + n),
+                KICKOFF,
+            ),
+        )
+    competition_redirects.record(connection, competition_redirects.plan(connection))
+    connection.commit()
+    totals = competition_rehoming.run(connection, timedelta(minutes=5))
+    assert (totals["fixtures"], totals["retired"]) == (41, 1)
+    assert _retired(connection)
