@@ -46,7 +46,8 @@ def _revision(
             revision,
             checksum,
             issued,
-            issued,
+            # R11 cutoff order: football_cutoff <= knowledge_cutoff <= created_at.
+            issued - timedelta(seconds=knowledge_lag_seconds),
             issued - timedelta(seconds=knowledge_lag_seconds),
             Jsonb(
                 probabilities
@@ -127,41 +128,36 @@ def test_incompatible_score_basis_is_excluded(basis: str) -> None:
 
 
 @pytest.mark.parametrize("invalid_cutoff", ["football_cutoff", "knowledge_cutoff"])
-def test_forecast_with_future_cutoff_is_excluded(invalid_cutoff: str) -> None:
+def test_forecast_with_future_cutoff_is_refused(invalid_cutoff: str) -> None:
+    """A revision whose cutoff follows its creation can no longer be stored (R11)."""
     with psycopg.connect(DATABASE_URL) as connection, connection.transaction(force_rollback=True):
         _seed_fixture(connection)
         _insert_forecast(connection, uuid4(), "5" * 64, "6" * 64)
-        # Keep the immutable pre-existing revision and insert an invalid legacy revision.
         issued = KICKOFF - timedelta(hours=1)
-        connection.execute(
-            """INSERT INTO football.product_forecasts (
-               forecast_id,semantic_sha256,fixture_id,model_label,model_algorithm_version,
-               model_artifact_sha256,created_at,football_cutoff,knowledge_cutoff,knowledge_mode,
-               expected_home_goals,expected_away_goals,probabilities,score_matrix,payload_sha256,
-               publication_mode,forecast_horizon,predictive_input_snapshot_sha256,
-               context_snapshot_sha256,revision_reason_codes,new_information_ids)
-               SELECT uuidv7(),%s,fixture_id,model_label,model_algorithm_version,
-                 model_artifact_sha256,%s,%s,%s,knowledge_mode,expected_home_goals,
-                 expected_away_goals,probabilities,score_matrix,%s,publication_mode,
-                 forecast_horizon,%s,context_snapshot_sha256,revision_reason_codes,new_information_ids
-               FROM football.product_forecasts WHERE fixture_id=%s LIMIT 1""",
-            (
-                "7" * 64,
-                issued,
-                KICKOFF if invalid_cutoff == "football_cutoff" else issued,
-                KICKOFF if invalid_cutoff == "knowledge_cutoff" else issued,
-                "8" * 64,
-                "9" * 64,
-                FIXTURE,
-            ),
-        )
-        connection.execute(
-            """UPDATE football.product_fixtures SET status='FINISHED',home_score=1,away_score=0,
-               result_score_basis='REGULATION_90',identity_status='VERIFIED'
-                       WHERE fixture_id=%s""",
-            (FIXTURE,),
-        )
-        assert _selected(connection)[0][2] == OBSERVED
+        with pytest.raises(psycopg.errors.CheckViolation, match="product_forecasts_cutoff_order"):
+            connection.execute(
+                """INSERT INTO football.product_forecasts (
+                   forecast_id,semantic_sha256,fixture_id,model_label,model_algorithm_version,
+                   model_artifact_sha256,created_at,football_cutoff,knowledge_cutoff,knowledge_mode,
+                   expected_home_goals,expected_away_goals,probabilities,score_matrix,payload_sha256,
+                   publication_mode,forecast_horizon,predictive_input_snapshot_sha256,
+                   context_snapshot_sha256,revision_reason_codes,new_information_ids)
+                   SELECT uuidv7(),%s,fixture_id,model_label,model_algorithm_version,
+                     model_artifact_sha256,%s,%s,%s,knowledge_mode,expected_home_goals,
+                     expected_away_goals,probabilities,score_matrix,%s,publication_mode,
+                     forecast_horizon,%s,context_snapshot_sha256,revision_reason_codes,
+                     new_information_ids
+                   FROM football.product_forecasts WHERE fixture_id=%s LIMIT 1""",
+                (
+                    "7" * 64,
+                    issued,
+                    KICKOFF if invalid_cutoff == "football_cutoff" else issued,
+                    KICKOFF if invalid_cutoff == "knowledge_cutoff" else issued,
+                    "8" * 64,
+                    "9" * 64,
+                    FIXTURE,
+                ),
+            )
 
 
 def test_indexed_team_history_preserves_admission_and_revocation_cutoffs(tmp_path: Path) -> None:
