@@ -8,7 +8,8 @@ history rows to the root in bounded batches through
 decisions and enqueue refreshes as for any other change. Each moved fixture is
 reassessed at once by the scoped same-event resolver, so a match that both
 competitions held becomes one served fixture (a ``DUPLICATE_RESOLVED`` member,
-never a delete). A copy left with no product rows is retired and leaves the public
+never a delete). Neighborhoods outside the scoped limit remain queued for the
+scheduled resolver. A copy left with no product rows is retired and leaves the public
 competition list; it stays for lineage and provider mappings. Every move is
 journaled in ``football.competition_fixture_moves`` and reversible.
 """
@@ -22,7 +23,10 @@ from uuid import UUID
 
 from psycopg import Connection
 
-from football.product.fixture_reconciliation import reconcile_product_fixtures
+from football.product.fixture_reconciliation import (
+    FixtureNeighborhoodLimitError,
+    reconcile_product_fixtures,
+)
 
 BATCH_SIZE = 200
 RECONCILE_CHUNK = 32
@@ -39,6 +43,34 @@ ORDER BY r.decided_at, r.redirect_id
 """
 
 
+def _reconcile_moved_chunk(
+    connection: Connection[Any],
+    fixtures: tuple[UUID, ...],
+    totals: dict[str, int],
+    deadline: datetime,
+    clock: Callable[[], datetime],
+) -> None:
+    pending = [fixtures]
+    while pending:
+        chunk = pending.pop()
+        if clock() >= deadline:
+            # The move wrote the work queue in the same committed transaction.
+            totals["reconciliation_deferred"] += len(chunk)
+            continue
+        try:
+            resolved = reconcile_product_fixtures(connection, fixture_ids=chunk)
+        except FixtureNeighborhoodLimitError:
+            connection.rollback()
+            if len(chunk) == 1:
+                totals["reconciliation_deferred"] += 1
+            else:
+                middle = len(chunk) // 2
+                pending.extend((chunk[middle:], chunk[:middle]))
+            continue
+        connection.commit()
+        totals["resolved"] += resolved
+
+
 def run(
     connection: Connection[Any],
     budget: timedelta,
@@ -52,7 +84,14 @@ def run(
     the next run continues from what is left.
     """
     deadline = clock() + budget
-    totals = {"fixtures": 0, "history": 0, "resolved": 0, "retired": 0, "remaining_copies": 0}
+    totals = {
+        "fixtures": 0,
+        "history": 0,
+        "resolved": 0,
+        "reconciliation_deferred": 0,
+        "retired": 0,
+        "remaining_copies": 0,
+    }
     pending = connection.execute(_PENDING).fetchall()
     connection.commit()
     for position, (redirect, _copy) in enumerate(pending):
@@ -70,8 +109,7 @@ def run(
             # Scoped reconciliation takes at most RECONCILE_CHUNK fixtures at a time.
             for start in range(0, len(fixtures), RECONCILE_CHUNK):
                 chunk = fixtures[start : start + RECONCILE_CHUNK]
-                totals["resolved"] += reconcile_product_fixtures(connection, fixture_ids=chunk)
-                connection.commit()
+                _reconcile_moved_chunk(connection, chunk, totals, deadline, clock)
             totals["fixtures"] += len(fixtures)
             totals["history"] += int(moved["history"])
             totals["retired"] += int(bool(moved["retired"]))
