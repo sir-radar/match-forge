@@ -257,6 +257,8 @@ class FakeBackups:
         self.on_phase: Callable[[str], None] = lambda _: None
         self.created: list[tuple[str, str]] = []
         self.maintained: list[bool] = []
+        self.rehearsed: list[str] = []
+        self.migration_rehearsal: dict[str, Any] | None = None
 
     def create(
         self,
@@ -264,7 +266,9 @@ class FakeBackups:
         requirement: str,
         kind: str = "RELEASE",
         progress: Callable[[str], None] | None = None,
+        migrations: list[Path] | None = None,
     ) -> dict[str, Any]:
+        self.rehearsed = [p.name for p in migrations or []]
         for phase in self.phases:
             assert progress is not None
             progress(phase)
@@ -275,7 +279,14 @@ class FakeBackups:
                 " Releases without migrations continue."
             )
         self.created.append((record["sha"], requirement))
-        return {"destination": "offsite", "snapshot_id": "f" * 64, "scope": "DATABASE_ONLY"}
+        point: dict[str, Any] = {
+            "destination": "offsite",
+            "snapshot_id": "f" * 64,
+            "scope": "DATABASE_ONLY",
+        }
+        if self.migration_rehearsal is not None:
+            point["restore_rehearsal"] = {"migrations": self.migration_rehearsal}
+        return point
 
     def maintain(self, idle: bool, publish: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         self.maintained.append(idle)
@@ -1997,3 +2008,44 @@ def test_partial_migration_failure_does_not_block_the_forward_fix(
     fixed = harness.merge({"infrastructure/migrations/202611200300_fix.sql": ADDITIVE})
     assert harness.cycle()["running"]["sha"] == fixed
     assert harness.database.applied() == [202611200100, 202611200200, 202611200300]
+
+
+def test_slow_migration_rehearsal_blocks_with_the_api_serving(harness: Harness) -> None:
+    sha = harness.merge({"infrastructure/migrations/202611200100_slow.sql": ADDITIVE})
+    harness.backups.migration_rehearsal = {
+        "status": "TIMEOUT",
+        "total_seconds": 300.0,
+        "migrations": [{"version": 202611200100, "status": "TIMEOUT", "seconds": 300.0}],
+    }
+    harness.cycle()
+    record = harness.record(sha)
+    assert harness.backups.rehearsed == ["202611200100_slow.sql"]
+    assert record["state"] == "BLOCKED"
+    assert record["gates"]["migration"] == "BLOCKED"
+    assert "Migration rehearsal" in record["blocked_reason"]
+    assert harness.database.versions == []
+    assert harness.services.serving["api"]
+
+
+def test_fast_migration_rehearsal_releases(harness: Harness) -> None:
+    sha = harness.merge({"infrastructure/migrations/202611200100_fast.sql": ADDITIVE})
+    harness.backups.migration_rehearsal = {
+        "status": "PASS",
+        "total_seconds": 12.0,
+        "migrations": [{"version": 202611200100, "status": "PASS", "seconds": 12.0}],
+    }
+    assert harness.cycle()["running"]["sha"] == sha
+
+
+def test_statement_timeout_joins_existing_connection_options() -> None:
+    from psycopg.conninfo import conninfo_to_dict
+
+    from scripts.release_agent import goose_up_sql, with_statement_timeout
+
+    url = "postgresql://m:p@127.0.0.1:5432/football?options=-c%20role%3Dmatchforge_owner"
+    params = conninfo_to_dict(with_statement_timeout(url, 900))
+    assert params["options"] == "-c role=matchforge_owner -c statement_timeout=900000"
+    assert params["dbname"] == "football" and params["user"] == "m"
+    assert goose_up_sql("-- +goose Up\nSELECT 1;\n-- +goose Down\nSELECT 2;\n") == (
+        "-- +goose Up\nSELECT 1;\n"
+    )
