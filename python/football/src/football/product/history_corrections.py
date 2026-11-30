@@ -43,6 +43,8 @@ def correct_stale_history(connection: Connection[Any], fixture_id: UUID) -> int:
                           AND observation.provider_code = history.source_provider_code
                           AND observation.canonical_status = 'FINISHED'
                           AND observation.result_score_basis = 'REGULATION_90'
+                          AND observation.home_score IS NOT NULL
+                          AND observation.away_score IS NOT NULL
                         ORDER BY observation.last_fetched_at DESC, observation.observed_at DESC,
                                  observation.observation_id DESC
                         LIMIT 1

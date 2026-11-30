@@ -2490,6 +2490,39 @@ def test_scheduled_pass_repairs_a_final_its_provider_superseded(
     assert _quarantine_state(connection, fixture_id) == (False, True)
 
 
+def test_scoreless_final_cannot_replace_existing_score(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    sync, fixture_id, snapshot_id, finished = _finished_with_history(connection, tmp_path)
+    original = _result_state(connection, fixture_id)[:6]
+    scoreless = replace(
+        finished,
+        home_score=None,
+        away_score=None,
+        source_updated_at=None,
+        observed_at=finished.observed_at + timedelta(minutes=10),
+    )
+    assert sync._store_observation(scoreless, snapshot_id, fixture_id)
+    assert sync._update_canonical_fixture(scoreless, fixture_id, snapshot_id) == 0
+    assert supersede_provider_finals(connection, "pitchapi", [fixture_id]) == 0
+    assert _result_state(connection, fixture_id)[:6] == original
+    assert _quarantine_state(connection, fixture_id) == (False, True)
+
+    corrected = replace(
+        finished,
+        away_score=3,
+        source_updated_at=None,
+        observed_at=finished.observed_at + timedelta(minutes=20),
+    )
+    assert sync._store_observation(corrected, snapshot_id, fixture_id)
+    refreshed = replace(scoreless, observed_at=finished.observed_at + timedelta(minutes=30))
+    assert not sync._store_observation(refreshed, snapshot_id, fixture_id)
+    assert supersede_provider_finals(connection, "pitchapi", [fixture_id]) == 1
+    assert supersede_provider_finals(connection, "pitchapi", [fixture_id]) == 0
+    assert _result_state(connection, fixture_id)[:4] == (2, 3, 2, 3)
+    assert _quarantine_state(connection, fixture_id) == (False, True)
+
+
 def test_registered_review_evidence_holds_a_same_provider_supersession(
     connection: Connection[Any], tmp_path: Path
 ) -> None:
