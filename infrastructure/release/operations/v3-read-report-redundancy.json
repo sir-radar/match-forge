@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-read-report-redundancy",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify that the unchanged read-report insert guard and the bounded retirement routine are applied to the operating database; the scheduled report worker then retires redundant report copies one batch per run.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261130064337"
+            ],
+            "depends_on": []
+        }
+    ]
+}
