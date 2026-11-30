@@ -18,7 +18,11 @@ from football.product.identity_admission import SCHEDULE_CORROBORATION
 from football.product.operational_identity import TRUSTED_BINDING_RULE
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.operational_support import SyncCounts
-from football.product.schedule_corroboration import _observed, repair_retained_mappings
+from football.product.schedule_corroboration import (
+    _observed,
+    repair_retained_mappings,
+    settle_native_collisions,
+)
 from football.product.soccerway_recovery import recover_soccerway_results
 from football.providers.soccerway import normalize_soccerway_matches
 from psycopg.conninfo import make_conninfo
@@ -216,6 +220,35 @@ def test_a_reissued_native_supersedes_its_unplayed_binding(
     assert result["deferred_reasons"].get("PROVIDER_NATIVE_COLLISION") == 2
     assert _bindings(connection, new) == [(fixtures[-1],)]
     assert _bindings(connection, old) == []
+
+
+def test_existing_duplicate_bindings_are_settled_by_the_played_native(
+    connection: psycopg.Connection[Any],  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    sync, fixtures, rows = _prepared(connection, tmp_path)
+    played = _hold(sync, "played", rows[-1])
+    repair_retained_mappings(sync)
+    assert _bindings(connection, played) == [(fixtures[-1],)]
+    # A binding made before the guard: a cancelled listing on the same fixture.
+    stale = _hold(sync, "stale", ("SwSTALE", *rows[-1][1:]), cancelled=True)
+    connection.execute(
+        """INSERT INTO football.match_provider_mappings (
+               match_id,provider_id,provider_match_id,first_seen_at,last_seen_at,
+               mapping_method,mapping_confidence,source_snapshot_id)
+           SELECT m.match_id,m.provider_id,%s,clock_timestamp(),clock_timestamp(),
+                  'deterministic',1,m.source_snapshot_id
+           FROM football.match_provider_mappings m
+           JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
+           WHERE m.provider_match_id=%s AND m.valid_to IS NULL""",
+        (stale, played),
+    )
+    connection.commit()
+    assert settle_native_collisions(sync) == {"superseded": 1, "held_ambiguous": 0}
+    connection.commit()
+    assert _bindings(connection, stale) == []
+    assert _bindings(connection, played) == [(fixtures[-1],)]
+    assert settle_native_collisions(sync) == {"superseded": 0, "held_ambiguous": 0}
 
 
 def _legacy_team(

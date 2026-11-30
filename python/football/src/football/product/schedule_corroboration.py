@@ -40,7 +40,7 @@ from football.product.domain import normalize_team_name
 from football.product.fixture_schedule import SCHEDULE_REVISION, conflicts_with_official_kickoff
 from football.product.identity_admission import SCHEDULE_CORROBORATION, admit_provider_mappings
 from football.product.live_resources import SAME_FEED
-from football.product.operational_identity import REVISED_KICKOFF_WINDOW
+from football.product.operational_identity import REISSUED_STATUSES, REVISED_KICKOFF_WINDOW
 from football.product.operational_support import IDENTITY_CONFLICT, SyncCounts
 from football.product.season_identity import SEASON_CALENDAR_SUPERSESSION_VERSION
 from football.product.soccerway_discovery import ALIGNMENT_RETRY, record_discovery
@@ -474,7 +474,9 @@ def repair_retained_mappings(
         replayed += replay["replayed"]
         requalified += replay["accepted"]
         outcomes[str(outcome.get("reason"))] += 1
+    collisions = settle_native_collisions(sync) if datetime.now(UTC) < deadline else {}
     return {
+        "native_collisions": collisions,
         "checked": checked,
         "applied": applied,
         "refused": refused,
@@ -485,6 +487,64 @@ def repair_retained_mappings(
         "refusal_reasons": dict(sorted(counts.failure_reasons.items())),
         "deferred_reasons": dict(sorted(counts.deferred_reasons.items())),
     }
+
+
+def settle_native_collisions(
+    sync: OperationalProviderSync, limit: int = REPAIR_LIMIT
+) -> dict[str, int]:
+    """Settle fixtures holding more than one active native of this provider.
+
+    The played native keeps the fixture and the binding owner supersedes each other
+    native last seen unplayed (a provider reissue). Two played natives, or none, are
+    left bound and counted: the evidence does not say which listing is the match.
+    """
+    rows = sync.connection.execute(
+        """WITH provider AS (SELECT id FROM football.providers WHERE code=%(provider)s),
+           doubled AS (
+               SELECT m.match_id FROM football.match_provider_mappings m
+               JOIN provider p ON p.id=m.provider_id
+               WHERE m.valid_to IS NULL AND m.mapping_method<>'manual'
+               GROUP BY 1 HAVING count(*)>1 ORDER BY 1 LIMIT %(limit)s)
+           SELECT d.match_id,m.provider_match_id,o.canonical_status,o.source_snapshot_id,
+                  o.provider_competition_id
+           FROM doubled d
+           JOIN football.match_provider_mappings m ON m.match_id=d.match_id AND m.valid_to IS NULL
+           JOIN provider p ON p.id=m.provider_id
+           JOIN LATERAL (
+               SELECT o.canonical_status,o.source_snapshot_id,o.provider_competition_id
+               FROM football.product_provider_fixture_observations o
+               WHERE o.provider_code=%(provider)s AND o.provider_match_id=m.provider_match_id
+               ORDER BY o.observed_at DESC,o.observation_id DESC LIMIT 1) o ON true
+           ORDER BY 1,2""",
+        {"provider": sync.provider_code, "limit": limit},
+    ).fetchall()
+    sync.connection.commit()
+    by_fixture: dict[UUID, list[tuple[Any, ...]]] = defaultdict(list)
+    for row in rows:
+        by_fixture[row[0]].append(row)
+    counts = {"superseded": 0, "held_ambiguous": 0}
+    for fixture, natives in by_fixture.items():
+        played = [n for n in natives if n[2] not in REISSUED_STATUSES]
+        if len(played) != 1:
+            counts["held_ambiguous"] += 1
+            continue
+        _, keeper, _, snapshot, competition = played[0]
+        _, retained = _observed(sync, competition)
+        if keeper not in retained:
+            counts["held_ambiguous"] += 1
+            continue
+        observation, _ = retained[keeper]
+        provider = sync.connection.execute(
+            "SELECT id FROM football.providers WHERE code=%s", (sync.provider_code,)
+        ).fetchone()
+        assert provider is not None
+        with sync.connection.transaction():
+            acquire_locks(sync.connection, (IDENTITY_ADMISSION_LOCK,))
+            sync._settle_native_collision(
+                observation, snapshot, provider[0], fixture, "match_provider_mappings", "sweep"
+            )
+        counts["superseded"] += len(natives) - 1
+    return counts
 
 
 def _replay_held(
