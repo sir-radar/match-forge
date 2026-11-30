@@ -1969,3 +1969,31 @@ def test_script_builder_passes_the_build_fingerprint_to_the_web_cache(
     builder.prepare("a" * 40, log, {"NEXT_PUBLIC_EXAMPLE": "one"})
     assert seen["MATCHFORGE_BUILD_FINGERPRINT"] == fingerprint({"NEXT_PUBLIC_EXAMPLE": "one"})
     assert seen["NEXT_PUBLIC_EXAMPLE"] == "one"
+
+
+def test_partial_migration_failure_does_not_block_the_forward_fix(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Goose commits each file: the first compatible migration stays applied when the
+    # second fails, and the previous build keeps serving on the expanded schema.
+    failing = harness.merge(
+        {
+            "infrastructure/migrations/202611200100_first.sql": ADDITIVE,
+            "infrastructure/migrations/202611200200_second.sql": ADDITIVE,
+        }
+    )
+    migrate = harness.database.migrate
+
+    def fail_after_first(release: Path) -> None:
+        from scripts.release_agent import Fail
+
+        harness.database.versions.append(202611200100)
+        raise Fail("Migration failed: ERROR: injected failure in the second file")
+
+    monkeypatch.setattr(harness.database, "migrate", fail_after_first)
+    assert harness.cycle()["running"]["sha"] == harness.origin.baseline
+    assert harness.record(failing)["state"] == "FAILED"
+    monkeypatch.setattr(harness.database, "migrate", migrate)
+    fixed = harness.merge({"infrastructure/migrations/202611200300_fix.sql": ADDITIVE})
+    assert harness.cycle()["running"]["sha"] == fixed
+    assert harness.database.applied() == [202611200100, 202611200200, 202611200300]

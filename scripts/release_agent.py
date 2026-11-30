@@ -3338,7 +3338,11 @@ class Agent:
         raw = self.git.show(candidate, APPLIED_ONLY_PATH)
         dispositions = {int(entry["version"]) for entry in json.loads(raw)} if raw else set()
         applied = set(self.database.applied())
-        unexplained = sorted(applied - expected - dispositions)
+        # A failed release can leave its earlier, previous-build-compatible migrations
+        # applied (Goose commits each file). They were recorded as allowed for the
+        # serving build, which start_release.sh already accepts; so does this check.
+        allowed = set(self.schema_allowances().get(self.state["running"]["sha"], []))
+        unexplained = sorted(applied - expected - dispositions - allowed)
         missing = sorted(expected - applied)
         if unexplained or missing:
             detail = (
@@ -3349,9 +3353,13 @@ class Agent:
             )
             raise Block(f"The migration ledger differs from the deployed source: {detail}.")
 
+    def schema_allowances(self) -> dict[str, list[int]]:
+        path = self.config.state_dir / "schema-allowances.json"
+        return json.loads(path.read_text()) if path.exists() else {}
+
     def allow_schema(self, sha: str, versions: list[int]) -> None:
         path = self.config.state_dir / "schema-allowances.json"
-        allowances = json.loads(path.read_text()) if path.exists() else {}
+        allowances = self.schema_allowances()
         allowances[sha] = sorted(set(allowances.get(sha, [])) | set(versions))
         write_private(path, allowances)
 
