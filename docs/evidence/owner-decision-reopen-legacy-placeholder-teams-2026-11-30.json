@@ -1,0 +1,21 @@
+{
+  "decision_id": "REOPEN_LEGACY_PLACEHOLDER_TEAMS_V1",
+  "recorded_at": "2026-11-30T16:00:00Z",
+  "date": "2026-11-30",
+  "decided_by": "repository owner (Claude Code session instruction, V3 programme)",
+  "source": "Owner instruction in the Claude Code session, 30 November 2026: \"Yes, proceed with schedule-corroborated team admission for FotMob and PitchAPI. Ensure this is a permanent architectural solution aligned with V3, particularly R08_ID, R15 and R16. Address all identified mapping defects, including stale bindings, repeated demotions, conflicting provider IDs, missing team IDs, duplicate competition associations and incomplete downstream reconciliation.\" Asked to approve recording REOPEN_LEGACY_PLACEHOLDER_TEAMS_V1 and shipping the change, the owner answered: \"Yes, record and ship\".",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "amends": "AUTHORIZE_PROVISIONAL_TEAM_ADMISSION_V1 (teams existing before the ledger stay CONFIRMED)",
+  "depends_on": [
+    "AUTHORIZE_PROVISIONAL_TEAM_ADMISSION_V1",
+    "AUTHORIZE_AUTONOMOUS_IDENTITY_RECONCILIATION_V1"
+  ],
+  "approved": {
+    "scope": "Teams recorded CONFIRMED by the admission ledger's pre-ledger backfill (rule PRE_ADMISSION_LEDGER_V1) whose ID is the provider-scoped identity a provider minted for exactly one of its natives, and which no other native, provider or trusted mapping names. Measured read-only on 30 Nov 2026: 1,571 FotMob and 345 PitchAPI teams carrying 23,123 fixtures; 41 refused.",
+    "transition": "Such a team returns to PROVISIONAL only through football.reopen_legacy_team_admission; the ledger guard admits no other CONFIRMED to PROVISIONAL move. The superseded decision is kept in the admission evidence.",
+    "settlement": "TeamProvisionalAdmissionV1 applies unchanged: an alignment under schedule_corroborated_crosswalk_v1 becomes a gated, backed-up, reversible team merge into the CONFIRMED canonical team; a team none of whose matches meets a canonical team is confirmed as a new club; anything else stays PROVISIONAL with its reason and is retried.",
+    "native_mappings": "FotMob and PitchAPI syncs run the schedule corroboration contract on retained evidence before any request, bounded per sync, and replay held natives whose teams are admitted through the provider's own ingestion path. Soccerway remains the only provider whose evidence moves a kickoff.",
+    "bindings": "One active native per provider and fixture. A native last seen unplayed is superseded when the provider lists the match again under a new ID; any other second automatic native is held as PROVIDER_NATIVE_COLLISION. Operator reviews keep precedence. A binding resolved again through admitted entities is requalified once."
+  },
+  "standing": "Recorded in config/v3-programme.json authorities so later agents apply it without asking again."
+}
