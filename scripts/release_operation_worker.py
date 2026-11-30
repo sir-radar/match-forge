@@ -394,6 +394,12 @@ class Worker:
             self.schedule_retry(progress, "TimeoutExpired")
             self.save(key, progress)
             return
+        if progress["status"] == "FAILED" and "retry_token" not in progress:
+            # A failure recorded before every failure carried a token: issue one so the
+            # owner can retry it from Admin. Nothing reruns until they do.
+            progress["retry_token"] = secrets.token_hex(16)
+            self.save(key, progress)
+            return
         token = progress.get("retry_token")
         if progress["status"] != "FAILED" or not isinstance(token, str):
             return
@@ -445,7 +451,10 @@ class Worker:
             # A timeout under host load is transient: retry with bounded backoff.
             self.schedule_retry(progress, reason)
         else:
-            progress.update(status="FAILED", reason=reason)
+            # Every terminal failure can be retried by the owner after review (Admin
+            # shows Retry only for a token); without one the operation stayed FAILED
+            # for good (V3 R08_ID, 30 November 2026).
+            progress.update(status="FAILED", reason=reason, retry_token=secrets.token_hex(16))
         self.save(key, progress)
 
     def schedule_retry(self, progress: dict[str, Any], reason: str) -> None:
@@ -811,8 +820,21 @@ class Worker:
     def plan_team_identities(
         self, key: str, directory: Path, progress: dict[str, Any], running: dict[str, Any]
     ) -> bool:
-        """Phase 1: competition redirects, provisional admission and the read-only plan."""
+        """Phase 1a: competition redirects, fixture moves and provisional admission.
+        Phase 1b, in the next worker run: the read-only plan.
+
+        Each part fits the worker's time limit on its own; together they did not
+        (30 November 2026: every cycle was stopped mid-plan and saved nothing).
+        """
         progress.pop("backup_evidence", None)
+        prepared = progress.get("team_prepared_at")
+        if not prepared or self.now() - parse_time(prepared) > TEAM_PLAN_MAX_AGE:
+            self.prepare_team_identities(key, progress)
+            return False
+        return self.plan_prepared_team_identities(key, directory, progress, running)
+
+    def prepare_team_identities(self, key: str, progress: dict[str, Any]) -> None:
+        """Phase 1a: redirects, fixture moves and admission, each committed and saved."""
         with self.connect(read_only=False) as db:
             db.execute("SET statement_timeout = '45min'")
             # Duplicate competition IDs first (COMP-01): the team gates compare
@@ -835,7 +857,7 @@ class Worker:
                 progress["competition_rehoming"] = competition_rehoming.run(
                     db, min(REHOMING_BUDGET, timedelta(seconds=max(left, 60)))
                 ) | {"at": iso(self.now())}
-            except psycopg.Error as error:
+            except (psycopg.Error, ValueError) as error:
                 db.rollback()
                 progress["competition_rehoming"] = {
                     "error": f"{type(error).__name__}: {error}"[:500],
@@ -856,7 +878,15 @@ class Worker:
                 "at": iso(self.now()),
             }
             db.commit()
+        progress["team_prepared_at"] = iso(self.now())
+        progress.update(status="RUNNING", reason="Prepared; the team plan follows.")
         self.save(key, progress)
+
+    def plan_prepared_team_identities(
+        self, key: str, directory: Path, progress: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        """Phase 1b: the read-only plan over the prepared identities."""
+        progress.pop("team_prepared_at", None)
         with self.connect() as db:
             db.execute("SET statement_timeout = '45min'")
             identity = operating_identity(db)
