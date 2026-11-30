@@ -77,6 +77,11 @@ class Handler:
     ledger_kind: str | None = None
     # Seconds a detached job may run before it is stopped and retried.
     job_timeout_seconds: int = 0
+    # A standing handler (it re-plans from the current schema every cycle and
+    # guards each batch with its own backup, identity fence and after-merge
+    # checks) follows the serving release instead of blocking when a later
+    # release changes its code or adds migrations; the worker records the switch.
+    follows_release: bool = False
 
 
 # pg_advisory_lock key of the historical recovery ledger (historical_recovery.LOCK_KEY).
@@ -113,8 +118,10 @@ HANDLERS = {
     ),
     # V3 R08_ID: merges duplicate canonical teams under the owner-approved
     # ProductTeamMergeAutomationPolicyV1.1 and ProductTeamContinuityMergeV1, in
-    # batches of at most 3 and then 10, each after a verified release backup with a
-    # restore rehearsal. A failed after-merge check reverses that merge and blocks.
+    # batches of at most 3 and then every eligible unit within a time budget, each
+    # after a verified release backup with a restore rehearsal. A failed after-merge
+    # check reverses that merge and blocks. It is standing reconciliation, so it
+    # follows each serving release (RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1).
     TEAM_IDENTITY_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
         ("20261128212808", "20261129131559"),
@@ -128,6 +135,7 @@ HANDLERS = {
         " contradictions it explains; held pairs are recorded with their reasons.",
         "A failed check reversed that merge and reopened its contradictions; review the"
         " recorded failure, then retry the operation from Admin.",
+        follows_release=True,
     ),
     "external-contextual-backfill@1": Handler(
         frozenset({"APPROVAL_REQUIRED", "MANUAL"}),

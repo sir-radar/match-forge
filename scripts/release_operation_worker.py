@@ -17,7 +17,7 @@ from typing import Any
 from uuid import UUID
 
 import psycopg
-from football.product import result_review
+from football.product import result_review, team_admission
 from football.product import team_identity_reconciliation as team_identity
 from football.product.external_prediction_matching import POLICY_VERSION
 from football.product.external_prediction_recovery import (
@@ -264,8 +264,7 @@ class Worker:
                 for dep in operation["depends_on"]
             ):
                 raise Prerequisite("Waiting for successful verification of operation dependencies.")
-            if not self.compatible(operation, activation, running):
-                raise Block("The serving release changed this handler's code or schema dependency.")
+            self.check_release(operation, activation, progress, running)
             progress.pop("next_attempt_at", None)
             return self.execute(operation, activation, progress, running)
         except (
@@ -278,6 +277,25 @@ class Worker:
         ) as error:
             self.record_failure(key, progress, error)
             return progress["status"] in {"RETRY_SCHEDULED", "FAILED"}
+
+    def check_release(
+        self,
+        operation: dict[str, Any],
+        activation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> None:
+        """Block a handler whose code or schema the serving release changed, unless it
+        is standing reconciliation, which follows the release and records the switch."""
+        if operations.HANDLERS[operation["handler"]].follows_release:
+            if progress.get("following_sha") != running["sha"]:
+                progress.setdefault("followed_releases", []).append(
+                    {"sha": running["sha"], "at": iso(self.now())}
+                )
+                progress["following_sha"] = running["sha"]
+            return
+        if not self.compatible(operation, activation, running):
+            raise Block("The serving release changed this handler's code or schema dependency.")
 
     def resume_reviewed_operation(
         self, operation: dict[str, Any], progress: dict[str, Any]
@@ -709,6 +727,16 @@ class Worker:
         waits and re-plans, so later identity conflicts are settled the same way.
         """
         key = operation["id"]
+        # Provisional team admission first: confirm new clubs and propose crosswalks,
+        # which the plan below then evaluates as ordinary candidate pairs.
+        with self.connect(read_only=False) as db:
+            db.execute("SET statement_timeout = '45min'")
+            assessed = team_admission.assess_due(db, self.now())
+            progress["admission"] = team_admission.record(db, assessed) | {
+                "assessed": len(assessed),
+                "at": iso(self.now()),
+            }
+            db.commit()
         with self.connect() as db:
             db.execute("SET statement_timeout = '45min'")
             identity = operating_identity(db)
