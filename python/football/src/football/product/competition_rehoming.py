@@ -52,7 +52,14 @@ def run(
     the next run continues from what is left.
     """
     deadline = clock() + budget
-    totals = {"fixtures": 0, "history": 0, "resolved": 0, "retired": 0, "remaining_copies": 0}
+    totals = {
+        "fixtures": 0,
+        "history": 0,
+        "resolved": 0,
+        "deferred": 0,
+        "retired": 0,
+        "remaining_copies": 0,
+    }
     pending = connection.execute(_PENDING).fetchall()
     connection.commit()
     for position, (redirect, _copy) in enumerate(pending):
@@ -70,8 +77,9 @@ def run(
             # Scoped reconciliation takes at most RECONCILE_CHUNK fixtures at a time.
             for start in range(0, len(fixtures), RECONCILE_CHUNK):
                 chunk = fixtures[start : start + RECONCILE_CHUNK]
-                totals["resolved"] += reconcile_product_fixtures(connection, fixture_ids=chunk)
-                connection.commit()
+                resolved, deferred = _reconcile(connection, chunk)
+                totals["resolved"] += resolved
+                totals["deferred"] += deferred
             totals["fixtures"] += len(fixtures)
             totals["history"] += int(moved["history"])
             totals["retired"] += int(bool(moved["retired"]))
@@ -79,3 +87,30 @@ def run(
                 # Retired, or only rows the same-event queue still holds are left.
                 break
     return totals
+
+
+def _reconcile(connection: Connection[Any], chunk: tuple[UUID, ...]) -> tuple[int, int]:
+    """Reconcile a chunk; return (resolved, deferred).
+
+    Scoped reconciliation refuses a fixture whose competition and kickoff slot holds
+    more than 100 fixtures (``fixture_neighborhood``; usually a date-only placeholder
+    kickoff). Such a slot needs its own bounded review, so the chunk is retried one
+    fixture at a time and only the refused fixtures are deferred. They stay moved
+    and served as before (the scheduled duplicate pass still covers recent and
+    upcoming kickoffs) and are counted in ``deferred``. A refusal
+    never stops the move, so the copy can still be retired.
+    """
+    try:
+        resolved = reconcile_product_fixtures(connection, fixture_ids=chunk)
+        connection.commit()
+        return resolved, 0
+    except ValueError:
+        connection.rollback()
+    if len(chunk) == 1:
+        return 0, 1
+    resolved = deferred = 0
+    for fixture in chunk:
+        one, refused = _reconcile(connection, (fixture,))
+        resolved += one
+        deferred += refused
+    return resolved, deferred
