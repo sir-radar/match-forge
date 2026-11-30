@@ -56,6 +56,7 @@ from scripts.reviewed_fixture_kickoffs import correct_kickoffs, preview_kickoffs
 
 TEAM_BATCH_BUDGET = timedelta(minutes=30)
 REHOMING_BUDGET = timedelta(minutes=15)
+TEAM_PLAN_MAX_AGE = timedelta(hours=6)
 TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03", "57014", "57P01", "57P03"}
 V4_POLICY = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
 # How often an operation waiting for another executor of its ledger rechecks.
@@ -743,7 +744,14 @@ class Worker:
         directory = self.directory / "operation-evidence" / key
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         cycle = progress.get("team_cycle") or {}
-        if cycle.get("serving_sha") != running["sha"] or not cycle.get("eligible"):
+        # A plan survives later releases (each merge still rebuilds and compares its
+        # evidence under the identity fence); it is redone only once it is old, so
+        # frequent releases no longer restart the 25-minute plan before every batch.
+        stale = (
+            not cycle.get("planned_at")
+            or self.now() - parse_time(cycle["planned_at"]) > TEAM_PLAN_MAX_AGE
+        )
+        if stale or not cycle.get("eligible"):
             return self.plan_team_identities(key, directory, progress, running)
         if not progress.get("backup_evidence"):
             self.backup(key, cycle["identity"], progress)
@@ -808,6 +816,9 @@ class Worker:
             db.execute("SET statement_timeout = '45min'")
             # Duplicate competition IDs first (COMP-01): the team gates compare
             # competitions by root.
+            # Identity writers share the admission fence; wait for it rather than
+            # failing on the worker's default one-second lock timeout.
+            db.execute("SET lock_timeout = '60s'")
             redirects = competition_redirects.plan(db)
             progress["competition_redirects"] = {
                 "recorded": competition_redirects.record(db, redirects),
