@@ -500,3 +500,18 @@ def test_only_a_standing_handler_follows_a_release_that_changed_its_code(
     else:
         assert executed == [] and progress["status"] == "BLOCKED"
         assert "changed this handler" in progress["reason"]
+
+
+def test_a_terminal_failure_always_offers_the_owner_a_retry(tmp_path: Path) -> None:
+    """30 November 2026: a ValueError left the team reconciliation FAILED without a
+    retry token, so Admin showed no Retry and the operation could never resume."""
+    operation = ledger_operation(id="any-failure")
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    progress: dict[str, Any] = {"status": "RUNNING"}
+    worker.record_failure("any-failure", progress, ValueError("bad batch"))
+    assert progress["status"] == "FAILED" and progress["retry_token"]
+    # A failure recorded before tokens were issued gets one; nothing reruns by itself.
+    legacy: dict[str, Any] = {"status": "FAILED", "reason": "ValueError"}
+    worker.accept_retry("any-failure", legacy)
+    assert legacy["status"] == "FAILED" and legacy["retry_token"]
