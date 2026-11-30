@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-legacy-placeholder-team-admission",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify that migration 20261130145500 created football.reopen_legacy_team_admission and the guard transition it alone may use.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261130145500"
+            ],
+            "depends_on": []
+        }
+    ]
+}
