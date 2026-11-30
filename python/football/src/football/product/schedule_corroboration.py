@@ -58,6 +58,12 @@ CONFLICTING_SCHEDULE = "CONFLICTING_SCHEDULE_EVIDENCE"
 MIN_TEAM_FIXTURES = 3
 MIN_COMPETITION_FIXTURES = 5
 MAX_CONFLICT_SHARE = 0.2
+# Held natives bound through existing trusted crosswalks only (no inference).
+TRUSTED_CROSSWALK = "TRUSTED_CROSSWALK"
+TRUSTED_CROSSWALK_RULE = "trusted_crosswalk_fixture_identity_v1"
+# Each provider sync spends at most this on reassessment, before any request.
+TRUSTED_REPAIR_LIMIT = 25
+TRUSTED_REPAIR_BUDGET = timedelta(seconds=60)
 _WOMEN = re.compile(r"\b(w|women|womens|ladies|feminin[oa]?|femenin[oa]?|frauen|damen|dames)\b")
 _YOUTH = re.compile(r"\bu ?(1[3-9]|2[0-3])\b|\b(youth|juniors?|juvenil)\b")
 _RESERVE = re.compile(r"\b(b|c|ii|iii|reserves?|jong)\b")
@@ -362,17 +368,7 @@ def corroborate_competition(
         return {"reason": "NO_RETAINED_OBSERVATIONS", "applied": 0}
     window = sync.kickoff_tolerance
     canonical = _canonical(sync, observed, max(PAIR_WINDOW, window))
-    trusted = dict(
-        connection.execute(
-            """SELECT m.provider_team_id,m.effective_team_id
-               FROM football.product_effective_team_mappings m
-               JOIN football.providers p ON p.id=m.provider_id AND p.code=%s
-               WHERE m.valid_to IS NULL AND m.mapping_confidence=1
-                 AND m.provider_team_id=ANY(%s)
-                 AND football.product_mapping_trusted('team',m.id,m.effective_team_id)""",
-            (sync.provider_code, sorted({t for o in observed for t in (o.home, o.away)})),
-        ).fetchall()
-    )
+    trusted = _trusted_teams(sync, observed)
     names = dict(
         connection.execute(
             "SELECT team_id,name FROM football.product_teams WHERE team_id=ANY(%s)",
@@ -394,6 +390,150 @@ def corroborate_competition(
     if alignment.competition_id is None:
         return {"reason": alignment.reason, "applied": 0, **alignment.evidence}
     return _apply_alignment(sync, observed, rows, alignment, trusted, counts, bounds=bounds)
+
+
+def corroborate_trusted(
+    sync: OperationalProviderSync, provider_competition_id: str, counts: SyncCounts
+) -> dict[str, Any]:
+    """Bind held retained matches whose competition and both teams are already trusted.
+
+    Nothing is inferred: no team, competition or kickoff move is admitted. A match
+    binds only when exactly one trusted competition mapping names its competition,
+    both teams' trusted mappings give the canonical fixture's ordered teams, the
+    kickoff lies within the sync's tolerance, and the pairing is unique on both
+    sides. Natives already bound, or with an open contradiction, are left alone;
+    ``_apply`` refuses a fixture another native of this provider already holds.
+    """
+    mapped = _trusted_competitions(sync, provider_competition_id)
+    if len(mapped) != 1:
+        return {"reason": "NO_TRUSTED_COMPETITION", "applied": 0}
+    observed, rows = _observed(sync, provider_competition_id)
+    held = {
+        item[0]
+        for item in sync.connection.execute(
+            """SELECT s.provider_match_id FROM football.native_identity_states s
+               WHERE s.provider_code=%s AND s.provider_match_id=ANY(%s)
+                 AND s.state='REVIEW_REQUIRED'
+                 AND NOT EXISTS (
+                     SELECT 1 FROM football.match_provider_mappings m
+                     JOIN football.providers p ON p.id=m.provider_id AND p.code=s.provider_code
+                     WHERE m.provider_match_id=s.provider_match_id AND m.valid_to IS NULL)""",
+            (sync.provider_code, [row.match for row in observed]),
+        ).fetchall()
+    }
+    sync.connection.commit()
+    competition = next(iter(mapped))
+    evidence: dict[str, Any] = {
+        "rule": TRUSTED_CROSSWALK_RULE,
+        "canonical_competition_id": str(competition),
+        "held_natives": len(held),
+        "kickoff_window_seconds": int(sync.kickoff_tolerance.total_seconds()),
+    }
+    if not held:
+        return {"reason": TRUSTED_CROSSWALK, "applied": 0, **evidence}
+    observed = [row for row in observed if row.match in held]
+    window = sync.kickoff_tolerance
+    canonical = _canonical(sync, observed, max(PAIR_WINDOW, window))
+    trusted = _trusted_teams(sync, observed)
+    pairs = _trusted_fixture_pairs(observed, canonical, trusted, competition, window)
+    evidence["trusted_crosswalk_fixtures"] = len(pairs)
+    alignment = Alignment(competition, {}, pairs, TRUSTED_CROSSWALK, evidence)
+    return _apply_alignment(sync, observed, rows, alignment, trusted, counts, bounds=None)
+
+
+def repair_trusted_mappings(
+    sync: OperationalProviderSync,
+    counts: SyncCounts,
+    *,
+    limit: int = TRUSTED_REPAIR_LIMIT,
+    budget: timedelta = TRUSTED_REPAIR_BUDGET,
+) -> dict[str, Any]:
+    """Reassess held natives of competitions whose identity evidence may have changed.
+
+    Reads only retained observations and requests nothing, so it runs even while
+    the provider refuses access. A competition is due when never checked, when it
+    received a newer observation, when an identity change (an admission for this
+    provider, a team merge, a competition redirect) was decided after its last
+    check, or after ``ALIGNMENT_RETRY``.
+    Least recently checked come first; the pass stops at ``limit`` or ``budget``.
+    """
+    started = datetime.now(UTC)
+    rows = sync.connection.execute(
+        """WITH provider AS (SELECT id FROM football.providers WHERE code=%(provider)s),
+           held AS (
+               SELECT o.provider_competition_id,max(o.observed_at) AS latest,count(*) AS n
+               FROM football.native_identity_states s
+               JOIN LATERAL (
+                   SELECT o.provider_competition_id,o.observed_at
+                   FROM football.product_provider_fixture_observations o
+                   WHERE o.provider_code=s.provider_code
+                     AND o.provider_match_id=s.provider_match_id
+                   ORDER BY o.observed_at DESC LIMIT 1) o ON true
+               WHERE s.provider_code=%(provider)s AND s.state='REVIEW_REQUIRED'
+               GROUP BY 1
+           ), trusted AS (
+               SELECT m.provider_competition_id FROM football.competition_provider_mappings m
+               JOIN provider p ON p.id=m.provider_id
+               WHERE m.valid_to IS NULL AND m.provider_competition_scope=''
+                 AND m.mapping_confidence=1
+                 AND football.product_mapping_trusted('competition',m.id,m.competition_id)
+               GROUP BY 1 HAVING count(DISTINCT m.competition_id)=1
+           ), admitted AS (
+               -- Any identity change can create a trusted pairing: this provider's
+               -- admissions, a team merge, or a competition redirect or its reversal.
+               SELECT greatest(
+                   (SELECT max(decided_at) FROM football.product_identity_admissions
+                    WHERE provider_code=%(provider)s),
+                   (SELECT max(decided_at) FROM football.product_team_merge_decisions),
+                   (SELECT max(greatest(decided_at,reversed_at))
+                    FROM football.competition_identity_redirects)) AS at
+           )
+           SELECT h.provider_competition_id,count(*) OVER ()
+           FROM held h JOIN trusted t USING (provider_competition_id)
+           LEFT JOIN football.product_provider_competition_alignments a
+             ON a.provider_code=%(provider)s AND a.provider_competition_id=h.provider_competition_id
+           WHERE a.checked_at IS NULL OR h.latest>a.checked_at
+              OR (SELECT at FROM admitted)>a.checked_at
+              OR a.checked_at+%(retry)s<=statement_timestamp()
+           ORDER BY a.checked_at NULLS FIRST,h.n DESC,h.provider_competition_id
+           LIMIT %(limit)s""",
+        {"provider": sync.provider_code, "limit": limit, "retry": ALIGNMENT_RETRY},
+    ).fetchall()
+    sync.connection.commit()
+    outcomes: Counter[str] = Counter()
+    checked = applied = refused = 0
+    for competition, _ in rows:
+        if datetime.now(UTC) - started >= budget:
+            break
+        checkpoint = sync.connection.execute("SELECT clock_timestamp()").fetchone()
+        assert checkpoint is not None
+        outcome = corroborate_trusted(sync, competition, counts)
+        if outcome["reason"] == TRUSTED_CROSSWALK:
+            record_alignment(sync, competition, outcome, checkpoint[0])
+        checked += 1
+        applied += int(outcome.get("applied") or 0)
+        refused += int(outcome.get("refused") or 0)
+        outcomes[str(outcome.get("reason"))] += 1
+    return {
+        "checked": checked,
+        "applied": applied,
+        "refused": refused,
+        "due_after_pass": (rows[0][1] if rows else 0) - checked,
+        "outcomes": dict(sorted(outcomes.items())),
+    }
+
+
+def _trusted_teams(sync: OperationalProviderSync, observed: Sequence[Observed]) -> dict[str, UUID]:
+    rows = sync.connection.execute(
+        """SELECT m.provider_team_id,m.effective_team_id
+           FROM football.product_effective_team_mappings m
+           JOIN football.providers p ON p.id=m.provider_id AND p.code=%s
+           WHERE m.valid_to IS NULL AND m.mapping_confidence=1
+             AND m.provider_team_id=ANY(%s)
+             AND football.product_mapping_trusted('team',m.id,m.effective_team_id)""",
+        (sync.provider_code, sorted({t for o in observed for t in (o.home, o.away) if t})),
+    ).fetchall()
+    return dict(rows)
 
 
 def _trusted_competitions(sync: OperationalProviderSync, native: str) -> set[UUID]:
@@ -848,7 +988,7 @@ def record_alignment(
         return
     status = (
         "ALIGNED"
-        if reason == "ALIGNED"
+        if reason in {"ALIGNED", TRUSTED_CROSSWALK}
         else "CONFLICTING"
         if reason in _CONFLICTING_REASONS
         else "UNRESOLVED"
