@@ -35,6 +35,7 @@ from football.product.operational_support import (
     _fixture_observation_sha256,
     _valid_transition,
 )
+from football.product.result_supersession import supersede_provider_finals
 from football.providers.fotmob import (
     FotmobResponse,
 )
@@ -382,6 +383,8 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                     updated = cursor.rowcount
                     corrected = correct_stale_history(self.connection, fixture_id)
                     return updated or corrected
+                if supersede_provider_finals(self.connection, self.provider_code, [fixture_id]):
+                    return 1
                 # One review record per disagreement: repeated snapshots of the same
                 # superseded final add no evidence.
                 conflict = sha256_json(
@@ -594,8 +597,9 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
     ) -> bool:
         """Whether another provider's latest regulation-time final confirms this correction.
 
-        No other provider may still report the superseded score; a same-provider
-        correction without independent agreement stays a review conflict.
+        No other provider may still report the superseded score. Without independent
+        agreement, only an ordered same-provider supersession (``result_supersession``)
+        replaces the final; anything else stays a review conflict.
         """
         if row.result_score_basis != "REGULATION_90":
             return False

@@ -1,9 +1,10 @@
 """Carry a corroborated same-provider result correction into team history.
 
 A history row keeps the provider that first qualified it. When that provider later
-publishes a different final, the canonical fixture changes only once another
-provider independently agrees (API-Football's fixture upsert, or a second retained
-observation). History must then follow, or form, head-to-head and forecast inputs
+publishes a different final, the canonical fixture changes once another provider
+independently agrees (API-Football's fixture upsert, or a second retained
+observation) or the provider's ordered later final supersedes its earlier one
+(``result_supersession``). History must then follow, or form, head-to-head and forecast inputs
 keep the superseded score while the fixture shows the corrected one.
 
 The row is replaced only when the history provider's own latest final equals the

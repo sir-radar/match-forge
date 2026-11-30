@@ -16,6 +16,7 @@ from psycopg.errors import RaiseException
 from football.product.competition_geography import (
     refresh_competition_geography,
 )
+from football.product.domain import sha256_json
 from football.product.fixture_same_event import resolve_new_fixtures
 from football.product.fixture_schedule import record_fixture_mapping_decision
 from football.product.kickoff_time import OUTSIDE_REQUESTED_DAY
@@ -37,6 +38,9 @@ from football.providers.pitchapi import (
     normalize_pitchapi_matches,
 )
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
+
+# A final committed while its team history waits for identity review.
+HISTORY_HELD = "historical admission held"
 
 
 class OperationalObservationMixin(OperationalIdentityMixin):
@@ -100,9 +104,10 @@ class OperationalObservationMixin(OperationalIdentityMixin):
                         matched = 1
                         updated = self._update_canonical_fixture(row, fixture_id, snapshot_id)
                         self._reconcile_retained_members(row, fixture_id, snapshot_id)
-                        history_inserted = self._insert_qualified_history(
-                            row, fixture_id, snapshot_id
-                        )
+                        admitted = self._admit_history(row, fixture_id, snapshot_id)
+                        if admitted is None:
+                            self._count_held_history(counts, defer_identity_conflicts)
+                        history_inserted = admitted or 0
                         if created:
                             # A new fixture meets the real match it repeats in this commit.
                             resolve_new_fixtures(self.connection, (fixture_id,))
@@ -130,6 +135,95 @@ class OperationalObservationMixin(OperationalIdentityMixin):
                     counts.failed += 1
                     counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1
         return resolved
+
+    def _admit_history(
+        self, row: FixtureObservation, fixture_id: UUID, snapshot_id: UUID
+    ) -> int | None:
+        """Qualify history in a savepoint; None when the identity guard holds it.
+
+        The fixture's lifecycle and result commit without it. A held admission is
+        recorded once per fixture, score and conflicting fixtures, not once per
+        snapshot, and is retried on each later observation of the final, so it
+        is admitted once identity review resolves the twin.
+        """
+        try:
+            with self.connection.transaction():
+                return self._insert_qualified_history(row, fixture_id, snapshot_id)
+        except RaiseException as error:
+            if str(error).splitlines()[0] != IDENTITY_CONFLICT:
+                raise
+        self._record_held_history(row, fixture_id, snapshot_id)
+        return None
+
+    def _record_held_history(
+        self, row: FixtureObservation, fixture_id: UUID, snapshot_id: UUID
+    ) -> None:
+        twins: list[UUID] = [
+            item[0]
+            for item in self.connection.execute(
+                """SELECT existing.fixture_id
+                     FROM football.product_effective_fixtures fixture
+                     JOIN football.product_team_match_history existing
+                       ON existing.fixture_id <> fixture.fixture_id
+                      AND existing.kickoff_at = fixture.kickoff_at
+                      AND (existing.home_team_id IN (fixture.home_team_id, fixture.away_team_id)
+                           OR existing.away_team_id IN (fixture.home_team_id,
+                                                        fixture.away_team_id))
+                    WHERE fixture.fixture_id = %s ORDER BY existing.fixture_id""",
+                (fixture_id,),
+            ).fetchall()
+        ]
+        facts = {
+            "fixture_id": str(fixture_id),
+            "kickoff_at": row.kickoff_at.astimezone(UTC).isoformat(),
+            "home_goals": row.home_score,
+            "away_goals": row.away_score,
+            "stage": "HISTORY_QUALIFICATION",
+        }
+        conflict = sha256_json(
+            {
+                "provider": self.provider_code,
+                "provider_match_id": row.provider_match_id,
+                "existing_fixture_ids": [str(twin) for twin in twins],
+                "facts": facts,
+            }
+        )
+        inserted = self.connection.execute(
+            """INSERT INTO football.fixture_identity_ingestion_conflicts
+               (conflict_sha256, provider_code, provider_match_id, source_snapshot_id,
+                existing_fixture_ids, conflict_reason, incoming_facts, created_at)
+               VALUES (%s, %s, %s, %s, %s, 'TEAM_TIMESTAMP_CONFLICT', %s::jsonb, %s)
+               ON CONFLICT (conflict_sha256) DO NOTHING""",
+            (
+                conflict,
+                self.provider_code,
+                row.provider_match_id,
+                snapshot_id,
+                twins or [fixture_id],
+                json.dumps(facts, sort_keys=True),
+                row.observed_at,
+            ),
+        ).rowcount
+        if inserted:
+            self._record_mapping_decision(
+                row,
+                snapshot_id,
+                fixture_id,
+                "REVIEW_REQUIRED",
+                HISTORY_HELD,
+                {"error": IDENTITY_CONFLICT, "conflict_sha256": conflict, **facts},
+            )
+
+    @staticmethod
+    def _count_held_history(counts: SyncCounts, defer: bool) -> None:
+        """Count a held admission as the whole-row refusal was counted before."""
+        if defer:
+            reason = IDENTITY_CONFLICT_BLOCKED
+            counts.deferred_reasons[reason] = counts.deferred_reasons.get(reason, 0) + 1
+        else:
+            counts.failed += 1
+            reason = IDENTITY_CONFLICT
+            counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1
 
     def _release_row_transaction(self) -> None:
         """Commit before each row so the row publishes in its own transaction.
@@ -189,9 +283,10 @@ class OperationalObservationMixin(OperationalIdentityMixin):
                         self._set_verified_league_season(row, fixture_id, season)
                         updated = self._update_canonical_fixture(row, fixture_id, snapshot_id)
                         self._reconcile_retained_members(row, fixture_id, snapshot_id)
-                        history_inserted = self._insert_qualified_history(
-                            row, fixture_id, snapshot_id
-                        )
+                        admitted = self._admit_history(row, fixture_id, snapshot_id)
+                        if admitted is None:
+                            self._count_held_history(counts, defer=False)
+                        history_inserted = admitted or 0
                     self.connection.execute("SELECT football.check_provider_scope_work()")
                 counts.canonical_fixtures_created += created
                 counts.inserted += inserted
@@ -322,7 +417,7 @@ class OperationalObservationMixin(OperationalIdentityMixin):
         self._store_observation(row, snapshot_id, fixture_id)
         self._update_canonical_fixture(row, fixture_id, snapshot_id)
         self._reconcile_retained_members(row, fixture_id, snapshot_id)
-        self._insert_qualified_history(row, fixture_id, snapshot_id)
+        self._admit_history(row, fixture_id, snapshot_id)
         return fixture_id
 
     def _restore_legacy_pitchapi_identity(self) -> None:
