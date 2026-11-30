@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -33,7 +34,7 @@ from uuid import UUID
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
-from football.product.domain import normalize_team_name
+from football.product.domain import normalize_team_name, stable_id
 from football.product.schedule_corroboration import (
     MIN_TEAM_FIXTURES,
     PAIR_WINDOW,
@@ -47,6 +48,7 @@ CONTRACT = "TeamProvisionalAdmissionV1"
 DECISION = "AUTHORIZE_PROVISIONAL_TEAM_ADMISSION_V1"
 RULE_CROSSWALK = "schedule_corroborated_crosswalk_v1"
 RULE_NEW_CLUB = "schedule_corroborated_new_club_v1"
+REOPEN_RULE = "provider_scoped_placeholder_v1"
 # A new club is confirmed only once other providers had time to report the same
 # matches; until then it serves normally but stays PROVISIONAL.
 CONFIRM_AFTER = timedelta(days=7)
@@ -143,7 +145,9 @@ def _observed(connection: Connection[Any], provider: str, native: str) -> list[O
                JOIN competitions c USING (provider_competition_id)
                JOIN football.source_snapshots s
                  ON s.id = o.source_snapshot_id AND s.status = 'validated'
+               -- A listing without both native team IDs can never prove identity.
                WHERE o.provider_code = %(provider)s
+                 AND o.provider_home_team_id IS NOT NULL AND o.provider_away_team_id IS NOT NULL
                ORDER BY o.provider_match_id, o.observed_at DESC, o.observation_id DESC""",
             {"provider": provider, "native": native},
         )
@@ -307,8 +311,55 @@ def assess(
     return Assessment(team, "CONFIRM", "NO_CANONICAL_TEAM_ALIGNS", evidence=evidence)
 
 
-def assess_due(connection: Connection[Any], now: datetime) -> list[Assessment]:
-    return [assess(connection, team, admitted, now) for team, admitted in due(connection, now)]
+def assess_due(
+    connection: Connection[Any], now: datetime, budget: timedelta | None = None
+) -> list[Assessment]:
+    """Assess due teams oldest first; with ``budget`` stop when it is spent. Teams not
+    reached stay due, so the next cycle resumes with them."""
+    started = time.monotonic()
+    found = []
+    for team, admitted in due(connection, now):
+        if budget is not None and time.monotonic() - started >= budget.total_seconds():
+            break
+        found.append(assess(connection, team, admitted, now))
+    return found
+
+
+def legacy_placeholders(connection: Connection[Any]) -> list[tuple[UUID, str, str]]:
+    """Teams recorded CONFIRMED before the ledger whose ID is the provider-scoped
+    identity a provider minted for one of its natives (REOPEN_LEGACY_PLACEHOLDER_TEAMS_V1)."""
+    rows = connection.execute(
+        """SELECT a.team_id, p.code, m.provider_team_id
+           FROM football.team_identity_admissions a
+           JOIN football.team_provider_mappings m
+             ON m.team_id = a.team_id AND m.valid_to IS NULL
+            AND m.mapping_method = 'deterministic'
+           JOIN football.providers p ON p.id = m.provider_id
+           WHERE a.state = 'CONFIRMED' AND a.rule = 'PRE_ADMISSION_LEDGER_V1'
+             AND a.pathway = 'pre-admission-ledger'
+           ORDER BY a.team_id"""
+    ).fetchall()
+    return [
+        (team, provider, native)
+        for team, provider, native in rows
+        if team == stable_id("provider-scoped-team", provider, native)
+    ]
+
+
+def reopen_legacy_placeholders(connection: Connection[Any]) -> dict[str, int]:
+    """Return proven legacy placeholders to PROVISIONAL so admission settles them.
+
+    The owner routine refuses a team another provider or a trusted mapping vouches
+    for; a refused team stays CONFIRMED and is counted, never forced.
+    """
+    counts = {"reopened": 0, "refused": 0}
+    for team, provider, native in legacy_placeholders(connection):
+        row = connection.execute(
+            "SELECT football.reopen_legacy_team_admission(%s,%s,%s,%s)",
+            (team, provider, native, Jsonb({"rule": REOPEN_RULE})),
+        ).fetchone()
+        counts["reopened" if row and row[0] else "refused"] += 1
+    return counts
 
 
 def record(connection: Connection[Any], assessments: Sequence[Assessment]) -> dict[str, int]:

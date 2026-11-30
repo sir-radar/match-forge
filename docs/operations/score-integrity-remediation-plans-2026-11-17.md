@@ -321,6 +321,27 @@ The owner authorized prevention on 30 November 2026
   and it was admitted at least seven days earlier. Any conflicting, ambiguous or
   partial alignment keeps it provisional with the reason and a retry.
 
+### Provider placeholder teams and native bindings
+
+On 30 November 2026 the owner extended admission to the teams FotMob and
+PitchAPI minted before the ledger
+([decision](../evidence/owner-decision-reopen-legacy-placeholder-teams-2026-11-30.json),
+`REOPEN_LEGACY_PLACEHOLDER_TEAMS_V1`).
+
+- **Placeholders.** A pre-ledger `CONFIRMED` team whose ID is the provider-scoped
+  identity of exactly one native, and that no other native, provider or trusted
+  mapping names, returns to `PROVISIONAL` through
+  `football.reopen_legacy_team_admission`, the only path for that transition.
+  Provisional admission then settles it as above.
+- **Native mappings.** Each FotMob and PitchAPI sync first runs schedule
+  corroboration on retained evidence and replays held natives whose teams are
+  admitted, within 25 competitions and 60 seconds, before any request. Only
+  Soccerway evidence moves a kickoff.
+- **One native per fixture.** A provider native last seen unplayed is superseded
+  by the provider's reissue of the match; any other second automatic native is
+  held as `PROVIDER_NATIVE_COLLISION`. Operator reviews keep precedence. A binding
+  resolved again through admitted entities is requalified once.
+
 ### Remaining identity holds
 
 On 30 November 2026 the owner authorized further rules for the pairs still held

@@ -1,4 +1,5 @@
-"""V3 R08_ID: held natives are reassessed from retained evidence through trusted crosswalks."""
+"""V3 R08_ID: held natives are reassessed from retained evidence through the existing
+schedule corroboration, admission and ingestion paths."""
 
 from __future__ import annotations
 
@@ -8,14 +9,19 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID, uuid4
 
 import psycopg
+from football.product import team_admission
+from football.product.domain import stable_id
+from football.product.identity_admission import SCHEDULE_CORROBORATION
+from football.product.operational_identity import TRUSTED_BINDING_RULE
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.operational_support import SyncCounts
 from football.product.schedule_corroboration import (
-    TRUSTED_CROSSWALK_RULE,
-    corroborate_trusted,
-    repair_trusted_mappings,
+    _observed,
+    repair_retained_mappings,
+    settle_native_collisions,
 )
 from football.product.soccerway_recovery import recover_soccerway_results
 from football.providers.soccerway import normalize_soccerway_matches
@@ -31,9 +37,16 @@ from tests.integration.test_soccerway_recovery import (
     isolate_score_backfill,  # noqa: F401 - pytest fixture
 )
 
+COMPETITION = "TstLg001"
+
 
 def _hold(
-    sync: OperationalProviderSync, name: str, row: tuple[Any, ...], *, home_id: bool = True
+    sync: OperationalProviderSync,
+    name: str,
+    row: tuple[Any, ...],
+    *,
+    home_id: bool = True,
+    cancelled: bool = False,
 ) -> str:
     """Retain one Soccerway match and record the resolver's REVIEW_REQUIRED hold."""
     response = _response(name, _feed([row]))
@@ -42,6 +55,8 @@ def _hold(
     if not home_id:
         # Some provider listings carry no team ID; such a native can never pair.
         observation = replace(observation, provider_home_team_id=None)
+    if cancelled:
+        observation = replace(observation, status="CANCELLED", home_score=None, away_score=None)
     sync._store_observation(observation, snapshot, None)
     sync._record_mapping_decision(
         observation, snapshot, None, "REVIEW_REQUIRED", "no exact canonical candidate", {}
@@ -67,21 +82,32 @@ def _bindings(db: psycopg.Connection[Any], native: str) -> list[tuple[Any, ...]]
     ).fetchall()
 
 
-def test_held_natives_bind_once_through_trusted_crosswalks_only(
-    connection: psycopg.Connection[Any],  # noqa: F811
-    tmp_path: Path,
-) -> None:
+def _scalar(db: psycopg.Connection[Any], query: str, *params: Any) -> Any:
+    row = db.execute(query, params).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def _prepared(
+    db: psycopg.Connection[Any], root: Path
+) -> tuple[OperationalProviderSync, list[UUID], list[tuple[Any, ...]]]:
     now = datetime.now(UTC)
-    fixtures = _seed(connection, tmp_path, now)
+    fixtures = _seed(db, root, now)
     rows = [
         (f"Sw{index:05d}", home, away, kickoff, x, y)
         for index, (home, away, kickoff, x, y) in enumerate(_schedule(now))
     ]
-    sync = OperationalProviderSync(
-        connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
-    )
+    sync = OperationalProviderSync(db, root, provider_code="soccerway", minimum_interval_seconds=0)
     # Schedule corroboration admits the teams and competition and binds all but the last.
     recover_soccerway_results(sync, FakeClient(now, rows[:-1]), limit=8)
+    return sync, fixtures, rows
+
+
+def test_held_natives_bind_once_through_the_corroboration_contract(
+    connection: psycopg.Connection[Any],  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    sync, fixtures, rows = _prepared(connection, tmp_path)
     connection.execute(
         "DELETE FROM football.product_provider_fixture_observations WHERE provider_code='soccerway'"
     )
@@ -93,14 +119,15 @@ def test_held_natives_bind_once_through_trusted_crosswalks_only(
     home, away, kickoff, x, y = rows[-1][1:]
     rematch = _hold(sync, "rematch", ("SwREMATCH", home, away, kickoff + timedelta(days=3), y, x))
     unnamed = _hold(sync, "no-team-id", ("SwNOTEAM", *rows[-1][1:]), home_id=False)
-    assert _state(connection, target) == ("REVIEW_REQUIRED", None)
 
-    counts = SyncCounts()
-    result = repair_trusted_mappings(sync, counts)
-    assert counts.attempted_requests == 0
+    result = repair_retained_mappings(sync)
     assert result["checked"] == 1
     assert result["applied"] == 1
     assert result["refused"] == 1
+    assert result["refusal_reasons"] == {
+        "CORROBORATION_REFUSED: provider match or canonical fixture already has a different "
+        "binding": 1
+    }
     assert _state(connection, target) == ("ACCEPTED", fixtures[-1])
     assert _bindings(connection, target) == [(fixtures[-1],)]
     assert connection.execute(
@@ -112,44 +139,215 @@ def test_held_natives_bind_once_through_trusted_crosswalks_only(
            WHERE provider_code='soccerway' AND provider_match_id=%s
              AND disposition='AUTO_ACCEPTED'""",
         (target,),
-    ).fetchall() == [(TRUSTED_CROSSWALK_RULE,)]
+    ).fetchall() == [(SCHEDULE_CORROBORATION,)]
     for native in (reissued, rematch, unnamed):
         assert _state(connection, native) == ("REVIEW_REQUIRED", None)
         assert _bindings(connection, native) == []
     assert connection.execute(
-        """SELECT status,reason FROM football.product_provider_competition_alignments
+        """SELECT status,evidence->>'repair_version'
+           FROM football.product_provider_competition_alignments
            WHERE provider_code='soccerway'"""
-    ).fetchall() == [("ALIGNED", "TRUSTED_CROSSWALK")]
+    ).fetchall() == [("ALIGNED", "RetainedMappingRepairV2")]
 
-    # Unchanged replay: nothing is due, and forcing the competition changes nothing.
-    decisions = connection.execute(
-        "SELECT count(*) FROM football.product_provider_mapping_decisions"
-    ).fetchone()
-    assert repair_trusted_mappings(sync, SyncCounts())["checked"] == 0
-    forced = corroborate_trusted(sync, "TstLg001", SyncCounts())
-    assert forced["applied"] == 0
-    assert (
-        connection.execute(
-            "SELECT count(*) FROM football.product_provider_mapping_decisions"
-        ).fetchone()
-        == decisions
-    )
+    # Unchanged replay: nothing is due and nothing is recorded.
+    query = "SELECT count(*) FROM football.product_provider_mapping_decisions"
+    decisions = _scalar(connection, query)
+    assert repair_retained_mappings(sync)["checked"] == 0
+    assert _scalar(connection, query) == decisions
 
 
-def test_concurrent_reassessment_binds_a_held_native_once(
+def test_a_demoted_binding_is_requalified_once(
     connection: psycopg.Connection[Any],  # noqa: F811
     tmp_path: Path,
 ) -> None:
-    now = datetime.now(UTC)
-    fixtures = _seed(connection, tmp_path, now)
-    rows = [
-        (f"Sw{index:05d}", home, away, kickoff, x, y)
-        for index, (home, away, kickoff, x, y) in enumerate(_schedule(now))
-    ]
-    sync = OperationalProviderSync(
-        connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
+    sync, _, rows = _prepared(connection, tmp_path)
+    _, retained = _observed(sync, COMPETITION)
+    native = rows[0][0]
+    row, snapshot = retained[native]
+    bound = _bindings(connection, native)
+    assert len(bound) == 1
+    # A later review demoted the native while its binding stayed active.
+    sync._record_mapping_decision(
+        row, snapshot, None, "REVIEW_REQUIRED", "no exact canonical candidate", {}
     )
-    recover_soccerway_results(sync, FakeClient(now, rows[:-1]), limit=8)
+    connection.commit()
+    assert _state(connection, native) == ("REVIEW_REQUIRED", None)
+
+    result = repair_retained_mappings(sync)
+    assert result["replayed"] >= 1
+    assert result["accepted_after_replay"] >= 1
+    assert _state(connection, native) == ("ACCEPTED", bound[0][0])
+    assert _bindings(connection, native) == bound
+    query = """SELECT count(*) FROM football.product_provider_mapping_decisions
+               WHERE provider_code='soccerway' AND provider_match_id=%s
+                 AND evidence->>'rule'=%s"""
+    assert _scalar(connection, query, native, TRUSTED_BINDING_RULE) == 1
+    # The live resolver sees the same row again: nothing is demoted or repeated.
+    counts = SyncCounts()
+    sync._ingest_observations([row], snapshot, counts, create_missing=False)
+    connection.commit()
+    assert counts.failed == 0
+    assert _state(connection, native) == ("ACCEPTED", bound[0][0])
+    assert _scalar(connection, query, native, TRUSTED_BINDING_RULE) == 1
+
+
+def test_a_reissued_native_supersedes_its_unplayed_binding(
+    connection: psycopg.Connection[Any],  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    sync, fixtures, rows = _prepared(connection, tmp_path)
+    old = _hold(sync, "cancelled", ("SwOLD", *rows[-1][1:]), cancelled=True)
+    repair_retained_mappings(sync)
+    assert _bindings(connection, old) == [(fixtures[-1],)]
+    new = _hold(sync, "replayed", ("SwNEW", *rows[-1][1:]))
+
+    repair_retained_mappings(sync)
+    assert _bindings(connection, old) == []
+    assert _bindings(connection, new) == [(fixtures[-1],)]
+    assert _state(connection, new) == ("ACCEPTED", fixtures[-1])
+    assert connection.execute(
+        """SELECT d.reason,d.evidence->>'reissued_as' FROM football.native_identity_states s
+           JOIN football.product_provider_mapping_decisions d
+             ON d.decision_id=s.latest_decision_id
+           WHERE s.provider_code='soccerway' AND s.provider_match_id=%s""",
+        (old,),
+    ).fetchone() == ("provider reissued the match under a new native ID", new)
+    # A played second native is a collision: held with its reason, never bound.
+    clash = _hold(sync, "clash", ("SwCLASH", *rows[-1][1:]))
+    result = repair_retained_mappings(sync)
+    assert _bindings(connection, clash) == []
+    # Both the clash and the superseded native collide with the played binding.
+    assert result["deferred_reasons"].get("PROVIDER_NATIVE_COLLISION") == 2
+    assert _bindings(connection, new) == [(fixtures[-1],)]
+    assert _bindings(connection, old) == []
+
+
+def test_existing_duplicate_bindings_are_settled_by_the_played_native(
+    connection: psycopg.Connection[Any],  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    sync, fixtures, rows = _prepared(connection, tmp_path)
+    played = _hold(sync, "played", rows[-1])
+    repair_retained_mappings(sync)
+    assert _bindings(connection, played) == [(fixtures[-1],)]
+    # A binding made before the guard: a cancelled listing on the same fixture.
+    stale = _hold(sync, "stale", ("SwSTALE", *rows[-1][1:]), cancelled=True)
+    connection.execute(
+        """INSERT INTO football.match_provider_mappings (
+               match_id,provider_id,provider_match_id,first_seen_at,last_seen_at,
+               mapping_method,mapping_confidence,source_snapshot_id)
+           SELECT m.match_id,m.provider_id,%s,clock_timestamp(),clock_timestamp(),
+                  'deterministic',1,m.source_snapshot_id
+           FROM football.match_provider_mappings m
+           JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
+           WHERE m.provider_match_id=%s AND m.valid_to IS NULL""",
+        (stale, played),
+    )
+    connection.commit()
+    assert settle_native_collisions(sync) == {"superseded": 1, "held_ambiguous": 0}
+    connection.commit()
+    assert _bindings(connection, stale) == []
+    assert _bindings(connection, played) == [(fixtures[-1],)]
+    assert settle_native_collisions(sync) == {"superseded": 0, "held_ambiguous": 0}
+
+
+def _legacy_team(
+    db: psycopg.Connection[Any], provider: str, native: str, snapshot: UUID, *, scoped: bool
+) -> UUID:
+    """A team recorded CONFIRMED before the admission ledger, mapped from one native."""
+    team = stable_id("provider-scoped-team", provider, native) if scoped else uuid4()
+    db.execute("INSERT INTO football.teams (id,entity_kind) VALUES (%s,'club')", (team,))
+    db.execute(
+        """INSERT INTO football.team_identity_admissions (
+               team_id,state,pathway,decided_at,rule,reason,evidence,evidence_sha256)
+           VALUES (%s,'CONFIRMED','pre-admission-ledger',clock_timestamp(),
+                   'PRE_ADMISSION_LEDGER_V1','Existed before the admission ledger.',
+                   '{"rule": "PRE_ADMISSION_LEDGER_V1"}',repeat('a',64))""",
+        (team,),
+    )
+    db.execute(
+        """INSERT INTO football.product_teams (team_id,name,country,updated_at)
+           VALUES (%s,%s,'Testland',clock_timestamp())""",
+        (team, f"Placeholder {native}"),
+    )
+    _map(db, team, provider, native, snapshot)
+    return team
+
+
+def _map(
+    db: psycopg.Connection[Any], team: UUID, provider: str, native: str, snapshot: UUID
+) -> None:
+    db.execute(
+        """INSERT INTO football.team_provider_mappings (
+               team_id,provider_id,provider_team_id,first_seen_at,last_seen_at,
+               mapping_method,mapping_confidence,source_snapshot_id)
+           SELECT %s,p.id,%s,clock_timestamp(),clock_timestamp(),'deterministic',1,%s
+           FROM football.providers p WHERE p.code=%s""",
+        (team, native, snapshot, provider),
+    )
+
+
+def test_legacy_provider_placeholders_return_to_admission(
+    connection: psycopg.Connection[Any],  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    _prepared(connection, tmp_path)
+    snapshot = _scalar(
+        connection,
+        """SELECT s.id FROM football.source_snapshots s JOIN football.providers p
+           ON p.id=s.provider_id AND p.code='soccerway' ORDER BY s.id LIMIT 1""",
+    )
+    placeholder = _legacy_team(connection, "soccerway", "legacy-1", snapshot, scoped=True)
+    canonical = _legacy_team(connection, "soccerway", "legacy-2", snapshot, scoped=False)
+    vouched = _legacy_team(connection, "soccerway", "legacy-3", snapshot, scoped=True)
+    # A second native also names this team: the routine never reopens it.
+    _map(connection, vouched, "soccerway", "legacy-3b", snapshot)
+    connection.commit()
+    assert {team for team, _, _ in team_admission.legacy_placeholders(connection)} == {
+        placeholder,
+        vouched,
+    }
+    assert team_admission.reopen_legacy_placeholders(connection) == {"reopened": 1, "refused": 1}
+    connection.commit()
+    assert team_admission.states(connection, [placeholder, canonical, vouched]) == {
+        placeholder: "PROVISIONAL",
+        canonical: "CONFIRMED",
+        vouched: "CONFIRMED",
+    }
+    assert connection.execute(
+        """SELECT reason,evidence->>'decision',evidence->'reopened_from'->>'rule'
+           FROM football.team_identity_admissions WHERE team_id=%s""",
+        (placeholder,),
+    ).fetchone() == (
+        "LEGACY_PLACEHOLDER_REOPENED",
+        "REOPEN_LEGACY_PLACEHOLDER_TEAMS_V1",
+        "PRE_ADMISSION_LEDGER_V1",
+    )
+    # Idempotent, and the transition stays closed outside the routine.
+    assert team_admission.reopen_legacy_placeholders(connection) == {"reopened": 0, "refused": 1}
+    connection.commit()
+    try:
+        with connection.transaction():
+            connection.execute(
+                """UPDATE football.team_identity_admissions
+                   SET state='PROVISIONAL',decided_at=NULL,rule=NULL,evidence_sha256=NULL
+                   WHERE team_id=%s""",
+                (canonical,),
+            )
+        raise AssertionError("guard admitted a direct reopen")
+    except psycopg.errors.RaiseException as error:
+        assert "cannot move from CONFIRMED to PROVISIONAL" in str(error)
+    # Assessment is bounded: a spent budget assesses nothing and leaves the team due.
+    now = datetime.now(UTC)
+    assert team_admission.assess_due(connection, now, timedelta(0)) == []
+    assert placeholder in {team for team, _ in team_admission.due(connection, now)}
+
+
+def test_concurrent_repair_passes_bind_a_held_native_once(
+    connection: psycopg.Connection[Any],  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    sync, fixtures, rows = _prepared(connection, tmp_path)
     target = _hold(sync, "held-final", rows[-1])
     url = make_conninfo(os.environ["TEST_DATABASE_URL"], dbname=connection.info.dbname)
     barrier = threading.Barrier(2)
@@ -160,14 +358,12 @@ def test_concurrent_reassessment_binds_a_held_native_once(
         try:
             with psycopg.connect(url) as other:
                 barrier.wait()
-                outcome = corroborate_trusted(
+                outcome = repair_retained_mappings(
                     OperationalProviderSync(
                         other, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
-                    ),
-                    "TstLg001",
-                    SyncCounts(),
+                    )
                 )
-                applied.append(int(outcome.get("applied") or 0))
+                applied.append(int(outcome["applied"]))
         except BaseException as error:  # pragma: no cover - reported below
             errors.append(error)
 
@@ -180,7 +376,11 @@ def test_concurrent_reassessment_binds_a_held_native_once(
     assert sum(applied) == 1
     assert _bindings(connection, target) == [(fixtures[-1],)]
     assert _state(connection, target) == ("ACCEPTED", fixtures[-1])
-    assert connection.execute(
-        "SELECT count(*) FROM football.product_team_match_history WHERE fixture_id=%s",
-        (fixtures[-1],),
-    ).fetchone() == (1,)
+    assert (
+        _scalar(
+            connection,
+            "SELECT count(*) FROM football.product_team_match_history WHERE fixture_id=%s",
+            fixtures[-1],
+        )
+        == 1
+    )

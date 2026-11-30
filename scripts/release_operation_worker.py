@@ -56,6 +56,7 @@ from scripts.reviewed_fixture_kickoffs import correct_kickoffs, preview_kickoffs
 
 TEAM_BATCH_BUDGET = timedelta(minutes=30)
 REHOMING_BUDGET = timedelta(minutes=15)
+ADMISSION_BUDGET = timedelta(minutes=20)
 TEAM_PLAN_MAX_AGE = timedelta(hours=6)
 TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03", "57014", "57P01", "57P03"}
 V4_POLICY = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
@@ -842,7 +843,14 @@ class Worker:
                 }
             # Then provisional admission: confirm new clubs and propose crosswalks,
             # which the plan evaluates as ordinary candidate pairs.
-            assessed = team_admission.assess_due(db, self.now())
+            # Provider-minted placeholders recorded CONFIRMED before the ledger are
+            # returned to admission first (REOPEN_LEGACY_PLACEHOLDER_TEAMS_V1).
+            progress["legacy_placeholders"] = team_admission.reopen_legacy_placeholders(db)
+            db.commit()
+            left = self.timeout - (time.monotonic() - self.started) - 2400
+            assessed = team_admission.assess_due(
+                db, self.now(), min(ADMISSION_BUDGET, timedelta(seconds=max(left, 60)))
+            )
             progress["admission"] = team_admission.record(db, assessed) | {
                 "assessed": len(assessed),
                 "at": iso(self.now()),
