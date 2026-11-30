@@ -62,7 +62,11 @@ def test_kickoff_changes_are_queued_claimed_once_and_drained(tmp_path: Path) -> 
                 )
             c.rollback()
 
-            # The unscoped reconciliation drains the queue.
+        # The current reconciler also drains the derived standings queue,
+        # which was introduced after the kickoff reassessment migration.
+        _goose(url, "up")
+        with psycopg.connect(url) as c:
+            assert (fixtures[0],) in c.execute(PENDING).fetchall()
             reconcile_product_fixtures(c)
             c.commit()
             assert c.execute(PENDING).fetchall() == []
