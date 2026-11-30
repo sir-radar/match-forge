@@ -493,13 +493,10 @@ def test_reviewed_incident_kickoff_preserves_identity_and_rejects_stale_native_s
             raw = json.dumps(payload).encode()
             response = FotmobResponse("/matches", observed, sha256(raw).hexdigest(), raw, payload)
             snapshot = fotmob._record_response(f"fixtures-{wrong.date()}", response)
+            # The FotMob placeholder 0-0 no longer reaches a scheduled fixture:
+            # product_fixtures_unplayed_score_check refuses it (#521).
             sync._ensure_provider_match_mapping(
                 connection.cursor(), fixture, review["native_id"], snapshot, observed, provider
-            )
-            connection.execute(
-                "UPDATE football.product_fixtures SET home_score=0,away_score=0 "
-                "WHERE fixture_id=%s",
-                (fixture,),
             )
         digest = connection.execute(
             "SELECT manifest_sha256 FROM football.source_snapshots WHERE id=%s", (snapshot,)
