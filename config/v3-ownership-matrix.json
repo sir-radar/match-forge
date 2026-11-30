@@ -396,6 +396,13 @@
       "kind": "operational",
       "writer": "matchforge_worker"
     },
+    "fixture_same_event_pending": {
+      "direct_writes": false,
+      "domain": "identity",
+      "kind": "operational",
+      "routine_writes": true,
+      "writer": "routine"
+    },
     "fixture_sources": {
       "domain": "identity",
       "kind": "identity_decision",

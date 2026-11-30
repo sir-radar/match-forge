@@ -35,7 +35,7 @@ from football.storage.transactions import require_idle_connection
 
 PROVIDER_CODE = "football_data_uk"
 INDEX_URL = "https://www.football-data.co.uk/downloadm.php"
-PARSER_VERSION = "football-data-uk-product-v2"
+PARSER_VERSION = "football-data-uk-product-v3"
 
 # Stable provider codes are mapping metadata, not the discovery catalog.
 _DIVISIONS: dict[str, tuple[str, str, int | None]] = {
@@ -63,34 +63,12 @@ _DIVISIONS: dict[str, tuple[str, str, int | None]] = {
     "G1": ("Super League", "Greece", 1),
 }
 _DATE_FORMATS = ("%d/%m/%Y", "%d/%m/%y", "%d.%m.%Y", "%Y-%m-%d", "%m/%d/%Y")
-_TIMEZONES = {
-    "Argentina": "America/Argentina/Buenos_Aires",
-    "Austria": "Europe/Vienna",
-    "Belgium": "Europe/Brussels",
-    "Brazil": "America/Sao_Paulo",
-    "China": "Asia/Shanghai",
-    "Denmark": "Europe/Copenhagen",
-    "England": "Europe/London",
-    "Finland": "Europe/Helsinki",
-    "France": "Europe/Paris",
-    "Germany": "Europe/Berlin",
-    "Greece": "Europe/Athens",
-    "Ireland": "Europe/Dublin",
-    "Italy": "Europe/Rome",
-    "Japan": "Asia/Tokyo",
-    "Mexico": "America/Mexico_City",
-    "Netherlands": "Europe/Amsterdam",
-    "Norway": "Europe/Oslo",
-    "Poland": "Europe/Warsaw",
-    "Portugal": "Europe/Lisbon",
-    "Romania": "Europe/Bucharest",
-    "Scotland": "Europe/London",
-    "Spain": "Europe/Madrid",
-    "Sweden": "Europe/Stockholm",
-    "Switzerland": "Europe/Zurich",
-    "Turkey": "Europe/Istanbul",
-    "USA": "America/New_York",
-}
+# Football-Data.co.uk states kick-off times in UK local time for every main-league
+# file, not the host country's time: France and Italy rows sit exactly one hour before
+# FotMob, openfootball and Soccerway, and Turkey rows two hours in summer and three in
+# winter (V3 data-integrity census, 29 November 2026). The extra-league files carry no
+# such evidence, so their rows stay date-only.
+_UK_TIME = "Europe/London"
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,8 +242,9 @@ def parse_csv_resource(
             division, (division, country_hint or "World", _division_number(division))
         )
         country = country_hint or mapped_country
-        # A country without a known timezone keeps its date only; UTC is never assumed.
-        resolved = kickoff_time.resolve(day.date(), row.get("Time"), _TIMEZONES.get(country))
+        # Only main-league rows have a verified zone; UTC is never assumed.
+        zone = _UK_TIME if division in _DIVISIONS else None
+        resolved = kickoff_time.resolve(day.date(), row.get("Time"), zone)
         kickoff = resolved.kickoff_at
         precision: KickoffPrecision = resolved.precision
         inferred_season = season or _season_from_date(day)
