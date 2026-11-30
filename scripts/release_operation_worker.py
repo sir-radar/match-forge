@@ -394,6 +394,12 @@ class Worker:
             self.schedule_retry(progress, "TimeoutExpired")
             self.save(key, progress)
             return
+        if progress["status"] == "FAILED" and "retry_token" not in progress:
+            # A failure recorded before every failure carried a token: issue one so the
+            # owner can retry it from Admin. Nothing reruns until they do.
+            progress["retry_token"] = secrets.token_hex(16)
+            self.save(key, progress)
+            return
         token = progress.get("retry_token")
         if progress["status"] != "FAILED" or not isinstance(token, str):
             return
@@ -445,7 +451,10 @@ class Worker:
             # A timeout under host load is transient: retry with bounded backoff.
             self.schedule_retry(progress, reason)
         else:
-            progress.update(status="FAILED", reason=reason)
+            # Every terminal failure can be retried by the owner after review (Admin
+            # shows Retry only for a token); without one the operation stayed FAILED
+            # for good (V3 R08_ID, 30 November 2026).
+            progress.update(status="FAILED", reason=reason, retry_token=secrets.token_hex(16))
         self.save(key, progress)
 
     def schedule_retry(self, progress: dict[str, Any], reason: str) -> None:
