@@ -310,10 +310,9 @@ def test_schedule_corroborated_soccerway_final_settles_missing_fixture_once(
     )
 
 
-def test_soccerway_retained_final_reports_history_identity_collision(
+def test_soccerway_retained_final_commits_and_holds_history_identity_collision(
     connection: psycopg.Connection[Any], tmp_path: Path
 ) -> None:
-    from football.product.resolution_cases import case_detail, case_page
 
     now = datetime.now(UTC)
     fixtures = _seed(connection, tmp_path, now)
@@ -336,17 +335,31 @@ def test_soccerway_retained_final_reports_history_identity_collision(
 
     recover_soccerway_results(sync, FakeClient(now, rows), limit=8)
 
-    key = f"fixture_discovery:{target}"
-    page = case_page(connection, "fixtures", {"kind": "fixture_discovery", "status": "BLOCKED"})
-    assert key in [item["case_key"] for item in page["items"]]
-    detail = case_detail(connection, tmp_path, key)
-    assert detail["reason"] == "CANONICAL_HISTORY_COLLISION"
-    assert detail["source_snapshot_id"] is not None
-    assert detail["candidate_provider_match_ids"] == [rows[-1][0]]
+    # LC-03: the exact mapping commits the final; only its history admission is held,
+    # once, for identity review of the same-team, same-kickoff twin.
     assert connection.execute(
-        "SELECT status,home_score,away_score FROM football.product_fixtures WHERE fixture_id=%s",
+        """SELECT status,home_score,away_score,
+                  (SELECT count(*) FROM football.product_team_match_history h
+                    WHERE h.fixture_id=f.fixture_id)
+           FROM football.product_fixtures f WHERE fixture_id=%s""",
         (target,),
-    ).fetchone() == ("SCHEDULED", None, None)
+    ).fetchone() == ("FINISHED", rows[-1][4], rows[-1][5], 0)
+    held = connection.execute(
+        """SELECT provider_match_id,existing_fixture_ids,incoming_facts->>'stage'
+           FROM football.fixture_identity_ingestion_conflicts WHERE provider_code='soccerway'"""
+    ).fetchall()
+    assert held == [(rows[-1][0], [collision], "HISTORY_QUALIFICATION")]
+    assert connection.execute(
+        """SELECT disposition FROM football.product_provider_mapping_decisions
+           WHERE provider_code='soccerway' AND provider_match_id=%s
+             AND reason='historical admission held'""",
+        (rows[-1][0],),
+    ).fetchall() == [("REVIEW_REQUIRED",)]
+    # A second pass retries the admission without recording it again.
+    recover_soccerway_results(sync, FakeClient(now, rows), limit=8)
+    assert connection.execute(
+        "SELECT count(*) FROM football.fixture_identity_ingestion_conflicts"
+    ).fetchone() == (1,)
 
 
 @pytest.mark.parametrize("evidence", ["verified", "disputed_team", "wrong_score", "same_feed"])
