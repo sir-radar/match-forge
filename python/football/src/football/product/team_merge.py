@@ -291,9 +291,9 @@ def _season_report(
 _SAME_DATE_ROWS = """
 SELECT h.fixture_id, football.product_competition_root(h.competition_id), h.kickoff_at::date,
        %(survivor)s IN (h.home_team_id, h.away_team_id)
-FROM football.product_eligible_history_at(statement_timestamp()) h
-WHERE %(survivor)s IN (h.home_team_id, h.away_team_id)
-   OR %(absorbed)s IN (h.home_team_id, h.away_team_id)
+FROM football.product_eligible_team_history_at(
+    statement_timestamp(), ARRAY[%(survivor)s, %(absorbed)s]::uuid[]
+) h
 """
 
 
