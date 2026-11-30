@@ -10,10 +10,11 @@
       "environment": "operating",
       "database": "football",
       "migrations": [
-        "20261130103012"
+        "20261130145604"
       ],
       "depends_on": [],
       "issues": [
+        373,
         575
       ]
     }

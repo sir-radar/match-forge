@@ -10,8 +10,8 @@ from tests.integration.test_product_identity_upgrade import _migrate
 from tests.integration.test_public_reports import PREDICTION, seed_report_sources
 from tests.integration.test_team_identity_correction import isolated_database
 
-PREVIOUS = "20261130091501"
-VERSION = "20261130103012"
+PREVIOUS = "20261130145500"
+VERSION = "20261130145604"
 
 
 def test_legacy_settlement_writes_and_retained_evidence_survive_upgrade() -> None:
