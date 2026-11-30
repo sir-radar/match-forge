@@ -375,6 +375,7 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """V3 R08_ID: 3 merges first, then 10, each batch after its own verified backup."""
+    from football.product import team_admission
     from football.product import team_identity_reconciliation as team_identity
 
     from scripts import release_operation_worker as module
@@ -416,9 +417,16 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
 
     monkeypatch.setattr(team_identity, "plan", planned)
     monkeypatch.setattr(team_identity, "run_batch", run_batch)
+    # Provisional admission is settled before every plan.
+    admitted: list[int] = []
+    monkeypatch.setattr(team_admission, "assess_due", lambda db, now: [object()])
+    monkeypatch.setattr(
+        team_admission, "record", lambda db, items: admitted.append(len(items)) or {"deferred": 1}
+    )
     progress: dict[str, Any] = {}
     assert not worker.reconcile_team_identities(operation, progress, state["running"])
     assert not worker.reconcile_team_identities(operation, progress, state["running"])
+    assert admitted == [1, 1] and progress["admission"]["deferred"] == 1
     assert limits == [3, 10] and len(backups) == 2
     assert progress["merged"] == 4 and progress["status"] == "RUNNING"
     assert [batch["backup"] for batch in progress["batches"]] == ["s1", "s2"]
@@ -435,3 +443,30 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     assert not worker.reconcile_team_identities(operation, progress, state["running"])
     assert progress["status"] == "WAITING_FOR_PREREQUISITES"
     assert progress["next_attempt_at"]
+
+
+@pytest.mark.parametrize("handler", ["team-identity-reconciliation@1", "verify-migration-ledger@1"])
+def test_only_a_standing_handler_follows_a_release_that_changed_its_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handler: str
+) -> None:
+    operation = ledger_operation(id="standing", handler=handler)
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    running = {"sha": "b" * 40, "release_id": "r2", "verified": True}
+    executed: list[str] = []
+    monkeypatch.setattr(worker, "compatible", lambda op, activation, live: False)
+    monkeypatch.setattr(worker, "reconcile_disposition", lambda op, activation, progress: False)
+    for name in ("resume_reviewed_operation", "resume_live_job"):
+        monkeypatch.setattr(worker, name, lambda op, progress: None)
+    monkeypatch.setattr(worker, "accept_retry", lambda key, progress: None)
+    monkeypatch.setattr(
+        worker, "execute", lambda op, activation, progress, live: executed.append(live["sha"])
+    )
+    progress: dict[str, Any] = {"status": "BLOCKED", "reason": "earlier release"}
+    worker.run_operation(operation, state["operation_activation"]["standing"], progress, running)
+    if operations.HANDLERS[handler].follows_release:
+        assert executed == ["b" * 40] and progress["following_sha"] == "b" * 40
+        assert [entry["sha"] for entry in progress["followed_releases"]] == ["b" * 40]
+    else:
+        assert executed == [] and progress["status"] == "BLOCKED"
+        assert "changed this handler" in progress["reason"]

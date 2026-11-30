@@ -1212,6 +1212,13 @@
       "kind": "derived",
       "writer": "matchforge_worker"
     },
+    "team_identity_admissions": {
+      "direct_writes": false,
+      "domain": "identity",
+      "kind": "identity_decision",
+      "routine_writes": true,
+      "writer": "routine"
+    },
     "team_observations": {
       "domain": "evidence",
       "kind": "evidence",

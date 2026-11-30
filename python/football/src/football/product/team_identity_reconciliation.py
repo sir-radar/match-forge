@@ -29,7 +29,7 @@ from uuid import UUID
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
-from football.product import team_merge
+from football.product import team_admission, team_merge
 from football.product.domain import normalize_team_name, stable_id
 from football.product.schedule_corroboration import PAIR_WINDOW, category
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
@@ -168,9 +168,12 @@ WHERE s.state = 'CONTRADICTED' AND d.reason = %s
 
 
 def discover(
-    connection: Connection[Any], census: dict[str, Any] | None = None
+    connection: Connection[Any],
+    census: dict[str, Any] | None = None,
+    proposed: Iterable[tuple[UUID, UUID]] = (),
 ) -> dict[tuple[UUID, UUID], int]:
-    """Candidate pairs: duplicates behind open contradictions, plus census candidates.
+    """Candidate pairs: duplicates behind open contradictions, census candidates and
+    crosswalks proposed by provisional team admission.
 
     The value is the number of contradicted natives the pair explains.
     """
@@ -184,6 +187,8 @@ def discover(
     pairs = {pair: len(found) for pair, found in natives.items()}
     for candidate in (census or {}).get("candidates", []):
         left, right = map(UUID, candidate["teams"])
+        pairs.setdefault(team_merge._team_pair(left, right), 0)
+    for left, right in proposed:
         pairs.setdefault(team_merge._team_pair(left, right), 0)
     return pairs
 
@@ -351,7 +356,15 @@ def _tiebreak(connection: Connection[Any], teams: Sequence[UUID]) -> UUID | None
 
 
 def _survivor(connection: Connection[Any], teams: Sequence[UUID]) -> tuple[UUID | None, list[str]]:
-    """Survivor checks name the same ID or abstain; all abstaining uses the tie-break."""
+    """Survivor checks name the same ID or abstain; all abstaining uses the tie-break.
+
+    A provisionally admitted team never survives a CONFIRMED one
+    (AUTHORIZE_PROVISIONAL_TEAM_ADMISSION_V1): the canonical team already exists.
+    """
+    admission = team_admission.states(connection, teams)
+    confirmed = [team for team in teams if admission[team] == "CONFIRMED"]
+    if len(confirmed) == 1 and len(teams) > 1:
+        return confirmed[0], []
     votes: list[UUID] = []
     upcoming = {team: _upcoming_verified(connection, team) for team in teams}
     holders = [team for team, count in upcoming.items() if count]
@@ -377,9 +390,13 @@ def _survivor(connection: Connection[Any], teams: Sequence[UUID]) -> tuple[UUID 
         votes.append(with_feeds[0])
     if not votes:
         chosen = _tiebreak(connection, teams)
-        return (chosen, []) if chosen else (None, ["SURVIVOR_TIE"])
+        if chosen is None:
+            return None, ["SURVIVOR_TIE"]
+        votes.append(chosen)
     if len(set(votes)) > 1:
         return None, ["SURVIVOR_CHECKS_DISAGREE"]
+    if confirmed and votes[0] not in confirmed:
+        return None, ["PROVISIONAL_SURVIVOR"]
     return votes[0], []
 
 
@@ -734,7 +751,7 @@ def evaluate(
 def plan(connection: Connection[Any]) -> dict[str, Any]:
     """Read-only plan: every candidate pair, its contract and its outcome."""
     census = team_merge.census(connection, MIN_SHARED_MATCHES)
-    pairs = discover(connection, census)
+    pairs = discover(connection, census, team_admission.proposals(connection))
     evaluations = evaluate(connection, pairs, census)
     counts = Counter((item.contract or "NONE", item.status) for item in evaluations)
     reasons = Counter(reason.split(":")[0] for item in evaluations for reason in set(item.reasons))

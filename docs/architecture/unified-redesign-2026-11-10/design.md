@@ -180,11 +180,16 @@ its first population.
   Nothing checks whether that club already exists. The 6-hourly reconciliation
   detects and settles the duplicates this creates.
 
-  Prevention is the next stage. A new native team is admitted provisionally,
-  and becomes a crosswalk to the existing canonical team once the schedule
-  corroboration contract (`schedule_corroborated_crosswalk_v1`, today used for
-  Soccerway) aligns it. A new canonical team is minted only when no team aligns.
-  Category, country and competition boundaries still apply.
+  **Prevention** (`AUTHORIZE_PROVISIONAL_TEAM_ADMISSION_V1`,
+  `TeamProvisionalAdmissionV1`). A trigger on `football.product_teams` records
+  every new team `PROVISIONAL` in `football.team_identity_admissions`, whichever
+  pathway inserted it. Before each plan the reconciliation runs the admission
+  resolver ([team_admission.py](../../../python/football/src/football/product/team_admission.py)):
+  a team whose provider schedule aligns with one `CONFIRMED` team under
+  `schedule_corroborated_crosswalk_v1` becomes a candidate pair and is merged
+  into it (the provisional team never survives); a team that meets no canonical
+  team is confirmed after seven days. Category, country and competition
+  boundaries still apply.
 - **Propagation.** Corrections go through the existing writers. These emit the
   fixture effects, work events and dependent-generation edges that R05 and R06
   already reconcile, so downstream consumers refresh without recomputing
