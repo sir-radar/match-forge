@@ -225,6 +225,13 @@
       "kind": "identity_decision",
       "writer": "matchforge_worker"
     },
+    "competition_identity_redirects": {
+      "direct_writes": false,
+      "domain": "identity",
+      "kind": "identity_decision",
+      "routine_writes": true,
+      "writer": "routine"
+    },
     "competition_observations": {
       "domain": "evidence",
       "kind": "evidence",

@@ -17,7 +17,7 @@ from typing import Any
 from uuid import UUID
 
 import psycopg
-from football.product import result_review, team_admission
+from football.product import competition_redirects, result_review, team_admission
 from football.product import team_identity_reconciliation as team_identity
 from football.product.external_prediction_matching import POLICY_VERSION
 from football.product.external_prediction_recovery import (
@@ -49,6 +49,7 @@ from scripts.release_agent import (
 from scripts.release_risk import migration_blobs
 from scripts.reviewed_fixture_kickoffs import correct_kickoffs, preview_kickoffs, verify_kickoff
 
+TEAM_BATCH_BUDGET = timedelta(minutes=30)
 TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03", "57014", "57P01", "57P03"}
 V4_POLICY = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
 # How often an operation waiting for another executor of its ledger rechecks.
@@ -731,6 +732,13 @@ class Worker:
         # which the plan below then evaluates as ordinary candidate pairs.
         with self.connect(read_only=False) as db:
             db.execute("SET statement_timeout = '45min'")
+            # Duplicate competition IDs first (COMP-01): the team gates compare
+            # competitions by root.
+            redirects = competition_redirects.plan(db)
+            progress["competition_redirects"] = {
+                "recorded": competition_redirects.record(db, redirects),
+                "at": iso(self.now()),
+            }
             assessed = team_admission.assess_due(db, self.now())
             progress["admission"] = team_admission.record(db, assessed) | {
                 "assessed": len(assessed),
@@ -759,7 +767,10 @@ class Worker:
             )
             self.save(key, progress)
             return False
-        limit = 3 if not progress.get("merged") else 10
+        # The first batch proves the path on 3 merges; later batches take every
+        # eligible unit within a time budget (RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1:
+        # no artificial batch cap). A failed check still reverses and stops.
+        limit = 3 if not progress.get("merged") else len(eligible)
         self.backup(key, identity, progress)
         self.require_reviewed_target(running, operation)
         with self.connect(read_only=False) as db:
@@ -767,7 +778,7 @@ class Worker:
             db.execute("SET lock_timeout = '30s'")
             if operating_identity(db) != identity:
                 raise Block("The operating database changed after the team identity plan.")
-            result = team_identity.run_batch(db, eligible, limit)
+            result = team_identity.run_batch(db, eligible, limit, TEAM_BATCH_BUDGET)
             db.commit()
         applied = [row for row in result["applied"] if row["apply"].get("applied")]
         progress["merged"] = (

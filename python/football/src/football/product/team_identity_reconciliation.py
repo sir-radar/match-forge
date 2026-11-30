@@ -29,7 +29,7 @@ from uuid import UUID
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
-from football.product import team_admission, team_merge
+from football.product import competition_redirects, team_admission, team_merge
 from football.product.domain import normalize_team_name, stable_id
 from football.product.schedule_corroboration import PAIR_WINDOW, category
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
@@ -190,6 +190,16 @@ def discover(
         pairs.setdefault(team_merge._team_pair(left, right), 0)
     for left, right in proposed:
         pairs.setdefault(team_merge._team_pair(left, right), 0)
+    names: dict[UUID, str] | None = None
+    found = connection.execute(
+        _RESOLUTION_PAIRS, {"window": int(PAIR_WINDOW.total_seconds())}
+    ).fetchall()
+    if found:
+        names = _names(connection, {team for row in found for team in row})
+    for left, right in found:
+        # Category markers still separate women's, youth and reserve sides.
+        if names is not None and category(names.get(left, "")) == category(names.get(right, "")):
+            pairs.setdefault(team_merge._team_pair(left, right), 0)
     return pairs
 
 
@@ -237,12 +247,47 @@ WHERE r.active AND r.resolution_status='IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'
   AND (f.home_team_id = ANY(%(teams)s) OR f.away_team_id = ANY(%(teams)s))
   AND EXISTS (
       SELECT 1 FROM football.product_fixtures g
-      WHERE g.fixture_id<>f.fixture_id AND g.competition_id=f.competition_id
+      WHERE g.fixture_id<>f.fixture_id
+        AND football.product_competition_root(g.competition_id)
+            = football.product_competition_root(f.competition_id)
         AND g.kickoff_at=f.kickoff_at
-        AND ((g.away_team_id=f.away_team_id AND g.home_team_id<>f.home_team_id
+        -- RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1: the opponent is the same club when
+        -- both copies resolve to one merge root (an opponent duplicate already merged).
+        AND ((football.product_team_merge_at(g.away_team_id, statement_timestamp())
+                  = football.product_team_merge_at(f.away_team_id, statement_timestamp())
+              AND g.home_team_id<>f.home_team_id
               AND g.home_team_id = ANY(%(teams)s) AND f.home_team_id = ANY(%(teams)s))
-          OR (g.home_team_id=f.home_team_id AND g.away_team_id<>f.away_team_id
+          OR (football.product_team_merge_at(g.home_team_id, statement_timestamp())
+                  = football.product_team_merge_at(f.home_team_id, statement_timestamp())
+              AND g.away_team_id<>f.away_team_id
               AND g.away_team_id = ANY(%(teams)s) AND f.away_team_id = ANY(%(teams)s))))
+"""
+
+# RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1: an active fixture duplicate resolution
+# already decided two fixtures are one match. When the copies share competition,
+# kickoff and one side's club, the teams on the other side are copies of one club:
+# a candidate pair (the gates still decide). This surfaces an ID of the club that
+# no contradiction or census names, so its group forms whole.
+_RESOLUTION_PAIRS = """
+SELECT DISTINCT
+       CASE WHEN m.home_team_id<>p.home_team_id THEN m.home_team_id ELSE m.away_team_id END,
+       CASE WHEN m.home_team_id<>p.home_team_id THEN p.home_team_id ELSE p.away_team_id END
+FROM football.fixture_identity_resolutions r
+JOIN football.product_fixtures m ON m.fixture_id=r.member_fixture_id
+JOIN football.product_fixtures p ON p.fixture_id=r.representative_fixture_id
+WHERE r.active AND r.resolution_status='DUPLICATE_RESOLVED'
+  AND r.member_fixture_id<>r.representative_fixture_id
+  AND football.product_competition_root(m.competition_id)
+      = football.product_competition_root(p.competition_id)
+  AND abs(extract(epoch FROM m.kickoff_at-p.kickoff_at)) <= %(window)s
+  AND ((football.product_team_merge_at(m.away_team_id, statement_timestamp())
+            = football.product_team_merge_at(p.away_team_id, statement_timestamp())
+        AND football.product_team_merge_at(m.home_team_id, statement_timestamp())
+            <> football.product_team_merge_at(p.home_team_id, statement_timestamp()))
+    OR (football.product_team_merge_at(m.home_team_id, statement_timestamp())
+            = football.product_team_merge_at(p.home_team_id, statement_timestamp())
+        AND football.product_team_merge_at(m.away_team_id, statement_timestamp())
+            <> football.product_team_merge_at(p.away_team_id, statement_timestamp())))
 """
 
 
@@ -751,7 +796,11 @@ def evaluate(
 def plan(connection: Connection[Any]) -> dict[str, Any]:
     """Read-only plan: every candidate pair, its contract and its outcome."""
     census = team_merge.census(connection, MIN_SHARED_MATCHES)
-    pairs = discover(connection, census, team_admission.proposals(connection))
+    proposed = [
+        *team_admission.proposals(connection),
+        *competition_redirects.team_pairs(connection),
+    ]
+    pairs = discover(connection, census, proposed)
     evaluations = evaluate(connection, pairs, census)
     counts = Counter((item.contract or "NONE", item.status) for item in evaluations)
     reasons = Counter(reason.split(":")[0] for item in evaluations for reason in set(item.reasons))
@@ -1006,14 +1055,22 @@ def _apply_unit(connection: Connection[Any], unit: list[PairEvaluation]) -> list
 
 
 def run_batch(
-    connection: Connection[Any], evaluations: list[PairEvaluation], limit: int
+    connection: Connection[Any],
+    evaluations: list[PairEvaluation],
+    limit: int,
+    budget: timedelta | None = None,
 ) -> dict[str, Any]:
     """Apply up to ``limit`` merges; a group is never split. A failed check reverses
     every merge of that unit and stops."""
     applied: list[dict[str, Any]] = []
     count = 0
+    started = datetime.now(UTC)
     for unit in _units(evaluations):
         if count and count + len(unit) > limit:
+            break
+        # A time budget keeps one batch, and the time since its backup, bounded;
+        # the next batch takes a fresh backup and continues.
+        if count and budget is not None and datetime.now(UTC) - started > budget:
             break
         before = snapshot(connection)
         results = _apply_unit(connection, unit)
