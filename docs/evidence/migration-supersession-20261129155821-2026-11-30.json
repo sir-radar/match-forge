@@ -1,0 +1,45 @@
+{
+  "contract": "MatchForgeMigrationSupersessionV1",
+  "recorded_at": "2026-11-30T05:20:00Z",
+  "authority": "Owner authorization, 30 November 2026: Option 1, governed Goose ledger supersession route (Claude Code session, V3 #575)",
+  "superseded": 20261129155821,
+  "superseded_by": 20261130041139,
+  "incident": {
+    "release": "r20261130T005358-028f3395",
+    "api_down_from": "2026-11-30T01:29:59Z",
+    "api_restored_at": "2026-11-30T02:18:44Z",
+    "downtime_minutes": 49,
+    "cause": "The history update fired record_product_history_change once per row (28,462 rows), each running the full history-decision query; enqueue_external_fixture_change also queried external_prediction_effective once per changed product fixture. The statement was cancelled with owner approval and rolled back; no data changed.",
+    "earlier_failure": "r20261129T180836-af2189b7 failed on the same migration because observe_work_lock could not read backend_start under role=matchforge_owner (fixed by pg_read_all_stats grant and 20261129203735)."
+  },
+  "procedure": [
+    "Verify the operating ledger head is 20261129155700, 20261129155821 is absent and no matchforge_migrate session is active (the script refuses otherwise).",
+    "INSERT INTO public.goose_db_version (version_id, is_applied) VALUES (20261129155821, true) as the bootstrap role, in one transaction.",
+    "Reversal: DELETE FROM public.goose_db_version WHERE version_id = 20261129155821 (before 20261130041139 applies).",
+    "The release that applies 20261130041139 takes its own VERIFIED_RESTORE release point before any writer stops."
+  ],
+  "recovery_point_before_supersession": "45e6a11c01012f021d938a5eda0a6084048728a1ccb1ac6edc2370de6101a6f2 (release point of 2026-11-30T01:29Z, restore-verified three times in isolated containers for this benchmark)",
+  "idempotency": "20261130041139 skips every fixture whose history-decision lineage already holds a decision at the kickoff it would be read from, so a database where 20261129155821 itself ran is not shifted twice (tests/integration/test_migration_20261130041139.py).",
+  "benchmark": {
+    "source": "Isolated, network-less restores of release point 45e6a11c (17 GB, ANALYZEd), bulk-load server settings, synchronous_commit on",
+    "original_path_observed_seconds": 2925,
+    "original_path_estimate": "over 3 hours (cancelled)",
+    "first_set_based_replacement_seconds": 559,
+    "with_statement_external_fixture_trigger_seconds": 204.5,
+    "final_seconds": {
+      "20261129203735": 0.1,
+      "20261130032019": 0.2,
+      "20261130041138": 0.1,
+      "20261130041139": 62.1,
+      "total": 62.7
+    },
+    "budget": "300 s with a safety factor of 2 (release-agent migration rehearsal gate)"
+  },
+  "expected_operating_effects": {
+    "history_kickoffs_corrected": 28462,
+    "product_fixture_kickoffs_corrected": 25977,
+    "history_decisions_appended": 28462,
+    "fixture_effects_journaled": 25977,
+    "same_event_queue_rows": 25984
+  }
+}
