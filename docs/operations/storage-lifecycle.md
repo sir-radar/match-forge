@@ -112,6 +112,24 @@ registrations. Real read-model changes still write, and invalid values still fac
 their normal constraints. No existing row is rewritten and no vacuum, repack,
 table rewrite or bloat maintenance runs.
 
+Read reports follow the same rule. The `skip_unchanged_read_report` trigger does
+not store a report when the newest report for the same kind, scope and horizon
+already has the same source fingerprint and record bytes. Before this trigger,
+running the projection again under a new code commit stored an identical copy and
+a new `READ_MODEL_PROJECTION` work item. The scheduled `PUBLIC_REPORTS` job removes
+those copies with `football.retire_redundant_read_reports_step`, one batch of 5,000
+examined reports per run, resuming from a cursor in `read_report_retirement_state`
+and resting for a day after each full pass. This runs under the
+[data-integrity authorization](../evidence/owner-decision-data-integrity-programme-2026-11-29.json).
+Each batch is bounded and idempotent. It deletes a report only
+when an identical newer report exists in both reader orders. It keeps the first
+identical `COMPARISON` report and every report listed in
+`read_report_retention_holds`, which holds the reports that tracked evidence cites.
+It also deletes the copy's work item, after adding that item's attempt counters to
+`work_attempt_metric_rollups` so that `work_metrics` totals stay the same. Outside
+the retirement routine, reports and work items cannot be deleted. Plain `DELETE` marks the
+space as reusable but does not shrink the files.
+
 `/admin/storage` follows the existing Backup Admin layout and Tailwind tokens.
 It shows capacity, accounting by subsystem, protected resources, blockers, alerts,
 history, archive savings, manifest identity and review receipts. Archive receipts

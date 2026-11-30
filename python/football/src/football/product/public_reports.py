@@ -187,7 +187,22 @@ def _publish(
                     "SELECT record_bytes FROM football.product_read_reports WHERE input_sha256=%s",
                     (request.input_hash,),
                 ).fetchone()
-                if row is None or bytes(row[0]) != payload:
+                if row is None:
+                    # A concurrent writer stored the same bytes first; the insert trigger
+                    # skipped this identical copy.
+                    row = cursor.execute(
+                        "SELECT football.read_report_unchanged(%s,%s,%s,%s,%s)",
+                        (
+                            inputs["report_kind"],
+                            inputs["scope_id"],
+                            inputs["horizon"],
+                            inputs["source_fingerprint"],
+                            result_hash,
+                        ),
+                    ).fetchone()
+                    if row is None or not row[0]:
+                        raise ValueError("public read report conflict")
+                elif bytes(row[0]) != payload:
                     raise ValueError("public read report conflict")
         return "published"
     except WorkLeaseLost:
@@ -266,16 +281,28 @@ def _run_scope(
     dependency: str,
 ) -> str:
     snapshot = _snapshot(connection, kind, scope, horizon)
-    if kind == "COMPARISON":
-        with connection.transaction():
-            existing = connection.execute(
-                """SELECT 1 FROM football.product_read_reports
-                WHERE report_kind=%s AND scope_id=%s AND horizon=%s AND source_fingerprint=%s
-                LIMIT 1""",
-                (kind, scope, horizon, snapshot["source_fingerprint"]),
-            ).fetchone()
-        if existing is not None:
-            return "busy_or_complete"
+    fingerprint = snapshot["source_fingerprint"]
+    record_sha256 = sha256_bytes(canonical_json_bytes(snapshot["report"]))
+    with connection.transaction():
+        # An unchanged report under a new code commit is not projected again: the
+        # newest stored report already serves these bytes. A comparison is
+        # published once per source fingerprint.
+        existing = connection.execute(
+            """SELECT football.read_report_unchanged(
+                %(kind)s,%(scope)s,%(horizon)s,%(fingerprint)s,%(record)s)
+            OR (%(kind)s='COMPARISON' AND EXISTS (SELECT 1 FROM football.product_read_reports
+                WHERE report_kind=%(kind)s AND scope_id=%(scope)s AND horizon=%(horizon)s
+                  AND source_fingerprint=%(fingerprint)s))""",
+            {
+                "kind": kind,
+                "scope": scope,
+                "horizon": horizon,
+                "fingerprint": fingerprint,
+                "record": record_sha256,
+            },
+        ).fetchone()
+    if existing is not None and existing[0]:
+        return "busy_or_complete"
     inputs = {
         "report_kind": kind,
         "scope_id": str(scope),
@@ -524,6 +551,9 @@ def run_pending_public_reports(
     result = _refresh_selected(
         connection, selected, lease_duration, code_commit_sha, dependency_lock_sha256
     )
+    result["read_report_retirement"] = _retire_redundant_reports(connection)
+    if "error" in result["read_report_retirement"]:
+        result["status"] = "COMPLETED_WITH_ERRORS"
     if integrity is not None:
         result["integrity"] = integrity
     result["selected"] += context["selected"]
@@ -534,6 +564,23 @@ def run_pending_public_reports(
     if context["status"] != "COMPLETED":
         result["status"] = "COMPLETED_WITH_ERRORS"
     return result
+
+
+READ_REPORT_RETIREMENT_BATCH = 5000
+
+
+def _retire_redundant_reports(connection: Connection[Any]) -> dict[str, Any]:
+    """Advance the resumable retirement of redundant report copies by one bounded batch."""
+    try:
+        with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
+            row = cursor.execute(
+                "SELECT * FROM football.retire_redundant_read_reports_step(%s)",
+                (READ_REPORT_RETIREMENT_BATCH,),
+            ).fetchone()
+    except Error as error:
+        return {"error": str(error)[:500]}
+    assert row is not None
+    return dict(row)
 
 
 def _refresh_selected(

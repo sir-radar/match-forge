@@ -425,6 +425,8 @@ func (runner *CommandSyncRunner) PendingPublicReports(ctx context.Context) (bool
 		WHERE generation > completed_generation AND retry_at <= clock_timestamp()
 	) OR EXISTS (SELECT 1 FROM football.product_report_refresh_work
 		WHERE generation > completed_generation AND retry_at <= clock_timestamp()
+	) OR EXISTS (SELECT 1 FROM football.read_report_retirement_state
+		WHERE pass_completed_at IS NULL OR pass_completed_at <= clock_timestamp() - interval '1 day'
 	)`).Scan(&pending)
 	return pending, err
 }

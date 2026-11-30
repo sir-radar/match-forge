@@ -156,3 +156,5 @@ critical tests/integration/test_migration_20261130041138.py
 identity tests/integration/test_v3_team_group_merge.py
 critical tests/integration/test_migration_20261130063320.py
 critical tests/integration/test_migration_20261130063942.py
+critical tests/integration/test_migration_20261130064337.py
+critical tests/integration/test_read_report_retirement.py
