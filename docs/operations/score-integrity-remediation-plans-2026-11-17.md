@@ -345,6 +345,15 @@ On 30 November 2026 the owner authorized further rules for the pairs still held
     observations with its teams as native IDs, align with the root's fixtures.
     The aligned one-to-one team pairs become team identity candidates, which
     settles leagues where both clubs of every match were duplicated.
+  The standing reconciliation then moves each redirected copy's product fixtures
+  and history rows to the root in journaled batches of 200
+  (`football.rehome_competition_batch`), reassesses each moved fixture with the
+  scoped same-event resolver, and retires a copy left with no product rows: it
+  stays for lineage and provider mappings and leaves the public competition list.
+  Canonical `football.matches` keep the competition they were recorded under. A
+  fixture waiting in the same-event queue moves in a later batch, and every move
+  is reversible (`football.reverse_competition_rehoming`, required before a
+  redirect can be reversed).
 
 ### Owner decisions
 
