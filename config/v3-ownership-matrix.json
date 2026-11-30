@@ -225,6 +225,13 @@
       "kind": "identity_decision",
       "writer": "matchforge_worker"
     },
+    "competition_fixture_moves": {
+      "direct_writes": false,
+      "domain": "identity",
+      "kind": "identity_decision",
+      "routine_writes": true,
+      "writer": "routine"
+    },
     "competition_identity_redirects": {
       "direct_writes": false,
       "domain": "identity",
@@ -241,6 +248,13 @@
       "domain": "identity",
       "kind": "identity_decision",
       "writer": "matchforge_worker"
+    },
+    "competition_retirements": {
+      "direct_writes": false,
+      "domain": "identity",
+      "kind": "identity_decision",
+      "routine_writes": true,
+      "writer": "routine"
     },
     "competitions": {
       "domain": "core",

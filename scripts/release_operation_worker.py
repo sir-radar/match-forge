@@ -17,7 +17,12 @@ from typing import Any
 from uuid import UUID
 
 import psycopg
-from football.product import competition_redirects, result_review, team_admission
+from football.product import (
+    competition_redirects,
+    competition_rehoming,
+    result_review,
+    team_admission,
+)
 from football.product import team_identity_reconciliation as team_identity
 from football.product.external_prediction_matching import POLICY_VERSION
 from football.product.external_prediction_recovery import (
@@ -50,6 +55,7 @@ from scripts.release_risk import migration_blobs
 from scripts.reviewed_fixture_kickoffs import correct_kickoffs, preview_kickoffs, verify_kickoff
 
 TEAM_BATCH_BUDGET = timedelta(minutes=30)
+REHOMING_BUDGET = timedelta(minutes=15)
 TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03", "57014", "57P01", "57P03"}
 V4_POLICY = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
 # How often an operation waiting for another executor of its ledger rechecks.
@@ -807,6 +813,22 @@ class Worker:
                 "recorded": competition_redirects.record(db, redirects),
                 "at": iso(self.now()),
             }
+            # Then move redirected copies' fixtures to their root and retire the
+            # copies (COMP-01), in committed batches inside a bounded share of the
+            # worker's time, so the plan below already sees one competition.
+            # A failed move is recorded and retried next cycle; it never stalls the
+            # team plan (each committed batch stays moved).
+            left = self.timeout - (time.monotonic() - self.started) - 2400
+            try:
+                progress["competition_rehoming"] = competition_rehoming.run(
+                    db, min(REHOMING_BUDGET, timedelta(seconds=max(left, 60)))
+                ) | {"at": iso(self.now())}
+            except psycopg.Error as error:
+                db.rollback()
+                progress["competition_rehoming"] = {
+                    "error": f"{type(error).__name__}: {error}"[:500],
+                    "at": iso(self.now()),
+                }
             # Then provisional admission: confirm new clubs and propose crosswalks,
             # which the plan evaluates as ordinary candidate pairs.
             assessed = team_admission.assess_due(db, self.now())

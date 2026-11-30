@@ -375,7 +375,7 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """V3 R08_ID: 3 merges first, then 10, each batch after its own verified backup."""
-    from football.product import competition_redirects, team_admission
+    from football.product import competition_redirects, competition_rehoming, team_admission
     from football.product import team_identity_reconciliation as team_identity
 
     from scripts import release_operation_worker as module
@@ -421,6 +421,7 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     admitted: list[int] = []
     monkeypatch.setattr(team_admission, "assess_due", lambda db, now: [object()])
     monkeypatch.setattr(competition_redirects, "plan", lambda db: [])
+    monkeypatch.setattr(competition_rehoming, "run", lambda db, budget: {"fixtures": 0})
     monkeypatch.setattr(competition_redirects, "record", lambda db, items: len(items))
     monkeypatch.setattr(
         team_admission, "record", lambda db, items: admitted.append(len(items)) or {"deferred": 1}
