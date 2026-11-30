@@ -95,7 +95,10 @@ def test_group_merges_every_member_into_one_survivor_atomically(
     assert {member.survivor for member in members} == {HISTORICAL}
     assert all(member.eligible for member in members), [m.reasons for m in members]
 
-    result = reconciliation.run_batch(connection, members, 3)
+    # The worker applies the plan as saved between its phases.
+    restored = [reconciliation.PairEvaluation.from_record(m.record()) for m in members]
+    assert [r.record() for r in restored] == [m.record() for m in members]
+    result = reconciliation.run_batch(connection, restored, 3)
 
     assert result["stopped"] is None
     assert [row["apply"]["status"] for row in result["applied"]] == ["APPLIED", "APPLIED"]

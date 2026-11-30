@@ -139,8 +139,30 @@ class PairEvaluation:
             "evidence_sha256": self.evidence_sha256,
             "contradicted_natives": self.natives,
             "group": self.group,
+            "group_teams": [str(team) for team in self.group_teams],
             "superseded_quarantines": sorted(self.superseded),
         }
+
+    @classmethod
+    def from_record(cls, record: dict[str, Any]) -> PairEvaluation:
+        """A planned evaluation restored from its record. Applying it rebuilds and
+        compares the evidence under the identity fence, so a stale plan is refused,
+        never applied."""
+        teams = tuple(UUID(team) for team in record["teams"])
+        assert len(teams) == 2
+        return cls(
+            (teams[0], teams[1]),
+            contract=record["contract"],
+            status=record["status"],
+            reasons=list(record["reasons"]),
+            survivor=UUID(record["survivor_team_id"]) if record["survivor_team_id"] else None,
+            absorbed=UUID(record["absorbed_team_id"]) if record["absorbed_team_id"] else None,
+            evidence_sha256=record["evidence_sha256"],
+            natives=record["contradicted_natives"],
+            superseded=frozenset(record.get("superseded_quarantines", [])),
+            group=record["group"],
+            group_teams=tuple(UUID(team) for team in record.get("group_teams", [])),
+        )
 
 
 # Duplicate pairs behind open team-mapping contradictions: the provider team ID

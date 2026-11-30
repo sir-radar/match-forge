@@ -122,6 +122,9 @@ class Worker:
         self.environment = environment
         self.directory = agent.config.state_dir
         self.now = agent.clock
+        # run_operation_worker.sh stops a worker after MATCHFORGE_WORKER_TIMEOUT.
+        self.started = time.monotonic()
+        self.timeout = float(os.environ.get("MATCHFORGE_WORKER_TIMEOUT", "3600"))
 
     def save(self, key: str, progress: dict[str, Any]) -> None:
         directory = self.directory / "operation-status"
@@ -725,60 +728,39 @@ class Worker:
         """V3 R08_ID: plan, back up, merge one policy batch, verify; then re-evaluate.
 
         The operation stays open as standing reconciliation: with nothing eligible it
-        waits and re-plans, so later identity conflicts are settled the same way.
+        waits and re-plans, so later identity conflicts are settled the same way. A
+        cycle runs in three saved phases (plan, backup, batch), each well inside the
+        worker's time limit, so a stopped worker resumes at the next phase instead of
+        losing the whole cycle.
         """
         key = operation["id"]
-        # Provisional team admission first: confirm new clubs and propose crosswalks,
-        # which the plan below then evaluates as ordinary candidate pairs.
-        with self.connect(read_only=False) as db:
-            db.execute("SET statement_timeout = '45min'")
-            # Duplicate competition IDs first (COMP-01): the team gates compare
-            # competitions by root.
-            redirects = competition_redirects.plan(db)
-            progress["competition_redirects"] = {
-                "recorded": competition_redirects.record(db, redirects),
-                "at": iso(self.now()),
-            }
-            assessed = team_admission.assess_due(db, self.now())
-            progress["admission"] = team_admission.record(db, assessed) | {
-                "assessed": len(assessed),
-                "at": iso(self.now()),
-            }
-            db.commit()
-        with self.connect() as db:
-            db.execute("SET statement_timeout = '45min'")
-            identity = operating_identity(db)
-            planned = team_identity.plan(db)
-        evaluations = planned.pop("evaluations")
-        eligible = [item for item in evaluations if item.eligible]
         directory = self.directory / "operation-evidence" / key
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_private(
-            directory / "team-identity-plan.json",
-            planned | {"evaluations": [item.record() for item in evaluations]},
-        )
-        progress["plan"] = {k: planned[k] for k in ("planned_at", "pairs", "eligible", "counts")}
-        if not eligible:
-            progress.update(
-                status="WAITING_FOR_PREREQUISITES",
-                reason=f"No eligible team pair; {planned['pairs']} held with their reasons "
-                "(team-identity-plan.json). Re-evaluates as evidence arrives.",
-                next_attempt_at=iso(self.now() + timedelta(hours=6)),
-            )
-            self.save(key, progress)
+        cycle = progress.get("team_cycle") or {}
+        if cycle.get("serving_sha") != running["sha"] or not cycle.get("eligible"):
+            return self.plan_team_identities(key, directory, progress, running)
+        if not progress.get("backup_evidence"):
+            self.backup(key, cycle["identity"], progress)
             return False
-        # The first batch proves the path on 3 merges; later batches take every
-        # eligible unit within a time budget (RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1:
-        # no artificial batch cap). A failed check still reverses and stops.
-        limit = 3 if not progress.get("merged") else len(eligible)
-        self.backup(key, identity, progress)
         self.require_reviewed_target(running, operation)
+        records = json.loads((directory / "team-identity-plan.json").read_text())["evaluations"]
+        eligible = [
+            team_identity.PairEvaluation.from_record(record)
+            for record in records
+            if record["status"] == "ELIGIBLE"
+        ]
+        # The first batch proves the path on 3 merges; later batches take every
+        # eligible unit within the time left to this worker (RESOLVE_REMAINING_TEAM_
+        # IDENTITY_HOLDS_V1: no artificial batch cap). A failed check still reverses.
+        limit = 3 if not progress.get("merged") else len(eligible)
+        left = self.timeout - (time.monotonic() - self.started) - 600
+        budget = min(TEAM_BATCH_BUDGET, timedelta(seconds=max(left, 60)))
         with self.connect(read_only=False) as db:
             db.execute("SET statement_timeout = '45min'")
             db.execute("SET lock_timeout = '30s'")
-            if operating_identity(db) != identity:
+            if operating_identity(db) != cycle["identity"]:
                 raise Block("The operating database changed after the team identity plan.")
-            result = team_identity.run_batch(db, eligible, limit, TEAM_BATCH_BUDGET)
+            result = team_identity.run_batch(db, eligible, limit, budget)
             db.commit()
         applied = [row for row in result["applied"] if row["apply"].get("applied")]
         progress["merged"] = (
@@ -792,20 +774,78 @@ class Worker:
                 "at": iso(self.now()),
                 "backup": (progress.get("backup_evidence") or {}).get("snapshot_id"),
                 "applied": len(applied),
+                "refused": sum(1 for row in result["applied"] if not row["apply"].get("applied")),
                 "closed_contradictions": sum(
                     row.get("closed_contradictions", 0) for row in applied
                 ),
             }
         )
         write_private(directory / f"team-identity-batch-{len(batches)}.json", result)
-        # The next batch needs a release backup captured after this batch's decisions.
+        # The next batch needs a fresh plan and a backup captured after these decisions.
         progress.pop("backup_evidence", None)
+        progress.pop("team_cycle", None)
         if result["stopped"]:
             raise Block(
                 f"{result['stopped']}. The merge was reversed; the worker stays stopped "
                 "until the recorded failure is reviewed."
             )
         progress.update(status="RUNNING", reason=f"Merged {progress['merged']} team pairs so far.")
+        self.save(key, progress)
+        return False
+
+    def plan_team_identities(
+        self, key: str, directory: Path, progress: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        """Phase 1: competition redirects, provisional admission and the read-only plan."""
+        progress.pop("backup_evidence", None)
+        with self.connect(read_only=False) as db:
+            db.execute("SET statement_timeout = '45min'")
+            # Duplicate competition IDs first (COMP-01): the team gates compare
+            # competitions by root.
+            redirects = competition_redirects.plan(db)
+            progress["competition_redirects"] = {
+                "recorded": competition_redirects.record(db, redirects),
+                "at": iso(self.now()),
+            }
+            # Then provisional admission: confirm new clubs and propose crosswalks,
+            # which the plan evaluates as ordinary candidate pairs.
+            assessed = team_admission.assess_due(db, self.now())
+            progress["admission"] = team_admission.record(db, assessed) | {
+                "assessed": len(assessed),
+                "at": iso(self.now()),
+            }
+            db.commit()
+        self.save(key, progress)
+        with self.connect() as db:
+            db.execute("SET statement_timeout = '45min'")
+            identity = operating_identity(db)
+            planned = team_identity.plan(db)
+        evaluations = planned.pop("evaluations")
+        write_private(
+            directory / "team-identity-plan.json",
+            planned | {"evaluations": [item.record() for item in evaluations]},
+        )
+        progress["plan"] = {k: planned[k] for k in ("planned_at", "pairs", "eligible", "counts")}
+        if not planned["eligible"]:
+            progress.pop("team_cycle", None)
+            progress.update(
+                status="WAITING_FOR_PREREQUISITES",
+                reason=f"No eligible team pair; {planned['pairs']} held with their reasons "
+                "(team-identity-plan.json). Re-evaluates as evidence arrives.",
+                next_attempt_at=iso(self.now() + timedelta(hours=6)),
+            )
+            self.save(key, progress)
+            return False
+        progress["team_cycle"] = {
+            "serving_sha": running["sha"],
+            "identity": identity,
+            "planned_at": planned["planned_at"],
+            "eligible": planned["eligible"],
+        }
+        progress.update(
+            status="RUNNING",
+            reason=f"Planned {planned['eligible']} eligible units; backup and batch follow.",
+        )
         self.save(key, progress)
         return False
 
