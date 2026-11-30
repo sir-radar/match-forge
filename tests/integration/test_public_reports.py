@@ -39,33 +39,38 @@ PREDICTION = UUID(int=9010)
 def report_database() -> Iterator[str]:
     with isolated_database() as url:
         with psycopg.connect(url) as connection:
-            _seed_fixture(connection)
-            _insert_forecast(connection, uuid4(), "a" * 64, "b" * 64)
-            _revision(connection, 1)
-            connection.execute(
-                """UPDATE football.product_fixtures SET status='FINISHED',
-                home_score=2,away_score=1,result_score_basis='REGULATION_90',identity_status='VERIFIED'
-                WHERE fixture_id=%s""",
-                (FIXTURE,),
-            )
-            connection.execute(
-                """INSERT INTO football.external_predictions
-                (prediction_id,revision_sha256,source_code,source_page,prediction_date,
-                 original_date_text,collected_at,fixture_id,competition_text,home_team_text,
-                 away_team_text,market,selection,match_status)
-                VALUES(%s,%s,'r2bet','synthetic',CURRENT_DATE,
-                 to_char(CURRENT_DATE,'FMDD')||'th, '||to_char(CURRENT_DATE,'Dy Mon YYYY'),
-                 clock_timestamp(),%s,
-                 'Test','Home','Away','RESULT_1X2','HOME_WIN','MATCHED')""",
-                (PREDICTION, "e" * 64, FIXTURE),
-            )
-            connection.execute(
-                """INSERT INTO football.external_prediction_date_reviews
-                (prediction_id,source_date,date_status,reason)
-                VALUES(%s,CURRENT_DATE,'VERIFIED','synthetic verified source date')""",
-                (PREDICTION,),
-            )
+            seed_report_sources(connection)
         yield url
+
+
+def seed_report_sources(connection: psycopg.Connection) -> None:
+    """A finished fixture with one forecast and one matched external prediction."""
+    _seed_fixture(connection)
+    _insert_forecast(connection, uuid4(), "a" * 64, "b" * 64)
+    _revision(connection, 1)
+    connection.execute(
+        """UPDATE football.product_fixtures SET status='FINISHED',
+        home_score=2,away_score=1,result_score_basis='REGULATION_90',identity_status='VERIFIED'
+        WHERE fixture_id=%s""",
+        (FIXTURE,),
+    )
+    connection.execute(
+        """INSERT INTO football.external_predictions
+        (prediction_id,revision_sha256,source_code,source_page,prediction_date,
+         original_date_text,collected_at,fixture_id,competition_text,home_team_text,
+         away_team_text,market,selection,match_status)
+        VALUES(%s,%s,'r2bet','synthetic',CURRENT_DATE,
+         to_char(CURRENT_DATE,'FMDD')||'th, '||to_char(CURRENT_DATE,'Dy Mon YYYY'),
+         clock_timestamp(),%s,
+         'Test','Home','Away','RESULT_1X2','HOME_WIN','MATCHED')""",
+        (PREDICTION, "e" * 64, FIXTURE),
+    )
+    connection.execute(
+        """INSERT INTO football.external_prediction_date_reviews
+        (prediction_id,source_date,date_status,reason)
+        VALUES(%s,CURRENT_DATE,'VERIFIED','synthetic verified source date')""",
+        (PREDICTION,),
+    )
 
 
 def build(url: str, kind: str, scope: UUID, *, timezone: str = "UTC", **changes):
