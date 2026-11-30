@@ -16,7 +16,7 @@ from uuid import UUID
 
 import psycopg
 from football.product import team_identity_reconciliation as reconciliation
-from football.product.team_merge import _team_pair, apply_merge
+from football.product.team_merge import _team_pair, apply_merge, preview
 from psycopg.types.json import Jsonb
 
 from tests.integration.test_team_merge import (
@@ -126,3 +126,27 @@ def test_a_quarantine_with_an_already_merged_opponent_copy_is_explained(
     _merge(connection, HISTORICAL_OPPONENTS[1], OPERATIONAL_OPPONENTS[1])
     connection.commit()
     assert str(quarantined) in reconciliation.explained_quarantines(connection, pair)
+
+
+def test_a_copy_the_gate_cannot_pair_holds_the_merge_instead_of_failing_after_it(
+    connection: psycopg.Connection[Any],
+) -> None:
+    """30 November 2026: Reggina/Reggina 1914 recorded one match at 13:00 and 20:30
+    against Cittadella/AS Cittadella, two IDs of the opponent. The gate cannot pair a
+    split opponent at a different kickoff, so the merge passed and then failed its
+    SURVIVOR_MATCH_TWICE check. It is now held until the copies pair."""
+    connection.execute(
+        "UPDATE football.product_fixtures SET kickoff_at=kickoff_at+interval '2 hours' "
+        "WHERE fixture_id=%s",
+        (_fixture_id("operational", 0),),
+    )
+    connection.execute(
+        "UPDATE football.product_team_match_history SET kickoff_at=kickoff_at+interval '2 hours' "
+        "WHERE fixture_id=%s",
+        (_fixture_id("operational", 0),),
+    )
+    connection.commit()
+    gate = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]["gate"]
+    assert not gate["passed"]
+    assert f"UNPAIRED_SAME_DATE:{_fixture_id('operational', 0)}" in gate["failures"]
+    assert f"UNPAIRED_SAME_DATE:{_fixture_id('historical', 0)}" in gate["failures"]
