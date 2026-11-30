@@ -285,6 +285,38 @@ def _season_report(
     return season_report, failures
 
 
+# Eligible history rows of either ID by competition root and date. After a merge the
+# survivor may hold one per date; a date with rows of both IDs that the gate did not
+# pair would fail the after-merge SURVIVOR_MATCH_TWICE check and be reversed.
+_SAME_DATE_ROWS = """
+SELECT h.fixture_id, football.product_competition_root(h.competition_id), h.kickoff_at::date,
+       %(survivor)s IN (h.home_team_id, h.away_team_id)
+FROM football.product_eligible_history_at(statement_timestamp()) h
+WHERE %(survivor)s IN (h.home_team_id, h.away_team_id)
+   OR %(absorbed)s IN (h.home_team_id, h.away_team_id)
+"""
+
+
+def _unpaired_same_date(
+    connection: Connection[Any], params: dict[str, Any], pairs: list[dict[str, Any]]
+) -> list[str]:
+    """Copies of one match the gate could not pair (typically a split opponent with a
+    different kickoff) hold the merge until they pair, instead of failing it after."""
+    paired = {
+        str(pair[side]) for pair in pairs for side in ("absorbed_fixture", "survivor_fixture")
+    }
+    by_date: dict[tuple[Any, Any], list[tuple[str, bool]]] = defaultdict(list)
+    for fixture, competition, day, survivor_side in connection.execute(_SAME_DATE_ROWS, params):
+        by_date[(competition, day)].append((str(fixture), bool(survivor_side)))
+    return sorted(
+        f"UNPAIRED_SAME_DATE:{fixture}"
+        for rows in by_date.values()
+        if len({side for _, side in rows}) > 1
+        for fixture, _ in rows
+        if fixture not in paired
+    )
+
+
 def preview(
     connection: Connection[Any], survivor: UUID, absorbed: UUID, min_pairs_per_season: int
 ) -> dict[str, Any]:
@@ -347,6 +379,7 @@ def preview(
     failures.extend(f"PROVIDER_ID_CONFLICT:{code}" for code in provider_conflicts)
     season_report, season_failures = _season_report(seasons, per_season, min_pairs_per_season)
     failures.extend(season_failures)
+    failures.extend(_unpaired_same_date(connection, params, pairs))
 
     impact = _impact(connection, survivor, absorbed)
     names = _team_names(
