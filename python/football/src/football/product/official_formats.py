@@ -706,7 +706,11 @@ def _structured_match(
     if home is None or away is None or moment is None or home.casefold() == away.casefold():
         return None
     status = _status(node)
-    not_held = next((value for marker, value in _NOT_HELD.items() if marker in status), None)
+    not_held: FixtureStatus | None = (
+        "AWARDED"
+        if status in {"awarded", "forfeit", "forfeited"}
+        else next((value for marker, value in _NOT_HELD.items() if marker in status), None)
+    )
     native = _first(node, _ID_KEYS)
     native_id = clean(str(native))[:120] if isinstance(native, str | int) else None
     goals = _goals(node, home_value, away_value)

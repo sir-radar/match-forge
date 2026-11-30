@@ -203,6 +203,27 @@ def test_structured_events_keep_exact_offsets_and_only_finished_scores() -> None
     assert (final.home_goals, final.away_goals) == (2, 1)
 
 
+def test_structured_administrative_score_is_not_a_played_final() -> None:
+    for status in ("AWARDED", "Forfeit", "forfeited"):
+        feed = json.dumps(
+            {
+                "id": 1,
+                "date": "2030-08-01",
+                "homeTeam": "Alpha",
+                "awayTeam": "Beta",
+                "status": status,
+                "isFinished": True,
+                "homeScore": 3,
+                "awayScore": 0,
+            }
+        ).encode()
+        result = _parse("STRUCTURED_MATCH_DATA", feed)
+
+        [fixture] = _of(result, FixtureObservationV2)
+        assert fixture.status == "AWARDED", status
+        assert _of(result, ResultObservationV2) == []
+
+
 def test_structured_efl_single_match_keeps_native_fixture_and_regulation_score() -> None:
     packet = {
         "matchID": "g1234",
