@@ -983,7 +983,12 @@ def _latest_result(cursor: Cursor[dict[str, Any]], prediction_id: UUID) -> dict[
 
 def _accepted_final(cursor: Cursor[dict[str, Any]], prediction_id: UUID) -> dict[str, Any] | None:
     return cursor.execute(
-        "SELECT * FROM football.external_prediction_accepted_results WHERE prediction_id=%s",
+        """SELECT accepted.*,football.external_settlement_accepted_fixture(
+            accepted.prediction_id,accepted.evidence,accepted.settled_at,prediction.fixture_id
+        ) AS accepted_fixture_id
+        FROM football.external_prediction_accepted_results accepted
+        JOIN football.external_predictions prediction USING (prediction_id)
+        WHERE prediction_id=%s""",
         (prediction_id,),
     ).fetchone()
 
@@ -996,6 +1001,14 @@ def _verify_final(
     reason: str | None,
 ) -> tuple[str, str | None, dict[str, Any] | None]:
     unchanged = "ALREADY_VOIDED" if accepted["settlement_state"] == "VOID" else "ALREADY_SETTLED"
+    accepted_fixture = accepted["accepted_fixture_id"]
+    current_fixture = row["result_fixture_id"]
+    if (
+        accepted_fixture is not None
+        and current_fixture is not None
+        and accepted_fixture != str(current_fixture)
+    ):
+        return "FINALIZED_NEEDS_REVIEW", "SETTLEMENT_FIXTURE_CHANGED", None
     if reason is not None:
         return unchanged, reason, None
     if state == accepted["settlement_state"]:

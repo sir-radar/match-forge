@@ -31,25 +31,18 @@ const externalResultFixtureSQL = `(result.settlement_state='PENDING' OR
         WHEN ep.effective_fixture_id IS NULL THEN
             ep.effective_match_status='UNMATCHED'
             AND result.evidence->>'fixture_association'='VERIFIED_PROVIDER_ONLY'
-        WHEN result.evidence->>'result_fixture_id' IS NOT NULL THEN
-            result.evidence->>'result_fixture_id'=ep.effective_fixture_id::text
-        WHEN result.evidence->>'context_match_id' IS NOT NULL THEN EXISTS (
-            SELECT 1 FROM football.external_prediction_context_matches prior
-            WHERE prior.fixture_id=ep.effective_fixture_id AND prior.prediction_id=ep.prediction_id
-              AND prior.context_match_id::text=result.evidence->>'context_match_id'
-        )
-        WHEN result.evidence->>'native_match_id' IS NOT NULL THEN EXISTS (
+        WHEN result.evidence->>'result_fixture_id' IS NULL
+          AND result.evidence->>'context_match_id' IS NULL
+          AND result.evidence->>'native_match_id' IS NOT NULL THEN EXISTS (
             SELECT 1 FROM football.match_provider_mappings mapping
             JOIN football.providers provider ON provider.id=mapping.provider_id
             WHERE mapping.id=binding.mapping_id AND mapping.match_id=ep.effective_fixture_id
               AND mapping.mapping_confidence=1 AND provider.code=result.provider_code
               AND mapping.provider_match_id=result.evidence->>'native_match_id'
         )
-        ELSE coalesce((
-            SELECT prior.fixture_id FROM football.external_prediction_bindings prior
-            WHERE prior.prediction_id=ep.prediction_id AND prior.decided_at<=result.settled_at
-            ORDER BY prior.decided_at DESC,prior.binding_id DESC LIMIT 1
-        ),ep.fixture_id)=ep.effective_fixture_id
+        ELSE football.external_settlement_accepted_fixture(
+            ep.prediction_id,result.evidence,result.settled_at,ep.fixture_id
+        )=ep.effective_fixture_id::text
     END)`
 
 // OFFSET 0 keeps the source subquery from being flattened into the report scan:

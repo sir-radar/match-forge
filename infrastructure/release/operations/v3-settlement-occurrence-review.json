@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "v3-settlement-occurrence-review",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify the shared accepted settlement fixture lookup before checking prior associations.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [
+        "20261130103012"
+      ],
+      "depends_on": [],
+      "issues": [
+        575
+      ]
+    }
+  ]
+}
