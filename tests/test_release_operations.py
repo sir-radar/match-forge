@@ -442,7 +442,9 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     progress: dict[str, Any] = {}
 
     def cycle() -> None:
-        # Three saved phases, one per worker run: plan, backup, batch.
+        # Four saved phases, one per worker run: prepare, plan, backup, batch.
+        assert not worker.reconcile_team_identities(operation, progress, state["running"])
+        assert progress["team_prepared_at"] and "team_cycle" not in progress
         assert not worker.reconcile_team_identities(operation, progress, state["running"])
         assert progress["team_cycle"]["eligible"] == len(pairs) and not backups[len(limits) :]
         assert not worker.reconcile_team_identities(operation, progress, state["running"])
@@ -464,13 +466,14 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
         "run_batch",
         lambda db, eligible, limit, budget: {"applied": [], "stopped": "after-merge check failed"},
     )
-    worker.reconcile_team_identities(operation, progress, state["running"])
-    worker.reconcile_team_identities(operation, progress, state["running"])
+    for _ in range(3):  # prepare, plan, backup
+        worker.reconcile_team_identities(operation, progress, state["running"])
     with pytest.raises(Block, match="after-merge check failed"):
         worker.reconcile_team_identities(operation, progress, state["running"])
 
     pairs.clear()
-    assert not worker.reconcile_team_identities(operation, progress, state["running"])
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])  # prepare
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])  # plan
     assert progress["status"] == "WAITING_FOR_PREREQUISITES"
     assert progress["next_attempt_at"]
 

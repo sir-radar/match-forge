@@ -820,8 +820,21 @@ class Worker:
     def plan_team_identities(
         self, key: str, directory: Path, progress: dict[str, Any], running: dict[str, Any]
     ) -> bool:
-        """Phase 1: competition redirects, provisional admission and the read-only plan."""
+        """Phase 1a: competition redirects, fixture moves and provisional admission.
+        Phase 1b, in the next worker run: the read-only plan.
+
+        Each part fits the worker's time limit on its own; together they did not
+        (30 November 2026: every cycle was stopped mid-plan and saved nothing).
+        """
         progress.pop("backup_evidence", None)
+        prepared = progress.get("team_prepared_at")
+        if not prepared or self.now() - parse_time(prepared) > TEAM_PLAN_MAX_AGE:
+            self.prepare_team_identities(key, progress)
+            return False
+        return self.plan_prepared_team_identities(key, directory, progress, running)
+
+    def prepare_team_identities(self, key: str, progress: dict[str, Any]) -> None:
+        """Phase 1a: redirects, fixture moves and admission, each committed and saved."""
         with self.connect(read_only=False) as db:
             db.execute("SET statement_timeout = '45min'")
             # Duplicate competition IDs first (COMP-01): the team gates compare
@@ -865,7 +878,15 @@ class Worker:
                 "at": iso(self.now()),
             }
             db.commit()
+        progress["team_prepared_at"] = iso(self.now())
+        progress.update(status="RUNNING", reason="Prepared; the team plan follows.")
         self.save(key, progress)
+
+    def plan_prepared_team_identities(
+        self, key: str, directory: Path, progress: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        """Phase 1b: the read-only plan over the prepared identities."""
+        progress.pop("team_prepared_at", None)
         with self.connect() as db:
             db.execute("SET statement_timeout = '45min'")
             identity = operating_identity(db)
