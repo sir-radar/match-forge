@@ -272,15 +272,23 @@ def test_preview_refuses_conflicts_meetings_shared_providers_and_thin_seasons(
     # Four fixtures a side: a threshold of 5 asks for all four, which all pair.
     assert preview(connection, OPERATIONAL, HISTORICAL, 5)["evidence"]["gate"]["passed"]
     # One copy moved an hour against a split opponent: a date-level pair needs the
-    # same opponent (V3 R08_ID), so only three of the four pair and the season is thin.
+    # same opponent (V3 R08_ID), so only three of the four pair and the season is thin;
+    # the two unpaired copies of that match also hold the merge (they would be served
+    # twice after it).
     connection.execute(
         "UPDATE football.product_fixtures SET kickoff_at=kickoff_at+interval '1 hour' "
         "WHERE fixture_id=%s",
         (_fixture_id("operational", 3),),
     )
-    assert preview(connection, OPERATIONAL, HISTORICAL, 5)["evidence"]["gate"]["failures"] == [
-        f"SEASON_BELOW_THRESHOLD:{COMPETITION}:2024-25:3"
-    ]
+    assert preview(connection, OPERATIONAL, HISTORICAL, 5)["evidence"]["gate"][
+        "failures"
+    ] == sorted(
+        [
+            f"SEASON_BELOW_THRESHOLD:{COMPETITION}:2024-25:3",
+            f"UNPAIRED_SAME_DATE:{_fixture_id('historical', 3)}",
+            f"UNPAIRED_SAME_DATE:{_fixture_id('operational', 3)}",
+        ]
+    )
     connection.execute(
         "UPDATE football.product_fixtures SET home_score=0 WHERE fixture_id=%s",
         (_fixture_id("historical", 0),),
@@ -306,6 +314,34 @@ def test_preview_refuses_conflicts_meetings_shared_providers_and_thin_seasons(
     assert "TEAMS_MEET:1" in failures
     assert "PROVIDER_ID_CONFLICT:hist_test" in failures
     connection.rollback()
+
+
+def test_preview_ignores_unpaired_history_after_eligibility_is_revoked(
+    connection: psycopg.Connection[Any],
+) -> None:
+    historical = _fixture_id("historical", 3)
+    operational = _fixture_id("operational", 3)
+    connection.execute(
+        "UPDATE football.product_fixtures SET kickoff_at=kickoff_at+interval '1 hour' "
+        "WHERE fixture_id=%s",
+        (operational,),
+    )
+    failures = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]["gate"]["failures"]
+    assert failures == sorted(
+        [f"UNPAIRED_SAME_DATE:{historical}", f"UNPAIRED_SAME_DATE:{operational}"]
+    )
+
+    connection.execute(
+        "UPDATE football.product_fixtures SET status='AWARDED' WHERE fixture_id=%s",
+        (historical,),
+    )
+    _record_history(connection)
+    assert connection.execute(
+        "SELECT eligible FROM football.product_match_history_decisions "
+        "WHERE fixture_id=%s ORDER BY decided_at DESC,decision_id DESC LIMIT 1",
+        (historical,),
+    ).fetchone() == (False,)
+    assert preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]["gate"]["passed"]
 
 
 def test_census_counts_consistent_duplicates_and_ignores_coincidences(

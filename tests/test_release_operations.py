@@ -442,7 +442,9 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     progress: dict[str, Any] = {}
 
     def cycle() -> None:
-        # Three saved phases, one per worker run: plan, backup, batch.
+        # Four saved phases, one per worker run: prepare, plan, backup, batch.
+        assert not worker.reconcile_team_identities(operation, progress, state["running"])
+        assert progress["team_prepared_at"] and "team_cycle" not in progress
         assert not worker.reconcile_team_identities(operation, progress, state["running"])
         assert progress["team_cycle"]["eligible"] == len(pairs) and not backups[len(limits) :]
         assert not worker.reconcile_team_identities(operation, progress, state["running"])
@@ -464,13 +466,14 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
         "run_batch",
         lambda db, eligible, limit, budget: {"applied": [], "stopped": "after-merge check failed"},
     )
-    worker.reconcile_team_identities(operation, progress, state["running"])
-    worker.reconcile_team_identities(operation, progress, state["running"])
+    for _ in range(3):  # prepare, plan, backup
+        worker.reconcile_team_identities(operation, progress, state["running"])
     with pytest.raises(Block, match="after-merge check failed"):
         worker.reconcile_team_identities(operation, progress, state["running"])
 
     pairs.clear()
-    assert not worker.reconcile_team_identities(operation, progress, state["running"])
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])  # prepare
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])  # plan
     assert progress["status"] == "WAITING_FOR_PREREQUISITES"
     assert progress["next_attempt_at"]
 
@@ -500,3 +503,18 @@ def test_only_a_standing_handler_follows_a_release_that_changed_its_code(
     else:
         assert executed == [] and progress["status"] == "BLOCKED"
         assert "changed this handler" in progress["reason"]
+
+
+def test_a_terminal_failure_always_offers_the_owner_a_retry(tmp_path: Path) -> None:
+    """30 November 2026: a ValueError left the team reconciliation FAILED without a
+    retry token, so Admin showed no Retry and the operation could never resume."""
+    operation = ledger_operation(id="any-failure")
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    progress: dict[str, Any] = {"status": "RUNNING"}
+    worker.record_failure("any-failure", progress, ValueError("bad batch"))
+    assert progress["status"] == "FAILED" and progress["retry_token"]
+    # A failure recorded before tokens were issued gets one; nothing reruns by itself.
+    legacy: dict[str, Any] = {"status": "FAILED", "reason": "ValueError"}
+    worker.accept_retry("any-failure", legacy)
+    assert legacy["status"] == "FAILED" and legacy["retry_token"]
