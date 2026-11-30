@@ -23,7 +23,8 @@ from psycopg.types.json import Jsonb
 
 from tests.integration.test_team_identity_correction import isolated_database
 
-NOW = datetime(2026, 11, 30, 12, tzinfo=UTC)
+# An hour ahead of the real clock, so teams admitted during the test are due.
+NOW = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) + timedelta(hours=2)
 COMPETITION = UUID(int=7100)
 SEASON = UUID(int=7101)
 CLUB = UUID(int=7102)  # the canonical club, CONFIRMED before the ledger

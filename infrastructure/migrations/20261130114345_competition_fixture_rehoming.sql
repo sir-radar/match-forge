@@ -4,8 +4,9 @@
 -- One row per moved product row. A reversal moves it back and stamps reversed_at.
 CREATE TABLE football.competition_fixture_moves (
     move_id uuid PRIMARY KEY DEFAULT uuidv7(),
-    redirect_id uuid NOT NULL
-        REFERENCES football.competition_identity_redirects (redirect_id),
+    -- Validated by the routines, not a foreign key, so the redirect ledger keeps its
+    -- own append-only TRUNCATE guard.
+    redirect_id uuid NOT NULL,
     relation text NOT NULL CHECK (relation IN ('product_fixtures', 'product_team_match_history')),
     fixture_id uuid NOT NULL,
     from_competition_id uuid NOT NULL,
@@ -24,8 +25,7 @@ CREATE INDEX competition_fixture_moves_redirect
 CREATE TABLE football.competition_retirements (
     retirement_id uuid PRIMARY KEY DEFAULT uuidv7(),
     competition_id uuid NOT NULL REFERENCES football.product_competitions (competition_id),
-    redirect_id uuid NOT NULL
-        REFERENCES football.competition_identity_redirects (redirect_id),
+    redirect_id uuid NOT NULL,
     retired_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     reversed_at timestamptz
 );
