@@ -261,6 +261,107 @@ def _identities(
     return output
 
 
+# Providers whose native fixture IDs MatchForge binds (V3 R08_ID mapping metrics).
+MAPPING_PROVIDERS = ("api_football", "fotmob", "pitchapi", "soccerway")
+_NATIVE_STATES = ("ACCEPTED", "REVIEW_REQUIRED", "CONTRADICTED", "RECONCILED")
+
+
+def _provider_mappings(
+    connection: Connection[Any], competitions: tuple[UUID, ...], start: datetime, end: datetime
+) -> str:
+    """Per-provider native mapping state, coverage and agreement in the window.
+
+    Coverage counts verified serving fixtures the provider binds; agreement counts
+    bound finished fixtures whose provider final equals the canonical result.
+    """
+    scope = (list(competitions), start, end)
+    with connection.cursor(row_factory=tuple_row) as cursor:
+        states = cursor.execute(
+            """WITH active AS MATERIALIZED (
+                   SELECT DISTINCT p.code,m.provider_match_id
+                   FROM football.match_provider_mappings m
+                   JOIN football.providers p ON p.id=m.provider_id AND p.code=ANY(%(p)s)
+                   WHERE m.valid_to IS NULL)
+               SELECT s.provider_code,s.state,count(*),
+                      count(a.provider_match_id) FILTER (WHERE s.state<>'ACCEPTED')
+               FROM football.native_identity_states s
+               LEFT JOIN active a
+                 ON a.code=s.provider_code AND a.provider_match_id=s.provider_match_id
+               WHERE s.provider_code=ANY(%(p)s) GROUP BY 1,2""",
+            {"p": list(MAPPING_PROVIDERS)},
+        ).fetchall()
+        coverage = cursor.execute(
+            """WITH fixtures AS (
+                   SELECT fixture_id,status,home_score,away_score
+                   FROM football.product_serving_fixtures
+                   WHERE competition_id=ANY(%s::uuid[]) AND kickoff_at>=%s AND kickoff_at<%s
+                     AND identity_status='VERIFIED'),
+               bound AS (
+                   SELECT p.code,f.*,count(*) AS natives,min(m.provider_match_id) AS native
+                   FROM fixtures f JOIN football.match_provider_mappings m
+                     ON m.match_id=f.fixture_id AND m.valid_to IS NULL
+                   JOIN football.providers p ON p.id=m.provider_id AND p.code=ANY(%s)
+                   GROUP BY p.code,f.fixture_id,f.status,f.home_score,f.away_score)
+               SELECT b.code,0,count(*),
+                      count(*) FILTER (WHERE b.natives>1),
+                      count(o.*) FILTER (WHERE b.status='FINISHED'),
+                      count(o.*) FILTER (WHERE b.status='FINISHED'
+                          AND (o.home_score,o.away_score)=(b.home_score,b.away_score))
+               FROM bound b
+               LEFT JOIN LATERAL (
+                   SELECT x.home_score,x.away_score
+                   FROM football.product_provider_fixture_observations x
+                   WHERE x.provider_code=b.code AND x.provider_match_id=b.native
+                     AND x.canonical_status='FINISHED'
+                   ORDER BY x.observed_at DESC LIMIT 1) o ON true
+               GROUP BY b.code""",
+            (*scope, list(MAPPING_PROVIDERS)),
+        ).fetchall()
+    found = {(provider, state): (count, stale) for provider, state, count, stale in states}
+    measured = {row[0]: row[1:] for row in coverage}
+    output = _gauge(
+        "provider_native_identities", "Provider native match IDs by effective identity state."
+    )
+    output += _gauge(
+        "provider_native_stale_bindings",
+        "Natives not ACCEPTED whose fixture binding is still active.",
+    )
+    for provider in MAPPING_PROVIDERS:
+        for state in _NATIVE_STATES:
+            output += sample(
+                "provider_native_identities",
+                found.get((provider, state), (0, 0))[0],
+                provider=provider,
+                state=state,
+            )
+        output += sample(
+            "provider_native_stale_bindings",
+            sum(found.get((provider, state), (0, 0))[1] for state in _NATIVE_STATES),
+            provider=provider,
+        )
+    for name, index, description in (
+        ("provider_fixture_bindings", 1, "Verified serving fixtures in the window bound by it."),
+        ("provider_native_collisions", 2, "Window fixtures holding more than one of its natives."),
+        ("provider_final_comparisons", 3, "Bound finished window fixtures with a provider final."),
+        ("provider_final_agreements", 4, "Of those, finals equal to the canonical result."),
+    ):
+        output += _gauge(name, description)
+        for provider in MAPPING_PROVIDERS:
+            values = measured.get(provider)
+            output += sample(name, values[index] if values else 0, provider=provider)
+    with connection.cursor(row_factory=tuple_row) as cursor:
+        total = cursor.execute(
+            """SELECT count(*) FROM football.product_serving_fixtures
+               WHERE competition_id=ANY(%s::uuid[]) AND kickoff_at>=%s AND kickoff_at<%s
+                 AND identity_status='VERIFIED'""",
+            scope,
+        ).fetchone()
+    assert total is not None
+    output += _gauge("provider_fixture_denominator", "Verified serving fixtures in the window.")
+    output += sample("provider_fixture_denominator", total[0])
+    return output
+
+
 def render_domain_metrics(
     connection: Connection[Any],
     *,
@@ -294,6 +395,7 @@ def render_domain_metrics(
     )["overall"]
     output = _providers(connection, providers) + _coverage(connection, providers, competitions)
     output += _identities(connection, competitions, window_start, window_end)
+    output += _provider_mappings(connection, competitions, window_start, window_end)
     output += feature_metrics(
         features,
         competitions=competitions,

@@ -56,6 +56,10 @@ def test_readonly_export_keeps_unknowns_and_excludes_high_cardinality(monitored_
     assert 'provider_coverage_ratio{provider="api_football",resource="results"} NaN\n' in output
     assert 'canonical_coverage_known_scopes{resource="results"} 0\n' in output
     assert "unresolved_team_identities 2\n" in output
+    # V3 R08_ID mapping metrics: bounded provider labels, an independent denominator.
+    assert 'provider_native_stale_bindings{provider="fotmob"} 0\n' in output
+    assert 'provider_native_collisions{provider="soccerway"} 0\n' in output
+    assert "provider_fixture_denominator " in output
     for forbidden in (
         "fixture_id=",
         "competition_id=",
