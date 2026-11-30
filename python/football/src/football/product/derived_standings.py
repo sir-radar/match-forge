@@ -7,12 +7,13 @@ recalculated here.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from psycopg import Connection
 
+from football.product.domain import stable_id
 from football.product.sync_support import _empty_standing
 
 DERIVED = "matchforge_results"
@@ -119,3 +120,40 @@ def calculate_standings(
             (observed_at, competition_id),
         )
     return len(ranked)
+
+
+STANDINGS_BATCH = 20
+
+
+def recalculate_derived_standings(connection: Connection[Any], competition_id: UUID) -> int:
+    """Recalculate one league's derived table for its current season, never a provider's.
+
+    The serving table has one season per competition, so only the competition's own
+    season is republished; a table imported from a provider is never replaced.
+    """
+    row = connection.execute(
+        """SELECT season_label FROM football.product_competitions
+           WHERE competition_id = %s AND competition_type = 'LEAGUE'""",
+        (competition_id,),
+    ).fetchone()
+    if row is None or not str(row[0] or "").isdecimal():
+        return 0
+    sources = {
+        source
+        for (source,) in connection.execute(
+            "SELECT DISTINCT source_provider_code FROM football.product_standings"
+            " WHERE competition_id = %s",
+            (competition_id,),
+        )
+    }
+    if sources - {DERIVED}:
+        return 0
+    season = stable_id("season", competition_id, int(row[0]))
+    return calculate_standings(connection, competition_id, season, datetime.now(UTC))
+
+
+def refresh_pending_standings(connection: Connection[Any], batch: int = STANDINGS_BATCH) -> int:
+    """Recalculate the derived tables whose history changed since they were published."""
+    claimed = connection.execute("SELECT football.claim_derived_standings(%s)", (batch,)).fetchone()
+    competitions = claimed[0] if claimed is not None else []
+    return sum(recalculate_derived_standings(connection, c) for c in competitions)

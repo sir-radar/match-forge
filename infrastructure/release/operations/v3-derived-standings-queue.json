@@ -1,0 +1,16 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-derived-standings-queue",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify migration 20261130063320 queues derived standings on every history change and that reconciliation drains the queue.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": ["20261130063320"],
+            "depends_on": []
+        }
+    ]
+}

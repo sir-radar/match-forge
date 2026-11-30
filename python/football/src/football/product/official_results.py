@@ -50,7 +50,7 @@ from football.contracts.observations_v2 import (
     TeamObservationV2,
 )
 from football.product import result_review
-from football.product.derived_standings import DERIVED, calculate_standings
+from football.product.derived_standings import recalculate_derived_standings
 from football.product.domain import sha256_json, stable_id
 from football.product.fixture_same_event import resolve_official_scheduled_duplicate
 from football.product.identity_admission import RetainedEvidenceChanged, RetainedIdentityVerifier
@@ -800,33 +800,26 @@ def _apply_history(
 
 def _apply_standings(connection: Connection[Any], fixture_id: UUID) -> int:
     row = connection.execute(
-        """SELECT f.competition_id,m.season_id,c.season_label FROM football.product_fixtures f
-             JOIN football.matches m ON m.id=f.fixture_id
-             JOIN football.product_competitions c ON c.competition_id=f.competition_id
-            WHERE f.fixture_id=%s AND c.competition_type='LEAGUE'""",
+        """SELECT f.competition_id, m.season_id FROM football.product_fixtures f
+             JOIN football.matches m ON m.id = f.fixture_id
+            WHERE f.fixture_id = %s""",
         (fixture_id,),
     ).fetchone()
     if row is None:
         return 0
-    competition, season, season_label = row
-    # The serving table has one season per competition. An older result still
-    # updates history but must never republish an older league table.
+    competition, season = row
+    label = connection.execute(
+        "SELECT season_label FROM football.product_competitions WHERE competition_id = %s",
+        (competition,),
+    ).fetchone()
+    # An older result still updates history but must never republish an older table.
     if (
-        not season_label.isdecimal()
-        or stable_id("season", competition, int(season_label)) != season
+        label is None
+        or not str(label[0] or "").isdecimal()
+        or stable_id("season", competition, int(label[0])) != season
     ):
         return 0
-    sources = {
-        source
-        for (source,) in connection.execute(
-            "SELECT DISTINCT source_provider_code FROM football.product_standings "
-            "WHERE competition_id=%s",
-            (competition,),
-        )
-    }
-    if sources - {DERIVED}:
-        return 0
-    return calculate_standings(connection, competition, season, datetime.now(UTC))
+    return recalculate_derived_standings(connection, competition)
 
 
 def apply(
