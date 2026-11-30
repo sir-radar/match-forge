@@ -400,7 +400,7 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
 
     def planned(db: object) -> dict[str, Any]:
         return {
-            "planned_at": "t",
+            "planned_at": NOW.isoformat(),
             "pairs": len(pairs),
             "eligible": len(pairs),
             "counts": {},
