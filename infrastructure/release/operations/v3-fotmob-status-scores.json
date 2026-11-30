@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-v3-fotmob-status-scores",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify that migration 20261130063942 repaired the FotMob PP/Ab lifecycle and placeholder scores and validated product_fixtures_unplayed_score_check.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261130063942"
+            ],
+            "depends_on": []
+        }
+    ]
+}

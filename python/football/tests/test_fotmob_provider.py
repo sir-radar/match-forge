@@ -172,7 +172,10 @@ def test_live_snapshot_keeps_provider_ids_and_utc_kickoff() -> None:
         ((True, True, False), "FT", "FINISHED"),
         ((False, False, True), "PST", "POSTPONED"),
         ((True, False, False), "ABD", "ABANDONED"),
-        ((False, False, True), "CANC", "CANCELLED"),
+        ((False, False, True), "Can", "CANCELLED"),
+        # FotMob's own short codes, as retained in production observations.
+        ((False, False, True), "PP", "POSTPONED"),
+        ((True, False, True), "Ab", "ABANDONED"),
     ],
 )
 def test_fixture_statuses(
@@ -183,10 +186,24 @@ def test_fixture_statuses(
         "started": flags[0],
         "finished": flags[1],
         "cancelled": flags[2],
+        "scoreStr": "1 - 0",
     }
     if reason:
         status["reason"] = {"short": reason}
-    assert normalize_daily_matches(response([match(status=status)]))[0].status == expected
+    row = normalize_daily_matches(
+        response([match(status=status, home_score=None, away_score=None)])
+    )[0]
+    assert row.status == expected
+    # An unplayed match has no score, whatever placeholder FotMob sends.
+    played = expected not in {"SCHEDULED", "POSTPONED", "CANCELLED"}
+    assert (row.home_score, row.away_score) == ((1, 0) if played else (None, None))
+
+
+def test_unknown_cancellation_reason_fails_closed() -> None:
+    status = {"utcTime": "2026-10-09T20:00:00Z", "started": False, "finished": False}
+    status |= {"cancelled": True, "reason": {"short": "Xyz"}}
+    with pytest.raises(FotmobPayloadError, match="unknown FotMob cancellation reason"):
+        normalize_daily_matches(response([match(status=status)]))
 
 
 def test_fail_closed_on_ambiguous_kickoff_or_duplicate_ids() -> None:

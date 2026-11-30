@@ -34,6 +34,19 @@ FixtureStatus = Literal[
     "UNKNOWN",
 ]
 ScoreBasis = Literal["REGULATION_90", "EXTRA_TIME", "PENALTY_SHOOTOUT", "UNKNOWN"]
+# A match in one of these states has not been played, so it has no score. Providers
+# publish placeholder 0-0 values for them; product_fixtures_unplayed_score_check
+# refuses them in PostgreSQL.
+UNPLAYED_STATUSES = frozenset({"SCHEDULED", "POSTPONED", "CANCELLED"})
+
+
+def played_scores(
+    status: str, home_score: int | None, away_score: int | None
+) -> tuple[int | None, int | None]:
+    """The reported score, or no score for a match that was not played."""
+    if status in UNPLAYED_STATUSES:
+        return None, None
+    return home_score, away_score
 
 
 class ObservationError(ValueError):

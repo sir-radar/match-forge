@@ -15,6 +15,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request
 
+from football.contracts.observations import played_scores
 from football.providers.base import (
     ProviderFetchError,
     ProviderIncompleteBodyError,
@@ -319,10 +320,12 @@ def normalize_pitchapi_matches(response: PitchApiResponse) -> tuple[PitchApiFixt
         away = _mapping(value.get("away_team"), "away_team")
         kickoff = _timestamp(value.get("time_utc"), "time_utc")
         provider_status = _text(value.get("status"), "status").casefold()
+        status = _status(provider_status)
         home_score = _score(value.get("score_home"))
         away_score = _score(value.get("score_away"))
         if (home_score is None) != (away_score is None):
             raise PitchApiPayloadError("PitchAPI scores must be both present or both absent")
+        home_score, away_score = played_scores(status, home_score, away_score)
         result.append(
             PitchApiFixture(
                 provider_match_id=match_id,
@@ -332,7 +335,7 @@ def normalize_pitchapi_matches(response: PitchApiResponse) -> tuple[PitchApiFixt
                 home_team_name=_text(home.get("name"), "home team name"),
                 away_team_name=_text(away.get("name"), "away team name"),
                 kickoff_at=kickoff,
-                status=_status(provider_status),
+                status=status,
                 provider_status=provider_status,
                 home_score=home_score,
                 away_score=away_score,
@@ -433,6 +436,7 @@ def parse_pitchapi_live_snapshot(response: PitchApiResponse) -> PitchApiLiveSnap
     away_score = _score(data.get("score_away"))
     if (home_score is None) != (away_score is None):
         raise PitchApiPayloadError("PitchAPI scores must be both present or both absent")
+    home_score, away_score = played_scores(status, home_score, away_score)
     age = data.get("age_seconds")
     if age is not None and (type(age) is not int or age < 0):
         raise PitchApiPayloadError("invalid PitchAPI snapshot age")

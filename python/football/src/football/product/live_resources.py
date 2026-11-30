@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
+from football.contracts.observations import UNPLAYED_STATUSES
 from football.contracts.source import canonical_json_bytes
 
 
@@ -145,6 +146,8 @@ def _unclocked_order(
         return "NEWER"
     if current.status == "SCHEDULED" and incoming.status in {"LIVE", "HALF_TIME"}:
         return "NEWER"
+    if _unplayed_lifecycle_order(current, incoming):
+        return "NEWER"
     if _first_known_score(current, incoming):
         return "NEWER"
     if (
@@ -252,6 +255,27 @@ def _half_time_phase_order(current: LiveUpdate, incoming: LiveUpdate) -> int | N
     if incoming.known_by > current.known_by and (incoming.status == "HALF_TIME" or resumes):
         return 1
     return None
+
+
+def _unplayed_lifecycle_order(current: LiveUpdate, incoming: LiveUpdate) -> bool:
+    """One provider match's later report moves an unplayed match to another unplayed state.
+
+    Postponement, rescheduling and cancellation carry no clock in FotMob listings,
+    so they stayed unordered (#521). As for half time, the same native match's
+    bodies are ordered by when MatchForge first observed each, so a re-fetched old
+    body cannot overtake a newer one.
+    """
+    return (
+        bool(current.provider)
+        and current.provider == incoming.provider
+        and current.provider_match_id is not None
+        and current.provider_match_id == incoming.provider_match_id
+        and current.status in UNPLAYED_STATUSES
+        and incoming.status in UNPLAYED_STATUSES
+        and current.known_by is not None
+        and incoming.known_by is not None
+        and current.known_by < incoming.known_by
+    )
 
 
 def _first_known_score(current: LiveUpdate, incoming: LiveUpdate) -> bool:

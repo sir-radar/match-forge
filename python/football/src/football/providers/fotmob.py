@@ -17,6 +17,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 from urllib.parse import urlencode
 
+from football.contracts.observations import played_scores
 from football.providers.base import (
     HttpResponseTransport,
     HttpTransport,
@@ -290,7 +291,8 @@ def _normalize_match(
     if isinstance(provider_clock, str) and len(provider_clock) > 20:
         provider_clock = None
     source_updated_at = _optional_datetime(status.get("updatedAt"))
-    home_score, away_score = _match_scores(home, away, status)
+    match_status = _match_status(status, provider_status)
+    home_score, away_score = played_scores(match_status, *_match_scores(home, away, status))
     round_name = row.get("round", row.get("tournamentStage"))
     return FotmobLiveScore(
         provider_match_id=_provider_id(row.get("id")),
@@ -301,7 +303,7 @@ def _normalize_match(
         home_team_name=_team_name(home),
         away_team_name=_team_name(away),
         kickoff_at=kickoff.astimezone(UTC),
-        status=_match_status(status, provider_status),
+        status=match_status,
         provider_status=provider_status,
         home_score=home_score,
         away_score=away_score,
@@ -364,10 +366,15 @@ def _match_status(status: Mapping[str, Any], provider_status: str | None) -> str
         "SUSPENDED": "SUSPENDED",
         "INT": "INTERRUPTED",
         "INTERRUPTED": "INTERRUPTED",
+        "PP": "POSTPONED",
         "PST": "POSTPONED",
         "POSTPONED": "POSTPONED",
+        "AB": "ABANDONED",
         "ABD": "ABANDONED",
         "ABANDONED": "ABANDONED",
+        "CAN": "CANCELLED",
+        "CANCELLED": "CANCELLED",
+        "CANCELED": "CANCELLED",
         "AWD": "AWARDED",
         "AW": "AWARDED",
         "AWARDED": "AWARDED",
@@ -375,7 +382,10 @@ def _match_status(status: Mapping[str, Any], provider_status: str | None) -> str
     if mapped is not None:
         return mapped
     if status["cancelled"]:
-        return "CANCELLED"
+        # FotMob flags postponed, abandoned and cancelled matches alike; only the
+        # reason code tells them apart, and CANCELLED is terminal. An unknown
+        # reason is refused rather than guessed.
+        raise FotmobPayloadError(f"unknown FotMob cancellation reason {provider_status!r}")
     if status["finished"]:
         return "FINISHED"
     if status["started"]:

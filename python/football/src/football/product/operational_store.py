@@ -28,6 +28,7 @@ from football.product.live_resources import (
     live_update_order,
 )
 from football.product.operational_support import (
+    CANCELLATION_REVISIONS,
     DetailCounts,
     FixtureObservation,
     OperationalProviderSyncBase,
@@ -225,18 +226,22 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                     WHERE fixture_id = %s FOR UPDATE""",
                 (fixture_id,),
             ).fetchone()
-            if current is None or not _valid_transition(current[0], row.status):
+            if current is None:
+                return 0
+            revised = self._cancellation_revised(row, fixture_id, current[0])
+            if not revised and not _valid_transition(current[0], row.status):
                 return 0
             if (current[0], current[2], current[3]) == (row.status, row.home_score, row.away_score):
                 return 0
-            previous, incoming = self._live_update_evidence(row, fixture_id, current)
-            order = live_update_order(previous, incoming)
-            if order == "CONFLICT":
-                self._record_live_discrepancy(
-                    "SCORE_CONFLICT", fixture_id, previous, incoming, snapshot_id
-                )
-            if order not in {"NEWER", "SAME"}:
-                return 0
+            if not revised:
+                previous, incoming = self._live_update_evidence(row, fixture_id, current)
+                order = live_update_order(previous, incoming)
+                if order == "CONFLICT":
+                    self._record_live_discrepancy(
+                        "SCORE_CONFLICT", fixture_id, previous, incoming, snapshot_id
+                    )
+                if order not in {"NEWER", "SAME"}:
+                    return 0
             cursor.execute(
                 """UPDATE football.product_fixtures
                       SET status = %s, home_score = %s, away_score = %s, updated_at = %s
@@ -459,12 +464,14 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
         previous, incoming = self._live_update_evidence(
             row, fixture_id, (existing_status, existing_updated_at, existing_home, existing_away)
         )
-        order = live_update_order(previous, incoming)
+        revised = self._cancellation_revised(row, fixture_id, existing_status)
+        order = "NEWER" if revised else live_update_order(previous, incoming)
         if order == "CONFLICT":
             self._record_live_discrepancy(
                 "SCORE_CONFLICT", fixture_id, previous, incoming, snapshot_id
             )
-        if not _valid_transition(existing_status, row.status) or order not in {"NEWER", "SAME"}:
+        valid = revised or _valid_transition(existing_status, row.status)
+        if not valid or order not in {"NEWER", "SAME"}:
             return False
         if self._final_contradicted(fixture_id, incoming):
             self._record_live_discrepancy(
@@ -472,6 +479,25 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
             )
             return False
         return True
+
+    def _cancellation_revised(
+        self, row: FixtureObservation, fixture_id: UUID, current_status: str
+    ) -> bool:
+        """Whether this provider match revises a cancellation only it reported.
+
+        The fixture must be CANCELLED by this provider match alone, observed before
+        this row. A cancellation no provider observation explains, or one another
+        provider or native match also reports, stays terminal.
+        """
+        if current_status != "CANCELLED" or row.status not in CANCELLATION_REVISIONS:
+            return False
+        found = self.connection.execute(
+            """SELECT bool_and(provider_code=%s AND provider_match_id=%s), max(observed_at)
+                 FROM football.product_provider_fixture_observations
+                WHERE canonical_fixture_id=%s AND canonical_status='CANCELLED'""",
+            (self.provider_code, row.provider_match_id, fixture_id),
+        ).fetchone()
+        return bool(found and found[0] and found[1] < row.observed_at)
 
     def _corroborated_elsewhere(
         self, fixture_id: UUID, provider: str, current: tuple[Any, ...]
