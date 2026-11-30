@@ -6,11 +6,13 @@
             "id": "verify-kickoff-repair-set-based",
             "handler": "verify-migration-ledger@1",
             "classification": "AUTOMATIC",
-            "purpose": "Verify that the set-based Football-Data UK-time kickoff repair 20261130041139 is applied after the governed supersession of 20261129155821, together with the lock-observation fix 20261129203735.",
+            "purpose": "Verify the set-based Football-Data UK-time kickoff repair 20261130041139 is applied after the governed supersession of 20261129155821, with the statement-level refresh triggers 20261130032019 and 20261130041138 and the lock-observation fix 20261129203735.",
             "environment": "operating",
             "database": "football",
             "migrations": [
                 "20261129203735",
+                "20261130032019",
+                "20261130041138",
                 "20261130041139"
             ],
             "depends_on": []

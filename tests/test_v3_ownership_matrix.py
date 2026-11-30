@@ -24,7 +24,7 @@ def test_every_migrated_table_has_exactly_one_declared_owner() -> None:
 def test_tables_without_direct_runtime_writes_are_declared_explicitly() -> None:
     """direct_writes false is only for definer-routine tables; owner-written tables are the
     separately authorized science access boundary and audit tables only migrations write
-    (kickoff_zone_repairs, filled once by 20261130022529)."""
+    (kickoff_zone_repairs, filled once by 20261130041139)."""
     tables = MATRIX["tables"]
     for name, entry in tables.items():
         if "direct_writes" in entry:
